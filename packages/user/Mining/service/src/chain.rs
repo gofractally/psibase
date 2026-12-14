@@ -103,6 +103,18 @@ pub fn note(now: &Now, rules: &Rules) {
     NotedTable::new().put(&list).unwrap();
 }
 
+/// Drops, from the ids a proof may commit to, those past the freshness
+/// limit of `rules` in the block being made. For a change of the limit:
+/// see the service's `startFaucet`.
+pub fn forget_stale(now: &Now, rules: &Rules) {
+    let mut list = noted();
+    let before = list.ids.len();
+    list.ids.retain(|id| rules.fresh(block_num(id), now.block));
+    if list.ids.len() != before {
+        NotedTable::new().put(&list).unwrap();
+    }
+}
+
 /// The newest block a proof may commit to now and be taken for the whole
 /// of what is left of its freshness: the newest noted one that is fresh;
 /// and whether another should be noted.

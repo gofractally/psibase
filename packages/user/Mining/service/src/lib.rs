@@ -182,10 +182,11 @@ pub mod service {
     }
 
     /// The service's own authority starts mining, in the window of the
-    /// block being made, at `target`. THE RULES ARE SET ONCE: windows
-    /// are counted in `windowBlocks` from block 0, and a proof's hash is
-    /// forgotten when its window is paid, which is safe only while the
-    /// freshness limit does not grow.
+    /// block being made, at `target`. `windowBlocks` IS SET ONCE: windows
+    /// are counted in it from block 0. A proof's hash is forgotten when
+    /// its window is paid, which is safe only while the freshness limit
+    /// does not grow unguarded: nothing changes it but `startFaucet`,
+    /// which says how it does.
     ///
     /// `freshness`: at most a window. `proofBlocks`: the blocks one
     /// proof is wanted in. `easiest`: the target is never above it.
@@ -286,12 +287,30 @@ pub mod service {
     /// ordinary transfer.
     ///
     /// NOTHING IS DONE AND THE ANSWER IS FALSE, with no error, where the
-    /// network bills in no token yet, or where mining HAS BEEN STARTED:
-    /// by this action before, or by `start`. So it is safe to send again:
-    /// installing the package again (an upgrade sends its scripts again)
-    /// changes neither the rules, which are set once, nor a pot that was
-    /// set since with `setPot`. True: mining was started by this call.
-    /// Rules that cannot be kept are refused, as `start` refuses them.
+    /// network bills in no token yet and mining has not been started, or
+    /// where mining runs by these rules already. So it is safe to send
+    /// again. True: mining was started by this call, or its rules were
+    /// changed by it. Rules that cannot be kept are refused, as `start`
+    /// refuses them.
+    ///
+    /// THE RULES OF A FAUCET ARE ITS PACKAGE'S, AND AN UPGRADE CHANGES
+    /// THEM: installing the package again sends its scripts again, and
+    /// where mining has been started this action brings `freshness`,
+    /// `proofBlocks` and `easiest` to what it is given, at once. Proofs
+    /// taken before are paid as they were to be: a proof's window and its
+    /// share are its row's and its window's row's, which are not touched.
+    /// NOT CHANGED by it: the pot (the operator's, `setPot`), the target
+    /// (it moves by itself), `chainNumber` and `keep`. And NOT `windowBlocks`:
+    /// windows are counted in it from block 0, so another length would
+    /// give every window another number; a call that names another is
+    /// REFUSED, so that an upgrade that wants it stops and says so.
+    ///
+    /// Why a longer freshness is safe here, although a proof's hash is
+    /// forgotten when its window is paid: before the limit changes, every
+    /// noted block past the OLD limit is forgotten (`chain::forget_stale`).
+    /// A block that stays is within the old limit, so its window could
+    /// not yet be paid under it: no header already paid for can be sent
+    /// again for a block that became fresh a second time.
     ///
     /// The pot is paid from the service's own balance, which this does
     /// not fill: until somebody pays the service, a window's payments
@@ -314,8 +333,8 @@ pub mod service {
             get_sender() == get_service(),
             "only the service's own account starts mining",
         );
-        if StateTable::new().get_index_pk().get(&()).is_some() {
-            return false;
+        if let Some(state) = StateTable::new().get_index_pk().get(&()) {
+            return new_rules(state, windowBlocks, freshness, proofBlocks, easiest);
         }
         let Some(token) = VirtualServer::call().get_billing_token() else {
             return false;
@@ -336,6 +355,45 @@ pub mod service {
         state.pot = pot;
         StateTable::new().put(&state).unwrap();
         Wrapper::emit().history().potSet(token, pot);
+        true
+    }
+
+    /// `startFaucet` where mining has been started: the rules an upgrade
+    /// may change. Whether anything was changed.
+    fn new_rules(
+        state: State,
+        windowBlocks: u32,
+        freshness: u32,
+        proofBlocks: u32,
+        easiest: Target,
+    ) -> bool {
+        require(
+            windowBlocks == state.windowBlocks,
+            "the length of a window is set once: windows are counted in it from block 0",
+        );
+        let rules = Rules {
+            window_blocks: windowBlocks,
+            freshness,
+            proof_blocks: proofBlocks,
+            easiest,
+        };
+        require(rules.valid(), "rules that cannot be kept");
+        if state.freshness == freshness
+            && state.proofBlocks == proofBlocks
+            && state.easiest == easiest
+        {
+            return false;
+        }
+        // The windows are brought up to this block, and the noted blocks
+        // cut to the limit, by the rules in force until now.
+        let old = chain::rules(&state);
+        let now = chain::now();
+        let mut state = chain::advance(state, &old, now.block);
+        chain::forget_stale(&now, &old);
+        state.freshness = freshness;
+        state.proofBlocks = proofBlocks;
+        state.easiest = easiest;
+        StateTable::new().put(&state).unwrap();
         true
     }
 
