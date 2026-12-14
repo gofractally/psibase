@@ -707,6 +707,39 @@ export const partOne = async (options = {}) => {
         expect(made.status === 200 && /"getAccount":\s*null/.test(made.text), `the account after the refusal: ${made.status} ${made.text.slice(0, 200)}`);
     });
 
+    // SIGNING IN WITH GITHUB is two things an operator types: the client id, at
+    // the Sign-up settings, and the client secret, at Service secrets. A
+    // provider is offered to visitors when it has both. (Dummies here: GitHub
+    // itself is not asked anything by this walk.)
+    const githubId = "Iv1.walkdummy0client0id";
+    /** The sign-up service's configuration, as the admin page reads it; and the providers a visitor is offered. */
+    const signupConfig = async () => JSON.parse((await pageAskNode("x-signup", "/config")).text);
+    const offered = async () => JSON.parse((await ask(`x-signup.${host}`, "/status", { headers: { Accept: "application/json" } })).text).providers;
+    const githubsIn = (config) => config.providers.filter((p) => p.name === "github").map((p) => ({ name: p.name, client_id: p.client_id }));
+    await step("the operator types a GitHub client ID at the Sign-up settings: it is kept, the page says what to register at GitHub and that the secret is not set, and no visitor is offered GitHub yet", async () => {
+        await openTab("Sign-up");
+        await W.page.fill('[data-testid="signup-github-id"]', githubId);
+        await W.page.click('[data-testid="signup-save"]');
+        await W.page.waitForSelector('[data-testid="signup-said"]:has-text("Saved.")', { timeout: T });
+        // The page loaded again shows what the node kept
+        await W.page.reload();
+        await adminPages();
+        await openTab("Sign-up");
+        same(await W.page.locator('[data-testid="signup-github-id"]').inputValue({ timeout: T }), githubId, "the client ID after a reload");
+        // (The faults: a Save that sends back the providers it read, so that an id typed is nowhere; one that adds a provider at each Save.)
+        same(githubsIn(await signupConfig()), [{ name: "github", client_id: githubId }], "the github provider(s) in the node's configuration");
+        // The address to register at GitHub is the one the service sends GitHub (the fault: a scheme, host or port of the page's own making)
+        same(await W.page.locator('[data-testid="signup-github-callback"]').inputValue(), `https://x-signup.${host}:${W.port}/oauth/callback`, "the callback address shown");
+        const secret = W.page.locator('[data-testid="signup-github-secret"]');
+        same(await secret.getAttribute("data-set"), "no", "what the page says of the secret");
+        expect((await secret.innerText()).includes("x-signup.github"), `the page does not name the secret to set: ${await secret.innerText()}`);
+        // (The fault: a provider offered that cannot finish a sign-in.)
+        same((await offered()).filter((p) => p.name === "github"), [], "GitHub among what a visitor is offered, with no secret set");
+        // The link goes to where the secret is set
+        await W.page.click('[data-testid="signup-github-to-secrets"]');
+        await W.page.waitForSelector('[data-testid="secret-add"]', { timeout: T });
+    });
+
     await step("a service secret is set with one touch, is listed by name, and its value is nowhere the page can read", async () => {
         const value = `walk-secret-${Date.now()}-not-shown-again`;
         await setSecret("x-signup.github", value);
@@ -720,6 +753,12 @@ export const partOne = async (options = {}) => {
         const bare = await W.page.evaluate(async () => (await fetch("/vault/remove-secret", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ label: "x-signup.github" }) })).status);
         expect(bare === 400 || bare === 403, `a removal with no touch was answered ${bare}`);
         expect((await vaultView()).secrets.includes("x-signup.github"), "the secret is gone after a removal with no touch");
+    });
+
+    await step("with its secret set, GitHub is offered to visitors by its name, and the page says the secret is set", async () => {
+        same((await offered()).filter((p) => p.name === "github"), [{ name: "github", label: "GitHub" }], "GitHub among what a visitor is offered");
+        await openTab("Sign-up");
+        await W.page.waitForSelector('[data-testid="signup-github-secret"][data-set="yes"]', { timeout: T });
     });
 
     let signupKey = "";
@@ -746,6 +785,30 @@ export const partOne = async (options = {}) => {
         const status = JSON.parse((await ask(`x-signup.${host}`, "/status", { headers: { Accept: "application/json" } })).text);
         W.inviter = status.inviter;
         expect(status.providers.some((p) => p.name === "dev"), `the development provider is not offered: ${JSON.stringify(status.providers)}`);
+        // (The fault: a Save of the other settings dropping the provider, or adding it again.)
+        same(githubsIn(await signupConfig()), [{ name: "github", client_id: githubId }], "the github provider(s) after the other settings were saved");
+        // Both ways in are on, on a node that is not a test node: the page says what that means
+        const warned = (await W.page.locator('[data-testid="signup-dev-warning"]').innerText({ timeout: T })).trim();
+        expect(/lets anyone in without an identity check/.test(warned), `the page says of the development sign-in beside GitHub: ${warned}`);
+    });
+
+    await step("the GitHub client ID cleared and saved takes GitHub away, and leaves the rest as it was", async () => {
+        await openTab("Sign-up");
+        const before = await signupConfig();
+        await W.page.fill('[data-testid="signup-github-id"]', "");
+        await W.page.click('[data-testid="signup-save"]');
+        await W.page.waitForFunction(async () => document.querySelector('[data-testid="signup-said"]')?.textContent.includes("Saved."), null, { timeout: T });
+        let after;
+        for (let i = 0; i < 20; i += 1) {
+            after = await signupConfig();
+            if (githubsIn(after).length === 0) break;
+            await pause(250);
+        }
+        // (The fault: a provider with an empty id left behind, or other settings lost with it.)
+        same(githubsIn(after), [], "the github provider(s) after the field was cleared");
+        same({ ...after, providers: undefined }, { ...before, providers: undefined }, "every other setting");
+        same((await offered()).filter((p) => p.name === "github"), [], "GitHub among what a visitor is offered");
+        same(await W.page.locator('[data-testid="signup-dev-warning"]').count(), 0, "the sentence about the development sign-in, with GitHub gone");
     });
 
     // SIGN-UP IS OPENED ON THE CHAIN FROM THE ADMIN PAGE: the sign-up account
