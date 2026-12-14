@@ -2434,6 +2434,14 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@psibase/psitube-ui@workspace:packages/user/PsiTube/ui":
+  version: 0.0.0-use.local
+  resolution: "@psibase/psitube-ui@workspace:packages/user/PsiTube/ui"
+  dependencies:
+    mp4box: "npm:2.6.0"
+  languageName: unknown
+  linkType: soft
+
 "@psibase/relay-ui@workspace:packages/user/Relay/ui":
   version: 0.0.0-use.local
   resolution: "@psibase/relay-ui@workspace:packages/user/Relay/ui"
@@ -10763,6 +10771,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"mp4box@npm:2.6.0":
+  version: 2.6.0
+  resolution: "mp4box@npm:2.6.0"
+  checksum: 10c0/1c0b1af57c4a7208c098ce70bcf5fa9a2e298ea471f60d4692214e5d62e3a8110c375c094912fe82af6ea1907c609c55558f1f9f55314d37f4898a4273038ec5
+  languageName: node
+  linkType: hard
+
 "mrmime@npm:^2.0.1":
   version: 2.0.1
   resolution: "mrmime@npm:2.0.1"
@@ -12382,6 +12397,8 @@ __metadata:
   dependenciesMeta:
     "@trivago/prettier-plugin-sort-imports@5.2.2":
       unplugged: true
+    mp4box@2.6.0:
+      built: false
     prettier-plugin-tailwindcss@0.5.14:
       unplugged: true
   languageName: unknown

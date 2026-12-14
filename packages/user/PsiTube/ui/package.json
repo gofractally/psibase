@@ -1,5 +1,5 @@
 {
-    "name": "psitube-ui",
+    "name": "@psibase/psitube-ui",
     "version": "0.0.0",
     "private": true,
     "type": "module",
@@ -7,5 +7,8 @@
         "mock": "node mock/serve.mjs",
         "test": "node --test \"test/*.test.mjs\"",
         "page": "node test/page.mjs"
+    },
+    "dependencies": {
+        "mp4box": "2.6.0"
     }
 }

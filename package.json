@@ -30,6 +30,7 @@
             "packages/user/Mining/ui",
             "packages/user/Profiles/ui",
             "packages/user/Forum/ui",
+            "packages/user/PsiTube/ui",
             "packages/user/Chat/ui",
             "packages/user/Www/ui",
             "packages/user/Cli/ui",
@@ -150,6 +151,9 @@
     "dependenciesMeta": {
         "@trivago/prettier-plugin-sort-imports@5.2.2": {
             "unplugged": true
+        },
+        "mp4box@2.6.0": {
+            "built": false
         },
         "prettier-plugin-tailwindcss@0.5.14": {
             "unplugged": true
