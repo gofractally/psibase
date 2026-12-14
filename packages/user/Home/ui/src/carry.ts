@@ -237,8 +237,14 @@ export const carrier = (deps: {
     tell(page: PageId, message: object): void;
     /** Who the dock is signed in as. */
     who(): string | null;
-    /** Who a PAGE is told is signed in, where that is not `who` (a role in use: the role account, never the person). */
-    shownTo?(): string | null;
+    /**
+     * Who the PAGE of `app` is told is signed in, where that is not `who` (a role in use: an ordinary app the role
+     * account, never the person; an auth service of the stack as roles-core.ts `shownAccount` says). A promise: the
+     * page is answered when it is known.
+     */
+    shownTo?(app: string): string | null | Promise<string | null>;
+    /** Whether `account` is one a page is told in place of the person (an account of the role stack in use). */
+    onStack?(account: string): boolean;
     /** The supervisor asks for `asked.app`'s approval page to be put on top. */
     present(asked: Asked): void;
     /** That request is decided: its page comes down. */
@@ -303,9 +309,8 @@ export const carrier = (deps: {
      * the page (`shownTo`): such a host runs for the person the dock is signed in as, and is not "another account".
      */
     const entered = (told: string | undefined): string | undefined => {
-        const role = deps.shownTo?.();
         const person = deps.who();
-        return told !== undefined && role && person && role !== person && told === role ? person : told;
+        return told !== undefined && person && told !== person && deps.onStack?.(told) ? person : told;
     };
     /** The dock's requests for a send in a role that wait for the frame's answer (`roles`). */
     const roling = new Map<number, { resolve(value: unknown): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>();
@@ -435,9 +440,15 @@ export const carrier = (deps: {
             // The dock's own answers: who is signed in here, for every app.
             if ((m.action === "session" || m.action === "accounts") && typeof m.id === "number") {
                 // (WHO A PAGE IS TOLD the dock is signed in as: in a role, the role account and never the person. `shownTo`.)
-                const user = (deps.shownTo ?? deps.who)();
-                const payload = m.action === "session" ? { kind: "session", id: m.id, user, accounts: user ? [user] : [] } : { kind: "accounts", id: m.id, accounts: user ? [user] : [] };
-                deps.tell(page, { type: MESSAGE, channel: m.channel, payload });
+                const { action, id, channel } = m;
+                const answer = (user: string | null) => {
+                    const payload = action === "session" ? { kind: "session", id, user, accounts: user ? [user] : [] } : { kind: "accounts", id, accounts: user ? [user] : [] };
+                    deps.tell(page, { type: MESSAGE, channel, payload });
+                };
+                // (At once where it is known; a role stack not confirmed yet: when it is, and nothing until then.)
+                const said = deps.shownTo ? deps.shownTo(app) : deps.who();
+                if (said instanceof Promise) void said.then(answer);
+                else answer(said);
                 return true;
             }
             if (!CARRIED.has(m.action) && !(terminal && CARRIED_FOR_TERMINAL.has(m.action))) return true;

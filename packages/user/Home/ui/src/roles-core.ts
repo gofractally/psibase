@@ -197,6 +197,17 @@ export const keptPath = (text: string | null): Entered[] => {
     }
 };
 
+/**
+ * WHO THE PAGE OF `app` IS TOLD IS SIGNED IN, by the dock's own answer to its page (`session`, `accounts`): the same
+ * account its plugin is told (`roleWordFor`). The auth service of the first account entered, and the person's own, are
+ * told the PERSON; a deeper rung's service the rung below; any other app the account in use. UNDEFINED: not known yet
+ * (the stack is not confirmed): the page is answered when it is, never with a guess.
+ */
+export const shownAccount = (person: string | null, stack: readonly string[], confirmed: boolean, auth: readonly string[], app: string): string | null | undefined => {
+    const word = roleWordFor(person, stack, confirmed, auth, app);
+    return word.role === "none" ? person : word.role === "role" ? word.as : undefined;
+};
+
 /** What an app is in the stack in use: not in a role; not known yet; or in one, told `as`, with `rungs` rungs to unwind for what it sends. */
 export type RoleWord = { role: "none" | "unknown" } | { role: "role"; as: string; rungs: number };
 /**

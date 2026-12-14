@@ -48,7 +48,7 @@
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { type Carried, accountControl, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore } from "./arrive";
-import { type Entered, type Relay, keptPath, roleWordFor, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
+import { type Entered, type Relay, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
 import { type Action, type Role, REGISTRY_APP, connectRoles, connectRolesSend, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { introLink } from "./intro-link";
@@ -2077,6 +2077,28 @@ const keepRole = () => {
  */
 let roleAuth: string[] = [];
 let roleConfirmed = false;
+/** Pages waiting to be told who is signed in until the stack is confirmed (`shownTo`). */
+const roleWaiters: (() => void)[] = [];
+const confirmedRole = () => {
+    roleConfirmed = true;
+    for (const go of roleWaiters.splice(0)) go();
+};
+/**
+ * WHO THE PAGE OF `app` IS TOLD IS SIGNED IN (roles-core.ts `shownAccount`): answered when the stack in use is
+ * confirmed, never with a guess (a rung's own auth service is told another account than an ordinary app is).
+ */
+/** Runs `go` when the stack in use is confirmed: now, where it is (or none is in use). */
+const whenRoleKnown = (go: () => void): void => (!who || !rolePath.length || roleConfirmed ? go() : void roleWaiters.push(() => whenRoleKnown(go)));
+/** What the dock's hello tells the page of `app` of who is signed in: the account `shownTo` says, with the level where that is the account in use. */
+const pageSession = (app: string): { account: string | null; level?: string } => {
+    const told = shownAccount(who, rolePath.map((step) => step.account), roleConfirmed, roleAuth, app) ?? null;
+    const said = appSession(who, rolePath);
+    return told === said.account ? said : { account: told };
+};
+const shownTo = (app: string): string | null | Promise<string | null> => {
+    const told = shownAccount(who, rolePath.map((step) => step.account), roleConfirmed, roleAuth, app);
+    return told !== undefined ? told : new Promise<void>((go) => roleWaiters.push(go)).then(() => shownTo(app));
+};
 /**
  * THE SUPERVISOR'S FRAME IS TOLD THE ROLE IN USE (roles-hooks.ts `tellRole`). It reads each rung's auth service from
  * the chain and asks each the level now; a stack it does not confirm is LEFT, with everything, and Home says so in
@@ -2095,7 +2117,7 @@ const sayRole = async (): Promise<void> => {
     if (!same()) return;
     if (typeof told !== "string" || !stack.length) {
         roleAuth = typeof told === "string" ? [] : told;
-        roleConfirmed = true;
+        confirmedRole();
         return;
     }
     console.debug(`dock: the role was not confirmed: ${told}`);
@@ -2106,7 +2128,7 @@ const sayRole = async (): Promise<void> => {
     roleAuth = [];
     keepRole();
     await tellRole([]).catch(() => undefined);
-    roleConfirmed = true;
+    confirmedRole();
 };
 const roleChanged = () => {
     const front = active;
@@ -2752,7 +2774,8 @@ window.addEventListener("message", (event: MessageEvent) => {
             $("ask-body").querySelector(".waiting")?.remove();
             const shown = shownNow(page);
             front.greeted(page.id, shown);
-            page.frame.contentWindow?.postMessage({ dock: 1, type: "hello", supervisor: true, ...appSession(who, rolePath), carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme, shown }, originOf(app, here));
+            // (WHO IS SIGNED IN is said by app, `pageSession`, and only once the stack in use is confirmed.)
+            whenRoleKnown(() => page.frame.contentWindow?.postMessage({ dock: 1, type: "hello", supervisor: true, ...pageSession(app), carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme, shown: shownNow(page) }, originOf(app, here)));
             drawAsking();
         }
         return;
@@ -2819,7 +2842,8 @@ window.addEventListener("message", (event: MessageEvent) => {
             // (SHOWN OR NOT: a page loaded in the back, or under a hidden tab, starts knowing it; `tellShown` says every change.)
             const shown = shownNow(page);
             front.greeted(page.id, shown);
-            tell(app, { type: "hello", ...helloTo(who, !!carry), ...appSession(who, rolePath), carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme, shown });
+            // (WHO IS SIGNED IN is said by app, `pageSession`, and only once the stack in use is confirmed.)
+            whenRoleKnown(() => tell(app, { type: "hello", ...helloTo(who, !!carry), ...pageSession(app), carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme, shown: shownNow(page) }));
             return void keyboardTo(app);
         }
         case "waiting-sent": {
@@ -3816,6 +3840,9 @@ const start = (account_: string | null) => {
     // this page, is taken up again; the supervisor's frame confirms it or it is left: `sayRole`, below.)
     rolePath = account_ ? keptPath(sessionStorage.getItem(ROLE_KEY(account_))) : [];
     roleAuth = [];
+    roleConfirmed = false;
+    // (Whoever waited to be told who is signed in looks again: `shownTo`, `whenRoleKnown`.)
+    for (const go of roleWaiters.splice(0)) go();
     roleRows = undefined;
     roleSaid = "";
     sessionAuth = undefined;
@@ -3847,7 +3874,8 @@ const start = (account_: string | null) => {
         },
         who: () => who,
         // (IN A ROLE a page is told the role account, never the person: roles-core.ts `appSession`.)
-        shownTo: () => appSession(who, rolePath).account,
+        shownTo: shownTo,
+        onStack: (account) => rolePath.some((step) => step.account === account),
         present: (asked) => ask(asked),
         dismiss: (app, request) => {
             if (asking && asking.app === app && asking.request === request) endAsking(false);

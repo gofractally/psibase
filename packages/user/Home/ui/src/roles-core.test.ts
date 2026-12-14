@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { type Entered, MAX_PATH, keptPath, roleWordFor, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
+import { type Entered, MAX_PATH, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
 import type { Action, Answer } from "./roles-hooks";
 import { story as roles } from "./roles-story";
 
@@ -127,6 +127,19 @@ describe("the Roles section and who pays", () => {
         expect(roleWordFor("alice", stack, true, auth, "union-vote")).toEqual({ role: "role", as: "larimerllc", rungs: 1 });
         expect(roleWordFor("alice", stack, true, auth, "auth-multi")).toEqual({ role: "none" });
         expect(roleWordFor("alice", stack, true, auth, "tokens")).toEqual({ role: "role", as: "tradeunion", rungs: 2 });
+    });
+    it("the dock's own answer to a page names the account its plugin is told", () => {
+        // THE FAULT THIS HOLDS: auth-multi's own page, loaded afresh in the role alice > larimerllc, told "larimerllc"
+        // by the dock's answer (every page was answered the account in use, whichever app it was).
+        expect(shownAccount("alice", ["larimerllc"], true, ["auth-sig", "auth-multi"], "auth-multi")).toBe("alice");
+        expect(shownAccount("alice", ["larimerllc"], true, ["auth-sig", "auth-multi"], "auth-sig")).toBe("alice");
+        expect(shownAccount("alice", ["larimerllc"], true, ["auth-sig", "auth-multi"], "tokens")).toBe("larimerllc");
+        expect(shownAccount("alice", ["larimerllc", "tradeunion"], true, ["auth-sig", "auth-multi", "union-vote"], "union-vote")).toBe("larimerllc");
+        // Not confirmed yet (a fresh load): no answer yet, neither the person nor the role.
+        expect(shownAccount("alice", ["larimerllc"], false, [], "auth-multi")).toBeUndefined();
+        expect(shownAccount("alice", ["larimerllc"], false, [], "tokens")).toBeUndefined();
+        expect(shownAccount("alice", [], false, [], "tokens")).toBe("alice");
+        expect(shownAccount(null, [], true, [], "tokens")).toBeNull();
     });
     it("a stack the frame has not confirmed yet sends nothing", () => {
         // THE FAULT THIS HOLDS: after a reload, a rung's own service judged before the rungs were read.
