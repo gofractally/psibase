@@ -1456,6 +1456,31 @@ fn a_signed_out_page_load_is_sent_to_the_entering_page_when_the_vaults_pages_are
         .get()?;
     chain.finish_block();
     assert!(load("/", "document").contains("sign-in"));
+
+    // An entering page kept in `sites` and stored with gzip (any account may store its pages so): it is there
+    // for every browser, so the question must take gzip too, or `sites` refuses it (406) and it is judged absent.
+    sites::Wrapper::push_from(&chain, vault)
+        .storeSys(
+            "/enter.html".into(),
+            "text/html".into(),
+            Some("gzip".into()),
+            b"(bytes stored as gzip)".to_vec().into(),
+        )
+        .get()?;
+    chain.finish_block();
+    assert_eq!(
+        ask(
+            &chain,
+            "vault",
+            "HEAD",
+            "/enter.html",
+            &[("Accept-Encoding", "br")]
+        )
+        .status,
+        406,
+        "`sites` refuses a gzip row to a request that takes Brotli only"
+    );
+    assert_eq!(load("/", "document"), "/common/enter?path=/");
     Ok(())
 }
 
