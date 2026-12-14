@@ -2073,6 +2073,75 @@ TEST_CASE("x-signup: on a node with no chain a visitor is sent to the admin page
          HttpStatus::unauthorized);
 }
 
+TEST_CASE("x-admin login: the admin's cookie counts only on a request of the admin page's own")
+{
+   // What a browser says of where a request came from: Sec-Fetch-Site, and
+   // an Origin on some requests. The admin's cookie is sent by the browser
+   // with what a page of ANY host of this network asks of the admin host
+   // (they are one site to it).
+   DefaultTestChain chain{DefaultTestChain::defaultPackages(), false, {}, true, false};
+   Fixture          f(chain);
+   f.setPassword(password);
+   REQUIRE(cookieOf(f.enroll()).size() == 43);
+   auto [made, session] = f.vaultSignIn(secretOf(0x41));
+   REQUIRE(made == "made");
+   const HttpHeader mine = cookie(session);
+   using Headers         = std::vector<HttpHeader>;
+
+   struct From
+   {
+      std::string site;
+      std::string origin;
+   };
+   // (The fault: the cookie honoured for a request that another host's
+   // page caused: a plain GET was taken from anywhere, and GET /admin_login
+   // made and recorded a chain token for it.)
+   for (std::string target :
+        {"/config", "/native/admin/keys", "/admin_login", "/vault", "/admin_accounts"})
+      for (const auto& from : {From{"same-site", "https://x-ipfs.psibase.io"},
+                               From{"same-site", ""},
+                               From{"cross-site", "https://elsewhere.example"},
+                               From{"same-origin", "https://x-ipfs.psibase.io"}})
+      {
+         INFO(target << " from " << from.site << " " << from.origin);
+         Headers headers{remote, mine, {"Sec-Fetch-Site", from.site}};
+         if (!from.origin.empty())
+            headers.push_back({"Origin", from.origin});
+         auto reply = f.send("GET", target, "", headers);
+         CHECK(reply.status == HttpStatus::unauthorized);
+         CHECK(text(reply).find("access_token") == std::string::npos);
+      }
+   // An address typed, or a bookmark: no page asked. It opens a page, and
+   // is nobody's request for what only an admin reads.
+   CHECK(f.send("GET", "/config", "",
+                {remote, mine, {"Sec-Fetch-Site", "none"}, {"Sec-Fetch-Mode", "navigate"},
+                 {"Sec-Fetch-Dest", "document"}})
+             .status == HttpStatus::unauthorized);
+   // A caller that says nothing of where it is from (no browser): the
+   // cookie alone is nothing; with the admin host's own origin it counts.
+   CHECK(f.send("GET", "/config", "", {remote, mine}).status == HttpStatus::unauthorized);
+   CHECK(f.send("GET", "/config", "", {remote, mine, {"Origin", ownOrigin}}).status ==
+         HttpStatus::ok);
+
+   // The admin page's own requests are served
+   const Headers own{remote, mine, {"Sec-Fetch-Site", "same-origin"}};
+   CHECK(f.send("GET", "/config", "", own).status == HttpStatus::ok);
+   CHECK(f.send("GET", "/vault", "", own).status == HttpStatus::ok);
+   CHECK(f.send("GET", "/native/admin/keys", "", own).status != HttpStatus::unauthorized);
+
+   // THE CHAIN TOKEN IS ASKED FOR BY A POST: making and recording one is
+   // not what a GET does, whoever sends it.
+   CHECK(f.send("GET", "/admin_login", "", own).status == HttpStatus::methodNotAllowed);
+   auto issued = f.send("POST", "/admin_login", "",
+                        {remote, mine, {"Sec-Fetch-Site", "same-origin"}, {"Origin", ownOrigin}});
+   REQUIRE(issued.status == HttpStatus::ok);
+   CHECK(as<ChainLogin>(issued).expires.has_value());
+   CHECK(f.send("POST", "/admin_login", "",
+                {remote, mine, {"Sec-Fetch-Site", "same-site"},
+                 {"Origin", "https://x-ipfs.psibase.io"}})
+             .status == HttpStatus::unauthorized);
+}
+
 // ------------------------------------------------------------ the node's vault
 
 TEST_CASE("node vault: the request and the reply are packed as the vault module packs them")
