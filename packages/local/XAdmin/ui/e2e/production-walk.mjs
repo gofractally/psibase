@@ -14,6 +14,8 @@
 //                  directory and goes with it
 //   PACKAGE_SET    prod (ProdDefault, the default) or dev (DevDefault)
 //   PSINODE_BIN    the node to start (default the build's psinode-rs)
+//   PSINODE_ARGS   more options for the node, which are then in the hand-off's
+//                  command line (a person's start has none)
 //   KEEP_RUNNING=1 leave the node running at the end and write the hand-off
 //                  beside the chain directory (<chain-dir>.handoff.json);
 //                  default: the node is stopped by its PID and the chain
@@ -205,7 +207,13 @@ export const setSecret = async (label, value) => {
         await W.page.fill('[data-testid="secret-name"]', label);
         await W.page.fill('[data-testid="secret-value"]', value);
         await W.page.click('[data-testid="secret-save"]');
-        await W.page.waitForSelector(`[data-testid="secret-state-${label}"]:has-text("Set")`, { timeout: T });
+        await W.page.waitForSelector('[data-testid="secret-said"]', { timeout: T });
+        const said = (await W.page.locator('[data-testid="secret-said"]').innerText()).trim();
+        if (said !== `${label} is set.`) {
+            await W.page.keyboard.press("Escape");
+            throw new Error(`the page said: ${said}`);
+        }
+        await W.page.waitForSelector(`[data-testid="secret-state-${label}"]:text-is("Set")`, { timeout: T });
     });
     const view = await vaultView();
     expect(view.secrets.includes(label), `${label} is not among the vault's secrets: ${JSON.stringify(view.secrets)}`);
@@ -333,7 +341,7 @@ export const partOne = async (options = {}) => {
     // THE COMMAND LINE A PERSON STARTS A NODE WITH. No --insecure-test-mode,
     // no --key, no --producer (the admin page names the producer); the one-time
     // password is in the environment and nowhere else.
-    W.commandLine = [node, chainDir, "--host", host, "--listen", `https://127.0.0.1:${W.port}`, "--listen", W.socket, "--tls-cert", tls.cert, "--tls-key", tls.key];
+    W.commandLine = [node, chainDir, "--host", host, "--listen", `https://127.0.0.1:${W.port}`, "--listen", W.socket, "--tls-cert", tls.cert, "--tls-key", tls.key, ...(options.extraArgs ?? [])];
     W.env = { ...process.env, PSIBASE_ADMIN_ENROLL_PASSWORD: password, PSINODE_RS_PREFIX: build };
     delete W.env.PSINODE_DEV_VAULT_SECRET;
     await startNode();
@@ -441,7 +449,7 @@ export const partOne = async (options = {}) => {
         let said = "";
         for (let i = 0; i < 40 && !said.includes(blockKeyHex); i += 1) {
             const reply = await ask(`producers.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: "{ producers { name auth { service rawData } } }" });
-            said = reply.text.toLowerCase();
+            said = `${reply.status} ${reply.text}`.toLowerCase();
             if (!said.includes(blockKeyHex)) await pause(500);
         }
         // (The faults: a chain booted with no block key, which on the Development set was the rule; a key made in the browser.)
@@ -455,7 +463,11 @@ export const partOne = async (options = {}) => {
         const config = fs.existsSync(path.join(chainDir, "config")) ? fs.readFileSync(path.join(chainDir, "config"), "utf8") : "";
         expect(!/^\s*key\s*=/m.test(config), "the node's config file has a key in it");
         // And blocks are produced
-        const head = async () => JSON.parse((await ask(host, "/common/tapos/head", { headers: { Accept: "application/json" } })).text).refBlockIndex;
+        const head = async () => {
+            const reply = await ask(`producers.${host}`, "/common/tapos/head", { headers: { Accept: "application/json" } });
+            expect(reply.status === 200, `the chain's head: ${reply.status} ${reply.text.slice(0, 120)}`);
+            return JSON.parse(reply.text).refBlockIndex;
+        };
         const first = await head();
         await pause(2500);
         expect((await head()) !== first, "no block was produced in 2.5 s");
@@ -463,11 +475,14 @@ export const partOne = async (options = {}) => {
 
     await step("a transaction as root with no signature is refused", async () => {
         // (The fault: producers with no key, whose authority anybody has.)
-        const refused = cliRefused(["create", "walkacct1213"]);
+        const refused = cliRefused(["create", "walkacct"]);
         expect(refused !== undefined, "an unsigned `psibase create` (sent as root) was accepted");
-        console.log(`     the node said: ${refused.split("\n").slice(-2).join(" ").slice(0, 200)}`);
-        const made = await ask(host, "/common/tapos/head", { headers: { Accept: "application/json" } });
-        same(made.status, 200, "the chain still answers");
+        // The refusal is the chain's, about the authority: not the command's own complaint about how it was called
+        expect(!/For more information|Usage:|error sending request|certificate/i.test(refused), `the command did not reach the chain: ${refused.slice(0, 300)}`);
+        console.log(`     the chain said: ${refused.split("\n").filter(Boolean).slice(-2).join(" ").slice(0, 240)}`);
+        // And the account was not made
+        const made = await ask(`accounts.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: '{ getAccount(accountName: "walkacct") { accountNum } }' });
+        expect(made.status === 200 && /"getAccount":\s*null/.test(made.text), `the account after the refusal: ${made.status} ${made.text.slice(0, 200)}`);
     });
 
     await step("a service secret is set with one touch, is listed by name, and its value is nowhere the page can read", async () => {
@@ -502,8 +517,10 @@ export const partOne = async (options = {}) => {
         if ((await W.page.locator('[data-testid="signup-dev-provider"]').getAttribute("aria-checked")) !== "true") await W.page.click('[data-testid="signup-dev-provider"]');
         await W.page.click('[data-testid="signup-save"]');
         await W.page.waitForSelector('[data-testid="signup-said"]:has-text("Saved.")', { timeout: T });
-        const config = JSON.parse((await pageGet(`https://x-signup.${host}:${W.port}/config`).catch(() => ({ text: "{}" }))).text || "{}");
-        W.inviter = config.inviter;
+        // What a visitor is told: the account that will invite, and that nothing is open yet
+        const status = JSON.parse((await ask(`x-signup.${host}`, "/status", { headers: { Accept: "application/json" } })).text);
+        W.inviter = status.inviter;
+        expect(status.providers.some((p) => p.name === "dev"), `the development provider is not offered: ${JSON.stringify(status.providers)}`);
     });
 
     // SIGN-UP IS NOT OPENED ON THE CHAIN HERE. The sign-up account has to be
@@ -582,7 +599,7 @@ const main = async () => {
     const keep = process.env.KEEP_RUNNING === "1";
     let handoff;
     try {
-        handoff = await partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: process.env.PACKAGE_SET ?? "prod", node: process.env.PSINODE_BIN || undefined });
+        handoff = await partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: process.env.PACKAGE_SET ?? "prod", node: process.env.PSINODE_BIN || undefined, extraArgs: (process.env.PSINODE_ARGS ?? "").split(" ").filter(Boolean) });
         console.log(JSON.stringify(handoff, null, 2));
         if (keep) {
             const file = `${W.chainDir}.handoff.json`;
