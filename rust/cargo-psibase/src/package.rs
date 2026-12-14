@@ -950,20 +950,6 @@ mod tests {
     }
     use super::*;
 
-    // A site in Files needs the package Ipfs, except in the package that
-    // carries the file store itself, which cannot depend on itself.
-    #[test]
-    fn a_site_in_files_needs_the_file_store_which_is_the_one_package_that_needs_no_such_line() {
-        let app = psibase::account!("app");
-        let ipfs = psibase::account!("ipfs");
-        assert!(lacks_the_file_store(true, [app].into_iter(), false));
-        assert!(!lacks_the_file_store(true, [app].into_iter(), true));
-        assert!(!lacks_the_file_store(false, [app].into_iter(), false));
-        // The file store's own package: its site is kept in its own files.
-        assert!(!lacks_the_file_store(true, [ipfs].into_iter(), false));
-        assert!(!lacks_the_file_store(true, [app, ipfs].into_iter(), false));
-    }
-
     #[test]
     fn a_service_says_where_its_site_is_kept_and_sites_is_what_it_gets_by_saying_nothing() {
         let meta = |value| serde_json::from_value::<PsibaseMetadata>(value).unwrap();

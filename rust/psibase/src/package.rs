@@ -1989,16 +1989,128 @@ mod order_tests {
         assert!(packages_needed_by("Nothing", &d).is_empty());
     }
 
+    /// A package as the installer reads it: `files` are the archive's
+    /// entries besides meta.json (`service/<account>.wasm`,
+    /// `data/<account>/…`, `site/<account>/…`).
+    fn packaged(
+        name: &str,
+        depends: &[&str],
+        accounts: &[&str],
+        files: &[&str],
+    ) -> PackagedService<std::io::Cursor<Vec<u8>>> {
+        use std::io::Write;
+        let accounts: Vec<AccountNumber> = accounts
+            .iter()
+            .map(|a| AccountNumber::from_str(a).unwrap())
+            .collect();
+        let meta = Meta {
+            name: name.to_string(),
+            version: "1.0.0".to_string(),
+            scope: "network".to_string(),
+            description: name.to_string(),
+            depends: depends
+                .iter()
+                .map(|d| PackageRef {
+                    name: d.to_string(),
+                    version: "*".to_string(),
+                })
+                .collect(),
+            accounts: accounts.clone(),
+            services: Vec::new(),
+            exports: Vec::new(),
+        };
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        out.start_file("meta.json", options).unwrap();
+        out.write_all(psio::to_ijson(&meta).as_bytes()).unwrap();
+        for file in files {
+            out.start_file(*file, options).unwrap();
+            out.write_all(b"x").unwrap();
+        }
+        PackagedService::new(std::io::Cursor::new(out.finish().unwrap().into_inner())).unwrap()
+    }
+
+    fn checked(
+        packages: Vec<PackagedService<std::io::Cursor<Vec<u8>>>>,
+    ) -> Result<(), anyhow::Error> {
+        let mut packages = packages;
+        validate_dependencies(&mut packages, &SchemaMap::new())
+    }
+
+    fn the_two_stores() -> Vec<PackagedService<std::io::Cursor<Vec<u8>>>> {
+        vec![
+            packaged("Sites", &[], &["sites"], &["service/sites.wasm"]),
+            // The file store keeps its own site in its own files and
+            // cannot name itself as a dependency.
+            packaged(
+                "Ipfs",
+                &[],
+                &["ipfs"],
+                &["service/ipfs.wasm", "site/ipfs/index.html"],
+            ),
+        ]
+    }
+
+    // THROUGH THE INSTALLER (the check every boot runs): an account's
+    // site is in one of the two stores, never both.
     #[test]
-    fn an_account_with_files_for_both_stores_is_found() {
-        let (a, b, c) = (
-            AccountNumber::from(1u64),
-            AccountNumber::from(2u64),
-            AccountNumber::from(3u64),
+    fn a_package_with_one_accounts_files_for_both_stores_is_refused() {
+        let with = |files: &[&str]| {
+            let mut all = the_two_stores();
+            all.push(packaged(
+                "App",
+                &["Sites", "Ipfs"],
+                &["app", "other"],
+                files,
+            ));
+            checked(all)
+        };
+        // One account in each store: fine.
+        with(&["data/other/index.html", "site/app/index.html"]).unwrap();
+        with(&["data/app/index.html", "data/app/a.js"]).unwrap();
+        with(&["site/app/index.html", "site/other/index.html"]).unwrap();
+        // The same account in both.
+        let error = with(&[
+            "data/other/index.html",
+            "data/app/a.js",
+            "site/app/index.html",
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("App: the account app has files for `sites`"),
+            "{error}"
         );
-        assert_eq!(account_in_both(&[a, b], &[c]), None);
-        assert_eq!(account_in_both(&[], &[a]), None);
-        assert_eq!(account_in_both(&[a, b, b], &[c, b]), Some(b));
+    }
+
+    // THROUGH THE INSTALLER: a site kept in Files needs the package that
+    // carries the file store; that package itself does not.
+    #[test]
+    fn a_site_in_files_needs_the_file_store_named_which_the_file_store_itself_does_not() {
+        // The file store alone, with its own site.
+        checked(the_two_stores()).unwrap();
+        let with = |depends: &[&str]| {
+            let mut all = the_two_stores();
+            all.push(packaged("App", depends, &["app"], &["site/app/index.html"]));
+            checked(all)
+        };
+        with(&["Ipfs"]).unwrap();
+        let error = with(&["Sites"]).unwrap_err().to_string();
+        assert_eq!(error, "The package App uses Ipfs but does not depend on it");
+        // No file store in the set at all.
+        let error = checked(vec![packaged(
+            "App",
+            &[],
+            &["app"],
+            &["site/app/index.html"],
+        )])
+        .unwrap_err()
+        .to_string();
+        assert_eq!(
+            error,
+            "The account ipfs required by App is not defined by any package"
+        );
     }
 
     // A chain that was upgraded: SetCode and AuthNone are installed with
