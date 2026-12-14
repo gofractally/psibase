@@ -329,6 +329,15 @@ namespace
       std::uint32_t expires;
       PSIO_REFLECT(IssuedToken, token, expires)
    };
+   // GET /boot
+   struct BootSaid
+   {
+      bool          chain    = false;
+      bool          finished = false;
+      std::uint32_t left     = 0;
+      PSIO_REFLECT(BootSaid, chain, finished, left)
+   };
+
    struct ChainLogin
    {
       std::string                  access_token;
@@ -2432,18 +2441,11 @@ TEST_CASE("x-admin: where the chain's boot stands is the node's to say")
 {
    // GET /boot: what a page that was loaded again, or that lost an answer
    // while it booted a chain, goes by.
-   struct Boot
-   {
-      bool          chain    = false;
-      bool          finished = false;
-      std::uint32_t left     = 0;
-      PSIO_REFLECT(Boot, chain, finished, left)
-   };
    SECTION("a node with no chain")
    {
       Fixture f;
       f.start(password);
-      auto boot = as<Boot>(f.send("GET", "/boot"));
+      auto boot = as<BootSaid>(f.send("GET", "/boot"));
       CHECK(!boot.chain);
       CHECK(!boot.finished);
       CHECK(boot.left == 0);
@@ -2455,7 +2457,7 @@ TEST_CASE("x-admin: where the chain's boot stands is the node's to say")
    {
       DefaultTestChain chain;
       Fixture          f(chain);
-      auto             boot = as<Boot>(f.send("GET", "/boot"));
+      auto             boot = as<BootSaid>(f.send("GET", "/boot"));
       // (The fault: a chain that is whole said to be part-way, or the other
       // way round: the page then sends its operator to start again, or
       // shows a chain that takes nothing as ready.)
