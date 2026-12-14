@@ -15,8 +15,9 @@
 //             them the script says which is missing and does not start
 //             (chain-cli.mjs has their defaults)
 //   BOOT_KEY  the private key file of the producer's account, on a chain
-//             whose producer signs; its block-signing key is found in
-//             CHAIN_DIR (chain-cli.mjs: what the command line sends is
+//             booted with a key: it signs what is the producers' too. The
+//             chain's block-signing key is found in CHAIN_DIR and signs
+//             nothing here (chain-cli.mjs: what the command line sends is
 //             signed, and BOOT_BLOCK_KEY)
 //   SHOTS     where screenshots go (default /tmp/tokens-shots)
 //   HISTORY_N how many extra transfers are made so that History has a
