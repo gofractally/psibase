@@ -336,13 +336,15 @@ not by the node:
 | `categories`, `featured`, `apps`, `app(account)`, `rating`, `reviews`, `preAdded` | yes: the same to everybody |
 | `/listing/<app>/icon`, `/banner`, `/shot/<n>` | yes |
 | `myApps`, `myCards` (the asker's apps) | an error, in words: "sign in to see your apps" |
+| `myAppsStamp(account)` (when a named account's list last changed) | an error, in words |
 | `app(account) { mine myReview }`, `myReview(app)` | `false` and none, whoever has the app or reviewed it |
 | `add`, `remove`, `review` | they are transactions: an account signs them |
 
-`myAppsStamp(account)` is as it was: the number of the block in which a
-NAMED account's list last changed, to anybody who names the account (it
-says when, never what; `query-service/src/lib.rs` has the reasons). With
-the store public, "anybody" now includes somebody who is not signed in.
+`myAppsStamp(account)` (the number of the block in which a NAMED
+account's list last changed; it says when, never what) was answered to
+anybody, with or without a session. It is now answered to anybody WHO IS
+SIGNED IN and refused to nobody ("sign in to ask when an account's apps
+changed"): with the store public, "anybody" would have been the world.
 
 **Who pays.** A request nobody is signed in for is the app's own: the
 node counts each one against the account of the host it was sent to

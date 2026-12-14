@@ -1295,8 +1295,10 @@ fn building(chain: &Chain) -> u64 {
 /// `myAppsStamp(account)`: the number of the block in which the list the
 /// account sees last changed: by its own act (it added an app, removed one,
 /// hid a pre-added one or took it back) or because the apps everybody has
-/// were set anew (`setPreAdded`). Anybody may ask, signed in or
-/// not, of any account: a block number says nothing of WHICH apps (a hash
+/// were set anew (`setPreAdded`). Anybody WHO IS SIGNED IN may ask, of any
+/// account (nobody is refused: the store is a public app, and when an
+/// account changed its apps is not for somebody who is no account): a
+/// block number says nothing of WHICH apps (a hash
 /// of the list would let anybody test a guess of it). A page that kept the
 /// list asks this one number to know whether what it kept is still so
 /// (gofractally/psibase#2315). Answered from the events the changes emit
@@ -1312,15 +1314,23 @@ fn anybody_reads_the_block_of_an_accounts_last_change_to_its_apps_and_nothing_el
     assert_eq!(list(&chain, todo, "/site", "To do", "productivity"), "");
     chain.finish_block();
 
-    // With NO session, and with somebody else's.
+    // With the account's own session and with somebody else's: the same. With NO session: refused, in words.
     let stamp = |of: &str| {
         let query = format!("query {{ myAppsStamp(account: \"{of}\") }}");
-        let reply = ask(&chain, None, &query);
+        let reply = ask(&chain, Some(alice), &query);
         assert!(reply.get("errors").is_none(), "{reply}");
         let got = reply["data"]["myAppsStamp"].as_u64().unwrap();
         assert_eq!(
             ask(&chain, Some(bob), &query)["data"]["myAppsStamp"].as_u64(),
             Some(got)
+        );
+        let nobody = ask(&chain, None, &query);
+        assert!(
+            nobody["errors"][0]["message"]
+                .as_str()
+                .is_some_and(|said| said.contains("sign in"))
+                && nobody["data"]["myAppsStamp"].is_null(),
+            "{of}, asked by nobody: {nobody}"
         );
         got
     };
@@ -1377,7 +1387,7 @@ fn anybody_reads_the_block_of_an_accounts_last_change_to_its_apps_and_nothing_el
     // A name that is no account name is refused in words.
     assert!(ask(
         &chain,
-        None,
+        Some(alice),
         "query { myAppsStamp(account: \"Not A Name\") }"
     )["errors"][0]["message"]
         .as_str()
