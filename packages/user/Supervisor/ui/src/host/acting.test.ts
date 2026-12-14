@@ -89,6 +89,8 @@ describe("who a legacy plugin is answered is signed in, while a role is in use",
     });
     it("the supervisor's own reads keep meaning the person: who signs, whose token, whose session", () => {
         expect(legacySaid("supervisor", told, "api", "get-current-user")).toEqual({ do: "run" });
+        // (The host's own plugins pick whose token a plugin's query bears: the person's, in a role too.)
+        expect(legacySaid("host", told, "api", "get-current-user")).toEqual({ do: "run" });
     });
     it("no role for this call: the accounts plugin answers as ever", () => {
         expect(legacySaid("union-vote", undefined, "api", "get-current-user")).toEqual({ do: "run" });

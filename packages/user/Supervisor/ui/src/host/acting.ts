@@ -89,6 +89,8 @@ export const whereItGoes = (told: boolean, dock: boolean | undefined): "sign" | 
 /** How a host is named among the frame's hosts and among the shared workers: one for each (user, told). */
 export const hostKey = (user: string, told: string | undefined): string => (told ? `${user}>${told}` : user);
 
+/** The service of the host's own plugins (`host:common`, `host:auth`, …) on the call stack. */
+export const HOST_CALLER = "host";
 /** The name the supervisor's own calls carry on the host's call stack (supervisor.ts `supervisorCall`). */
 export const SUPERVISOR_CALLER = "supervisor";
 
@@ -112,6 +114,10 @@ export const legacySaid = (
     method: string,
 ): { do: "run" } | { do: "answer"; value: unknown } | { do: "refuse"; why: string } => {
     if (!told || caller === SUPERVISOR_CALLER) return { do: "run" };
+    // (THE HOST'S OWN PLUGINS, `host:*`: they carry a plugin's request to the node and pick WHOSE TOKEN it bears.
+    // Token, keys and consent stay the person's in a role, so they are answered as ever. Seen on a chain: answered
+    // the role account, a layer's own plugin's query went out with no token at all, "sign-in required".)
+    if (caller === HOST_CALLER) return { do: "run" };
     const no = (why: string) => ({ do: "refuse" as const, why });
     if (intf === "api" && method === "is-logged-in") return { do: "run" };
     // (`admin`: the accounts plugin itself answers only the network's own privileged plugins there, which keep the
