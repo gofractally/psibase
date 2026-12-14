@@ -8,7 +8,6 @@
 //! catch.
 
 use event_wire::Audience;
-use psibase::AccountNumber;
 use union_vote_client_plugin::api::events::MembersChanged;
 use union_vote_client_plugin::*;
 
@@ -21,7 +20,9 @@ const MEMBERS_CHANGED: u8 = 6;
 const TRADEUNION_CHANGED: &str = "0800BD1E40FAB5AC0D";
 
 fn n(text: &str) -> u64 {
-    AccountNumber::from_exact(text).unwrap().value
+    let number = psibase_names::account_number_from_str(text);
+    assert_eq!(psibase_names::account_number_to_string(number), text);
+    number
 }
 
 /// An event's body as a subscriber is sent it, from `service`, told to
@@ -40,7 +41,7 @@ fn body(service: &str, index: u8, data: &[u8], readers: &[&str]) -> Vec<u8> {
 /// The service's member-change data for `account`, as the service packs it.
 fn changed(account: &str) -> Vec<u8> {
     let data = psio::to_pssz(&MembersChangedData {
-        account: AccountNumber::from_exact(account).unwrap(),
+        account: n(account),
     });
     data
 }

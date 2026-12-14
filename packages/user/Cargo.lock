@@ -6080,12 +6080,13 @@ name = "union-vote-client-plugin"
 version = "0.29.0"
 dependencies = [
  "event-wire",
- "psibase",
  "psibase_broker",
  "psibase_client_plugin",
+ "psibase_names",
  "psio",
  "serde_json",
  "union-vote-client-api",
+ "wasmparser",
 ]
 
 [[package]]
