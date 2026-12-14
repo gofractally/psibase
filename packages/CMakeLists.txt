@@ -96,6 +96,8 @@ if(DEFINED IS_WASM)
     add_usr_cargo_psibase_test(Ipfs)
     # The app store: who is listed, adding and removing, its queries over HTTP.
     add_usr_cargo_psibase_test(AppStore)
+    # Union Vote (gofractally/psibase#2536): the service's own tests (UNBUILT by CMake so far).
+    add_usr_cargo_psibase_test(UnionVote)
     add_usr_cargo_psibase_test(Profiles)
     add_usr_cargo_psibase_test(Registry)
     add_usr_cargo_psibase_test(Subgroups)
