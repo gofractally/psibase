@@ -4,9 +4,11 @@
 // to this page and a CODE; the account's holder names the account here,
 // TYPES THE TERMINAL'S CODE, approves with its passkey, and the account's
 // SIGNING key (never its owner key) is handed to that terminal, sealed for
-// it alone; and with it the account's KEY ROOTS AND ITS APP-KEYS MASTER
-// (terminal-roots.ts), so that its apps work there: what reads everything
-// sealed to the account, which nothing takes back. The contract with the
+// it alone; and with it THE ACCOUNT'S VAULT SECRET (terminal-secret.ts: the
+// owner's ruling is that a terminal is trusted like a browser), so that its
+// apps work there: what reads everything sealed to the account and opens its
+// apps' data, which replacing the signing key does not take back. The
+// terminal's vault keeps it in memory only. The contract with the
 // terminal, and what this does and does not defend against, is the section
 // "Signing in to the terminal client through the browser" of
 // doc/src/specifications/app-architecture/client-plugins.md.

@@ -148,77 +148,88 @@ children, each with a KEM secret and a sealed box. `cross.json` and `bip32.json`
   owner key, the active key, any `V_S`, any settings key. M IS FOR DECRYPTION AND NOTHING ELSE: no key that signs
   comes from it (section 8).
 
-**The terminal** (his words: it "may get the two active and encryption roots... it can act the same as home
-without a login to browser per level"; in memory only; nothing on disk). CHOSEN BY THE COORDINATOR, CHANGEABLE
-(section 9A): the "encryption root" is M and the "active root" is the account's active key, which a terminal is
-already handed; the statement key is a third, named item.
+**The terminal.** THE OWNER'S RULING (2026-12-13, final): the terminal is handed **P, the passkey's secret for
+the account on the network, IN MEMORY ONLY AND NEVER EXPORTED**; "the terminal command line is assumed a trusted
+/ secure environment at least as secure as a browser". (Before the ruling the coordinator had chosen M with the
+two older roots; that hand-off, record version 2, is gone. There is one path.)
 Plainly:
 
-- M plus the active key is EQUAL to his "active and encryption roots" for decryption: every app's sealed messages
-  and files, and first contact.
-- It is LESS THAN HOME in a browser: no wallet seeds and no settings keys (both come from P). "Act the same as
-  home" holds for sealed messages and files; a terminal cannot read an app's node-stored settings or use a vault
-  wallet. The other answer is to hand it P: truly the same as Home, and a terminal's memory then holds the wallets.
-- A key that signs statements would be a THIRD, NAMED item of the hand-off, never something M quietly gives.
-  (Today's hand-off carries the `sig` root; it stays until signing is ruled.)
+- With P the terminal's vault is EQUAL TO HOME's in a browser for this account: every app's sealed messages and
+  files, first contact, every app's sealed data and settings (`P_S = K(P, 4, app)`, the settings key
+  `K(P_S, 6, app)`), and the wallets could be derived (the terminal has no operation that does).
+- NO KEY GOES TO AN APP (his words: "it gives no apps the key... the apps ask the cli supervisor (home) to sign
+  and home asks the cli vault to sign... keys never go to user uploaded wasms"). The layers: a view or a plugin
+  (wasm) asks THE CLI SUPERVISOR (clpsi: its broker stamps the app, `rust/clpsi/src/appkeys.rs` `supervised`
+  relays), the cli supervisor asks ITS VAULT PROCESS, and bytes come back: a box's secret, a signature, a public
+  key, sealed or opened data.
+- A key that signs statements is still a THIRD, NAMED item, not built (9A); `app-sign` is the app's child of the
+  `sig` root, which the vault now derives from P.
 
-The hand-off's payload is made in ONE place on each side (the vault's `cli-login` module that writes it, the
-terminal vault's `Handed` that reads it), so another ruling is a small change. clpsi's vault process holds M IN ITS
-MEMORY ONLY, derives per app, per call, for the app the broker stamps, and has no method that gives M, an extension
-or a private key out. EXPORT IS ALWAYS MASTER-LEVEL MATERIAL: nothing exports one app's extension.
+The hand-off's payload is made in ONE place on each side (`Vault/ui/src/cli-login/terminal-secret.ts` writes it,
+the terminal vault's `roots::Handed` reads it). clpsi's vault process holds P IN ITS MEMORY ONLY, derives per app,
+per call, for the app the broker stamps, and has no operation that gives P, M, an app's secret, a settings key, an
+extension or a private key out.
 
-THE EXPORT RULE (the review, 2026-12-13): WITH M HANDED TO THE TERMINAL, NO OPERATION RETURNS M, AN
-EXTENSION, A CHILD PRIVATE KEY OR THE FIRST-CONTACT SECRET. A child's private key with the public `Account` row
-gives the whole first-contact root (section 5), so the terminal's vault answers decapsulations and public keys
-and nothing else of them. WHAT HOLDS IT is first the construction: the answer types of the module carry
-public keys, shared secrets and signatures and have no member for a private key, and the vault process has ONE
-table of its operations (`vaultd.rs` `OPS`) which its dispatcher refuses everything outside of. WHAT THE TESTS
-ADD is the paths a fault could still carry a secret along, each seen failing with such a fault planted and the
-interface unchanged (`rust/clpsi/src/vaultd.rs`
-`no_answer_of_the_vault_process_carries_a_private_key_of_the_roots_or_of_the_master`; the module's
-`rust/psibase_vault/tests/roots.rs`): every operation OF THAT TABLE is asked (the test fails when an operation
-is in the table and not asked), with every kind of key an app can name, and every answer AND EVERY REFUSAL'S
-TEXT is searched for the named secrets (a root's private key, the app's key under a root, M, the app's
-extension, its plain or extended private key, a child's private key, the first-contact private key, the app's
-child of it). Faults caught: an error that formats what it was handed; `hold_roots` echoing its record; a
-refusal repeating the request; `has_roots` or `roots-held` carrying M; `app_pub` answering the private key or
-the extension in place of the public key (caught by comparing with the right public key); `app-sign` answering
-the key; a refusal naming the first-contact key; `hold_roots` writing a file in the home. What they do NOT
-show: that no log line, no panic text and no memory image holds a secret (the core-file limit is set to 0 by
-the vault process and the sign-in, held by a test; a debugger or root is not stopped).
+THE EXPORT RULE (the review, 2026-12-13; extended to P by the owner's ruling): NO OPERATION RETURNS P, M, AN
+APP'S SECRET, A SETTINGS KEY, AN EXTENSION, A CHILD PRIVATE KEY OR THE FIRST-CONTACT SECRET. A child's private
+key with the public `Account` row gives the whole first-contact root (section 5), so the terminal's vault
+answers decapsulations, public keys, signatures and an app's sealed or opened bytes, and nothing else of them.
+WHAT HOLDS IT is first the construction: the answer types of the module carry public keys, shared secrets,
+signatures and data and have no member for a private key, and the vault process has ONE table of its operations
+(`vaultd.rs` `OPS`) which its dispatcher refuses everything outside of. WHAT THE TESTS ADD is the paths a fault
+could still carry a secret along, each seen failing with such a fault planted and the interface unchanged:
+- `rust/clpsi/src/vaultd.rs` `no_answer_of_the_vault_process_carries_a_private_key_of_the_roots_or_of_the_master`:
+  every operation OF THAT TABLE is asked (an operation in the table and not asked fails it), and every answer AND
+  EVERY REFUSAL'S TEXT is searched for the named secrets: P, the app's secret, its settings key, a root's private
+  key, the app's key under a root, M, the app's extension, its plain or extended private key, a child's private
+  key, the first-contact private key, the app's child of it.
+- `the_accounts_key_roots_are_in_the_vault_processs_memory_and_in_no_file_of_the_home`: no file of the home
+  holds any of them, P among them.
+- `no_host_call_of_a_view_or_a_plugin_brings_a_key_of_the_account_into_its_wasm`: a view and a plugin make every
+  host call the cli supervisor answers from the vault, and everything they are delivered is searched for the same.
+- the module's `rust/psibase_vault/tests/roots.rs` and `tests/sealing.rs`.
+What they do NOT show: that no log line, no panic text and no memory image holds a secret (the core-file limit
+is set to 0 by the vault process and the sign-in, held by a test; a debugger or root is not stopped).
 
-**M HANDED TO THE TERMINAL, BUILT** (decided by the coordinator, changeable; the owner may choose P instead):
-- THE PAYLOAD, one place each side. The sealed sign-in record's `roots` has a third member, `master`: M's 32
-  bytes, hex (`Vault/ui/src/cli-login/terminal-roots.ts` makes it from P after the passkey's prompt, with the
-  two older roots; `rust/clpsi/src/handoff.rs` `Roots` and `rust/psibase_vault/src/roots.rs` `Handed` read it).
-  The generation is not carried (0; nothing stores one). REQUIRED ON BOTH SIDES: a page or a clpsi of before
-  does not sign a terminal in with the other, and says so; there is no half hand-off.
-- THE VAULT PROCESS holds M beside the two roots IN ITS MEMORY ONLY (wiped on `lock`, `roots-forget` and at its
-  end; no file, no form to store). A use of a key (`roots::Use`) names WHICH key with the plugin runtime's own
-  selector (kind, label, child); the APP is the broker's stamp, as before. `app-decap` answers a box's secret
-  under: the app's plain key under a label, a child of its extended key, the app's child of the first-contact
-  key, or (the older form) its child of the `enc` root; each derived for the call, used and wiped. `app-pub`
-  answers ONE PUBLIC KEY: the plain key's (33 bytes) or the extended key's (65). clpsi relays these and nothing
-  of another shape (`rust/clpsi/src/appkeys.rs`).
-- NO KEY OF M's SIGNS. `app-sign` is the app's child of the older `sig` root whatever is asked (9A is not built).
-- FIRST CONTACT IS INCLUDED: a terminal with M opens what was sealed to the account in apps it never opened.
-  That is what M means; withholding it would be pretence, since M makes it.
+**P HANDED TO THE TERMINAL, BUILT:**
+- THE PAYLOAD, one place each side. The sealed sign-in record (VERSION 3) has `secret`: P's 32 bytes, hex, and
+  no roots and no master. `rust/psibase_vault/src/roots.rs` derives `enc`, `sig` (`psibase_app_keys::root_private`)
+  and M (`Master::derive`, generation 0) from it: the functions `psibase_app_keys/vectors/cross.json` holds to the
+  browser's derivation, so they are the roots and the master version 2 carried (`tests/roots.rs` opens with them
+  what was sealed to keys made from P outside the vault).
+  REQUIRED ON BOTH SIDES: a page or a clpsi of another version does not sign a terminal in with the other, and
+  says so; there is no half hand-off.
+- THE VAULT PROCESS holds P and what it derived IN ITS MEMORY ONLY (wiped on `roots-forget`, which the sign-out
+  sends, and at its end; while LOCKED, in a box sealed to the lock's public key, in memory; no file, no form to
+  store). A restart of the vault process needs a new sign-in through the browser. A use of a key (`roots::Use`)
+  names WHICH key with the plugin runtime's own selector (kind, label, child); the APP is the broker's stamp.
+  `app-decap` answers a box's secret under: the app's plain key under a label, a child of its extended key, the
+  app's child of the first-contact key, or (the older form) its child of the `enc` root; each derived for the
+  call, used and wiped. `app-pub` answers ONE PUBLIC KEY: the plain key's (33 bytes) or the extended key's (65).
+- AN APP'S SEALED DATA (`rust/psibase_vault/src/sealing.rs`; host calls `app_seal(name, bytes)`,
+  `app_open(name, sealed)`): the browser vault's `session.ts`, byte for byte. Key `K(P_S, 6, app)`; AES-256-GCM;
+  bound text `psibase/vault/app-data/v1\n<chain hex>:<account>\n<app>\n<name>`; the sealed form is the pjson
+  `{"v":1,"alg":"A256GCM","nonce":"<24 hex>","data":"<hex>"}`; at most 256 KiB; names
+  `[a-z0-9][a-z0-9._-]{0,63}`. The app is the broker's stamp and never an argument; a request whose chain of
+  calls is not the app's own is refused (a plugin serving another app's view opens nothing of its own for it).
+  THE SHELL: clpsi's own shell is the terminal's dock, and like the web dock it may ask as `home` and as no
+  other app (`AppSealCall::of_the_shell`; `Supervisor/DOCK-APPS.md`, "An app's settings").
+- NO KEY OF M's SIGNS. `app-sign` is the app's child of the `sig` root whatever is asked (9A is not built).
+- FIRST CONTACT IS INCLUDED: the terminal opens what was sealed to the account in apps it never opened.
 - WHAT A TERMINAL DOES NOT DO: publish. `app_publish` answers "no vault here" (4) as before, and the account's
   own row is published from a browser. So a terminal opens what was sealed to keys the account ALREADY
   published, and first-contact boxes; an account that has only ever used a terminal has no published key. And
-  the ask stays browser-only (6C part 7).
-- WHAT M DOES NOT GIVE, checked against the code: wallets and an app's settings. A service's secret is
-  `V_S = K(V, 4, service)` with V = P, its sub-seeds and the settings key `K(V_S, 6, service)` come from it
-  (`Vault/ui/src/derive.ts`), and M = `K(P, 10, generation)` is one one-way step from P that leads to none of
-  them. So the consent sentence's last clause is true of both.
+  the ask stays browser-only (6C part 7). It has no wallet operation.
 - THE CONSENT SENTENCE on the browser's page (`cli-login/page.ts`), as built: "The terminal whose code you type
   will be able to act as <account> until you replace the account's signing key. It will also be able to read
   everything sealed to <account> on this network, in every app, including apps you have not opened yet: what
-  was sealed before today and what is sealed later. Replacing the signing key does not take that back. There
-  is no way yet to take this back. It does not get your wallets or your apps' settings."
+  was sealed before today and what is sealed later. It is handed your passkey's secret for <account>: while the
+  terminal's vault is unlocked it can open your apps' sealed data and settings, and your wallets could be
+  derived from that secret. Replacing the signing key does not take that back. The terminal's vault keeps that
+  secret in its memory only, never in a file: it is gone when that vault stops or you sign the terminal out."
 - THE APPROVAL IS BOUND TO THE TERMINAL (the review's blocker, 2026-12-13; BUILT). Before, the record was
   sealed to whatever key the link carried and nothing was compared before the passkey: a look-alike link, or a
-  local program that put its own key in the link, received M. Now: the terminal asks WHICH ACCOUNT first, and
+  local program that put its own key in the link, received what is handed (then M, now P). Now: the terminal asks WHICH ACCOUNT first, and
   shows a code made of ITS one-time key, the nonce, the port, the name its machine gives itself and that
   account (SHA-256 under the label `psibase cli-login v2`, 12 letters of a 31-letter alphabet without
   look-alikes, 59.45 bits, `XXXX-XXXX-XXXX`; the exact bytes and the vector are in the design page, "Signing in
@@ -227,7 +238,7 @@ the vault process and the sign-in, held by a test; a debugger or root is not sto
   that key only, and only when the two are equal. The page shows the machine's name as the terminal's own
   claim. The terminal takes no record for another account than the one it asked for. The page is served with
   `frame-ancestors 'none'` and itself shows nothing in a frame or when another page opened it; its button is
-  enabled only by its own script. The link and the record are VERSION 2; a page and a clpsi of different
+  enabled only by its own script. The link and the record are VERSION 3 (the code's label is unchanged); a page and a clpsi of different
   versions say so in words. Tests, each seen failing with the fault planted: a link with another key and the
   terminal's own code typed is refused (unit: the sealing without the comparison; the code leaving out the key,
   or the account; in a browser: the page and the sealing comparing no code, where the walk sees a passkey
