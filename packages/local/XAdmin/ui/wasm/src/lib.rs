@@ -37,11 +37,11 @@ impl Boot for XAdminPlugin {
         producer: String,
         js_packages: Vec<PackageContents>,
         block_signing_key: Option<Pem>,
-        tx_signing_key: Option<Pem>,
+        producer_account_key: Option<Pem>,
         compression_level: u32,
     ) -> Result<(Tx, Vec<(Tx, u32, u32)>, Vec<String>), String> {
         let initial_key = parse_public_key_pem(block_signing_key)?;
-        let tx_key = parse_public_key_pem(tx_signing_key)?;
+        let tx_key = parse_public_key_pem(producer_account_key)?;
 
         let mut ops = Vec::new();
         for s in js_packages {
@@ -83,9 +83,20 @@ impl Boot for XAdminPlugin {
         let expiration = TimePointSec::from_chrono_floor(far_ahead).unwrap();
         let prod = AccountNumber::from_exact(&producer).map_err(|e| e.to_string())?;
 
-        let (boot_transactions, groups) = create_boot_transactions(
+        // THE PRODUCER'S ACCOUNT IS HELD BY THE NODE: with a key given
+        // (the vault's `node.account.producer`), the account is left on
+        // auth-delegate, owned by the account `fndrkey`, which is on
+        // auth-sig with that key (`ProducerAccount::HeldByNode`). The
+        // person later moves the account to a key of their own with one
+        // transaction signed by that key. With no key: anybody acts as it
+        // (auth-any), a chain for tests.
+        let producer_account = match &tx_key {
+            Some(key) => ProducerAccount::HeldByNode(key),
+            None => ProducerAccount::Open,
+        };
+        let (boot_transactions, groups) = create_boot_transactions_as(
             &initial_key,
-            &tx_key,
+            producer_account,
             prod.into(),
             true,
             expiration,
