@@ -39,6 +39,18 @@ interface api {
         link: option<string>,
     }
 
+    /// What each action of `motion` does, in the words of the service that owns it (asked through the host,
+    /// which routes each to its owner's plugin). One line per action, in order.
+    describe: func(motion: u64) -> result<list<described>, error>;
+
+    record described {
+        service: string,
+        method: string,
+        headline: string,
+        /// A path of the owning service's site that draws it in full, if it has one.
+        detail: option<string>,
+    }
+
     /// The hash by which any auth service is asked whether an account is working on sending this action
     /// (64 hex digits). For the member's vote that a seat of a motion would send.
     vote-action-hash: func(motion: u64, yes: bool) -> string;
