@@ -91,8 +91,11 @@ export const roleRowWords = (role: { name: string; level: Level; public: boolean
     waits: waiting > 0 ? `${waiting} waiting` : "",
 });
 
-/** Who pays, said in the menu while in a role. */
-export const billedWords = (person: string): string => `Network use is charged to @${person}.`;
+/**
+ * Who pays, said in the menu while in a role. WORDS ONLY: each account pays for its own step, and nobody but a role's
+ * account itself can read that account's fuel, so no bar is drawn for it.
+ */
+export const billedWords = (person: string, role: string): string => `Your own step is charged to @${person}; what ${role} then does is charged to ${role}.`;
 
 /** How deep a path of roles goes. One deeper is not entered, and a send along a longer one is refused in words. */
 export const MAX_PATH = 5;

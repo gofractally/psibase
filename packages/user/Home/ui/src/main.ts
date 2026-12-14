@@ -2141,7 +2141,7 @@ const roleMenu = (person: string): (Node | string)[] => {
         ...(rolePath.length > 1 ? [el("button", { class: "item", type: "button", id: "role-back", "data-role-return": rolePath[rolePath.length - 2].account }, `← Back to ${rolePath[rolePath.length - 2].name}`)] : []),
         el("div", { class: "rule" }),
         el("div", { class: "item", id: "me-who" }, mark(here, roles.nameOf(here), "mark role big"), el("div", {}, el("b", {}, roles.nameOf(here)), el("small", { id: "role-path" }, `${[person, ...rolePath.map((step) => step.name)].join(" › ")} · ${level === "none" ? "" : LEVEL_NAME[level]}`))),
-        el("p", { class: "said bill", id: "role-billed" }, billedWords(person)),
+        el("p", { class: "said bill", id: "role-billed" }, billedWords(person, roles.nameOf(here))),
         el("div", { class: "rule" }),
         ...rolesSection(),
         el("button", { class: "item", type: "button", id: "me-security", "data-do": "role-page" }, "Sign-in & security"),
@@ -2400,6 +2400,17 @@ document.addEventListener("keydown", (event) => {
 // ---------------------------------------------------------------------
 // Input.
 
+/** The page of the account in use at its own auth service, shown as an app's page. */
+const showRolePage = () => {
+    const as = who;
+    if (!as) return;
+    closePanel();
+    const of = inUse(as, rolePath);
+    void readSessionAuth().then(() => {
+        const service = sessionAuth?.of === of ? sessionAuth.service : undefined;
+        if (who === as && service) show(service, "/", true, undefined, "pressed");
+    });
+};
 document.addEventListener("click", (event) => {
     const target = event.target as Element;
     // A CRUMB OF THE ROLE'S PATH in the account button: a step back to it (the person: every role is left). The last
@@ -2519,14 +2530,7 @@ document.addEventListener("click", (event) => {
             // "Sign-in & security": the page of the account in use, AT ITS OWN AUTH SERVICE, whichever the accounts
             // service says that is. The dock shows it as it shows any app's page (`mayShow`: the one app framed
             // that is in nobody's list).
-            const as = who;
-            if (!as) return;
-            closePanel();
-            const of = inUse(as, rolePath);
-            return void readSessionAuth().then(() => {
-                const service = sessionAuth?.of === of ? sessionAuth.service : undefined;
-                if (who === as && service) show(service, "/", true, undefined, "pressed");
-            });
+            return showRolePage();
         }
         case "role-copy":
             return copyToRole();
@@ -2550,6 +2554,10 @@ document.addEventListener("click", (event) => {
             return drawPanels();
         case "ask-close":
             return endAsking(true);
+        case "ask-role-page":
+            // (After a send that was not sent: the page of the account in use at its own auth service.)
+            endAsking(true);
+            return showRolePage();
         case "host-yes":
             return answerHost(true);
         case "host-no":
@@ -2907,7 +2915,7 @@ type Asking = Asked & {
     timer: number;
     slot: Slot;
     /** IN A ROLE: "pending" while the stack is unwound (`runRelay`); an object: refused, and why. Undefined: no role. */
-    role?: { title: string } | "pending";
+    role?: { title: string; page?: boolean } | "pending";
     /** In a role: the relay along the path (roles-core.ts), the layers whose page was shown (Back goes to the last), and the layer whose page is up. */
     relay?: Relay;
     shown?: number[];
@@ -2993,6 +3001,7 @@ const drawRoleAsk = () => {
             "div",
             { class: "row" },
             el("button", { class: `press${refused ? "" : " quiet"}`, type: "button", "data-do": "ask-close", id: "ask-role-close" }, refused ? "Close" : "Cancel"),
+            ...(refused?.page ? [el("button", { class: "press quiet", type: "button", "data-do": "ask-role-page", id: "ask-role-page" }, `See ${roles.nameOf(inUse(who, rolePath))}'s page`)] : []),
             ...(back ? [el("button", { class: "press quiet", type: "button", "data-do": "role-back", id: "ask-role-back" }, "Back")] : []),
         ),
     );
@@ -3014,9 +3023,9 @@ const runRelay = async (mine: Asking, person: string): Promise<void> => {
         const relay = mine.relay;
         if (!relay) return;
         const still = () => asking === mine && who === person && mine.relay === relay;
-        const refuse = (title: string) => {
+        const refuse = (title: string, page?: boolean) => {
             mine.layer = undefined;
-            mine.role = { title };
+            mine.role = { title, ...(page ? { page } : {}) };
             drawAsking();
         };
         const account = relay.order[relay.at];
@@ -3084,7 +3093,11 @@ const runRelay = async (mine: Asking, person: string): Promise<void> => {
             (e: unknown) => {
                 if (asking !== mine) return;
                 mine.busy = false;
-                refuse(`Nothing was sent (${String((e as Error)?.message ?? e).slice(0, 160)})`);
+                // THE NODE'S REFUSAL HAS NONE OF THE SERVICE'S OWN WORDS (only that the authorization failed): they are
+                // not shown as a reason. A plain line, and the way to the page of the account in use at its own
+                // service, which says how things stand there. (Kept for whoever debugs.)
+                console.debug(`dock: a send in a role was not sent: ${String((e as Error)?.message ?? e).slice(0, 300)}`);
+                refuse(`It was not sent as ${roles.nameOf(relay.order[0])}`, true);
             },
         );
     }

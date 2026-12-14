@@ -98,8 +98,8 @@ describe("the Roles section and who pays", () => {
         expect(roleRowWords({ name: "Payroll", level: "approve", public: false, owned: true, via: "acme-treasury" }, "Acme Treasury", 0)).toEqual({ name: "Payroll", small: "Owned by Acme Treasury", level: "Approve", waits: "" });
         expect(roleRowWords({ name: "psibase-news", level: "view", public: true, owned: false }, "", 0).small).toBe("Public");
     });
-    it("network use is charged to the person", () => {
-        expect(billedWords("alice")).toBe("Network use is charged to @alice.");
+    it("who is charged is said in words: each account its own step", () => {
+        expect(billedWords("alice", "Larimer LLC")).toBe("Your own step is charged to @alice; what Larimer LLC then does is charged to Larimer LLC.");
     });
 });
 
