@@ -32,11 +32,13 @@
 //! last (a recording of version 2): what users read and wrote, what the
 //! sessions allocated and what part of that the background sessions and
 //! the syncs' padding were, and how well the read cache had parted what is
-//! read from what is not: the share of the sampled reads that found their
-//! object in a pinned segment, against the share of the live bytes that is
-//! pinned (their quotient is the lift: 1 is chance). The reads are of
-//! objects and are estimates from the reads the cache samples; with the
-//! cache off there are none.
+//! read from what is not: the share of the reads of objects that found
+//! theirs in a pinned segment, against the share of the live bytes that is
+//! pinned (their quotient is the lift, a rough figure: the reads count one
+//! an object whatever its size, the bytes are all the live ones). The reads
+//! are of objects of at most 4 KiB (those the cache may move) and are
+//! estimates from the reads the cache samples; with the cache off there are
+//! none.
 //!
 //! # What this cannot say
 //!
@@ -193,8 +195,10 @@ struct Through {
 }
 
 impl Through {
-    /// The share of the sampled reads that found their object in a pinned
-    /// segment. `None` without samples.
+    /// The share of the reads of objects that found theirs in a pinned
+    /// segment, as the reads the read cache sampled have it (it samples
+    /// reads of objects of at most 4 KiB, those it may move). `None` without
+    /// samples.
     fn hot_share(&self) -> Option<f64> {
         let hot = self.last.hot_reads.saturating_sub(self.first.hot_reads) as f64;
         let cold = self.last.cold_reads.saturating_sub(self.first.cold_reads) as f64;
@@ -202,8 +206,10 @@ impl Through {
     }
 
     /// The hot share over the pinned share of the live bytes: how many
-    /// times more often a pinned byte is read than a byte of the store at
-    /// large.
+    /// times more of the reads the pinned segments took than they would
+    /// have if reads fell on live bytes evenly. Rough: the reads are of
+    /// objects of at most 4 KiB, one a read whatever the object's size, and
+    /// the live bytes are all of them.
     fn lift(&self) -> Option<f64> {
         let share = self.hot_share()?;
         (self.live > 0.0 && self.pinned > 0.0).then(|| share / (self.pinned / self.live))
@@ -227,8 +233,9 @@ impl Through {
     }
 
     /// How many of the segments that were read the most make a tenth of
-    /// the segments, and the share of all the estimated reads they took.
-    /// `None` where nothing was read.
+    /// the segments' places in the file (free ones are places too), and the
+    /// share of all the estimated reads they took. `None` where nothing was
+    /// read.
     fn most_read(&self) -> Option<(usize, f64)> {
         let all: f64 = self.reads.iter().sum();
         if all <= 0.0 {
@@ -431,7 +438,8 @@ fn simulate(recording: &Recording, policy: Policy, rates: Rates) -> Outcome {
         let dt = if frame == 0 {
             0.25
         } else {
-            (recording.times_ms[frame] - recording.times_ms[frame - 1]) as f64 / 1000.0
+            // (the times are the wall clock's, which can be set back)
+            recording.times_ms[frame].saturating_sub(recording.times_ms[frame - 1]) as f64 / 1000.0
         }
         .max(0.001);
         while next_life < by_start.len() && recording.lives[by_start[next_life]].first <= frame {
@@ -559,7 +567,11 @@ fn mib(bytes: f64) -> String {
 fn through_text(through: &Through, seconds: f64) -> String {
     let (first, last) = (&through.first, &through.last);
     let moved = |of: fn(&Io) -> u64| of(last).saturating_sub(of(first)) as f64;
-    let kib = |bytes: f64| format!("{:.1} KiB/s", bytes / seconds.max(0.001) / 1024.0);
+    // (a rate too small for a tenth of a KiB is said in bytes)
+    let kib = |bytes: f64| match bytes / seconds.max(0.001) {
+        rate if rate > 0.0 && rate < 102.4 => format!("{rate:.1} B/s"),
+        rate => format!("{:.1} KiB/s", rate / 1024.0),
+    };
     let of_100 = |part: f64, whole: f64| {
         if whole > 0.0 {
             format!("{:.1} %", 100.0 * part / whole)
@@ -578,7 +590,8 @@ fn through_text(through: &Through, seconds: f64) -> String {
          allocated {} (the advance of the allocation positions, by all sessions): \
          {} of it by background sessions, {} left unused by syncs\n  \
          write amplification {} (allocated less that padding, for a byte users wrote)\n  \
-         the read cache promoted {}; the compactor copied {}\n",
+         the read cache promoted {} ({} of it into segments that are not pinned); \
+         the compactor copied {}\n",
         kib(moved(|io| io.user_read_bytes)),
         kib(moved(|io| io.user_write_bytes)),
         kib(allocated),
@@ -586,6 +599,10 @@ fn through_text(through: &Through, seconds: f64) -> String {
         of_100(moved(|io| io.sync_padding_bytes), allocated),
         or_none(through.write_amplification(), 2),
         kib(moved(|io| io.promoted_bytes)),
+        of_100(
+            moved(|io| io.promoted_to_cold_bytes),
+            moved(|io| io.promoted_bytes),
+        ),
         kib(moved(|io| io.compactor_bytes_copied)),
     );
     let samples = moved(|io| io.read_samples);
@@ -596,8 +613,9 @@ fn through_text(through: &Through, seconds: f64) -> String {
         ),
         Some(share) => {
             out.push_str(&format!(
-                "  hot share {:.1} % of the sampled reads of objects ({:.0} samples, {:.1} a second, \
-                 standing for {:.0} reads of pinned segments and {:.0} of the others)\n",
+                "  hot share {:.1} % of the reads of objects of at most 4 KiB, as estimated from \
+                 those sampled ({:.0} samples, {:.1} a second, standing for {:.0} reads in pinned \
+                 segments and {:.0} in the others)\n",
                 100.0 * share,
                 samples,
                 samples / seconds.max(0.001),
@@ -606,7 +624,8 @@ fn through_text(through: &Through, seconds: f64) -> String {
             ));
             out.push_str(&format!(
                 "  pinned {} of the live bytes ({} of {} MiB on average; live is size less freed, \
-                 the unwritten tail of a segment being written counted as live); lift {}\n",
+                 the unwritten tail of a segment being written counted as live); lift {} \
+                 (the hot share over that)\n",
                 of_100(through.pinned, through.live),
                 mib(through.pinned),
                 mib(through.live),
@@ -614,17 +633,21 @@ fn through_text(through: &Through, seconds: f64) -> String {
             ));
             if let Some((tenth, share)) = through.most_read() {
                 out.push_str(&format!(
-                    "  the tenth of the segments that was read the most ({tenth} of {}) took {:.1} % of the estimated reads\n",
+                    "  the tenth of the segments' places that was read the most ({tenth} of {}, free ones \
+                     counted) took {:.1} % of the estimated reads\n",
                     through.reads.len(),
                     100.0 * share,
                 ));
             }
         }
     }
-    let promoted = moved(|io| io.promoted_bytes);
+    // (what was promoted into segments that are not pinned rewrites nothing
+    // of the pinned set)
+    let promoted = (moved(|io| io.promoted_bytes) - moved(|io| io.promoted_to_cold_bytes)).max(0.0);
     if promoted > 0.0 && through.pinned > 0.0 {
         out.push_str(&format!(
-            "  the pinned set is rewritten every {:.1} min (its live bytes over the promotion rate)\n",
+            "  the pinned set is rewritten every {:.1} min (its live bytes over the rate of \
+             promotion into pinned segments)\n",
             through.pinned / (promoted / seconds.max(0.001)) / 60.0,
         ));
     }
@@ -633,8 +656,9 @@ fn through_text(through: &Through, seconds: f64) -> String {
 
 fn report(recording: &Recording, policies: &[(String, Policy)], rates: Rates) -> String {
     let size = recording.segment_bytes;
-    let seconds =
-        (recording.times_ms[recording.times_ms.len() - 1] - recording.times_ms[0]) as f64 / 1000.0;
+    let seconds = recording.times_ms[recording.times_ms.len() - 1]
+        .saturating_sub(recording.times_ms[0]) as f64
+        / 1000.0;
     let sealed = recording
         .lives
         .iter()
@@ -956,50 +980,64 @@ mod tests {
             },
         )
         .unwrap();
-        // Half a segment live and pinned, two whole ones live (one of them
-        // being written), one free: a fifth of the live bytes is pinned.
-        let segments = [
-            Segment {
-                freed: SIZE / 2,
-                state: STATE_READ_ONLY | STATE_PINNED,
-                age: 0,
-            },
-            Segment {
-                freed: 0,
-                state: STATE_READ_ONLY,
-                age: 0,
-            },
-            Segment {
-                freed: 0,
-                state: STATE_ACTIVE,
-                age: 0,
-            },
-            Segment {
-                freed: 0,
-                state: STATE_FREE,
-                age: 0,
-            },
-        ];
+        // A pinned segment of which more is freed with every frame (27 MiB
+        // of it live on average, 22 at the end), 81 MiB live in three
+        // others (one of them being written), and a free one: a quarter of
+        // the live bytes is pinned, on average over the frames.
+        let segments = |frame: u64| {
+            [
+                Segment {
+                    freed: frame as u32 * (SIZE / 128),
+                    state: STATE_READ_ONLY | STATE_PINNED,
+                    age: 0,
+                },
+                Segment {
+                    freed: 0,
+                    state: STATE_READ_ONLY,
+                    age: 0,
+                },
+                Segment {
+                    freed: 0,
+                    state: STATE_ACTIVE,
+                    age: 0,
+                },
+                Segment {
+                    freed: 15 << 20,
+                    state: STATE_READ_ONLY,
+                    age: 0,
+                },
+                Segment {
+                    freed: 0,
+                    state: STATE_FREE,
+                    age: 0,
+                },
+            ]
+        };
         // Ten seconds, four frames a second. What the store had counted
-        // before the recording (1000, 7, 500) is not the recording's.
+        // before the recording (each figure something) is not the
+        // recording's, and each figure moves at a rate of its own.
         for frame in 0..=40u64 {
             let io = Io {
                 user_read_bytes: 1000 + frame * 5120,
-                user_write_bytes: frame * 1024,
+                user_write_bytes: 300 + frame * 1024,
                 allocated_bytes: 7 + frame * 4096,
-                background_allocated_bytes: frame * 1024,
-                sync_padding_bytes: frame * 1024,
-                compactor_bytes_copied: frame * 256,
-                promoted_bytes: frame * 768,
-                read_samples: frame * 2,
-                hot_reads: frame * 30,
-                cold_reads: frame * 10,
-                ..Default::default()
+                background_allocated_bytes: 11 + frame * 2048,
+                sync_padding_bytes: 13 + frame * 1024,
+                compactor_bytes_copied: 17 + frame * 16,
+                promoted_bytes: 19 + frame * 768,
+                promoted_to_cold_bytes: 23 + frame * 192,
+                read_samples: 29 + frame * 2,
+                hot_reads: 31 + frame * 30,
+                hot_read_bytes: 41 + frame * 100,
+                cold_reads: 37 + frame * 10,
+                cold_read_bytes: 43 + frame * 50,
+                cache_difficulty: 1 << 40,
             };
             let reads = [
                 500.0 + 30.0 * frame as f64,
                 9.0 * frame as f64,
                 frame as f64,
+                0.0,
                 0.0,
             ];
             writer
@@ -1009,7 +1047,7 @@ mod tests {
                         io,
                         ..Default::default()
                     },
-                    &segments,
+                    &segments(frame),
                     &reads,
                 )
                 .unwrap();
@@ -1020,27 +1058,32 @@ mod tests {
         assert_eq!(through.hot_share(), Some(0.75));
         let lift = through.lift().unwrap();
         assert!(
-            (lift - 3.75).abs() < 1e-9,
-            "{lift}: 75 % of the reads in 20 % of the bytes"
+            (lift - 3.0).abs() < 1e-9,
+            "{lift}: 75 % of the reads in 25 % of the bytes"
         );
         // 4096 allocated, 1024 of them left unused, for 1024 written.
         assert_eq!(through.write_amplification(), Some(3.0));
-        // 1200 of the 1600 reads were of the first segment, one of four.
-        assert_eq!(through.reads, [1200.0, 360.0, 40.0, 0.0]);
+        // 1200 of the 1600 reads were of the first segment, one of five.
+        assert_eq!(through.reads, [1200.0, 360.0, 40.0, 0.0, 0.0]);
         assert_eq!(through.most_read(), Some((1, 0.75)));
         let text = report(&recorded, &[], RATES);
         for part in [
             "users read 20.0 KiB/s, wrote 4.0 KiB/s",
             "allocated 16.0 KiB/s",
-            "25.0 % of it by background sessions, 25.0 % left unused by syncs",
+            "50.0 % of it by background sessions, 25.0 % left unused by syncs",
             "write amplification 3.00",
-            "the read cache promoted 3.0 KiB/s; the compactor copied 1.0 KiB/s",
-            "hot share 75.0 % of the sampled reads of objects (80 samples, 8.0 a second",
-            "pinned 20.0 % of the live bytes (16.0 of 80.0 MiB on average",
-            "lift 3.75",
-            "the tenth of the segments that was read the most (1 of 4) took 75.0 %",
-            // 16 MiB at 3 KiB a second.
-            "the pinned set is rewritten every 91.0 min",
+            "the read cache promoted 3.0 KiB/s (25.0 % of it into segments that are not pinned); \
+             the compactor copied 64.0 B/s",
+            "hot share 75.0 % of the reads of objects of at most 4 KiB, as estimated from those \
+             sampled (80 samples, 8.0 a second, standing for 1200 reads in pinned segments and \
+             400 in the others)",
+            "pinned 25.0 % of the live bytes (27.0 of 108.0 MiB on average",
+            "lift 3.00",
+            "the tenth of the segments' places that was read the most (1 of 5, free ones counted) \
+             took 75.0 %",
+            // 27 MiB at the 2304 bytes a second that went into pinned
+            // segments (of 3072 promoted).
+            "the pinned set is rewritten every 204.8 min",
         ] {
             assert!(text.contains(part), "{part}\n{text}");
         }
