@@ -2284,6 +2284,35 @@ TEST_CASE("x-proxy: a chain host routed through it is held to whether visitors m
    CHECK(reply.status == HttpStatus::ok);
 }
 
+TEST_CASE("forwarded headers: a proxy on the node's UNIX socket is believed about the scheme")
+{
+   // A proxy that serves TLS in front of the node reaches it over its
+   // UNIX socket (the tester's connection is one) and says how its own
+   // client came. (On a TLS connection the same headers are a client's
+   // words: that half is walked on a real listener, production-join.mjs.)
+   Fixture f;
+   f.start(password);
+   auto location = [](const HttpReply& reply) -> std::string
+   {
+      for (const auto& h : reply.headers)
+         if (h.matches("location"))
+            return h.value;
+      return {};
+   };
+   // A node with no chain sends a page to its admin page: from an address
+   // of no service (x-http answers) and from the sign-up service's
+   for (std::string host : {"tokens.psibase.io", "x-signup.psibase.io"})
+   {
+      INFO(host);
+      // (The fault: the proxy's word not taken, and a visitor who came by
+      // https sent on to an http address.)
+      CHECK(location(f.send("GET", "/", "", {remote, {"X-Forwarded-Proto", "https"}}, host)) ==
+            "https://x-admin.psibase.io/");
+      CHECK(location(f.send("GET", "/", "", {remote, {"X-Forwarded-Proto", "http"}}, host)) ==
+            "http://x-admin.psibase.io/");
+   }
+}
+
 // ------------------------------------------------------------ the node's vault
 
 TEST_CASE("node vault: the request and the reply are packed as the vault module packs them")
