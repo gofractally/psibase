@@ -1559,44 +1559,90 @@ TEST_CASE("x-admin: an appointed account's session by cookie acts only from the 
    CHECK(admins() == before);
 }
 
-TEST_CASE("x-admin login: on a node administered by passkey only the socket is an admin by itself")
+TEST_CASE("x-admin: where a request comes from makes it an admin's only on a test node's socket")
 {
-   // The tester's connection is the node's UNIX socket. What a TCP
-   // connection gets is tested against a real node (test_admin_login.py);
-   // here: the socket stays an admin, and the header by which a proxy
-   // names a user stops making one.
-   Fixture f;
-   f.setEnv("PSIBASE_USERNAME_FIELD", "X-Remote-User");
+   // The tester's connection is the node's UNIX socket; a request with
+   // X-Forwarded-For is one a proxy passed on. (What a TCP connection
+   // gets is tested against a real node: test_admin_login.py.)
    const HttpHeader named{"X-Remote-User", "somebody"};
+   // "admin:correct horse battery", as HTTP Basic sends it
+   const HttpHeader basic{"Authorization", "Basic YWRtaW46Y29ycmVjdCBob3JzZSBiYXR0ZXJ5"};
+   const HttpHeader loopback{"X-Forwarded-For", "127.0.0.1"};
 
-   // No passkey and no password variable: as it always was
-   CHECK(f.send("GET", "/config").status == HttpStatus::ok);
-   CHECK(f.send("GET", "/config", "", {remote}).status == HttpStatus::unauthorized);
-   CHECK(f.send("GET", "/config", "", {remote, named}).status == HttpStatus::ok);
-   CHECK(f.state({remote, named}).authorized);
-
-   // The variable is there, armed or not
-   for (std::string value : {password, std::string("short"), std::string()})
+   auto refusedEverywhere = [&](Fixture& f)
    {
-      INFO(value);
-      f.start(value);
+      // The fault each line catches is the way in it names coming back.
+      // The socket by itself (the rule before: always an admin)
+      CHECK(f.send("GET", "/config").status == HttpStatus::unauthorized);
+      CHECK(!f.state().authorized);
+      // A password sent with the request
+      CHECK(f.send("GET", "/config", "", {basic}).status == HttpStatus::unauthorized);
+      CHECK(f.send("GET", "/config", "", {remote, basic}).status == HttpStatus::unauthorized);
+      // A trusted address: the one the request was forwarded for is in
+      // PSIBASE_ADMIN_IP, or is loopback
+      CHECK(f.send("GET", "/config", "", {remote}).status == HttpStatus::unauthorized);
+      CHECK(f.send("GET", "/config", "", {loopback}).status == HttpStatus::unauthorized);
+      // The header by which a trusted proxy named a user
+      CHECK(f.send("GET", "/config", "", {named}).status == HttpStatus::unauthorized);
+      CHECK(f.send("GET", "/config", "", {remote, named}).status == HttpStatus::unauthorized);
+      // The node's other local services ask x-admin the same question
+      CHECK(f.send("GET", "/peers", "", {}, "x-peers.psibase.io").status ==
+            HttpStatus::unauthorized);
+      CHECK(f.send("GET", "/peers", "", {basic}, "x-peers.psibase.io").status ==
+            HttpStatus::unauthorized);
+   };
+
+   SECTION("a node with no vault: nothing but a session")
+   {
+      Fixture f;
+      f.setEnv("PSIBASE_ADMIN_IP", "203.0.113.0/24,127.0.0.0/8");
+      f.setEnv("PSIBASE_USERNAME_FIELD", "X-Remote-User");
+      refusedEverywhere(f);
+      // With the enrolment password in the environment, or not
+      f.start(password);
+      refusedEverywhere(f);
+   }
+
+   SECTION("a node whose vault a passkey unlocked: nothing but a session")
+   {
+      // (The fault: any vault that is unlocked taken for a test node's.)
+      Fixture f;
+      f.setEnv("PSIBASE_ADMIN_IP", "203.0.113.0/24,127.0.0.0/8");
+      f.setEnv("PSIBASE_USERNAME_FIELD", "X-Remote-User");
+      f.start(password);
+      REQUIRE(f.enroll().status == HttpStatus::ok);
+      auto [made, session] = f.vaultSignIn(secretOf(0x71));
+      REQUIRE(made == "made");
+      REQUIRE(f.vault({remote, cookie(session)}).state() == "unlocked");
+      refusedEverywhere(f);
+      // The session is the way in, from the socket and from elsewhere
+      CHECK(f.send("GET", "/config", "", {cookie(session)}).status == HttpStatus::ok);
+      CHECK(f.send("GET", "/config", "", {remote, cookie(session)}).status == HttpStatus::ok);
+   }
+
+   SECTION("a test node: its socket, and only while its vault is unlocked")
+   {
+      Fixture f;
+      tester::raw::testerVault(f.t.nativeHandle(), 1);
+      // (The fault: the socket an admin on no node at all, which would
+      // leave every test and script without a way to set a node up.)
       CHECK(f.send("GET", "/config").status == HttpStatus::ok);
       CHECK(f.state().authorized);
       CHECK(f.send("GET", "/peers", "", {}, "x-peers.psibase.io").status == HttpStatus::ok);
+      // What a proxy passed on is not the socket's own, whatever address
+      // it names, and a proxy's header names nobody
+      f.setEnv("PSIBASE_ADMIN_IP", "203.0.113.0/24,127.0.0.0/8");
+      f.setEnv("PSIBASE_USERNAME_FIELD", "X-Remote-User");
       CHECK(f.send("GET", "/config", "", {remote}).status == HttpStatus::unauthorized);
+      CHECK(f.send("GET", "/config", "", {loopback}).status == HttpStatus::unauthorized);
       CHECK(f.send("GET", "/config", "", {remote, named}).status == HttpStatus::unauthorized);
-      CHECK(!f.state({remote, named}).authorized);
-      CHECK(f.send("GET", "/peers", "", {remote, named}, "x-peers.psibase.io").status ==
-            HttpStatus::unauthorized);
+      CHECK(f.send("GET", "/config", "", {remote, basic}).status == HttpStatus::unauthorized);
+      // Locked, the vault no longer says it is a test node's
+      tester::raw::testerVault(f.t.nativeHandle(), 2);
+      CHECK(f.send("GET", "/config").status == HttpStatus::unauthorized);
+      tester::raw::testerVault(f.t.nativeHandle(), 1);
+      CHECK(f.send("GET", "/config").status == HttpStatus::ok);
    }
-
-   // Locked out by wrong tries: no more open than before
-   f.start(password);
-   for (int i = 0; i < 5; ++i)
-      CHECK(f.enrollBegin("correct horse batterx").status == HttpStatus::forbidden);
-   CHECK(!f.state().armed);
-   CHECK(f.send("GET", "/config", "", {remote, named}).status == HttpStatus::unauthorized);
-   CHECK(f.send("GET", "/config").status == HttpStatus::ok);
 }
 
 TEST_CASE("x-admin login: a node that listens on TCP starts only with a passkey or the means to enrol one")
