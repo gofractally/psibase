@@ -26,7 +26,7 @@ mod bindings;
 
 use bindings::accounts::query::api::get_account;
 use bindings::exports::supervisor::roles::roles_hook_auth::Guest as HookAuth;
-use bindings::exports::union_vote::plugin::api::{Guest as Api, MotionAction, Seat};
+use bindings::exports::union_vote::plugin::api::{Described, Guest as Api, MotionAction, Seat};
 use bindings::host::client::api as client;
 use bindings::host::http::api::post_graphql_get_json;
 use bindings::host::types::types::{Error, PluginId};
@@ -472,6 +472,55 @@ impl Api for Plugin {
                 }
             })
             .collect())
+    }
+
+    fn describe(motion: u64) -> Result<Vec<Described>, Error> {
+        own_page()?;
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ActionRow {
+            sender: String,
+            service: String,
+            method: String,
+            raw_data: String,
+        }
+        #[derive(Deserialize)]
+        struct Row {
+            actions: Vec<ActionRow>,
+        }
+        #[derive(Deserialize)]
+        struct Data {
+            motion: Option<Row>,
+        }
+        let data: Data = ask(&format!(
+            r#"query {{ motion(id: "{motion}") {{ actions {{ sender service method rawData }} }} }}"#
+        ))?;
+        let Some(row) = data.motion else {
+            return Err(error(BAD_INPUT, "no such motion"));
+        };
+        let mut list = Vec::with_capacity(row.actions.len());
+        for action in row.actions {
+            let raw_data = psio::hex::from_hex(&action.raw_data)
+                .map_err(|_| error(QUERY, "an action's arguments do not read"))?;
+            // The owner's words; an owner with none: the plain line.
+            let said = roles_host::render_action(&WitAction {
+                sender: action.sender,
+                service: action.service.clone(),
+                method: action.method.clone(),
+                raw_data,
+            })
+            .ok();
+            list.push(Described {
+                headline: said
+                    .as_ref()
+                    .map(|r| r.headline.clone())
+                    .unwrap_or_else(|| format!("{}: {}", action.service, action.method)),
+                detail: said.and_then(|r| r.detail),
+                service: action.service,
+                method: action.method,
+            });
+        }
+        Ok(list)
     }
 
     fn vote_action_hash(motion: u64, yes: bool) -> String {

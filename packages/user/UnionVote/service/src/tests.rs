@@ -375,6 +375,184 @@ fn a_members_signature_does_not_act_for_the_union(
     Ok(())
 }
 
+// FAULT: the union's unsigned transaction is let in because the union has
+// SOME motion that passed, whichever action is asked about: a second
+// action rides on another motion's passing.
+#[psibase::test_case(packages("UnionVote", "Nft"))]
+fn the_unsigned_send_is_one_action(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    trade_union(&chain);
+    let first = propose(&chain, DAVE, vec![mint(UNION, 645)], true);
+    assert!(vote(&chain, ERIN, first, true));
+    let second = propose(&chain, DAVE, vec![mint(UNION, 646)], true);
+    assert!(vote(&chain, ERIN, second, true));
+    refused(
+        push(
+            &chain,
+            vec![
+                Wrapper::pack_from(UNION).execute(first),
+                Wrapper::pack_from(UNION).execute(second),
+            ],
+            &[],
+        ),
+        &no_authority(),
+    );
+    assert_eq!(issuer_of(&chain, 645), None);
+    ok(execute(&chain, UNION, first));
+    ok(execute(&chain, UNION, second));
+    assert_eq!(issuer_of(&chain, 646), Some(UNION));
+    Ok(())
+}
+
+/// What the query service answers anybody.
+fn ask(chain: &Chain, query: &str) -> serde_json::Value {
+    chain.finish_block();
+    let reply: serde_json::Value = chain.graphql(Wrapper::SERVICE, query).unwrap();
+    assert!(reply.get("errors").is_none(), "{reply}");
+    reply["data"].clone()
+}
+
+fn number(value: &serde_json::Value) -> u64 {
+    value
+        .as_u64()
+        .or_else(|| value.as_str().and_then(|digits| digits.parse().ok()))
+        .unwrap_or_else(|| panic!("not a number: {value}"))
+}
+
+// FAULT (query service): a motion's totals are counted otherwise than
+// the service counts them; `awaiting` lists a motion its member has
+// voted on, one that ended, or one of a union it is no member of;
+// `level` says a stranger may act; `working` does not find the motion
+// that holds an action, or says "sent" of one that was not carried out.
+#[psibase::test_case(packages("UnionVote", "Nft"))]
+fn the_queries_say_what_the_service_counts(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    trade_union(&chain);
+    let id = propose(&chain, LLC, vec![mint(UNION, 721)], true);
+    assert!(!vote(&chain, FRANK, id, false));
+    let other = propose(&chain, DAVE, vec![mint(UNION, 722)], false);
+    ok(push(
+        &chain,
+        vec![Wrapper::pack_from(DAVE).close(other)],
+        &[],
+    ));
+
+    let data = ask(
+        &chain,
+        r#"query { union(account: "tradeunion") { totalVotes needed period governed members { account votes } } }"#,
+    );
+    let union = &data["union"];
+    assert_eq!(number(&union["totalVotes"]), 60);
+    assert_eq!(number(&union["needed"]), 31);
+    assert_eq!(number(&union["period"]), PERIOD as u64);
+    assert_eq!(union["governed"], true);
+    assert_eq!(union["members"][1]["account"], "dave");
+    assert_eq!(number(&union["members"][1]["votes"]), 20);
+    assert_eq!(
+        ask(&chain, r#"query { union(account: "mallory") { account } }"#)["union"],
+        serde_json::Value::Null
+    );
+
+    let motion = |chain: &Chain| {
+        ask(
+            chain,
+            &format!(
+                r#"query {{ motion(id: "{id}") {{ account proposer title yes no total needed passed cannotPass executed closed state secondsLeft votes {{ member yes votes }} notVoted {{ account votes }} actions {{ sender service method }} }} }}"#
+            ),
+        )["motion"]
+            .clone()
+    };
+    let m = motion(&chain);
+    assert_eq!(m["account"], "tradeunion");
+    assert_eq!(m["proposer"], "larimerllc");
+    assert_eq!(m["title"], "Pay the printer");
+    assert_eq!(
+        (number(&m["yes"]), number(&m["no"]), number(&m["total"])),
+        (12, 6, 60)
+    );
+    assert_eq!(number(&m["needed"]), 31);
+    assert_eq!(
+        (&m["passed"], &m["executed"], &m["closed"]),
+        (&false.into(), &false.into(), &false.into())
+    );
+    assert_eq!(m["state"], "open");
+    assert!(number(&m["secondsLeft"]) > 0 && number(&m["secondsLeft"]) <= PERIOD as u64);
+    assert_eq!(m["votes"].as_array().unwrap().len(), 2);
+    assert_eq!(m["votes"][0]["member"], "larimerllc");
+    assert_eq!(number(&m["votes"][0]["votes"]), 12);
+    assert_eq!(m["notVoted"].as_array().unwrap().len(), 3);
+    assert_eq!(m["actions"][0]["sender"], "tradeunion");
+    assert_eq!(m["actions"][0]["service"], "nft");
+    assert_eq!(m["actions"][0]["method"], "mint");
+
+    let waits = |chain: &Chain, who: AccountNumber| -> Vec<u64> {
+        ask(
+            chain,
+            &format!(r#"query {{ awaiting(member: "{who}") {{ id }} }}"#),
+        )["awaiting"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| number(&m["id"]))
+            .collect()
+    };
+    // The motion dave withdrew waits for nobody.
+    assert_eq!(waits(&chain, DAVE), vec![id]);
+    assert_eq!(waits(&chain, LLC), Vec::<u64>::new());
+    assert_eq!(waits(&chain, FRANK), Vec::<u64>::new());
+    assert_eq!(waits(&chain, MALLORY), Vec::<u64>::new());
+
+    let level = |who: AccountNumber| {
+        ask(
+            &chain,
+            &format!(r#"query {{ level(account: "tradeunion", person: "{who}") }}"#),
+        )["level"]
+            .clone()
+    };
+    assert_eq!(level(DAVE), "approve");
+    assert_eq!(level(MALLORY), "none");
+
+    let working = |chain: &Chain, action: &Action| {
+        let hash = crate::action_hash(action.service, action.method, &action.rawData);
+        ask(
+            chain,
+            &format!(
+                r#"query {{ working(account: "tradeunion", hash: "{}") {{ state headline motion }} }}"#,
+                psio::hex::to_hex_lower(&hash)
+            ),
+        )["working"]
+            .clone()
+    };
+    let w = working(&chain, &mint(UNION, 721));
+    assert_eq!(w["state"], "deciding");
+    assert_eq!(w["headline"], "Vote open: 12 of 60 yes, 31 to pass");
+    assert_eq!(number(&w["motion"]), id);
+    // The withdrawn motion's action: declined. An action no motion holds: none.
+    assert_eq!(working(&chain, &mint(UNION, 722))["state"], "declined");
+    let none = working(&chain, &mint(UNION, 723));
+    assert_eq!(none["state"], "none");
+    assert_eq!(none["motion"], serde_json::Value::Null);
+
+    // Passed, then carried out.
+    assert!(vote(&chain, DAVE, id, true));
+    let m = motion(&chain);
+    assert_eq!(
+        (number(&m["yes"]), &m["passed"], &m["executed"]),
+        (32, &true.into(), &false.into())
+    );
+    assert_eq!(working(&chain, &mint(UNION, 721))["state"], "deciding");
+    assert_eq!(waits(&chain, ERIN), vec![id]);
+    ok(execute(&chain, MALLORY, id));
+    let m = motion(&chain);
+    assert_eq!(
+        (&m["passed"], &m["executed"], &m["closed"]),
+        (&true.into(), &true.into(), &true.into())
+    );
+    assert_eq!(m["state"], "executed");
+    assert_eq!(number(&m["secondsLeft"]), 0);
+    assert_eq!(working(&chain, &mint(UNION, 721))["state"], "sent");
+    assert_eq!(waits(&chain, ERIN), Vec::<u64>::new());
+    Ok(())
+}
+
 // FAULT: `execute` (or `vote`) does not look at the closing time: a
 // motion is carried out, or gathers the votes it lacked, after its
 // voting period.

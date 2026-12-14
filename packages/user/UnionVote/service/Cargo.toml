@@ -8,6 +8,18 @@ publish.workspace = true
 
 [package.metadata.psibase]
 server = "r-union-vote"
+# The site, kept in Files: Union Vote's pages (../site), its plugin (`/plugin.wasm`: ../plugin/dist) and its
+# terminal side (`/client/client-plugin.wasm`, `/cli/cli.wasm`: ../client-plugin/dist). The build puts the
+# three wasm files there: `cargo component build -r --target wasm32-wasip1 -p union-vote-plugin` (copied to
+# ../plugin/dist/plugin.wasm) and `cargo build -r --target wasm32-unknown-unknown -p union-vote-client-plugin
+# -p union-vote-cli-view` (copied to ../client-plugin/dist/client/client-plugin.wasm and .../cli/cli.wasm).
+# There is no CMake rule for it yet.
+site-store = "files"
+data = [
+    { src = "../site", dst = "/" },
+    { src = "../plugin/dist", dst = "/" },
+    { src = "../client-plugin/dist", dst = "/" },
+]
 
 [dependencies]
 roles = { path = "../../../system/Roles/service", version = "0.29.0" }
