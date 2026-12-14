@@ -1811,6 +1811,25 @@ fn locked_redirect(req: &Request, secure: bool, hosts: &[String]) -> Option<Stri
     Some(format!("{scheme}://x-admin.{root}{port}/"))
 }
 
+/// A proxy on the node's UNIX socket says the visitor came to it over
+/// TLS (`X-Forwarded-Proto: https`, or `proto=https` in `Forwarded`). Only
+/// asked of a peer on the socket: nobody else is believed.
+fn proxy_says_https(req: &Request) -> bool {
+    let text = |name: &str| {
+        req.headers
+            .get(name)
+            .and_then(|v| std::str::from_utf8(v).ok())
+            .map(str::to_ascii_lowercase)
+    };
+    match text("x-forwarded-proto") {
+        Some(proto) => proto.trim() == "https",
+        None => text("forwarded").is_some_and(|f| {
+            f.split([';', ','])
+                .any(|part| part.trim().trim_matches('"') == "proto=https")
+        }),
+    }
+}
+
 pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: ReplySender) {
     node.requests.set(node.requests.get() + 1);
     node.last_socket.borrow_mut().take();
@@ -1869,7 +1888,13 @@ pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: Repl
                 .is_some_and(|label| label.eq_ignore_ascii_case("x-admin."))
         {
             let hosts = NODE_HOSTS.get().map_or(&[][..], |hosts| &hosts[..]);
-            let res = match locked_redirect(&req, peer.secure, hosts) {
+            // (behind a proxy that ends TLS, the page is at https)
+            let secure = peer.secure
+                || (matches!(
+                    peer.endpoint,
+                    Some(psibase::SocketEndpoint::LocalEndpoint(_))
+                ) && proxy_says_https(&req));
+            let res = match locked_redirect(&req, secure, hosts) {
                 // Not remembered: the same address is the chain's page
                 // once the node is unlocked.
                 Some(location) => {
@@ -2105,6 +2130,21 @@ mod sibling_tests {
             ask("GET / HTTP/1.1\r\nHost: net.example\r\nAccept: text/html,*/*"),
             to
         );
+        // What a proxy says of the visitor's connection
+        let says = |head: &str| {
+            let raw = format!("GET / HTTP/1.1\r\nHost: net.example\r\n{head}\r\n\r\n");
+            match parse(raw.as_bytes(), 1024).expect("parses") {
+                Parsed::Request(r, _) => proxy_says_https(&r),
+                Parsed::NeedMore => panic!("need more"),
+            }
+        };
+        assert!(says("X-Forwarded-Proto: https"));
+        assert!(says("x-forwarded-proto: HTTPS"));
+        assert!(says("Forwarded: for=192.0.2.1;proto=https;by=203.0.113.4"));
+        assert!(!says("X-Forwarded-Proto: http"));
+        assert!(!says("Forwarded: for=192.0.2.1;proto=http"));
+        assert!(!says("Forwarded: for=\"proto=https.example\""));
+        assert!(!says("X-Forwarded-For: 192.0.2.1"));
         // An app's host, another network, a script, a query, a post
         assert_eq!(
             ask(&format!(
