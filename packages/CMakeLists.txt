@@ -101,6 +101,16 @@ if(DEFINED IS_WASM)
     add_usr_cargo_psibase_test(KeyRoots)
     # Chat's mailbox on chain: key rows, sealed mail, acknowledgements.
     add_usr_cargo_psibase_test(Chat)
+    # The registry of hosts (who is one, its listing, domains and key, an
+    # account's own list, deposits and notices) and the mailbox's entries
+    # at a host. These ran by hand only.
+    add_usr_cargo_psibase_test(Hosts)
+    add_usr_cargo_psibase_test(Mailbox)
+    # Not registered yet: the chain tests of x-files, the node-local file
+    # service (local/XFiles). They install and configure the service on a
+    # chain whose vault was never unlocked, and such a chain is no longer an
+    # admin, so they stop at the install. They are registered once they
+    # unlock the vault first.
     # The token ledger held to its model on a simulated chain, its reads
     # for other services, and its history read from a long table.
     add_usr_cargo_psibase_test(Tokens)
