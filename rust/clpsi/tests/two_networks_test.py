@@ -35,7 +35,8 @@ Environment:
                register each network on the other (it is not left running)   [must be given]
   PAIR_WORK    where the two networks' files go; new or empty               [<PAIR_BUILD>/demo/clpsi-two]
   PORT_OPEN, PORT_CLOSED                                                    [8871, 8873]
-  PSIBASE_CA   the developer certificate authority for *.localhost          [~/.psibase-dev-ca]
+  PSIBASE_CA   the directory of the certificate authority that signs
+               open.localhost and closed.localhost (ca.pem, ca.key)         [must be given]
   PAIR_RUNNING=1  the pair of PAIR_WORK runs already (a run with --keep left it): it is not booted
 
 --keep leaves the two nodes running (their PIDs are in PAIR_WORK/a/psinode.pid and b/).
@@ -68,7 +69,7 @@ CLPSI = given('CLPSI', 'the clpsi binary to test')
 BUILD = os.path.realpath(given('PAIR_BUILD', 'a build tree with the node, the psibase tool and the packages'))
 WORK = os.environ.get('PAIR_WORK', BUILD + '/demo/clpsi-two')
 PORT = {'open': os.environ.get('PORT_OPEN', '8871'), 'closed': os.environ.get('PORT_CLOSED', '8873')}
-CA_DIR = os.environ.get('PSIBASE_CA', os.path.expanduser('~/.psibase-dev-ca'))
+CA_DIR = given('PSIBASE_CA', 'the directory of the certificate authority the two networks are booted with')
 CA = CA_DIR + '/ca.pem'
 DIR = {'open': WORK + '/a', 'closed': WORK + '/b'}
 HOST = {'open': 'open.localhost', 'closed': 'closed.localhost'}

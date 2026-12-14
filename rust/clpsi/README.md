@@ -536,8 +536,8 @@ cargo build --release --manifest-path rust/Cargo.toml -p clpsi          # no fea
 cargo test  --release --manifest-path rust/Cargo.toml -p clpsi -p psibase_client_plugin -p psibase_broker -p psibase_vault
 TARGET=$PWD/build-clpsi rust/clpsi/dev-build.sh /tmp/clpsi-dev          # clpsi, vault.wasm beside it, and the modules the tests load
 # Against a node. $NODE holds ./psinode, ./rust/release/psibase and ./share/psibase/packages
-# (a build directory of this repository has them); the development certificate of
-# tools/page-load/boot-chain.sh is in ~/.psibase-dev-ca. No display is needed: the pty
+# (a build directory of this repository has them); --tcp needs PSIBASE_CA, the directory of
+# the certificate authority tools/page-load/boot-chain.sh is given. No display is needed: the pty
 # test makes its own pseudo-terminals. Each boots a chain of its own and ends it.
 export CLPSI=$PWD/build-clpsi/rust/release/clpsi CLPSI_NODE=$NODE \
        CLPSI_DEV=/tmp/clpsi-dev/tokens CLPSI_ECHO=/tmp/clpsi-dev/echo CLPSI_APPS=/tmp/clpsi-dev
