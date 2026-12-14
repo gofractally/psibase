@@ -32,11 +32,11 @@ KEY=6e616d65 # the key `name`, in hex
 
 q() { curl -sS --cacert "$CADIR/ca.pem" "https://$2.$1/graphql" -H 'Content-Type: application/graphql' -d "query { $3 }"; }
 field() { python3 -c "import json,sys;print(json.load(sys.stdin)['data']['$1'])"; }
-push() { # chain-dir host json [--sign key]: what the chain answers, shortened
+push() { # chain-dir host json: what the chain answers, shortened
     (cd "$BUILD" && echo "$3" | "$PSIBASE" push -a "http://$2/" --proxy "unix:$W/$1/socket" "${@:4}" - 2>&1 | tail -3 | cut -c1-400) || true
 }
 call_it() { # chain-dir host name: the chain's own act; the producer's account pays
-    push "$1" "$2" "[{\"sender\":\"prod\",\"service\":\"relay\",\"method\":\"chainId\",\"data\":{}},{\"sender\":\"branding\",\"service\":\"branding\",\"method\":\"setNetworkName\",\"data\":{\"name\":\"$3\"}}]" --sign "$W/$1/block.key"
+    push "$1" "$2" "[{\"sender\":\"prod\",\"service\":\"relay\",\"method\":\"chainId\",\"data\":{}},{\"sender\":\"branding\",\"service\":\"branding\",\"method\":\"setNetworkName\",\"data\":{\"name\":\"$3\"}}]"
 }
 emitted() { q "$1" merkle "events(emitter: \"branding\", key: \"$KEY\") { block }" | python3 -c "import json,sys;print(len(json.load(sys.stdin)['data']['events']))"; }
 provable() { # root count: waits until `count` name events are emitted and the last one's checkpoint is irreversible
@@ -81,7 +81,7 @@ C() { "$CL" -a "https://$B" --cacert "$CADIR/ca.pem" "$@"; }
 run() { echo "\$ clpsi $*"; C "$@" 2>&1 | tail -6 || true; }
 (cd "$BUILD" && "$PSIBASE" key generate 2>/dev/null | head -1 > "$W/alice.key" && chmod 600 "$W/alice.key" &&
     "$PSIBASE" key show "$W/alice.key" > "$W/alice.pub.pem" &&
-    "$PSIBASE" create -a "http://$HOST_B/" --proxy "unix:$W/b/socket" --sign "$W/b/block.key" -k "$W/alice.pub.pem" alice > /dev/null)
+    "$PSIBASE" create -a "http://$HOST_B/" --proxy "unix:$W/b/socket" -k "$W/alice.pub.pem" alice > /dev/null)
 "$HERE/fuel.sh" "$BUILD" "$W/b" "$HOST_B" alice
 C key import "$W/alice.key" --name alice > /dev/null
 run login alice

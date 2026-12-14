@@ -92,10 +92,11 @@ def check(condition, what, shown=''):
     print('  ok  ' + what, flush=True)
 
 
-def psibase(network, *args, stdin=None, sign=True):
+# (Nothing is signed: the pair is booted without an account key, so the
+# producer's account is on auth-any, and it is the producers' accounts that
+# prove the producers' authority. A block key signs blocks and nothing else.)
+def psibase(network, *args, stdin=None):
     command = [PSIBASE, *args, '-a', 'http://%s/' % HOST[network], '--proxy', 'unix:%s/socket' % DIR[network]]
-    if sign:
-        command += ['--sign', DIR[network] + '/block.key']
     result = subprocess.run(command, input=stdin, capture_output=True, text=True, cwd=BUILD)
     if result.returncode != 0:
         raise AssertionError('psibase %s on %s: %s' % (' '.join(args), network, (result.stderr or result.stdout).strip()[-800:]))
@@ -203,7 +204,7 @@ def run(home):
     psibase('closed', 'create', '-k', home.dir + '/bob.pub', bob)
     # Something to send: the network's own token, PSI, as a new account is welcomed with.
     token = int(open(DIR['open'] + '/psi-token').read().strip())
-    psibase('open', 'push', '-', sign=False, stdin=json.dumps([{'sender': 'prod', 'service': 'tokens', 'method': 'transfer', 'data': {
+    psibase('open', 'push', '-', stdin=json.dumps([{'sender': 'prod', 'service': 'tokens', 'method': 'transfer', 'data': {
         'token_id': token, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': ''}, 'to': {'trustee': alice, 'beneficiary': alice, 'kind': 0, 'tag': ''},
         'amount': {'value': 1000000}, 'memo': 'for the test', 'data': '', 'flags': 0, 'terms': 0}}]))
 

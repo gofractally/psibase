@@ -39,8 +39,7 @@
 #                      for good: one channel a chain, once.
 #
 #   A, B          the two chains (default https://chaina.lvh.me:8823, https://chainb.lvh.me:8825)
-#   DIR_A, DIR_B  each chain's directory: its socket, its block key
-#                 (block.key) and its fuel token (default /tmp/relay/chains/a, .../b)
+#   DIR_A, DIR_B  each chain's directory: its socket and its fuel token (default /tmp/relay/chains/a, .../b)
 #   BUILD         a build tree with rust/release/psibase
 #   CARRY         the relay's carrier (packages/user/Relay/carrier, `carry`)
 #   TAKE_BACK     "<token> <number>": only void and take back that transfer of an earlier run
@@ -50,7 +49,9 @@
 #
 # A transaction is paid by the sender of its first action. The chain's own
 # accounts hold no fuel: what they send begins with an action of `prod`
-# that changes nothing, and is signed with the chain's block key.
+# that changes nothing. Nothing signs it: these chains are booted without an
+# account key, so `prod` is on auth-any, and the producers' authority is
+# proven by the producers' accounts (gofractally/psibase#2536).
 #   WAIT        seconds to wait for anything the chains must come to show (default 300)
 #
 # Before anything that could change a chain's consensus, and after it, the
@@ -99,9 +100,9 @@ name_of() { printf '%s' "$1" | sed -E 's#^https?://##; s#[:/].*$##'; }
 tool() { local chain=$1; shift; "$PSIBASE" "$@" -a "http://$(name_of "$chain")/" --proxy "unix:$(dir_of "$chain")/socket"; }
 # push <chain> <actions as JSON>: what the tool printed.
 push() { local out; out=$(tool "$1" push - <<<"$2" 2>&1); stop_on "$out"; printf '%s\n' "$out"; }
-# The same for the chain's own accounts: paid by `prod`, signed with the block key.
+# The same for the chain's own accounts: paid by `prod`.
 PAID_BY_PROD='{"sender":"prod","service":"relay","method":"chainId","data":{}}'
-push_as_chain() { local out; out=$(tool "$1" push --sign "$(dir_of "$1")/block.key" - <<<"[$PAID_BY_PROD,$2]" 2>&1); stop_on "$out"; printf '%s\n' "$out"; }
+push_as_chain() { local out; out=$(tool "$1" push - <<<"[$PAID_BY_PROD,$2]" 2>&1); stop_on "$out"; printf '%s\n' "$out"; }
 # wait_for <what, for the reader> <command that prints "yes" when it is so>
 wait_for() {
     local what=$1 until=$((SECONDS + WAIT)); shift
@@ -199,7 +200,6 @@ command -v "$CARRY" > /dev/null || missing "the relay's carrier was not found at
 [ -f "$FUEL" ] || missing "the script that gives an account fuel was not found at $FUEL (set FUEL)"
 for pair in "A:$DIR_A" "B:$DIR_B"; do
     [ -S "${pair#*:}/socket" ] || missing "chain ${pair%%:*}'s socket is not at ${pair#*:}/socket (set DIR_${pair%%:*})"
-    [ -f "${pair#*:}/block.key" ] || missing "chain ${pair%%:*}'s block key is not at ${pair#*:}/block.key (set DIR_${pair%%:*})"
 done
 ID_A=$(chain_id "$A"); [ -n "$ID_A" ] || missing "chain A ($A) does not answer relay's query 'chainId': the chain is not up, or Relay is not installed on it"
 ID_B=$(chain_id "$B"); [ -n "$ID_B" ] || missing "chain B ($B) does not answer relay's query 'chainId': the chain is not up, or Relay is not installed on it"
@@ -242,7 +242,7 @@ say "chain B accepts chain A's messages on channel $CH_BA"
 # An account that can pay for what it sends: made if it is not there, and
 # given fuel from the chain's treasury.
 account() { # chain, name
-    tool "$1" create --sign "$(dir_of "$1")/block.key" -i "$2" > /dev/null 2>&1
+    tool "$1" create -i "$2" > /dev/null 2>&1
     "$FUEL" "$BUILD" "$(dir_of "$1")" "$(name_of "$1")" "$2" > /dev/null 2>&1 || missing "account $2 could not be given fuel on $(name_of "$1") ($FUEL)"
 }
 account "$A" "$ALICE"
