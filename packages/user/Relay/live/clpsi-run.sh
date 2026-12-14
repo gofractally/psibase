@@ -37,7 +37,7 @@ IDA=$(q $A relay chainId | field chainId); IDB=$(q $B relay chainId | field chai
 
 (cd "$BUILD" && ./rust/release/psibase key generate 2>/dev/null | head -1 > "$W/alice.key" && chmod 600 "$W/alice.key" &&
     ./rust/release/psibase key show "$W/alice.key" > "$W/alice.pub.pem" &&
-    ./rust/release/psibase create -a "http://$HOST_B/" --proxy "unix:$W/b/socket" --sign "$W/b/block.key" -k "$W/alice.pub.pem" alice > /dev/null)
+    ./rust/release/psibase create -a "http://$HOST_B/" --proxy "unix:$W/b/socket" -k "$W/alice.pub.pem" alice > /dev/null)
 "$(dirname "$0")/fuel.sh" "$BUILD" "$W/b" "$HOST_B" alice
 C key import "$W/alice.key" --name alice > /dev/null
 run login alice
