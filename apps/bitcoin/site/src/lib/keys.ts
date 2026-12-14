@@ -2,7 +2,8 @@
 // #2335). The wallet never holds a private key. It asks for extended public
 // keys, from which it derives every address itself, and for signatures over
 // digests it computed itself. Who answers is decided in keys-vault.ts (the
-// vault, through this app's plugin) or keys-mock.ts (tests and development).
+// vault, through this app's own client plugin) or keys-mock.ts (tests and
+// development).
 //
 // Paths are BIP32 paths as numbers; a hardened step has bit 31 set
 // (HARDENED | n). All paths are below the wallet's one hierarchy, a BIP39
