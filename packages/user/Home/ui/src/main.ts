@@ -48,7 +48,7 @@
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { type Carried, accountControl, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore } from "./arrive";
-import { type Entered, type Relay, proposedWords, keptPath, roleWordFor, sendHold, roleLeftWords, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
+import { type Entered, type Relay, proposedWords, keptPath, roleWordFor, sendHold, roleLeftWords, confirmDown, notEnteredWords, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
 import { type Action, type Role, REGISTRY_APP, connectRoles, connectRolesSend, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { introLink } from "./intro-link";
@@ -2156,16 +2156,31 @@ const sayRole = async (): Promise<void> => {
     if (!as || !carry) return;
     const stack = rolePath.map((step) => step.account);
     const same = () => who === as && rolePath.map((step) => step.account).join() === stack.join();
-    const told = await tellRole(stack).then(
-        (auth) => auth,
-        (e: unknown) => String((e as Error)?.message ?? e),
-    );
-    if (!same()) return;
-    if (typeof told !== "string" || !stack.length) {
-        roleAuth = typeof told === "string" ? [] : told;
-        confirmedRole();
-        return;
+    // (The empty stack: the frame is told nobody's role is in use.)
+    if (!stack.length) {
+        await tellRole([]).catch(() => undefined);
+        if (!same()) return;
+        roleAuth = [];
+        return confirmedRole();
     }
+    // THE RUNGS THAT CONFIRM ARE KEPT (roles-core.ts `confirmDown`): asked whole, then without the last rung, …
+    const down = await confirmDown(stack, tellRole);
+    if (!same()) return;
+    if (down.kept === stack.length && down.said) {
+        roleAuth = down.said;
+        return confirmedRole();
+    }
+    if (down.kept > 0 && down.said) {
+        // A RUNG COULD NOT BE ENTERED: the person stays in the role they entered it from, and is told in plain words.
+        console.debug(`dock: ${stack[down.kept]} was not confirmed through ${stack[down.kept - 1]}: ${down.why ?? ""}`);
+        roleSaid = notEnteredWords(roles.nameOf(stack[down.kept]), roles.nameOf(stack[down.kept - 1]));
+        rolePath = rolePath.slice(0, down.kept);
+        roleAuth = down.said;
+        keepRole();
+        roleNote(roleSaid);
+        return confirmedRole();
+    }
+    const told = down.why ?? "";
     console.debug(`dock: the role was not confirmed: ${told}`);
     // SAID IN WORDS, never carried on silently as the person.
     // AND ACKNOWLEDGED before anything goes out as the person (`leftRole`): the person may believe they still act

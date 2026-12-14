@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { type Entered, MAX_PATH, HELD_CONFIRMING, roleLeftWords, sendHold, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
+import { type Entered, MAX_PATH, confirmDown, notEnteredWords, HELD_CONFIRMING, roleLeftWords, sendHold, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
 import { type Action, type Answer, layerHeight } from "./roles-hooks";
 import { story as roles } from "./roles-story";
 
@@ -315,5 +315,21 @@ describe("a role left without the person asking", () => {
     });
     it("the notice says who the person is now", () => {
         expect(roleLeftWords("Larimer LLC", "alice")).toBe("You are no longer acting as Larimer LLC. You are now yourself, alice.");
+    });
+});
+
+describe("a rung the frame does not confirm", () => {
+    const tell = (good: number) => (stack: readonly string[]) => (stack.length <= good ? Promise.resolve(stack.map((a) => `auth-of-${a}`)) : Promise.reject(new Error(`no: ${stack.length}`)));
+    it("THE RUNGS THAT DO CONFIRM ARE KEPT: only what is above them is left, and the first refusal's words are kept", async () => {
+        expect(await confirmDown(["llc", "holdings"], tell(1))).toEqual({ kept: 1, said: ["auth-of-llc"], why: "no: 2" });
+        expect(await confirmDown(["llc", "holdings", "deeper"], tell(1))).toEqual({ kept: 1, said: ["auth-of-llc"], why: "no: 3" });
+    });
+    it("a stack that confirms whole is kept whole, and one of which nothing confirms is left whole", async () => {
+        expect(await confirmDown(["llc", "holdings"], tell(2))).toEqual({ kept: 2, said: ["auth-of-llc", "auth-of-holdings"] });
+        expect(await confirmDown(["llc", "holdings"], tell(0))).toEqual({ kept: 0, why: "no: 2" });
+        expect(await confirmDown([], tell(0))).toEqual({ kept: 0 });
+    });
+    it("the words are plain and name the two accounts", () => {
+        expect(notEnteredWords("L Holdings", "Larimer LLC")).toBe("L Holdings could not be entered through Larimer LLC yet");
     });
 });

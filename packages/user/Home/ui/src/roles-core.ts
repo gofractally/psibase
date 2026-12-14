@@ -224,6 +224,28 @@ export const sendHold = (person: string | null, stack: readonly string[], confir
     return person && stack.length && !confirmed ? HELD_CONFIRMING : null;
 };
 
+/** The words where a rung could not be entered and the rungs below it are kept: plain, naming the two accounts. */
+export const notEnteredWords = (name: string, through: string): string => `${name} could not be entered through ${through} yet`;
+/**
+ * THE STACK IS CONFIRMED AS FAR DOWN AS IT CAN BE. The frame confirms a whole stack or none (`tell` rejects with its
+ * words). Where it does not, the stack WITHOUT ITS LAST RUNG is asked, and so on: THE RUNGS THAT DO CONFIRM ARE KEPT,
+ * and only what is above them is left (an account entered through another whose own service cannot say yet that
+ * this person may act there does not cost the person the role they entered it from). `kept`: how many rungs are
+ * confirmed (0: none, the role is left whole), with what `tell` answered for them; `why`: the words of the first
+ * refusal, where there was one.
+ */
+export const confirmDown = async <T>(stack: readonly string[], tell: (stack: readonly string[]) => Promise<T>): Promise<{ kept: number; said?: T; why?: string }> => {
+    let why: string | undefined;
+    for (let kept = stack.length; kept > 0; kept--) {
+        try {
+            return { kept, said: await tell(stack.slice(0, kept)), ...(why === undefined ? {} : { why }) };
+        } catch (e) {
+            why ??= String((e as Error)?.message ?? e);
+        }
+    }
+    return { kept: 0, ...(why === undefined ? {} : { why }) };
+};
+
 /** The words for a send that became a proposal: the dock's own notice, and what the page that sent is answered (with the kind "proposed"). */
 export const proposedWords = (name: string): string => `Proposed for ${name} — waiting for approval`;
 
