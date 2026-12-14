@@ -7,6 +7,7 @@
 import { type ClientPluginState, clientPlugin, dock } from "@psibase/common-lib";
 
 import { invitedBy } from "./invited";
+import { proposedWords } from "./proposed";
 
 type Profile = { account: string; display_name: string; bio: string; avatar: string };
 type Methods = {
@@ -129,7 +130,8 @@ $("form").addEventListener("submit", (event) => {
         } catch (e) {
             saving = false;
             drawWho(plugin.state());
-            say(`Not saved: ${why(e)}`, true);
+            const proposed = proposedWords(e);
+            say(proposed ?? `Not saved: ${why(e)}`, !proposed);
         }
     })();
 });

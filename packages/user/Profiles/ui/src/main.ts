@@ -4,6 +4,8 @@
 // blocks), never from a command's own return.
 import { type ClientPluginState, account, clientPlugin } from "@psibase/common-lib";
 
+import { proposedWords } from "./proposed";
+
 type Page = { first: number | null; after: string | null; last: number | null; before: string | null };
 type Connection<T> = { edges: { node: T }[]; pageInfo: { hasNextPage: boolean }; block: number };
 type Profile = { account: string; display_name: string; bio: string; avatar: string };
@@ -160,8 +162,10 @@ $("profile-form").addEventListener("submit", (event) => {
         .then(
             () => (status.textContent = "Saved"),
             (e) => {
-                status.className = "note bad";
-                status.textContent = `Not saved: ${why(e)}`;
+                // (In a shared account the Save is a proposal: said calmly, and the form stays as typed. proposed.ts.)
+                const proposed = proposedWords(e);
+                status.className = proposed ? "note" : "note bad";
+                status.textContent = proposed ?? `Not saved: ${why(e)}`;
             },
         )
         .finally(() => {
