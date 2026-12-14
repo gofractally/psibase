@@ -22,7 +22,8 @@
 # <scratch-dir>  an existing directory UNDER A TEMPORARY DIRECTORY (/tmp,
 #                /var/tmp, $TMPDIR): the drivers start a vault only for a home
 #                there. Everything this script writes is in
-#                <scratch-dir>/clpsi-drivers, which it makes. IT REFUSES TO
+#                <scratch-dir>/clpsi-drivers (at most 50 bytes of path: the
+#                homes' sockets must fit), which it makes. IT REFUSES TO
 #                START IF THAT EXISTS, and it removes nothing, ever: what a
 #                run leaves (logs, chains, homes) is the caller's to look at.
 # [port]         the first of four ports, one a chain (default 8760).
@@ -78,6 +79,10 @@ done
 [ "$under_temp" = yes ] || { echo "the scratch directory $SCRATCH is under no temporary directory ($TEMP_ROOTS): the drivers start no vault for a home there" >&2; exit 2; }
 
 WORK="$SCRATCH/clpsi-drivers"
+# A home's broker listens at <home>/broker/<16 digits>.sock, and a socket's path is at most 104 bytes (macOS):
+# the chains here have one-letter names (w, p, x, m: <chain>-homes/<user> are the homes), and a scratch
+# directory whose path leaves no room is refused before anything is started.
+[ ${#WORK} -le 50 ] || { echo "$WORK is ${#WORK} bytes long: at most 50, or the homes' sockets do not fit a socket path. Name a shorter scratch directory." >&2; exit 2; }
 [ ! -e "$WORK" ] || { echo "$WORK exists: this script starts only with a scratch of its own and removes nothing. Name another scratch directory, or move that one away yourself." >&2; exit 2; }
 
 PSIBASE="$TOOLS/rust/release/psibase"
@@ -132,14 +137,14 @@ said() {  # said <name> <status of the driver>: its line of the summary
     fi
 }
 
-own_chain() {  # own_chain <name> <port>: a driver that boots its chain itself
-    echo "run:     $1.py (chain $WORK/$1-chain, port $2), log $WORK/logs/$1.log"
-    CLPSI_PORT=$2 CLPSI_CHAIN="$WORK/$1-chain" python3 -u "$DRIVERS_DIR/$1.py" > "$WORK/logs/$1.log" 2>&1
+own_chain() {  # own_chain <name> <port> <chain>: a driver that boots its chain itself
+    echo "run:     $1.py (chain $WORK/$3, port $2), log $WORK/logs/$1.log"
+    CLPSI_PORT=$2 CLPSI_CHAIN="$WORK/$3" python3 -u "$DRIVERS_DIR/$1.py" > "$WORK/logs/$1.log" 2>&1
     said "$1" $?
 }
 
 many_apps() {  # landing_many_apps.py: a running chain, and a scratch home with a user signed in
-    local port=$1 chain="$WORK/landing_many_apps-chain" home="$WORK/landing_many_apps-chain-homes/walker" log="$WORK/logs/landing_many_apps.log" pid status
+    local port=$1 chain="$WORK/m" home="$WORK/m-homes/walker" log="$WORK/logs/landing_many_apps.log" pid status
     echo "run:     landing_many_apps.py (chain $chain, port $port), log $log"
     local node=(-a "http://$HOST/" --proxy "unix:$chain/socket")
     (
@@ -174,7 +179,12 @@ offset=0
 for name in wallet_test pty_test exchange_test landing_many_apps; do
     case " $DRIVERS " in
         *" $name "*)
-            if [ "$name" = landing_many_apps ]; then many_apps $((PORT + offset)); else own_chain "$name" $((PORT + offset)); fi;;
+            case "$name" in
+                wallet_test) own_chain "$name" $((PORT + offset)) w;;
+                pty_test) own_chain "$name" $((PORT + offset)) p;;
+                exchange_test) own_chain "$name" $((PORT + offset)) x;;
+                landing_many_apps) many_apps $((PORT + offset));;
+            esac;;
     esac
     offset=$((offset + 1))
 done
