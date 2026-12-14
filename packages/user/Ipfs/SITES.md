@@ -160,9 +160,9 @@ somebody's file on the Files app's origin. That is unchanged.)
 | Header | Value |
 |---|---|
 | `Content-Type` | from the end of the file's name (`core::content_type_of`, FORMAT.md) |
-| `Content-Encoding: br` and `Vary: Accept-Encoding` | on a file that is stored compressed (FORMAT.md, "Compressed files"), to a request that takes Brotli: the body is the stored bytes, which a browser decodes. **A request that does not take Brotli is sent the file decoded** (by `ipfs+1`, as `sites` does for its files), with the same tag and `Vary: Accept-Encoding` and no `Content-Encoding`. Only where what is stored is more than 8 MiB is such a request still refused (`406`, a sentence, `Vary`, the site's version) |
+| `Content-Encoding: br` and `Vary: Accept-Encoding` | on a file that is stored compressed (FORMAT.md, "Compressed files"): the body is the stored bytes, which a browser decodes. A request that does not take Brotli gets `406` and a sentence (with `Vary`, and the site's version); nothing is decompressed for it |
 | `X-Content-Type-Options` | `nosniff` |
-| `ETag` | `"<the file's content id>"`: of the bytes as stored (of a compressed file: the compressed bytes, whichever form is sent) |
+| `ETag` | `"<the file's content id>"`: of the bytes as stored (of a compressed file: the compressed bytes) |
 | `Cache-Control` | `no-cache`: the browser keeps the file and asks each time whether it is still that one. A request whose `If-None-Match` names the id gets `304` and no body (the bytes are not read) |
 | `Content-Security-Policy` | the policy `sites` gives a site by default, word for word (`{{root}}` replaced by the network's host and port); or the site's own (`_csp`, below); or the path's own (`_csp-paths`, below) |
 | `Psibase-Site-Version` | the id of the site folder: the hash of everything in it. On every reply from a site folder (200, 304, 302, 404). All replies of one block name one version; a page already open can learn from it that the site changed under it. Nothing detects that yet |
@@ -255,23 +255,18 @@ An app's own server calling `serve_site` pays only the first table.
   downloads) and `HEAD` itself. `If-None-Match` is answered `304` here,
   before the file's tree is read. A file of more than 65,536 chunks
   (64 GiB) is not answered as one reply.
-- A file stored compressed is sent as Brotli to a client that says
-  `Accept-Encoding: br` (browsers do over https; most do not over plain
-  http) and decoded for one that does not: the whole stored stream is
-  read and decoded in the query, so only up to 8 MiB stored AND up to
-  8 MiB decoded (a small stream can be of a very large file; decoding
-  stops at the limit); above either such a client gets `406`. So does
-  one asking for a file whose stored bytes are no Brotli stream at all
-  (any bytes can be stored under a `.br` name): a refusal in words, not
-  a fault. THE STORED ENTRY IS SENT AS STORED, with
+- A file stored compressed is sent only as Brotli: a client that does not
+  say `Accept-Encoding: br` gets `406` (to `GET` and to `HEAD` alike).
+  Browsers say it over https; most do not over plain http. Nothing is
+  decompressed by the service. THE STORED ENTRY IS SENT AS STORED, with
   `Content-Encoding: br`, to every request that says
-  `Accept-Encoding: br`, whoever makes it: a service that reads a file
-  through `serveSite` and passes the header gets the stored bytes and
-  that header back, and relies on it (Profiles' avatars do). `HEAD`
-  decodes nothing: it promises no length, and is answered 200 even where
-  `GET` would be 406. `_csp`, `_csp-paths` and `_spa` are stored as they
-  are (the uploaders never compress them; either policy file stored
-  compressed closes the site).
+  `Accept-Encoding: br`, whoever makes it, also where the stored bytes are
+  no Brotli stream at all (any bytes can be stored under a `.br` name; the
+  client's own decoder says so): a service that reads a file through
+  `serveSite` and passes the header gets the stored bytes and that header
+  back, and relies on it (Profiles' avatars do). `_csp`, `_csp-paths`,
+  `_spa` and `_immutable.txt` are stored as they are (the uploaders never
+  compress them; either policy file stored compressed closes the site).
 - THE PATH OF A FILE IS OF ITS NAMES. `//frame.html`, `/frame.html/` and
   `/%2Fframe.html` all send the file `frame.html`; its policy, its
   caching and a folder's redirect are those of `/frame.html` (`/` and

@@ -167,7 +167,7 @@ endfunction()
 #                             compressed by the same rule and the same program (`cargo-psibase compress-site`:
 #                             a file Brotli makes 5% smaller is carried as `<name>.br`). An install stores
 #                             the bytes a package carries, so the site is stored, hashed and sent compressed;
-#                             a client that does not take Brotli is sent the file decoded (SITES.md).
+#                             a client that does not take Brotli is told so (406; SITES.md).
 #                             PSIBASE_CARGO_PSIBASE names the program (the tree's own build of it; outside
 #                             the tree, the `cargo-psibase` found at configure time, by its full path).
 #   INIT                    - The service has an init action that should be run with no arguments

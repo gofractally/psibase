@@ -1162,15 +1162,6 @@ pub mod site_policy {
         versioned || (own_name && has_hashed_name(sent) && listed())
     }
 
-    /// A FILE STORED COMPRESSED, SENT DECODED (to a client that does not
-    /// take Brotli). The stored stream is read whole, so it may be at
-    /// most [`MAX_DECODED_FROM`] bytes; and the file it decodes to at
-    /// most [`MAX_DECODED`]: a small stream can be of a very large file,
-    /// anybody may store one and anybody may ask for it. Above either the
-    /// client is told it must take Brotli (406).
-    pub const MAX_DECODED_FROM: u64 = 8 * super::CHUNK as u64;
-    pub const MAX_DECODED: usize = 8 * super::CHUNK;
-
     #[cfg(test)]
     mod tests {
         use super::*;

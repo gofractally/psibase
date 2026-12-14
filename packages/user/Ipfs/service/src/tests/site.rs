@@ -1123,7 +1123,7 @@ fn a_file_whose_address_names_its_content_is_kept_without_asking_again(
 
 /// The review of the Files rule (findings 2, 3, 4, 6, 7, 8): what a path is
 /// matched as, what a site says to a path that is none, a `_csp` that
-/// cannot be used, the decoded size, `?v=` on a document, the redirect.
+/// cannot be used, a compressed file never decoded, `?v=` on a document, the redirect.
 #[psibase::test_case(packages("Ipfs"))]
 fn every_spelling_of_a_path_gets_its_files_policy_and_a_site_answers_for_every_path_of_its_host(
     chain: psibase::Chain,
@@ -1266,10 +1266,11 @@ fn every_spelling_of_a_path_gets_its_files_policy_and_a_site_answers_for_every_p
         "a hashed name, by its names"
     );
 
-    // 6. A FILE STORED COMPRESSED IS DECODED UP TO A STATED SIZE: 40 MiB of one byte is a few hundred bytes stored.
+    // 6. A FILE STORED COMPRESSED IS NEVER DECODED HERE, whatever its size: 40 MiB of one byte is a few hundred
+    // bytes stored. As stored to a client that takes Brotli; 406 to one that does not, GET and HEAD alike.
     let large = vec![b'a'; 40 << 20];
     let stored = crate::core::compress::compress(&large, 5);
-    assert!(stored.len() < 100_000 && large.len() > crate::core::site_policy::MAX_DECODED);
+    assert!(stored.len() < 100_000);
     let cid = store(&chain, alice, &stored);
     Wrapper::push_from(&chain, alice)
         .setPath("/site/large.js.br".into(), cid.to_string())
@@ -1291,46 +1292,20 @@ fn every_spelling_of_a_path_gets_its_files_policy_and_a_site_answers_for_every_p
         (200, "br", &stored[..]),
         "as stored, to a client that takes Brotli"
     );
-    let reply = get(&chain, "alice", "/large.js");
-    assert_eq!(
-        (reply.status, header(&reply, "Vary").as_str()),
-        (406, "Accept-Encoding"),
-        "not decoded past the limit: {}",
-        body(&reply)
-    );
-    // (And one just under the limit IS decoded: the limit is not a fault of the service short of it.)
-    let under = vec![b'b'; crate::core::site_policy::MAX_DECODED - 1];
-    let cid = store(&chain, alice, &crate::core::compress::compress(&under, 5));
-    Wrapper::push_from(&chain, alice)
-        .setPath("/site/under.js.br".into(), cid.to_string())
-        .get()?;
-    chain.finish_block();
-    let reply = get(&chain, "alice", "/under.js");
-    assert_eq!(
-        (
-            reply.status,
-            reply.body.len(),
-            header(&reply, "Content-Encoding").as_str()
-        ),
-        (200, under.len(), ""),
-        "{}",
-        String::from_utf8_lossy(&reply.body[..reply.body.len().min(80)])
-    );
-    // HEAD decodes nothing: it is answered for a file GET would refuse, with no body and no length promised.
-    let reply = ask(&chain, "alice", "HEAD", "/large.js", &[]);
-    assert_eq!(
-        (
-            reply.status,
-            reply.body.len(),
-            header(&reply, "Content-Encoding").as_str(),
-            policy(&reply).as_str()
-        ),
-        (200, 0, "", SITE)
-    );
+    for method in ["GET", "HEAD"] {
+        let reply = ask(&chain, "alice", method, "/large.js", &[]);
+        assert_eq!(
+            (reply.status, header(&reply, "Vary").as_str()),
+            (406, "Accept-Encoding"),
+            "{method}, not decoded: {}",
+            body(&reply)
+        );
+        assert!(!header(&reply, VERSION).is_empty());
+    }
 
-    // WHAT IS STORED UNDER A `.br` NAME AND IS NO BROTLI STREAM: refused in words to a client it would have to be
-    // decoded for (406, as a stream too large to decode is), never a fault of the service; sent as stored to one
-    // that takes Brotli, as every compressed file is (a reader of another service relies on that).
+    // WHAT IS STORED UNDER A `.br` NAME AND IS NO BROTLI STREAM: 406 to a client that does not take Brotli, as
+    // for every compressed file, never a fault of the service; sent as stored to one that takes Brotli, as
+    // every compressed file is (a reader of another service relies on that).
     let not_br: &[u8] = b"these bytes were never compressed";
     let cid = store(&chain, alice, not_br);
     Wrapper::push_from(&chain, alice)
@@ -1366,7 +1341,7 @@ fn every_spelling_of_a_path_gets_its_files_policy_and_a_site_answers_for_every_p
         "as stored"
     );
     // (The site still answers after it.)
-    assert_eq!(get(&chain, "alice", "/under.js").status, 200);
+    assert_eq!(get(&chain, "alice", "/frame.html").status, 200);
 
     // 4. A `_csp` THAT IS THERE AND CANNOT BE USED CLOSES THE SITE, as `_csp-paths` does: never the default in its place.
     let two_lines: &[u8] = b"default-src 'self'\n# a note";

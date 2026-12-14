@@ -628,14 +628,8 @@ fn an_accounts_site_serves_its_compressed_files_as_what_their_names_say_with_con
         )
     );
 
-    // A REQUEST THAT DOES NOT TAKE BROTLI gets the file itself, decoded by the service (as `sites` does): the
-    // same type, policy, tag and version, `Vary` (the address answers both), and no `Content-Encoding`.
-    for (target, path, file) in [
-        ("/", "index.html", &page),
-        ("/js/app.js", "js/app.js", &app),
-        ("/big.wasm", "big.wasm", &module),
-    ] {
-        let (_, cid, _) = &kept[path];
+    // A request that does not take Brotli: 406 and a sentence, with the site's version as on every reply.
+    for target in ["/", "/js/app.js", "/big.wasm"] {
         let reply = ask(
             &chain,
             "alice",
@@ -646,59 +640,16 @@ fn an_accounts_site_serves_its_compressed_files_as_what_their_names_say_with_con
         assert_eq!(
             (
                 reply.status,
-                header(&reply, "Content-Encoding").as_str(),
-                header(&reply, "Vary").as_str()
-            ),
-            (200, "", "Accept-Encoding"),
-            "{target}: {}",
-            body(&reply).chars().take(200).collect::<String>()
-        );
-        assert_eq!(
-            (
-                header(&reply, "ETag"),
+                header(&reply, "Vary").as_str(),
                 header(&reply, "Psibase-Site-Version")
             ),
-            (format!("\"{cid}\""), version.clone()),
+            (406, "Accept-Encoding", version.clone()),
             "{target}"
         );
-        assert_eq!(
-            header(&reply, "Content-Security-Policy").as_bytes(),
-            &policy[..],
-            "{target}"
-        );
-        assert!(reply.body[..] == file[..], "{target}: the file, decoded");
-        let with = ask(&chain, "alice", "GET", target, &[BROWSER]);
-        assert_eq!(
-            (reply.contentType.as_str(), header(&reply, "Cache-Control")),
-            (with.contentType.as_str(), header(&with, "Cache-Control")),
-            "{target}"
-        );
-        // No header at all is the same request; and one that has it is told so without the bytes.
         assert!(
-            ask(&chain, "alice", "GET", target, &[]).body[..] == file[..],
-            "{target}"
-        );
-        assert_eq!(
-            ask(
-                &chain,
-                "alice",
-                "GET",
-                target,
-                &[("If-None-Match", &format!("\"{cid}\""))]
-            )
-            .status,
-            304,
-            "{target}"
-        );
-        let head = ask(&chain, "alice", "HEAD", target, &[]);
-        assert_eq!(
-            (
-                head.status,
-                head.body.len(),
-                header(&head, "Content-Encoding").as_str()
-            ),
-            (200, 0, ""),
-            "{target}"
+            body(&reply).contains("stored compressed (Brotli)"),
+            "{}",
+            body(&reply)
         );
     }
     // What is not compressed is sent to anyone.

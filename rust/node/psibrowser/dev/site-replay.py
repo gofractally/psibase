@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
-"""The reviewer's requests, replayed on a node: replay.py <port> <network> > out.json
+"""The reviewer's requests, replayed on a node: site-replay.py <port> <network> <ca.pem> > out.json
 
 On vault and home, each with `Accept: text/html` (a browser's page load), sent byte for byte as written
-(no client-side normalising: a raw socket). Records status, the policy, caching, Location, type, the
-site version and the body's first bytes. Also: the rows `sites` holds for vault and home (finding 5).
+(no client-side normalising: a raw socket under TLS, which is all a node listens with; <ca.pem> is the
+authority that signed the node's certificate). Every request takes Brotli, as a browser does: a site's
+files are stored compressed and a client that does not take Brotli is told so (406), so the body recorded
+for a compressed file is its stored bytes (`content-encoding` says which). Records status, the policy,
+caching, Location, type, the site version and the body's first bytes. Also: the rows `sites` holds for
+vault and home (finding 5).
 """
-import hashlib, json, socket, sys
+import hashlib, json, socket, ssl, sys
 
-port, network = int(sys.argv[1]), sys.argv[2]
+port, network, ca = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+tls = ssl.create_default_context(cafile=ca)
 
 
 def ask(host, target, method="GET", headers=(), body=b""):
-    s = socket.create_connection(("127.0.0.1", port), timeout=30)
+    s = tls.wrap_socket(socket.create_connection(("127.0.0.1", port), timeout=30), server_hostname=f"{host}.{network}")
     lines = [f"{method} {target} HTTP/1.1", f"Host: {host}.{network}:{port}", "Connection: close", *headers]
     if body:
         lines.append(f"Content-Length: {len(body)}")
@@ -43,7 +48,7 @@ def ask(host, target, method="GET", headers=(), body=b""):
 
 
 def etag(host, path):
-    return ask(host, path)[1].get("etag", "").strip('"')
+    return ask(host, path, headers=["Accept-Encoding: br"])[1].get("etag", "").strip('"')
 
 
 seventeen = "/a" * 17
@@ -57,7 +62,7 @@ cases = {
 out = {}
 for host, targets in cases.items():
     for target in targets:
-        status, h, body = ask(host, target, headers=["Accept: text/html,application/xhtml+xml,*/*;q=0.8", "Accept-Encoding: identity"])
+        status, h, body = ask(host, target, headers=["Accept: text/html,application/xhtml+xml,*/*;q=0.8", "Accept-Encoding: br"])
         label = target if len(target) < 60 else target[:24] + f"...({len(target)} bytes)"
         out[f"{host} {label}"] = {
             "status": status,
@@ -67,15 +72,19 @@ for host, targets in cases.items():
             "content-type": h.get("content-type"),
             "psibase-site-version": h.get("psibase-site-version"),
             "x-content-type-options": h.get("x-content-type-options"),
+            "content-encoding": h.get("content-encoding"),
             "body": body[:60].decode("latin1"),
             "body-sha256": hashlib.sha256(body).hexdigest()[:16],
         }
-# HEAD of a compressed file without Brotli: what length the node promises (the service sends no body).
+# HEAD of a compressed file: what length the node promises (the service sends no body), and what a
+# client that does not take Brotli is told.
+status, h, body = ask("home", "/sw.js", method="HEAD", headers=["Accept-Encoding: br"])
+out["home HEAD /sw.js"] = {"status": status, "content-length": h.get("content-length"), "content-encoding": h.get("content-encoding"), "transfer-encoding": h.get("transfer-encoding")}
 status, h, body = ask("home", "/sw.js", method="HEAD", headers=["Accept-Encoding: identity"])
 out["home HEAD /sw.js [identity]"] = {"status": status, "content-length": h.get("content-length"), "content-encoding": h.get("content-encoding"), "transfer-encoding": h.get("transfer-encoding")}
 # Finding 1: a signed-out top-level page load of an app's host (the gate must be on for this to mean anything).
 for host in ["tokens", "forum"]:
-    status, h, _ = ask(host, "/", headers=["Accept: text/html", "Sec-Fetch-Dest: document", "Sec-Fetch-Mode: navigate"])
+    status, h, _ = ask(host, "/", headers=["Accept: text/html", "Accept-Encoding: br", "Sec-Fetch-Dest: document", "Sec-Fetch-Mode: navigate"])
     out[f"{host} / [signed out, top-level]"] = {"status": status, "location": h.get("location")}
 # Finding 5: no row of vault or home in `sites`.
 for account in ["vault", "home"]:

@@ -29,9 +29,8 @@
 //!   content, one a line. Such a file, where its name also has a bundler's
 //!   shape under `assets`, is answered to be kept without asking again.
 //!
-//! A FILE STORED COMPRESSED is sent as stored to a client that takes
-//! Brotli, and DECODED HERE for one that does not (as `sites` does): the
-//! same address answers both, with `Vary: Accept-Encoding`.
+//! A FILE STORED COMPRESSED is sent as stored, to a client that takes
+//! Brotli; one that does not is told so (406). Nothing is decoded here.
 //!
 //! READS (rows read from the database) for one request, with the site in a
 //! folder one name deep (`site`):
@@ -79,13 +78,6 @@ pub const COMMON_PREFIX: &str = "/common/";
 pub const COMMON_API: AccountNumber = psibase::account!("common-api");
 /// A policy file longer than this is not used.
 pub const MAX_CSP: u64 = core::site_policy::MAX_SITE;
-/// A file stored compressed is decoded for a client that does not take
-/// Brotli only if what is stored is at most this (eight chunks): the
-/// whole of it is read and the reply is built here. A larger one is
-/// refused to such a client (406), as every compressed file was.
-pub const MAX_DECODED_FROM: u64 = core::site_policy::MAX_DECODED_FROM;
-/// … and the file it is decoded to at most this (`core::site_policy`).
-pub const MAX_DECODED: usize = core::site_policy::MAX_DECODED;
 
 /// The policy of a site that sets none: THE SAME WORDS as
 /// `DEFAULT_CSP_HEADER` in `packages/user/Sites/src/Sites.cpp` (read there
@@ -188,30 +180,6 @@ fn path_policies(site: &Folder) -> Option<Option<core::site_policy::Paths>> {
     let bytes = read::chunk_bytes(&entry.cid.digest)
         .unwrap_or_else(|| read::fault(&entry.cid, "its chunk"));
     Some(core::site_policy::Paths::read(&bytes))
-}
-
-/// The bytes of a file as stored, all of them (a file of a few chunks).
-fn stored_bytes(entry: &Entry) -> Vec<u8> {
-    if entry.cid.is_raw() {
-        return read::chunk_bytes(&entry.cid.digest)
-            .unwrap_or_else(|| read::fault(&entry.cid, "its chunk"));
-    }
-    let mut bytes = Vec::new();
-    let mut page = 0;
-    loop {
-        let (_, pages, chunks) = read::chunks(&entry.cid, page)
-            .unwrap_or_else(|| read::fault(&entry.cid, "its top node"));
-        for (hash, _) in &chunks {
-            bytes.extend(
-                read::chunk_bytes(hash)
-                    .unwrap_or_else(|| read::fault(&Cid::raw(*hash), "its chunk")),
-            );
-        }
-        page += 1;
-        if page >= pages {
-            return bytes;
-        }
-    }
 }
 
 /// Whether the site's build said that the file at `path` (from the site's
@@ -542,20 +510,10 @@ pub fn serve_as(
     ];
     headers.extend(cross_origin());
     common(&mut headers, &sent);
-    // A FILE STORED COMPRESSED. What is stored, hashed and named by the
-    // content id (the ETag) is the Brotli stream. A client that takes
-    // Brotli is sent that stream, and told so. One that does not is sent
-    // the file decoded here, under the same tag, as `sites` does; the
-    // address answers both, so `Vary` is on both. Only a stored stream
-    // larger than `MAX_DECODED_FROM` is still refused to such a client.
-    let takes_br =
-        core::compress::accepts_br(&request.get_header("accept-encoding").unwrap_or_default());
-    let decode = entry.encoding == core::BR && !takes_br;
-    if decode {
-        headers.push(HttpHeader::new("Vary", "Accept-Encoding"));
-    } else {
-        crate::encoded(&mut headers, entry.encoding);
-    }
+    // A file stored compressed is sent as it is stored, and says so; a
+    // request that does not take Brotli is told so (406), with the site's
+    // version as on every reply of the site. Nothing is decoded here.
+    crate::encoded(&mut headers, entry.encoding);
     if names_tag(request, &entry.cid.to_string()) {
         return Some(HttpReply {
             status: 304,
@@ -564,55 +522,11 @@ pub fn serve_as(
             headers,
         });
     }
-    if decode {
-        if read::file_size(&entry) > MAX_DECODED_FROM {
-            let mut refused = crate::not_acceptable(request, &entry.cid, entry.encoding)?;
-            refused
-                .headers
-                .push(HttpHeader::new(VERSION_HEADER, &version));
-            return Some(refused);
-        }
-        // To HEAD: the headers, and NOTHING IS DECODED (the length GET
-        // would send is known only by decoding, so none is promised; nor
-        // whether GET would be refused for the decoded size).
-        if request.method == "HEAD" {
-            return Some(HttpReply {
-                status: 200,
-                contentType: core::content_type_of(name).into(),
-                body: Vec::new().into(),
-                headers,
-            });
-        }
-        // Decoded up to `MAX_DECODED` bytes and no further: a stream that
-        // is of more is refused as one too large to read is.
-        let body = match core::compress::decompress_up_to(&stored_bytes(&entry), MAX_DECODED) {
-            Ok(body) => body,
-            Err(core::compress::NotDecoded::TooLarge) => {
-                let mut refused = crate::not_acceptable(request, &entry.cid, entry.encoding)?;
-                refused
-                    .headers
-                    .push(HttpHeader::new(VERSION_HEADER, &version));
-                return Some(refused);
-            }
-            // What is stored under a `.br` name is not a Brotli stream
-            // (anybody may store any bytes under such a name). Not a fault
-            // of the service: a refusal, as for a stream it will not decode.
-            // A client that takes Brotli is sent the bytes as stored, and
-            // its own decoder says the same.
-            Err(core::compress::NotDecoded::NotBrotli) => {
-                let mut refused = crate::not_acceptable(request, &entry.cid, entry.encoding)?;
-                refused
-                    .headers
-                    .push(HttpHeader::new(VERSION_HEADER, &version));
-                return Some(refused);
-            }
-        };
-        return Some(HttpReply {
-            status: 200,
-            contentType: core::content_type_of(name).into(),
-            body: body.into(),
-            headers,
-        });
+    if let Some(mut refused) = crate::not_acceptable(request, &entry.cid, entry.encoding) {
+        refused
+            .headers
+            .push(HttpHeader::new(VERSION_HEADER, &version));
+        return Some(refused);
     }
     if !entry.cid.is_raw() {
         // More than one chunk: the reply names the rows of its chunks, in
