@@ -750,7 +750,7 @@ its own caller in words.
 | `GET /statement` | 503 `locked` |
 | `GET /ice` | 503 `locked`. (With the vault OPEN and no `x-files.relay` in it: 503 `no-relay-secret`, a word of its own) |
 | blocks, reads, `/stats`, `/account`, permissions, for a session already open | answered: they need no key |
-| `GET /config`, the operator's | answered: `locked: true`, `vault` the vault's own words, `key` empty, `published: false` |
+| `/config`, the operator's | not answered: the node has an administrator only while its vault is open (401). Should the vault give no key to an administrator all the same: 503 `locked`, as the other doors, and nothing is set |
 
 - A copy of the node's data directory holds nothing of the host's that
   signs but the vault's own file, which opens only with an administrator's
@@ -778,9 +778,13 @@ its own caller in words.
   and a public key to one read from a real node's vault.
 - In psitest (`service/src/tests.rs`), whose test chain has NO vault until
   the test asks (`Chain::unlock_vault`, `lock_vault`, `set_vault_secret`;
-  psitest-rs only): one test walks the three states at the doors (none,
-  unlocked, locked, unlocked again with the same key; a key on chain that
-  is not the vault's is not "published"), one the relay credential (no
+  psitest-rs only; a test chain is an administrator, who installs and
+  configures the service, only once its vault is open): one test walks the
+  service with its keys and without them at the doors (the vault locked
+  under it, unlocked, locked, unlocked again with the same key; a key on
+  chain that is not the vault's is not "published"; the tester has no gate
+  of the node's, so this is the service alone, not what a visitor of a
+  locked node gets), one the relay credential (no
   secret in the vault, a secret under another label, the secret set, the
   vault locked, the secret changed, the secret removed; no secret answers
   `no-relay-secret` and a locked vault `locked`, never the same), and every other
@@ -849,12 +853,12 @@ and app; 1 GiB if never set>, "relay": ["stun:…", "turn:…", "turns:…"], "w
 root update adopted is kept; a day if never set; an hour or more>,
 "test_window": <true: a host for tests, any window, said as `test-window`>}`
 (all but `account` optional; `"relay": []` ends the relay) → `{account, key,
-epoch, next_key, published, quota, relay, locked, vault, window_ms,
+epoch, next_key, published, quota, relay, window_ms,
 test_window, disk: {files, bytes}, billed: {blocks, bytes}}`; `GET /config`
 the same. `disk` is what the node holds
 (distinct files, after dedup), `billed` what accounts are charged for (a
 block two accounts keep is one file and two billed blocks); both count from
-the install. `key`, `epoch`, `next_key`, `published` and `vault` are the
+the install. `key`, `epoch`, `next_key` and `published` are the
 node's vault's word, above. (What an account may use before paying is not
 set here: it is `credit_limit` in the host's listing.) The relay's secret
 is typed into the node's vault by an administrator (`x-files.relay`); no

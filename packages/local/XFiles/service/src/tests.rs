@@ -300,13 +300,15 @@ fn host(chain: &mut Chain) -> (Vault, Vec<u8>) {
     let vault = set_up(chain);
     let config = config_of(chain);
     assert_eq!(
-        (
-            config["locked"].as_bool(),
-            config["vault"].as_str(),
-            config["published"].as_bool()
-        ),
-        (Some(false), Some("unlocked"), Some(false)),
-        "the node's vault is open, and nothing is on chain yet"
+        config["published"].as_bool(),
+        Some(false),
+        "nothing is on chain yet"
+    );
+    // (The door answers an administrator, and there is one only while the vault is open: it has no word for
+    // a vault that is not.)
+    assert!(
+        config.get("locked").is_none() && config.get("vault").is_none(),
+        "{config}"
     );
     let key = wire::from_hex(config["key"].as_str().unwrap()).unwrap();
     assert_eq!(key.len(), 33);
@@ -428,13 +430,11 @@ fn the_host_signs_with_the_nodes_vault_and_the_service_refuses_in_words_without_
     let config = config_of(&chain);
     assert_eq!(
         (
-            config["locked"].as_bool(),
-            config["vault"].as_str(),
             config["epoch"].as_u64(),
             config["next_key"].is_null(),
             config["published"].as_bool()
         ),
-        (Some(false), Some("unlocked"), Some(0), true, Some(false)),
+        (Some(0), true, Some(false)),
         "open, the first key, no rotation prepared, and nothing on chain yet: {config}"
     );
     let key = wire::from_hex(config["key"].as_str().unwrap()).unwrap();
@@ -494,10 +494,9 @@ fn the_host_signs_with_the_nodes_vault_and_the_service_refuses_in_words_without_
     assert_eq!(
         (
             config["key"].as_str().and_then(wire::from_hex),
-            config["locked"].as_bool(),
             config["published"].as_bool()
         ),
-        (Some(key.clone()), Some(false), Some(true))
+        (Some(key.clone()), Some(true))
     );
     challenge(&chain, &key, 6);
     Ok(())
