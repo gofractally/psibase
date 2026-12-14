@@ -848,6 +848,12 @@ export const partOne = async (options = {}) => {
         // The refusal is the chain's, about the authority: not the command's own complaint about how it was called
         expect(!/For more information|Usage:|error sending request|certificate/i.test(refused), `the command did not reach the chain: ${refused.slice(0, 300)}`);
         console.log(`     the chain said: ${refused.split("\n").filter(Boolean).slice(-2).join(" ").slice(0, 240)}`);
+        // THE REASON, IN WORDS: whose authority was missing and for what. `psibase create` with no signer sends
+        // accounts::preapproveacc as the account `accounts`.
+        // (The faults: a refusal with no reason after "Caused by:"; one for another cause, e.g. fuel, taken for this one.)
+        const why = /Authorization for (\S+) -> (\S+)::(\S+) failed/.exec(refused);
+        expect(why, `the refusal does not say whose authority was missing: ${refused.slice(-300)}`);
+        same([why[1], why[2], why[3]], ["accounts", "accounts", "preapproveacc"], "the account and the action the refusal names");
         // And the account was not made
         const made = await askChain(`accounts.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: '{ getAccount(accountName: "walkacct") { accountNum } }' });
         expect(made.status === 200 && /"getAccount":\s*null/.test(made.text), `the account after the refusal: ${made.status} ${made.text.slice(0, 200)}`);
