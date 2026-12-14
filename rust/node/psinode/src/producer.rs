@@ -767,16 +767,14 @@ impl Node {
     }
 
     /// Why the boot in `bc` is refused for its producers' keys, if it is:
-    /// see `push_boot`. A test node (`--insecure-test-mode`) and a node
-    /// without a vault (a test's) boot any chain.
+    /// see `push_boot`. It is asked of a node whose vault an admin
+    /// unlocked. A test node (`--insecure-test-mode`) boots any chain. (A
+    /// node whose vault is not unlocked has no producer's name and boots
+    /// nothing; a test's node that never made a vault is not asked.)
     fn keyless_boot(&self, bc: &psinode_native::block_context::BlockContext) -> Option<String> {
         let vault = self.chain.system_context().vault.borrow().clone()?;
-        if vault
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .view()
-            .development
-        {
+        let view = vault.lock().unwrap_or_else(|e| e.into_inner()).view();
+        if view.development || view.state != "unlocked" {
             return None;
         }
         let status = match bc
