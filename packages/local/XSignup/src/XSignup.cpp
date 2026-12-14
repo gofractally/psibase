@@ -3379,6 +3379,22 @@ auto XSignup::serveSys(HttpRequest request, std::optional<std::int32_t> socket)
    if (auto reply = serveAdmin(request, socket))
       return reply;
 
+   // A NODE WITH NO CHAIN HAS NOTHING TO SIGN UP TO. What is not the
+   // admin's (above) is answered as every address of such a node that has
+   // no service of the node's own behind it is answered (x-http, where it
+   // finds no chain): a page is sent to the admin page, anything else is
+   // told that the node is not connected to a network.
+   if (!chainIsBooted())
+   {
+      if (request.method == "GET" || request.method == "HEAD")
+         return redirectTo(siblingOrigin(request, socket, XAdmin::service) + "/");
+      constexpr std::string_view words =
+          "<html><body>Node is not connected to any psibase network.</body></html>";
+      return HttpReply{.status      = HttpStatus::serviceUnavailable,
+                       .contentType = "text/html",
+                       .body        = std::vector(words.begin(), words.end())};
+   }
+
    auto target = request.path();
    // The page that asks for the invite: for the browser its ticket was
    // issued to.
