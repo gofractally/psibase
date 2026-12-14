@@ -546,6 +546,18 @@ export class Supervisor implements AppInterface {
     async rolesRender(callerOrigin: string, action: WireAction): Promise<{ headline: string; detail: string | null } | undefined> {
         if (serviceFromOrigin(callerOrigin) !== DOCK_APP) throw new Error("roles: only the dock unwinds a send");
         try {
+            // ASKED ONLY OF A PLUGIN THAT EXPORTS THE HOOK, known from its own list of exports and not by trying: a
+            // service whose plugin has none (or has no plugin) is said in the plain line, silently.
+            const plugin = await toHomeAlias({ service: action.service, plugin: "plugin" });
+            // (In the one queue of entries, as every call is: a load never runs beside a call.)
+            const look = async () => {
+                this.setParentOrigination(callerOrigin);
+                await this.preload([plugin]);
+                return this.plugins.getPlugin(plugin).plugin.exports(ROLES_HOOK, "render");
+            };
+            const looked = this.entryQueue.then(look, look);
+            this.entryQueue = looked.catch(() => undefined);
+            if (!(await looked)) return undefined;
             const said = await this.ownCall(callerOrigin, getCallArgs(action.service, "plugin", ROLES_HOOK, "render", [{ sender: action.sender, service: action.service, method: action.method, rawData: fromHex(action.data) }]));
             const line = rolesHeadline(said?.headline);
             return line ? { headline: line, detail: rolesSitePath(said?.detail) ?? null } : undefined;

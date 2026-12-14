@@ -57,6 +57,11 @@ export class Plugin {
         return this.failure !== undefined;
     }
 
+    /** Whether the plugin exports `method` of `intf`, from its own list of exports (nothing is called). False too for a plugin that was never had. */
+    exports(intf: string, method: string): boolean {
+        return !!this.componentAPI?.exportedFuncs.interfaces.find((i) => i.name === intf)?.funcs.some((f) => f.name === method);
+    }
+
     private methodExists(intf: string | undefined, method: string) {
         if (!this.componentAPI) {
             // The file was never had: said as that, with the address tried.

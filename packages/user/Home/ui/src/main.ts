@@ -1580,7 +1580,8 @@ let listening = false;
 
 const readFuel = async () => {
     const as = who;
-    if (!carry || !as || apart !== undefined || !isListed(FUEL_APP)) return;
+    // (IN A ROLE NOTHING IS ASKED: no bar is shown for a role, and the figures are the person's, not the role's.)
+    if (!carry || !as || apart !== undefined || rolePath.length || !isListed(FUEL_APP)) return;
     try {
         // (`fuel()`: the account's own tank. `balance` and `capacity` are whole numbers of the billing token's smallest unit.)
         const answer = (await carry.ask(FUEL_APP, "fuel")) as { enabled?: unknown; token?: unknown; balance?: unknown; capacity?: unknown } | null;
@@ -1599,7 +1600,7 @@ const readFuel = async () => {
 
 const readMoney = async () => {
     const as = who;
-    if (!carry || !as || apart !== undefined || !sysToken || !isListed(WALLET_APP)) return;
+    if (!carry || !as || apart !== undefined || rolePath.length || !sysToken || !isListed(WALLET_APP)) return;
     try {
         type Token = { id?: unknown; precision?: unknown; label?: unknown };
         const [token, held] = (await Promise.all([carry.ask(WALLET_APP, "token", { id: sysToken }), carry.ask(WALLET_APP, "balances", { page: { first: 50 } })])) as [
