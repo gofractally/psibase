@@ -20,6 +20,15 @@ if [ -n "${PSIBASE_BUILD:-}" ]; then
     export PATH
 fi
 
+# The tester `cargo psibase` runs: `psitest` of the build tree, or, where the
+# tree was configured for the Rust tester (PSIBASE_TESTER=rust) and has no
+# `psitest`, psitest-rs with the tree's data directory.
+if [ -z "${CARGO_PSIBASE_PSITEST:-}" ] && ! command -v psitest > /dev/null 2>&1 && [ -n "${PSIBASE_BUILD:-}" ] && [ -x "$PSIBASE_BUILD/rust/rust-node-target/release/psitest-rs" ]; then
+    CARGO_PSIBASE_PSITEST=$PSIBASE_BUILD/rust/rust-node-target/release/psitest-rs
+    PSIBASE_DATADIR=${PSIBASE_DATADIR:-$PSIBASE_BUILD/share/psibase}
+    export CARGO_PSIBASE_PSITEST PSIBASE_DATADIR
+fi
+
 need() { command -v "$1" > /dev/null 2>&1 || { echo "build.sh: '$1' was not found on PATH. $2" >&2; exit 1; }; }
 need node "Install Node.js 22."
 need cargo "Install Rust: https://rustup.rs"
@@ -32,7 +41,7 @@ node tools/configure.mjs
 account=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("psibase.json","utf8")).account)')
 
 if [ "${1:-}" = test ]; then
-    need psitest "Set PSIBASE_BUILD to a psibase build tree."
+    [ -n "${CARGO_PSIBASE_PSITEST:-}" ] || need psitest "Set PSIBASE_BUILD to a psibase build tree."
     # The client plugin and the terminal view: plain Rust tests, run on
     # this computer.
     cargo test -p todo-client-plugin -p todo-cli
