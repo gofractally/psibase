@@ -4,7 +4,8 @@
 // plugin's answers into the shapes the page draws. It holds no key, opens
 // no connection and reads no file: the plugin does, through its host.
 //
-// Kept on this device only, as a convenience: what was typed and not sent.
+// Kept on this device only, as a convenience: what was typed and not sent,
+// and how far each conversation was read.
 (function () {
     "use strict";
     const library = import("/common/common-lib.js");
@@ -59,6 +60,13 @@
     const linesOf = (team, lines) => Promise.all(lines.map((line) => lineOf(team, line)));
 
     const draftKey = (team, conversation) => `teams-draft/${me}/${team}/${conversation}`;
+    // How far the person has read each conversation: kept on this device only, like what was typed.
+    const readKey = (team, conversation) => `teams-read/${me}/${team}/${conversation}`;
+    const unreadOf = async (team, conversation) => {
+        const seen = Number(kept(readKey(team, conversation))) || 0;
+        const lines = await call("lines", { team, conversation }).catch(() => []);
+        return lines.filter((line) => line.author !== me && Number(line.at_ms) > seen).length;
+    };
     const kept = (key) => {
         try {
             return localStorage.getItem(key) || "";
@@ -67,14 +75,48 @@
         }
     };
 
+    // WHO IS HERE NOW, AND TELLING THEM. While the page is open in the dock, the dock passes small notes between
+    // this app's open pages. Two things ride on it: whether a teammate's page is open (asked of the dock), and a
+    // note with no content, "I wrote something", so that their page reads this person's files at once instead of
+    // at its next look. A teammate is known to be here only if they have this person in their contacts (the
+    // dock's rule); of anybody else nothing is known, and nothing is drawn: never "away" for somebody who may
+    // be sitting there.
+    const here = new Set();
+    let teammates = [];
+    const peer = library.then((lib) => lib.dock.peer);
+    const look = async () => {
+        const port = await peer;
+        await Promise.all(
+            teammates.map(async (account) => {
+                const is = await port.isPresent(account).catch(() => false);
+                if (is === here.has(account)) return;
+                if (is) here.add(account);
+                else here.delete(account);
+                tell("presence", { account, here: is ? true : null });
+            }),
+        );
+    };
+    peer.then((port) => {
+        port.onMessage(({ from, data }) => void call("heard", { from, bytes: hexOf(data) }).catch(() => undefined));
+        // (At the app's own address there is no dock and so nobody to hear: the page works without.)
+        port.present().catch(() => undefined);
+    });
+
     plugin.then((p) => {
         p.on("changed", ({ team }) => tell("changed", { team }));
         p.on("teams_changed", () => tell("teams"));
+        p.on("tell", ({ to, bytes }) => void peer.then((port) => to.filter((account) => here.has(account)).forEach((account) => void port.send(account, bytesOf(bytes)).catch(() => undefined))));
         p.onSession(() => tell("teams"));
     });
-    // What teammates wrote is in their files: looked at again while the page is shown.
+    // What teammates wrote is in their files: looked at again while the page is shown, and who is here with it.
     let shown = null;
-    library.then((lib) => lib.dock.every(20_000, () => shown && call("refresh", { team: shown }).catch(() => undefined)));
+    library.then((lib) =>
+        lib.dock.every(20_000, () => {
+            if (!shown) return;
+            void call("refresh", { team: shown }).catch(() => undefined);
+            void look();
+        }),
+    );
 
     window.TeamsData = {
         sample: false,
@@ -92,17 +134,34 @@
             if (!t) return null;
             shown = team;
             const members = t.people.map((p) => p.account);
+            const others = members.filter((account) => account !== me);
+            if (others.join() !== teammates.join()) {
+                teammates = others;
+                void look();
+            }
+            const hereOf = (account) => (here.has(account) ? true : null);
+            const unread = new Map(await Promise.all([...t.channels.map((c) => c.id), ...t.direct.map((account) => `@${account}`)].map(async (id) => [id, await unreadOf(team, id)])));
             const name = (account) => (t.people.find((p) => p.account === account) || { name: account }).name;
             return {
                 id: t.id,
                 name: t.name,
-                // Who is here now is not known yet: no dot is drawn.
-                people: t.people.map((p) => ({ account: p.account, name: p.name, here: null })),
-                channels: t.channels.map((c) => ({ id: c.id, name: c.name, about: c.about, joined: true, members, unread: 0, draft: !!kept(draftKey(team, c.id)) })),
-                direct: t.direct.map((account) => ({ id: `@${account}`, account, name: name(account), here: null, unread: 0 })),
+                // A dot is drawn for a teammate who is known to be here; for nobody else.
+                people: t.people.map((p) => ({ account: p.account, name: p.name, here: hereOf(p.account) })),
+                channels: t.channels.map((c) => ({ id: c.id, name: c.name, about: c.about, joined: true, members, unread: unread.get(c.id), draft: !!kept(draftKey(team, c.id)) })),
+                direct: t.direct.map((account) => ({ id: `@${account}`, account, name: name(account), here: hereOf(account), unread: unread.get(`@${account}`) })),
             };
         },
-        lines: async (team, conversation) => linesOf(team, await call("lines", { team, conversation })),
+        async lines(team, conversation) {
+            const lines = await call("lines", { team, conversation });
+            // (The page asks for the conversation the person is looking at: they have read this far.)
+            const newest = lines.reduce((at, line) => Math.max(at, Number(line.at_ms)), 0);
+            try {
+                if (newest > (Number(kept(readKey(team, conversation))) || 0)) localStorage.setItem(readKey(team, conversation), String(newest));
+            } catch {
+                /* nothing kept on this device */
+            }
+            return linesOf(team, lines);
+        },
         async thread(team, conversation, root) {
             const t = await call("thread", { team, conversation, root });
             return t ? { root: await lineOf(team, t.root), replies: await linesOf(team, t.replies) } : null;

@@ -7,7 +7,18 @@
 #                        tools/serve.py)
 #   ./build.sh preview-check   the same, in preview-check/, to walk first
 #   ./build.sh app       the folder to deploy to the app's account: teams.app/
-#   ./build.sh test      the client plugin's tests (no node needed)
+#   ./build.sh test      the client plugin's and the terminal view's tests (no node needed)
+#
+# TO PUT IT ON A NETWORK (no service, no package, nobody's permission): make
+# an account whose key you hold, named as "account" in psibase.json says (ten
+# characters at most), give it fuel, then with the network's `psibase`:
+#
+#   psibase files upload ./teams.app -S <account> -s <its key>   the folder, into the account's files
+#   psibase files deploy ./teams.app -S <account> -s <its key>   its site/ becomes the account's site
+#   psibase files list   ./teams.app -S <account> -s <its key>   listed in the App Store, by the account itself
+#
+# After that anybody finds it in the App Store, adds it, and opens it from
+# their dock. A new release: the folder under a new name, the same three.
 #
 # WHERE THE DATA COMES FROM IS CHOSEN HERE, ONCE, AT BUILD TIME: the page
 # loads js/data.js and nothing else, and this script decides which file
@@ -52,16 +63,21 @@ preview-check)
     echo "Built preview-check/"
     ;;
 app)
-    # The folder to deploy: the pages on the client plugin, the plugin, and
-    # what the store reads. Needs cargo with the target wasm32-wasip1.
+    # The folder to deploy: the pages on the client plugin, the plugin, the
+    # terminal view, and what the store reads. Needs cargo with the targets
+    # wasm32-wasip1 and wasm32-unknown-unknown.
     cargo build --offline --release --target wasm32-wasip1 -p teams-client-plugin
+    cargo build --offline --release --target wasm32-unknown-unknown -p teams-cli
     pages teams.app/site data/plugin.js
-    node tools/app-folder.mjs "${CARGO_TARGET_DIR:-target}/wasm32-wasip1/release/teams_client_plugin.wasm" teams.app
+    # The app's live notes, as the dock reads them: /message-schema of the site.
+    cargo run --offline --quiet -p teams-client-api --example message-schema > teams.app/site/message-schema.part
+    mv -f teams.app/site/message-schema.part teams.app/site/message-schema
+    node tools/app-folder.mjs "${CARGO_TARGET_DIR:-target}/wasm32-wasip1/release/teams_client_plugin.wasm" "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/teams_cli.wasm" teams.app
     echo "Built teams.app/:"
     find teams.app -type f | sort | sed 's|^|  |'
     ;;
 test)
-    cargo test --offline -p teams-client-plugin
+    cargo test --offline -p teams-client-plugin -p teams-cli
     ;;
 *)
     echo "usage: ./build.sh preview | preview-check | app | test" >&2

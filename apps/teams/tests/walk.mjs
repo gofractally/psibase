@@ -1,0 +1,309 @@
+// TEAMS ON A CHAIN, AS PEOPLE USE IT: a real browser (Chromium, a virtual
+// passkey each) against a running chain where the app's folder was deployed
+// to an account and listed in the App Store (build.sh says how).
+//
+//   PSIBASE_HOST=<network> PSIBASE_CA=<dir of the CA> SHOTS=<dir> node walk.mjs <port>
+//
+// Run from a directory that holds node_modules/playwright-core and a copy of
+// packages/user/Home/ui/e2e/lib.mjs. APP names the app's account ("teams").
+import { HOME, T, carryOn, check, done, frameOf, originOf, person, rand, root, shots, signUpAtWww, step } from "./lib.mjs";
+
+const APP = process.env.APP ?? "teams";
+const alice = `ta${rand()}`;
+const bob = `tb${rand()}`;
+const shot = (p, name) => p.page.screenshot({ path: `${shots}/${name}.png` });
+const until = async (what, f, ms = T) => {
+    const end = Date.now() + ms;
+    for (;;) {
+        if (await f().catch(() => false)) return;
+        if (Date.now() > end) throw new Error(`waited for ${what}`);
+        await new Promise((r) => setTimeout(r, 200));
+    }
+};
+const atHome = (p, who) => async () => new URL(p.page.url()).host === `home.${root}` && (await p.page.evaluate(() => window.__home?.account)) === who;
+
+/** The app's frame in the dock, once its page has drawn. */
+const teamsFrame = async (p) => {
+    let frame;
+    await until("the app's page in the dock", async () => {
+        if (await p.page.locator("#stray").isVisible().catch(() => false)) throw new Error(`the dock does not show this app: ${await p.page.locator("#lead").innerText()}`);
+        frame = frameOf(p.page, APP);
+        return !!frame && (await frame.locator("#app:not([aria-busy])").count()) === 1;
+    }, 90000);
+    return frame;
+};
+/** Another app's question, put on top by the dock (Profiles: may names be read; Files: room for the app): allowed. The answer: its words. */
+const allow = async (p, app) => {
+    let asked;
+    await until(`${app}'s question`, async () => {
+        asked = p.page.frames().find((f) => new URL(f.url() || "about:blank").host === `${app}.${root}` && f.url().includes("approve"));
+        // (The button has its words once the page has read the request and can take the answer.)
+        return !!asked && (await asked.locator("#allow").isVisible()) && (await asked.locator("#allow").innerText()).trim() !== "";
+    }, 90000);
+    const words = (await asked.locator("#asks").innerText()).replace(/\s+/g, " ");
+    // (The dock gives the page on top no press for a moment after it appears, so that a press on its way to the
+    // app beneath does not land on Allow.)
+    await p.page.waitForTimeout(1500);
+    await p.page.waitForSelector("#ask:not(.hold)", { timeout: T });
+    await asked.locator("#allow").click();
+    await until(`${app}'s question to be taken away`, async () => !p.page.frames().some((f) => new URL(f.url() || "about:blank").host === `${app}.${root}` && f.url().includes("approve")), 60000);
+    return words;
+};
+/** Opens the app in the dock. The first time, Profiles asks whether the app may read names. */
+const openTeams = async (p, who, first) => {
+    await p.page.goto(`${HOME}/@${APP}/`);
+    await carryOn(p, who, atHome(p, who), 60000);
+    const asked = first ? await allow(p, "profiles") : "";
+    p.teams = await teamsFrame(p);
+    const cannot = await p.teams.locator("#cannot-start").innerText().catch(() => "");
+    check(cannot === "", `the page could not start: "${cannot}"`);
+    return asked;
+};
+const addFromStore = async (p, who) => {
+    await p.page.goto(`${HOME}/@appstore/app/${APP}`);
+    await carryOn(p, who, atHome(p, who), 60000);
+    let store;
+    await until("the store's page of the app", async () => {
+        store = frameOf(p.page, "appstore");
+        return !!store && (await store.locator('[data-testid="app-page"]').count()) === 1;
+    });
+    const page = (await store.locator('[data-testid="app-page"]').innerText()).replace(/\s+/g, " ");
+    await store.click('[data-testid="add-app"]');
+    await store.waitForSelector('[data-testid="in-dock"]', { timeout: T });
+    return page;
+};
+const texts = (frame, selector) => frame.locator(selector).allInnerTexts();
+const say = async (frame, where, words) => {
+    await frame.fill(`${where} textarea`, words);
+    await frame.press(`${where} textarea`, "Enter");
+};
+// (What the page said meanwhile, if anything, is in the failure: a refusal is on screen for five seconds only.)
+const has = async (frame, where, words) => {
+    const saidMeanwhile = new Set();
+    await until(`"${words}" in ${where}`, async () => {
+        const notice = await frame.locator("#notice").innerText({ timeout: 100 }).catch(() => "");
+        if (notice) saidMeanwhile.add(notice);
+        return (await texts(frame, `${where} .line p`)).some((t) => t.includes(words));
+    }, 90000).catch((error) => {
+        throw new Error(`${error.message}${saidMeanwhile.size ? `; the page said: ${[...saidMeanwhile].join(" / ")}` : ""}`);
+    });
+};
+
+const a = await person({ width: 1280, height: 860 });
+const b = await person({ width: 1280, height: 860 });
+
+await step(a, `${alice} makes an account`, async () => signUpAtWww(a, alice));
+
+await step(a, "finds Teams in the App Store and adds it: it was listed by its own account, and nobody else did anything", async () => {
+    const page = await addFromStore(a, alice);
+    check(page.includes("Teams") && page.includes(`@${APP}`), `the store's page says "${page.slice(0, 200)}"`);
+    await shot(a, "01-store-page-added");
+    return page.slice(0, 100);
+});
+
+await step(a, "opens it from the dock: Profiles asks once whether Teams may read names; then, with no team yet, it offers to make one", async () => {
+    const asked = await openTeams(a, alice, true);
+    await a.teams.waitForSelector('.card input[name="name"]', { timeout: T });
+    await shot(a, "02-first-open");
+    return asked;
+});
+
+await step(a, "makes the team Fractally: Files asks once for room in her files; the team opens in # general", async () => {
+    await a.teams.fill('.card input[name="name"]', "Fractally");
+    await a.teams.click(".card .primary");
+    const asked = await allow(a, "ipfs");
+    await until("the team", async () => (await a.teams.locator(".side h1").innerText()) === "Fractally", 120000);
+    check((await a.teams.locator(".main h2").innerText()) === "# general", "the team did not open in # general");
+    await shot(a, "03-team-made");
+    return asked;
+});
+
+await step(a, "writes in # general, makes the channel dev and writes there with a picture", async () => {
+    await say(a.teams, ".main", "Welcome to the team.");
+    await has(a.teams, ".main", "Welcome to the team.");
+    await a.teams.click(".side .channels .add");
+    await a.teams.fill('.card input[name="name"]', "dev");
+    await a.teams.click(".card .primary");
+    await until("# dev", async () => (await a.teams.locator(".main h2").innerText()) === "# dev", 90000);
+    await a.teams.setInputFiles('.main input[type="file"]', { name: "dot.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64") });
+    await a.teams.waitForSelector(".main .chip", { timeout: T });
+    await say(a.teams, ".main", "The build is green.");
+    await has(a.teams, ".main", "The build is green.");
+    await until("the picture, read back from her files", async () => (await a.teams.locator(".main .line figure img").count()) === 1 && (await a.teams.locator(".main .line figure img").evaluate((img) => img.complete && img.naturalWidth > 0)), 90000);
+    await shot(a, "04-dev-with-picture");
+});
+
+await step(b, `${bob} makes an account and adds Teams from the store`, async () => {
+    await signUpAtWww(b, bob);
+    await addFromStore(b, bob);
+});
+
+await step(a, `invites ${bob}; a name that is no account, and an account that does not exist, are refused in words`, async () => {
+    const invite = async (name) => {
+        await a.teams.click('.side header button[aria-label="Invite people"]');
+        await a.teams.fill('.card input[name="account"]', name);
+        await a.teams.click(".card .primary");
+    };
+    await invite(`zz${rand()}`);
+    await a.teams.waitForSelector(".card .problem:not(:empty)", { timeout: T });
+    const refused = await a.teams.locator(".card .problem").innerText();
+    check(/there is no account named|has not signed in/.test(refused), `inviting nobody says "${refused}"`);
+    await a.teams.click(".card .quiet");
+    await invite(bob);
+    await a.teams.waitForSelector("#notice", { timeout: 120000 });
+    const said = await a.teams.locator("#notice").innerText();
+    check(said.startsWith(`${bob} was invited to Fractally`), `the invitation says "${said}"`);
+    return `${refused} / ${said}`;
+});
+
+await step(b, `${bob} opens Teams and joins from ${alice}: the team, its channels, and what ${alice} wrote, the picture too`, async () => {
+    await openTeams(b, bob, true);
+    await b.teams.waitForSelector("#have-invitation", { timeout: T });
+    await b.teams.click("#have-invitation");
+    await b.teams.fill('.card input[name="inviter"]', alice);
+    await b.teams.click(".card .primary");
+    await allow(b, "ipfs");
+    await until("the team", async () => (await b.teams.locator(".side h1").innerText()) === "Fractally", 120000);
+    check((await texts(b.teams, ".side .channels .name")).join() === "general,dev", `his channels are ${await texts(b.teams, ".side .channels .name")}`);
+    await has(b.teams, ".main", "Welcome to the team.");
+    await b.teams.click('[data-conversation="dev"]');
+    await has(b.teams, ".main", "The build is green.");
+    await until("the picture, read from her files and opened with the team's secret", async () => b.teams.locator(".main .line figure img").evaluate((img) => img.complete && img.naturalWidth > 0), 90000);
+    await shot(b, "05-bob-joined");
+});
+
+// The line in the conversation whose own words are these (an answer that names the line it replied to is another line).
+const written = (frame, words) => frame.locator(".main .line:not(:has(.replied))", { hasText: words });
+
+await step(b, `${bob} answers in a thread, also to the channel, with a mention; reacts; and writes one answer only in the thread`, async () => {
+    const line = written(b.teams, "The build is green.");
+    await line.hover();
+    await line.locator('button[aria-label="Reply in a thread"]').click();
+    await b.teams.waitForSelector(".thread textarea", { timeout: T });
+    await b.teams.fill(".thread textarea", `Thanks @${alice} for that`);
+    await b.teams.check(".thread #also");
+    await b.teams.press(".thread textarea", "Enter");
+    await has(b.teams, ".thread", "for that");
+    await b.teams.fill(".thread textarea", "Only for the thread.");
+    await b.teams.uncheck(".thread #also");
+    await b.teams.press(".thread textarea", "Enter");
+    await has(b.teams, ".thread", "Only for the thread.");
+    check(!(await texts(b.teams, ".main .line p")).some((t) => t.includes("Only for the thread.")), "an answer not sent to the channel is in the channel");
+    await line.hover();
+    await line.locator('button[aria-label="Add a reaction"]').click();
+    await b.teams.locator(".emoji-picker button", { hasText: "🎉" }).click();
+    await until("his reaction", async () => (await line.locator(".reaction.mine .count").innerText()) === "1", 90000);
+    await shot(b, "06-bob-thread");
+});
+
+await step(a, `${alice} loads Teams again: ${bob}'s answer with her mention marked, the thread with both answers, his reaction`, async () => {
+    await openTeams(a, alice, false);
+    await until("the team", async () => (await a.teams.locator(".side h1").innerText()) === "Fractally", 90000);
+    await a.teams.click('[data-conversation="dev"]');
+    await has(a.teams, ".main", "for that");
+    check((await a.teams.locator(".main .mention.me").count()) === 1, "her mention is not marked");
+    check((await a.teams.locator(".main .line.to-me .replied").count()) === 1, "the answer does not say what it replied to");
+    const line = written(a.teams, "The build is green.");
+    check((await line.locator(".reaction .count").innerText()) === "1" && (await line.locator(".reaction.mine").count()) === 0, "his reaction is not shown as his");
+    check((await line.locator(".thread-summary b").innerText()) === "2 replies", `the thread says ${await line.locator(".thread-summary b").innerText()}`);
+    await line.locator(".thread-summary").click();
+    await has(a.teams, ".thread", "Only for the thread.");
+    check(!(await texts(a.teams, ".main .line p")).some((t) => t.includes("Only for the thread.")), "an answer not sent to the channel is in the channel");
+    await shot(a, "07-alice-sees-bob");
+});
+
+await step(a, `${alice} edits her message, and writes to ${bob} directly`, async () => {
+    const mine = written(a.teams, "The build is green.");
+    await mine.hover();
+    await mine.locator('button[aria-label="Edit"]').click();
+    await a.teams.fill(".card textarea", "The build is green again.");
+    await a.teams.click(".card .primary");
+    await has(a.teams, ".main", "The build is green again.");
+    await a.teams.click(`[data-conversation="@${bob}"]`);
+    await until("the direct conversation", async () => (await a.teams.locator(".main h2").innerText()) === bob, 90000);
+    await say(a.teams, ".main", "Between the two of us.");
+    await has(a.teams, ".main", "Between the two of us.");
+    await shot(a, "07b-alice-direct");
+});
+
+await step(b, `${bob} loads Teams again: the edit, marked as edited, and ${alice}'s direct message`, async () => {
+    await openTeams(b, bob, false);
+    await until("the team", async () => (await b.teams.locator(".side h1").innerText()) === "Fractally", 90000);
+    await b.teams.click('[data-conversation="dev"]');
+    await has(b.teams, ".main", "The build is green again.");
+    check((await written(b.teams, "The build is green again.").locator(".edited").count()) === 1, "the edit is not marked");
+    await b.teams.click(`[data-conversation="@${alice}"]`);
+    await has(b.teams, ".main", "Between the two of us.");
+    await shot(b, "08-bob-direct");
+});
+
+// ---- Who is here now, and what they write arriving at once. The dock says that a person is here only to those
+// they have in their contacts, and passes a live note only from them: so each puts the other in their contacts.
+const addContact = async (p, who, other) => {
+    await p.page.goto(`${HOME}/@contacts/`);
+    await carryOn(p, who, atHome(p, who), 60000);
+    let contacts;
+    await until("Contacts in the dock", async () => !!(contacts = frameOf(p.page, "contacts")) && (await contacts.evaluate(() => document.readyState)) === "complete", 90000);
+    const added = await contacts.evaluate(async (other) => {
+        const lib = await import("/common/common-lib.js");
+        try {
+            return JSON.stringify(await lib.clientPlugin().call("add", { account: other, nickname: "", note: "" }));
+        } catch (e) {
+            return `problem: ${e && e.message}`;
+        }
+    }, other);
+    check(!added.startsWith("problem"), `${who} could not put ${other} in their contacts: ${added}`);
+};
+const hereDot = (frame, who) => frame.locator(`[data-conversation="@${who}"] .dot.here`).count();
+
+await step(a, `before they are contacts, ${alice} is shown nothing about whether ${bob} is here: no dot, and not "away"`, async () => {
+    check((await a.teams.locator(`[data-conversation="@${bob}"]`).count()) === 1, "his row is not in her list");
+    check((await a.teams.locator(`[data-conversation="@${bob}"] .dot`).count()) === 0, "a dot is drawn for somebody of whom nothing is known");
+});
+
+await step(a, `each puts the other in their contacts; with both pages open, each sees the other is here`, async () => {
+    await addContact(a, alice, bob);
+    await addContact(b, bob, alice);
+    await openTeams(a, alice, false);
+    await openTeams(b, bob, false);
+    await until(`${bob}'s dot on ${alice}'s page`, async () => (await hereDot(a.teams, bob)) === 1, 90000);
+    await until(`${alice}'s dot on ${bob}'s page`, async () => (await hereDot(b.teams, alice)) === 1, 90000);
+    await shot(a, "09-alice-sees-bob-here");
+});
+
+await step(b, `what ${bob} writes is on ${alice}'s open page within five seconds, three times running (her page looks by itself only every twenty)`, async () => {
+    await until("# general on both", async () => (await a.teams.locator(".main h2").innerText()) === "# general" && (await b.teams.locator(".main h2").innerText()) === "# general", 90000);
+    const took = [];
+    for (const words of ["Are you there?", "One more.", "And a third."]) {
+        await say(b.teams, ".main", words);
+        await has(b.teams, ".main", words);
+        const from = Date.now();
+        await until(`"${words}" on ${alice}'s page`, async () => (await texts(a.teams, ".main .line p")).some((t) => t.includes(words)), 5000);
+        took.push(Date.now() - from);
+        await b.page.waitForTimeout(7000 - Math.min(7000, Date.now() - from));
+    }
+    return `${took.join(" ms, ")} ms after his own page showed each`;
+});
+
+await step(a, `what is written where ${alice} is not looking is counted on that channel's row, and the count goes when she opens it`, async () => {
+    await a.teams.click('[data-conversation="dev"]');
+    await until("# dev", async () => (await a.teams.locator(".main h2").innerText()) === "# dev", 90000);
+    check((await a.teams.locator('[data-conversation="general"] .badge').count()) === 0, "a channel she has read has a count");
+    await say(b.teams, ".main", "While you were elsewhere.");
+    await until("the count on # general", async () => (await a.teams.locator('[data-conversation="general"] .badge').innerText()) === "1", 60000);
+    check(!(await texts(a.teams, ".main .line p")).some((t) => t.includes("While you were elsewhere.")), "a line of # general is shown in # dev");
+    await shot(a, "09b-alice-unread");
+    await a.teams.click('[data-conversation="general"]');
+    await has(a.teams, ".main", "While you were elsewhere.");
+    await until("the count to go", async () => (await a.teams.locator('[data-conversation="general"] .badge').count()) === 0, 30000);
+});
+
+await step(a, `${bob} closes his page: his dot goes from ${alice}'s page`, async () => {
+    await b.page.goto("about:blank");
+    await until(`${bob}'s dot to go`, async () => (await hereDot(a.teams, bob)) === 0, 90000);
+    check((await a.teams.locator(`[data-conversation="@${bob}"] .dot`).count()) === 0, `he is drawn as away`);
+    await shot(a, "10-alice-bob-gone");
+});
+
+console.log(`accounts: ${alice} ${bob}`);
+await done();
