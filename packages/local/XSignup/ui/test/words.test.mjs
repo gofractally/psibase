@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { api, beginErrorWords, failedWords, inviteErrorWords, providerErrorWords } from "../src/common.js";
+import { api, beginErrorWords, createsAccounts, failedWords, inviteErrorWords, noAccountsWords, providerErrorWords } from "../src/common.js";
 // The library's reader of the same answers, which these pages cannot import: held to the same words below.
 import { failedAnswer } from "../../../../user/CommonApi/common/packages/common-lib/src/refusal.ts";
 
@@ -89,4 +89,25 @@ test("the service's own errors are read as before: its words, its code and its s
 
 test("the words are the library's reader's words for a refusal", () => {
     for (const body of [ABORT, TIMED_OUT, "the ticket is not known here\n"]) assert.equal(failedWords(500, body).words, failedAnswer(500, body).words, body);
+});
+
+test("the page offers an account only where the host says it is inviting and has a way to offer", () => {
+    const way = { name: "dev", label: "Development sign-in" };
+    assert.equal(createsAccounts({ open: true, providers: [way], inviter: "signup", gift: "100" }), true);
+    // What a node says whose operator has not opened sign-up there (a node that joined a network).
+    // (The fault: "Create an account" offered by a host that cannot make one.)
+    assert.equal(createsAccounts({ open: false, providers: [], inviter: "signup", gift: "100" }), false);
+    // Inviting, with no way set up; ways listed by a host that is not inviting; and what is not an answer
+    assert.equal(createsAccounts({ open: true, providers: [] }), false);
+    assert.equal(createsAccounts({ open: false, providers: [way] }), false);
+    for (const not of [undefined, null, {}, [], "open", { open: "true", providers: [way] }, { open: 1, providers: [way] }, { open: true }, { open: true, providers: "dev" }, { open: true, providers: [{ name: "dev" }] }, { open: true, providers: [null] }])
+        assert.equal(createsAccounts(not), false, JSON.stringify(not));
+});
+
+test("where no account is created the page says so in its heading, and names the host and the network", () => {
+    const words = noAccountsWords("x-signup.b.example", "b.example");
+    assert.equal(words.title, "This host does not create accounts");
+    assert.match(words.lede, /^New accounts on b\.example are made by invitation, and x-signup\.b\.example is not giving invitations\./);
+    // (The fault: the words of a host that does create them.)
+    assert.doesNotMatch(`${words.title} ${words.lede}`, /Create an account/);
 });

@@ -20,7 +20,10 @@
 //
 //   GET  /status            which ways there are, whether the node is
 //                           inviting at all, who invites and what the
-//                           invite carries
+//                           invite carries. A host that is not inviting
+//                           (`createsAccounts`, common.js) gets a page that
+//                           says it creates no accounts: no heading, step
+//                           or button offers one
 //   POST /begin {provider, next}
 //                           the visitor chose one. The service makes the
 //                           ticket for this sign-up and answers
@@ -33,7 +36,7 @@
 // goes there itself. The ticket is the service's own name for this sign-up:
 // it is in the address of this host's pages only, and the pages send no
 // referrer.
-import { $, api, appAddress, appName, beginErrorWords, localPath, notice, providerErrorWords, root, rootName } from "./common.js";
+import { $, api, appAddress, appName, beginErrorWords, createsAccounts, localPath, noAccountsWords, notice, providerErrorWords, root, rootName, signInAddress } from "./common.js";
 
 const query = new URLSearchParams(location.search);
 const app = appName(query.get("app"));
@@ -68,11 +71,24 @@ const start = async () => {
     } catch (e) {
         return notice(e.message);
     }
-    if (!status.open || !Array.isArray(status.providers) || status.providers.length === 0) {
-        // (Said, not hidden: a new account enters by an invite, and anybody who has an account can make one.)
-        $("lede").textContent = `${rootName} takes new accounts by invitation, and isn't giving invitations here right now. Ask someone who has an account to invite you.`;
+    if (!createsAccounts(status)) {
+        // THIS HOST CREATES NO ACCOUNT, and the whole page says so: its
+        // heading and its title, not only the missing buttons. (Said, not
+        // hidden: a new account enters by an invite, and anybody who has an
+        // account can make one.) What is true here is offered: the way to
+        // log in, and the way back.
+        const words = noAccountsWords(location.hostname, rootName);
+        document.title = words.title;
+        $("title").textContent = words.title;
+        $("lede").textContent = words.lede;
+        $("login").href = signInAddress(app, path);
+        $("login-row").hidden = false;
+        $("leave").textContent = "Back";
         return;
     }
+    document.title = "Create an account";
+    $("title").textContent = "Create an account";
+    $("steps").hidden = false;
     $("lede").textContent = `An account on ${rootName} works in every app. ${offered(status)} First, show that you are a person, one of these ways:`;
     for (const provider of status.providers) {
         if (typeof provider?.name !== "string" || typeof provider.label !== "string") continue;
