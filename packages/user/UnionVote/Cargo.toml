@@ -15,9 +15,6 @@ services = ["union-vote"]
 [package.metadata.psibase.dependencies]
 Accounts = "0.29.0"
 HttpServer = "0.29.0"
-# Host: the plugin imports host:types, host:client and host:http; without this the supervisor cannot find the
-# service of the name `host` and the plugin does not load.
-Host = "0.29.0"
 # Files: the service's pages are the folder `site` of its account's files.
 Ipfs = "0.29.0"
 Transact = "0.29.0"
