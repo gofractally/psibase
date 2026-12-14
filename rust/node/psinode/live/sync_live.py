@@ -728,6 +728,9 @@ class Live(cc.Capture):
         is returned like any other line."""
         text = self.cpp_log(node)[since:]
         lines = [line for line in text.splitlines() if re.search(r'\] \[(warning|error|critical|fatal)\]', line)]
+        # Nor is the line a test node says at its start: the harness
+        # starts every node with --insecure-test-mode.
+        lines = [line for line in lines if ']: INSECURE TEST MODE: ' not in line]
         override = [line for line in lines if '--skip-consensus-record-wait was given: it signs without waiting' in line]
         if len(override) == 1:
             lines.remove(override[0])
