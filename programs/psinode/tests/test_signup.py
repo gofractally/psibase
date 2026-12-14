@@ -60,7 +60,7 @@ class StandInProvider:
         self.url = 'http://127.0.0.1:%d' % self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
     def config(self):
-        return {'name': 'standin', 'label': 'Stand-in', 'client_id': 'cid', 'client_secret': 'sec',
+        return {'name': 'standin', 'label': 'Stand-in', 'client_id': 'cid',
                 'authorize_url': self.url + '/authorize', 'token_url': self.url + '/token', 'user_url': self.url + '/user',
                 'scope': 'who', 'id_field': 'id', 'handle_field': 'login', 'token_auth': 'post'}
     def close(self):
@@ -139,6 +139,24 @@ class TestSignup(unittest.TestCase):
         provider = StandInProvider()
         with a.put('/config', 'x-signup', json={'open': True, 'inviter': INVITER, 'dev_provider': True, 'providers': [provider.config()]}) as reply:
             reply.raise_for_status()
+        # THE PROVIDER'S CLIENT SECRET IS IN THE NODE'S VAULT, under the service's
+        # name for the provider, and in no configuration. Until it is set the
+        # provider is not offered. (A test node's vault asks for no passkey touch;
+        # on any other node this request needs an admin passkey's session and a
+        # touch: packages/local/XAdmin test and ui/e2e/production-walk.mjs.)
+        with a.get('/status', 'x-signup') as reply:
+            self.assertNotIn({'name': 'standin', 'label': 'Stand-in'}, reply.json()['providers'])
+        with a.get('/secrets', 'x-signup') as reply:
+            self.assertEqual(reply.json()['secrets'], [{'name': 'standin', 'label': 'x-signup.standin', 'secret_set': False}])
+        with a.post('/vault/set-secret', 'x-admin', json={'label': 'x-signup.standin', 'value': PROVIDER_SECRET}) as reply:
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertIn('x-signup.standin', reply.json()['secrets'])
+            self.assertNotIn(PROVIDER_SECRET, reply.text)
+        with a.get('/secrets', 'x-signup') as reply:
+            self.assertEqual(reply.json()['secrets'], [{'name': 'standin', 'label': 'x-signup.standin', 'secret_set': True}])
+        with a.get('/config', 'x-signup') as reply:
+            self.assertNotIn(PROVIDER_SECRET, reply.text)
+            self.assertNotIn('client_secret', reply.text)
         # What is left out has its default
         with a.get('/config', 'x-signup') as reply:
             config = reply.json()
@@ -230,6 +248,9 @@ class TestSignup(unittest.TestCase):
         (ticket, location) = round_trip('visitor7')
         self.assertEqual(location, '/ready?ticket=' + ticket)
         self.assertEqual(provider.asked[-1]['code'], ['visitor7'])
+        # What the provider was shown is the secret the vault holds. (The faults:
+        # no secret sent, or one from anywhere else.)
+        self.assertEqual(provider.asked[-1]['client_secret'], [PROVIDER_SECRET])
         # The ticket is in the address; what makes it count is not. A browser that is handed the
         # address (with no cookie, or with the cookie of a sign-up of its own) is sent to the
         # first page, is told nothing, and is given no invite.
@@ -294,3 +315,6 @@ class TestSignup(unittest.TestCase):
 
 if __name__ == '__main__':
     testutil.main()
+# What an admin sets in the node's vault as the stand-in provider's client secret
+PROVIDER_SECRET = 'stand-in-client-secret'
+

@@ -18,8 +18,8 @@
 # node yourself (`kill $(cat <chain-dir>/psinode.pid)`) before running it
 # again for the same directory.
 #   BUILD  the build directory (default ~/psibase-tokens-build)
-#   PSINODE_BIN  the node to start (default the build's C++ psinode; the Rust
-#                node is PSINODE_BIN=<path>/psinode-rs: see boot-chain.sh)
+#   PSINODE_BIN  the node to start (default the build's psinode-rs, as a
+#                test node: see boot-chain.sh)
 #   PSIBASE_HOST  the network's host name (default psibase.localhost); give each
 #                 test network its own, e.g. mynet.localhost, so a browser's
 #                 passkeys and cookies for one are not offered to another
@@ -74,10 +74,17 @@ if curl -s -m 2 -o /dev/null "$STUB/authorize"; then
         -X PUT "http://x-signup.$HOST/config" -H "Content-Type: application/json" -o /dev/null \
         -w "sign-up through the stand-in at $STUB: %{http_code}\n" -d @- <<JSON
 {"open":true,"inviter":"signupsvc","dev_provider":false,"providers":[{"name":"github","label":"GitHub (local stand-in)",
- "client_id":"local-stub","client_secret":"local-stub-secret",
+ "client_id":"local-stub",
  "authorize_url":"$STUB/authorize","token_url":"$STUB/token","user_url":"$STUB/user",
  "scope":"read:user","id_field":"id","handle_field":"login","token_auth":"post"}]}
 JSON
+    # The provider's client secret is in the node's vault, under the sign-up
+    # service's name for the provider. (A test node's vault asks for no
+    # passkey touch: the socket sets it.)
+    curl -sS --unix-socket "$CHAIN/socket" \
+        -X POST "http://x-admin.$HOST/vault/set-secret" -H "Content-Type: application/json" -o /dev/null \
+        -w "the stand-in's client secret in the vault: %{http_code}\n" \
+        -d '{"label":"x-signup.github","value":"local-stub-secret"}'
 else
     echo "no stand-in at $STUB: the development provider (no identity check) stays"
 fi
