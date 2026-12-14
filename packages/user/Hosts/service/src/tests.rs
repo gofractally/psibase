@@ -1166,6 +1166,13 @@ fn paid_in_advance(chain: psibase::Chain) -> Result<(), psibase::Error> {
         .get(&(BOB, ALICE))
         .unwrap();
     assert_eq!((given.amount, given.claimed), (1_000, 6_000));
+    // THE NOTICE GIVEN WHILE THE HOST'S LONGER ONE WAITS IS THE ONE IN FORCE: the hour, not the ninety days the
+    // host said after bob paid in.
+    assert_eq!(
+        given.until - given.given,
+        3_600,
+        "a longer notice that still waits caught an account"
+    );
     Tokens::push_from(&chain, BOB)
         .transfer(
             token,
@@ -1229,7 +1236,7 @@ fn paid_in_advance(chain: psibase::Chain) -> Result<(), psibase::Error> {
     assert_eq!(held(token, &at), 2_000);
 
     // ---- THE LONGER NOTICE, WHEN ITS TIME HAS COME. Before it: an account that gives notice waits the hour
-    // (as bob did twice above, after the host had said ninety days). After it: ninety days, and nothing waits.
+    // (as bob did above, after the host had said ninety days). After it: ninety days, and nothing waits.
     let before = host_row(&chain, ALICE);
     assert_eq!(
         (
