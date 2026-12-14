@@ -2428,6 +2428,43 @@ TEST_CASE("x-admin: an appointed account's session cookie counts only on a reque
              .status == HttpStatus::ok);
 }
 
+TEST_CASE("x-admin: where the chain's boot stands is the node's to say")
+{
+   // GET /boot: what a page that was loaded again, or that lost an answer
+   // while it booted a chain, goes by.
+   struct Boot
+   {
+      bool          chain    = false;
+      bool          finished = false;
+      std::uint32_t left     = 0;
+      PSIO_REFLECT(Boot, chain, finished, left)
+   };
+   SECTION("a node with no chain")
+   {
+      Fixture f;
+      f.start(password);
+      auto boot = as<Boot>(f.send("GET", "/boot"));
+      CHECK(!boot.chain);
+      CHECK(!boot.finished);
+      CHECK(boot.left == 0);
+      // An admin's to ask
+      CHECK(f.send("GET", "/boot", "", {remote}).status == HttpStatus::unauthorized);
+      CHECK(f.send("POST", "/boot", "{}").status == HttpStatus::methodNotAllowed);
+   }
+   SECTION("a chain whose boot ran to its end")
+   {
+      DefaultTestChain chain;
+      Fixture          f(chain);
+      auto             boot = as<Boot>(f.send("GET", "/boot"));
+      // (The fault: a chain that is whole said to be part-way, or the other
+      // way round: the page then sends its operator to start again, or
+      // shows a chain that takes nothing as ready.)
+      CHECK(boot.chain);
+      CHECK(boot.finished);
+      CHECK(boot.left == 0);
+   }
+}
+
 // ------------------------------------------------------------ the node's vault
 
 TEST_CASE("node vault: the request and the reply are packed as the vault module packs them")

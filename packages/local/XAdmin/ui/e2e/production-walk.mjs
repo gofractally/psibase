@@ -18,6 +18,9 @@
 //                  directory and goes with it
 //   PACKAGE_SET    prod (ProdDefault, the default) or dev (DevDefault)
 //   OPEN_SIGNUP=1  also press "Open sign-up" (two more touches)
+//   STALL_LAST_PUSH=1  the answer to the boot's last transaction never
+//                  reaches the page (the node takes the transaction): the
+//                  page has to come to the boot's end all the same
 //   SIGNUP_GIFT    the gift to each new account, typed at the Sign-up settings
 //                  before they are saved (default: what the page has)
 //   SIGNUP_FUNDS   the amount "To hand out", typed before "Open sign-up"
@@ -85,6 +88,33 @@ const same = (got, want, what) => expect(JSON.stringify(got) === JSON.stringify(
 let W;
 
 const results = { passed: 0, failed: [] };
+/**
+ * WHAT THE PAGE SHOWED WHEN A STEP FAILED, kept beside the chain directory
+ * (which the walk removes): a picture of the page, and a text file with the
+ * page's address, its console and the requests that failed or were refused
+ * since the walk began. The paths are printed. One place, for every step.
+ */
+const keepWhatThePageShowed = async (name) => {
+    if (!W?.page || !W.chainDir) return;
+    W.kept = (W.kept ?? 0) + 1;
+    const base = `${W.chainDir}.failed-${W.kept}`;
+    const said = [];
+    try {
+        await W.page.screenshot({ path: `${base}.png`, fullPage: true, timeout: 10000 });
+        said.push(`${base}.png`);
+    } catch (e) {
+        said.push(`(no picture: ${String(e?.message ?? e).split("\n")[0]})`);
+    }
+    try {
+        const seen = W.seen ?? { console: [], requests: [] };
+        fs.writeFileSync(`${base}.txt`, [`step: ${name}`, `the page is at: ${W.page.url()}`, "", "console:", ...seen.console, "", "requests that failed or were answered 400 or more:", ...seen.requests, ""].join("\n"));
+        said.push(`${base}.txt`);
+    } catch (e) {
+        said.push(`(no text: ${e?.message ?? e})`);
+    }
+    console.log(`     what the page showed is kept: ${said.join(", ")}`);
+};
+
 const step = async (name, run) => {
     try {
         await run();
@@ -93,6 +123,7 @@ const step = async (name, run) => {
     } catch (e) {
         results.failed.push(name);
         console.log(`FAIL ${name}\n     ${String(e?.message ?? e).split("\n").join("\n     ")}`);
+        await keepWhatThePageShowed(name).catch(() => undefined);
     }
 };
 
@@ -604,6 +635,15 @@ export const partOne = async (options = {}) => {
     );
     W.page = await W.context.newPage();
     W.page.setDefaultTimeout(T);
+    // (For `keepWhatThePageShowed`.)
+    W.seen = { console: [], requests: [] };
+    const at = () => new Date().toISOString().slice(11, 23);
+    W.page.on("console", (m) => W.seen.console.push(`${at()} [${m.type()}] ${m.text().slice(0, 500)}`));
+    W.page.on("pageerror", (e) => W.seen.console.push(`${at()} [page error] ${String(e?.message ?? e).slice(0, 500)}`));
+    W.page.on("requestfailed", (r) => W.seen.requests.push(`${at()} failed: ${r.method()} ${r.url().slice(0, 200)} (${r.failure()?.errorText ?? "no reason"})`));
+    W.page.on("response", (r) => {
+        if (r.status() >= 400) W.seen.requests.push(`${at()} ${r.status()}: ${r.request().method()} ${r.url().slice(0, 200)}`);
+    });
     W.cdp = await W.context.newCDPSession(W.page);
     await W.cdp.send("WebAuthn.enable");
     const { authenticatorId } = await W.cdp.send("WebAuthn.addVirtualAuthenticator", {
@@ -653,14 +693,47 @@ export const partOne = async (options = {}) => {
         // (The fault: a step that asks for a security device, or offers to make a block key.)
         const words = await W.page.locator("body").innerText();
         expect(!/security device|PKCS|hardware key/i.test(words), "the Create flow speaks of a security device");
+        // THE ANSWER TO THE BOOT'S LAST TRANSACTION IS LOST (asked for with STALL_LAST_PUSH=1): the node takes the
+        // transaction and the page is never given its answer, as on a connection that went quiet. The boot is whole
+        // on the node, and the page has to come to its end all the same.
+        // (The fault: the page waiting for ever on a boot the node finished, with no screen and nothing to press.)
+        if (options.stallLastPush)
+            await W.context.route(
+                (url) => url.host === `transact.${host}:${W.port}` && url.pathname === "/push_transaction",
+                async (route) => {
+                    const response = await route.fetch();
+                    const body = await response.text();
+                    // (The last one is the one that ends the boot: its trace names the action.)
+                    if (body.includes("finishBoot")) {
+                        W.stalled = Date.now();
+                        return; // never answered
+                    }
+                    await route.fulfill({ response, body });
+                },
+            );
         await W.page.click('[data-testid="setup-buttons"] button:has-text("Boot")');
         // (The fault: a key for the account made in the page, shown to be saved, and typed back.)
-        await W.page.waitForSelector('[data-testid="boot-installed"], :text("Private Key"), :text("Secure your block producer account"), button:has-text("Try again")', { timeout: 15 * 60 * 1000 });
+        await W.page.waitForSelector('[data-testid="boot-installed"], :text("Private Key"), :text("Secure your block producer account"), button:has-text("Try again")', { timeout: options.createWait ?? 15 * 60 * 1000 });
+        if (options.stallLastPush) {
+            expect(W.stalled, "the walk did not hold back the answer to the boot's last transaction: no answer named finishBoot");
+            console.log(`     the answer to the last transaction was held back; the page showed the boot's end ${Math.round((Date.now() - W.stalled) / 1000)} s after`);
+        }
         if (await W.page.locator('button:has-text("Try again")').count()) throw new Error(`the boot stopped: ${(await W.page.locator("body").innerText()).replace(/\s+/g, " ").slice(0, 900)}`);
         same(await W.page.locator(':text("Private Key"), :text("Secure your block producer account")').count(), 0, "screens that show a key of the account's");
         // (The fault: a second touch asked for by the boot.)
         same(touches(), { create: 1, get: 0 }, "touches of the passkey after the boot");
     });
+    await step("the node says the boot ran to its end, and the page loaded again is the admin pages, not Create", async () => {
+        // (The faults: a page that knows the boot's end only from its own memory, so that a reload cannot tell a whole
+        // chain from one left part-way; a node that says a whole chain is part-way.)
+        const boot = await pageGet("/boot");
+        same([boot.status, boot.status === 200 ? JSON.parse(boot.text) : boot.text.slice(0, 80)], [200, { chain: true, finished: true, left: 0 }], "GET /boot");
+        await W.page.reload();
+        await adminPages();
+        same(await W.page.locator('[data-testid="boot-unfinished"]').count(), 0, "the notice of an unfinished boot, on a chain that is whole");
+        expect(!W.page.url().includes("#/setup"), `the page loaded again is at ${W.page.url()}`);
+    });
+
     await step("a chain booted from the page asks visitors to sign in: somebody signed in to nothing is refused at an app's address", async () => {
         // (The fault: a new network that anybody can read until the operator finds a switch.)
         await visitorRefused("after Create");
@@ -1146,7 +1219,7 @@ const main = async () => {
     const keep = process.env.KEEP_RUNNING === "1";
     let handoff;
     try {
-        handoff = await partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: process.env.PACKAGE_SET ?? "prod", openSignup: process.env.OPEN_SIGNUP === "1", node: process.env.PSINODE_BIN || undefined, extraArgs: (process.env.PSINODE_ARGS ?? "").split(" ").filter(Boolean) });
+        handoff = await partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: process.env.PACKAGE_SET ?? "prod", openSignup: process.env.OPEN_SIGNUP === "1", stallLastPush: process.env.STALL_LAST_PUSH === "1", createWait: process.env.STALL_LAST_PUSH === "1" ? 6 * 60 * 1000 : undefined, node: process.env.PSINODE_BIN || undefined, extraArgs: (process.env.PSINODE_ARGS ?? "").split(" ").filter(Boolean) });
         console.log(JSON.stringify(handoff, null, 2));
         if (keep) {
             const file = `${W.chainDir}.handoff.json`;
