@@ -37,6 +37,23 @@ describe("a key's id on the keys screen", () => {
             expect(body.slice(body.indexOf(a.short), body.indexOf(a.short) + 5)).toBe(a.short);
         }
     });
+    it("a key the chain writes short (its point compressed) has an id that is all its own", () => {
+        // SubjectPublicKeyInfo of a compressed point: the same header with its two lengths 32 less
+        const short = (header: Uint8Array) => Uint8Array.from(header, (b, i) => (i === 1 || i === header.length - 2 ? b - 32 : b));
+        const makers: [Uint8Array, (secret: Uint8Array) => Uint8Array][] = [
+            [short(P256), (secret) => p256.getPublicKey(secret, true)],
+            [short(K1), (secret) => secp256k1.getPublicKey(secret, true)],
+        ];
+        for (const [header, point] of makers) {
+            const ids = [1, 2, 3, 4, 5, 6].map((n) => keyId(pem(spki(header, point(Uint8Array.from({ length: 32 }, (_, i) => (i === 31 ? n : 7)))))));
+            for (const id of ids) expect(id.short).toHaveLength(5);
+            // (The fault: an id that begins in the header and the byte before the key's own number, so that
+            // every key's id begins with the same four characters, "IgAC", and two keys read as one.)
+            expect(new Set(ids.map((id) => id.short.slice(0, 2))).size).toBeGreaterThan(3);
+            expect(new Set(ids.map((id) => id.short)).size).toBe(6);
+            for (const id of ids) expect(id.full.replace(/-----[A-Z ]+-----|\s/g, "")).toContain(id.short);
+        }
+    });
     it("the full form is exactly the key, as PEM, whichever way the node wrote it", () => {
         const der = r1(9);
         const asPem = keyId(pem(der));

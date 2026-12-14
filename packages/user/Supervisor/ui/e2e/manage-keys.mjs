@@ -40,6 +40,7 @@ import {
     sessionSub,
     signOutEverywhere,
     signUp,
+    snap,
     step,
     vaultKeys,
     visible,
@@ -128,9 +129,15 @@ await step(a, `the keys of ${A} are a table, "Key Name" and "Key ID": each key b
     await manage(page, A);
     const table = page.locator('[data-testid="keys"]');
     await table.waitFor({ timeout: T });
+    // (The fault: the table put in one of the two columns the account's facts are laid in, half the panel wide,
+    // so that a key shown in full breaks in the middle of its first line.)
+    const [wide, within] = [await table.boundingBox(), await table.locator("xpath=..").boundingBox()];
+    check(wide.width >= within.width * 0.9, `the table is ${Math.round(wide.width)} px wide in a panel of ${Math.round(within.width)} px`);
     const headings = (await table.locator("thead th").allInnerTexts()).map((t) => t.trim());
     check(JSON.stringify(headings) === JSON.stringify(["Key Name", "Key ID"]), `the table's headings are ${JSON.stringify(headings)}`);
-    const r = await record(a, A);
+    // (The chain's own record of the two keys, asked of the chain and not of the page.)
+    const asked = await a.context.request.post(`${S}://auth-sig.${root}/graphql`, { headers: { "Content-Type": "application/graphql" }, data: `{ account(name: "${A}") { owner { key seq } active { key seq } } }` });
+    const r = (await asked.json()).data.account;
     // What a key's text is, as bytes: the chain gives it as PEM or as hex of the same bytes
     const bytes = (key) => (key.includes("BEGIN") ? Buffer.from(key.replace(/-----[A-Z ]+-----/g, "").replace(/\s+/g, ""), "base64") : Buffer.from(key.trim(), "hex")).toString("hex");
     const shown = [];
@@ -150,6 +157,8 @@ await step(a, `the keys of ${A} are a table, "Key Name" and "Key ID": each key b
         check(bytes(full) === bytes(key.key), `the ${use} key shown in full is not the chain's key for ${A}`);
         check(full.replace(/-----[A-Z ]+-----|\s/g, "").includes(short.slice(1, 6)), `the id "${short}" is not part of the key shown`);
         check(await row.locator(`[data-testid="key-copy-${use}"]`).isVisible(), "no Copy beside the key");
+        // (For a person to look at once: the table with one key shown in full.)
+        if (use === "signing") await snap(a, "keys-table-revealed");
         await id.click();
         check(!(await row.locator(`[data-testid="key-full-${use}"]`).isVisible()), `the ${use} key is still shown after its id was pressed again`);
         shown.push(`${name} ${short}`);
@@ -182,7 +191,7 @@ await step(a, `export signing key: shown on the vault's page after the passkey, 
     const pem = fs.readFileSync(await download.path(), "utf8");
     check(pem.includes("BEGIN PRIVATE KEY"), "the file is not a private key file");
     const said = (await page.locator("#export-warn").innerText()).trim();
-    check(said.includes(`act as ${A}`) && said.includes("number 1"), `the page says: "${said}"`);
+    check(said.includes(`act as ${A}`) && said.includes("signing key #1."), `the page says: "${said}"`);
     await page.click("#export-done");
     await page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
     check(!(await page.content()).includes(wif), "the key is on the manage page");
