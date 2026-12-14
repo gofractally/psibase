@@ -149,6 +149,8 @@ export interface Carrier {
     ask(app: string, method: string, args?: object): Promise<unknown>;
     /** `app`'s plugin said `event` on the dock's own channel to it (opened by the first `ask`): the dock asks again. */
     on(app: string, event: string, handler: () => void): void;
+    /** The dock's channel to `app`'s plugin is opened, with nothing asked: so that what the plugin says (`on`) is heard. */
+    listen(app: string): void;
     /** The dock's account changed: what was asked for the last one is void, and its channels are closed. */
     forgetOwn(): void;
     /**
@@ -403,6 +405,13 @@ export const carrier = (deps: {
                 of.waiting.set(id, { resolve, reject, timer });
                 deps.post({ type: REQUEST, channel, action: "call", id, method, args: JSON.stringify(args ?? {}) });
             });
+        },
+        listen(app) {
+            if (!APP.test(app) || app === DOCK || !deps.who() || !deps.asks(app)) return;
+            const channel = `dock/${app}`;
+            if (asks.has(channel)) return;
+            asks.set(channel, { app, waiting: new Map(), session: undefined });
+            deps.post({ type: REQUEST, channel, action: "open", view: app });
         },
         on(app, event, handler) {
             let of = listeners.get(app);

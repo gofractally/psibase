@@ -48,7 +48,7 @@
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { type Carried, accountControl, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore } from "./arrive";
-import { type Entered, type Relay, proposedWords, keptPath, roleWordFor, sendHold, roleLeftWords, confirmDown, notEnteredWords, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
+import { type Entered, type Relay, proposedWords, keptPath, roleWordFor, sendHold, roleLeftWords, confirmDown, notEnteredWords, sendAfterConfirm, MEMBERS_CHANGED, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
 import { type Action, type Role, REGISTRY_APP, connectRoles, connectRolesSend, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { introLink } from "./intro-link";
@@ -2091,8 +2091,24 @@ let roleAuth: string[] = [];
 let roleConfirmed = false;
 /** Pages waiting to be told who is signed in until the stack is confirmed (`shownTo`). */
 const roleWaiters: (() => void)[] = [];
+/** The auth services the dock listens to for a change of members (`hearMembers`). */
+const membersHeard = new Set<string>();
+/**
+ * THE MEMBERS OF AN ACCOUNT CHANGED, says the client plugin of an auth service on the stack in use (the contract's
+ * event; heard, never polled): the dock's channel to each such service is opened and listened on.
+ */
+const hearMembers = () => {
+    if (!carry || !rolePath.length) return;
+    for (const service of roleAuth) {
+        carry.listen(service);
+        if (membersHeard.has(service)) continue;
+        membersHeard.add(service);
+        carry.on(service, MEMBERS_CHANGED, () => void (roleAuth.includes(service) && reconfirm()));
+    }
+};
 const confirmedRole = () => {
     roleConfirmed = true;
+    hearMembers();
     for (const go of roleWaiters.splice(0)) go();
 };
 /**
@@ -2191,6 +2207,35 @@ const sayRole = async (): Promise<void> => {
     keepRole();
     leftRole(roles.nameOf(stack[stack.length - 1]));
     await tellRole([]).catch(() => undefined);
+};
+/**
+ * THE STACK IN USE IS CONFIRMED AGAIN BY THE FRAME (members changed, or a send is about to go out). The rungs that
+ * still confirm are kept; where one is gone the apps are loaded afresh as the account now in use; where none
+ * confirms the role is left with the blocking notice (`sayRole`). Resolves when the frame has answered.
+ */
+let reconfirming: Promise<void> | undefined;
+const reconfirm = (): Promise<void> => {
+    if (!who || !rolePath.length || !roleConfirmed) return reconfirming ?? Promise.resolve();
+    const as = who;
+    const before = rolePath;
+    const front = active;
+    const at = front ? desk.routes[front] : undefined;
+    const done = sayRole().then(() => {
+        if (reconfirming === done) reconfirming = undefined;
+        if (who !== as || rolePath === before || roleLeft) return;
+        // (A rung is gone: no app goes on as the account that was in use.)
+        unloadAll();
+        active = undefined;
+        roleRows = undefined;
+        sessionAuth = undefined;
+        void readSessionAuth();
+        takeSettings();
+        draw();
+        drawDesktop();
+        readRoles();
+        if (front) show(front, at, false);
+    });
+    return (reconfirming = done);
 };
 const roleChanged = () => {
     const front = active;
@@ -3361,7 +3406,15 @@ window.addEventListener("message", (event: MessageEvent) => {
     back({ role: true });
     // (`user`: said by the frame that knows it, the dock's own; a legacy page's frame says none.)
     if ((m.user !== undefined && m.user !== who) || (m.as !== undefined && m.as !== sender) || !isApp(m.app) || !read.length || read.length !== actions.length) return back({ role: true, done: true, ok: false, words: "the send could not be read" });
-    askRole(m.app, read, (answer) => back({ role: true, done: true, ...("result" in answer ? { ok: true, result: answer.result, words: answer.result === "proposed" ? proposedWords(roles.nameOf(sender)) : `as ${roles.nameOf(sender)}` } : { ok: false, words: answer.refused }) }), word.rungs);
+    // BEFORE IT GOES ON THE FRAME CONFIRMS THE STACK AGAIN (roles-core.ts `sendAfterConfirm`): a person taken out of
+    // the account since they entered it sends nothing as it.
+    const app = m.app;
+    const madeIn = rolePath.map((step) => step.account);
+    void reconfirm().then(() => {
+        const stopped = sendAfterConfirm(madeIn, rolePath.map((step) => step.account), roleLeft ? roleLeft.name : null);
+        if (stopped) return back({ role: true, done: true, ok: false, words: stopped });
+    askRole(app, read, (answer) => back({ role: true, done: true, ...("result" in answer ? { ok: true, result: answer.result, words: answer.result === "proposed" ? proposedWords(roles.nameOf(sender)) : `as ${roles.nameOf(sender)}` } : { ok: false, words: answer.refused }) }), word.rungs);
+    });
 });
 /** Back: to the last layer whose page was shown. What the layers after it answered is forgotten, and it asks again. */
 const backRole = () => {
@@ -3973,8 +4026,9 @@ const start = (account_: string | null) => {
         // the store has named any app to the dock, and on a network whose store does not list the invite app.)
         asks: (app) =>
             apart === undefined &&
+            // (An auth service on the stack in use: listened to for a change of members, `hearMembers`.)
             // (And the role registry's, for the Roles section: it is the network's, listed or not. roles-hooks.ts.)
-            (isListed(app) || app === DOCK_APP || app === HOSTS_APP || app === KEY_ROOTS_APP || app === INVITE_APP || app === REGISTRY_APP),
+            (isListed(app) || app === DOCK_APP || app === HOSTS_APP || app === KEY_ROOTS_APP || app === INVITE_APP || app === REGISTRY_APP || (rolePath.length > 0 && roleAuth.includes(app))),
         device: onDevice,
     });
     // (A stack kept from before this page was loaded: the frame is told it, and confirms it or it is left.)

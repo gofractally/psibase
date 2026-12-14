@@ -15,6 +15,8 @@
 //   g  two deep: a LEGACY call from the union's own page is told the team, never the person; a legacy vote unwinds
 //      from the team downward (auth-multi's ask only) into one proposal
 //   h  a rung that cannot be entered (hold, through the team) leaves the person IN THE TEAM, in plain words
+//   j  A REAL REMOVAL ON THE CHAIN: the person is taken out of an account they act as (by a key that is a member of
+//      it, from the command line) while its form is typed in; the next Save sends NOTHING and the blocking notice is up
 //   i  a role the frame does not confirm at all is left with a BLOCKING notice; until OK no app is framed; on OK the
 //      app in front is loaded afresh as the person
 //
@@ -34,10 +36,13 @@
 //   Home, `mayFrame` without the stack's auth services                                          -> e
 //   Home, `sendHold`/`leftRole` not holding (the role left with a passing note, frames kept)    -> i
 //   Home, `confirmDown` dropping the whole role                                                 -> h
+//   Home, a send in a role not confirmed again before it goes on                                -> j
 //   Supervisor, `legacySaid` letting get-current-user run                                       -> g
 //   Supervisor, `callAnswer` answering a proposal as done                                       -> d
 // (The exports an app may call in a role are walked apart: roles-x.mjs.)
 import { execFileSync } from "node:child_process";
+import { createPublicKey } from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { HOME, person, signUpAtWww, rand, shots, T, browser, frameOf, root } from "./lib.mjs";
@@ -46,14 +51,16 @@ const A = ["-a", `http://${process.env.PSIBASE_HOST}/`, "--proxy", `unix:${need(
 const FUEL = process.env.ROLES_FUEL || fileURLToPath(new URL("../../../../../tools/apps-demo/fuel.sh", import.meta.url));
 const cli = (args, input) => execFileSync(process.env.PSIBASE, [...args, ...A], { input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
 const push = (actions) => cli(["push", "-"], JSON.stringify(actions));
+const cli0 = (args) => execFileSync(process.env.PSIBASE, args, { encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
 const name = "rp" + rand();
 const team = "team" + rand();
 const union = "uni" + rand();
 const hold = "hold" + rand();
 const other = "oth" + rand();
+const gone = "gone" + rand();
 const p = await person();
 await signUpAtWww(p, name);
-for (const account of [team, union, hold, other]) {
+for (const account of [team, union, hold, other, gone]) {
     cli(["create", "-i", account]);
     execFileSync("bash", [FUEL, need("ROLES_BUILD"), need("ROLES_CHAIN"), account, process.env.ROLES_FUEL_AMOUNT || "20000000"], { env: { ...process.env }, encoding: "utf8" });
 }
@@ -70,7 +77,17 @@ push([
 push([{ sender: team, service: "union-vote", method: "refresh", data: { account: union } }]);
 push([{ sender: team, service: "union-vote", method: "propose", data: { account: union, title: "The walk's open motion", actions: [{ sender: union, service: "profiles", method: "setProfile", rawData: "" }], voteYes: false } }]);
 push([...record(team, [name, "alice"]), ...record(hold, [team, "alice"]), ...record(other, ["alice"])]);
-push([team, hold, other].map((account) => ({ sender: "prod", service: "auth-multi", method: "refresh", data: { account } })));
+// (gone: the person, and A KEY of the walk's own, made now. A transaction of the account that carries that key's
+// signature meets its control rule: that is how the walk takes the person out later, as another member would.)
+fs.mkdirSync(shots, { recursive: true });
+// (A file of its own each run: the command does not write over one that is there. A key of this walk's account `gone` only.)
+const keyFile = path.join(shots, `roles-walk-key-${gone}.pem`);
+cli0(["key", "generate", "--pem", "-o", keyFile]);
+const spki = createPublicKey(execFileSync(process.env.PSIBASE, ["key", "show", keyFile], { encoding: "utf8" })).export({ type: "spki", format: "der" }).toString("hex");
+const keyMember = { account: null, key: { service: "verify-k1", rawData: spki }, level: 3, label: "the walk's key" };
+const goneRecord = (members) => ({ sender: gone, service: "auth-multi", method: "setRecord", data: { account: gone, members, needed: 1, control: 1, public: false, lifetime: 604800 } });
+push([goneRecord([m(name), keyMember]), { sender: gone, service: "accounts", method: "setAuthServ", data: { authService: "auth-multi" } }]);
+push([team, hold, other, gone].map((account) => ({ sender: "prod", service: "auth-multi", method: "refresh", data: { account } })));
 console.log("signed up", name, "| team", team, "| union", union, "| hold", hold, "| other", other);
 
 const { page } = p;
@@ -306,6 +323,42 @@ try {
         else say(now?.length === 2 && now[1] === team && blocked === 0 && /^.+ could not be entered through .+ yet$/.test(note) && note.includes(hold), `h. A RUNG THAT CANNOT BE ENTERED LEAVES THE PERSON IN THE TEAM, IN PLAIN WORDS: role ${JSON.stringify(now)}; the note: "${note}"; the blocking notice up: ${blocked}`);
         await page.locator('[data-do="role-note-close"]').click({ timeout: 2000 }).catch(() => undefined);
     }
+
+    // j. A REAL REMOVAL. The person enters `gone`, types in its Profile form; the walk's key (a member) then takes
+    // the person out of the account ON THE CHAIN; the Save that follows must send nothing.
+    await page.goto(`${HOME}/`);
+    await page.waitForFunction(() => window.__home?.account, null, { timeout: T });
+    if ((await rolePath())?.length) {
+        await menu();
+        await page.locator(`[data-role-return="${name}"]`).first().click({ timeout: 20000 });
+        await page.waitForFunction(() => !window.__home.role, null, { timeout: T });
+        await page.waitForTimeout(2000);
+    }
+    await enter(gone, 2);
+    let gf;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        gf = await profileForm();
+        await page.waitForTimeout(3000);
+        await gf.fill("#display-name", "Gone " + gone);
+        if (await gf.locator("#save:not([disabled])").waitFor({ timeout: 10000 }).then(() => true, () => false)) break;
+    }
+    cli(["push", "-s", keyFile, "-"], JSON.stringify([goneRecord([keyMember])]));
+    push([{ sender: "prod", service: "auth-multi", method: "refresh", data: { account: gone } }]);
+    from = p.log.length;
+    const appliedBefore = p.log.filter((l) => /Transaction applied/.test(l)).length;
+    await gf.click("#save");
+    const noticed = await page.waitForSelector("#role-left", { timeout: 40000 }).then(() => true, () => false);
+    await page.waitForTimeout(6000);
+    const goneWords = noticed ? (await page.locator("#role-left-words").innerText()).trim() : "(no blocking notice came up)";
+    const window_ = await page.locator("#ask-strip").count();
+    const out = p.log.filter((l) => /Transaction applied/.test(l)).length - appliedBefore;
+    await shot("j-removed");
+    say(noticed && goneWords.includes(gone) && window_ === 0 && out === 0 && (await rolePath()) === null && (await page.evaluate(() => window.__home.frames.length)) === 0, `j. TAKEN OUT OF THE ACCOUNT ON THE CHAIN, THE NEXT SAVE SENDS NOTHING AND THE NOTICE IS UP: "${goneWords}"; a question window: ${window_}; applied since the press: ${out}; role: ${JSON.stringify(await rolePath())}`);
+    await page.locator("#role-left-ok").click({ timeout: 5000 }).catch(() => undefined);
+    let jf;
+    for (let i = 0; i < 60 && !(jf = frameOf(page, "profiles")); i++) await page.waitForTimeout(500);
+    const jTold = await toldTo(jf);
+    say(jTold === name, `j. on OK the app is loaded afresh and told ${jTold} (the person, ${name})`);
 
     // i. A ROLE THE FRAME DOES NOT CONFIRM AT ALL. The stack kept for this tab is made one of an account the person
     // has no role in (the same way through the dock as a role lost while the tab was away).

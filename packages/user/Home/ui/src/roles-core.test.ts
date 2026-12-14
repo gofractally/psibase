@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { type Entered, MAX_PATH, confirmDown, notEnteredWords, HELD_CONFIRMING, roleLeftWords, sendHold, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
+import { type Entered, MAX_PATH, confirmDown, notEnteredWords, sendAfterConfirm, MEMBERS_CHANGED, HELD_CONFIRMING, roleLeftWords, sendHold, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
 import { type Action, type Answer, layerHeight } from "./roles-hooks";
 import { story as roles } from "./roles-story";
 
@@ -331,5 +331,17 @@ describe("a rung the frame does not confirm", () => {
     });
     it("the words are plain and name the two accounts", () => {
         expect(notEnteredWords("L Holdings", "Larimer LLC")).toBe("L Holdings could not be entered through Larimer LLC yet");
+    });
+});
+
+describe("a send after the person was taken out of the account", () => {
+    it("A SEND MADE IN A STACK THAT NO LONGER CONFIRMS IS NOT SENT: the role left whole, or a rung gone", () => {
+        expect(sendAfterConfirm(["team"], [], "Larimer LLC")).toBe("You are no longer acting as Larimer LLC. Nothing was sent");
+        expect(sendAfterConfirm(["team", "union"], ["team"], null)).toBe("The account you act as has changed. Nothing was sent");
+        expect(sendAfterConfirm(["team"], ["other"], null)).not.toBeNull();
+    });
+    it("a stack that confirms as it was goes on, and the event has the contract's name", () => {
+        expect(sendAfterConfirm(["team", "union"], ["team", "union"], null)).toBeNull();
+        expect(MEMBERS_CHANGED).toBe("roles-members-changed");
     });
 });

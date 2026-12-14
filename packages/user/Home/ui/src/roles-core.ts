@@ -246,6 +246,20 @@ export const confirmDown = async <T>(stack: readonly string[], tell: (stack: rea
     return { kept: 0, ...(why === undefined ? {} : { why }) };
 };
 
+/** The name of the event an auth service's client plugin says to the dock when the members of an account of its own changed (the contract's calling note). */
+export const MEMBERS_CHANGED = "roles-members-changed";
+/**
+ * A SEND IN A ROLE GOES ON ONLY IF THE STACK IS STILL THE ONE IT WAS MADE IN. Before each send the frame is asked to
+ * confirm the stack again (the check a send needs anyway: a person taken out of the account since they entered it
+ * must not send as it). `before`: the stack the send was made in; `after`: the stack as it is once the frame has
+ * answered; `left`: the name of a role left whole just now (its notice is up). The words the send is answered with
+ * (nothing was sent), or null: nothing changed, it goes on.
+ */
+export const sendAfterConfirm = (before: readonly string[], after: readonly string[], left: string | null): string | null => {
+    if (left !== null) return `You are no longer acting as ${left}. Nothing was sent`;
+    return before.join() === after.join() ? null : "The account you act as has changed. Nothing was sent";
+};
+
 /** The words for a send that became a proposal: the dock's own notice, and what the page that sent is answered (with the kind "proposed"). */
 export const proposedWords = (name: string): string => `Proposed for ${name} — waiting for approval`;
 
