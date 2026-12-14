@@ -1,3 +1,4 @@
+import { nodeAnswered } from "../host/acting";
 import { REFUSED, ROLES_HOOK, ROLES_HOST, type Rendered, type RolesAction, type Working, headline, plainLine, refusal, sitePath, whyNotPushed, withinRate } from "./roles-host";
 import {
     QualifiedDynCallArgs,
@@ -282,6 +283,8 @@ export class PluginHost implements HostInterface {
         withCredentials: boolean = false,
         more: Record<string, string> = {},
     ): HttpResponse {
+        // (WHETHER THE NODE ANSWERED THIS REQUEST AT ALL is noted for the call it is made in: host/acting.ts `nodeAnswered`.)
+        let status: number | undefined;
         try {
             const xhr = new XMLHttpRequest();
             xhr.open(
@@ -321,6 +324,7 @@ export class PluginHost implements HostInterface {
                     ? (req.body.val as string)
                     : null,
             );
+            status = xhr.status;
             const raw = xhr.responseText;
             const bytes =
                 raw == null || raw === ""
@@ -395,6 +399,8 @@ export class PluginHost implements HostInterface {
             }
 
             throw err;
+        } finally {
+            if (!nodeAnswered(status)) this.supervisor.requestUnanswered?.();
         }
     }
 

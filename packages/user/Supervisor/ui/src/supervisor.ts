@@ -1,6 +1,6 @@
 import { entryFloor } from "./host/read-at-least";
 import { type WireAction, type WireAnswer, answerOf, whyNotSent, whyNotWrapped } from "./host/roles-wire";
-import { legacySaid, vaultNamed, vaultRefusal } from "./host/acting";
+import { answeredNo, failedBy, legacySaid, vaultNamed, vaultRefusal } from "./host/acting";
 import { ROLES_HOOK, headline as rolesHeadline, sitePath as rolesSitePath } from "./plugin/roles-host";
 import {
     type Refusal,
@@ -501,10 +501,16 @@ export class Supervisor implements AppInterface {
         return this.plugins.find({ service, plugin: "plugin" })?.exports(ROLES_HOOK, method) ?? false;
     }
 
+    /** Set while an own call runs: told by the plugins' host that a request went unanswered by the node. */
+    requestUnanswered?: () => void;
+
     private async ownCall(callerOrigin: string, args: QualifiedFunctionCallArgs, sending?: { service: string; method: string; data: Uint8Array }[], told?: string, atLeast?: number): Promise<any> {
         const id = `${OWN_CALL}${window.crypto.randomUUID()}`;
+        let unanswered = false;
         const run = async () => {
             this.ownResults.set(id, undefined);
+            // (A request this call makes that the node does not answer: plugin-host.ts `sendRequestNow`.)
+            this.requestUnanswered = () => void (unanswered = true);
             this.rolesSending = sending;
             this.legacyTold = told === undefined ? undefined : { as: told };
             this.readAtLeast = atLeast;
@@ -512,6 +518,7 @@ export class Supervisor implements AppInterface {
                 await this.lockedEntry(callerOrigin, id, args, performance.now());
                 return this.ownResults.get(id);
             } finally {
+                this.requestUnanswered = undefined;
                 this.readAtLeast = undefined;
                 this.legacyTold = undefined;
                 this.rolesSending = undefined;
@@ -522,7 +529,8 @@ export class Supervisor implements AppInterface {
         this.entryQueue = next.catch(() => undefined);
         const result = await next;
         if (result instanceof Error || (result && typeof result === "object" && typeof result.name === "string" && /ErrorObject$/.test(result.name)))
-            throw new Error(String(result.message ?? result).slice(0, 300));
+            // (WITH WHO PRODUCED IT, where a plugin did, and whether the node left a request of the call unanswered: host/acting.ts `answeredNo`)
+            throw failedBy(String(result.message ?? result).slice(0, 300), (result as { pluginId?: { service?: unknown } }).pluginId?.service, unanswered);
         return result;
     }
 
@@ -602,8 +610,15 @@ export class Supervisor implements AppInterface {
         const service = await this.rolesAuthService(callerOrigin, account, atLeast);
         if (!service) return undefined;
         // (`atLeast`: asked because of an event; the plugin's read is of that block or after. host/read-at-least.ts)
-        const said: unknown = await this.ownCall(callerOrigin, getCallArgs(service, "plugin", ROLES_HOOK, "level", [account, person]), undefined, undefined, atLeast);
-        return { service, level: typeof said === "string" ? said : undefined };
+        try {
+            const said: unknown = await this.ownCall(callerOrigin, getCallArgs(service, "plugin", ROLES_HOOK, "level", [account, person]), undefined, undefined, atLeast);
+            return { service, level: typeof said === "string" ? said : undefined };
+        } catch (failure) {
+            // THE CALL FAILED THOUGH THE NODE ANSWERED ALL IT WAS ASKED: the service said no (a query it does not
+            // answer for this person). THAT IS READ, and it does not say the person may. host/acting.ts `answeredNo`
+            if (answeredNo(failure)) return { service, level: undefined };
+            throw failure;
+        }
     }
 
     /** The auth service of `account` as the chain says it now (for the dock's frame: which services are a rung's own). */

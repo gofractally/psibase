@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { actingOf, hostKey, keysRefusal, mayBeTold, legacySaid, vaultNamed, vaultRefusal, toldAs, whereItGoes } from "./acting";
+import { actingOf, hostKey, keysRefusal, mayBeTold, readOf, stackVerdict, failedBy, answeredNo, nodeAnswered, legacySaid, vaultNamed, vaultRefusal, toldAs, whereItGoes } from "./acting";
 
 const acting = actingOf("alice", ["larimerllc"], ["auth-sig", "auth-multi"])!;
 const deep = actingOf("alice", ["larimerllc", "tradeunion"], ["auth-sig", "auth-multi", "union-vote"])!;
@@ -149,3 +149,56 @@ describe("the vault for an app in a role", () => {
     });
 });
 
+
+describe("why a stack is not confirmed, as a code: could not be read, or read and it does not say the person may (stackVerdict)", () => {
+    const read = <T>(value: T) => ({ read: value });
+    const failed = { failed: true as const };
+    const rung = (service: string, level: string | undefined) => read({ service, level });
+    it("EVERY READ ANSWERED and every level at least View: confirmed", () => {
+        expect(stackVerdict(read("auth-sig"), [rung("auth-multi", "approve"), rung("union-vote", "view")])).toBeUndefined();
+    });
+    it("A READ FAILED (the node did not answer, a plugin could not be run): UNREAD, never a refusal", () => {
+        expect(stackVerdict(read("auth-sig"), [failed])?.code).toBe("unread");
+        expect(stackVerdict(failed, [rung("auth-multi", "approve")])?.code).toBe("unread");
+        expect(stackVerdict(read("auth-sig"), [rung("auth-multi", "approve"), failed])?.code).toBe("unread");
+        expect(stackVerdict(failed, [failed, failed])?.code).toBe("unread");
+    });
+    it("IT WAS READ AND DOES NOT SAY THE PERSON MAY: REFUSED (a level below View, no level, no such account, no service)", () => {
+        expect(stackVerdict(read("auth-sig"), [rung("auth-multi", "none")])?.code).toBe("refused");
+        expect(stackVerdict(read("auth-sig"), [rung("auth-multi", undefined)])?.code).toBe("refused");
+        expect(stackVerdict(read("auth-sig"), [read(undefined)])?.code).toBe("refused");
+        expect(stackVerdict(read(undefined), [rung("auth-multi", "approve")])?.code).toBe("refused");
+        expect(stackVerdict(read("auth-sig"), [])?.code).toBe("refused");
+    });
+    it("A REFUSAL THAT WAS READ COUNTS BEFORE A READ THAT FAILED: one rung says none, another could not be read", () => {
+        expect(stackVerdict(read("auth-sig"), [failed, rung("union-vote", "none")])?.code).toBe("refused");
+        expect(stackVerdict(failed, [rung("auth-multi", "none")])?.code).toBe("refused");
+    });
+    it("readOf: an asking that fails is a failed read; one that answers nothing is an answer", async () => {
+        expect(await readOf(Promise.reject(new Error("the node did not answer")))).toEqual({ failed: true, why: ": the node did not answer" });
+        expect(stackVerdict({ read: "auth-sig" }, [await readOf(Promise.reject(failedBy("no answer", "host")))])).toEqual({ code: "unread", message: "the sign-in service of an account on the way could not be read (host: no answer)" });
+        expect(await readOf(Promise.resolve(undefined))).toEqual({ read: undefined });
+        expect(await readOf(Promise.resolve("auth-sig"))).toEqual({ read: "auth-sig" });
+    });
+});
+
+describe("a failed level: the service said no, or the read failed (answeredNo, nodeAnswered)", () => {
+    it("A PLUGIN PRODUCED THE FAILURE AND THE NODE ANSWERED EVERY REQUEST: the service said no; that was read", () => {
+        // (As seen on a chain: the query comes back with an error of the query, given on by the host's door.)
+        expect(answeredNo(failedBy('Graphql query error: [{"message":"not authorized: a person is answered about itself"}]', "host", false))).toBe(true);
+        expect(answeredNo(failedBy("this account answers only its members", "auth-multi", false))).toBe(true);
+    });
+    it("A REQUEST OF THE CALL WENT UNANSWERED: the read failed, whoever produced the failure", () => {
+        expect(answeredNo(failedBy("Http request error: NetworkError", "host", true))).toBe(false);
+        expect(answeredNo(failedBy("x", "auth-multi", true))).toBe(false);
+    });
+    it("NOBODY'S PLUGIN PRODUCED IT (it could not be loaded or run): the read failed", () => {
+        expect(answeredNo(failedBy("the plugin could not be loaded", undefined, false))).toBe(false);
+        expect(answeredNo(new Error("x"))).toBe(false);
+        expect(answeredNo(undefined)).toBe(false);
+    });
+    it("THE NODE ANSWERED: any status it sent, its refusals among them; not where nothing came back or it could not be reached", () => {
+        for (const status of [200, 400, 401, 403, 404, 500]) expect(nodeAnswered(status)).toBe(true);
+        for (const status of [undefined, 0, 502, 503, 504]) expect(nodeAnswered(status)).toBe(false);
+    });
+});

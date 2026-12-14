@@ -62,7 +62,7 @@ import { refusedAs } from "./call-as";
 import { blockNumber } from "./floor";
 import { freshFloor, recordFloor } from "./floor-record";
 import { DOCK_APP, serviceFromOrigin } from "./origin";
-import { type Acting, actingOf, hostKey, mayBeTold, toldAs } from "./acting";
+import { type Acting, type NotConfirmed, actingOf, hostKey, readOf, stackVerdict, toldAs } from "./acting";
 import { viewOf } from "./shell";
 import { type VaultSaid, sealAnswer, sealWhose } from "./seal";
 import { askTicket, ticketWhose } from "./intro-ticket";
@@ -644,35 +644,38 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             // is told another account than before is moved to that account's host (`changed`).
             const user = page.host ? page.user : undefined;
             if (app !== DOCK_APP || page.channel.app !== DOCK_APP || page.channel.shell !== undefined || page.channel.terminal === true || !user || request.as !== user)
-                return post({ kind: "roles", id: request.id, ok: false, message: "only the dock says which role is in use" });
+                return post({ kind: "roles", id: request.id, ok: false, code: "refused", message: "only the dock says which role is in use" });
             // WHICH SERVICES ARE A RUNG'S OWN IS READ HERE, FROM THE CHAIN, RUNG BY RUNG: the auth service of the
             // person and of each account on the stack, each asked NOW for the level of the one who entered it. The
             // stack is the dock's word; neither the services nor the levels are. (./acting.ts)
             let next: Acting | undefined;
-            let why = "";
+            // (WHY NOT, AS A CODE: "unread" where a read failed, "refused" where what was read does not say the person may. ./acting.ts `stackVerdict`)
+            let why: NotConfirmed | undefined;
             if (request.account !== undefined) {
                 const stack = Array.isArray(request.stack) && request.stack.length > 0 && request.stack.length <= 8 && request.stack.every((a) => isAccount(a)) ? (request.stack as string[]) : [];
-                if (!stack.length || stack[stack.length - 1] !== request.account) why = "not a role the host can read";
+                if (!stack.length || stack[stack.length - 1] !== request.account) why = { code: "refused", message: "not a role the host can read" };
                 else {
                     // (`atLeast`: the dock asks BECAUSE OF AN EVENT of that block: each level is read at it or after. ./read-at-least.ts)
                     const atLeast = blockNumber((request as { atLeast?: unknown }).atLeast) || undefined;
                     const [own, ...rungs] = await Promise.all([
-                        (legacy.rolesAuthOf?.(page.origin, user) ?? Promise.resolve(undefined)).catch(() => undefined),
-                        ...stack.map((account, i) => (legacy.rolesLevel?.(page.origin, account, i ? stack[i - 1] : user, atLeast) ?? Promise.resolve(undefined)).catch(() => undefined)),
+                        readOf(legacy.rolesAuthOf?.(page.origin, user) ?? Promise.resolve(undefined)),
+                        ...stack.map((account, i) => readOf(legacy.rolesLevel?.(page.origin, account, i ? stack[i - 1] : user, atLeast) ?? Promise.resolve(undefined))),
                     ]);
                     if (page.closed || page.user !== user) return;
-                    const services = rungs.map((rung) => rung?.service);
-                    if (!own || services.some((s) => !s)) why = "the sign-in service of an account on the way could not be read";
-                    else if (!mayBeTold(rungs.map((rung) => rung?.level))) why = "the account's own sign-in service does not say this person may see it";
-                    else next = actingOf(user, stack, [own, ...(services as string[])]);
-                    if (!why && !next) why = "not a role the host can read";
+                    why = stackVerdict(own, rungs);
+                    if (!why && !own.failed) next = actingOf(user, stack, [own.read, ...rungs.map((rung) => (rung.failed ? undefined : rung.read?.service))]);
+                    if (!why && !next) why = { code: "refused", message: "not a role the host can read" };
+                    // IT COULD NOT BE READ: NOTHING IS CONCLUDED AND NOTHING CHANGES HERE. What was in use stays in use
+                    // (a page that is up goes on being told what it was told, never the person in place of a role);
+                    // the dock sends nothing meanwhile and asks again.
+                    if (why?.code === "unread") return post({ kind: "roles", id: request.id, ok: false, code: why.code, message: why.message });
                 }
             }
             // (Refused: no role is in use here, whatever was before.)
             acting = next;
             await Promise.all([...pages.values()].filter((p) => p !== page && !p.closed).map((p) => (p.changing = p.changing.then(() => changed(p)).catch(() => undefined))));
             if (page.closed || page.user !== user) return;
-            if (why) return post({ kind: "roles", id: request.id, ok: false, message: why });
+            if (why) return post({ kind: "roles", id: request.id, ok: false, code: why.code, message: why.message });
             // (Said back: the services that are a rung's own, so that the dock answers the same for a legacy page.)
             return post({ kind: "roles", id: request.id, ok: true, value: acting ? { account: acting.account, stack: [...acting.stack], auth: [...acting.auth] } : null });
         }

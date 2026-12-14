@@ -118,7 +118,8 @@ export type Payload =
     | { kind: "key-rows"; id: number; ok: false; code: "another-account" | "refused" | "unavailable"; message: string }
     /** The frame's own answer to the dock's `roles-wrap` and `roles-send` (./roles-wire.ts): a send in a role, unwound by the dock. */
     | { kind: "roles"; id: number; ok: true; value: unknown }
-    | { kind: "roles"; id: number; ok: false; message: string }
+    // (`code`: WHY a stack is not confirmed, where the request was `roles-use`: "unread" or "refused". ./acting.ts `stackVerdict`)
+    | { kind: "roles"; id: number; ok: false; code?: "unread" | "refused"; message: string }
     | { kind: "seal"; id: number; ok: true; data: string }
     | { kind: "seal"; id: number; ok: false; code: "locked" | "another-account" | "refused" | "unavailable"; message: string }
     | { kind: "user-preferences"; id: number; ok: true; preferences: Record<string, unknown> }

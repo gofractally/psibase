@@ -76,6 +76,63 @@ export const toldAs = (acting: Acting | undefined, user: string, channel: { app:
 export const mayBeTold = (levels: readonly (string | undefined)[]): boolean => levels.length > 0 && levels.every((level) => level === "view" || level === "propose" || level === "approve");
 
 /**
+ * WHY A STACK THE DOCK SAID IS NOT CONFIRMED, AS A CODE (the dock acts on the code, never on the words):
+ *   "unread":  IT COULD NOT BE READ. A read of the chain or of an auth service's plugin FAILED (the node did not
+ *              answer, the plugin could not be run). Nothing is known about whether the person may act there, and
+ *              nothing is concluded: the dock keeps the stack, sends nothing, and asks again.
+ *   "refused": IT WAS READ, AND IT DOES NOT SAY THIS PERSON MAY: the chain names no such account or no service for
+ *              it, or the account's own service says a level below View. The dock leaves the role.
+ */
+export type NotConfirmed = { code: "unread" | "refused"; message: string };
+/** What one read came to: it failed (`failed`), or its answer (`read`, which may be "none": undefined). */
+export type Read<T> = { failed: true; why?: string } | { failed?: undefined; read: T };
+/** `asking`, as a `Read`: whatever way it fails, it could not be read. */
+export const readOf = <T>(asking: Promise<T>): Promise<Read<T>> =>
+    asking.then(
+        (read) => ({ read }),
+        (failure: unknown) => ({ failed: true, why: `${String((failure as { producer?: unknown } | null)?.producer ?? "")}: ${String((failure as Error | null)?.message ?? failure)}`.slice(0, 160) }),
+    );
+/**
+ * WHETHER THE NODE ANSWERED A REQUEST a plugin made: any status it sent, the refusals among them. NOT ANSWERED: the
+ * request never came back (`undefined`: it failed on the way; 0), or what came back says the node could not be
+ * reached or was not ready (502, 503, 504).
+ */
+export const nodeAnswered = (status: number | undefined): boolean => status !== undefined && status !== 0 && status !== 502 && status !== 503 && status !== 504;
+/**
+ * A failure of a call the frame made into a plugin: its words, the service whose plugin produced it where one did,
+ * and whether a request the call made went unanswered by the node.
+ */
+export const failedBy = (message: string, producer: unknown, unanswered = false): Error => Object.assign(new Error(message), { unanswered }, typeof producer === "string" && producer ? { producer } : {});
+/**
+ * A FAILED CALL INTO AN AUTH SERVICE'S PLUGIN (its `level`): WAS SOMETHING READ? Yes where A PLUGIN PRODUCED THE
+ * FAILURE (it ran: the service's own, or one it called, the host's door to the node among them) AND THE NODE ANSWERED
+ * EVERY REQUEST THE CALL MADE: the service, or the node for it, said no (a query it does not answer for this person
+ * comes back as an error of the query). That is read, and it does not say the person may. A failure nobody's plugin
+ * produced (it could not be loaded or run), or one in a call where a request went unanswered, is a read that failed.
+ */
+export const answeredNo = (failure: unknown): boolean => {
+    const f = failure as { producer?: unknown; unanswered?: unknown } | null;
+    return typeof f?.producer === "string" && f.producer !== "" && f.unanswered === false;
+};
+/**
+ * THE VERDICT ON A STACK from the reads the frame made for it: `own`, the person's own auth service; `rungs`, for
+ * each account entered, its auth service and the level that service's plugin says for the one who entered it.
+ * Undefined: confirmed. A REFUSAL THAT WAS READ COUNTS BEFORE A READ THAT FAILED: where one rung says "none" the
+ * stack is refused whatever else could not be read; only a stack with nothing against it and something unread is
+ * "unread".
+ */
+export const stackVerdict = (own: Read<string | undefined>, rungs: readonly Read<{ service: string; level: string | undefined } | undefined>[]): NotConfirmed | undefined => {
+    if (rungs.length === 0) return { code: "refused", message: "not a role the host can read" };
+    const answered = rungs.filter((rung) => !rung.failed);
+    if ((!own.failed && !own.read) || answered.some((rung) => !rung.read?.service)) return { code: "refused", message: "the chain names no sign-in service for an account on the way" };
+    if (answered.some((rung) => !mayBeTold([rung.read?.level]))) return { code: "refused", message: "the account's own sign-in service does not say this person may see it" };
+    // (The words name the first read that failed, for whoever reads the console; the dock acts on the code alone.)
+    const first = [own, ...rungs].find((read) => read.failed) as { why?: string } | undefined;
+    if (first) return { code: "unread", message: `the sign-in service of an account on the way could not be read${first.why ? ` (${first.why})` : ""}` };
+    return undefined;
+};
+
+/**
  * WHERE A CLIENT PLUGIN'S TRANSACTION GOES. `told`: the plugin that made it was told a role account (so what it
  * packed names that account). `dock`: what the dock answered when asked whether a role is in use (undefined: it did
  * not answer).
