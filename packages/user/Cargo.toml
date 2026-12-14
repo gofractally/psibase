@@ -100,6 +100,8 @@ members = [
     "../system/AuthSig/client-plugin",
     "../system/AuthSig/client-plugin/api",
     "../system/AuthSig/cli-view",
+    "../system/Roles/client-plugin",
+    "../system/Roles/client-plugin/api",
     "../local/XFiles/wire",
     "../local/XFiles/service",
     "../local/XFiles/client",

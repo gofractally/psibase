@@ -1,0 +1,12 @@
+[package]
+name = "roles-client-api"
+description = "The interface of the roles registry's client plugin: the accounts a person may act as"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+workspace = "../../../../user"
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }
