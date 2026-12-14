@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { actingOf, hostKey, mayBeTold, legacySaid, vaultNamed, vaultRefusal, toldAs, whereItGoes } from "./acting";
+import { actingOf, hostKey, keysRefusal, mayBeTold, legacySaid, vaultNamed, vaultRefusal, toldAs, whereItGoes } from "./acting";
 
 const acting = actingOf("alice", ["larimerllc"], ["auth-sig", "auth-multi"])!;
 const deep = actingOf("alice", ["larimerllc", "tradeunion"], ["auth-sig", "auth-multi", "union-vote"])!;
@@ -120,6 +120,18 @@ describe("whose vault an app is told it is", () => {
     it("with no role the person and their page are told, and the supervisor's, the host's and the transaction's own are told them in a role too", () => {
         expect(vaultNamed("profiles", "alice", page, undefined)).toEqual({ account: "alice", page });
         for (const own of ["supervisor", "host", "transact"]) expect(vaultNamed(own, "alice", page, { as: "team" })).toEqual({ account: "alice", page });
+    });
+});
+
+describe("the one rule of the person's keys in a role, by kind", () => {
+    // FAULT CAUGHT: the rule lists what it refuses (a kind added later, or one nobody classified, is let through),
+    // or the status is refused too, or it refuses where no role is in use.
+    it("answers only the kind `status`; every other kind, one added later and one not classified at all included, is refused in the words", () => {
+        for (const kind of ["uses the person's secrets", "sign", "a-kind-added-later", "", undefined, null, 0, "Status", "status "])
+            expect(keysRefusal(kind, { as: "team" }), String(kind)).toBe("Keys are not available while acting as team");
+        expect(keysRefusal("sign", { as: undefined })).toBe("Keys are not available while acting as another account");
+        expect(keysRefusal("status", { as: "team" })).toBeUndefined();
+        for (const kind of ["status", "sign", undefined]) expect(keysRefusal(kind, undefined)).toBeUndefined();
     });
 });
 

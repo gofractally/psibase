@@ -153,16 +153,30 @@ export const vaultNamed = (caller: string | undefined, person: string, page: str
 };
 
 /**
- * IN A ROLE THE VAULT GIVES AN APP NOTHING BUT ITS STATUS. A role has no keys of its own, and an app must not get
- * material derived from the PERSON's secrets under the role's name: every operation that reads or uses them (the
- * public keys, `sign`, `derive-secret`, the seeds and their lists, the export / import / destroy tickets) is refused
- * in plain words BEFORE the vault is asked, so nothing is derived. The words, or undefined (the vault is asked, as
- * ever): no role, the status, or one of the three callers that keep meaning the person (`legacySaid`).
- * (Settings sealed per person and role are the supervisor's to do later, not the app's.)
+ * IN A ROLE THE VAULT GIVES AN APP NOTHING BUT ITS STATUS: THE ONE RULE, for whichever way an app's call would reach
+ * the vault (a legacy plugin's `host:vault`, below; a client plugin's host call, host.ts `keysFor`). A role has no
+ * keys of its own, and an app must not get material derived from the PERSON's secrets under the role's name.
+ *
+ * BY KIND, REFUSED BY DEFAULT. `kind` is what the call is classified as: "status" (it says only whether the vault
+ * can be used: no key, no signature, nothing derived, no ticket) is answered; ANYTHING ELSE, a kind nobody has
+ * classified included, is refused in the words. So a call added later is refused in a role unless somebody shows it
+ * uses nothing of the person's secrets and names it "status".
+ * `told`: undefined, no role (the vault is asked, as ever); else the account told.
  */
-export const vaultRefusal = (caller: string | undefined, op: unknown, told: { as: string | undefined } | undefined): string | undefined => {
-    if (!told || caller === SUPERVISOR_CALLER || caller === HOST_CALLER || caller === TRANSACT_CALLER) return undefined;
-    if (op === "status") return undefined;
+export const keysRefusal = (kind: unknown, told: { as: string | undefined } | undefined): string | undefined => {
+    if (!told || kind === "status") return undefined;
     return `Keys are not available while acting as ${told.as ?? "another account"}`;
 };
 
+/**
+ * THE RULE ABOVE FOR A LEGACY PLUGIN'S `host:vault`: every operation that reads or uses the person's secrets (the
+ * public keys, `sign`, `derive-secret`, the seeds and their lists, the export / import / destroy tickets) is refused
+ * in plain words BEFORE the vault is asked, so nothing is derived. The words, or undefined (the vault is asked, as
+ * ever): no role, the status, or one of the three callers on the legacy call stack that keep meaning the person
+ * (`legacySaid`).
+ * (Settings sealed per person and role are the supervisor's to do later, not the app's.)
+ */
+export const vaultRefusal = (caller: string | undefined, op: unknown, told: { as: string | undefined } | undefined): string | undefined => {
+    if (caller === SUPERVISOR_CALLER || caller === HOST_CALLER || caller === TRANSACT_CALLER) return undefined;
+    return keysRefusal(op, told);
+};

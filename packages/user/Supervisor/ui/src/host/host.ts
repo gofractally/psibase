@@ -51,6 +51,7 @@ import { AUTO_FILL_KEY, AUTO_FILL_TABLE } from "./transaction";
 import type { VouchStore } from "./vouches";
 import { ALLOWING_MEANS, NOT_ALLOWED, type OutsideRequest, type OutsideResponse, allowanceText, requestFault } from "./outside";
 import type { OutsideStore } from "./outside-store";
+import { keysRefusal } from "./acting";
 import { type AppKeyRequest, type AppKeySaid, appKeyAnswer, appKeyRequest, ownKeysOf } from "./app-keys";
 import { isVaultKeyMethod, vaultKeyAnswer, vaultKeyRequest } from "./vault-keys";
 import { AskBounds, KEY_DIRECTORY, KEY_HELD, firstContactOf, keyAskAnswer, keyAskNames, keyAskRequest } from "./key-ask";
@@ -402,10 +403,10 @@ export class ClientHost {
     /** How often the vault is asked for an ask's sake (./key-ask.ts). */
     private readonly askBounds = new AskBounds(() => this.deps.now());
     private publications(): Publications<Channel> {
-        const { deps } = this;
+        const { deps, ownDoor } = this;
         return (this.pendingKeys ??= new Publications<Channel>({
             user: deps.user,
-            ...(deps.appKeys ? { appKeys: (request, page) => deps.appKeys!(request, page) } : {}),
+            ...(ownDoor ? { appKeys: (request, page) => ownDoor(request, page) } : {}),
             // (The host's own floor, or the block asked for where that is later: a client reads its own writes.)
             query: async (service, text, atLeast) => new TextDecoder().decode(await deps.query(service, GRAPHQL, new TextEncoder().encode(text), Math.max(this.anyFloor(), atLeast ?? 0))),
             tables: deps.tables,
@@ -451,10 +452,35 @@ export class ClientHost {
     private failedSubs = new Map<string, { count: number; at: number }>();
     /** The network's name and the block it is as of: asked once, and again after the socket is made again. */
     private network: Promise<{ name: string; block: number }> | undefined;
-    private deps: HostDeps;
+    /** (Without the vault's door: it is `ownDoor`, and a plugin's call has it from `keysFor` alone.) */
+    private deps: Omit<HostDeps, "appKeys">;
+    /**
+     * THE VAULT'S DOOR, for THIS HOST'S OWN uses and no plugin's call: the keys that ride the user's transaction
+     * (./publications.ts) and the check of what is signed (`stores`). They are the PERSON's, in a role too.
+     */
+    private readonly ownDoor: HostDeps["appKeys"];
 
     constructor(deps: HostDeps) {
-        this.deps = deps;
+        const { appKeys, ...rest } = deps;
+        this.deps = rest;
+        this.ownDoor = appKeys;
+    }
+
+    /**
+     * THE VAULT'S DOOR FOR A PLUGIN'S HOST CALL, the only way one has it. `kind`: what the call is classified as
+     * (./acting.ts `keysRefusal`): "status", or "uses the person's secrets", which is every call that does not say
+     * otherwise. WHILE THIS HOST'S PLUGINS ARE TOLD A ROLE (`deps.told`) the vault is still the person's, so every
+     * kind but "status" is refused here, in the one sentence, before anything is read or the vault is asked: the
+     * call is answered, and undefined comes back. So does a host without a vault ("no such method").
+     * A CALL ADDED LATER cannot reach the vault but through here (`deps` has no door), and is refused in a role
+     * unless it is shown to use nothing of the person's secrets and says "status".
+     */
+    private keysFor(call: HostCall, kind: "status" | "uses the person's secrets" = "uses the person's secrets"): NonNullable<HostDeps["appKeys"]> | undefined {
+        const door = this.ownDoor;
+        if (!door) return void this.fail(call.id, `${UNKNOWN_METHOD}${call.method}`);
+        const refused = keysRefusal(kind, this.deps.told === undefined ? undefined : { as: this.deps.told });
+        if (refused !== undefined) return void this.fail(call.id, failure("host", `${call.method}: ${refused}`));
+        return door;
     }
 
     // ----------------------------------------------------------- pages
@@ -1021,8 +1047,8 @@ export class ClientHost {
             case "app_pub":
             case "app_xpub": {
                 if (call.notification) return;
-                const door = this.deps.appKeys;
-                if (!door) return this.fail(id, `${UNKNOWN_METHOD}${call.method}`);
+                const door = this.keysFor(call);
+                if (!door) return;
                 if (!this.deps.user) return this.fail(id, failure("not-signed-in", "sign in first"));
                 const request = appKeyRequest(call.method, call.app, args);
                 if (typeof request === "string") return this.fail(id, failure("host", `${call.method}: ${request}`));
@@ -1042,8 +1068,9 @@ export class ClientHost {
             case "vault_names":
             case "vault_ticket": {
                 if (call.notification || !isVaultKeyMethod(call.method)) return;
-                const door = this.deps.appKeys;
-                if (!door) return this.fail(id, `${UNKNOWN_METHOD}${call.method}`);
+                // (IN A ROLE, ./acting.ts: only the status is answered, the state and nothing else; the rest is refused.)
+                const door = this.keysFor(call, call.method === "vault_status" ? "status" : undefined);
+                if (!door) return;
                 const page = pageThatAsked(this.open, call.root, call.origin);
                 if (call.from !== call.app || typeof page === "string" || page.app !== call.app)
                     return this.fail(id, failure("host", `${call.method}: an app's keys are used only by its own plugin, for what its own page asked`));
@@ -1061,8 +1088,8 @@ export class ClientHost {
             case "key_answer":
             case "key_answer_open": {
                 if (call.notification) return;
-                const door = this.deps.appKeys;
-                if (!door) return this.fail(id, `${UNKNOWN_METHOD}${call.method}`);
+                const door = this.keysFor(call);
+                if (!door) return;
                 if (call.app !== KEY_DIRECTORY) return this.fail(id, failure("host", `${call.method}: only the key directory's plugin asks this`));
                 if (!this.deps.user) return this.fail(id, failure("not-signed-in", "sign in first"));
                 const method = call.method;
@@ -1669,11 +1696,11 @@ export class ClientHost {
 
     /** The check's stores as this host has them, for a transaction of the page `channel`. */
     private stores(channel: Channel): ConsentStores {
-        const { deps } = this;
+        const { deps, ownDoor } = this;
         return {
             // The vault's own answer, asked through the frame that has the page (it is the one that signs; a frame
             // of another page may go while it is asked). Only the user this host is for has a vault here.
-            ownKeys: async (user, app) => (deps.appKeys && user === deps.user ? ownKeysOf((request) => deps.appKeys!(request, channel), app) : undefined),
+            ownKeys: async (user, app) => (ownDoor && user === deps.user ? ownKeysOf((request) => ownDoor(request, channel), app) : undefined),
             verifiers: (app) => this.verifiers(app),
             // Only a document reads the key store: where this host cannot, the user it was
             // started for stands (the frame said who that is), and the frame that signs reads it.
