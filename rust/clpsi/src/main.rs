@@ -1067,6 +1067,9 @@ async fn run(cli: Cli) -> Result<()> {
                             for account in &status.dropped {
                                 println!("key roots dropped at the last unlock (they did not open): {account}");
                             }
+                            if let Some(note) = vaultd::peer_check_note(cfg!(target_os = "linux")) {
+                                println!("{note}");
+                            }
                         }
                         false => println!(
                             "no vault process runs (one starts locked when a key is needed)"

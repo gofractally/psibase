@@ -353,6 +353,25 @@ and no protection of its file.
    `/proc/<pid>/exe`; any other system: refused). THIS STOPS ONLY A CASUAL SCRIPT that opens the socket
    itself. It does not stop a program that runs clpsi, or one that replaces it, or one that writes to a
    running clpsi's memory. The lock is the bar.
+   ON LINUX IT STOPS LESS, AND THIS IS THE WHOLE OF IT (`vaultd.rs` `peer_verdict`): a same-user peer whose
+   program the kernel does not let the vault process read is ANSWERED WITHOUT ITS PROGRAM BEING KNOWN. The
+   kernel refuses that read (EACCES) of a process that made itself undumpable (proc(5): reading
+   `/proc/<pid>/exe` is a `PTRACE_MODE_READ_FSCREDS` check; ptrace(2): denied where the target's dumpable
+   attribute is not 1 and the caller has no `CAP_SYS_PTRACE`), and clpsi's own sign-in is such a process (it
+   holds the account's keys, so it writes no core file) and goes on to be the terminal's session. Nothing an
+   unprivileged process may read says which program an undumpable process runs, so there the check turns away
+   a script that opens the socket as it is and NOT one that first calls `prctl(PR_SET_DUMPABLE, 0)`. What
+   holds on Linux is the socket's mode, the peer's user and the lock. Also Linux: a program whose file was
+   replaced since it started is known by its path as written (the kernel marks it ` (deleted)`), so that a
+   vault process from before an update is still told to stop by the clpsi that replaced it; macOS compares
+   the two files as before.
+   WHERE AN OPERATOR LOOKS, IT IS SAID: `clpsi vault status` on Linux ends with one line, "on Linux the vault
+   does not verify which program asks it: any program you run as this user can ask. What protects the keys is
+   the lock" (`vaultd::peer_check_note`); and each connection answered that way is in the log a developer
+   asked for, "vault: accepted, program not readable (pid N: ...)".
+   THE VAULT PROCESS SAYS EVERY REFUSAL, with its reason, in the log a developer asked for (`CLPSI_LOG`): a
+   peer turned away (both programs' paths, or why the peer's could not be said) and an operation refused (its
+   name and what its asker was told). Never an account, a key or a password.
 9. FOR A SETTINGS VIEW (functions of `VaultClient`, no screen here): `status()` (`vaultd::Status`),
    `lock_now()`, `unlock_vault(password)` (answers the status, whose `taken` is to be SHOWN),
    `set_password(old, new)`, `set_idle(seconds)`, `reset()`; and the sentences `lock::LOCKED`,
@@ -397,12 +416,11 @@ F. UNATTENDED MACHINES (nobody to type a password) have no way to unlock. OPEN, 
 G. `Cross-Origin-Opener-Policy` for the sign-in page is NOT set: neither site server can set a response
    header other than the content policy for a page today (`Sites.cpp` `setcsp`; the Files site's `_csp`).
    The page's own check of `window.opener` is the only bar there until one can.
-H. LINUX IS UNTESTED, AND THE HAND-OFF IS EXPECTED TO BE REFUSED THERE (read from the code, not run): the
-   sign-in makes itself undumpable before it shows the link, and the vault process reads its peer's program
-   from `/proc/<pid>/exe`, which a same-user process may not read of an undumpable one; `take_in` is then told
-   "the vault process answers clpsi only". Also there: once clpsi's file is replaced under a running vault
-   process, every new clpsi is refused by that process. DO NOT USE ON LINUX before `sign_in_phase.py` has run
-   there. No code guesses at it here.
+H. LINUX: THE HAND-OFF WAS REFUSED THERE AS PREDICTED (one run of `sign_in_phase.py` on Ubuntu 25.10: the
+   sign-in is undumpable, the vault process could not read its program and told it "the vault process answers
+   clpsi only"), AND THE MENDED CHECK (3A item 8) HAS NOT BEEN RUN OR EVEN COMPILED ON LINUX: it is written
+   from proc(5) and ptrace(2), and its rules are held by unit tests that run anywhere, but what the kernel
+   answers is not among them. DO NOT USE ON LINUX before `sign_in_phase.py` has run there again.
 I. A VAULT PROCESS OUTLIVES THE clpsi THAT STARTED IT. After clpsi is replaced, the process of before still
    runs with the rules of before (one from before the export rule answers an export without the password).
    Every answer of the process carries the number of what it speaks (`vaultd.rs` `VERSION`), and clpsi uses no
@@ -467,7 +485,9 @@ With the real processes (`KeyNotes/e2e/key-roots-terminal.mjs`, a scratch chain,
   one and naming nobody, and the unlock naming the account.
 NOT TESTED, said so: that the sign-in screen asks a PERSON for the vault password before the link (the
 screen's stage is built; the drivers have nobody at the screen and unlock beforehand); the peer check on
-Linux (built from the documentation, compiled only on macOS here); memory after a lock (2).
+Linux as the kernel answers it (its rules are unit-tested on any system: `vaultd.rs`
+`on_linux_an_undumpable_peer_is_answered_and_a_replaced_program_is_still_this_program`; the Linux branch
+itself is not compiled here); memory after a lock (2).
 
 
 ## 4. Who may ask what, and the bounds
