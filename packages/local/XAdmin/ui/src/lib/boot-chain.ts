@@ -8,7 +8,6 @@ import { type BootPlan } from "./boot-run";
 import { producerNameRefusal, refuseNodeServices } from "./chain-packages";
 import { chain } from "./chain-endpoints";
 import { exportKeyToPEM } from "./keys";
-import { nodeVisitorGate } from "./node-visitor-gate";
 import { queryKeys } from "./query-keys";
 
 type BootChainParams = {
@@ -23,7 +22,7 @@ const words = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /**
  * Everything before the first push: the producer's name set on the node,
- * the node set so that visitors must sign in, the packages fetched, and the boot's transactions built, ALL OF THEM, once
+ * the packages fetched, and the boot's transactions built, ALL OF THEM, once
  * (the first block names the hash of each: src/lib/boot-run.ts). Nothing has
  * been sent to the chain when this fails, and it can be run again; what
  * failed is said in the error.
@@ -46,18 +45,6 @@ export const prepareBoot = async ({
         queryClient.invalidateQueries({ queryKey: queryKeys.config });
     } catch (e) {
         throw new Error(`The producer's name could not be set on the node: ${words(e)}`);
-    }
-
-    // A NETWORK MADE HERE ASKS VISITORS TO SIGN IN FROM ITS FIRST BLOCK: the
-    // node's gate (src/lib/visitor-gate.ts) is turned on before anything is
-    // sent, so that there is no moment in which the new chain answers
-    // somebody who is signed in to nothing. The operator turns it off at
-    // Sign-up. A node that does not take the setting boots no chain: the
-    // chain is not left open without anybody having chosen that.
-    try {
-        await nodeVisitorGate.set(true);
-    } catch (e) {
-        throw new Error(`The node could not be set so that visitors must sign in: ${words(e)}`);
     }
 
     let packageBuffers: Uint8Array[];
