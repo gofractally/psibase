@@ -139,8 +139,12 @@ pub mod service {
     /// The sender, `account`'s auth service, says who may act as
     /// `account`, all of them: every row it told for the account before
     /// that is not named now is removed. At most `MAX_SET` users.
+    ///
+    /// Returns what it had told before (a service does not read another
+    /// service's table): what the auth service needs to say who was
+    /// added and who was removed.
     #[action]
-    fn set(account: AccountNumber, users: Vec<Grant>) {
+    fn set(account: AccountNumber, users: Vec<Grant>) -> Vec<Grant> {
         let authService = auth_service_of(account);
         if users.len() > MAX_SET {
             abort_message("too many users");
@@ -161,6 +165,13 @@ pub mod service {
             .range((account, authService, MIN)..=(account, authService, MAX))
             .take(MAX_SET + 1)
             .collect();
+        let before = old
+            .iter()
+            .map(|row| Grant {
+                user: row.user,
+                level: row.level,
+            })
+            .collect();
         for row in old {
             if !users.iter().any(|g| g.user == row.user) {
                 apply(Role { level: 0, ..row });
@@ -174,6 +185,7 @@ pub mod service {
                 level: grant.level,
             });
         }
+        before
     }
 
     /// Removes rows that `authService` told for `account`, now that it is

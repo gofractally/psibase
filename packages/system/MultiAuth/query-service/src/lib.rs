@@ -17,6 +17,18 @@
 //! - `awaiting`, `proposedBy`, `waitingCount`, `sendOutcome`: the person
 //!   about itself.
 //!
+//! - `working(account, hash)`: anybody who is signed
+//!   in. The asker already knows the exact action; it is told a state
+//!   and one line, never a number or a name.
+//!
+//! ONE ACCOUNT, ONE SERVICE. Everything here is what `auth-multi` itself
+//! holds. A proposal's `onBehalfOf`, `pointsAt` and `steps` are filled
+//! only where the other account is under this service too; where an
+//! action goes to another auth service they are empty and the steps are
+//! this account's own. The picture across services is composed by the
+//! client, from each service's own answers: `working` is this
+//! service's.
+//!
 //! A request another app's page passes on is answered as nobody.
 //!
 //! Levels and outcomes are words (`none`, `view`, `propose`, `approve`;
@@ -32,7 +44,6 @@ mod service {
     use auth_multi::{APPROVE, MAX_DEPTH, NONE, PROPOSE, VIEW};
     use psibase::services::{http_server, transact};
     use psibase::*;
-    use roles::tables::RoleTable;
 
     const SIGN_IN: &str = "not authorized: sign in to be answered about yourself";
     const ONLY_SELF: &str = "not authorized: a person is answered about itself";
@@ -133,6 +144,11 @@ mod service {
         /// The proposal (of another account) that this one would
         /// approve.
         pointsAt: Option<u64>,
+        /// That proposal is still open. When it is not (sent, rejected,
+        /// withdrawn or swept), this one can no longer be sent: its
+        /// send is refused, and it stays until it expires or is
+        /// withdrawn.
+        pointsAtOpen: bool,
         proposer: AccountNumber,
         reason: String,
         proposed: TimePointSec,
@@ -196,6 +212,29 @@ mod service {
         canApprove: Vec<AccountNumber>,
     }
 
+    /// One proposal that holds an action.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct WorkingOn {
+        proposal: u64,
+        /// `deciding`, `sent` or `declined`.
+        state: String,
+    }
+
+    /// Whether an account is working on sending one exact action.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct Working {
+        /// `none`, `deciding`, `sent` or `declined`: deciding if any
+        /// proposal that holds the action is open; otherwise sent if
+        /// one of them was sent; otherwise declined.
+        state: String,
+        /// One sentence, in this service's words. No counts, no names
+        /// but the account's.
+        line: String,
+        /// Every proposal of the account that holds the action, open or
+        /// among the closed ones still kept, oldest first.
+        proposals: Vec<WorkingOn>,
+    }
+
     fn approvals(list: &[auth_multi::tables::Approval]) -> Vec<ApprovalView> {
         list.iter()
             .map(|a| ApprovalView {
@@ -216,9 +255,15 @@ mod service {
     }
 
     /// What a proposal's one action does at another account of this
-    /// service: (that account, the proposal it approves, the actions it
-    /// proposes there).
-    fn inner(proposal: &Proposal) -> Option<(AccountNumber, Option<u64>, Vec<Action>)> {
+    /// service.
+    enum Inner {
+        /// It approves that proposal, of that account if it is still open.
+        Approves(u64, Option<AccountNumber>),
+        /// It proposes these actions at that account.
+        Proposes(AccountNumber, Vec<Action>),
+    }
+
+    fn inner(proposal: &Proposal) -> Option<Inner> {
         let [action] = &proposal.actions[..] else {
             return None;
         };
@@ -228,24 +273,34 @@ mod service {
         if action.method == MethodNumber::from("approve") {
             let args =
                 psio::from_pssz::<auth_multi::action_structs::approve>(&action.rawData).ok()?;
-            let outer = read::proposal(args.id)?;
-            Some((outer.account, Some(outer.id), Vec::new()))
+            Some(Inner::Approves(
+                args.id,
+                read::proposal(args.id).map(|outer| outer.account),
+            ))
         } else if action.method == MethodNumber::from("propose") {
             let args =
                 psio::from_pssz::<auth_multi::action_structs::propose>(&action.rawData).ok()?;
-            Some((args.account, None, args.actions))
+            Some(Inner::Proposes(args.account, args.actions))
         } else {
             None
         }
     }
 
-    /// The accounts a proposal acts for, nearest first.
-    fn on_behalf_of(proposal: &Proposal) -> (Vec<AccountNumber>, Option<u64>) {
+    /// The accounts a proposal acts for, nearest first; the proposal it
+    /// would approve; and whether that one is still open.
+    fn on_behalf_of(proposal: &Proposal) -> (Vec<AccountNumber>, Option<u64>, bool) {
         let mut chain = Vec::new();
-        let Some((account, points_at, mut actions)) = inner(proposal) else {
-            return (chain, None);
+        let mut actions = match inner(proposal) {
+            None => return (chain, None, false),
+            Some(Inner::Approves(id, account)) => {
+                chain.extend(account);
+                return (chain, Some(id), account.is_some());
+            }
+            Some(Inner::Proposes(account, actions)) => {
+                chain.push(account);
+                actions
+            }
         };
-        chain.push(account);
         // A proposal to propose to propose: follow the stored actions.
         while chain.len() < MAX_DEPTH {
             let [action] = &actions[..] else { break };
@@ -261,7 +316,7 @@ mod service {
             chain.push(args.account);
             actions = args.actions;
         }
-        (chain, points_at)
+        (chain, None, false)
     }
 
     /// The steps of a proposal: each member account that is deciding
@@ -278,7 +333,7 @@ mod service {
                 if now >= theirs.expires {
                     continue;
                 }
-                if matches!(inner(&theirs), Some((_, Some(id), _)) if id == proposal.id) {
+                if matches!(inner(&theirs), Some(Inner::Approves(id, _)) if id == proposal.id) {
                     steps.push(StepView {
                         account: member,
                         have: member_set.approvals_of(&theirs) as u32,
@@ -306,7 +361,7 @@ mod service {
                 needed: 1,
                 control: 1,
             });
-        let (onBehalfOf, pointsAt) = on_behalf_of(proposal);
+        let (onBehalfOf, pointsAt, pointsAtOpen) = on_behalf_of(proposal);
         let (have, needed) = (set.approvals_of(proposal), set.needed_for(proposal));
         ProposalView {
             id: proposal.id,
@@ -314,6 +369,7 @@ mod service {
             sentAs: onBehalfOf.last().copied().unwrap_or(proposal.account),
             onBehalfOf,
             pointsAt,
+            pointsAtOpen,
             proposer: proposal.proposer,
             reason: proposal.reason.clone(),
             proposed: time(proposal.proposed),
@@ -393,22 +449,6 @@ mod service {
             }
             Ok((record, set, level))
         }
-
-        /// The accounts under this service that `person` is told to be
-        /// a member of (the registry's rows, while they are true).
-        fn accounts_of(person: AccountNumber) -> Vec<AccountNumber> {
-            RoleTable::with_service(roles::SERVICE)
-                .get_index_pk()
-                .range(
-                    (person, AccountNumber::MIN, AccountNumber::MIN)
-                        ..=(person, AccountNumber::MAX, AccountNumber::MAX),
-                )
-                .take(roles::MAX_SET)
-                .filter(|row| row.authService == auth_multi::SERVICE)
-                .map(|row| row.account)
-                .filter(|account| read::in_force(*account))
-                .collect()
-        }
     }
 
     #[psio::graphql_object]
@@ -478,7 +518,7 @@ mod service {
         fn awaiting(&self, person: AccountNumber) -> Answer<Vec<ProposalView>> {
             self.only(person)?;
             let now = now();
-            Ok(Self::accounts_of(person)
+            Ok(read::accounts_of(person)
                 .into_iter()
                 .flat_map(|account| read::waiting(person, account, now))
                 .map(|proposal| proposal_view(&proposal, now))
@@ -559,6 +599,52 @@ mod service {
             list.extend(read::closed_of(account).iter().map(closed_view));
             list.sort_by(|a, b| b.id.cmp(&a.id));
             Ok(list)
+        }
+
+        /// Whether `account` is working on sending the action whose hash
+        /// is `hash`: 64 hex digits of `auth_multi::action_hash`, the
+        /// SHA-256 of the service (8 bytes, least significant first),
+        /// the method (the same) and the packed arguments.
+        ///
+        /// What "sent" and "declined" look back on is bounded: the last
+        /// `auth_multi::MAX_CLOSED` proposals of the account.
+        fn working(&self, account: AccountNumber, hash: String) -> Answer<Working> {
+            self.signed_in()?;
+            let hash: [u8; 32] =
+                psio::from_hex_array(&hash).map_err(|_| "hash: 64 hex digits".to_string())?;
+            let now = now();
+            let mut proposals = Vec::new();
+            for row in read::work(account, hash) {
+                let state = match row.state {
+                    auth_multi::DECIDING => match read::proposal(row.id) {
+                        Some(open) if now < open.expires => "deciding",
+                        _ => "declined",
+                    },
+                    auth_multi::SENT => "sent",
+                    _ => "declined",
+                };
+                proposals.push(WorkingOn {
+                    proposal: row.id,
+                    state: state.to_string(),
+                });
+            }
+            let has = |state: &str| proposals.iter().any(|p| p.state == state);
+            let state = ["deciding", "sent", "declined"]
+                .into_iter()
+                .find(|state| has(state))
+                .unwrap_or("none")
+                .to_string();
+            let line = match state.as_str() {
+                "deciding" => format!("{account} is deciding: its approvers have been asked."),
+                "sent" => format!("{account} sent this."),
+                "declined" => format!("{account} decided not to send this, or let it run out."),
+                _ => format!("{account} has not been asked to send this."),
+            };
+            Ok(Working {
+                state,
+                line,
+                proposals,
+            })
         }
 
         /// What a send by `person` as `account` would be.

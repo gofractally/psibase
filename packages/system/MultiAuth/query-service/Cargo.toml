@@ -13,5 +13,4 @@ psibase_service.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 auth-multi = { path = "../service", version = "0.29.0" }
-roles = { path = "../../Roles/service", version = "0.29.0" }
 psibase-system-workspace-hack.workspace = true

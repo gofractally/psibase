@@ -21,5 +21,5 @@ MultiAuth = "0.29.0"
 crate-type = ["rlib"]
 
 [dependencies]
-test-definer = { path = "service", version = "0.29.0" }
+t-definer = { path = "service", version = "0.29.0" }
 psibase-system-workspace-hack.workspace = true
