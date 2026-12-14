@@ -471,13 +471,13 @@ await step(p, `NO WELCOME WHERE NONE IS DUE: an address that names an inviter wh
 }, false);
 
 // "YOUR APPS" OF A NEW PERSON, WHO ADDED NOTHING: the standard apps are there. Favor (a favor is recorded for
-// every new person at sign-up) and the App Store itself, each under its own name, with the wallet. They come from
+// every new person at sign-up), the App Store itself and Invite (bringing someone in), each under its own name, with the wallet. They come from
 // the store's own answer: the network's pre-added list (the AppStore package's `initPreAdded`) and each app's
 // listing, which its package makes at the boot.
 // (The faults: an app the chain uses for a person that the person cannot open, because it is not on the pre-added
 // list, or is on it with no listing and no name in the dock's list; a chain whose list was set before the app was
 // added to the package's.)
-await step(p, `"Your apps" of ${A}, who added nothing, has Favor and the App Store, each by its name`, async () => {
+await step(p, `"Your apps" of ${A}, who added nothing, has Favor, the App Store and Invite, each by its name`, async () => {
     await reloadHome(p, A);
     await page.waitForSelector("#desktop:not([hidden])", { timeout: T });
     await page.waitForSelector('#tiles [data-open="tokens"]', { timeout: T });
@@ -485,6 +485,7 @@ await step(p, `"Your apps" of ${A}, who added nothing, has Favor and the App Sto
     const mine = Object.fromEntries(await page.evaluate(() => [...document.querySelectorAll("#tiles [data-open]")].map((t) => [t.getAttribute("data-open"), t.querySelector("b")?.textContent ?? ""])));
     check(mine.favor === "Favor", `"Your apps" has ${JSON.stringify(mine)}: Favor is not there by its name`);
     check(mine.appstore === "App Store", `"Your apps" has ${JSON.stringify(mine)}: the App Store is not there by its name`);
+    check(mine.invite === "Invite", `"Your apps" has ${JSON.stringify(mine)}: Invite is not there by its name`);
     await shot("your-apps-new-person");
     return Object.entries(mine).map(([app, name]) => `${app} "${name}"`).join(", ");
 }, false);
