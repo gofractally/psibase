@@ -1597,8 +1597,13 @@ TEST_CASE("x-admin: where a request comes from makes it an admin's only on a tes
       Fixture f;
       f.setEnv("PSIBASE_ADMIN_IP", "203.0.113.0/24,127.0.0.0/8");
       f.setEnv("PSIBASE_USERNAME_FIELD", "X-Remote-User");
+      // Before the node has started its session the one who asks is the
+      // node itself, loading its own services (no listener is open yet)
+      CHECK(f.send("GET", "/config").status == HttpStatus::ok);
+      CHECK(f.send("GET", "/config", "", {remote}).status == HttpStatus::unauthorized);
+      // Once it has: with the enrolment password in the environment, or not
+      f.start("");
       refusedEverywhere(f);
-      // With the enrolment password in the environment, or not
       f.start(password);
       refusedEverywhere(f);
    }
@@ -1624,6 +1629,7 @@ TEST_CASE("x-admin: where a request comes from makes it an admin's only on a tes
    {
       Fixture f;
       tester::raw::testerVault(f.t.nativeHandle(), 1);
+      f.start("");
       // (The fault: the socket an admin on no node at all, which would
       // leave every test and script without a way to set a node up.)
       CHECK(f.send("GET", "/config").status == HttpStatus::ok);
@@ -2433,4 +2439,127 @@ TEST_CASE("x-admin vault: an enrolment the vault refuses still enrols, and says 
    CHECK(said.vault == theOneSentence);
    CHECK(f.state({cookie(cookieOf(reply))}).signedIn);
    CHECK(f.vault({remote, cookie(cookieOf(reply))}).state() == "none");
+}
+
+namespace
+{
+   // The names of the vault's secrets, as its view lists them
+   std::vector<std::string> secretsOf(const psio::json_value& view)
+   {
+      std::vector<std::string> names;
+      if (auto* list = view.find("secrets"); list && list->as_array())
+         for (const auto& entry : *list->as_array())
+            if (entry.as_string())
+               names.push_back(*entry.as_string());
+      return names;
+   }
+}  // namespace
+
+TEST_CASE("x-admin vault: a service's secret is set and removed with a touch of the passkey, and is never said back")
+{
+   Fixture f;
+   f.start(password);
+   REQUIRE(f.enroll().status == HttpStatus::ok);
+   const auto u              = secretOf(0x41);
+   auto [made, session]      = f.vaultSignIn(u);
+   REQUIRE(made == "made");
+   const std::vector<HttpHeader> mine{remote, cookie(session)};
+   const std::string             value = "the-client-secret-that-is-typed";
+   auto                          set   = [&](const std::string& touch)
+   {
+      return f.post("/vault/set-secret",
+                    std::format(R"({{"label":"x-signup.github","value":"{}","touch":{}}})", value,
+                                touch),
+                    mine);
+   };
+   auto names = [&] { return secretsOf(f.vault(mine).json); };
+
+   // WITHOUT A TOUCH NOTHING IS SET. (The fault: the session alone taken
+   // for the admin's presence.)
+   CHECK(f.post("/vault/set-secret", R"({"label":"x-signup.github","value":"v"})", mine).status ==
+         HttpStatus::badRequest);
+   CHECK(names().empty());
+   // A touch that is another passkey's secret: the vault's own refusal.
+   // (The fault: x-admin's word taken for a touch; any box accepted.)
+   {
+      auto reply = set(f.touch(session, secretOf(0x42)));
+      CHECK(reply.status == HttpStatus::forbidden);
+      CHECK(text(reply).find(value) == std::string::npos);
+      CHECK(names().empty());
+   }
+   // Nobody without the passkey's session: not the socket, not a token
+   CHECK(f.send("POST", "/vault/set-secret", R"({"label":"x-signup.github","value":"v"})",
+                {{"Origin", ownOrigin}})
+             .status == HttpStatus::unauthorized);
+
+   // With this passkey's touch: set, listed by name, and the value is in
+   // no reply. (The fault: the value said back by the view.)
+   {
+      auto touch = f.touch(session, u);
+      auto reply = set(touch);
+      INFO(text(reply));
+      REQUIRE(reply.status == HttpStatus::ok);
+      CHECK(text(reply).find(value) == std::string::npos);
+      CHECK(names() == std::vector<std::string>{"x-signup.github"});
+      CHECK(text(f.send("GET", "/vault", "", mine)).find(value) == std::string::npos);
+      // A touch is good once. (The fault: a touch replayed for a second change.)
+      CHECK(f.post("/vault/remove-secret",
+                   std::format(R"({{"label":"x-signup.github","touch":{}}})", touch), mine)
+                .status == HttpStatus::forbidden);
+      CHECK(names() == std::vector<std::string>{"x-signup.github"});
+   }
+   // A name that is not one, a value with a removal, more members than asked
+   CHECK(f.post("/vault/set-secret",
+                std::format(R"({{"label":"","value":"v","touch":{}}})", f.touch(session, u)), mine)
+             .status == HttpStatus::badRequest);
+   CHECK(f.post("/vault/remove-secret",
+                std::format(R"({{"label":"x-signup.github","value":"v","touch":{}}})",
+                            f.touch(session, u)),
+                mine)
+             .status == HttpStatus::badRequest);
+
+   // Removed with a touch of its own
+   {
+      auto reply = f.post("/vault/remove-secret",
+                          std::format(R"({{"label":"x-signup.github","touch":{}}})",
+                                      f.touch(session, u)),
+                          mine);
+      INFO(text(reply));
+      CHECK(reply.status == HttpStatus::ok);
+      CHECK(names().empty());
+   }
+
+   // THE PRODUCER ACCOUNT'S KEY: a public key, with no touch, for the
+   // passkey's session; the same each time; and not the socket's to ask.
+   {
+      auto ask = [&](const std::vector<HttpHeader>& headers)
+      { return f.post("/vault/account-key", R"({"label":"node.account.producer"})", headers); };
+      auto first = ask(mine);
+      INFO(text(first));
+      REQUIRE(first.status == HttpStatus::ok);
+      CHECK(text(ask(mine)) == text(first));
+      CHECK(f.post("/vault/account-key", R"({"label":"node.block-signing"})", mine).status ==
+            HttpStatus::forbidden);
+      CHECK(f.send("POST", "/vault/account-key", R"({"label":"node.account.producer"})",
+                   {{"Origin", ownOrigin}})
+                .status == HttpStatus::unauthorized);
+   }
+}
+
+TEST_CASE("x-admin vault: on a test node a secret is set by the node's admin, with no touch")
+{
+   Fixture f;
+   f.t.unlockVault();
+   f.start("");
+   auto reply = f.send("POST", "/vault/set-secret", R"({"label":"x-signup.github","value":"v"})");
+   INFO(text(reply));
+   REQUIRE(reply.status == HttpStatus::ok);
+   CHECK(text(reply).find("\"v\"") == std::string::npos);
+   CHECK(secretsOf(psio::from_ijson<psio::json_value>(text(reply))) ==
+         std::vector<std::string>{"x-signup.github"});
+   // Not a forwarded request's, there either
+   CHECK(f.send("POST", "/vault/remove-secret", R"({"label":"x-signup.github"})", {remote}).status ==
+         HttpStatus::unauthorized);
+   CHECK(f.send("POST", "/vault/remove-secret", R"({"label":"x-signup.github"})").status ==
+         HttpStatus::ok);
 }

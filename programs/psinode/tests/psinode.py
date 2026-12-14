@@ -1280,6 +1280,11 @@ class Node(API):
             raise Exception("Failed to start psinode")
         try:
             with self.get('/native/admin/status', service='x-admin') as result:
+                # A node that is not a test node takes nobody for an admin
+                # without a session, its socket included: that it answers
+                # at all, and refuses, is that it is up.
+                if not self.insecure_test_mode and result.status_code == 401:
+                    return True
                 return result.status_code == requests.codes.ok and 'startup' not in result.json()
         except requests.exceptions.ConnectionError as e:
             return False
