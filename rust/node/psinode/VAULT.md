@@ -381,9 +381,10 @@ configuration is opened at the next start, and is refused there.
   node that others reach is unlocked by an admin's passkey and by nothing
   else.
 - A chain whose producers have no block signing key is a test chain:
-  only a node started with `--insecure-test-mode` boots one. Any other
-  node refuses a boot that names no producer, or a producer without a
-  key ("the boot gives producer NAME no block signing key: only a test
+  only a node started with `--insecure-test-mode` boots one. A node
+  whose vault an admin unlocked refuses a boot that names no producer, or
+  a producer without a key (a node whose vault is not unlocked has no
+  producer's name and boots nothing) ("the boot gives producer NAME no block signing key: only a test
   node (--insecure-test-mode) boots such a chain").
 - psitest-rs: a new chain has no vault, as a node nobody signed in to. A
   test asks for one with the tester function `testerVault(chain, mode)`
