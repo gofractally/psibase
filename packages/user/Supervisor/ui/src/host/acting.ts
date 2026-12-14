@@ -88,3 +88,36 @@ export const whereItGoes = (told: boolean, dock: boolean | undefined): "sign" | 
 
 /** How a host is named among the frame's hosts and among the shared workers: one for each (user, told). */
 export const hostKey = (user: string, told: string | undefined): string => (told ? `${user}>${told}` : user);
+
+/** The name the supervisor's own calls carry on the host's call stack (supervisor.ts `supervisorCall`). */
+export const SUPERVISOR_CALLER = "supervisor";
+
+/**
+ * WHAT A LEGACY PLUGIN IS ANSWERED WHEN IT ASKS THE HOST WHO IS SIGNED IN (`host:accounts`), while the call it runs in
+ * was made for an account the page is TOLD (a role in use; the dock's word for the page's app, by `toldAs`' rule).
+ * Every plugin's call to another goes through the supervisor's one dispatcher, so the answer is the supervisor's to
+ * give, and the accounts plugin (which would read the PERSON from its own records) is not run for it.
+ *
+ * `caller`: who calls, from the host's own call stack; the supervisor's OWN reads (who signs, whose token, whose
+ * session) keep meaning the person and are never answered here. `told`: undefined, no role for this call (everything
+ * runs as ever); else the account told, or `{ as: undefined }` where a role is in use and the dock named none.
+ *
+ * Answers: `run` (the accounts plugin answers, as ever); `answer` with the value; `refuse` (the call fails: rather
+ * nothing than the person).
+ */
+export const legacySaid = (
+    caller: string | undefined,
+    told: { as: string | undefined } | undefined,
+    intf: string | undefined,
+    method: string,
+): { do: "run" } | { do: "answer"; value: unknown } | { do: "refuse"; why: string } => {
+    if (!told || caller === SUPERVISOR_CALLER) return { do: "run" };
+    const no = (why: string) => ({ do: "refuse" as const, why });
+    if (intf === "api" && method === "is-logged-in") return { do: "run" };
+    if (told.as === undefined) return no("who you act as is not known to this page");
+    if (intf === "api" && method === "get-current-user") return { do: "answer", value: told.as };
+    // (The accounts "connected" to the app: in a role, the one it is told and no other of the person's.)
+    if (intf === "active-app" && method === "get-connected-accounts") return { do: "answer", value: [told.as] };
+    // (Anything else of `host:accounts` changes or lists the PERSON's session: not while acting as another account.)
+    return no("that is not done while you act as another account");
+};

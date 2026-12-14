@@ -1,4 +1,5 @@
 import { type WireAction, type WireAnswer, answerOf, whyNotSent, whyNotWrapped } from "./host/roles-wire";
+import { legacySaid } from "./host/acting";
 import { ROLES_HOOK, headline as rolesHeadline, sitePath as rolesSitePath } from "./plugin/roles-host";
 import {
     type Refusal,
@@ -469,6 +470,13 @@ export class Supervisor implements AppInterface {
     /** What `rolesSend` is adding to the transaction of the call that is running. */
     private rolesSending: { service: string; method: string; data: Uint8Array }[] | undefined;
     /**
+     * WHO THE PLUGINS OF THE CALL THAT RUNS ARE TOLD IS SIGNED IN, where that is not the person (a role in use): set
+     * for one entry, from the dock's word for the page's app (`entry`) or from what the dock's own call names
+     * (`ownCall`). Read in `call`, where a plugin's question to `host:accounts` is answered (host/acting.ts
+     * `legacySaid`). Undefined: no role; the accounts plugin answers as ever.
+     */
+    private legacyTold: { as: string | undefined } | undefined;
+    /**
      * A LEGACY PAGE'S CALL WHILE THE DOCK SAYS ITS APP IS USED IN A ROLE (`entry`; host/roles-submit.ts `roleOfPage`).
      * Set for that one call. The actions its plugins add are noted here as they are added (the service is the
      * plugin's own, from the host's stack); NOTHING IS SIGNED (`sign` asks no vault and answers no signature of
@@ -478,15 +486,17 @@ export class Supervisor implements AppInterface {
     private roleCapture: { actions: { service: string; method: string; data: string }[]; as: string | undefined; result?: any; stopped?: boolean } | undefined;
 
     /** A call of the legacy kind made for the dock's page, in its turn, whose answer comes back here. A plugin's error is thrown as an Error with its words. */
-    private async ownCall(callerOrigin: string, args: QualifiedFunctionCallArgs, sending?: { service: string; method: string; data: Uint8Array }[]): Promise<any> {
+    private async ownCall(callerOrigin: string, args: QualifiedFunctionCallArgs, sending?: { service: string; method: string; data: Uint8Array }[], told?: string): Promise<any> {
         const id = `${OWN_CALL}${window.crypto.randomUUID()}`;
         const run = async () => {
             this.ownResults.set(id, undefined);
             this.rolesSending = sending;
+            this.legacyTold = told === undefined ? undefined : { as: told };
             try {
                 await this.lockedEntry(callerOrigin, id, args, performance.now());
                 return this.ownResults.get(id);
             } finally {
+                this.legacyTold = undefined;
                 this.rolesSending = undefined;
                 this.ownResults.delete(id);
             }
@@ -534,6 +544,9 @@ export class Supervisor implements AppInterface {
         const answer = await this.ownCall(
             callerOrigin,
             getCallArgs(service, "plugin", ROLES_HOOK, "wrap", [account, parent, actions.map((a) => ({ sender: a.sender, service: a.service, method: a.method, rawData: fromHex(a.data) })), said]),
+            undefined,
+            // (The layer's own plugin is told the rung below it: `parent`; none: the person, as ever.)
+            parent,
         );
         return { service, answer: answerOf(answer) };
     }
@@ -558,7 +571,7 @@ export class Supervisor implements AppInterface {
             const looked = this.entryQueue.then(look, look);
             this.entryQueue = looked.catch(() => undefined);
             if (!(await looked)) return undefined;
-            const said = await this.ownCall(callerOrigin, getCallArgs(action.service, "plugin", ROLES_HOOK, "render", [{ sender: action.sender, service: action.service, method: action.method, rawData: fromHex(action.data) }]));
+            const said = await this.ownCall(callerOrigin, getCallArgs(action.service, "plugin", ROLES_HOOK, "render", [{ sender: action.sender, service: action.service, method: action.method, rawData: fromHex(action.data) }]), undefined, action.sender);
             const line = rolesHeadline(said?.headline);
             return line ? { headline: line, detail: rolesSitePath(said?.detail) ?? null } : undefined;
         } catch {
@@ -571,7 +584,7 @@ export class Supervisor implements AppInterface {
         if (serviceFromOrigin(callerOrigin) !== DOCK_APP) throw new Error("roles: only the dock says which role is in use");
         const service = await this.rolesAuthService(callerOrigin, account);
         if (!service) return undefined;
-        const said: unknown = await this.ownCall(callerOrigin, getCallArgs(service, "plugin", ROLES_HOOK, "level", [account, person]));
+        const said: unknown = await this.ownCall(callerOrigin, getCallArgs(service, "plugin", ROLES_HOOK, "level", [account, person]), undefined, person);
         return { service, level: typeof said === "string" ? said : undefined };
     }
 
@@ -797,6 +810,14 @@ export class Supervisor implements AppInterface {
         assertTruthy(this.context, "Uninitialized call context");
 
         const { service, plugin, intf, method, params } = args;
+        // WHO IS SIGNED IN, ASKED BY A PLUGIN WHILE A ROLE IS IN USE: the account the page's app is told, never the
+        // person (host/acting.ts `legacySaid`). The supervisor's own reads (`supervisorCall`) are the person's, as ever.
+        if (this.legacyTold && service === "host" && plugin === "accounts") {
+            const stack = this.context.stack.export();
+            const said = legacySaid(stack[stack.length - 1] as string | undefined, this.legacyTold, intf, method);
+            if (said.do === "answer") return said.value;
+            if (said.do === "refuse") throw new Error(`host:accounts ${intf ?? ""}.${method}: ${said.why}`);
+        }
         // A CLIENT PLUGIN'S TRANSACTION (hostSubmit): nothing is added to
         // it after the check. The legacy `finish-tx` asks the legacy
         // resource plugin to add a refill of fuel; for these transactions
@@ -2148,9 +2169,11 @@ export class Supervisor implements AppInterface {
                 const role = app && app !== DOCK_APP && underDock() ? await (await import("./host/roles-submit")).roleOfPage(app) : ({ role: "none" } as const);
                 if (role.role === "unknown") return this.replyToParent(id, new PluginErrorObject({ service: "host", plugin: "roles" }, "The account you act as is still being confirmed. Try again in a moment"));
                 this.roleCapture = role.role === "role" ? { actions: [], as: role.as } : undefined;
+                this.legacyTold = role.role === "role" ? { as: role.as } : undefined;
                 try {
                     await this.lockedEntry(callerOrigin, id, args, since);
                 } finally {
+                    this.legacyTold = undefined;
                     this.roleCapture = undefined;
                 }
             } finally {

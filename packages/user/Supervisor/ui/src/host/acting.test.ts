@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { actingOf, hostKey, mayBeTold, toldAs, whereItGoes } from "./acting";
+import { actingOf, hostKey, mayBeTold, legacySaid, toldAs, whereItGoes } from "./acting";
 
 const acting = actingOf("alice", ["larimerllc"], ["auth-sig", "auth-multi"])!;
 const deep = actingOf("alice", ["larimerllc", "tradeunion"], ["auth-sig", "auth-multi", "union-vote"])!;
@@ -75,5 +75,29 @@ describe("who an app's plugin is told it runs as, while a role is in use", () =>
         expect(whereItGoes(true, undefined)).toBe("nothing");
         // (A page from before the role was entered: its plugin named the person; the dock would send it as the role.)
         expect(whereItGoes(false, true)).toBe("nothing");
+    });
+});
+
+describe("who a legacy plugin is answered is signed in, while a role is in use", () => {
+    const told = { as: "larimerllc" };
+    it("a plugin that asks the host is answered the account its page is told, never the person", () => {
+        // THE FAULT THIS HOLDS: a legacy plugin in a role told the person (the accounts plugin run, which reads the
+        // person from its own records).
+        expect(legacySaid("union-vote", told, "api", "get-current-user")).toEqual({ do: "answer", value: "larimerllc" });
+        expect(legacySaid("transact", told, "api", "get-current-user")).toEqual({ do: "answer", value: "larimerllc" });
+        expect(legacySaid("union-vote", told, "active-app", "get-connected-accounts")).toEqual({ do: "answer", value: ["larimerllc"] });
+    });
+    it("the supervisor's own reads keep meaning the person: who signs, whose token, whose session", () => {
+        expect(legacySaid("supervisor", told, "api", "get-current-user")).toEqual({ do: "run" });
+    });
+    it("no role for this call: the accounts plugin answers as ever", () => {
+        expect(legacySaid("union-vote", undefined, "api", "get-current-user")).toEqual({ do: "run" });
+        expect(legacySaid("union-vote", undefined, "active-app", "login")).toEqual({ do: "run" });
+    });
+    it("rather nothing than the person: a role with no account named, and whatever changes or lists the person's session", () => {
+        expect(legacySaid("union-vote", { as: undefined }, "api", "get-current-user")).toMatchObject({ do: "refuse" });
+        expect(legacySaid("union-vote", told, "active-app", "login")).toMatchObject({ do: "refuse" });
+        expect(legacySaid("union-vote", told, "admin", "known-accounts")).toMatchObject({ do: "refuse" });
+        expect(legacySaid("union-vote", told, "api", "is-logged-in")).toEqual({ do: "run" });
     });
 });
