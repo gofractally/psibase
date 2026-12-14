@@ -7202,8 +7202,13 @@ class Live(cc.Capture):
         limit = self.args.storage_full_limit or max(192 * MIB, (needed // (32 * MIB) - 1) * 32 * MIB)
         self.say('storage-full: the segment file of a follower of this chain is %d MiB (all its store\'s files: %d MiB; its log at start: %s); the limit is %d MiB' % (
             needed // MIB, files // MIB, m.group(0) if m else '?', limit // MIB))
-        self.check(self.args.storage_full_limit or limit < needed,
-                   'the limit (%d MiB) is below the segment file of a node that holds the chain (%d MiB)' % (limit // MIB, needed // MIB))
+        # What a node can fill is the limit less the engine's 128 MiB: a
+        # store that needs more than that stops, though its segment file
+        # (160 MiB since the store got smaller) is under the 192 MiB floor.
+        usable = limit - 128 * MIB
+        self.check(self.args.storage_full_limit or usable < needed,
+                   'what the limit leaves to fill (%d MiB of %d MiB) is below the segment file of a node that holds the chain (%d MiB)' % (
+                       usable // MIB, limit // MIB, needed // MIB))
         self.report['limit'] = {'reference_store_bytes': needed, 'reference_files_bytes': files, 'limit_bytes': limit}
         REACHED = r'\[critical\][^\n]*: The database has reached database-max-size: (\d+) MiB of (\d+) MiB\. Stopping\.'
         STOPPED = r'\[critical\][^\n]*: Stopped because the database is full; see database-max-size and database-min-free-space'
