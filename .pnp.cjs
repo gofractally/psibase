@@ -3351,7 +3351,7 @@ const RAW_RUNTIME_STATE =
           ["@psibase/host-stores", "workspace:packages/local/XFiles/stores"],\
           ["@types/node", "npm:22.19.21"],\
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
-          ["vitest", "virtual:a94835fb699b84d6e16d5482aabe0233a373975153fd4d6e62177cc5ef9b75137cb5936cc8e6b0167a451f847424035b40b4ea681ef9e60553cc04c92c5496df#npm:2.1.9"]\
+          ["vitest", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:2.1.9"]\
         ],\
         "linkType": "SOFT"\
       }]\
