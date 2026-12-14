@@ -483,7 +483,11 @@ export const ConfigurationForm = ({
 
                         <TabsContent value="sign-up" className="space-y-8">
                             <VisitorGateContent />
-                            <SignupSettingsContent />
+                            <SignupSettingsContent
+                                onServiceSecrets={() =>
+                                    setSelectedTab("secrets")
+                                }
+                            />
                         </TabsContent>
 
                         {chainReady && (

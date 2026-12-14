@@ -26,6 +26,12 @@ export interface SignupConfig {
     max_total?: number | null;
     dev_provider: boolean;
     providers: SignupProvider[];
+    /**
+     * The address a sign-in provider is to be given as this node's (what an
+     * operator registers at the provider), as the sign-up service sends it.
+     * Said by the node; not a setting.
+     */
+    oauth_callback?: string | null;
 }
 
 export interface SignupSecrets {
@@ -114,10 +120,13 @@ export const signupAdmin = (ask: typeof adminFetch = adminFetch) => {
         secrets: () => get<SignupSecrets>("/secrets"),
         inviter: () => get<InviterInfo>("/inviter"),
         save: async (config: SignupConfig): Promise<void> => {
+            // (What the node says of itself is not sent back as a setting.)
+            const { oauth_callback: _said, ...settings } = config;
+            void _said;
             const reply = await ask(url("/config"), {
                 method: "PUT",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(config),
+                body: JSON.stringify(settings),
             });
             if (!reply.ok) throw await said(reply);
         },

@@ -584,7 +584,9 @@ namespace LocalService
    ///   `/config` is a SignupConfig: `{open, inviter, gift, fuel,
    ///   max_per_day, max_total, dev_provider, providers}`; a PUT may leave
    ///   out any member, which then has its default (`fuel` and `max_total`:
-   ///   none). `/inviter`: `{account, key, ready, made_today, made_total,
+   ///   none). The GET also says `oauth_callback`: the address a sign-in
+   ///   provider is to be given as this service's (what an operator
+   ///   registers at the provider), as this service sends it. `/inviter`: `{account, key, ready, made_today, made_total,
    ///   unfinished, balance, deposit, fuel, invite_cost, unit, covers}`:
    ///   the inviting account, the public key this node signs
    ///   as it with, whether the account exists on chain with that key, how

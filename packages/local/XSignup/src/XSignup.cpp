@@ -3372,9 +3372,17 @@ namespace
       }
       if (req.method != "GET")
          return HttpReply::methodNotAllowed(req);
-      auto      config = readConfig();
+      // The configuration, and with it THE CALLBACK ADDRESS a sign-in
+      // provider is to be given (what an operator registers there): the
+      // address this service sends the provider when a sign-in starts
+      // (beginRoundTrip's `redirect_uri`), built the same way, so that the
+      // admin page shows it and does not build one of its own. It is said,
+      // not set: a configuration that carries the member back is taken and
+      // the member is not read (ConfigInput has none).
+      auto json = psio::from_ijson<psio::json_value>(psio::to_ijson(readConfig()));
+      json.set("oauth_callback", siblingOrigin(req, socket, XSignup::service) + "/oauth/callback");
       HttpReply reply{.contentType = "application/json", .headers = std::move(headers)};
-      psio::to_ijson(config, reply.body);
+      psio::to_ijson(json, reply.body);
       return reply;
    }
 }  // namespace

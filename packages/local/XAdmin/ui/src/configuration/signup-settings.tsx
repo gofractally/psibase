@@ -20,6 +20,12 @@ import {
     inviterStanding,
     signupAdmin,
 } from "../lib/signup-admin";
+import {
+    GITHUB,
+    GITHUB_SECRET,
+    githubClientId,
+    withGithubClientId,
+} from "../lib/signup-providers";
 import { vaultAdmin } from "../lib/vault-admin";
 import {
     signupConfigKey,
@@ -33,7 +39,12 @@ const inviterKey = ["x-signup", "inviter"] as const;
 
 const words = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export const SignupSettingsContent = () => {
+export const SignupSettingsContent = ({
+    onServiceSecrets,
+}: {
+    /** Opens the Service secrets tab, where a provider's secret is set. */
+    onServiceSecrets?: () => void;
+}) => {
     const client = useQueryClient();
     const { data: view, error } = useQuery({
         queryKey: signupConfigKey,
@@ -90,6 +101,14 @@ export const SignupSettingsContent = () => {
         }
     };
     const standing = inviter ? inviterStanding(inviter) : undefined;
+    // Signing in with GitHub (src/lib/signup-providers.ts)
+    const githubId = githubClientId(draft.providers);
+    const githubSecret = secrets?.secrets.find((s) => s.name === GITHUB);
+    // (The secret can be set before the id is saved: the vault's own list says so.)
+    const githubSecretSet =
+        githubSecret?.secret_set ??
+        contents?.secrets.includes(GITHUB_SECRET) ??
+        false;
 
     return (
         <div className="space-y-6" data-testid="signup-settings">
@@ -290,6 +309,81 @@ export const SignupSettingsContent = () => {
                         }
                     />
                 </div>
+                <div
+                    className="grid gap-2 rounded-md border p-3"
+                    data-testid="signup-github"
+                >
+                    <p className="text-sm font-medium">Sign in with GitHub</p>
+                    <p className="text-muted-foreground text-xs">
+                        A visitor shows that they are a person by signing
+                        in at GitHub. It takes an OAuth app at GitHub: its
+                        client ID goes here, its client secret into this
+                        node&apos;s vault. GitHub is offered to visitors
+                        once both are set.
+                    </p>
+                    <div className="grid gap-1.5">
+                        <Label htmlFor="signup-github-id">
+                            GitHub client ID
+                        </Label>
+                        <Input
+                            id="signup-github-id"
+                            data-testid="signup-github-id"
+                            autoComplete="off"
+                            spellCheck={false}
+                            value={githubId}
+                            onChange={(e) =>
+                                set({
+                                    providers: withGithubClientId(
+                                        draft.providers,
+                                        e.target.value,
+                                    ),
+                                })
+                            }
+                        />
+                        <p className="text-muted-foreground text-xs">
+                            Empty: this node does not offer GitHub. Saved
+                            with the other settings below.
+                        </p>
+                    </div>
+                    {view.oauth_callback && (
+                        <div className="grid gap-1.5">
+                            <Label htmlFor="signup-github-callback">
+                                Authorization callback URL to register at
+                                GitHub
+                            </Label>
+                            <Input
+                                id="signup-github-callback"
+                                data-testid="signup-github-callback"
+                                readOnly
+                                className="font-mono text-xs"
+                                value={view.oauth_callback}
+                                onFocus={(e) => e.target.select()}
+                            />
+                        </div>
+                    )}
+                    <p
+                        className="text-sm"
+                        data-testid="signup-github-secret"
+                        data-set={githubSecretSet ? "yes" : "no"}
+                    >
+                        {githubSecretSet
+                            ? "Client secret: set."
+                            : `Client secret: not set. Set it under Service secrets as ${GITHUB_SECRET}.`}
+                    </p>
+                    {onServiceSecrets && (
+                        <div>
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                data-testid="signup-github-to-secrets"
+                                onClick={onServiceSecrets}
+                            >
+                                Go to Service secrets
+                            </Button>
+                        </div>
+                    )}
+                </div>
                 <div className="flex items-center gap-3">
                     <Switch
                         id="signup-dev"
@@ -304,6 +398,18 @@ export const SignupSettingsContent = () => {
                         checked. Never on a public node.
                     </Label>
                 </div>
+                {draft.dev_provider &&
+                    githubId !== "" &&
+                    contents &&
+                    !contents.development && (
+                        <p
+                            className="text-destructive text-sm"
+                            data-testid="signup-dev-warning"
+                        >
+                            Development sign-in lets anyone in without an
+                            identity check: turn it off on a public node.
+                        </p>
+                    )}
                 {secrets && secrets.secrets.length > 0 && (
                     <ul className="text-sm" data-testid="signup-providers">
                         {secrets.secrets.map((p) => (
