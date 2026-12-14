@@ -39,10 +39,14 @@ pub struct Params {
 }
 
 impl Default for Params {
+    /// A checkpoint every 512 blocks (8^3): the owner's choice of
+    /// 2026-12-14, the same order as a proof-of-work chain's block
+    /// interval at one block a second. Above it the levels are 4,096,
+    /// 32,768, ... blocks.
     fn default() -> Params {
         Params {
-            fan_out: 16,
-            lowest_level: 2,
+            fan_out: 8,
+            lowest_level: 3,
             rate: 100_000_000,
         }
     }
@@ -1218,12 +1222,15 @@ mod tests {
 
     #[test]
     fn checkpoints_and_ranges() {
+        // The default: a checkpoint every 512 blocks.
         let params = Params::default();
-        assert_eq!(params.checkpoint_at_or_after(2), 255);
-        assert_eq!(params.checkpoint_at_or_after(255), 255);
-        assert_eq!(params.checkpoint_at_or_after(256), 511);
-        assert_eq!(params.range_at(255), (2, 255));
-        assert_eq!(params.range_at(511), (256, 511));
+        assert_eq!((params.fan_out, params.lowest_level), (8, 3));
+        assert_eq!(params.checkpoint_at_or_after(2), 511);
+        assert_eq!(params.checkpoint_at_or_after(511), 511);
+        assert_eq!(params.checkpoint_at_or_after(512), 1023);
+        assert_eq!(params.range_at(511), (2, 511));
+        assert_eq!(params.range_at(1023), (512, 1023));
+        assert_eq!(params.span(4), Some(4096));
         let small = Params {
             fan_out: 2,
             lowest_level: 2,

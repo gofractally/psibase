@@ -15,8 +15,8 @@
 //! | A state more than `--delta-sync-threshold` blocks before the block before the trusted one | Takes the block deltas after its head, up to the block before the trusted one |
 //! | A state nearer than that, or at or past it | Takes nothing: it catches up by running blocks, as without the option |
 //!
-//! The threshold's default is 256 blocks (one level-L range of the
-//! default merge parameters). Below it a connection for deltas saves
+//! The threshold's default is 256 blocks (half a level-L range of the
+//! default merge parameters, which is 512). Below it a connection for deltas saves
 //! little over running the blocks, which also checks the producers'
 //! signatures; above it applying is some hundred times faster than
 //! running (`state-deltas.md`, section 9).
