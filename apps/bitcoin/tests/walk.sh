@@ -61,7 +61,7 @@ providers() {
     for i in 0 1 2; do
         name=$(echo sigone sigtwo sigtri | cut -d' ' -f$((i + 1)))
         cat > "$W/daemon-$i.json" <<JSON
-{"node_url":"http://127.0.0.1:$HTTP_PORT","host":"signhash.$PSIBASE_HOST","chain_url":"http://$PSIBASE_HOST/","cli_proxy":"unix:$CHAIN/socket",
+{"node_url":"unix:$CHAIN/socket","host":"signhash.$PSIBASE_HOST","chain_url":"http://$PSIBASE_HOST/","cli_proxy":"unix:$CHAIN/socket",
  "cli":"$PSIBASE","provider":"$name","key_path":"$W/secrets/signer-$i.key","auth_key_path":"$W/$name.key",
  "deployment":"$DEPLOYMENT","journal":"$W/journal-$i.json"}
 JSON

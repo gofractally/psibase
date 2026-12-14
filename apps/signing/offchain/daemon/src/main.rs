@@ -130,23 +130,61 @@ fn number(v: &Value, k: &str) -> Result<u64> {
     v[k].as_u64()
         .ok_or_else(|| format!("Missing integer {k}").into())
 }
-fn once(c: &Config, secret: &Secret, journal: &mut Journal) -> Result<()> {
-    let r = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(15))
-        .redirects(0)
-        .build()
-        .get(&format!(
-            "{}/snapshot?provider={}",
-            c.node_url.trim_end_matches('/'),
-            c.provider
-        ))
-        .set("Host", &c.host)
-        .call()?;
+/// The signing service's snapshot for this provider, as the node answers it.
+/// `node_url` is `https://…`, or `unix:<path>`: the provider's own node's
+/// socket (a node serves nothing over plain HTTP on a port: such a port
+/// only redirects to https). Over the socket it is one HTTP/1.0 request,
+/// answered whole and closed.
+fn snapshot(c: &Config) -> Result<String> {
     let mut body = String::new();
-    r.into_reader().take(4_000_001).read_to_string(&mut body)?;
+    if let Some(path) = c.node_url.strip_prefix("unix:") {
+        let mut stream = std::os::unix::net::UnixStream::connect(path)?;
+        stream.set_read_timeout(Some(Duration::from_secs(15)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(15)))?;
+        write!(
+            stream,
+            "GET /snapshot?provider={} HTTP/1.0\r\nHost: {}\r\nAccept: application/json\r\n\r\n",
+            c.provider, c.host
+        )?;
+        let mut reply = Vec::new();
+        stream.take(4_100_001).read_to_end(&mut reply)?;
+        let end = reply
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .ok_or("The node's answer on its socket is not HTTP")?;
+        let head = String::from_utf8_lossy(&reply[..end]).to_string();
+        let status = head.split_whitespace().nth(1).unwrap_or("");
+        if status != "200" {
+            return Err(format!("The node answered the snapshot with status {status}").into());
+        }
+        if head
+            .to_ascii_lowercase()
+            .contains("transfer-encoding: chunked")
+        {
+            return Err("The node's answer on its socket is chunked".into());
+        }
+        body = String::from_utf8(reply[end + 4..].to_vec())?;
+    } else {
+        let r = ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(15))
+            .redirects(0)
+            .build()
+            .get(&format!(
+                "{}/snapshot?provider={}",
+                c.node_url.trim_end_matches('/'),
+                c.provider
+            ))
+            .set("Host", &c.host)
+            .call()?;
+        r.into_reader().take(4_000_001).read_to_string(&mut body)?;
+    }
     if body.len() > 4_000_000 {
         return Err("Signing snapshot exceeds limit".into());
     }
+    Ok(body)
+}
+fn once(c: &Config, secret: &Secret, journal: &mut Journal) -> Result<()> {
+    let body = snapshot(c)?;
     let s: Value = serde_json::from_str(&body)?;
     if s["config"]["deployment"] != c.deployment {
         return Err("Signing deployment identity mismatch".into());
@@ -227,10 +265,10 @@ fn run() -> Result<()> {
     {
         return Err("Invalid provider name".into());
     }
-    let loopback =
-        c.node_url.starts_with("http://127.0.0.1:") || c.node_url.starts_with("http://localhost:");
-    if !loopback && !c.node_url.starts_with("https://") {
-        return Err("Remote Psibase nodes require HTTPS".into());
+    // A node is asked over https, or on its own socket (`unix:<path>`):
+    // it serves nothing over plain HTTP on a port.
+    if !c.node_url.starts_with("unix:/") && !c.node_url.starts_with("https://") {
+        return Err("node_url is https://…, or unix:<path> for the node's own socket".into());
     }
     let secret: Secret = serde_json::from_str(&secure_read(&c.key_path)?)?;
     if secret.deployment != c.deployment {

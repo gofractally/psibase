@@ -110,7 +110,7 @@ providers() {
         name=$(echo sigone sigtwo sigtri | cut -d' ' -f$i)
         (umask 077 && python3 -c 'import json,sys; print(json.dumps({"deployment": sys.argv[1], "seed": ("%02x" % int(sys.argv[2])) * 32}))' "$DEPLOYMENT" "$i" > "$W/secret-$i.key")
         cat > "$W/daemon-$i.json" <<JSON
-{"node_url":"http://127.0.0.1:$HTTP_PORT","host":"signhash.$PSIBASE_HOST","chain_url":"http://$PSIBASE_HOST/","cli_proxy":"unix:$CHAIN/socket",
+{"node_url":"unix:$CHAIN/socket","host":"signhash.$PSIBASE_HOST","chain_url":"http://$PSIBASE_HOST/","cli_proxy":"unix:$CHAIN/socket",
  "cli":"$PSIBASE","provider":"$name","key_path":"$W/secret-$i.key","auth_key_path":"$W/$name.key",
  "deployment":"$DEPLOYMENT","journal":"$W/journal-$i.json"}
 JSON

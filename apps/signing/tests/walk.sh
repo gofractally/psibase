@@ -70,7 +70,7 @@ generate() { "$DAEMON" generate "$W/secrets" > "$W/deployment.json"; }
 step "the daemon makes the provider's custody secret, on this machine only" generate
 DEPLOYMENT=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["deployment"])' "$W/deployment.json")
 cat > "$W/daemon.json" <<JSON
-{"node_url":"http://127.0.0.1:$HTTP_PORT","host":"signhash.$PSIBASE_HOST","chain_url":"http://$PSIBASE_HOST/","cli_proxy":"unix:$CHAIN/socket",
+{"node_url":"unix:$CHAIN/socket","host":"signhash.$PSIBASE_HOST","chain_url":"http://$PSIBASE_HOST/","cli_proxy":"unix:$CHAIN/socket",
  "cli":"$PSIBASE","provider":"prova","key_path":"$W/secrets/signer-0.key","auth_key_path":"$W/provider-account.key",
  "deployment":"$DEPLOYMENT","journal":"$W/journal.json"}
 JSON
@@ -103,7 +103,7 @@ step "the provider itself cannot ask for a signature with the app's key" refused
 signed() { answer walkapp getRequest '{"request":1}' > "$W/request.json" && python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); sys.exit(0 if r["complete"] and len(r["signature"]) == 128 else 1)' "$W/request.json"; }
 step "the daemon signs exactly that digest and publishes the signature" until_true 20 signed
 nothing_waits() {
-    curl -s -H "Host: signhash.$PSIBASE_HOST" "http://127.0.0.1:$HTTP_PORT/snapshot?provider=prova" |
+    curl -s --unix-socket "$CHAIN/socket" -H "Host: signhash.$PSIBASE_HOST" "http://localhost/snapshot?provider=prova" |
         python3 -c 'import json,sys; s=json.load(sys.stdin); sys.exit(0 if not s["keys"] and not s["requests"] else 1)'
 }
 step "nothing is left waiting for the provider (GET /snapshot)" nothing_waits
