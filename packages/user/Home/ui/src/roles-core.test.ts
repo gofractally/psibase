@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { type Entered, MAX_PATH, roleUse, eventBlockOf, confirmDown, askTillAnswered, oneAnswer, couldNotAsk, COULD_NOT_ASK, readThrough, SESSION_ENDED, READ_TRIES, stackOnStart, stackFor, notEnteredWords, PROPOSED_NOTE_MS, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, HELD_CONFIRMING, roleLeftWords, sendHold, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
+import { type Entered, MAX_PATH, roleUse, eventBlockOf, confirmDown, isRefusal, failureOf, REFUSED, saysUnread, UNREAD_SAID_AFTER, cantConfirmWords, askTillAnswered, oneAnswer, couldNotAsk, COULD_NOT_ASK, readThrough, SESSION_ENDED, READ_TRIES, stackOnStart, stackFor, notEnteredWords, PROPOSED_NOTE_MS, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, HELD_CONFIRMING, roleLeftWords, sendHold, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
 import { type Action, type Answer, layerHeight } from "./roles-hooks";
 import { story as roles } from "./roles-story";
 
@@ -319,14 +319,16 @@ describe("a role left without the person asking", () => {
 });
 
 describe("a rung the frame does not confirm", () => {
-    const tell = (good: number) => (stack: readonly string[]) => (stack.length <= good ? Promise.resolve(stack.map((a) => `auth-of-${a}`)) : Promise.reject(new Error(`no: ${stack.length}`)));
+    /** The frame's refusal, as the carrier gives it on: its words and the code. */
+    const refused = (words: string) => failureOf(words, REFUSED, "not said");
+    const tell = (good: number) => (stack: readonly string[]) => (stack.length <= good ? Promise.resolve(stack.map((a) => `auth-of-${a}`)) : Promise.reject(refused(`no: ${stack.length}`)));
     /** No real sleep between the tries; `waits` counts them. */
     let waits = 0;
     const quick = { wait: () => (waits++, Promise.resolve()) };
     /** A `tell` that keeps what it was asked, and fails as `fails` says (the nth request, counted from 1). */
     const counted = (fails: (stack: readonly string[], nth: number) => boolean) => {
         const asked: string[] = [];
-        const tell = (stack: readonly string[]) => (asked.push(stack.join(">")), fails(stack, asked.length) ? Promise.reject(new Error(`no: ${stack.length}`)) : Promise.resolve(stack.map((a) => `auth-of-${a}`)));
+        const tell = (stack: readonly string[]) => (asked.push(stack.join(">")), fails(stack, asked.length) ? Promise.reject(refused(`no: ${stack.length}`)) : Promise.resolve(stack.map((a) => `auth-of-${a}`)));
         return { asked, tell };
     };
     it("ONE FAILED ANSWER DOES NOT COST A RUNG: a stack that fails once and then confirms stays whole in use", async () => {
@@ -368,6 +370,38 @@ describe("a rung the frame does not confirm", () => {
         expect(await confirmDown(["llc", "holdings"], tell(0), quick)).toEqual({ kept: 0, why: "no: 2" });
         expect(await confirmDown([], tell(0), quick)).toEqual({ kept: 0 });
     });
+    it("IT COULD NOT BE READ (no code of refusal: the frame's 'unread', no answer, no frame yet): NOTHING IS CONCLUDED, no rung is dropped and nothing below is asked", async () => {
+        for (const failure of [failureOf("the sign-in service of an account on the way could not be read", "unread", "not said"), new Error("no answer"), new Error("no supervisor yet"), failureOf(undefined, undefined, "not said")]) {
+            waits = 0;
+            const asked: string[] = [];
+            const down = await confirmDown(["team", "union"], (stack) => (asked.push(stack.join(">")), Promise.reject(failure)), quick);
+            expect(down.unread).toBe(true);
+            expect(down.kept).toBe(0);
+            expect(down.said).toBeUndefined();
+            expect(asked).toEqual(["team>union"]);
+            expect(waits).toBe(0);
+        }
+    });
+    it("UNREAD COUNTS OVER A REFUSAL ON THE WAY: the top rung refused, the stack below could not be read: nothing is dropped", async () => {
+        const down = await confirmDown(["team", "union"], (stack) => Promise.reject(stack.length === 2 ? refused("no: 2") : new Error("no answer")), quick);
+        expect(down).toEqual({ kept: 0, unread: true, why: "no answer" });
+    });
+    it("ONLY THE CODE IS A REFUSAL, never the words; and the carrier gives the code on", () => {
+        expect(isRefusal(failureOf("x", "refused", "not said"))).toBe(true);
+        expect(isRefusal(failureOf("refused", "unread", "not said"))).toBe(false);
+        expect(isRefusal(new Error("refused"))).toBe(false);
+        expect(isRefusal(failureOf("does not say this person may", undefined, "not said"))).toBe(false);
+        expect(failureOf(undefined, undefined, "not said").message).toBe("not said");
+        expect(failureOf("the words", "refused", "not said").message).toBe("the words");
+    });
+    it("SAID ONCE IT HAS LASTED, in the role's name; a first failed asking is not said", () => {
+        expect(saysUnread(1)).toBe(false);
+        expect(saysUnread(UNREAD_SAID_AFTER)).toBe(true);
+        expect(saysUnread(5)).toBe(true);
+        expect(cantConfirmWords("Larimer LLC")).toBe("Can't confirm Larimer LLC just now");
+        // (It stays until it is read or closed: it does not go by itself.)
+        expect(roleNoteOf("unread", cantConfirmWords("Larimer LLC"), 1000)).toEqual({ words: "Can't confirm Larimer LLC just now", page: false });
+    });
     it("the words are plain and name the two accounts", () => {
         expect(notEnteredWords("L Holdings", "Larimer LLC")).toBe("L Holdings could not be entered through Larimer LLC yet");
     });
@@ -375,12 +409,15 @@ describe("a rung the frame does not confirm", () => {
 
 describe("a send after the person was taken out of the account", () => {
     it("A SEND MADE IN A STACK THAT NO LONGER CONFIRMS IS NOT SENT: the role left whole, or a rung gone", () => {
-        expect(sendAfterConfirm(["team"], [], "Larimer LLC")).toBe("You are no longer acting as Larimer LLC. Nothing was sent");
-        expect(sendAfterConfirm(["team", "union"], ["team"], null)).toBe("The account you act as has changed. Nothing was sent");
-        expect(sendAfterConfirm(["team"], ["other"], null)).not.toBeNull();
+        expect(sendAfterConfirm(["team"], [], "Larimer LLC", true)).toBe("You are no longer acting as Larimer LLC. Nothing was sent");
+        expect(sendAfterConfirm(["team", "union"], ["team"], null, true)).toBe("The account you act as has changed. Nothing was sent");
+        expect(sendAfterConfirm(["team"], ["other"], null, true)).not.toBeNull();
     });
     it("a stack that confirms as it was goes on, and the event has the contract's name", () => {
-        expect(sendAfterConfirm(["team", "union"], ["team", "union"], null)).toBeNull();
+        expect(sendAfterConfirm(["team", "union"], ["team", "union"], null, true)).toBeNull();
+        // THE STACK IS AS IT WAS BUT COULD NOT BE READ AGAIN: nothing goes out on a confirmation that did not happen.
+        expect(sendAfterConfirm(["team", "union"], ["team", "union"], null, false, (a) => (a === "union" ? "Dockers Union" : a))).toBe("Can't confirm Dockers Union just now. Nothing was sent");
+        expect(sendAfterConfirm([], [], null, false)).toBeNull();
         expect(MEMBERS_CHANGED).toBe("roles_members_changed");
     });
     // FAULT CAUGHT: the stack is confirmed again because an auth service said its members changed, and the frame is

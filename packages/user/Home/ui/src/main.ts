@@ -49,7 +49,7 @@ import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, ope
 
 import { askUntilAnswered, nextWait, unreachedWords } from "./reach";
 import { type Carried, accountControl, knownWho, welcomeShown, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, STORE_ASKS, strayWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore } from "./arrive";
-import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, readThrough, askTillAnswered, oneAnswer, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
+import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
 import { type Action, type Role, REGISTRY_APP, connectRoles, connectRolesSend, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { mayAskApps, throughHome } from "./asks";
@@ -2145,7 +2145,23 @@ const hearMembers = () => {
         carry.on(service, MEMBERS_CHANGED, (block) => void (roleAuth.includes(service) && reconfirm(block)));
     }
 };
+/**
+ * THE STACK IN USE COULD NOT BE READ (roles-core.ts `confirmDown`, `unread`): how many askings in a row that is, the
+ * timer of the next one, and whether the dock's notice of it is up. The stack stays shown; nothing an app sends goes
+ * out (`roleConfirmed` is false: `sendHold`, `sendAfterConfirm`); it is asked again, each time after a longer wait
+ * (reach.ts `nextWait`); once it has lasted the dock says so (`cantConfirmWords`), and the notice goes when it is read.
+ */
+let roleUnread = 0;
+let roleRetry: number | undefined;
+let roleUnreadSaid = false;
+const roleRead = () => {
+    roleUnread = 0;
+    window.clearTimeout(roleRetry);
+    if (roleUnreadSaid) roleNoteIs("closed");
+    roleUnreadSaid = false;
+};
 const confirmedRole = () => {
+    roleRead();
     roleConfirmed = true;
     hearMembers();
     for (const go of roleWaiters.splice(0)) go();
@@ -2208,6 +2224,8 @@ const shownTo = (app: string): string | null | Promise<string | null> => {
 const sayRole = async (atLeast?: number): Promise<void> => {
     const as = who;
     roleConfirmed = false;
+    // (This asking takes the place of one that waited to be made again.)
+    window.clearTimeout(roleRetry);
     if (!as || !carry) return;
     const stack = rolePath.map((step) => step.account);
     const same = () => who === as && rolePath.map((step) => step.account).join() === stack.join();
@@ -2221,6 +2239,18 @@ const sayRole = async (atLeast?: number): Promise<void> => {
     // THE RUNGS THAT CONFIRM ARE KEPT (roles-core.ts `confirmDown`): asked whole, then without the last rung, …
     const down = await confirmDown(stack, (rungs) => tellRole(rungs, atLeast));
     if (!same()) return;
+    if (down.unread) {
+        // IT COULD NOT BE READ: nothing is concluded. The stack is kept as it is and shown; nothing is sent; asked again.
+        console.debug(`dock: the role could not be confirmed just now: ${down.why ?? ""}`);
+        roleUnread++;
+        if (saysUnread(roleUnread) && !roleUnreadSaid) {
+            roleUnreadSaid = true;
+            roleNote("unread", cantConfirmWords(roles.nameOf(stack[stack.length - 1])));
+        }
+        roleRetry = window.setTimeout(() => void (same() && !roleConfirmed && !roleLeft && confirmNow(atLeast)), nextWait(roleUnread - 1));
+        return;
+    }
+    roleRead();
     if (down.kept === stack.length && down.said) {
         roleAuth = down.said;
         return confirmedRole();
@@ -2256,8 +2286,15 @@ let reconfirming: Promise<void> | undefined;
 const reconfirm = (atLeast?: number): Promise<void> => {
     // (A confirmation that is under way may have read before the event that now asks: this one follows it.)
     if (reconfirming && atLeast !== undefined) return reconfirming.then(() => reconfirm(atLeast));
+    // (The stack waits to be asked again because it could not be read, and an event now asks: asked at once, at the event's block.)
+    if (who && rolePath.length && !roleConfirmed && roleUnread > 0 && atLeast !== undefined && !reconfirming) return confirmNow(atLeast);
     if (!who || !rolePath.length || !roleConfirmed) return reconfirming ?? Promise.resolve();
+    return confirmNow(atLeast);
+};
+/** The asking itself (`reconfirm`; and the asking again of a stack that could not be read, `sayRole`). */
+const confirmNow = (atLeast?: number): Promise<void> => {
     const as = who;
+    if (!as) return Promise.resolve();
     const before = rolePath;
     const front = active;
     const at = front ? desk.routes[front] : undefined;
@@ -2281,6 +2318,10 @@ const reconfirm = (atLeast?: number): Promise<void> => {
 const roleChanged = () => {
     // (The dock's small notice was of the role as it was.)
     roleNoteIs("role-changed");
+    // (And what could not be read was the stack before: the count and the asking again are that stack's.)
+    roleUnread = 0;
+    roleUnreadSaid = false;
+    window.clearTimeout(roleRetry);
     const front = active;
     const at = front ? desk.routes[front] : undefined;
     const as = who;
@@ -3474,7 +3515,7 @@ window.addEventListener("message", (event: MessageEvent) => {
     const app = m.app;
     const madeIn = rolePath.map((step) => step.account);
     void reconfirm().then(() => {
-        const stopped = sendAfterConfirm(madeIn, rolePath.map((step) => step.account), roleLeft ? roleLeft.name : null);
+        const stopped = sendAfterConfirm(madeIn, rolePath.map((step) => step.account), roleLeft ? roleLeft.name : null, roleConfirmed, roles.nameOf);
         if (stopped) return back({ role: true, done: true, ok: false, words: stopped });
     askRole(app, read, (answer) => back({ role: true, done: true, ...("result" in answer ? { ok: true, result: answer.result, words: answer.result === "proposed" ? proposedWords(roles.nameOf(sender)) : `as ${roles.nameOf(sender)}` } : { ok: false, words: answer.refused }) }), word.rungs);
     });
@@ -4041,6 +4082,10 @@ const start = (account_: string | null) => {
     roleRows = undefined;
     roleSaid = "";
     roleNoteIs("role-changed");
+    // (And what could not be read was the stack before: the count and the asking again are that stack's.)
+    roleUnread = 0;
+    roleUnreadSaid = false;
+    window.clearTimeout(roleRetry);
     sessionAuth.forget();
     who = account_;
     // (THE NETWORK HAS ANSWERED WHO IS SIGNED IN: only now is anything asked for that account.)

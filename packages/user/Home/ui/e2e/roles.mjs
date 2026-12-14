@@ -10,6 +10,10 @@
 //   b1 as the person, AN ARRIVAL BY ADDRESS at their OWN auth service (in no list, and not in the store by design), on
 //      a fresh load: its page is framed and told the person; the dock does not say it is not one of the apps here
 //   c1 in the team: the same arrival, at the auth service of the rung below (the person's own), is framed too
+//   c2 in the team, THE STACK CANNOT BE READ for a while (the walk fails every query to the team's auth service in
+//      the browser; the node goes on): on a fresh load the team STAYS in the bar, no blocking notice comes, the dock
+//      says "Can't confirm <team> just now", no app's page is told anybody and nothing is sent; when the queries
+//      answer again the role is confirmed BY ITSELF, the notice goes and the app's page is told the team
 //   c  in the team: a fresh load at the team's own auth service tells its page THE PERSON; an ordinary app THE TEAM
 //   d  in the team: one Save is ONE ask and ONE proposal; the page says "Proposed for … — waiting for approval" calmly
 //      and keeps the form; the console has no error line for it
@@ -42,6 +46,7 @@
 // (2026-12-14; the line that failed is named):
 //   Home, `roleWordFor` answers every app as ordinary (the team's own service told the team)   -> c
 //   Home, `mayFrame` without the stack's auth services                                          -> e
+//   Home, a stack that could not be read taken for a refusal (`isRefusal` always true)           -> c2
 //   Home, the account's own auth service asked before it is known who is signed in, and "could not ask" kept as
 //   "it has none" (the tree at e5629a8892, as installed)                                        -> b1
 //   Home, `sendHold`/`leftRole` not holding (the role left with a passing note, frames kept)    -> i
@@ -261,6 +266,26 @@ try {
     // c1. THE SAME ARRIVAL IN THE TEAM, at the auth service of the rung below (the person's own).
     arrived = await arriveAt(ownService);
     say(!!arrived.frame && arrived.dock.active === ownService && arrived.dock.stray === null && (await rolePath())?.length === 2, `c1. IN THE TEAM, AN ARRIVAL BY ADDRESS AT THE PERSON'S OWN AUTH SERVICE (${ownService}) IS FRAMED: ${JSON.stringify(arrived.dock)}; role: ${JSON.stringify(await rolePath())}`);
+    // c2. THE STACK CANNOT BE READ: every query to the team's own auth service fails in the browser (the node is up).
+    const unread = (route) => (route.request().method() === "POST" ? route.abort("failed") : route.continue());
+    await page.context().route(`https://auth-multi.${root}/**`, unread);
+    const before2 = p.log.filter((l) => /Publishing transaction/.test(l)).length;
+    await page.goto("about:blank");
+    await page.goto(`${HOME}/@profiles/`);
+    await page.waitForFunction(() => window.__home?.account, null, { timeout: T });
+    const said2 = await page.waitForFunction(() => document.querySelector("#role-note span")?.textContent ?? "", null, { timeout: 40000 }).then((h) => h.jsonValue(), () => "(no notice in 40 s)");
+    const pf2 = frameOf(page, "profiles");
+    const told2 = pf2 ? await within(pf2.evaluate(async () => (await import("/common/common-lib.js")).account.ready), 4000, "(nobody yet)") : "(no frame)";
+    const held2 = { role: await rolePath(), left: await page.locator("#role-left").count(), bar: (await page.locator("#me").innerText()).replace(/\s+/g, " ").trim(), sent: p.log.filter((l) => /Publishing transaction/.test(l)).length - before2 };
+    await shot("c2-cant-confirm");
+    say(said2 === `Can't confirm ${team} just now` && held2.role?.length === 2 && held2.role[1] === team && held2.left === 0 && held2.bar.includes(team) && told2 !== name && told2 !== team && held2.sent === 0, `c2. THE STACK CANNOT BE READ: THE TEAM STAYS, NOTHING IS LEFT OR SENT, AND THE DOCK SAYS "${said2}": ${JSON.stringify(held2)}; the app's page is told ${told2}`);
+    await page.context().unroute(`https://auth-multi.${root}/**`, unread);
+    // (Asked again by the dock itself, after its wait: at most some tens of seconds. Nothing is pressed.)
+    const again2 = await page.waitForFunction(() => !document.getElementById("role-note"), null, { timeout: 90000 }).then(() => true, () => false);
+    let pf3;
+    for (let i = 0; i < 60 && !(pf3 = frameOf(page, "profiles")); i++) await page.waitForTimeout(500);
+    const told3 = await toldTo(pf3);
+    say(again2 && told3 === team && (await rolePath())?.length === 2 && (await page.locator("#role-left").count()) === 0, `c2. WHEN IT CAN BE READ AGAIN THE ROLE IS CONFIRMED BY ITSELF: the notice gone: ${again2}; the app's page is told ${told3} (the team, ${team}); role: ${JSON.stringify(await rolePath())}`);
     const ownTold = await toldTo(await loadAt("auth-multi"));
     say(ownTold === name, `c. IN THE TEAM, A FRESH LOAD AT ITS OWN AUTH SERVICE tells the page ${ownTold} (the person, ${name}); role: ${JSON.stringify(await rolePath())}`);
     const appTold = await toldTo(await loadAt("profiles"));
@@ -374,7 +399,11 @@ try {
         const note = (await page.locator("#role-note span").first().innerText().catch(() => "")).trim();
         const blocked = await page.locator("#role-left").count();
         await shot("h-not-entered");
-        if (now?.length === 3) say(now[2] === hold, `h. ${hold} WAS ENTERED through the team on this chain: ${JSON.stringify(now)} (the node confirms it; nothing to say)`);
+        // (What the dock said of it in its console, and what the node answered worse than 200 meanwhile.)
+        const dockSaid = p.log.filter((l) => /dock: .*(not confirmed|could not be confirmed)/.test(l)).slice(-2).join(" | ");
+        // (A stack that merely could not be read is not "entered": the dock's notice says so, and nothing is confirmed.)
+        if (/^Can't confirm /.test(note)) say(false, `h. THE RUNG WAS NEITHER ENTERED NOR REFUSED: "${note}"; role ${JSON.stringify(now)}; the dock: ${dockSaid}; ${p.log.filter((l) => /^\[http /.test(l)).slice(-4).join(" | ")}`);
+        else if (now?.length === 3) say(now[2] === hold, `h. ${hold} WAS ENTERED through the team on this chain: ${JSON.stringify(now)} (the node confirms it; nothing to say)`);
         else say(now?.length === 2 && now[1] === team && blocked === 0 && /^.+ could not be entered through .+ yet$/.test(note) && note.includes(hold), `h. A RUNG THAT CANNOT BE ENTERED LEAVES THE PERSON IN THE TEAM, IN PLAIN WORDS: role ${JSON.stringify(now)}; the note: "${note}"; the blocking notice up: ${blocked}`);
         await page.locator('[data-do="role-note-close"]').click({ timeout: 2000 }).catch(() => undefined);
     }

@@ -76,7 +76,7 @@
 // Nothing here touches the document: `post` sends to the supervisor's
 // frame, `tell` to a page's window, so that this is tested without a
 // browser.
-import { eventBlockOf, SESSION_ENDED } from "./roles-core";
+import { eventBlockOf, failureOf, SESSION_ENDED } from "./roles-core";
 
 export const REQUEST = "CLIENT_PLUGIN_REQUEST";
 export const MESSAGE = "CLIENT_PLUGIN_MESSAGE";
@@ -530,7 +530,8 @@ export const carrier = (deps: {
                     roling.delete(roled.id);
                     clearTimeout(waits.timer);
                     if (roled.ok === true) waits.resolve(roled.value);
-                    else waits.reject(new Error(typeof roled.message === "string" ? roled.message.slice(0, 300) : "not said"));
+                    // (WITH ITS CODE where the frame said one: the dock acts on the code. roles-core.ts `isRefusal`)
+                    else waits.reject(failureOf(roled.message, (roled as { code?: unknown }).code, "not said"));
                     return;
                 }
                 if (rowed.kind === "key-rows" && typeof rowed.id === "number") {

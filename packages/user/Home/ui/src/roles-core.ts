@@ -270,7 +270,7 @@ export type RoleNote = { words: string; page: boolean; until?: number };
  * until it is closed or the role changes (seen: gone after 20 s, and a person who looked later saw only that the
  * press had done nothing).
  */
-export const roleNoteOf = (kind: "proposed" | "not-entered", words: string, now: number): RoleNote =>
+export const roleNoteOf = (kind: "proposed" | "not-entered" | "unread", words: string, now: number): RoleNote =>
     kind === "proposed" ? { words, page: true, until: now + PROPOSED_NOTE_MS } : { words, page: false };
 /** The notice after something happened: the time is `now`, it was closed, or the role in use changed. Undefined: none is up. */
 export const roleNoteAfter = (note: RoleNote | undefined, what: { now: number } | "closed" | "role-changed"): RoleNote | undefined => {
@@ -290,12 +290,15 @@ export const roleNoteAfter = (note: RoleNote | undefined, what: { now: number } 
  * IS DROPPED the stack that includes it is asked again: `tries` times in all (CONFIRM_TRIES), with `wait` between
  * (CONFIRM_WAIT_MS; given by a test so that it does not sleep). A refusal that repeats on every try drops the rung
  * as before. A stack that confirms at the first try costs one request and no wait.
+ *
+ * `unread`: THE STACK COULD NOT BE READ (a failure that is not the frame's refusal, `isRefusal`). Nothing is
+ * concluded and no rung is dropped, whatever was refused on the way: the caller keeps the whole stack and asks again.
  */
 export const confirmDown = async <T>(
     stack: readonly string[],
     tell: (stack: readonly string[]) => Promise<T>,
     { tries = CONFIRM_TRIES, wait = () => new Promise<void>((go) => setTimeout(go, CONFIRM_WAIT_MS)) }: { tries?: number; wait?: () => Promise<void> } = {},
-): Promise<{ kept: number; said?: T; why?: string }> => {
+): Promise<{ kept: number; said?: T; why?: string; unread?: true }> => {
     let why: string | undefined;
     for (let kept = stack.length; kept > 0; kept--) {
         for (let tried = 1; tried <= Math.max(1, tries); tried++) {
@@ -303,12 +306,32 @@ export const confirmDown = async <T>(
             try {
                 return { kept, said: await tell(stack.slice(0, kept)), ...(why === undefined ? {} : { why }) };
             } catch (e) {
+                // IT COULD NOT BE READ (anything that is not the frame's refusal): NOTHING IS CONCLUDED, of this
+                // rung or of any other. No rung is dropped; the caller keeps the stack, sends nothing and asks again.
+                if (!isRefusal(e)) return { kept: 0, unread: true, why: String((e as Error)?.message ?? e) };
                 why ??= String((e as Error)?.message ?? e);
             }
         }
     }
     return { kept: 0, ...(why === undefined ? {} : { why }) };
 };
+/**
+ * THE FRAME'S ANSWER WHERE IT DOES NOT CONFIRM A STACK CARRIES A CODE (Supervisor host/acting.ts `stackVerdict`), and
+ * the dock acts on the code, never on the words. "refused": the chain and the accounts' own services WERE READ and do
+ * not say this person may: the role is left. ANYTHING ELSE (the code "unread"; no answer; no frame yet) is "it could
+ * not be read": nothing is concluded.
+ */
+export const REFUSED = "refused";
+export const isRefusal = (failure: unknown): boolean => (failure as { code?: unknown } | null)?.code === REFUSED;
+/** A failure of the frame's as the dock's carrier gives it on: its words, with its code where it said one. */
+export const failureOf = (message: unknown, code: unknown, otherwise: string): Error => Object.assign(new Error(typeof message === "string" ? message.slice(0, 300) : otherwise), typeof code === "string" ? { code: code.slice(0, 32) } : {});
+/** The dock's small notice while the role in use cannot be confirmed: said once that has lasted (`saysUnread`). */
+export const cantConfirmWords = (name: string): string => `Can't confirm ${name} just now`;
+/** What a send is answered meanwhile. */
+export const unreadHeldWords = (name: string): string => `${cantConfirmWords(name)}. Nothing was sent`;
+/** Whether it has lasted: `askings` have gone by without the stack being read (the first is not said; a moment is nothing to tell). */
+export const UNREAD_SAID_AFTER = 2;
+export const saysUnread = (askings: number): boolean => askings >= UNREAD_SAID_AFTER;
 /** How often a stack is asked before its last rung is dropped, and how long is waited between (`confirmDown`). */
 export const CONFIRM_TRIES = 3;
 export const CONFIRM_WAIT_MS = 400;
@@ -334,9 +357,11 @@ export const roleUse = (stack: readonly string[], atLeast?: number): { account?:
  * answered; `left`: the name of a role left whole just now (its notice is up). The words the send is answered with
  * (nothing was sent), or null: nothing changed, it goes on.
  */
-export const sendAfterConfirm = (before: readonly string[], after: readonly string[], left: string | null): string | null => {
+export const sendAfterConfirm = (before: readonly string[], after: readonly string[], left: string | null, confirmed: boolean, name: (account: string) => string = (account) => account): string | null => {
     if (left !== null) return `You are no longer acting as ${left}. Nothing was sent`;
-    return before.join() === after.join() ? null : "The account you act as has changed. Nothing was sent";
+    if (before.join() !== after.join()) return "The account you act as has changed. Nothing was sent";
+    // (THE STACK COULD NOT BE READ AGAIN: it is kept, and NOTHING GOES OUT on a confirmation that did not happen.)
+    return after.length > 0 && !confirmed ? unreadHeldWords(name(after[after.length - 1])) : null;
 };
 
 /**
