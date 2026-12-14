@@ -890,6 +890,8 @@ fn a_site_is_for_visitors_with_no_session_only_if_its_account_made_itself_public
     );
 
     // The node is told to answer only requests somebody answers for (as a public node is run).
+    // Only a test node's own connection may say so: its vault is unlocked as a test node's is.
+    chain.unlock_vault();
     let reply = chain.http(&HttpRequest {
         host: format!("x-http.{HOST}"),
         method: "PUT".into(),
@@ -1388,6 +1390,8 @@ fn a_signed_out_page_load_is_sent_to_the_entering_page_when_the_vaults_pages_are
     // (The package Vault is not in this chain: the account is made here, with no row in `sites`.)
     let _ = chain.new_account(vault);
     publish(&chain, alice, "/site", &[("index.html", b"<p>hi</p>")]);
+    // Only a test node's own connection may say so: its vault is unlocked as a test node's is.
+    chain.unlock_vault();
     let reply = chain.http(&HttpRequest {
         host: format!("x-http.{HOST}"),
         method: "PUT".into(),
