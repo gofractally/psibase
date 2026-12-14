@@ -7,13 +7,16 @@
 // What is shown:
 //   0. THE TERMINAL'S VAULT IS LOCKED (KeyRoots/APP-KEYS-DESIGN.md, section 3A): its password is given on standard
 //      input; locked, it takes bob's sign-in in and no more (the terminal does not act as bob, the locked vault does
-//      not name him, a program that is not clpsi is answered nothing), and the unlock names him;
+//      not name him, a program that is not clpsi is answered nothing), and the unlock names him. THE VAULT
+//      PROCESS'S OWN GATE is seen here from outside: clpsi's sign-in screen asks the process for the names of its
+//      keys with no check of clpsi's own before it, and locked it lists nobody (unlocked, it lists bob);
 //   1. bob signs a terminal in through the browser: clpsi's OWN sign-in screen (headless), the Vault's cli-login page
 //      in a browser where bob is signed in, bob's passkey asked anew. The page says what is handed over. The record
-//      (HPKE-sealed to the terminal's one-time key) carries bob's signing key, bob's older key roots and bob's
-//      APP-KEYS MASTER (KeyRoots/APP-KEYS-DESIGN.md, section 3): what every app's own keys come from;
-//   2. the terminal's home holds one file of the account, its signing key: the roots and the master are in the
-//      vault process's memory and in no file; nothing gives them out;
+//      (HPKE-sealed to the terminal's one-time key, version 3) carries bob's signing key and bob's VAULT SECRET
+//      (KeyRoots/APP-KEYS-DESIGN.md, section 3): what the key roots, the app-keys master and every app's sealed
+//      data come from;
+//   2. the terminal's home holds one file of the account, its signing key: the secret and what is made of it are
+//      in the vault process's memory and in no file; nothing gives them out;
 //   3. `clpsi call notes-x inbox` opens the note sealed in the browser to bob's PUBLISHED key (app_decap, answered
 //      by the terminal's vault from the master); the terminal says the same key in notes-x as the browser; notes-y
 //      in the terminal cannot open the note;
@@ -181,6 +184,12 @@ try {
                 socket.on("error", () => {});
                 setTimeout(() => socket.destroy(), 4000);
             });
+        /** clpsi's own sign-in screen (nobody at it), as text: where it lists the keys its vault has. */
+        const signInScreen = async () => {
+            const r = await clpsi(["open", "--headless", "--size", "120x30", "--keys", "until:Create_an_account Enter until:Sign_in_with_your_browser dump"]);
+            if (!r.out.includes("Sign in with your browser")) throw new Error(`the sign-in screen: ${(r.out || r.err).slice(-400)}`);
+            return r.out;
+        };
         await step("the terminal's vault is given its password on standard input (clpsi keeps it nowhere) and locked again; LOCKED it names no account and answers a program that is not clpsi nothing", async () => {
             const set = await clpsiWith(VAULT_PASSWORD, ["vault", "unlock", "--password-stdin"]);
             if (set.code !== 0 || !set.err.includes("While unlocked, other programs you run can ask this vault to open sealed data.")) throw new Error(`unlock: ${(set.err || set.out).slice(0, 300)}`);
@@ -204,11 +213,18 @@ try {
             if (!/\nlocked \(1 taken in while locked\)/.test(status) || status.includes(bob)) throw new Error(`status: ${status}`);
             const login = await clpsi(["login", bob]);
             if (login.code === 0 || !(login.err + login.out).includes("the vault is locked")) throw new Error(`login while locked: ${(login.err || login.out).slice(0, 300)}`);
+            // THE PROCESS'S OWN GATE: clpsi's sign-in screen lists the vault's keys by asking the process (`names`),
+            // with no check of its own first. Locked, the process refuses, and the screen lists nobody.
+            const lockedScreen = await signInScreen();
+            if (lockedScreen.includes(bob)) throw new Error(`the sign-in screen of a terminal whose vault is locked names ${bob}: ${lockedScreen.slice(0, 600)}`);
             const wrong = await clpsiWith("not the password", ["vault", "unlock", "--password-stdin"]);
             if (wrong.code === 0 || !wrong.err.includes("that is not the vault's password")) throw new Error(`a wrong password: ${(wrong.err || wrong.out).slice(0, 200)}`);
             const unlocked = await clpsiWith(VAULT_PASSWORD, ["vault", "unlock", "--password-stdin"]);
             if (unlocked.code !== 0 || !unlocked.err.includes(`keys were taken in for the account ${bob}`)) throw new Error(`the unlock says: ${(unlocked.err || unlocked.out).slice(0, 300)}`);
-            return `tab: "${said.slice(0, 44)}…"; terminal: "…${screen.slice(screen.indexOf("does NOT act"), screen.indexOf("does NOT act") + 60)}…"; whoami names nobody; locked status: 1 taken in, no name; unlock: "${unlocked.err.trim().split("\n")[0].slice(7, 110)}…"`;
+            // (And the same screen DOES list him once the vault is unlocked: the check above looked at the right screen.)
+            const openScreen = await signInScreen();
+            if (!openScreen.includes(bob)) throw new Error(`unlocked, the sign-in screen does not list ${bob}: ${openScreen.slice(0, 600)}`);
+            return `tab: "${said.slice(0, 44)}…"; terminal: "…${screen.slice(screen.indexOf("does NOT act"), screen.indexOf("does NOT act") + 60)}…"; whoami names nobody; locked status: 1 taken in, no name; the sign-in screen lists nobody locked and ${bob} unlocked; unlock: "${unlocked.err.trim().split("\n")[0].slice(7, 110)}…"`;
         });
         await step(`${bob} signs a TERMINAL in through the browser, its vault UNLOCKED: clpsi's own sign-in screen, the Vault's page in the browser, the passkey asked anew`, async () => {
             const { what, said } = await throughTheBrowser();
@@ -231,7 +247,7 @@ try {
             walk(home);
             for (const file of all) {
                 const text = fs.readFileSync(file).toString("latin1");
-                if (/\.roots$/.test(file) || text.includes("psibase-key-roots") || text.includes('"enc"') || text.includes('"master"') || text.includes("public_roots")) throw new Error(`${path.relative(home, file)} is of key roots`);
+                if (/\.roots$/.test(file) || text.includes("psibase-key-roots") || text.includes('"enc"') || text.includes('"master"') || text.includes('"secret"') || text.includes("public_roots")) throw new Error(`${path.relative(home, file)} is of key roots`);
             }
             // `clpsi key export` gives a SIGNING key out; there is no way to have the roots out.
             // And that one only with the VAULT's password, given for this export, though the vault is unlocked.
