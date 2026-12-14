@@ -38,7 +38,7 @@ import { createClientPluginHost } from "./host/frame";
 import { isDockOutsideRequest } from "./host/outside-dock";
 import { browserDoors, endSession, signOutOf } from "./host/sign-out";
 import { noteLeft } from "./left-list";
-import { ofThisNetwork, serviceFromOrigin, underDock } from "./host/origin";
+import { DOCK_APP, ofThisNetwork, serviceFromOrigin, underDock } from "./host/origin";
 import { browserEnv, readIdentity } from "./host/token-reader";
 import { signedButApart } from "./signed-mark";
 
@@ -144,10 +144,14 @@ const host = createClientPluginHost(
         },
         submit: async (origin, user, transaction) => {
             // WHILE A ROLE IS IN USE the dock unwinds the send and nothing is signed here (host/roles-submit.ts).
-            // Asked only by the frame of an app's page under the dock, after the door passed the transaction.
-            const app = serviceFromOrigin(origin);
-            if (app && underDock()) {
-                const dock = window.location.ancestorOrigins[1];
+            // Asked only for an app the dock shows, after the door passed the transaction: by the dock's ONE frame,
+            // for a channel it carries for that app (`view`: the app; the origin is the dock's, and its page is this
+            // frame's parent at the top); or by the frame of an app's page under the dock (host/origin.ts `underDock`).
+            const from = serviceFromOrigin(origin);
+            const carried = from === DOCK_APP && window.parent === window.top && transaction.view !== undefined && transaction.view !== DOCK_APP && !transaction.terminal;
+            const app = carried ? transaction.view : from !== DOCK_APP && underDock() ? from : undefined;
+            if (app) {
+                const dock = carried ? origin : window.location.ancestorOrigins[1];
                 const { submitInRole, whyNotHanded } = await import("./host/roles-submit");
                 const said = await submitInRole(
                     {

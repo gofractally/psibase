@@ -2983,6 +2983,10 @@ const drawRoleAsk = () => {
     } else if (layer) {
         $("ask-app").textContent = namedApp(layer.service, appOf(layer.service)?.name ?? "");
         $("ask-why").textContent = `asks for ${layer.account === who ? "you" : roles.nameOf(layer.account)} · ${pathWords(who, rolePath)}`;
+    } else if (mine.roleSend) {
+        // (No layer's page is up: a layer is being asked, or the vault signs. The dock's own plain words.)
+        $("ask-app").textContent = `Sending as ${roles.nameOf(inUse(who, rolePath))}`;
+        $("ask-why").textContent = `${pathWords(who, rolePath)} · asked by ${namedApp(mine.askerApp, appOf(mine.askerApp)?.name ?? "")}`;
     }
     const root = had ?? el("div", { id: "ask-role" }, el("div", { id: "ask-layer-box" }), el("div", { id: "ask-role-foot" }));
     if (!had) $("ask").append(root);
@@ -3140,9 +3144,11 @@ window.addEventListener("message", (event: MessageEvent) => {
     const m = event.data as { type?: unknown; id?: unknown; app?: unknown; user?: unknown; actions?: unknown } | null;
     if (!m || m.type !== "ROLES_SUBMIT" || typeof m.id !== "string" || event.origin !== originOf("supervisor", here) || !event.source) return;
     const back = (more: object) => (event.source as Window).postMessage({ type: "ROLES_SUBMIT_REPLY", id: m.id, ...more }, event.origin);
-    // (Of the page of an app the dock shows: the frame's parent is that app's slot, as the browser has it.)
+    // (From the dock's own supervisor frame, a frame of this page's; or from the frame of the page of an app the dock
+    // shows, whose parent is that app's slot, as the browser has it.)
     const slot = isApp(m.app) ? frames.get(m.app)?.contentWindow : undefined;
-    if (!slot || (event.source as Window).parent !== slot) return;
+    const parent = (event.source as Window).parent;
+    if (!slot || (parent !== window && parent !== slot)) return;
     if (!who || !rolePath.length) return back({ role: false });
     const sender = inUse(who, rolePath);
     const actions = Array.isArray(m.actions) ? (m.actions as { service?: unknown; method?: unknown; data?: unknown }[]) : [];

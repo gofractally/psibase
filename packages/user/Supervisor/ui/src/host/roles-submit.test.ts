@@ -77,6 +77,5 @@ describe("a client plugin's transaction while a role is in use", () => {
         expect(whyNotHanded({ evidence: [{}] })).toMatch(/evidence/);
         expect(whyNotHanded({ joined: [{}] })).toMatch(/joined/);
         expect(whyNotHanded({ terminal: true })).toMatch(/terminal/);
-        expect(whyNotHanded({ view: "wallet" })).toMatch(/terminal/);
     });
 });

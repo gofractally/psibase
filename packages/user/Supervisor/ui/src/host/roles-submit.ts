@@ -9,9 +9,10 @@
 //
 // So, AFTER the door has passed the transaction exactly as it does for the
 // person (host/consent.ts, untouched) and BEFORE anything is signed, the frame
-// of an app's page under the dock asks the dock's page (the top window, at the
-// dock's origin as the browser lists it: host/origin.ts `underDock`) whether a
-// role is in use:
+// that serves the app's page asks the dock's page (the top window) whether a
+// role is in use. That frame is the dock's ONE frame, where the dock carries
+// the app's channel (its parent is the dock's page), or the app's page's own
+// frame under the dock (host/origin.ts `underDock`):
 //
 //   no role (or no answer)   the transaction is signed and sent as before
 //   a role                   NOTHING is signed here. The dock is handed the
@@ -44,8 +45,8 @@ export type RoleDoors = {
 };
 
 /** What may be handed over as it is. Evidence and joined transactions are of the person's own send: a role's send carries neither. */
-export const whyNotHanded = (t: { evidence?: unknown[]; joined?: unknown[]; terminal?: boolean; view?: string }): string | undefined =>
-    t.terminal || t.view !== undefined
+export const whyNotHanded = (t: { evidence?: unknown[]; joined?: unknown[]; terminal?: boolean }): string | undefined =>
+    t.terminal
         ? "the terminal page does not send in a role"
         : t.evidence?.length
           ? "a transaction with evidence attached cannot be sent in a role"
