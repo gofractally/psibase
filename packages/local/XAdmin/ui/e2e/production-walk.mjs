@@ -449,7 +449,8 @@ export const partOne = async (options = {}) => {
         expect(!/security device|PKCS|hardware key/i.test(words), "the Create flow speaks of a security device");
         await W.page.click('[data-testid="setup-buttons"] button:has-text("Boot")');
         // (The fault: a key for the account made in the page, shown to be saved, and typed back.)
-        await W.page.waitForSelector('[data-testid="boot-installed"], :text("Private Key"), :text("Secure your block producer account")', { timeout: 15 * 60 * 1000 });
+        await W.page.waitForSelector('[data-testid="boot-installed"], :text("Private Key"), :text("Secure your block producer account"), button:has-text("Try again")', { timeout: 15 * 60 * 1000 });
+        if (await W.page.locator('button:has-text("Try again")').count()) throw new Error(`the boot stopped: ${(await W.page.locator("body").innerText()).replace(/\s+/g, " ").slice(0, 900)}`);
         same(await W.page.locator(':text("Private Key"), :text("Secure your block producer account")').count(), 0, "screens that show a key of the account's");
         // (The fault: a second touch asked for by the boot.)
         same(touches(), { create: 1, get: 0 }, "touches of the passkey after the boot");
