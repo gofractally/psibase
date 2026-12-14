@@ -4,6 +4,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chromium } from "playwright-core";
 
 export const port = process.argv[2];
@@ -23,7 +25,22 @@ const exe =
     path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
 // (A page this suite serves itself at another host, to frame an app's page from, is "public" to Chromium while the
 // node is on this machine; its request to the node would be stopped by the browser before the node could refuse it.)
-export const browser = await chromium.launch({ executablePath: exe, headless: true, args: ["--disable-features=LocalNetworkAccessChecks"] });
+// A NODE WHOSE CERTIFICATE IS OF A CA THAT IS IN NO KEYCHAIN (PSIBASE_CA: that CA's certificate, a file). The node's
+// own certificate is asked of the node and CHECKED AGAINST THAT CA here (openssl; a certificate the CA did not sign
+// ends the run); this headless browser alone is then told that certificate's public key, and that every name under
+// the network's is this machine and no other name is anywhere (nothing is asked of a name server).
+const pinned = () => {
+    const ca = process.env.PSIBASE_CA;
+    if (!ca) return [];
+    const name = process.env.PSIBASE_HOST ?? "psibase.localhost";
+    const said = execFileSync("openssl", ["s_client", "-connect", `127.0.0.1:${port}`, "-servername", `home.${name}`, "-CAfile", ca, "-verify_return_error", "-verify_hostname", `home.${name}`], { input: "", stdio: ["pipe", "pipe", "pipe"] }).toString();
+    if (!/Verify return code: 0 \(ok\)/.test(said)) throw new Error(`the node's certificate is not of the CA ${ca}`);
+    const pem = /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/.exec(said)[0];
+    const key = execFileSync("openssl", ["x509", "-pubkey", "-noout"], { input: pem });
+    const der = execFileSync("openssl", ["pkey", "-pubin", "-outform", "der"], { input: key });
+    return [`--ignore-certificate-errors-spki-list=${createHash("sha256").update(der).digest("base64")}`, `--host-resolver-rules=MAP ${name} 127.0.0.1, MAP *.${name} 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`];
+};
+export const browser = await chromium.launch({ executablePath: exe, headless: true, args: ["--disable-features=LocalNetworkAccessChecks", ...pinned()] });
 export const T = 60000;
 
 /**
