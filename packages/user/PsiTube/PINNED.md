@@ -181,14 +181,15 @@ upload progress as one bar with a thumbnail picker.
    `asks:` line: head added `INVITE_APP`, this branch has `HOSTS_APP`;
    keep both. PsiTube itself never edits Home: that line came with the
    Hosts builder's branch (`claude/hosts`, commit 21c7a52a68), which this
-   branch merged to have hosts to store at. Head also has `XIpfs` where
-   this branch has `XFiles`; check which name the store carries on head
-   before merging.
+   branch merged to have hosts to store at. Head (73c4d88f7e) has NO
+   `XFiles`, `XSwarm` or `Hosts` package yet (it has `XIpfs`, as this
+   branch also does): PsiTube lands only after, or with, the Hosts
+   builder's store.
 
 ## 4. Exact state
 
 - Branch `claude/psitube`, tip before this file: acb6f71948, pushed by
-  the coordinator. This file's commit is on top, NOT pushed.
+  the coordinator. This file's two commits are on top, NOT pushed.
 - Passing at acb6f71948: unit tests 29 of 29 (`ui`, `node --test`);
   `ui/test/cut.mjs` all passed; `ui/test/page.mjs` Chromium 98, Firefox
   98, WebKit 104, none failing; `ui/test/real.mjs` (real player on the
