@@ -167,6 +167,7 @@
 //   In JSON: bytes are hex text, 64-bit integers that do not fit a JS
 //   number are text, an absent optional is `null`.
 
+import { raiseReadFloor } from "./read-floor";
 import {
     type ClientHostAnswer,
     CLIENT_HOST_PAGE,
@@ -240,6 +241,9 @@ export type Attempt<T> =
 /** A method with no parameters may be called without arguments. */
 type ArgsOf<A> = keyof A extends never ? [args?: A] : [args: A];
 
+/** What the host says of an event beside its arguments. `block`: the block it is of (a read made because of it is of that block or after: read-floor.ts). */
+export type ClientPluginEventOf = { block?: number };
+
 export interface ClientPlugin<
     M extends MethodMap = MethodMap,
     E extends EventMap = EventMap,
@@ -277,7 +281,7 @@ export interface ClientPlugin<
     /** Each `event` the plugin emits from now on. Returns the stop. */
     on<K extends keyof E & string>(
         event: K,
-        handler: (args: E[K]) => void,
+        handler: (args: E[K], of: ClientPluginEventOf) => void,
     ): () => void;
     /** The state as it is now. */
     state(): ClientPluginState;
@@ -403,7 +407,7 @@ const connect = (): ClientPlugin => {
     /** When a call of this page's was last answered: for a little while after, a `go` back to the asking app is expected. */
     let answeredAt = 0;
     const GO_AFTER_ANSWER_MS = 10_000;
-    const handlers = new Map<string, Set<(args: any) => void>>();
+    const handlers = new Map<string, Set<(args: any, of: ClientPluginEventOf) => void>>();
     const stateHandlers = new Set<(state: ClientPluginState) => void>();
     const sessionHandlers = new Set<(state: ClientPluginState) => void>();
     const presentHandlers = new Set<(asked: ClientPluginPresent) => void>();
@@ -511,7 +515,11 @@ const connect = (): ClientPlugin => {
         } else if (payload.kind === "event") {
             if (payload.session !== state.session) return;
             const args = JSON.parse(payload.json);
-            handlers.get(payload.name)?.forEach((h) => safely(() => h(args)));
+            // THE BLOCK THE HOST SAYS THE EVENT IS OF: the page's reads are of it or after from now on
+            // (read-floor.ts), BEFORE any handler runs; and the handler is given it.
+            raiseReadFloor(payload.block);
+            const of: ClientPluginEventOf = typeof payload.block === "number" ? { block: payload.block } : {};
+            handlers.get(payload.name)?.forEach((h) => safely(() => h(args, of)));
         } else if (payload.kind === "present") {
             if (payload.session !== state.session) return;
             const { route, request, asker, origin } = payload;

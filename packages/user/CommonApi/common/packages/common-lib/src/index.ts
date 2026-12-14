@@ -33,3 +33,5 @@ export { type Appearance, type PreferencesListener, type Scheme, type UserPrefer
 export { type Settings, type SettingsCache, type SettingsFile, type SettingsOptions, type SettingsSeal, APPS_FOLDER, openSettings, settingsPath } from "./settings";
 // Content ids: the id of bytes or of a stream, as the chain's Files and the IPFS tools compute it (also `@psibase/common-lib/cid`).
 export { CHUNK, FileId, LINKS, cidBytes, cidFromText, cidText, fileCid, fileTop, rawCid, sha256 } from "./cid";
+// The block a page's reads are of or after: raised by its plugin's events; `atLeast()` for a request made by other means.
+export { raiseReadFloor, readFloor, atLeast } from "./read-floor";
