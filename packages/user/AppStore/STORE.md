@@ -175,9 +175,17 @@ A script names the sender of each of its actions, and nothing ties a
 sender to the package (the build checks only that the service named is an
 account name): a boot sends the actions as whoever they name, and an
 install is signed by an account that may act for them (the producers'
-`root`, which owns every package's accounts). So an upgrade of one of
-those four lists its new site only when AppStore is installed again, or
-when the app's account sends `list`. Profiles has a listing folder and is NOT listed:
+`root`, which owns every package's accounts).
+
+**The weakness of that.** `tokens`, `ipfs`, `vserver` and `symbol` are
+listed by AppStore's own scripts, not by their own. Upgrading one of
+those four packages ALONE changes its site, its row is then no longer
+true, and nothing lists the new site: the app is out of the store until
+AppStore is installed again (its postinstall lists all four) or the
+app's account sends `list`. The six that list themselves do not have
+this: their own postinstall lists the new site in the same install.
+
+Profiles has a listing folder and is NOT listed:
 its pages are kept in `sites`, and the store lists an app whose site is
 in Files.
 
