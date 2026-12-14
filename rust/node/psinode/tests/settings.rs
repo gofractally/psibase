@@ -733,6 +733,7 @@ fn an_embedded_follower_has_no_endpoint_that_makes_a_producer_of_it() {
         config_path: PathBuf::from("/nonexistent/config"),
         follower_only,
         events: events.clone(),
+        vault: None,
     };
     // A node: both are installed.
     let mut http = psinode_http::handle_request::HttpConfig::new(0, None);
