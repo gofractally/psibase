@@ -346,6 +346,20 @@ export const partOne = async (options = {}) => {
     await startNode();
     console.log(`node: pid ${W.pid}, ${W.commandLine.join(" ")}`);
 
+    // A PROGRAM ON THE NODE'S OWN MACHINE WITH NO SESSION IS NOBODY: over the
+    // UNIX socket and from 127.0.0.1 every admin route is refused, and the
+    // state says the visitor is not let in. (The fault: the socket's or
+    // loopback's being an admin, which is a test node's rule, on a node
+    // that is not one.)
+    const noAdminWithoutSession = async (when) => {
+        const admin = `x-admin.${host}`;
+        for (const [name, way] of [["the socket", askSocket], ["127.0.0.1", ask]]) {
+            const state = await way(admin, "/admin-login/state");
+            same([state.status, JSON.parse(state.text).authorized], [200, false], `${when}, ${name}: /admin-login/state's authorized`);
+            for (const target of ["/config", "/native/admin/keys", "/native/admin/status", "/native/admin/perf"]) same((await way(admin, target)).status, 401, `${when}, ${name}: GET ${target}`);
+            same((await way(admin, "/config", { method: "PUT", headers: { "Content-Type": "application/json" }, body: "{}" })).status, 401, `${when}, ${name}: PUT /config`);
+        }
+    };
     const lockedAnswers = async (when) => {
         // (The fault: a node with no key serving a chain's hosts, or part of a page.)
         const front = await ask(host, "/", { headers: { Accept: "text/html", "Sec-Fetch-Dest": "document" } });
@@ -363,8 +377,7 @@ export const partOne = async (options = {}) => {
             same(reply.status, 503, `${when}: ${name}${target}`);
         }
         same((await ask(`x-admin.${host}`, "/admin-login/state")).status, 200, `${when}: x-admin's own host`);
-        // And over the socket, which on a node that is not a test node is nobody's way in
-        same((await askSocket(`x-admin.${host}`, "/config")).status, 401, `${when}: an admin route over the node's socket`);
+        await noAdminWithoutSession(when);
         same((await askSocket(`tokens.${host}`, "/")).status, 503, `${when}: another host over the socket`);
     };
 
@@ -419,6 +432,8 @@ export const partOne = async (options = {}) => {
         same(touches(), { create: 1, get: 0 }, "touches of the passkey");
         const view = await vaultView();
         same([view.state, view.development], ["unlocked", false], "the vault");
+        // Unlocked, a program on this machine with no session is still nobody
+        await noAdminWithoutSession("after enrolment and unlock");
         expect(Array.isArray(view.admins) && view.admins.length === 1 && view.admins[0].sealed === true, `the vault's admins: ${JSON.stringify(view.admins)}`);
     });
 
