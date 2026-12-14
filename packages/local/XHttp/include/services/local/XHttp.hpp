@@ -202,7 +202,7 @@ namespace LocalService
       /// Whether this node answers only requests it can bill to somebody
       /// (gofractally/psibase#2285). Called by x-events, whose socket is
       /// not a request the chain's HTTP service sees and has to be held to
-      /// the same rule.
+      /// the same rule, and by x-proxy, for a chain host routed through it.
       bool identityRequired();
 
       /// Called by the host at the beginning of a session
