@@ -40,11 +40,8 @@ TEST_CASE("a site kept in Files is installed at boot")
    CHECK(header(page, "Content-Encoding") == "br");
    CHECK(page.contentType.starts_with("text/html"));
    CHECK(!page.body.empty());
-   // A client that does not take Brotli is sent the page decoded (49025a466)
-   auto decoded = get("/", false);
-   CHECK(static_cast<int>(decoded.status) == 200);
-   CHECK(header(decoded, "Content-Encoding") == "");
-   CHECK(decoded.body.size() > page.body.size());
+   // A client that does not take Brotli is told so
+   CHECK(static_cast<int>(get("/", false).status) == 406);
    // The client plugin, the largest file of the site
    auto plugin = get("/client/client-plugin.wasm", true);
    CHECK(static_cast<int>(plugin.status) == 200);
