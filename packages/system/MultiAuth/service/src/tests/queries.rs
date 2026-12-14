@@ -796,7 +796,7 @@ fn the_registry_asks_whatever_auth_service_holds_the_role(
         &[],
     ));
     t_definer::Wrapper::push_from(&chain, ASKER)
-        .setWaiting(union, 3)
+        .setWaiting(union, 3, 2)
         .get()?;
     // It has not said that it answers: not asked, nothing waits.
     roles::Wrapper::push_from(&chain, DEFINER)
@@ -838,7 +838,7 @@ fn the_registry_asks_whatever_auth_service_holds_the_role(
             &chain,
             roles::SERVICE,
             Some(ALICE),
-            r#"rolesOf(who: "alice") { account authService waiting }"#,
+            r#"rolesOf(who: "alice") { account authService waiting ready }"#,
         ),
         "rolesOf",
     )
@@ -849,10 +849,10 @@ fn the_registry_asks_whatever_auth_service_holds_the_role(
     assert_eq!(
         Value::Array(list),
         json!([
-            {"account": "board", "authService": "auth-multi", "waiting": 1},
-            {"account": "owned", "authService": "auth-delg", "waiting": 0},
-            {"account": "plain", "authService": "auth-any", "waiting": 0},
-            {"account": "union", "authService": "t-definer", "waiting": 3},
+            {"account": "board", "authService": "auth-multi", "waiting": 1, "ready": 0},
+            {"account": "owned", "authService": "auth-delg", "waiting": 0, "ready": 0},
+            {"account": "plain", "authService": "auth-any", "waiting": 0, "ready": 0},
+            {"account": "union", "authService": "t-definer", "waiting": 3, "ready": 2},
         ])
     );
     // The contract's "who may ask": the person, and not somebody else.
@@ -875,5 +875,113 @@ fn the_registry_asks_whatever_auth_service_holds_the_role(
             "a person is answered about itself",
         );
     }
+    Ok(())
+}
+
+// FAULT: "waiting for you" counts what the person cannot act on: a
+// proposal it already approved, or one that has all its approvals and
+// only waits to be sent; or the ready ones are told to nobody (or to
+// somebody who is no member), though anyone may send them.
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn waiting_is_what_a_person_can_still_approve_and_ready_what_only_waits_to_be_sent(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    for name in [ALICE, BOB, CAROL, DAVE, ERIN, ASKER] {
+        open_account(&chain, name);
+    }
+    let mut members = approvers(&[ALICE, BOB, CAROL]);
+    members.push(member(DAVE, VIEW));
+    role_with(&chain, BOARD, members, 2, 2, false);
+    // (waiting, ready) four ways: the service's action, the two counts
+    // of its query service, the registry's row.
+    let counts = |person: AccountNumber| {
+        let info = Wrapper::push_from(&chain, person)
+            .roleInfo(BOARD, person)
+            .get()
+            .unwrap();
+        let count = |field: &str| {
+            data(
+                &ask(
+                    &chain,
+                    Some(person),
+                    &format!(r#"{field}(person: "{person}", role: "{BOARD}")"#),
+                ),
+                field,
+            )
+        };
+        assert_eq!(count("waitingCount"), info.waiting, "{person}");
+        assert_eq!(count("readyCount"), info.ready, "{person}");
+        let rows = data(
+            &ask_at(
+                &chain,
+                roles::SERVICE,
+                Some(person),
+                &format!(r#"rolesOf(who: "{person}") {{ account waiting ready }}"#),
+            ),
+            "rolesOf",
+        );
+        if person != ERIN {
+            assert_eq!(
+                rows,
+                json!([{"account": "board", "waiting": info.waiting, "ready": info.ready}]),
+                "{person}"
+            );
+        }
+        (info.waiting, info.ready)
+    };
+    let ids = |field: &str, person: AccountNumber, argument: &str| {
+        data(
+            &ask(
+                &chain,
+                Some(person),
+                &format!("{field}({argument}) {{ id }}"),
+            ),
+            field,
+        )
+    };
+
+    // One of two approvals, alice's own.
+    let id = propose(&chain, ALICE, BOARD, vec![mint(BOARD, 961)]);
+    assert_eq!(counts(ALICE), (0, 0), "she approved it already");
+    assert_eq!(counts(BOB), (1, 0));
+    assert_eq!(counts(CAROL), (1, 0));
+    assert_eq!(counts(DAVE), (0, 0), "a viewer approves nothing");
+    assert_eq!(counts(ERIN), (0, 0), "no member");
+    assert_eq!(
+        ids("awaiting", CAROL, r#"person: "carol""#),
+        json!([{"id": id}])
+    );
+    assert_eq!(ids("readyOf", DAVE, r#"account: "board""#), json!([]));
+
+    // Bob's is the second: it has what it needs. It waits for nobody's
+    // approval, carol's neither; it is ready, for every member.
+    assert!(Wrapper::push_from(&chain, BOB).approve(id).get()?);
+    for person in [ALICE, BOB, CAROL, DAVE] {
+        assert_eq!(counts(person), (0, 1), "{person}");
+    }
+    assert_eq!(counts(ERIN), (0, 0), "no member is told nothing");
+    assert_eq!(ids("awaiting", CAROL, r#"person: "carol""#), json!([]));
+    assert_eq!(
+        ids("readyOf", DAVE, r#"account: "board""#),
+        json!([{"id": id}])
+    );
+    assert_eq!(proposals_of(&chain, DAVE, BOARD)[0]["complete"], true);
+    denied(
+        &ask(&chain, Some(ERIN), r#"readyOf(account: "board") { id }"#),
+        "only a member of the account",
+    );
+
+    // A second one, short of one: both counts at once.
+    let second = propose(&chain, CAROL, BOARD, vec![mint(BOARD, 962)]);
+    assert_eq!(counts(CAROL), (0, 1));
+    assert_eq!(counts(BOB), (1, 1));
+    assert_eq!(counts(DAVE), (0, 1));
+
+    // The send needs no key: anyone pushes it. Then nothing is ready.
+    ok(send(&chain, BOARD, id));
+    assert_eq!(issuer_of(&chain, 961), Some(BOARD));
+    assert_eq!(counts(DAVE), (0, 0));
+    assert_eq!(counts(BOB), (1, 0));
+    assert!(stored(&chain, second).is_some());
     Ok(())
 }

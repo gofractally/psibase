@@ -76,9 +76,15 @@ pub const MAX_ASKED_SERVICES: usize = 8;
 pub struct RoleInfo {
     /// Anyone may view the account.
     pub public: bool,
-    /// How many things of the account wait for the person to decide
-    /// (proposals to approve, motions to vote on: the service's own).
+    /// How many things of the account wait for THIS PERSON to decide:
+    /// open, still short of what they need, and the person may still
+    /// approve (or vote on) them and has not. What the person already
+    /// approved, and what has all it needs, is not counted.
     pub waiting: u32,
+    /// How many things of the account have all the approvals they need
+    /// and only wait to be sent. Sending needs no key and is open to
+    /// anyone, so every member, a viewer too, is told this number.
+    pub ready: u32,
 }
 
 /// One user and its level, as `set` takes them.

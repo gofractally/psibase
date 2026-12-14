@@ -762,7 +762,8 @@ pub mod read {
     }
 
     /// How many proposals of `account` wait for `person`: not expired,
-    /// not approved by it, and it is an Approve member.
+    /// still short of the approvals they need, not approved by it, and
+    /// it is an Approve member.
     pub fn waiting_count(person: AccountNumber, account: AccountNumber, now: u32) -> u32 {
         waiting(person, account, now).len() as u32
     }
@@ -771,12 +772,34 @@ pub mod read {
         let Some(record) = controlling(account) else {
             return Vec::new();
         };
-        if set_of(&record).level_of(person) != APPROVE {
+        let set = set_of(&record);
+        if set.level_of(person) != APPROVE {
             return Vec::new();
         }
         proposals_of(account)
             .into_iter()
-            .filter(|p| now < p.expires && !p.approvals.iter().any(|a| a.member == person))
+            .filter(|p| {
+                now < p.expires
+                    && !p.approvals.iter().any(|a| a.member == person)
+                    && set.approvals_of(p) < set.needed_for(p)
+            })
+            .collect()
+    }
+
+    /// The proposals of `account` that have the approvals they need and
+    /// only wait to be sent, as a member of any level is told them
+    /// (anyone may push the send; who is no member is told nothing).
+    pub fn ready(person: AccountNumber, account: AccountNumber, now: u32) -> Vec<Proposal> {
+        let Some(record) = controlling(account) else {
+            return Vec::new();
+        };
+        let set = set_of(&record);
+        if set.level_of(person) == NONE && person != account {
+            return Vec::new();
+        }
+        proposals_of(account)
+            .into_iter()
+            .filter(|p| now < p.expires && set.approvals_of(p) >= set.needed_for(p))
             .collect()
     }
 }
@@ -1664,8 +1687,9 @@ pub mod service {
 
     /// What the roles menu shows of `role` for `person`
     /// (`roles::RoleInfo`, the action any auth service may have): whether
-    /// the account is public, and how many of its proposals wait for the
-    /// person. Answered to the person and to the registry's query
+    /// the account is public, how many of its proposals wait for the
+    /// person's approval, and how many are approved and only wait to be
+    /// sent. Answered to the person and to the registry's query
     /// service (`roles+1`), which answers a person about itself and
     /// about the accounts it may act as.
     #[action]
@@ -1678,6 +1702,7 @@ pub mod service {
         RoleInfo {
             public: read::controlling(role).is_some_and(|record| record.public),
             waiting: read::waiting_count(person, role, now()),
+            ready: read::ready(person, role, now()).len() as u32,
         }
     }
 
