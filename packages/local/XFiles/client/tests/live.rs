@@ -1249,7 +1249,9 @@ fn read_levels_and_what_is_left_at_a_real_node() {
     );
 
     // ---- NOTICE. From the moment the account gives notice, what is under it is money that leaves: the host
-    // counts none of it. Taken back before its time: refused. Cancelled: counted again.
+    // counts none of it. Cancelled: counted again. (That it is refused before its time is the registry's own
+    // test: a host of a scratch chain is in its first week, when no notice is in force and none can be put in
+    // force, so here a `takeBack` would be taken at once.)
     deposit(size);
     assert_eq!(
         read(signed_in, &reader_token).0,
@@ -1273,13 +1275,6 @@ fn read_levels_and_what_is_left_at_a_real_node() {
         "under notice: not relied on"
     );
     assert_eq!(read(signed_in, &reader_token).0, 429);
-    let (ok, said) = push(
-        &reader,
-        "hosts",
-        "takeBack",
-        &format!("{{\"host\":\"{host}\"}}"),
-    );
-    assert!(!ok && said.contains("the notice has not run out"), "{said}");
     let (ok, said) = push(
         &reader,
         "hosts",

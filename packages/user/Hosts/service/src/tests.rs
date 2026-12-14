@@ -1095,8 +1095,39 @@ fn paid_in_advance(chain: psibase::Chain) -> Result<(), psibase::Error> {
         error!(Wrapper::push_from(&chain, ALICE).setNotice(deposits::MAX_NOTICE + 1))
             .contains("ninety days")
     );
-    // A HOST THAT SAID NOTHING HAS THE NOTICE EVERY HOST BEGINS WITH (seven days), told to the account before
-    // it gives notice: never none, which would let a deposit be taken back the moment it is asked for.
+    // A NEW HOST HAS NO NOTICE IN ITS FIRST SEVEN DAYS, and the seven days every host comes to WAITING for the
+    // eighth, told to the account: registering never puts a wait in force at once (`a_host_that_returns`).
+    let new = host_row(&chain, ALICE);
+    assert_eq!(
+        (new.notice_secs, new.notice_next, new.notice_from),
+        (
+            0,
+            deposits::DEFAULT_NOTICE,
+            new.since + deposits::DEFAULT_NOTICE
+        )
+    );
+    assert_eq!(
+        ask(
+            &chain,
+            Some(BOB),
+            r#"query { deposit(account: "bob", host: "alice") { noticeSecs noticeNext noticeFrom } }"#
+        )["deposit"],
+        serde_json::json!({ "noticeSecs": 0, "noticeNext": deposits::DEFAULT_NOTICE, "noticeFrom": new.notice_from })
+    );
+    Wrapper::push_from(&chain, BOB).giveNotice(ALICE).get()?;
+    let early = NoticeTable::with_service(HOSTS)
+        .get_index_pk()
+        .get(&(BOB, ALICE))
+        .unwrap();
+    assert_eq!(
+        early.until, early.given,
+        "in a host's first week no account waits"
+    );
+    Wrapper::push_from(&chain, BOB).cancelNotice(ALICE).get()?;
+    chain.start_block_after(MicroSeconds::from_ticks(
+        (deposits::DEFAULT_NOTICE as i64 + 10) * 1_000_000,
+    ));
+    // FROM THE EIGHTH DAY, A HOST THAT SAID NOTHING HAS SEVEN DAYS, told to the account before it gives notice.
     assert_eq!(
         ask(
             &chain,
@@ -1368,6 +1399,212 @@ fn paid_in_advance(chain: psibase::Chain) -> Result<(), psibase::Error> {
 /// THE ACCOUNT'S CAP: the most a host draws from one account's deposit in
 /// one calendar month. No cap, nothing drawn and nothing counted; raised at
 /// once; lowered from the next month.
+/// A HOST THAT LEAVES AND RETURNS LENGTHENS NOBODY'S WAIT AT ONCE. Nothing remembers a host that unregistered,
+/// so its new row begins with NO notice in force and the seven-day default waiting seven days, as any longer
+/// notice waits: a host on an hour's notice cannot, by leaving and returning (in one transaction, even), hold
+/// an account that paid in under the hour to seven days. A notice given before it left keeps its end.
+#[psibase::test_case(packages("Hosts"))]
+fn a_host_that_returns(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    use crate::deposits;
+    use psibase::services::token_types::Precision;
+    use psibase::services::tokens::{Address, Wrapper as Tokens};
+    people(&chain);
+    let token = Tokens::push_from(&chain, CAROL)
+        .create(Precision::new(4).unwrap(), 1_000_000_000.into())
+        .get()?;
+    Tokens::push_from(&chain, CAROL)
+        .mint(token, 1_000_000.into(), "".into())
+        .get()?;
+    Tokens::push_from(&chain, BOB).accept(token).get()?;
+    Tokens::push_from(&chain, BOB)
+        .setState(token, psibase::services::tokens::STATE_ACCEPT)
+        .get()?;
+    Tokens::push_from(&chain, CAROL)
+        .transfer(
+            token,
+            Address::own(CAROL),
+            Address::own(BOB),
+            50_000.into(),
+            "".into(),
+            vec![],
+            0,
+            0,
+        )
+        .get()?;
+    Wrapper::push_from(&chain, HOSTS).setToken(token).get()?;
+    Wrapper::push_from(&chain, ALICE)
+        .register(1, 2, 3, 4)
+        .get()?;
+    let notice_of = |who: AccountNumber| {
+        NoticeTable::with_service(HOSTS)
+            .get_index_pk()
+            .get(&(who, ALICE))
+            .unwrap()
+    };
+    let week = deposits::DEFAULT_NOTICE;
+    let pass = |seconds: u32| {
+        chain.start_block_after(MicroSeconds::from_ticks(seconds as i64 * 1_000_000));
+    };
+
+    // ---- WHAT A HOST SAYS IN ITS FIRST WEEK WAITS AS ANY LONGER NOTICE DOES (no figure but none is "shorter"
+    // than none): an hour does not hold at once, though it is less than the seven days that wait; ninety days
+    // hold seven days after they are SAID, which is never before the row's own seven days are over; and none
+    // holds at once and nothing waits.
+    let new = host_row(&chain, ALICE);
+    assert_eq!(
+        (new.notice_secs, new.notice_next, new.notice_from),
+        (0, week, new.since + week)
+    );
+    pass(100);
+    Wrapper::push_from(&chain, ALICE)
+        .setNotice(deposits::MAX_NOTICE)
+        .get()?;
+    let long = host_row(&chain, ALICE);
+    assert_eq!(
+        (long.notice_secs, long.notice_next),
+        (0, deposits::MAX_NOTICE)
+    );
+    assert!(
+        long.notice_from >= new.notice_from + 100 && long.notice_from <= new.notice_from + 120,
+        "seven days after it was said: {} {}",
+        long.notice_from,
+        new.notice_from
+    );
+    Wrapper::push_from(&chain, ALICE).setNotice(0).get()?;
+    let none = host_row(&chain, ALICE);
+    assert_eq!(
+        (none.notice_secs, none.notice_next, none.notice_from),
+        (0, 0, 0)
+    );
+    Wrapper::push_from(&chain, ALICE).setNotice(3_600).get()?;
+    let hour = host_row(&chain, ALICE);
+    assert_eq!((hour.notice_secs, hour.notice_next), (0, 3_600));
+    assert!(hour.notice_from >= long.notice_from);
+    assert_eq!(hour.notice_at(hour.notice_from - 1), 0);
+    // The week passes: the host's notice is an hour, and bob and carol pay in seeing it.
+    pass(week + 10);
+    assert_eq!(
+        host_row(&chain, ALICE).notice_at(hour.notice_from + 10),
+        3_600
+    );
+    for who in [BOB, CAROL] {
+        Tokens::push_from(&chain, who)
+            .transfer(
+                token,
+                Address::own(who),
+                deposits::address(HOSTS, who, ALICE),
+                10_000.into(),
+                "".into(),
+                vec![],
+                0,
+                0,
+            )
+            .get()?;
+    }
+    // Carol gives notice under the hour.
+    Wrapper::push_from(&chain, CAROL).giveNotice(ALICE).get()?;
+    let carols = notice_of(CAROL);
+    assert_eq!(carols.until - carols.given, 3_600);
+
+    // ---- THE HOST LEAVES AND RETURNS IN ONE TRANSACTION.
+    let mut trx = Transaction {
+        tapos: Default::default(),
+        actions: vec![
+            Action {
+                sender: ALICE,
+                service: HOSTS,
+                method: MethodNumber::from("unregister"),
+                rawData: psio::to_pssz(&crate::action_structs::unregister {}).into(),
+            },
+            Action {
+                sender: ALICE,
+                service: HOSTS,
+                method: MethodNumber::from("register"),
+                rawData: psio::to_pssz(&crate::action_structs::register {
+                    cpu_price: 1,
+                    net_price: 2,
+                    storage_price: 3,
+                    credit_limit: 4,
+                })
+                .into(),
+            },
+        ],
+        claims: vec![],
+    };
+    chain.fill_tapos(&mut trx, 2);
+    let trace = chain.push(&SignedTransaction {
+        transaction: psio::pssz::Nested::new(&trx).unwrap(),
+        proofs: Default::default(),
+        subjectiveData: None,
+    });
+    assert!(trace.error.is_none(), "{:?}", trace.error);
+    chain.start_block();
+    // ITS ROW IS A NEW HOST'S, whole: no notice in force, seven days waiting seven days, nothing of the hour.
+    let back = host_row(&chain, ALICE);
+    assert!(back.since > hour.notice_from);
+    assert_eq!(
+        back,
+        Host {
+            account: ALICE,
+            since: back.since,
+            cpu_price: 1,
+            net_price: 2,
+            storage_price: 3,
+            credit_limit: 4,
+            notice_secs: 0,
+            notice_next: week,
+            notice_from: back.since + week,
+            ..Default::default()
+        }
+    );
+    // A NOTICE GIVEN BEFORE IT LEFT ENDS WHEN IT DID: not later (and not sooner).
+    let still = notice_of(CAROL);
+    assert_eq!(
+        (still.given, still.until, still.amount),
+        (carols.given, carols.until, carols.amount)
+    );
+    // BOB, WHO PAID IN SEEING AN HOUR, gives notice in the next block and waits NOTHING: not the seven days a
+    // new row once began with, which he never saw. He takes back at once.
+    Wrapper::push_from(&chain, BOB).giveNotice(ALICE).get()?;
+    let bobs = notice_of(BOB);
+    assert_eq!(
+        bobs.until, bobs.given,
+        "a host that returned held an account to a wait it had not seen"
+    );
+    Wrapper::push_from(&chain, BOB).takeBack(ALICE).get()?;
+    assert_eq!(
+        Tokens::push_from(&chain, BOB)
+            .getBalance(token, BOB)
+            .get()?
+            .value,
+        50_000
+    );
+    // Carol's hour is still an hour.
+    assert!(error!(Wrapper::push_from(&chain, CAROL).takeBack(ALICE)).contains("not run out"));
+    pass(3_601);
+    Wrapper::push_from(&chain, CAROL).takeBack(ALICE).get()?;
+    // LEFT AND RETURNED IN TWO TRANSACTIONS: the same row (but for when).
+    Wrapper::push_from(&chain, ALICE).unregister().get()?;
+    Wrapper::push_from(&chain, ALICE)
+        .register(1, 2, 3, 4)
+        .get()?;
+    let again = host_row(&chain, ALICE);
+    assert_eq!(
+        Host {
+            since: back.since,
+            notice_from: back.notice_from,
+            ..again.clone()
+        },
+        back
+    );
+    assert_eq!(again.notice_from, again.since + week);
+    // And from its eighth day the returned host has the seven days, with nothing said.
+    pass(week + 1);
+    let later = host_row(&chain, ALICE);
+    assert_eq!(later.notice_at(later.notice_from), week);
+    Ok(())
+}
+
 #[psibase::test_case(packages("Hosts"))]
 fn the_accounts_cap(chain: psibase::Chain) -> Result<(), psibase::Error> {
     use crate::deposits::{self, counted, next_period, period_of, proposed_cap};

@@ -184,9 +184,10 @@ pub mod tables {
         /// Seconds: when the account became a host.
         pub since: u32,
         /// Seconds an account waits, after giving notice, before it takes
-        /// back what it paid this host in advance. A host begins with
-        /// `crate::deposits::DEFAULT_NOTICE` and may set another
-        /// (`setNotice`), nothing included.
+        /// back what it paid this host in advance. A NEW HOST BEGINS WITH
+        /// NONE, and `crate::deposits::DEFAULT_NOTICE` waiting for its
+        /// eighth day (`notice_next`, `notice_from`: see `register`); it
+        /// may set another (`setNotice`), nothing included.
         pub notice_secs: u32,
         /// A LONGER notice the host has said, and from when it holds
         /// (seconds; 0: none is waiting). Until then `notice_secs` holds:
@@ -581,7 +582,8 @@ pub mod deposits {
     /// Only the trustee (this service, on a host's `claim` or the
     /// account's `takeBack`) takes funds out; no third party pays in.
     pub const DEPOSIT_TERMS: u8 = TRUSTEE_WITHDRAWS;
-    /// The notice a host has where it set none: seven days.
+    /// The notice a host has where it set none, FROM ITS EIGHTH DAY AS A
+    /// HOST (a new row has none in force: `register`): seven days.
     pub const DEFAULT_NOTICE: u32 = 7 * 86_400;
 
     /// From when a LONGER notice, said at `now` by a host whose notice in
@@ -843,11 +845,21 @@ pub mod service {
         let account = get_sender();
         let table = HostTable::new();
         let old = table.get_index_pk().get(&account);
-        let mut row = old.clone().unwrap_or_else(|| Host {
-            account,
-            since: now(),
-            notice_secs: crate::deposits::DEFAULT_NOTICE,
-            ..Default::default()
+        // A NEW ROW HAS NO NOTICE IN FORCE, and the seven days every host begins with WAITING, as any longer
+        // notice waits (`setNotice`): from seven days after this. Nothing remembers a host that left, so a row
+        // that began with seven days in force would let a host on a shorter notice leave, return in the same
+        // transaction and hold the accounts that paid in under the shorter one to seven days at once.
+        // Registering never lengthens a wait at once, for a host that returns or one that is new.
+        let mut row = old.clone().unwrap_or_else(|| {
+            let since = now();
+            Host {
+                account,
+                since,
+                notice_secs: 0,
+                notice_next: crate::deposits::DEFAULT_NOTICE,
+                notice_from: crate::deposits::lengthening_from(since, 0),
+                ..Default::default()
+            }
         });
         row.cpu_price = cpu_price;
         row.net_price = net_price;
