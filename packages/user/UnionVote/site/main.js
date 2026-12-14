@@ -7,8 +7,8 @@
 //
 // WORDS. On the screen: union, member, votes, motion. What the plumbing calls things (auth service, action, the
 // packed arguments) is said only inside Details.
-import { account, ownsTab } from "/common/common-lib.js";
-import { MOTION, SERVICE, UNION, ask, count, details, f, face, h, plugin, proposedNotice, reasonOf, span, standing, time, top, when } from "/lib.js";
+import { account, clientPlugin, ownsTab } from "/common/common-lib.js";
+import { MOTION, SERVICE, UNION, ask, readFrom, redrawsOn, count, details, f, face, h, plugin, proposedNotice, reasonOf, span, standing, time, top, when } from "/lib.js";
 
 const page = document.getElementById("page");
 const here = new URLSearchParams(location.search);
@@ -152,6 +152,7 @@ const yourPart = (union, m) => {
 const motionPage = async (id) => {
     const { motion: m } = await ask(`query { motion(id: "${id}") { ${MOTION} } }`);
     if (!m) return [top(null, me), h("div", { class: "uv-body" }, link("‹ Your unions", "", "uv-back"), h("p", { class: "uv-note bad", text: `There is no motion ${id}. Motions that ended long ago are not kept.` }))];
+    shows = [m.account];
     const { union } = await ask(`query { union(account: "${m.account}") { ${UNION} } }`);
     const [described, seats] = await Promise.all([does(m), seatsOf(m)]);
     const everyone = union.members;
@@ -194,6 +195,7 @@ const motionItem = (m) => {
 const unionPage = async (name) => {
     const { union, motionsOf } = await ask(`query { union(account: "${name}") { ${UNION} } motionsOf(account: "${name}") { ${MOTION} } }`);
     if (!union) return [top(null, me), h("div", { class: "uv-body" }, link("‹ Your unions", "", "uv-back"), h("p", { class: "uv-note bad", text: `${name} is not a union here.` }))];
+    shows = [name];
     const open = motionsOf.filter((m) => !m.closed);
     const past = motionsOf.filter((m) => m.closed);
     document.title = `${union.account} · Union Vote`;
@@ -233,6 +235,7 @@ const homePage = async () => {
     const finder = h("form", { class: "uv-find", onsubmit: (e) => (e.preventDefault(), find.value.trim() && location.assign(`/?union=${encodeURIComponent(find.value.trim().toLowerCase())}`)) }, find, h("button", { class: "uv-btn", type: "submit", text: "Open" }));
     if (!me) return [top(null, me), h("div", { class: "uv-body" }, h("p", { class: "uv-note", text: "Sign in to see the unions you are a member of and what waits for your vote." }), h("h2", { class: "uv-h", text: "Open a union" }), finder)];
     const { awaiting, unionsOf } = await ask(`query { awaiting(member: "${me}") { ${MOTION} } unionsOf(member: "${me}") { ${UNION} } }`);
+    shows = unionsOf.map((u) => u.account);
     return [
         top(null, me),
         h(
@@ -252,6 +255,11 @@ const homePage = async () => {
 
 // --------------------------------------------------------------------- start
 
+/** The unions the page drawn last shows something of (`redrawsOn`). */
+let shows = [];
+/** What the page drawn last says just happened: a reading again that nobody asked for keeps it on the screen. */
+let shown;
+
 async function draw() {
     try {
         const body = here.has("motion") ? await motionPage(here.get("motion").replace(/\D/g, "")) : here.has("union") ? await unionPage(here.get("union").toLowerCase().replace(/[^a-z0-9-]/g, "")) : await homePage();
@@ -259,11 +267,23 @@ async function draw() {
     } catch (e) {
         page.replaceChildren(top(null, me), h("div", { class: "uv-body" }, h("p", { class: "uv-note bad", role: "alert", text: `This page could not be read. ${reasonOf(e)}` }), h("div", { class: "uv-acts one" }, h("button", { class: "uv-btn", type: "button", text: "Try again", onclick: () => void draw() }))));
     }
+    shown = said;
     said = undefined;
 }
 
 if (!ownsTab()) document.documentElement.dataset.dock = "";
 me = (await account.ready) ?? null;
 await draw();
+// A UNION'S MEMBERS OR VOTES CHANGED, says the app's client plugin (the service's own event, heard; nothing is
+// read on a timer): the page reads again if it shows that union, and nothing is pressed. What somebody is typing
+// is not taken from them: the start page with a name typed into "Open a union" waits.
+clientPlugin().on("roles_members_changed", (args, of) => {
+    // (The block the event is of: nothing the node answers as of an earlier block is drawn from now on.)
+    readFrom(of?.block);
+    const typing = !!page.querySelector('input[name="union"]')?.value;
+    if (!redrawsOn(shows, args?.account, typing)) return;
+    said = shown;
+    void draw();
+});
 // Read again when the page is shown again (a vote may have been sent from another account's page).
 document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && void draw());

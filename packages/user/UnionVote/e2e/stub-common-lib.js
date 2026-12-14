@@ -12,3 +12,7 @@ export const getSupervisor = () => ({
         return reply.value;
     },
 });
+// The app's client plugin, as a page hears it: the walk says an event by `window.__tell(name, args, block)`.
+const heard = new Map();
+window.__tell = (name, args, block) => (heard.get(name) ?? []).forEach((fn) => fn(args, { block }));
+export const clientPlugin = () => ({ on: (name, fn) => void heard.set(name, [...(heard.get(name) ?? []), fn]) });

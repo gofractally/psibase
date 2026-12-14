@@ -22,13 +22,33 @@ export const h = (tag, attrs = {}, ...children) => {
     return e;
 };
 
-/** Asks the query service; the answer's data. A refusal is thrown in the service's words. */
+/**
+ * THE BLOCK NOTHING OLDER THAN WHICH IS SHOWN. An event of the service is told with the block it is of, and the
+ * node may still answer a question as of the block before for a moment: a page that read then would draw the old
+ * record and never hear again. `readFrom(block)` raises the mark; `ask` takes no answer from before it.
+ */
+let notBefore = 0;
+export const readFrom = (block) => void (Number.isSafeInteger(block) && block > notBefore && (notBefore = block));
+/** How often, and how far apart, an answer from before the mark is asked for again: the node is a block behind for about a second. */
+const BEHIND_TRIES = 20;
+const BEHIND_MS = 250;
+
+/** Asks the query service; the answer's data, as of the mark's block or after. A refusal is thrown in the service's words. */
 export const ask = async (query) => {
-    const reply = await fetch("/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: query });
-    if (!reply.ok) throw new Error(`The network did not answer (${reply.status}).`);
-    const said = await reply.json();
-    if (said.errors?.length) throw new Error(said.errors.map((e) => e.message).join("; "));
-    return said.data;
+    for (let n = 0; ; n++) {
+        const reply = await fetch("/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: query });
+        if (!reply.ok) throw new Error(`The network did not answer (${reply.status}).`);
+        // (`Psibase-Block`: the block the node answered as of. An answer that does not say is taken as it is.)
+        const at = Number(reply.headers.get("Psibase-Block") ?? NaN);
+        if (at < notBefore) {
+            if (n >= BEHIND_TRIES) throw new Error("The network has not caught up with a change yet. Read again in a moment.");
+            await new Promise((done) => setTimeout(done, BEHIND_MS));
+            continue;
+        }
+        const said = await reply.json();
+        if (said.errors?.length) throw new Error(said.errors.map((e) => e.message).join("; "));
+        return said.data;
+    }
 };
 
 /** A function of Union Vote's plugin. */
@@ -97,3 +117,9 @@ export const UNION = "account totalVotes needed period governed changes changed 
 /** One word for where a motion stands, and whether it is the good end. */
 export const standing = (m) =>
     m.executed ? ["Carried out", "ok"] : m.state === "withdrawn" ? ["Withdrawn", "off"] : m.closed ? [m.passed ? "Passed, not sent in time" : "Did not pass", "off"] : m.passed ? ["Passed", "ok"] : ["Voting open", ""];
+
+/**
+ * Whether a page that shows something of the unions `shows` reads again when `account`'s members or votes
+ * changed: only for a union it shows, and never under somebody's typing.
+ */
+export const redrawsOn = (shows, account, typing) => typeof account === "string" && shows.includes(account) && !typing;

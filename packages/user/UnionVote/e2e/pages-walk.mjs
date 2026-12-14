@@ -27,6 +27,9 @@ const NOW = () => Math.floor(Date.now() / 1000);
 const iso = (s) => new Date(s * 1000).toISOString().replace(".000Z", "Z");
 const union = { account: "tradeunion", period: 3 * 86400, changes: 1, changed: NOW() - 86400 * 30, members: [["larimerllc", 12], ["dave", 20], ["erin", 16], ["franksons", 6], ["harborcoop", 6]].map(([account, votes]) => ({ account, votes })) };
 const motions = [];
+/** The chain's head as the node answers, and how many more answers come as of the block before (with erin's votes of then). */
+const chain = { block: 100 };
+const behind = { left: 0, votes: 0 };
 const sent = []; // what the pages sent through the plugin
 const open = (proposer, title, votes = [], age = 3600) => (motions.push({ id: motions.length + 11, account: union.account, proposer, title, actions: [{ sender: union.account, service: "tokens", method: "credit", rawData: "00ff" }], votes: votes.map(([member, yes]) => ({ member, yes, when: NOW() - 60 })), opened: NOW() - age, closes: NOW() - age + union.period, state: "open", ended: 0 }), motions.at(-1));
 const view = (m) => {
@@ -109,7 +112,16 @@ const visitor = async ({ width, scheme }) => {
         const json = (value) => route.fulfill({ contentType: "application/json", body: JSON.stringify(value) });
         if (url.origin === HOME) return route.fulfill({ contentType: "text/html", body: HOME_PAGE });
         if (url.origin !== APP) return problems.push(`a request left the app: ${url.href}`), route.abort();
-        if (url.pathname === "/graphql") return json(answer(route.request().postData() ?? ""));
+        if (url.pathname === "/graphql") {
+            // (The node says as of which block it answers; while it is `behind`, that is the block before, with erin's votes of then.)
+            const erin = union.members.find((x) => x.account === "erin");
+            const now = erin.votes;
+            const late = behind.left > 0 && (behind.left--, true);
+            if (late) erin.votes = behind.votes;
+            const body = JSON.stringify(answer(route.request().postData() ?? ""));
+            erin.votes = now;
+            return route.fulfill({ contentType: "application/json", body, headers: { "Psibase-Block": String(late ? chain.block - 1 : chain.block) } });
+        }
         if (url.pathname === "/__walk/who") return json({ user: model.user });
         if (url.pathname === "/__walk/plugin") return json(plugin(JSON.parse(route.request().postData())));
         if (url.pathname === "/common/common-lib.js") return route.fulfill({ contentType: "text/javascript", body: fs.readFileSync(path.join(here, "stub-common-lib.js")) });
@@ -246,6 +258,42 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
         await go(v, "larimerllc", "");
         is(await v.page.locator(".uv-body").getAttribute("data-waiting"), "0", "how many wait for the proposer who voted");
         await shot(v, "home", look);
+    });
+
+    await step(`${look}: a union page left open reads again when the client plugin says that union's members changed, with nothing pressed, and takes no answer from before the event's block; not for another account, and not under a name being typed`, async () => {
+        const erin = union.members.find((x) => x.account === "erin");
+        const votesShown = () => v.page.locator('.uv-row[data-member="erin"]').getAttribute("data-votes");
+        try {
+        await go(v, "erin", "?union=tradeunion");
+        await v.page.evaluate(() => (window.__sinceLoad = 1));
+        is(await votesShown(), "16", "erin's votes before");
+        // The change is in a new block; the node answers the page's next three questions as of the block before.
+        Object.assign(behind, { left: 3, votes: 16 });
+        erin.votes = 17;
+        chain.block++;
+        await v.page.evaluate((block) => window.__tell("roles_members_changed", { account: "tradeunion" }, block), chain.block);
+        await v.page.waitForFunction(() => document.querySelector('.uv-row[data-member="erin"]')?.dataset.votes === "17", null, { timeout: 5000 });
+        is(behind.left, 0, "answers from the block before that were still to come (the page asked until the node had the event's block)");
+        if (!/5 members · 61 votes · a motion passes at 31/.test(await text(v))) throw new Error("the rule line did not follow");
+        erin.votes = 18;
+        await v.page.evaluate(() => window.__tell("roles_members_changed", { account: "harborcoop" }));
+        await v.page.waitForTimeout(500);
+        is(await votesShown(), "17", "erin's votes after another account's change (the page was not read again)");
+        is(await v.page.evaluate(() => window.__sinceLoad), 1, "the page was not loaded again");
+        await go(v, "erin", "");
+        await v.page.locator('input[name="union"]').fill("trade");
+        await v.page.evaluate(() => (document.querySelector(".uv-body").dataset.kept = "1"));
+        await v.page.evaluate(() => window.__tell("roles_members_changed", { account: "tradeunion" }));
+        await v.page.waitForTimeout(500);
+        is(await v.page.locator('input[name="union"]').inputValue(), "trade", "what was being typed");
+        is(await v.page.locator(".uv-body").getAttribute("data-kept"), "1", "the start page under typing was left alone");
+        await v.page.locator('input[name="union"]').fill("");
+        await v.page.evaluate(() => window.__tell("roles_members_changed", { account: "tradeunion" }));
+        await v.page.waitForFunction(() => document.querySelector(".uv-body") && !document.querySelector(".uv-body").dataset.kept, null, { timeout: 5000 });
+        } finally {
+            // (The model is put back whatever happened: the steps after this one read it.)
+            erin.votes = 16;
+        }
     });
 
     await step(`${look}: in a role a send that became a proposal is said calmly as waiting, never as done or as refused, and nothing on the page moves`, async () => {
