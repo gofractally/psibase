@@ -2259,10 +2259,21 @@ TEST_CASE("x-proxy: a chain host routed through it is held to whether visitors m
                      {}, "x-http.psibase.io")
                   .status == HttpStatus::ok);
    };
-   // The node's admin routes the app's host through x-proxy
-   REQUIRE(f.send("POST", "/register_server", R"({"service":"accounts","server":"x-proxy"})", {},
-                  "x-http.psibase.io")
-               .status == HttpStatus::ok);
+   // The node's admin installs x-proxy (it is not one of a node's first
+   // services) and routes the app's host through it
+   {
+      auto code  = readWholeFile("XProxy.wasm");
+      auto reply = f.t.http(HttpRequest{.host        = "x-admin.psibase.io",
+                                        .method      = "PUT",
+                                        .target      = "/services/x-proxy",
+                                        .contentType = "application/wasm",
+                                        .body        = std::move(code)});
+      REQUIRE(reply.status == HttpStatus::ok);
+   }
+   for (std::string row : {R"({"service":"x-proxy","server":"x-proxy"})",
+                           R"({"service":"accounts","server":"x-proxy"})"})
+      REQUIRE(f.send("POST", "/register_server", row, {}, "x-http.psibase.io").status ==
+              HttpStatus::ok);
    gate(false);
    CHECK(visitor().first == HttpStatus::ok);
    gate(true);
@@ -2308,8 +2319,11 @@ TEST_CASE("forwarded headers: a proxy on the node's UNIX socket is believed abou
       // https sent on to an http address.)
       CHECK(location(f.send("GET", "/", "", {remote, {"X-Forwarded-Proto", "https"}}, host)) ==
             "https://x-admin.psibase.io/");
-      CHECK(location(f.send("GET", "/", "", {remote, {"X-Forwarded-Proto", "http"}}, host)) ==
-            "http://x-admin.psibase.io/");
+      // ... and one who came without TLS is sent to the same address with
+      // it, before anything else (the node's https rule)
+      auto plain = f.send("GET", "/", "", {remote, {"X-Forwarded-Proto", "http"}}, host);
+      CHECK(plain.status == HttpStatus::permanentRedirect);
+      CHECK(location(plain) == "https://" + host + "/");
    }
 }
 
