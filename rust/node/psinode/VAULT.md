@@ -27,9 +27,16 @@ node (c-a6, selah) build against. What is still open is in section 13.
   must be presented to an outside party may be handed to the one service
   that owns it; an existing producer key is imported once.
 
-Where things stand today, on both nodes: the passkey gates the admin login
-only (#2395). Block-signing keys are written to `<db>/config` in the clear
-or live on a PKCS #11 token. x-signup keeps provider secrets in the clear.
+Where things stand today, on the Rust node (2026-12-14): the node's keys
+are the vault's. A node made at the admin page (Create) has no key in
+`<db>/config`: its identity, its producer account's key and its
+block-signing key are vault keys, usable only while the vault is unlocked.
+The `--key` option and PKCS #11 tokens still exist (the test harnesses
+start nodes with `--key`). x-signup keeps no provider secret: a provider's
+client secret is a vault secret `x-signup.<provider>`, set at the admin
+page with a touch, read by x-signup each time it is used, and never in its
+configuration. What still carries such a secret in the clear, and the
+direction after the demo chain, is gofractally/psibase#2541.
 
 ## 1. One vault, two homes
 
