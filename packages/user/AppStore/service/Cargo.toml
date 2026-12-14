@@ -34,8 +34,9 @@ postinstall = [
     { sender = "appstore", service = "http", method = "setPublic", data = { isPublic = true } },
     # What everybody has without adding it: the network's basics. Kept only
     # where no list was ever set, so installing the package again leaves the
-    # network's own list as it is.
-    { sender = "appstore", service = "appstore", method = "initPreAdded", data = { apps = ["tokens", "ipfs", "appstore", "profiles", "vserver", "contacts"] } },
+    # network's own list as it is. (`favor`: sign-up records a favor for
+    # every new person, so everybody has the app that shows it.)
+    { sender = "appstore", service = "appstore", method = "initPreAdded", data = { apps = ["tokens", "ipfs", "appstore", "profiles", "vserver", "contacts", "favor"] } },
     # The events of an account's own changes to its apps, found by the
     # account (column 1; 0 is the audience): `myAppsStamp` reads the newest
     # of each (query-service/src/lib.rs).
