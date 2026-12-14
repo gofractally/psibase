@@ -133,6 +133,7 @@ const writeStory = (ended) => {
 <p style="margin:0 0 10px"><b>3. Two steps away.</b> Alice goes through larimerllc into tradeunion and changes the union's profile. The union asks for a motion's title, larimerllc asks why, and what Alice signs is one proposal at larimerllc to move that motion. Bob approves; Dave votes and sends; the union has the name Alice typed. Last, the union's own page opened three deep is larimerllc's page: its 12 votes, Alice's name nowhere on it.</p>
 <p style="margin:0 0 10px"><b>4. A company among the approvers of another.</b> <b>lholdings</b> needs both of its approvers: Carol, and the company larimerllc. Carol proposes its name; larimerllc's approval is itself something larimerllc decides, so it becomes a proposal at larimerllc, which Bob approves; then lholdings has its two approvals and Carol sends it. <i>Not in the browser yet:</i> Alice cannot enter lholdings through larimerllc, another account of the same kind, for the same reason as the Wallet (the node still answers a page as the person); her proposal at larimerllc is made from the command line here.</p>
 <p style="margin:0 0 16px"><b>5. The people change.</b> Bob and Carol take Alice out of larimerllc, and later put her back. Bob has the account's People page open the whole time and touches nothing: the list follows by itself, because the account's service tells every open page when its people change. Alice is acting as larimerllc with the Profile form open when she is taken out: she presses nothing, and her screen says "You are no longer acting as larimerllc. You are now yourself, alice." and waits for her OK. The union does the same when its votes change: Erin's open union page shows her new votes and the new total by itself.</p>
+<p style="margin:0 0 16px"><b>6. Making an account public.</b> A public account is one anyone signed in can look into: everything a member with View sees, in every app. Bob turns the switch on for larimerllc and the page says so at once, and again when he presses Save, before anything is proposed; he cancels. When it is proposed all the same, Alice reads the same words on the proposal she is asked to approve. It is withdrawn: no account of the demo is public.</p>
 <div style="border:2px solid #8a5a00;border-radius:10px;padding:10px 16px;margin:0 0 16px;background:#fff8e6">
 <b>Not real yet</b>
 <ul style="margin:6px 0 0;padding-left:20px">
@@ -890,6 +891,60 @@ try {
         check(/5 members · 60 votes · a motion passes at 31/.test(line), `the page's rule line: ${line}`);
         check((await unionPage.evaluate(() => window.__sinceLoad)) === 1, "the page was loaded again");
         return `motion ${id}: erin 16 again, 60 votes; erin's page, still not loaded again, says "${line}"`;
+    });
+
+    // ---------------------------------------------------------------- part 8: making an account public
+    // Public = anyone signed in sees everything a member with View sees, in every app. The page says so where the
+    // switch is, before anything is proposed, and auth-multi's plugin says so to whoever is asked to approve.
+    // No account of the demo is public; nothing here leaves one public.
+    const MEANS = "Anyone signed in can see everything a member with View sees, in every app: balances, files, messages. It is meant for an audit. Whoever looks pays for their own reading.";
+    await step(bob, "bob-public-warned", "bob turns larimerllc's Public switch on: the page says what that opens before anything is saved; he cancels", "page", async () => {
+        const before = (await open()).length;
+        await homeAsSelf(bob);
+        await bob.page.goto(`${HOME}/@auth-multi/#/larimerllc/people`);
+        const f = await frame(bob, "auth-multi", async (f) => (await f.locator('button[role="switch"][aria-label="Public"]').count()) > 0, "larimerllc's People, with the Public switch");
+        const toggle = f.locator('button[role="switch"][aria-label="Public"]');
+        check((await toggle.getAttribute("aria-checked")) === "false", "larimerllc is public already");
+        check((await f.locator("[data-public-warning]").count()) === 0, "a warning is up before the switch was touched");
+        await toggle.click();
+        const warned = await text(f.locator("[data-public-warning]"));
+        check(warned.includes("This makes larimerllc public.") && warned.includes(MEANS), `under the switch: "${warned}"`);
+        await f.click('[data-do="save"]');
+        const confirm = await text(f.locator("[data-preview]"));
+        check(/becomes public/.test(confirm) && confirm.includes(MEANS), `Save's confirmation: "${confirm}"`);
+        await bob.page.screenshot({ path: `${BOARD}/social-rolesdemo-public-warned.png` }).catch(() => {});
+        await f.locator(".acts button", { hasText: "Cancel" }).click();
+        // (Cancel reads the account again and draws it as it is.)
+        await until("the page as it was, after Cancel", () => f.locator("[data-public-warning], [data-preview]").count(), (n) => n === 0, 20000);
+        check((await f.locator('button[role="switch"][aria-label="Public"]').getAttribute("aria-checked")) === "false", "cancelled, and the switch is still on");
+        check((await open()).length === before, "cancelling proposed something");
+        return `under the switch: "${warned}" Nothing was proposed: larimerllc has ${before} open proposals, as before.`;
+    });
+    await step(alice, "alice-asked-public", "bob proposes it from the terminal; alice, asked to approve, reads the same words on the proposal; bob withdraws it", "page", async () => {
+        const id = Number(execFileSync(`${DEMO}/clpsi.sh`, ["bob", "call", "auth-multi", "propose_set_record", JSON.stringify({ account: "larimerllc", members: ["alice", "bob", "carol"].map(member), needed: 2, control: 2, public: true, lifetime: 604800, reason: "The auditors start on Monday" })], { encoding: "utf8" }).trim().split("\n").pop());
+        check(Number.isInteger(id) && id > 0, `the proposal's number: ${id}`);
+        let said;
+        try {
+            await homeAsSelf(alice);
+            const f = await waitingPage(alice, id);
+            said = await text(f.locator("[data-caution]").first());
+            check(said.includes("larimerllc would be public.") && said.includes(MEANS), `the proposal's caution: "${said}"`);
+        } finally {
+            execFileSync(`${DEMO}/clpsi.sh`, ["bob", "call", "auth-multi", "withdraw", JSON.stringify({ id })], { encoding: "utf8" });
+        }
+        const record = asPerson("bob", "auth-multi", "record", { account: "larimerllc" });
+        check(record.public === false, `larimerllc's record says public: ${record.public}`);
+        check(!(await open()).some((p) => p.id === id), `proposal ${id} is still open after bob withdrew it`);
+        return `proposal ${id} (proposed by bob from the terminal, withdrawn by him after): alice's page says "${said}" larimerllc is not public.`;
+    });
+    await step(erin, "erin-menu-not-public", "no account of the demo is public: erin's menu says nothing of the kind about tradeunion", "page", async () => {
+        await homeAsSelf(erin);
+        await erin.page.click("#me");
+        const row = erin.page.locator('[data-role-enter="tradeunion"]');
+        await row.waitFor({ state: "visible", timeout: T });
+        const words = await text(row);
+        check(!/public/i.test(words), `the menu's row says: ${words}`);
+        return `the menu's row: "${words}"`;
     });
     ended = `Walked ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC: all ${told.length} steps passed`;
 } catch (e) {
