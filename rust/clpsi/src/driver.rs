@@ -702,7 +702,8 @@ fn push_after(floor: u32, told_of: u32, session: bool) -> Option<u32> {
 
 /// How long an app's next subscription is held back after `failures` of
 /// its subscriptions in a row came to nothing (the node refused the query,
-/// or the plugin let go of the answer at once: it could not read it): 3 s,
+/// the answer could not be read with what the query was compiled with, or
+/// the plugin let go of the answer at once: it could not read it): 3 s,
 /// then twice as long each time, at most a minute. The schedule is the
 /// host's, for every plugin; a plugin asks again at once and never spins.
 pub fn retry_after(failures: u32) -> Duration {
@@ -1113,6 +1114,11 @@ pub struct Driver {
     /// subscriptions of that service are sent with a query its service
     /// does not answer.
     break_queries: HashMap<String, u32>,
+    /// For tests (`CLPSI_BREAK_QUERY=<service>:<n>:compiled`): the answer
+    /// to such a query is still read with what the plugin's own query was
+    /// compiled with, which cannot read it (as a service answers that has
+    /// other definitions than the schema held).
+    break_compiled: bool,
     pub connection: Connection,
     pub head: Option<Head>,
     tables: HashMap<String, Tables>,
@@ -1416,11 +1422,13 @@ impl Driver {
             break_queries: std::env::var("CLPSI_BREAK_QUERY")
                 .ok()
                 .and_then(|text| {
-                    text.split_once(':')
-                        .and_then(|(app, n)| Some((app.to_string(), n.parse().ok()?)))
+                    let mut parts = text.split(':');
+                    Some((parts.next()?.to_string(), parts.next()?.parse().ok()?))
                 })
                 .into_iter()
                 .collect(),
+            break_compiled: std::env::var("CLPSI_BREAK_QUERY")
+                .map_or(false, |text| text.ends_with(":compiled")),
             // Nothing is subscribed to yet: the event socket says
             // `Connecting` itself when the first subscription opens it.
             connection: Connection::Quiet,
@@ -2032,6 +2040,12 @@ impl Driver {
                         let app = entry.app.clone();
                         self.subs.remove(&sub);
                         self.node.doors.forget(&app);
+                        // IT CAME TO NOTHING, as a refusal does: the plugin's
+                        // next subscription is held back on the host's
+                        // schedule (3 s, then twice as long), so a service
+                        // that goes on answering what cannot be read is not
+                        // asked as fast as its plugin asks again.
+                        self.sub_failed(&app);
                         if let Some(socket) = &self.socket {
                             let _ = socket.send(events::Command::Unsubscribe { sub });
                         }
@@ -2414,6 +2428,18 @@ impl Driver {
                         compiled,
                     },
                 );
+                // (For tests: a query swapped for one the service does not have goes as text, and its answer is the
+                // service's own, read by the plugin, not by what the plugin's query was compiled with.)
+                if !self.break_compiled
+                    && self
+                        .break_queries
+                        .get(&call.app)
+                        .map_or(false, |left| *left > 0)
+                {
+                    if let Some(entry) = self.subs.get_mut(&sub) {
+                        entry.compiled = None;
+                    }
+                }
                 let command = subscription(
                     sub,
                     &call.app,
@@ -2641,7 +2667,8 @@ impl Driver {
             // (it started after the sign-in that handed them over) says
             // so, and the plugin is told to sign in through the browser
             // again: no passphrase brings them back.
-            // (`app_pub`, `app_xpub`: the app's own keys. This terminal's vault cannot say them yet, and says so.)
+            // (`app_pub`, `app_xpub`: the PUBLIC key of one of the app's own keys, from the master the vault
+            // process was handed with the roots.)
             // (`app_publish`: this terminal publishes nothing; the browser does, with the user's next transaction there.)
             "app_publish" => {
                 self.broker.host_reply(
@@ -2657,11 +2684,21 @@ impl Driver {
                     .map_err(|why| anyhow!("{}", failure(kind::HOST, why)))?;
                 let of_the_vault =
                     crate::appkeys::asked_of_the_vault(&asked).map_err(|why| anyhow!("{why}"))?;
-                let said = self.vault.app_keys(&asked.user, asked.sign, &of_the_vault);
-                let answer = said
-                    .map_err(|error| crate::appkeys::refusal(&asked.user, &format!("{error:#}")))
-                    .and_then(|said| crate::appkeys::answer(&asked, said))
-                    .map_err(|why| anyhow!("{why}"))?;
+                let refused = |error: anyhow::Error| {
+                    crate::appkeys::refusal(&asked.user, &format!("{error:#}"))
+                };
+                let answer = if asked.public {
+                    self.vault
+                        .app_public(&asked.user, &of_the_vault)
+                        .map_err(refused)
+                        .and_then(|said| crate::appkeys::public_answer(&asked, said))
+                } else {
+                    self.vault
+                        .app_keys(&asked.user, asked.sign, &of_the_vault)
+                        .map_err(refused)
+                        .and_then(|said| crate::appkeys::answer(&asked, said))
+                }
+                .map_err(|why| anyhow!("{why}"))?;
                 self.broker.host_reply(id, OK, answer);
             }
             // A REQUEST TO A HOST OUTSIDE THE NETWORK ([`crate::outside`];

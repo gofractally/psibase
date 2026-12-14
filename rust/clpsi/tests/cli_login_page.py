@@ -5,6 +5,8 @@ for clpsi's tests. (doc/src/specifications/app-architecture/client-plugins.md,
 "Signing in to the terminal client through the browser".)
 
     cli_login_page.py <link> --account alice --key <WIF or PEM text, or a file> --chain <chain id>
+        [--code <code>]      the code the person typed: unless it is this link's for this account,
+                             nothing is sealed (exit 3), as on the page
         [--key-type secp256k1] [--expires <seconds from now, default 300>]
         [--paste]            print the sealed record (what a user would paste) instead of posting it
         [--nonce <n>]        post with another nonce than the link's
@@ -13,10 +15,11 @@ for clpsi's tests. (doc/src/specifications/app-architecture/client-plugins.md,
     cli_login_page.py --rfc      check this file's HPKE against RFC 9180's own vectors (Appendix A.3.1)
     cli_login_page.py --vector   print the specification's test vector (cli-login-vector.txt)
 
-It prints the code the page would compare with what the user typed, then the
-answer of the terminal's listener (status and page), or the sealed record.
+It prints the code the page works out from the link and the account (the page
+itself never shows it: the person types the terminal's), then the answer of
+the terminal's listener (status and page), or the sealed record.
 
-As a module: parse_link, code_of, seal_record, post.
+As a module: parse_link, code_of, seal_record, post, ROOTS.
 """
 import base64
 import hashlib
@@ -30,8 +33,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-LABEL = b'psibase cli-login v1'
-ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'
+LABEL = b'psibase cli-login v2'
+ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'
 
 
 def b64(data):
@@ -293,28 +296,43 @@ def rfc_9180_a_3_1():
 
 # ---- the page --------------------------------------------------------------
 def parse_link(link):
-    """The one-time public key (65 bytes), the port and the nonce (bytes) of a link's fragment."""
+    """The one-time public key (65 bytes), the port, the nonce (bytes) and the machine's name of a link's fragment."""
     fragment = dict(pair.split('=', 1) for pair in link.split('#', 1)[1].split('&'))
-    if fragment.get('v') != '1':
+    if fragment.get('v') != '2':
         raise ValueError('a link of another version')
+    if sorted(fragment) != ['k', 'm', 'n', 'p', 'v']:
+        raise ValueError('not a link a terminal writes')
+    machine = fragment['m']
+    if not 1 <= len(machine) <= 63 or any(not (c.isascii() and (c.isalnum() or c in '.-')) for c in machine):
+        raise ValueError('not a machine name a terminal writes')
     port = int(fragment['p'])
     if not 1024 <= port <= 65535:
         raise ValueError('the port is not one a terminal listens on')
     public = unb64(fragment['k'])
     decode(public)
-    return public, port, unb64(fragment['n'])
+    return public, port, unb64(fragment['n']), machine
 
 
-def code_of(public, nonce, port):
-    """What the user reads off the terminal: a checksum of the link."""
-    bits = int.from_bytes(hashlib.sha256(LABEL + public + nonce + struct.pack('>H', port)).digest()[:5], 'big')
-    text = ''.join(ALPHABET[(bits >> (35 - 5 * i)) & 31] for i in range(8))
-    return text[:4] + '-' + text[4:]
+def code_of(public, nonce, port, machine, account):
+    """What the user reads off the terminal and types into the page: of the link and of the account."""
+    def named(name):
+        return bytes([len(name)]) + name.encode()
+    data = LABEL + public + nonce + struct.pack('>H', port) + named(machine) + named(account)
+    number = int.from_bytes(hashlib.sha256(data).digest()[:8], 'big') % 31 ** 12
+    text = ''.join(ALPHABET[number // 31 ** (11 - i) % 31] for i in range(12))
+    return text[:4] + '-' + text[4:8] + '-' + text[8:]
 
 
-def seal_record(public, nonce, chain, account, key_type, private_key, expires, ephemeral=None):
+# Key roots for a stand-in account: two private keys of the curve with a chain code each, and a master.
+# (No passkey made them; a terminal takes them as it takes the page's.)
+ROOTS = {'enc': '01' * 32 + 'a1' * 32, 'sig': '02' * 32 + 'a2' * 32, 'master': '03' * 32}
+
+
+def seal_record(public, nonce, chain, account, key_type, private_key, expires, ephemeral=None, roots=ROOTS, v=2):
     """The sealed record, base64url: what is posted as `b`, or pasted."""
-    record = {'v': 1, 'chain': chain, 'account': account, 'keyType': key_type, 'privateKey': private_key, 'expires': expires}
+    record = {'v': v, 'chain': chain, 'account': account, 'keyType': key_type, 'privateKey': private_key, 'expires': expires}
+    if roots is not None:
+        record['roots'] = roots
     plaintext = json.dumps(record, separators=(',', ':')).encode()
     return b64(hpke_seal(public, LABEL + nonce, plaintext, ephemeral))
 
@@ -335,9 +353,10 @@ def post(port, sealed, nonce):
 def vector():
     """The test vector of the specification, as the lines of cli-login-vector.txt."""
     recipient, ephemeral = int('11' * 32, 16), int('22' * 32, 16)
-    public, nonce, port = encode(mul(recipient, G)), bytes(range(16)), 49152
-    plaintext = ('{"v":1,"chain":"c0ffee","account":"alice","keyType":"secp256k1",'
-                 '"privateKey":"KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn","expires":2000000000}').encode()
+    public, nonce, port, machine, account = encode(mul(recipient, G)), bytes(range(16)), 49152, 'laptop.local', 'alice'
+    plaintext = ('{"v":2,"chain":"c0ffee","account":"alice","keyType":"secp256k1",'
+                 '"privateKey":"KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn","expires":2000000000,'
+                 '"roots":{"enc":"%s","sig":"%s","master":"%s"}}' % ('aa' * 64, 'bb' * 64, 'cc' * 32)).encode()
     sealed = hpke_seal(public, LABEL + nonce, plaintext, ephemeral)
     assert hpke_open(recipient, LABEL + nonce, sealed) == plaintext
     return [
@@ -348,7 +367,9 @@ def vector():
         'nonce ' + nonce.hex(),
         'n ' + b64(nonce),
         'port %d' % port,
-        'code ' + code_of(public, nonce, port),
+        'machine ' + machine,
+        'account ' + account,
+        'code ' + code_of(public, nonce, port, machine, account),
         'info ' + (LABEL + nonce).hex(),
         'ephemeral-private-key ' + '22' * 32,
         'plaintext ' + plaintext.decode(),
@@ -369,8 +390,13 @@ def main():
 
     def option(name, default=None):
         return args[args.index(name) + 1] if name in args else default
-    public, port, nonce = parse_link(args[0])
-    print('code', code_of(public, nonce, port))
+    public, port, nonce, machine = parse_link(args[0])
+    print('machine', machine)
+    print('code', code_of(public, nonce, port, machine, option('--account')))
+    if '--code' in args and option('--code').replace('-', '').replace(' ', '').upper() != code_of(
+            public, nonce, port, machine, option('--account')).replace('-', ''):
+        print('refused: that is not the code of the terminal this link is from, for this account')
+        sys.exit(3)
     key = option('--key')
     if os.path.exists(key):
         key = open(key).read().strip()

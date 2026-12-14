@@ -1,10 +1,12 @@
 // Signing a terminal in, on the vault's origin (gofractally/psibase#2334).
 //
 // A terminal client (`clpsi`) that wants to act as an account shows a link
-// to this page; the account's holder names the account here, approves with
-// its passkey, and the account's SIGNING key (never its owner key) is
-// handed to that terminal, sealed for it alone; and with it the account's
-// KEY ROOTS (terminal-roots.ts), so that its apps work there. The contract with the
+// to this page and a CODE; the account's holder names the account here,
+// TYPES THE TERMINAL'S CODE, approves with its passkey, and the account's
+// SIGNING key (never its owner key) is handed to that terminal, sealed for
+// it alone; and with it the account's KEY ROOTS AND ITS APP-KEYS MASTER
+// (terminal-roots.ts), so that its apps work there: what reads everything
+// sealed to the account, which nothing takes back. The contract with the
 // terminal, and what this does and does not defend against, is the section
 // "Signing in to the terminal client through the browser" of
 // doc/src/specifications/app-architecture/client-plugins.md.
@@ -13,9 +15,18 @@
 // key (keystore.ts), put there when the account was signed in on this
 // browser, and no other origin can have it. What this page holds to:
 //
-// - Nothing a person reads comes from the address. The link's fragment
-//   supplies the terminal's one-time public key, its port and a nonce
-//   (cli-login-link.ts), and that is all: the account is typed here.
+// - THE APPROVAL IS BOUND TO THE TERMINAL THE PERSON IS LOOKING AT. The
+//   link's fragment supplies the terminal's one-time public key, its port
+//   and a nonce (cli-login-link.ts); the account is typed here; and before
+//   the passkey is asked for, the person types the code that terminal
+//   shows, which is made of that key and the account. A link that another
+//   page, a message or another program made carries another key and has
+//   another code: its page takes no code the person's terminal shows, and
+//   hands nothing over. The code is typed, never shown here to be compared.
+// - One thing a person reads comes from the address: the name the terminal
+//   says its machine has, shown AS THE TERMINAL'S OWN WORD.
+// - It does nothing inside another page, and nothing for a page that
+//   opened it: the form is not there to press.
 // - The key handed over is the one the CHAIN names for the account now.
 //   The account's record (its state, its keys and their sequence numbers)
 //   is read through the vault's own host (chain-record.ts: the vault's
@@ -38,9 +49,9 @@
 //   this page never learns whether the record arrived.
 // - The same text can be pasted into the terminal instead. That is the one
 //   way a stranger could be handed the key (he starts a sign-in on HIS
-//   terminal and talks somebody into sending him the text), so it is
-//   offered only after the delivery was tried, only for the code the
-//   terminal shows, and behind a warning that says so.
+//   terminal and talks somebody into typing HIS code and sending him the
+//   text), so it is offered only after the delivery was tried, and behind
+//   a warning that says what the text gives away.
 import { accountNumber, bytesToHex, ownerSecret, publicKeyHex, vaultSecretOf } from "../passkey/account-keys";
 import { looksLikeWif, wifDecode, wifEncode } from "../passkey/common-lib";
 import { accountOfUserId } from "../passkey/labels";
@@ -51,7 +62,7 @@ import * as store from "../store";
 
 void store.markOwnPage();
 import { type ChainRecord, NotSignedIn, readRecord, sameKey } from "./chain-record";
-import { type TerminalLink, codeOf, deliveryUrl, parseLink, recordText, sameCode, sealRecord } from "./cli-login-link";
+import { NotTheTerminalsCode, type TerminalLink, VERSION, deliveryUrl, isTheTerminalsCode, otherVersion, parseLink, sealForTerminal } from "./cli-login-link";
 import { rootsForTerminal } from "./terminal-roots";
 
 /**
@@ -66,6 +77,14 @@ const LIFETIME_S = 300;
 const ACCOUNT_NAME = /^[a-z][a-z0-9-]{0,9}$/;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+
+/** WHAT THE TERMINAL IS GIVEN, in the same words wherever this page says it. */
+const whatItGets = (who: string) =>
+    `act as ${who} until you replace the account's signing key. It will also be able to read everything sealed to ${who} on this network, in every app, including apps you have not opened yet: what was sealed before today and what is sealed later. Replacing the signing key does not take that back. There is no way yet to take this back.`;
+
+/** What is said when the code typed is not the code of the link's terminal for the account. */
+const notTheCode = (who: string) =>
+    `That is not the code of the terminal this link is from, for ${who}. Look at the terminal you started: it shows its code under the link, for the account you told it. If its code is a different one, this link was not made by your terminal: close this page. Nothing was handed over.`;
 
 const root = rootHost();
 const rootName = root.replace(/:\d+$/, "");
@@ -190,7 +209,7 @@ class Refused extends Error {
  * `Refused` with the reason, in words, when this vault cannot hand it
  * over, and leaves no key behind either way.
  */
-const sealFor = async (link: TerminalLink, name: string): Promise<Approved> => {
+const sealFor = async (link: TerminalLink, name: string, code: string): Promise<Approved> => {
     working("Checking this vault");
     const chain = bytesToHex(await fetchChainId());
     // What this browser knows without asking anyone: whether it has a vault
@@ -223,7 +242,7 @@ const sealFor = async (link: TerminalLink, name: string): Promise<Approved> => {
 
     asking = name;
     passwordWasUsed = false;
-    working("Confirm with your passkey", `Handing the signing key of ${name}, and its keys in your apps, to a terminal on this computer.`);
+    working("Confirm with your passkey", `Handing the signing key of ${name}, and what reads everything sealed to ${name} in every app, to the terminal whose code you typed. There is no way yet to take the reading back.`);
     let unlocked: Unlocked | undefined;
     let secret: Uint8Array | undefined;
     try {
@@ -245,16 +264,17 @@ const sealFor = async (link: TerminalLink, name: string): Promise<Approved> => {
         const p = vaultSecretOf(unlocked.chainId, unlocked.root, accountNumber(name));
         let b: string;
         try {
-            b = await sealRecord(
-                link,
-                recordText({
-                    chain,
-                    account: name,
-                    privateKey: wifEncode(secret),
-                    expires,
-                    roots: rootsForTerminal(p, unlocked.chainId, name),
-                }),
-            );
+            // Sealed for the terminal whose code was typed, and for no other (cli-login-link.ts).
+            b = await sealForTerminal(link, code, {
+                chain,
+                account: name,
+                privateKey: wifEncode(secret),
+                expires,
+                roots: rootsForTerminal(p, unlocked.chainId, name),
+            });
+        } catch (e) {
+            if (e instanceof NotTheTerminalsCode) throw new Refused(notTheCode(name));
+            throw e;
         } finally {
             p.fill(0);
         }
@@ -363,11 +383,11 @@ const showSend = (sent: boolean) => {
     const account = approved?.account ?? "";
     $("send-title").textContent = sent ? "Look at your terminal" : "Approved. One more step";
     $("send-text").textContent = sent
-        ? `A new tab was opened to tell your terminal. If the terminal now says it is signed in as ${account}, you can close this page. It can then act as ${account} until you replace the account's signing key ("Sign out other devices" in the account's settings). It also holds ${account}'s keys in your apps, which that does not take back: it can still read what apps sealed for ${account}.`
+        ? `A new tab was opened to tell your terminal. If the terminal now says it is signed in as ${account}, you can close this page. It can then ${whatItGets(account)} ("Sign out other devices" in the account's settings replaces the signing key.)`
         : `Press the button to tell your terminal. A new tab opens and speaks to the terminal on this computer.`;
     $("cl-send").hidden = sent;
     $("send-again").hidden = !sent;
-    $("code-part").hidden = !sent;
+    $("paste-part").hidden = !sent;
     show("send");
 };
 
@@ -392,8 +412,7 @@ const wire = (link: TerminalLink) => {
     const what = () => {
         const typed = name.value.trim().toLowerCase();
         const who = ACCOUNT_NAME.test(typed) ? typed : "this account";
-        $("cl-what").textContent =
-            `A program on this computer will be able to act as ${who} until you replace the account's signing key, and to read what your apps sealed for ${who}, which replacing that key does not take back.`;
+        $("cl-what").textContent = `The terminal whose code you type will be able to ${whatItGets(who)} It does not get your wallets or your apps' settings.`;
     };
     name.addEventListener("input", what);
     what();
@@ -408,9 +427,16 @@ const wire = (link: TerminalLink) => {
             name.focus();
             return;
         }
+        // THE TERMINAL'S CODE, before anything else is done and before the passkey is asked for.
+        const code = $<HTMLInputElement>("cl-code").value;
+        if (!(await isTheTerminalsCode(link, typed, code))) {
+            notice(code.trim() ? notTheCode(typed) : `Type the code your terminal shows for ${typed}. It shows it under the link, after you told it the account.`);
+            $("cl-code").focus();
+            return;
+        }
         busy = true;
         try {
-            approved = await sealFor(link, typed);
+            approved = await sealFor(link, typed, code);
         } catch (err) {
             show("start");
             if (err instanceof Cancelled) {
@@ -448,26 +474,15 @@ const wire = (link: TerminalLink) => {
     $("cl-send").addEventListener("click", send);
     $("cl-send-again").addEventListener("click", send);
 
-    // The text to paste, for a terminal the new tab could not reach. Only
-    // for the code that terminal shows: a checksum of this page's own link,
-    // so a slip of the fingers and a link that was changed on the way both
-    // end here.
-    $("code-form").addEventListener("submit", async (e) => {
-        e.preventDefault();
+    // The text to paste, for a terminal the new tab could not reach. (The
+    // terminal's code was typed before the passkey was asked for.)
+    $("cl-paste").addEventListener("click", () => {
         if (!approved) return;
-        const said = $("code-notice");
-        if (!sameCode($<HTMLInputElement>("cl-code").value, await codeOf(link))) {
-            said.textContent =
-                "That is not the code of this link. Compare it with the one your terminal shows. If it still differs, this is not the link your terminal made: close this page and start again in the terminal.";
-            said.hidden = false;
-            return;
-        }
-        said.hidden = true;
         const account = approved.account;
         const warning = $("paste-warning");
         warning.textContent = "";
         const lead = document.createElement("strong");
-        lead.textContent = `This text lets whoever has it act as ${account} until its key is replaced.`;
+        lead.textContent = `This text lets whoever has it act as ${account} until its signing key is replaced, and read everything sealed to ${account}, in every app, which cannot be taken back.`;
         warning.append(
             lead,
             " Paste it only into the terminal that showed you the code. Anybody who asks you to send it to them is trying to take the account. If a website, a message or a person gave you the link or the code, stop: only a terminal you started yourself shows them.",
@@ -524,9 +539,27 @@ const start = async () => {
         bad("Open this page in a tab of its own", "Signing a terminal in is not done inside another page.");
         return;
     }
+    // Nor for a page that opened this one and still holds it: a terminal's
+    // link is opened by the person (or by the terminal, through the
+    // system), never by a page. (A page can open this one without leaving
+    // that trace; what stops it then is the terminal's code, which it does
+    // not have for a key of its own.)
+    if (window.opener) {
+        bad(
+            "Open the link from your terminal yourself",
+            "Another page opened this one. Signing a terminal in starts from the link your terminal shows: copy it from the terminal into the address bar of a new tab. If you did not start a terminal, close this page.",
+        );
+        return;
+    }
     const link = await parseLink(window.location.hash);
     if (!link) {
-        if (window.location.hash.length > 1) {
+        const other = otherVersion(window.location.hash);
+        if (other) {
+            bad(
+                "The terminal and this page are of different versions",
+                `This link was made by a clpsi that speaks version ${other} of the sign-in, and this page speaks version ${VERSION}. Update the older one (clpsi, or the network's node). Nothing was handed over.`,
+            );
+        } else if (window.location.hash.length > 1) {
             bad(
                 "This is not a terminal's link",
                 "The link is incomplete or was changed on the way. Start the sign-in again in your terminal and open the link it shows. If the link came from anywhere else, close this page.",
@@ -556,7 +589,11 @@ const start = async () => {
     window.addEventListener("pageshow", (e) => {
         if (e.persisted) window.location.reload();
     });
+    // The one thing shown that came with the link, as what it is.
+    $("cl-machine").textContent = `The terminal that made this link says its computer is named "${link.machine}". That is the terminal's own word: this page cannot check it.`;
     wire(link);
+    // (The form can be pressed only from here: not inside another page, not for a page that opened this one.)
+    $<HTMLButtonElement>("cl-approve").disabled = false;
     show("start");
     $("cl-name").focus();
 };

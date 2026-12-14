@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { type AutoFill, type AutoFillRead, type Claims, type ConsentStores, FUEL_MEMO, type OwnKeys, checkHostTransaction, checkSubmit, denied, publicationSuffix, publicationSuffixOf, readAutoFill, sameActions, wholeUnits } from "./consent";
 import { fromHex } from "./host";
 import fixture from "./transaction.fixture.json";
-import { AUTO_FILL_KEY, AUTO_FILL_TABLE, KEY_EXTENDED, KEY_PLAIN, NO_ARGUMENTS, type Transfer, accountNumber, autoFillRowOf, actionsOf, packPublishAccount, packPublishAppKey, packSetAppPath, packTransaction, packTransfer, setAppPathOf } from "./transaction";
+import { AUTO_FILL_KEY, AUTO_FILL_TABLE, KEY_EXTENDED, KEY_PLAIN, NO_ARGUMENTS, type Transfer, accountNumber, autoFillRowOf, actionsOf, packSetRoots, packPublishAccount, packPublishAppKey, packSetAppPath, packTransaction, packTransfer, setAppPathOf } from "./transaction";
 import { memoryVouches } from "./vouches";
 
 const n = (name: string) => accountNumber(name)!;
@@ -38,14 +38,23 @@ const madeKey = (length: number, lead: number, ...of: string[]) => Uint8Array.fr
 const firstContactOf = (user: string) => madeKey(65, 3, "first", user);
 const plainOf = (user: string, app: string, label = "enc") => madeKey(33, 2, "plain", user, app, label);
 const extendedOf = (user: string, app: string, label = "enc") => madeKey(65, 2, "extended", user, app, label);
-const vaultKeys = (user: string, app: string): OwnKeys => ({ firstContact: toHex(firstContactOf(user)), plain: toHex(plainOf(user, app)), extended: toHex(extendedOf(user, app)) });
+/** The account's two older key roots as the vault says them (65 bytes each, two different ones). */
+const rootsOf = (user: string) => ({ enc: madeKey(65, 2, "enc root", user), sig: madeKey(65, 3, "sig root", user) });
+const vaultKeys = (user: string, app: string): OwnKeys => ({
+    firstContact: toHex(firstContactOf(user)),
+    plain: toHex(plainOf(user, app)),
+    extended: toHex(extendedOf(user, app)),
+    roots: { enc: toHex(rootsOf(user).enc), sig: toHex(rootsOf(user).sig) },
+});
 // The arguments as key-roots' own test packs them in Rust (packages/user/KeyRoots/service/src/app_key_tests.rs,
 // `the_publish_actions_arguments_are_these_bytes`): a first-contact key of 65 bytes 0x11; for the app `shop`, a plain
 // key of 33 bytes 0x22 and an extended one of 65 bytes 0x33.
 const PACKED_ACCOUNT = `050000000205000000${"11".repeat(65)}`;
 const PACKED_PLAIN = `0d000000001ebe0e3f85180d010d000000${"22".repeat(33)}`;
 const PACKED_EXTENDED = `0d000000001ebe0e3f85180d020d000000${"33".repeat(65)}`;
-/** The two actions the host adds: the account's first-contact key, and the user's key in an app. */
+const PACKED_ROOTS = `0d00000000000000010d0000004e000000${"11".repeat(65)}${"22".repeat(65)}`;
+/** The three actions the host adds: the account's two older key roots, its first-contact key, and the user's key in an app. */
+const pubRoots = (user = "alice") => act("key-roots", "set", packSetRoots(rootsOf(user).enc, rootsOf(user).sig));
 const pubAccount = (user = "alice") => act("key-roots", "publishAccount", packPublishAccount(firstContactOf(user)));
 const pubKey = (app = "shop", kind: 1 | 2 = KEY_PLAIN, user = "alice", label = "enc") => act("key-roots", "publishAppKey", packPublishAppKey(n(app), kind, kind === KEY_PLAIN ? plainOf(user, app, label) : extendedOf(user, app, label)));
 /** The stores of a browser where alice is entered at every app named, with these vouches. */
@@ -559,14 +568,15 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
         expect(await check([...own, { ...key, data: key.data.slice(0, -1) }])).toMatch(/^publication: /);
         expect(await check([...own, { ...key, data: new Uint8Array(0) }])).toMatch(/^publication: /);
     });
-    it("refused: a SECOND ROW, a key named twice, the WRONG ORDER, more than the two; the vault is not asked for more than two", async () => {
+    it("refused: a SECOND ROW, a key named twice, the WRONG ORDER, more than the three; the vault is not asked for more than three", async () => {
         expect(await check([...own, pubKey(), pubKey("shop", KEY_EXTENDED)])).toMatch(/^publication: a publication names a key once/);
         expect(await check([...own, pubKey(), pubKey()])).toMatch(/^publication: a publication names a key once/);
         expect(await check([...own, pubAccount(), pubAccount()])).toMatch(/^publication: a publication names a key once/);
-        expect(await check([...own, pubKey(), pubAccount()])).toMatch(/^publication: the account's first-contact key is published before an app's key/);
+        expect(await check([...own, pubKey(), pubAccount()])).toMatch(/^publication: a publication is the account's older key roots, then its first-contact key, then an app's key/);
+        expect(await check([...own, pubAccount(), pubKey(), pubKey("shop", KEY_EXTENDED)])).toMatch(/^publication: a publication names a key once/);
         const { stores, asked } = await world();
-        const many = [...own, pubAccount(), pubKey(), pubKey("shop", KEY_EXTENDED)];
-        expect(await checkHostTransaction(packed(many), claims(many), stores)).toEqual({ ok: false, why: "publication: a publication is at most the account's first-contact key and one key of the page's app" });
+        const many = [...own, pubRoots(), pubAccount(), pubKey(), pubKey("shop", KEY_EXTENDED)];
+        expect(await checkHostTransaction(packed(many), claims(many), stores)).toEqual({ ok: false, why: "publication: a publication is at most the account's older key roots, its first-contact key and one key of the page's app" });
         expect(asked.filter((a) => a.startsWith("ownKeys"))).toEqual([]);
     });
     it("refused: an action of key-roots ANYWHERE ELSE, a publish action too, and any other action of key-roots at the end", async () => {
@@ -575,8 +585,102 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
         expect(await check([pubAccount(), ...own, pubKey()])).toMatch(rx);
         expect(await check([...own, pubKey(), act("shop", "ship"), pubKey()])).toMatch(rx);
         expect(await check([...own, act("key-roots", "removeAppKey", Uint8Array.of(1))])).toMatch(rx);
-        expect(await check([...own, act("key-roots", "set", Uint8Array.of(1))])).toMatch(rx);
         expect(await check([...own, act("key-roots", "initAccount", Uint8Array.of(1)), pubKey()])).toMatch(rx);
+        // `set` ANYWHERE BUT THE END is another service's action as it always was, whatever it says (the true roots too).
+        expect(await check([pubRoots(), ...own])).toMatch(rx);
+        expect(await check([...own, pubRoots(), act("shop", "ship")])).toMatch(rx);
+        expect(await check([...own, pubRoots(), act("shop", "ship"), pubAccount()])).toMatch(rx);
+        // EVERY OTHER METHOD of key-roots at the end, with or without a publication after it.
+        for (const method of ["removeAppKey", "removeAccount", "setRoots", "publish", "init", "set2"]) {
+            expect(await check([...own, act("key-roots", method, Uint8Array.of(1))]), method).toMatch(rx);
+            expect(await check([...own, act("key-roots", method, pubRoots().data), pubAccount()]), method).toMatch(rx);
+        }
+    });
+    it("THE ACCOUNT'S TWO OLDER KEY ROOTS (`set`): signed as the FIRST action of the suffix, created only, the vault's own two; alone after the page's actions or before the other two", async () => {
+        // (Pinned: what this packer makes for a version of 0, the suite 1 and two roots of 65 bytes 0x11 and 0x22. That
+        // the SERVICE reads these bytes is shown on a chain, by the walk: KeyNotes e2e key-roots.mjs.)
+        expect(toHex(packSetRoots(Uint8Array.from({ length: 65 }, () => 0x11), Uint8Array.from({ length: 65 }, () => 0x22)))).toBe(PACKED_ROOTS);
+        expect(await check([...own, pubRoots()])).toBe("own");
+        expect(await check([...own, pubRoots(), pubAccount()])).toBe("own");
+        expect(await check([...own, pubRoots(), pubKey()])).toBe("own");
+        expect(await check([...own, pubRoots(), pubAccount(), pubKey("shop", KEY_EXTENDED)])).toBe("own");
+        expect(await check([...fuel(), ...own, pubRoots(), pubAccount(), pubKey()], { fuel: 2 })).toBe("own");
+        expect(publicationSuffixOf([...own, pubRoots(), pubAccount(), pubKey()], "shop")).toBe(3);
+        // What was checked is the whole list, the roots too.
+        const actions = [...own, pubRoots(), pubAccount()];
+        const { stores, asked } = await world();
+        const result = await checkHostTransaction(packed(actions), claims(actions), stores);
+        if (!result.ok) throw new Error(result.why);
+        expect(sameActions(packed(actions), result.checked)).toBe(true);
+        expect(sameActions(packed([...own, pubAccount()]), result.checked)).toBe(false);
+        expect(asked.filter((a) => a.startsWith("ownKeys"))).toEqual(["ownKeys alice shop"]);
+    });
+    it("`set` refused: ALONE, to be confirmed, from the terminal page, twice, NOT FIRST in the suffix", async () => {
+        expect(await check([pubRoots()])).toMatch(/a publication rides a transaction the user is making: it is not sent alone/);
+        expect(await check([...fuel(), pubRoots()], { fuel: 2 })).toMatch(/it is not sent alone/);
+        expect(await check([...own, pubRoots()], { confirm: true })).toMatch(/^declined: /);
+        expect(await check([...own, pubRoots()], { shell: "cli" })).toMatch(/a publication is not sent from the terminal page/);
+        expect(await check([...own, pubRoots(), pubRoots()])).toMatch(/^publication: a publication names a key once/);
+        const order = /^publication: a publication is the account's older key roots, then its first-contact key, then an app's key/;
+        expect(await check([...own, pubAccount(), pubRoots()])).toMatch(order);
+        expect(await check([...own, pubKey(), pubRoots()])).toMatch(order);
+        expect(await check([...own, pubAccount(), pubRoots(), pubKey()])).toMatch(order);
+    });
+    it("`set` refused: ANY OTHER `set` than the create-only one of the vault's own two roots. Another version, another suite, other roots, the two swapped, one byte", async () => {
+        const rx = /^publication: the key roots in the publication are not the account's two as your vault makes them, published for the first time/;
+        const { enc, sig } = rootsOf("alice");
+        const args = (expectVersion: number, suite: number, e: Uint8Array, g: Uint8Array) => {
+            // (`set`'s arguments with another version or suite: the true packing, with those two bytes changed.)
+            const data = packSetRoots(e, g);
+            const at = toHex(data).indexOf("0000000001");
+            data[at / 2] = expectVersion;
+            data[at / 2 + 4] = suite;
+            return act("key-roots", "set", data);
+        };
+        expect(await check([...own, args(0, 1, enc, sig)])).toBe("own");
+        // A REPLACEMENT (the version the account has now), which the create-only one never is.
+        expect(await check([...own, args(1, 1, enc, sig)])).toMatch(rx);
+        expect(await check([...own, args(0, 2, enc, sig)])).toMatch(rx);
+        expect(await check([...own, args(0, 1, sig, enc)])).toMatch(rx);
+        expect(await check([...own, pubRoots("bob")])).toMatch(rx);
+        expect(await check([...own, args(0, 1, enc, rootsOf("bob").sig)])).toMatch(rx);
+        const good = pubRoots();
+        for (let i = 0; i < good.data.length; ++i) {
+            const data = Uint8Array.from(good.data);
+            data[i] ^= 1;
+            expect(await check([...own, { ...good, data }, pubAccount()]), `byte ${i}`).toMatch(rx);
+        }
+        expect(await check([...own, { ...good, data: Uint8Array.of(...good.data, 0) }])).toMatch(rx);
+        expect(await check([...own, { ...good, data: good.data.slice(0, -1) }])).toMatch(rx);
+        expect(await check([...own, act("key-roots", "set", Uint8Array.of(1))])).toMatch(rx);
+        expect(await check([...own, act("key-roots", "set", new Uint8Array(0)), pubAccount(), pubKey()])).toMatch(rx);
+        // THE VAULT SAYS NO ROOTS (it makes none for this account), or what is no root: nothing is equal to nothing.
+        // The two keys beside it are still said, and a suffix without `set` is still signed.
+        const noRoots = (u: string, a: string): OwnKeys => ({ ...vaultKeys(u, a), roots: undefined });
+        expect(await check([...own, pubRoots()], {}, { ownKeys: noRoots })).toMatch(rx);
+        expect(await check([...own, pubAccount(), pubKey()], {}, { ownKeys: noRoots })).toBe("own");
+        expect(await check([...own, pubRoots()], {}, { ownKeys: (u, a) => ({ ...vaultKeys(u, a), roots: { enc: "02", sig: "zz" } }) })).toMatch(rx);
+        expect(await check([...own, pubRoots()], {}, { ownKeys: () => ({ unsaid: "locked" }) })).toMatch(/^vault-locked: /);
+    });
+    it("`set` refused: FOR ANOTHER ACCOUNT. The roots are those of the account the transaction is signed as, asked of the vault for that account and no other", async () => {
+        const rx = /^publication: the key roots in the publication are not the account's two/;
+        // bob's transaction (every action sent by bob, signed as bob) carrying ALICE'S roots: they would be published as bob's.
+        const carried = [...own, pubRoots("alice")];
+        const asBob = await world({ entered: { shop: "bob" } });
+        const result = await checkHostTransaction(packed(carried, "bob"), claims(carried, { user: "bob" }), asBob.stores);
+        expect(result.ok ? "signed" : result.why).toMatch(rx);
+        expect(asBob.asked.filter((a) => a.startsWith("ownKeys"))).toEqual(["ownKeys bob shop"]);
+        // And with bob's own it is his transaction's.
+        const his = [...own, pubRoots("bob")];
+        expect((await checkHostTransaction(packed(his, "bob"), claims(his, { user: "bob" }), (await world({ entered: { shop: "bob" } })).stores)).ok).toBe(true);
+        // alice's transaction where the `set` alone is SENT BY bob: no action of another sender is signed, the suffix's either.
+        const mixed = packTransaction([{ sender: "alice", ...own[0] }, { sender: "bob", ...pubRoots("bob") }]);
+        const said = await checkHostTransaction(mixed, claims(his), (await world()).stores);
+        expect(said.ok ? "signed" : said.why).toMatch(/an action sent by another account is not signed as alice/);
+        // A vault that answers for nobody but its own account (the host's: host.ts, frame.ts, supervisor.ts) refuses it too.
+        const onlyAlice = (u: string, a: string) => (u === "alice" ? vaultKeys(u, a) : undefined);
+        const refused = await checkHostTransaction(packed(his, "bob"), claims(his, { user: "bob" }), (await world({ entered: { shop: "bob" }, ownKeys: onlyAlice })).stores);
+        expect(refused.ok ? "signed" : refused.why).toBe("publication: your vault could not say your keys on this device");
     });
     it("refused: `joined` NAMING key-roots. With the suffix set aside no action is its, and it is an account-control service besides", async () => {
         const named = [{ service: "key-roots", how: "once" }];

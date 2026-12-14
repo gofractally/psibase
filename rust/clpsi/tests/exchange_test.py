@@ -100,7 +100,7 @@ class Trader(wt.User):
         """The account's private key as a file the `psibase` tool signs with."""
         path = self.home + '/%s.pem' % self.name
         if not os.path.exists(path):
-            open(path, 'w').write(self.clpsi('key', 'export', self.name, '--pem'))
+            open(path, 'w').write(self.export(self.name, '--pem'))
             os.chmod(path, 0o600)
         return path
 
@@ -190,7 +190,7 @@ def seed():
     psibase('install', '--package-source', wt.NODE + '/share/psibase/packages', '--package-source', SOURCE, '-y', 'Exchange')
     for name in ('maker', 'taker'):
         psibase('create', '-i', name)
-        push([{'sender': 'prod', 'service': 'genesis', 'method': 'welcome', 'data': {'account': name}}])
+        wt.welcome(name)
     # Which numbers the two new tokens get: the next two after the last.
     alice = wt.USERS[0]
     last = 0
@@ -455,7 +455,7 @@ def x5_no_session(market):
     # then answers nobody. It is not the package's default: whether the
     # exchange serves visitors who are not signed in is its owner's to decide.
     # (The exchange's account pays for that action: it is given fuel first.)
-    push([{'sender': 'prod', 'service': 'genesis', 'method': 'welcome', 'data': {'account': 'exchange'}}])
+    wt.welcome('exchange')
     push([{'sender': 'exchange', 'service': 'http', 'method': 'setPublic', 'data': {'isPublic': True}}])
     # Whatever happens from here to the end of this phase, the test puts
     # the host back as it found it: not public.
@@ -1075,11 +1075,7 @@ def main():
         check(is_public('exchange') is False, 'at the end of the test http.isPublic(exchange) is false')
         print('\n%d checks passed' % wt.checks)
     finally:
-        for user in wt.USERS:
-            try:
-                user.clpsi('vault', 'stop', ok=False)
-            except Exception:
-                pass
+        wt.stop_vaults()
         if '--keep' not in sys.argv:
             wt.stop()
 

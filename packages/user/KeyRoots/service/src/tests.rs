@@ -206,7 +206,7 @@ fn the_first_pair_is_version_1_and_each_change_is_the_next_and_the_old_pair_is_k
     assert_eq!(history(&chain), vec![]);
 
     // A change names the version it replaces; anything else is refused and changes nothing.
-    for wrong in [0, 2, 7] {
+    for wrong in [2, 7] {
         assert!(why(set(&chain, alice, wrong, 2)).contains(NOT_AT_VERSION));
     }
     assert_eq!(row(&chain, alice).unwrap().version, 1);
@@ -258,6 +258,48 @@ fn the_first_pair_is_version_1_and_each_change_is_the_next_and_the_old_pair_is_k
     assert_eq!(row(&chain, alice).unwrap().version, 3);
     assert_eq!(row(&chain, bob).unwrap().version, 1);
     assert_eq!(history(&chain).len(), 2);
+    Ok(())
+}
+
+/// THE RACE OF TWO DEVICES AT FIRST USE. Each read "no pair" and each adds
+/// `set(0, ...)` to the end of a transaction its person makes: the second
+/// to land finds a pair. It must not take that transaction down, and must
+/// change nothing: the same pair again, or another passkey's pair.
+/// Planted and caught: "from none" over the same pair aborts (the service
+/// as it was); it is written over the pair there (adopted: the version or
+/// the pair moves); it leaves a `History` row; it moves `set_at`.
+#[psibase::test_case(packages("KeyRoots"))]
+fn from_none_over_a_pair_that_is_there_does_nothing_and_succeeds(chain: psibase::Chain) -> Outcome {
+    let [alice, _, _] = people(&chain)?;
+    let first = now(&chain);
+    set(&chain, alice, 0, 1)?;
+    let (enc, sig) = pair(1, alice);
+    let there = Roots {
+        account: alice,
+        version: 1,
+        suite: 1,
+        enc_root: enc,
+        sig_root: sig,
+        set_at: first,
+    };
+    assert_eq!(row(&chain, alice), Some(there.clone()));
+    pass(&chain, 100);
+    // The other device of the same passkey: the same pair.
+    set(&chain, alice, 0, 1)?;
+    assert_eq!(row(&chain, alice), Some(there.clone()));
+    // A device of another passkey: another pair. Not adopted.
+    set(&chain, alice, 0, 2)?;
+    assert_eq!(row(&chain, alice), Some(there.clone()));
+    assert_eq!(history(&chain), vec![]);
+    // What is not an honest sender's is refused there as anywhere.
+    let bad = Wrapper::push_from(&chain, alice)
+        .set(0, 9, pair(1, alice).0, pair(1, alice).1)
+        .get();
+    assert!(why(bad).contains(UNKNOWN_SUITE));
+    // And a change is still a change: it names the version it replaces.
+    set(&chain, alice, 1, 2)?;
+    assert_eq!(row(&chain, alice).unwrap().version, 2);
+    assert_eq!(history(&chain).len(), 1);
     Ok(())
 }
 
@@ -472,7 +514,14 @@ fn what_a_set_stores(chain: psibase::Chain) -> Outcome {
 
     // A refused set stores nothing: the directory's rows are what they were.
     let rows_before = rows();
-    assert!(why(push(bob, 0, 5).get()).contains(NOT_AT_VERSION));
+    assert!(why(push(bob, 3, 5).get()).contains(NOT_AT_VERSION));
+    assert_eq!(rows(), rows_before);
+    // Nor does "from none" over a pair that is there, which is not refused.
+    assert_eq!(
+        stored(push(bob, 0, 5)),
+        0,
+        "a set from none over a pair stores nothing"
+    );
     assert_eq!(rows(), rows_before);
     Ok(())
 }

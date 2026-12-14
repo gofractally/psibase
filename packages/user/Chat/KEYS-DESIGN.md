@@ -262,11 +262,14 @@ made (`Supervisor/ui/src/host/seal.ts:42-58`); a request has no field for an app
 
 ### 2.6 Publication: the platform does it, once per account
 
-> **AS LANDED (owner's ruling: nothing signs unasked):** steps 2 and "At sign-up" below are NOT what the tree
-> does. `ensureRoots` runs only on the person's press of "Publish my keys" in the dock's account panel (Home), and
-> nothing publishes at sign-up or at a page's load. The intended form, the action riding in a transaction the
-> person is already sending, comes with the app-keys change (`packages/user/Vault/README.md`, "Who publishes the
-> roots"). The rest of this section is the design as first written.
+> **AS LANDED (owner's ruling: nothing signs unasked; 2026-12-13):** NOTHING BELOW IS WHAT THE TREE DOES. There is
+> no `ensureRoots`, no press ("Publish my keys" is gone from the dock's panel) and no transaction of its own for a
+> publication. The account's keys, and its two older key roots (`key-roots::set`, created only), are added by the
+> supervisor's host AT THE END OF A TRANSACTION THE PERSON IS ALREADY MAKING, held to a pinned shape by
+> `host/consent.ts` (`packages/user/Supervisor/ui/src/host/publications.ts`;
+> `packages/user/KeyRoots/APP-KEYS-DESIGN.md`, section 6A; `packages/user/Vault/README.md`, "Who publishes the
+> roots"). `set` goes away whole when signing moves to the statement key (section 9A there). The rest of this
+> section is the design as first written, kept as history.
 
 One function, `ensureRoots(account)`, in the **Supervisor's host frame** (beside `learn`, `host-entry.ts:104-116`),
 because that frame is under the dock AND under an app's page at its own address, so there is one path for both:
@@ -376,7 +379,7 @@ the picker's three sentences (3); `cli-view`: "open Chat in a browser" until ope
 | 1 | Public library: tweak, KEM encap, digest wrapper, verify | `rust/psibase_app_keys` (new); common-lib | 250 + 120 | 250: the TS vectors byte for byte; Rust seals, TS vault opens |
 | 2 | Vault: roots, decap, sign; grant fields | `Vault/ui/src/{session,keystore,answer}.ts`, `enter/{grant,make-grant}.ts` | 300 | 350: two devices one passkey; old vault without P; app X cannot use Y's key; not-host refused; partitioned grant; batch limits; `expected` mismatch |
 | 3 | Service `key-roots` + queries + package | `packages/user/KeyRoots` (new) | 350 | 400 (psitest): only the account sets; version rules; history; bad points |
-| 4 | Supervisor: page calls, plugin host calls, `ensureRoots`, pinned shape | `Supervisor/ui/src/host/{seal,host,consent,frame}.ts`, `host-entry.ts`, `main.ts`; common-lib `client-plugin.ts` | 450 | 500: a page of X asking as Y; the dock's frame label; another account; terminal refused; publication only when absent and only that shape; never over a different row |
+| 4 | Supervisor: page calls, plugin host calls, the publication suffix (as landed; first written as `ensureRoots`), pinned shape | `Supervisor/ui/src/host/{seal,host,consent,frame}.ts`, `host-entry.ts`, `main.ts`; common-lib `client-plugin.ts` | 450 | 500: a page of X asking as Y; the dock's frame label; another account; terminal refused; publication only when absent and only that shape; never over a different row |
 | 5 | Plugin host API | `rust/psibase_client_plugin/src/host.rs`; clpsi driver ("not in the terminal") | 120 | 100 (`tests/runtime.rs`) |
 | 6 | Chat core two-step | `Chat/core/src/{keys,seal,receive,hello,group,wire}.rs` | 500 | 400 (existing suites rewritten) |
 | 7 | Chat service/queries minus keys | `Chat/service`, `query-service` | -150 / +30 | 300 of `service/src/tests.rs` rewritten |

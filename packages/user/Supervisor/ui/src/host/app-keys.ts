@@ -34,10 +34,12 @@ export type AppKeyRequest =
     | { op: "ks/app-sign"; app: string; expected?: string; items: { digest: string; context: string }[] }
     // (No plugin's: the host's own question, `ownKeysOf` below.)
     | { op: "ks/account-keys" }
+    // (No plugin's either: the account's two older key roots, public, for the publication suffix; `ownKeysOf`.)
+    | { op: "ks/roots" }
     // (The ask: the key directory's plugin's alone, ./key-ask.ts.)
     | KeyAskRequest;
 /** What a plugin's call asks (`appKeyRequest`). */
-export type PluginKeyRequest = Exclude<AppKeyRequest, { op: "ks/account-keys" } | KeyAskRequest>;
+export type PluginKeyRequest = Exclude<AppKeyRequest, { op: "ks/account-keys" } | { op: "ks/roots" } | KeyAskRequest>;
 
 /** The vault's frame's answer as it comes, with what it says goes with a refusal (never anything secret). */
 export type AppKeySaid = VaultSaid & { detail?: Record<string, unknown> };
@@ -163,6 +165,11 @@ export type OwnKeys = {
     firstContact?: string;
     plain?: string;
     extended?: string;
+    /**
+     * THE ACCOUNT'S TWO OLDER KEY ROOTS (public, 65 bytes each, and two DIFFERENT ones), where the vault said them:
+     * what `key-roots::set` publishes. Absent where it said none; the three keys above do not depend on it.
+     */
+    roots?: { enc: string; sig: string };
     /** THE VAULT DID NOT SAY THEM, and its own word for why (`locked`, `not-here`, `unavailable`, ...): then no key is here. */
     unsaid?: string;
 };
@@ -174,17 +181,27 @@ export const PUBLISHED_LABEL = "enc";
  * apart, or it is not on this device; `unavailable`: not reached). Whoever checks with that refuses; whoever would
  * ADD a publication adds none (./publications.ts). Never rejects.
  */
+const ROOT = /^0[23][0-9a-f]{128}$/;
 export const ownKeysOf = async (ask: (request: AppKeyRequest) => Promise<AppKeySaid>, app: string): Promise<OwnKeys> => {
     const key = (said: AppKeySaid, member: string, bytes: number): string | undefined => {
         const value = (said.value as Record<string, unknown> | undefined)?.[member];
         return typeof value === "string" && value.length === bytes * 2 && HEX.test(value) ? value : undefined;
     };
     try {
-        const [account, plain, extended] = await Promise.all([ask({ op: "ks/account-keys" }), ask({ op: "ks/app-pub", app, label: PUBLISHED_LABEL }), ask({ op: "ks/app-xpub", app, label: PUBLISHED_LABEL })]);
+        // (The roots are asked beside the three and are not one of them: a vault that says no roots still says the keys.)
+        const [account, plain, extended, older] = await Promise.all([
+            ask({ op: "ks/account-keys" }),
+            ask({ op: "ks/app-pub", app, label: PUBLISHED_LABEL }),
+            ask({ op: "ks/app-xpub", app, label: PUBLISHED_LABEL }),
+            ask({ op: "ks/roots" }).catch((): AppKeySaid => ({ ok: false, code: "unavailable" })),
+        ]);
         const refused = [account, plain, extended].find((said) => !said.ok);
         if (refused) return { unsaid: typeof refused.code === "string" && /^[a-z-]{1,40}$/.test(refused.code) ? refused.code : "unavailable" };
         const [firstContact, p, x] = [key(account, "firstContact", 65), key(plain, "key", 33), key(extended, "key", 65)];
-        return { ...(firstContact ? { firstContact } : {}), ...(p ? { plain: p } : {}), ...(x ? { extended: x } : {}) };
+        const [enc, sig] = older.ok ? [key(older, "enc", 65), key(older, "sig", 65)] : [undefined, undefined];
+        // (Two roots, and two DIFFERENT ones: the chain refuses a pair that is one key twice, and so does this.)
+        const roots = enc && sig && enc !== sig && ROOT.test(enc) && ROOT.test(sig) ? { enc, sig } : undefined;
+        return { ...(firstContact ? { firstContact } : {}), ...(p ? { plain: p } : {}), ...(x ? { extended: x } : {}), ...(roots ? { roots } : {}) };
     } catch {
         return { unsaid: "unavailable" };
     }

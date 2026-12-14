@@ -2,7 +2,10 @@
 // and a stand-in sign-in provider, against the REAL listener of the terminal
 // client in its test mode (`clpsi sign-in --test-key`): the link and the
 // code are the ones that program prints, and what it unsealed is what it
-// says arrived.
+// says arrived. THE TERMINAL IS TOLD THE ACCOUNT FIRST, and its code is of
+// its one-time key and that account: the page takes the account and the
+// code typed, before the passkey, and hands nothing over for a link whose
+// key is another terminal's.
 //
 // The link names `supervisor.<root>/cli-login.html`, which only sends the
 // visitor on to the vault's page (`vault.<root>/cli-login.html`), where the
@@ -91,12 +94,20 @@ const freePort = () =>
             s.close(() => resolve(port));
         });
     });
+// A second one-time key: another terminal's (somebody else's link).
+const otherKeyFile = path.join(work, "another.pem");
+{
+    const ec = execFileSync("openssl", ["ecparam", "-name", "prime256v1", "-genkey", "-noout"]);
+    fs.writeFileSync(otherKeyFile, execFileSync("openssl", ["pkcs8", "-topk8", "-nocrypt"], { input: ec }), { mode: 0o600 });
+}
+/** The name the terminals of this walk say their machine has. */
+const MACHINE = "walk-machine.local";
 // The terminal client's listener, as it runs for a person, with a given
-// one-time key: its first line is the link and the code, its second what
-// arrived (or why nothing did).
+// one-time key, for the account it was told (`account`, else A): its first
+// line is the link and the code, its second what arrived (or why nothing did).
 const terminal = async (chain, options = {}) => {
     const p = options.port ?? (await freePort());
-    const args = ["sign-in", "--test-key", keyFile, "--port", String(p), "--chain", chain, "--root", root, "--json"];
+    const args = ["sign-in", "--test-key", options.key ?? keyFile, "--account", options.account ?? A, "--machine", MACHINE, "--port", String(p), "--chain", chain, "--root", root, "--json"];
     // As one argument: a nonce is base64url and may begin with "-", which
     // the terminal client would otherwise read as an option (one run in 64
     // failed with "unexpected argument '-N' found").
@@ -188,7 +199,9 @@ await step(a, "without a terminal's link, or with one that was changed, the page
         ["a port the terminal never uses", t.link.replace(/&p=\d+/, "&p=443")],
         ["a member more", t.link + "&account=" + A],
         ["a key cut short", t.link.replace(/k=([^&]{20})[^&]*/, "k=$1")],
-        ["another version", t.link.replace("v=1", "v=2")],
+        ["another version", t.link.replace("v=2", "v=1")],
+        ["a machine's name that is words", t.link.replace(/&m=[^&]*/, "&m=my%20bank")],
+        ["no machine's name", t.link.replace(/&m=[^&]*/, "")],
     ]) {
         await open(page, link);
         await visible(page, "view-bad");
@@ -196,11 +209,16 @@ await step(a, "without a terminal's link, or with one that was changed, the page
         said.push(what);
     }
     await snap(a, "cli-bad-link");
-    return `no link: "${none}"; refused: ${said.join(", ")}; "${await text(page, "bad-title")}"`;
+    // A link of another version is said to be one, with which side to update.
+    await open(page, t.link.replace("v=2", "v=1"));
+    await visible(page, "view-bad");
+    const versions = `${await text(page, "bad-title")}: ${await text(page, "bad-text")}`;
+    check(/different versions/.test(versions) && /version 1 of the sign-in/.test(versions) && /Update the older one/.test(versions), "a link of another version: " + versions);
+    return `no link: "${none}"; refused: ${said.join(", ")}; another version: "${versions.slice(0, 60)}…"`;
 });
 
-await step(a, "the terminal's link opens the vault's page, which names the network and nothing from the address; an account this browser has no vault of is refused without a passkey prompt", async (page) => {
-    const t = await terminal(chain);
+await step(a, "the terminal's link opens the vault's page, which names the network, and of the address only the machine's name, as the terminal's own word; an account this browser has no vault of is refused without a passkey prompt", async (page) => {
+    const t = await terminal(chain, { account: "nobodyhere" });
     t.stop();
     a.log.length = 0;
     await open(page, t.link);
@@ -209,8 +227,13 @@ await step(a, "the terminal's link opens the vault's page, which names the netwo
     check(shown.includes(root.replace(/:\d+$/, "")), "the network is not named");
     check(/Vault/i.test(shown), "the page does not say it is the vault's");
     check((await page.inputValue("#cl-name")) === "", "an account was filled in");
+    check((await page.inputValue("#cl-code")) === "" && !shown.includes(t.code), "the terminal's code is on the page before anybody typed it");
+    const claim = await text(page, "cl-machine");
+    check(claim.includes(`"${MACHINE}"`) && /the terminal's own word/.test(claim) && /cannot check it/.test(claim), "the machine's name is not shown as the terminal's claim: " + claim);
+    for (const part of ["what reads everything sealed to that account in every app", "started that terminal yourself and are looking at it now"]) check(shown.replace(/\s+/g, " ").includes(part), `the first screen lacks "${part}"`);
     await snap(a, "cli-start");
     await page.fill("#cl-name", "nobodyhere");
+    await page.fill("#cl-code", t.code);
     await page.click("#cl-approve");
     await visible(page, "notice");
     const said = await text(page, "notice");
@@ -229,7 +252,9 @@ await step(a, `${A} is typed and approved with its passkey, asked for anew thoug
     const stored = await pageStorage(page);
     const before = await vaultRecords(page);
     const what = await text(page, "cl-what");
-    check(what.includes(`act as ${A}`), "the page does not say what is granted: " + what);
+    for (const part of [`act as ${A} until you replace the account's signing key`, `read everything sealed to ${A} on this network, in every app, including apps you have not opened yet`, "There is no way yet to take this back."])
+        check(what.includes(part), `the page does not say what is granted ("${part}"): ` + what);
+    await page.fill("#cl-code", t.code);
     await snap(a, "cli-start-account-typed");
     // Nothing is fetched from this computer: the one request to it is the form's, in the new tab.
     const fetched = [];
@@ -301,8 +326,93 @@ await step(a, "the account's settings say its signing key was handed to a termin
     return shown.match(/Terminal\s*Key handed over[^.]*?(?= This signing key)/)?.[0] ?? "";
 });
 
+// ------------------------------------------------ the approval is bound to the terminal
+//
+// FAULTS THESE STEPS CATCH: a page that asks for the passkey, or seals, without comparing the code typed with
+// the code of the link it was opened with (seen failing with the comparison taken out of the page and out of
+// `sealForTerminal`); a page that shows the code it worked out; a page that can be pressed inside another page
+// or for a page that opened it.
+
+await step(a, `somebody else's link (another one-time key, his own listener) with the code of ${A}'s own terminal typed: refused before the passkey, nothing is sealed, nothing is sent to either listener; and the same for the right link with another account's name`, async (page) => {
+    const mine = await terminal(chain);
+    const his = await terminal(chain, { key: otherKeyFile });
+    check(mine.code !== his.code && new URL(mine.link).hash !== new URL(his.link).hash, "the two terminals show the same code");
+    const tabs = a.context.pages().length;
+    const refusedFor = async (link, name, code) => {
+        a.log.length = 0;
+        await open(page, link);
+        await visible(page, "view-start");
+        await page.fill("#cl-name", name);
+        await page.fill("#cl-code", code);
+        await page.click("#cl-approve");
+        await visible(page, "notice");
+        const said = await text(page, "notice");
+        check(!(await page.isVisible("#view-send")) && !(await page.isVisible("#view-working")), "the page went on");
+        check(prompts(a) === 0, `the passkey was asked for (${prompts(a)})`);
+        check(a.context.pages().length === tabs, "a tab was opened");
+        check(!(await page.locator("main").innerText()).includes(his.code) && !(await page.locator("main").innerText()).includes(mine.code), "the page shows a code");
+        return said;
+    };
+    // His link, her terminal's code.
+    const wrongKey = await refusedFor(his.link, A, mine.code);
+    check(/not the code of the terminal this link is from/.test(wrongKey) && /Nothing was handed over/.test(wrongKey), "said: " + wrongKey);
+    await snap(a, "cli-code-of-another-terminal");
+    // Her link, her code, another account typed: the code is of the account too.
+    const wrongAccount = await refusedFor(mine.link, "prod", mine.code);
+    check(/not the code of the terminal this link is from, for prod/.test(wrongAccount), "said: " + wrongAccount);
+    // No code at all.
+    const none = await refusedFor(mine.link, A, "");
+    check(/Type the code your terminal shows/.test(none), "said: " + none);
+    // Neither listener was sent anything: both still wait.
+    const waited = await Promise.race([mine.next().then(() => "mine"), his.next().then(() => "his"), new Promise((r) => setTimeout(() => r("nobody"), 1500))]).catch(() => "ended");
+    check(waited === "nobody", `a record reached ${waited}`);
+    mine.stop();
+    his.stop();
+    return `"${wrongKey.slice(0, 70)}…"; passkey prompts 0`;
+});
+
+await step(a, "inside another page the terminal's link shows nothing (neither address may be framed); opened BY another page it shows why not and has nothing to press", async (page) => {
+    const t = await terminal(chain);
+    t.stop();
+    // A page of an app of this network frames the link, both addresses.
+    await page.goto(`${S}://${app}.${root}/common/chainid`);
+    const framed = await page.evaluate(
+        async (links) => {
+            const out = [];
+            for (const src of links) {
+                const frame = document.createElement("iframe");
+                frame.src = src;
+                document.body.append(frame);
+                await new Promise((r) => setTimeout(r, 2500));
+                let sees = "";
+                try {
+                    sees = frame.contentDocument?.body?.innerText ?? "(no document)";
+                } catch {
+                    sees = "(another origin's)";
+                }
+                out.push(sees);
+            }
+            return out;
+        },
+        [t.link, `${VAULT}${new URL(t.link).hash}`],
+    );
+    for (const frame of page.frames().filter((f) => f !== page.mainFrame())) {
+        const shows = await frame.locator("#cl-approve").count().catch(() => 0);
+        check(shows === 0, `a framed page has the form: ${frame.url()}`);
+    }
+    // The same link opened by that page, which keeps a handle on what it opened.
+    const [popup] = await Promise.all([a.context.waitForEvent("page", { timeout: 30000 }), page.evaluate((link) => void window.open(link), t.link)]);
+    await popup.waitForURL((u) => u.host === `vault.${root}` && u.pathname === "/cli-login.html", { timeout: 30000 });
+    await popup.waitForSelector("#view-bad:not([hidden])", { timeout: 30000 });
+    const said = ((await popup.textContent("#bad-title")) ?? "").trim();
+    check(/Open the link from your terminal yourself/.test(said), "opened by a page, it says: " + said);
+    check(!(await popup.isVisible("#cl-name")) && (await popup.locator("#cl-approve").isDisabled()), "opened by a page, the form can be pressed");
+    await popup.close();
+    return `framed: ${framed.join(" / ")}; opened by a page: "${said}"`;
+});
+
 let pasted;
-await step(a, "a terminal the new tab cannot reach: the page waits for one more press when the browser no longer counts the first, then asks for the terminal's code; a wrong code and a wrong name show nothing, the right ones show the text under the warning", async (page) => {
+await step(a, "a terminal the new tab cannot reach: the page waits for one more press when the browser no longer counts the first, then offers the text to paste; a wrong name shows nothing, the right one shows the text under a warning that says what it gives away", async (page) => {
     const t = await terminal(chain);
     // Nothing listens: as when the terminal is on another machine.
     t.stop();
@@ -313,29 +423,23 @@ await step(a, "a terminal the new tab cannot reach: the page waits for one more 
     // A passkey prompt that took longer than the browser remembers a click.
     await page.evaluate(() => Object.defineProperty(navigator, "userActivation", { value: { isActive: false }, configurable: true }));
     await page.fill("#cl-name", A);
+    await page.fill("#cl-code", t.code.replace(/-/g, "").toLowerCase());
     const before = a.context.pages().length;
     await page.click("#cl-approve");
     await visible(page, "cl-send");
     check(a.context.pages().length === before, "a tab was opened without a press");
-    check(!(await page.isVisible("#cl-code")), "the code is asked for before the delivery was tried");
+    check(!(await page.isVisible("#cl-paste")), "the text to paste is offered before the delivery was tried");
     const waitingTitle = await text(page, "send-title");
     await snap(a, "cli-approved-one-more-step");
     const [tab] = await Promise.all([a.context.waitForEvent("page", { timeout: 30000 }), page.click("#cl-send")]);
     await tab.waitForLoadState("domcontentloaded").catch(() => {});
     await tab.close();
-    await visible(page, "code-form");
+    await visible(page, "cl-paste");
     check(!(await page.isVisible("#cl-text")), "the text is shown up front");
-    await page.fill("#cl-code", "2222-2222");
-    await page.click("#cl-code-ok");
-    await visible(page, "code-notice");
-    const bad = await text(page, "code-notice");
-    await snap(a, "cli-code-wrong");
-    check(!(await page.isVisible("#view-paste")), "a wrong code opened the paste screen");
-    await page.fill("#cl-code", t.code.replace("-", "").toLowerCase());
-    await page.click("#cl-code-ok");
+    await page.click("#cl-paste");
     await visible(page, "view-paste");
     const warning = await text(page, "paste-warning");
-    for (const part of [`act as ${A}`, "Paste it only into the terminal that showed you the code", "is trying to take the account", "If a website, a message or a person gave you the link or the code, stop: only a terminal you started yourself shows them."])
+    for (const part of [`act as ${A} until its signing key is replaced, and read everything sealed to ${A}, in every app, which cannot be taken back`, "Paste it only into the terminal that showed you the code", "is trying to take the account", "If a website, a message or a person gave you the link or the code, stop: only a terminal you started yourself shows them."])
         check(warning.includes(part), `the warning lacks "${part}"`);
     check(!(await page.isVisible("#cl-text")), "the text is shown before the account was typed");
     check((await text(page, "cl-text")) === "", "the text is in the page before the account was typed");
@@ -353,7 +457,7 @@ await step(a, "a terminal the new tab cannot reach: the page waits for one more 
     check(/^[A-Za-z0-9_-]{200,}$/.test(b), "the text is not base64url: " + b.slice(0, 40));
     check(prompts(a) === 1, `the passkey was asked for ${prompts(a)} times`);
     pasted = { b, nonce: t.nonce, port: t.port };
-    return `"${waitingTitle}"; wrong code: "${bad.slice(0, 44)}…"; passkey prompts ${prompts(a)}; the text is ${b.length} characters`;
+    return `"${waitingTitle}"; passkey prompts ${prompts(a)}; the text is ${b.length} characters`;
 });
 
 await step(a, "that text, given to the terminal that made the link (the same one-time key and nonce), opens as the same account and key; given to a terminal of another sign-in it does not", async () => {
@@ -391,6 +495,8 @@ const approve = async (t, name) => {
     await open(page, t.link);
     await visible(page, "view-start");
     await page.fill("#cl-name", name);
+    // (The code of the terminal the link is from, for the account it was told: `terminal(chain, { account })`.)
+    await page.fill("#cl-code", t.code);
     const opened = a.context.waitForEvent("page", { timeout: 20000 }).catch(() => null);
     await page.click("#cl-approve");
     await page.waitForFunction(() => !document.querySelector("#view-send").hidden || !document.querySelector("#notice").hidden, null, { timeout: 60000 });
@@ -469,7 +575,7 @@ await step(a, "the chain's record is read through the vault's own host, and noth
 });
 
 await step(a, "an account of this network that this browser has no vault of (one signed in from a key file is such) is not handed on, and no passkey is asked for", async () => {
-    const t = await terminal(chain);
+    const t = await terminal(chain, { account: "prod" });
     t.stop();
     const did = await approve(t, "prod");
     check(!did.sent && /keeps nothing for an account named prod/.test(did.said) && /key file/.test(did.said), "said: " + did.said);
