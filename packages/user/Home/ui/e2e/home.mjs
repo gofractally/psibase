@@ -49,7 +49,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
-import { HOME, SHIM, T, carryOn, check, done, dockState, frameOf, originOf, person, rand, root, shots, step } from "./lib.mjs";
+import { HOME, SHIM, T, carryOn, check, done, dockState, frameOf, needsNewAccounts, originOf, person, rand, root, shots, step } from "./lib.mjs";
 
 const A = `dk${rand()}`;
 // THE ASKING APP STANDS AT THE ACCOUNT `bridge`. The dock shows only the apps of its list, so the test's asking app
@@ -60,6 +60,7 @@ const SHOP = "bridge";
 const HARNESS = "/common/chainid";
 const OTHER = "https://bridge.other-network.example";
 
+await needsNewAccounts("home.mjs");
 const p = await person();
 const { page, context } = p;
 const shot = (name) => page.screenshot({ path: `${shots}/${name}.png` }).catch(() => {});

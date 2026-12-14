@@ -307,8 +307,12 @@ const labelButtonForName = async (delay = 0) => {
 
 // ------------------------------------------------- "New here?": signing up
 
-/** This node's sign-up service, by the name its own page gives itself. */
-const signupHost = new URL(siblingOrigin("x-signup")).hostname;
+/**
+ * THIS NODE'S HOST, as a person knows it: what the words under "New here?" call the host. Never the sign-up service's
+ * own address on it ("x-signup.…"), which is plumbing. It is also the only name this page has for the network: a
+ * visitor is nobody yet, and the network's name is not a visitor's to ask.
+ */
+const signupHost = rootName;
 /** What the sign-up service answered at `/status` (new-here.ts); undefined: not answered yet. */
 let signupAnswer: StatusAnswer | undefined;
 let signupAsked: Promise<StatusAnswer> | undefined;

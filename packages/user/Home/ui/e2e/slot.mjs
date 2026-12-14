@@ -34,7 +34,7 @@
 //   PSIBASE_HOST=<the network's name> NODE_EXTRA_CA_CERTS=<ca.pem> node slot.mjs <port>
 //
 // Run from a directory that holds lib.mjs and node_modules/playwright-core. Headless Chromium only.
-import { HOME, T, carryOn, check, done, originOf, person, rand, root, shots, signUpAtWww, step } from "./lib.mjs";
+import { HOME, T, carryOn, check, done, needsNewAccounts, originOf, person, rand, root, shots, signUpAtWww, step } from "./lib.mjs";
 
 const A = `sl${rand()}`;
 const APP = process.env.SLOT_APP ?? "tokens";
@@ -44,6 +44,7 @@ const at = (mode) => `${HARNESS}?slot=${mode}`;
 /** The dock's own address of "Account & keys" as a page, as the dock writes it (Home `desk.ts` `keysPage`). */
 const keysPage = (who) => `${SUPERVISOR}/sign-in.html?${new URLSearchParams({ step: "manage", app: "home", path: "/@supervisor/", account: who })}`;
 
+await needsNewAccounts("slot.mjs");
 const p = await person();
 const { page, context } = p;
 const shot = (name) => page.screenshot({ path: `${shots}/slot-${name}.png` }).catch(() => {});

@@ -43,6 +43,18 @@ export const signUpStatus = () =>
             })
             .on("error", (e) => reject(new Error(`the sign-up service's /status could not be asked: ${e.message}`)));
     });
+/**
+ * FOR A WALK WHOSE EVERY STEP NEEDS A NEW ACCOUNT, before its first step: on a node that makes none (`signUpStatus`)
+ * the walk says so, that none of its steps was RUN here, and ends with 2 ("cannot be run here"), not with a failure
+ * of a step that could never hold. (visitor.mjs has steps that need no account: it asks `signUpStatus` itself.)
+ */
+export const needsNewAccounts = async (walk) => {
+    const status = await signUpStatus();
+    if (status.creates) return;
+    console.log(`SIGN-UP IS CLOSED ON THIS NODE (its sign-up service says ${JSON.stringify({ open: status.open, providers: status.providers })}): every step of ${walk} needs a new account, and NONE WAS RUN here.`);
+    process.exit(2);
+};
+
 export const shots = process.env.SHOTS ?? "/tmp/home-dock/shots";
 fs.mkdirSync(shots, { recursive: true });
 const exe =
