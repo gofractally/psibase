@@ -173,6 +173,10 @@ macro_rules! api {
                 fn declare(kind: u8) -> u8;
                 fn sign(text: String) -> Vec<u8>;
                 fn verify(account: String, text: String, signature: Vec<u8>) -> bool;
+                /// The user's own text in this app, sealed by their vault under a name (`host::app_seal`: this app's own data of the user, as a settings file is). NOT ON THE PAGE, and answered by a terminal's host only: a page asks its supervisor's frame (`clientPlugin().seal`). The walk calls it to show that what a browser's vault sealed opens in a terminal and the reverse.
+                fn keep_sealed(name: String, text: String) -> Vec<u8>;
+                /// What `keep_sealed`, or a page's `seal` under the same name, made: opened (`host::app_open`).
+                fn open_kept(name: String, sealed: Vec<u8>) -> String;
             }
         }
     };
@@ -525,6 +529,15 @@ macro_rules! plugin {
                     }
                 }
                 Ok(notes)
+            }
+
+            async fn keep_sealed(&self, name: String, text: String) -> Result<Vec<u8>> {
+                Ok(host::app_seal(&name, text.into_bytes()).await?)
+            }
+
+            async fn open_kept(&self, name: String, sealed: Vec<u8>) -> Result<String> {
+                String::from_utf8(host::app_open(&name, sealed).await?)
+                    .map_err(|_| Error::new("what was sealed is not text"))
             }
 
             async fn open_given(&self, sealed: Vec<u8>) -> Result<String> {

@@ -249,6 +249,16 @@ pub const APP_XPUB: &str = "app_xpub";
 /// And by which it has its user's ONE key in its own app published with
 /// the user's next transaction (`psibase_client_plugin::host::app_publish`).
 pub const APP_PUBLISH: &str = "app_publish";
+/// And by which an app's module has ITS OWN APP'S DATA of the user sealed
+/// and opened by the user's vault (`psibase_client_plugin::host::app_seal`,
+/// `app_open`). No key is ever answered.
+pub const APP_SEAL: &str = "app_seal";
+pub const APP_OPEN: &str = "app_open";
+/// THE DOCK'S APP: the one app whose data the host's OWN SHELL may have
+/// sealed and opened ([`AppSealCall::of_the_shell`]), as the dock in a
+/// browser asks as itself and as no other app
+/// (packages/user/Supervisor/DOCK-APPS.md, "An app's settings").
+pub const DOCK_APP: &str = "home";
 /// THE ASK (`psibase_client_plugin::host::key_ask`, `key_answer`,
 /// `key_answer_open`): the key directory's plugin's alone.
 pub const KEY_ASK: &str = "key_ask";
@@ -284,6 +294,65 @@ pub struct AppKeyCall {
     pub expected: Vec<u8>,
     /// Each item's one-time key (33 bytes) or digest (32), and its context.
     pub items: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+/// What the host is to have the vault seal or open for the signed-in
+/// user in ONE APP. NOBODY OUTSIDE THIS CRATE MAKES ONE (`made` is
+/// private): there is [`Broker::app_seals`], for a call the broker
+/// handed out, where `app` is the broker's own record of whose module
+/// asked; and [`AppSealCall::of_the_shell`], for the host's own shell,
+/// which is given [`DOCK_APP`] and no other. A vault is asked with one
+/// of these and with nothing else, so no module and no screen can name
+/// another app's data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppSealCall {
+    /// The host call it is the answer to (0: the shell's own).
+    pub call: u64,
+    pub user: String,
+    pub app: String,
+    /// `app_open`; false: `app_seal`.
+    pub open: bool,
+    /// The app's own name of the data.
+    pub name: String,
+    /// What to seal, or what was sealed.
+    pub data: Vec<u8>,
+    made: (),
+}
+
+impl AppSealCall {
+    /// FOR THE HOST'S OWN SHELL (in a terminal: the cli supervisor's
+    /// Settings, which is the dock's settings there): the dock's own
+    /// data of `user`, and no other app's. `as_app` is what the shell
+    /// says it asks as; anything but [`DOCK_APP`] is refused.
+    pub fn of_the_shell(
+        user: &str,
+        as_app: &str,
+        open: bool,
+        name: &str,
+        data: Vec<u8>,
+    ) -> std::result::Result<AppSealCall, String> {
+        if as_app != DOCK_APP {
+            return Err(failure(
+                kind::HOST,
+                format!("the shell has the data of `{DOCK_APP}` sealed and opened, and no other app's: not `{as_app}`'s"),
+            ));
+        }
+        if user.is_empty() {
+            return Err(failure(kind::NOT_SIGNED_IN, "sign in first"));
+        }
+        if let Some(fault) = psibase_client_plugin::host::seal_fault(open, name, data.len()) {
+            return Err(failure(kind::HOST, fault));
+        }
+        Ok(AppSealCall {
+            call: 0,
+            user: user.to_string(),
+            app: as_app.to_string(),
+            open,
+            name: name.to_string(),
+            data,
+            made: (),
+        })
+    }
 }
 
 /// A transaction that is open: actions are being added.
@@ -461,6 +530,8 @@ pub struct Broker {
     /// ([`APP_DECAP`], [`APP_SIGN`]), by their host call's id, until the
     /// host takes one ([`Broker::app_keys`]): once.
     app_key_calls: HashMap<u64, AppKeyCall>,
+    /// The same for [`APP_SEAL`] and [`APP_OPEN`] ([`Broker::app_seals`]).
+    app_seal_calls: HashMap<u64, AppSealCall>,
     /// The labels each app's plugin has named for its user's keys in this
     /// session (a broker is one session): at most [`MAX_APP_LABELS`] an app.
     app_labels: HashMap<String, std::collections::HashSet<String>>,
@@ -524,6 +595,7 @@ impl Broker {
             txs: HashMap::new(),
             submits: HashMap::new(),
             app_key_calls: HashMap::new(),
+            app_seal_calls: HashMap::new(),
             app_labels: HashMap::new(),
             presentations: HashMap::new(),
             next_id: 0,
@@ -1322,6 +1394,10 @@ impl Broker {
                 APP_DECAP | APP_SIGN | APP_PUB | APP_XPUB
             ) {
                 return self.app_key_call(call);
+            }
+            // And whose data the vault is asked to seal or open: the asking module's own app's.
+            if matches!(call.method.as_str(), APP_SEAL | APP_OPEN) {
+                return self.app_seal_call(call);
             }
             // And whose key is queued to be published: the app's own, asked by its own view's chain.
             if call.method == APP_PUBLISH {
@@ -2661,6 +2737,78 @@ impl Broker {
         }
     }
 
+    /// An app's module asks to have ITS OWN APP'S DATA of the user sealed
+    /// or opened. Decided here, for every host: somebody is signed in;
+    /// THE CHAIN OF CALLS IS THE APP'S OWN (`origin`: the app of the view
+    /// that began it, or the module's own where none did), so a plugin
+    /// serving another app's request opens nothing of its own app's for
+    /// it; the name is one and the data within the cap. The app is the
+    /// broker's word ([`HostCall::app`]): no argument names one, and none
+    /// names an account.
+    fn app_seal_call(&mut self, call: HostCall) {
+        let id = call.id;
+        let open = call.method == APP_OPEN;
+        let checked = (|| -> std::result::Result<AppSealCall, String> {
+            if self.user.is_empty() {
+                return Err(failure(kind::NOT_SIGNED_IN, "sign in first"));
+            }
+            if call.origin != call.app {
+                return Err(failure(kind::HOST, format!("{}: an app's data is sealed and opened for the app the user is in ({}), not for an app whose plugin it called", call.method, call.origin)));
+            }
+            let bad = |e: psio::pssz::PsszError| {
+                failure(kind::HOST, format!("{}: bad arguments: {e}", call.method))
+            };
+            let (name, data) = if open {
+                let a: args::app_open = psio::from_pssz(&call.body).map_err(bad)?;
+                (a.name, a.sealed)
+            } else {
+                let a: args::app_seal = psio::from_pssz(&call.body).map_err(bad)?;
+                (a.name, a.data)
+            };
+            if let Some(fault) = psibase_client_plugin::host::seal_fault(open, &name, data.len()) {
+                return Err(failure(kind::HOST, format!("{}: {fault}", call.method)));
+            }
+            Ok(AppSealCall {
+                call: id,
+                user: self.user.clone(),
+                app: call.app.clone(),
+                open,
+                name,
+                data,
+                made: (),
+            })
+        })();
+        if call.notification {
+            // Nobody to answer: nothing is asked of a vault for it.
+            self.counters.refused += 1;
+            return;
+        }
+        match checked {
+            Ok(asked) => {
+                self.app_seal_calls.insert(id, asked);
+                self.host_calls.push(call);
+            }
+            Err(why) => {
+                self.counters.refused += 1;
+                self.reply(HOST, id, ERROR, psio::to_pssz(&why));
+            }
+        }
+    }
+
+    /// The host takes what its vault is to seal or open for the host
+    /// call `id` ([`APP_SEAL`], [`APP_OPEN`]): for a call the broker
+    /// handed out, while its asker still wants it, and once. The app and
+    /// the user are the broker's.
+    pub fn app_seals(&mut self, id: u64) -> std::result::Result<AppSealCall, String> {
+        if !self.pending.contains_key(&id) {
+            self.app_seal_calls.remove(&id);
+        }
+        self.app_seal_calls.remove(&id).ok_or_else(|| {
+            self.counters.refused += 1;
+            "the vault seals and opens an app's data only for a request the broker handed out, while it is still wanted, and once".to_string()
+        })
+    }
+
     /// The host takes what its vault is to do for the host call `id`
     /// ([`APP_DECAP`], [`APP_SIGN`]): the ONLY way a request for a key's
     /// use reaches a vault. For a call the broker handed out, while its
@@ -2722,6 +2870,7 @@ impl Broker {
         let pending = &self.pending;
         self.submits.retain(|id, _| pending.contains_key(id));
         self.app_key_calls.retain(|id, _| pending.contains_key(id));
+        self.app_seal_calls.retain(|id, _| pending.contains_key(id));
         std::mem::take(&mut self.host_calls)
     }
 
@@ -5792,6 +5941,203 @@ mod tests {
                 said_no(&view, local)
             );
         }
+    }
+
+    fn sealing(request: u64, method: &str, name: &str, data: &[u8]) -> Envelope {
+        Envelope {
+            to: "host".into(),
+            method: method.into(),
+            request,
+            body: psio::to_pssz(&(name.to_string(), data.to_vec())),
+            ..Envelope::default()
+        }
+    }
+
+    /// AN APP'S SEALED DATA IS ASKED FOR BY THAT APP'S OWN MODULES, FOR THAT APP: the app is the broker's
+    /// stamp. A module that says it is another app's is still its own; a view may ask as a plugin may.
+    /// FAULTS CAUGHT (planted, seen to fail here, taken out): every asker stamped as one app (the dock's); a
+    /// call handed to the host twice; a call handed out for an id the broker never gave. (There is no
+    /// argument that names an app, so "the app taken from an argument" is not a fault this code can have.)
+    #[test]
+    fn an_apps_data_is_sealed_for_the_app_whose_module_asked_by_the_brokers_stamp() {
+        let mut broker = Broker::new("alice", "c");
+        let (notes, view) = (Fake::default(), Fake::default());
+        // The plugin of `notes` LIES about who it is: `from` says home's plugin, and `origin` home's view.
+        let mut lie = sealing(1, APP_OPEN, "preferences", b"sealed");
+        lie.from = "home".into();
+        lie.origin = Some("home/view".into());
+        notes.send_next(lie);
+        broker.add_plugin("notes", Box::new(notes.clone()));
+        // And notes' own VIEW asks to seal.
+        view.send_next(sealing(2, APP_SEAL, "settings", b"plain"));
+        broker.add_view("notes", Box::new(view.clone()));
+        let calls: Vec<_> = broker
+            .pump()
+            .into_iter()
+            .filter(|c| matches!(c.method.as_str(), APP_SEAL | APP_OPEN))
+            .collect();
+        assert_eq!(calls.len(), 2);
+        let asked: Vec<_> = calls
+            .iter()
+            .map(|c| broker.app_seals(c.id).unwrap())
+            .collect();
+        assert_eq!(
+            asked
+                .iter()
+                .map(|a| (
+                    a.user.as_str(),
+                    a.app.as_str(),
+                    a.open,
+                    a.name.as_str(),
+                    &a.data[..]
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("alice", "notes", true, "preferences", &b"sealed"[..]),
+                ("alice", "notes", false, "settings", &b"plain"[..]),
+            ]
+        );
+        // Once, and only for what the broker handed out.
+        assert!(broker.app_seals(calls[0].id).unwrap_err().contains("once"));
+        assert!(broker.app_seals(calls[0].id + 100).is_err());
+    }
+
+    /// A PLUGIN SERVING ANOTHER APP'S REQUEST OPENS NOTHING OF ITS OWN APP'S FOR IT: the chain of calls must
+    /// be the app's own. And nobody signed in, a name that is none, or more than the cap, never reaches a host.
+    /// FAULTS CAUGHT (planted, seen to fail here, taken out): the origin not compared (shop's view has notes'
+    /// data opened through notes' plugin); the name rule or the cap left out; a request with nobody signed in
+    /// handed to the host.
+    #[test]
+    fn another_apps_request_has_no_apps_data_opened_and_what_is_not_a_sealing_never_reaches_a_host()
+    {
+        use psibase_client_plugin::host::{MAX_SEAL, MAX_SEALED};
+        let mut broker = Broker::new("alice", "c");
+        let (view, shop, notes) = (Fake::default(), Fake::default(), Fake::default());
+        broker.add_plugin("shop", Box::new(shop.clone()));
+        broker.add_plugin("notes", Box::new(notes.clone()));
+        view.send_next(request("shop", "open", 1));
+        broker.add_view("shop", Box::new(view.clone()));
+        broker.pump();
+        shop.send_next(Envelope {
+            on_behalf_of: Some(shop.last().request),
+            ..request("notes", "open", 2)
+        });
+        broker.notify("shop", "poke", vec![]);
+        broker.pump();
+        let incoming = notes.last();
+        assert_eq!(incoming.origin.as_deref(), Some("shop"));
+        for (local, method) in [(7, APP_OPEN), (8, APP_SEAL)] {
+            notes.send_next(Envelope {
+                on_behalf_of: Some(incoming.request),
+                ..sealing(local, method, "settings", b"x")
+            });
+        }
+        broker.notify("notes", "poke", vec![]);
+        assert!(broker
+            .pump()
+            .iter()
+            .all(|c| !matches!(c.method.as_str(), APP_SEAL | APP_OPEN)));
+        for local in [7, 8] {
+            assert!(
+                said_no(&notes, local).contains("not for an app whose plugin it called"),
+                "{}",
+                said_no(&notes, local)
+            );
+        }
+
+        // What is not a sealing: refused in words, and nothing reaches a host.
+        let mut broker = Broker::new("alice", "c");
+        let notes = Fake::default();
+        let cases = vec![
+            sealing(1, APP_SEAL, "", b"x"),
+            sealing(2, APP_SEAL, "a/b", b"x"),
+            sealing(3, APP_OPEN, "../home", b"x"),
+            sealing(4, APP_SEAL, "Upper", b"x"),
+            sealing(5, APP_SEAL, &"n".repeat(65), b"x"),
+            sealing(6, APP_SEAL, "n", &vec![0; MAX_SEAL + 1]),
+            sealing(7, APP_OPEN, "n", &vec![0; MAX_SEALED + 1]),
+            Envelope {
+                body: vec![1, 2, 3],
+                ..sealing(8, APP_SEAL, "n", b"x")
+            },
+        ];
+        let count = cases.len() as u64;
+        for case in cases {
+            notes.send_next(case);
+        }
+        // (At the caps themselves: taken.)
+        notes.send_next(sealing(20, APP_SEAL, &"n".repeat(64), &vec![0; MAX_SEAL]));
+        notes.send_next(sealing(21, APP_OPEN, "n", &vec![0; MAX_SEALED]));
+        broker.add_plugin("notes", Box::new(notes.clone()));
+        assert_eq!(
+            broker
+                .pump()
+                .iter()
+                .filter(|c| matches!(c.method.as_str(), APP_SEAL | APP_OPEN))
+                .count(),
+            2
+        );
+        for local in 1..=count {
+            assert!(
+                said_no(&notes, local).starts_with("host: "),
+                "request {local}: {}",
+                said_no(&notes, local)
+            );
+        }
+
+        // Nobody signed in.
+        let mut broker = Broker::new("", "c");
+        let notes = Fake::default();
+        notes.send_next(sealing(1, APP_OPEN, "settings", b"x"));
+        broker.add_plugin("notes", Box::new(notes.clone()));
+        assert!(broker.pump().iter().all(|c| c.method != APP_OPEN));
+        assert!(
+            said_no(&notes, 1).starts_with("not-signed-in"),
+            "{}",
+            said_no(&notes, 1)
+        );
+    }
+
+    /// THE HOST'S OWN SHELL ASKS AS THE DOCK'S APP AND AS NO OTHER (in a terminal: the cli supervisor's
+    /// Settings, which is Home's settings there).
+    /// FAULTS CAUGHT (planted, seen to fail here, taken out): the shell given any app it names (Settings
+    /// asking as another app is answered); the name rule not applied to the shell; nobody signed in taken.
+    #[test]
+    fn the_shell_has_the_docks_data_sealed_and_opened_and_no_other_apps() {
+        let made = AppSealCall::of_the_shell("alice", DOCK_APP, true, "preferences", b"s".to_vec())
+            .unwrap();
+        assert_eq!(
+            (
+                made.user.as_str(),
+                made.app.as_str(),
+                made.open,
+                made.name.as_str(),
+                made.call
+            ),
+            ("alice", "home", true, "preferences", 0)
+        );
+        for other in ["notes", "tokens", "vault", "", "home/../notes", "Home"] {
+            let why = AppSealCall::of_the_shell("alice", other, true, "preferences", vec![1])
+                .unwrap_err();
+            assert!(
+                why.starts_with("host: ") && why.contains("no other app's"),
+                "{other}: {why}"
+            );
+        }
+        assert!(
+            AppSealCall::of_the_shell("", DOCK_APP, true, "preferences", vec![1])
+                .unwrap_err()
+                .starts_with("not-signed-in")
+        );
+        assert!(AppSealCall::of_the_shell("alice", DOCK_APP, false, "a/b", vec![1]).is_err());
+        assert!(AppSealCall::of_the_shell(
+            "alice",
+            DOCK_APP,
+            false,
+            "preferences",
+            vec![0; psibase_client_plugin::host::MAX_SEAL + 1]
+        )
+        .is_err());
     }
 
     #[test]

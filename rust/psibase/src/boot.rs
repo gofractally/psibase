@@ -1,9 +1,11 @@
+use crate as psibase;
 use crate::services::{accounts, auth_any, auth_delegate, auth_sig, producers, transact};
 use crate::{
-    get_schemas, method_raw, set_auth_service_action, set_key_action, validate_dependencies,
-    AccountNumber, Action, AnyPublicKey, Claim, EssentialServices, GenesisActionData, MethodNumber,
-    PackageList, PackageOrigin, PackagedService, Producer, SchemaMap, ServiceWrapper,
-    SignedTransaction, Tapos, TimePointSec, Transaction, TransactionBuilder,
+    account, get_schemas, method_raw, set_auth_service_action, set_key_action,
+    validate_dependencies, AccountNumber, Action, AnyPublicKey, Claim, EssentialServices,
+    GenesisActionData, MethodNumber, PackageList, PackageOrigin, PackagedService, Producer,
+    SchemaMap, ServiceWrapper, SignedTransaction, Tapos, TimePointSec, Transaction,
+    TransactionBuilder,
 };
 
 use sha2::{Digest, Sha256};
@@ -14,6 +16,37 @@ macro_rules! method {
     ($name:expr) => {
         MethodNumber::new(method_raw!($name))
     };
+}
+
+/// The account that holds the node's key for the producer's account
+/// until the person's own key takes the account over (seven characters:
+/// no account made later can have the name).
+pub const FOUNDER_KEY_ACCOUNT: AccountNumber = account!("fndrkey");
+
+/// How the first producer's account is authorized when the chain starts.
+#[derive(Clone, Copy)]
+pub enum ProducerAccount<'a> {
+    /// Anybody acts as it (auth-any): a chain for tests.
+    Open,
+    /// It is on auth-sig with this key.
+    Key(&'a AnyPublicKey),
+    /// A node holds this key for it: the account is on auth-delegate,
+    /// owned by [`FOUNDER_KEY_ACCOUNT`], which is on auth-sig with the
+    /// key. The person then moves the account to a key of their own in one
+    /// transaction sent as the account and signed with this key: auth-sig's
+    /// `setKeys`, then accounts' `setAuthServ` to auth-sig. Nothing waits
+    /// (the account was never on auth-sig), and afterwards this key
+    /// authorizes nothing of the account.
+    HeldByNode(&'a AnyPublicKey),
+}
+
+impl<'a> ProducerAccount<'a> {
+    pub fn of_key(key: &'a Option<AnyPublicKey>) -> Self {
+        match key {
+            Some(key) => Self::Key(key),
+            None => Self::Open,
+        }
+    }
 }
 
 fn set_producers_action(name: AccountNumber, key: Claim) -> Action {
@@ -122,7 +155,7 @@ pub fn get_initial_actions<
     R: Read + Seek,
     F: Fn(Vec<Action>) -> Result<SignedTransaction, anyhow::Error>,
 >(
-    tx_signing_key: &Option<AnyPublicKey>,
+    producer_account: ProducerAccount,
     initial_producer: AccountNumber,
     install_ui: bool,
     service_packages: &mut [PackagedService<R>],
@@ -225,10 +258,10 @@ pub fn get_initial_actions<
     // present, and create it when booting a package set that does not. It
     // is made with the auth service it is left with, so that a boot with a
     // key names nothing of auth-any: that package need not be in the set.
-    let producer_auth = if tx_signing_key.is_some() {
-        auth_sig::SERVICE
-    } else {
-        auth_any::SERVICE
+    let producer_auth = match producer_account {
+        ProducerAccount::Open => auth_any::SERVICE,
+        ProducerAccount::Key(_) => auth_sig::SERVICE,
+        ProducerAccount::HeldByNode(_) => auth_delegate::SERVICE,
     };
     builder.push(accounts::Wrapper::pack().newAccount(
         initial_producer,
@@ -236,11 +269,42 @@ pub fn get_initial_actions<
         accounts::NewAccountMode::KeepExisting,
     ))?;
 
-    if let Some(key) = tx_signing_key {
-        builder.push(set_key_action(initial_producer, key))?;
-        builder.push(set_auth_service_action(initial_producer, auth_sig::SERVICE))?;
-    } else {
-        builder.push(set_auth_service_action(initial_producer, auth_any::SERVICE))?;
+    match producer_account {
+        ProducerAccount::Open => {
+            builder.push(set_auth_service_action(initial_producer, auth_any::SERVICE))?;
+        }
+        ProducerAccount::Key(key) => {
+            builder.push(set_key_action(initial_producer, key))?;
+            builder.push(set_auth_service_action(initial_producer, auth_sig::SERVICE))?;
+        }
+        ProducerAccount::HeldByNode(key) => {
+            if initial_producer == FOUNDER_KEY_ACCOUNT {
+                return Err(anyhow::anyhow!(
+                    "{FOUNDER_KEY_ACCOUNT} holds the node's key for the producer's account: the producer needs another name"
+                ));
+            }
+            // (made by accounts itself, as the system's accounts are: a
+            // name this short is nobody else's to make; and with an auth
+            // service that is not auth-sig, whose setKeys is for an
+            // account that does not use it yet)
+            builder.push(accounts::Wrapper::pack().newAccount(
+                FOUNDER_KEY_ACCOUNT,
+                auth_delegate::SERVICE,
+                accounts::NewAccountMode::RequireNew,
+            ))?;
+            builder.push(set_key_action(FOUNDER_KEY_ACCOUNT, key))?;
+            builder.push(set_auth_service_action(
+                FOUNDER_KEY_ACCOUNT,
+                auth_sig::SERVICE,
+            ))?;
+            builder.push(
+                auth_delegate::Wrapper::pack_from(initial_producer).setOwner(FOUNDER_KEY_ACCOUNT),
+            )?;
+            builder.push(set_auth_service_action(
+                initial_producer,
+                auth_delegate::SERVICE,
+            ))?;
+        }
     }
 
     builder.push(accounts::Wrapper::pack().newAccount(
@@ -253,8 +317,19 @@ pub fn get_initial_actions<
             .setOwner(producers::PRODUCER_ACCOUNT_STRONG),
     )?;
 
+    // The accounts the packages list are the producers' (root's), but not
+    // the producer's own account, whichever package lists its name (a
+    // package of reserved names does), nor the account that holds its key:
+    // their authority was set above, and root as the owner of a producer's
+    // account would end the producers' authority at the producers.
     for s in &service_packages[..] {
         for account in s.get_accounts() {
+            if *account == initial_producer
+                || (matches!(producer_account, ProducerAccount::HeldByNode(_))
+                    && *account == FOUNDER_KEY_ACCOUNT)
+            {
+                continue;
+            }
             if !accounts_with_auth.contains(account) {
                 builder
                     .push(auth_delegate::Wrapper::pack_from(*account).setOwner(producers::ROOT))?;
@@ -324,6 +399,37 @@ pub fn create_boot_transactions<R: Read + Seek>(
     ),
     anyhow::Error,
 > {
+    create_boot_transactions_as(
+        block_signing_key,
+        ProducerAccount::of_key(tx_signing_key),
+        initial_producer,
+        install_ui,
+        expiration,
+        service_packages,
+        essential_services,
+        compression_level,
+    )
+}
+
+/// [`create_boot_transactions`] with the producer's account as
+/// `producer_account` says: also held by a node's key
+/// ([`ProducerAccount::HeldByNode`]).
+pub fn create_boot_transactions_as<R: Read + Seek>(
+    block_signing_key: &Option<AnyPublicKey>,
+    producer_account: ProducerAccount,
+    initial_producer: AccountNumber,
+    install_ui: bool,
+    expiration: TimePointSec,
+    service_packages: &mut [PackagedService<R>],
+    essential_services: &EssentialServices,
+    compression_level: u32,
+) -> Result<
+    (
+        Vec<SignedTransaction>,
+        Vec<(String, Vec<SignedTransaction>, bool)>,
+    ),
+    anyhow::Error,
+> {
     // A node's own services (scope "local": x-admin, x-http, ...) are
     // installed on a node, not booted into a chain: the node refuses
     // their code in a transaction (they import what only node-local code
@@ -355,7 +461,7 @@ pub fn create_boot_transactions<R: Read + Seek>(
         })
     });
     get_initial_actions(
-        tx_signing_key,
+        producer_account,
         initial_producer,
         install_ui,
         service_packages,
@@ -419,6 +525,90 @@ mod tests {
         )
         .unwrap();
         PackagedService::new(out.finish().unwrap()).unwrap()
+    }
+
+    fn package_of_accounts(name: &str, accounts: &[&str]) -> PackagedService<Cursor<Vec<u8>>> {
+        let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+        out.start_file("meta.json", SimpleFileOptions::DEFAULT)
+            .unwrap();
+        let accounts = accounts
+            .iter()
+            .map(|a| format!("\"{a}\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        write!(
+            out,
+            r#"{{"name":"{name}","version":"1.0.0","scope":"network","description":"","depends":[],"accounts":[{accounts}],"services":[],"exports":[]}}"#
+        )
+        .unwrap();
+        PackagedService::new(out.finish().unwrap()).unwrap()
+    }
+
+    /// A package may list the producer's name among its accounts (one of
+    /// reserved names does). The accounts a package lists become the
+    /// producers', but the producer's own account does not, in any form of
+    /// the boot, and neither does the account that holds its key: a
+    /// producer's account a node holds stays owned by that account.
+    #[test]
+    fn a_package_that_lists_the_producer_does_not_make_it_the_producers() {
+        let producer: AccountNumber = "prod".parse().unwrap();
+        let other: AccountNumber = "reserved".parse().unwrap();
+        let key = AnyPublicKey {
+            key: Claim {
+                service: crate::KeyType::Secp256r1.verifier(),
+                rawData: vec![1, 2, 3].into(),
+            },
+        };
+        let owners = |form: ProducerAccount, of: AccountNumber| -> Vec<AccountNumber> {
+            let mut packages = [
+                package("Accounts", "network"),
+                package_of_accounts("ReservedNames", &["prod", "fndrkey", "reserved"]),
+            ];
+            let (_, groups) = create_boot_transactions_as(
+                &None,
+                form,
+                producer,
+                false,
+                TimePointSec::default(),
+                &mut packages,
+                &EssentialServices::empty(),
+                0,
+            )
+            .unwrap();
+            let set_owner = auth_delegate::Wrapper::pack_from(of).setOwner(producers::ROOT);
+            groups
+                .iter()
+                .flat_map(|(_, transactions, _)| transactions)
+                .flat_map(|trx| {
+                    psio::from_pssz::<Transaction>(trx.transaction.bytes())
+                        .unwrap()
+                        .actions
+                })
+                .filter(|a| {
+                    (a.sender, a.service, a.method)
+                        == (set_owner.sender, set_owner.service, set_owner.method)
+                })
+                .map(|a| psio::from_pssz::<(AccountNumber,)>(&a.rawData).unwrap().0)
+                .collect()
+        };
+        // held by a node: the producer's account is the key holder's and
+        // nobody else's; the key holder is on its key
+        assert_eq!(
+            owners(ProducerAccount::HeldByNode(&key), producer),
+            vec![FOUNDER_KEY_ACCOUNT]
+        );
+        assert_eq!(
+            owners(ProducerAccount::HeldByNode(&key), FOUNDER_KEY_ACCOUNT),
+            vec![]
+        );
+        assert_eq!(
+            owners(ProducerAccount::HeldByNode(&key), other),
+            vec![producers::ROOT]
+        );
+        // on a key of its own, or open: no owner is set for it
+        assert_eq!(owners(ProducerAccount::Key(&key), producer), vec![]);
+        assert_eq!(owners(ProducerAccount::Open, producer), vec![]);
+        assert_eq!(owners(ProducerAccount::Open, other), vec![producers::ROOT]);
     }
 
     /// A node's own services are no part of a chain's boot: the node would
@@ -489,5 +679,90 @@ mod tests {
         assert!(names(&key, auth_sig::SERVICE));
         assert!(!names(&key, auth_any::SERVICE));
         assert!(names(&None, auth_any::SERVICE));
+    }
+
+    /// A producer's account a node holds the key of: the account is on
+    /// auth-delegate, owned by the account that is on auth-sig with that
+    /// key; the producer's account has no record in auth-sig, so that its
+    /// own key is set later at once.
+    #[test]
+    fn a_producer_account_held_by_a_node_is_delegated_to_the_key() {
+        let producer: AccountNumber = "prod".parse().unwrap();
+        let key = AnyPublicKey {
+            key: Claim {
+                service: crate::KeyType::Secp256r1.verifier(),
+                rawData: vec![1, 2, 3].into(),
+            },
+        };
+        let boot = |name: AccountNumber| {
+            let mut packages = [package("Accounts", "network")];
+            create_boot_transactions_as(
+                &None,
+                ProducerAccount::HeldByNode(&key),
+                name,
+                false,
+                TimePointSec::default(),
+                &mut packages,
+                &EssentialServices::empty(),
+                0,
+            )
+        };
+        let (_, groups) = boot(producer).unwrap();
+        let actions: Vec<Action> = groups
+            .iter()
+            .flat_map(|(_, transactions, _)| transactions)
+            .flat_map(|trx| {
+                psio::from_pssz::<Transaction>(trx.transaction.bytes())
+                    .unwrap()
+                    .actions
+            })
+            .collect();
+        let at = |wanted: &Action| {
+            actions
+                .iter()
+                .position(|a| {
+                    (a.sender, a.service, a.method)
+                        == (wanted.sender, wanted.service, wanted.method)
+                        && a.rawData == wanted.rawData
+                })
+                .unwrap_or_else(|| {
+                    panic!("{} {} is not in the boot", wanted.service, wanted.method)
+                })
+        };
+        let made = at(&accounts::Wrapper::pack().newAccount(
+            producer,
+            auth_delegate::SERVICE,
+            accounts::NewAccountMode::KeepExisting,
+        ));
+        let holder = at(&accounts::Wrapper::pack().newAccount(
+            FOUNDER_KEY_ACCOUNT,
+            auth_delegate::SERVICE,
+            accounts::NewAccountMode::RequireNew,
+        ));
+        let keyed = at(&set_key_action(FOUNDER_KEY_ACCOUNT, &key));
+        let holder_auth = at(&set_auth_service_action(
+            FOUNDER_KEY_ACCOUNT,
+            auth_sig::SERVICE,
+        ));
+        assert!(holder < keyed && keyed < holder_auth);
+        let holder = holder_auth;
+        let owned = at(&auth_delegate::Wrapper::pack_from(producer).setOwner(FOUNDER_KEY_ACCOUNT));
+        let delegated = at(&set_auth_service_action(producer, auth_delegate::SERVICE));
+        assert!(made < holder && holder < owned && owned < delegated);
+        // Nothing of auth-sig is sent as the producer, and it is on no
+        // other auth service at any point
+        assert!(!actions
+            .iter()
+            .any(|a| a.sender == producer && a.service == auth_sig::SERVICE));
+        for other in [auth_sig::SERVICE, auth_any::SERVICE] {
+            assert!(!actions.iter().any(|a| a.rawData
+                == set_auth_service_action(producer, other).rawData
+                && a.sender == producer));
+        }
+        // The holder's name is not a producer's
+        assert_eq!(
+            boot(FOUNDER_KEY_ACCOUNT).err().unwrap().to_string(),
+            "fndrkey holds the node's key for the producer's account: the producer needs another name"
+        );
     }
 }

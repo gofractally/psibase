@@ -51,7 +51,8 @@ screen (`signin.rs`), with three ways in:
    a link and a 12-letter code made of ITS one-time key and that account, and listens on
    `127.0.0.1`. The sign-in page asks for that code before the passkey and seals only to a
    key whose code it is, so a link that is not this terminal's gets nothing; it delivers the
-   account's signing key and its key roots sealed to the one-time key (`handoff.rs`; the
+   account's signing key and its vault secret (what the passkey gives for the account; clpsi's
+   vault keeps it in memory only and never gives it out) sealed to the one-time key (`handoff.rs`; the
    contract with the page is in the design page, "Signing in to the terminal client through
    the browser"). clpsi takes no record for another account than the one it asked for. Nobody
    is asked for a passphrase to keep the key under (clpsi makes one and keeps it: "The passphrase clpsi
@@ -240,8 +241,8 @@ script). The process stays, like an agent, until `clpsi vault stop`.
 **The vault is locked** (`src/lock.rs`; `packages/user/KeyRoots/APP-KEYS-DESIGN.md`,
 section 3A). The process starts LOCKED and locks again when nothing was
 asked of it for the idle time (900 s; `clpsi vault idle <seconds>`). Locked,
-it answers nothing of a key, names no account, and holds an account's key
-roots only as a box sealed to a key made of the VAULT'S PASSWORD. That
+it answers nothing of a key, names no account, and holds an account's vault
+secret and key roots only as a box sealed to a key made of the VAULT'S PASSWORD. That
 password is yours, at least 8 characters, typed at a terminal: `clpsi vault
 unlock` (the first time: choose it), or any clpsi command that needs a key,
 or `clpsi` itself before it takes the screen. clpsi keeps it nowhere: no
@@ -257,6 +258,16 @@ password nobody has: the lock and what the process held are dropped, the
 keys' files stay). `clpsi key export` asks for the vault's password EVERY
 time, unlocked or not: a key leaves in clear only with it. For tests:
 `clpsi vault unlock --password-stdin`, `clpsi key export <name> --password-stdin`.
+
+**clpsi is the cli supervisor** (`src/appkeys.rs`, `supervised`). A view or
+a plugin never talks to the vault and is never given a key. It makes a host
+call (`app_decap`, `app_sign`, `app_pub`, `app_xpub`; `app_seal(name,
+bytes)` and `app_open(name, sealed)` for its app's own data of the user,
+the same bytes the browser's vault makes); the broker stamps WHICH APP's
+module asked (no argument names an app); clpsi asks its vault process; and
+what goes back is a box's secret, a signature, a public key, or the sealed
+or opened bytes. clpsi's own shell (Settings) is the terminal's dock: it
+may have data sealed as `home`, and as no other app.
 
 While it is unlocked a key is unlocked once and signs for every clpsi of
 the user after that. A key's passphrase is typed into clpsi's own question

@@ -167,6 +167,12 @@ struct BootArgs {
     #[clap(short = 'k', long, value_name = "KEY")]
     account_key: Option<AnyPublicKey>,
 
+    /// A key a node holds for the producer account until the person takes
+    /// the account over with a key of their own: the account is left
+    /// delegated to the account `fndrkey`, which has this key. KEY as for -k.
+    #[clap(long, value_name = "KEY", conflicts_with = "account_key")]
+    producer_account_key: Option<AnyPublicKey>,
+
     /// Sets the producer's block signing key: the public key of a key that
     /// the node holds, in any form that -k takes
     #[clap(long, value_name = "BLOCK_KEY")]
@@ -1377,9 +1383,13 @@ async fn boot(args: &BootArgs) -> Result<(), anyhow::Error> {
     let mut packages = package_registry
         .resolve(&package_names, false, &essential)
         .await?;
-    let (boot_transactions, groups) = create_boot_transactions(
+    let producer_account = match &args.producer_account_key {
+        Some(key) => psibase::ProducerAccount::HeldByNode(key),
+        None => psibase::ProducerAccount::of_key(&args.account_key),
+    };
+    let (boot_transactions, groups) = psibase::create_boot_transactions_as(
         &args.block_key,
-        &args.account_key,
+        producer_account,
         args.producer.into(),
         true,
         expiration,

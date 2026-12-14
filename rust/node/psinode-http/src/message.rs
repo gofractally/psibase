@@ -129,38 +129,55 @@ pub struct Peer {
     pub usage: Charged,
 }
 
-/// A body that is `length` bytes of a file from `offset`: read a piece at
-/// a time as the client takes it, never whole.
-#[derive(Debug, Clone)]
-pub struct FileBody {
-    pub file: std::sync::Arc<std::fs::File>,
+/// `length` bytes of a file from `offset`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilePart {
+    pub path: std::path::PathBuf,
     pub offset: u64,
     pub length: u64,
 }
 
-impl FileBody {
+impl FilePart {
     /// The bytes of one write.
     pub const PIECE: usize = 64 * 1024;
 
-    /// The piece at `done` bytes into the body. An error if the file has
+    pub fn open(&self) -> std::io::Result<std::fs::File> {
+        std::fs::File::open(&self.path)
+    }
+
+    /// The piece at `done` bytes into the part. An error if the file has
     /// become shorter than the reply said.
-    pub fn piece(&self, done: u64) -> std::io::Result<Vec<u8>> {
+    pub fn piece(&self, file: &std::fs::File, done: u64) -> std::io::Result<Vec<u8>> {
         use std::os::unix::fs::FileExt;
         let want = (self.length - done).min(Self::PIECE as u64) as usize;
         let mut piece = vec![0u8; want];
-        self.file.read_exact_at(&mut piece, self.offset + done)?;
+        file.read_exact_at(&mut piece, self.offset + done)?;
         Ok(piece)
     }
 }
 
-impl PartialEq for FileBody {
-    fn eq(&self, other: &FileBody) -> bool {
-        std::sync::Arc::ptr_eq(&self.file, &other.file)
-            && self.offset == other.offset
-            && self.length == other.length
+/// A body that is parts of files, one after the other, `length` bytes in
+/// all: read a piece at a time as the client takes it, never whole, and a
+/// file opened when its part's turn comes (a reply of a thousand parts
+/// holds one file open, not a thousand).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileBody {
+    pub parts: Vec<FilePart>,
+    pub length: u64,
+}
+
+impl FileBody {
+    /// The most parts of one reply.
+    pub const MAX_PARTS: usize = 1024;
+
+    /// None if the lengths do not add up to a number.
+    pub fn new(parts: Vec<FilePart>) -> Option<FileBody> {
+        let length = parts
+            .iter()
+            .try_fold(0u64, |sum, part| sum.checked_add(part.length))?;
+        Some(FileBody { parts, length })
     }
 }
-impl Eq for FileBody {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Response {
@@ -172,8 +189,8 @@ pub struct Response {
     /// The body is sent from rows of the state, after the head, and
     /// `body` is empty (`rows.rs`).
     pub rows: Option<crate::rows::RowsBody>,
-    /// The body is sent from a file of the node's file store, after the
-    /// head, and `body` is empty (`HttpFileReply`).
+    /// The body is sent from files of the node's file store, after the
+    /// head, and `body` is empty (`HttpFilesReply`).
     pub file: Option<Box<FileBody>>,
     /// Whether the connection goes on after this response.
     pub keep_alive: bool,
@@ -356,38 +373,59 @@ mod file_body_tests {
     use std::io::Write;
 
     #[test]
-    fn a_file_body_is_the_named_range_in_pieces() {
+    fn a_file_body_is_the_named_ranges_in_pieces() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("f");
-        let content: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
-        std::fs::File::create(&path)
-            .unwrap()
-            .write_all(&content)
-            .unwrap();
-        let body = FileBody {
-            file: std::sync::Arc::new(std::fs::File::open(&path).unwrap()),
-            offset: 7,
-            length: 150_000,
+        let write = |name: &str, content: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::File::create(&path)
+                .unwrap()
+                .write_all(content)
+                .unwrap();
+            path
         };
+        let content: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let other: Vec<u8> = (0..1000u32).map(|i| (i % 7) as u8).collect();
+        let (f, g) = (write("f", &content), write("g", &other));
+        let part = |path: &std::path::Path, offset, length| FilePart {
+            path: path.to_path_buf(),
+            offset,
+            length,
+        };
+        // Parts of two files, one of them twice, one part of no bytes
+        let body = FileBody::new(vec![
+            part(&f, 7, 150_000),
+            part(&g, 0, 0),
+            part(&g, 990, 10),
+            part(&f, 0, 3),
+        ])
+        .unwrap();
+        assert_eq!(body.length, 150_013);
         let mut response = Response::new(200, 11);
         response.file = Some(Box::new(body.clone()));
-        assert_eq!(response.body_len(), 150_000);
+        assert_eq!(response.body_len(), 150_013);
         assert!(String::from_utf8(response.serialize())
             .unwrap()
-            .ends_with("Content-Length: 150000\r\n\r\n"));
+            .ends_with("Content-Length: 150013\r\n\r\n"));
         let mut got = Vec::new();
-        while (got.len() as u64) < body.length {
-            let piece = body.piece(got.len() as u64).unwrap();
-            assert!(!piece.is_empty() && piece.len() <= FileBody::PIECE);
-            got.extend_from_slice(&piece);
+        for part in &body.parts {
+            let file = part.open().unwrap();
+            let mut done = 0;
+            while done < part.length {
+                let piece = part.piece(&file, done).unwrap();
+                assert!(!piece.is_empty() && piece.len() <= FilePart::PIECE);
+                done += piece.len() as u64;
+                got.extend_from_slice(&piece);
+            }
         }
-        assert_eq!(got, content[7..150_007]);
+        let mut wanted = content[7..150_007].to_vec();
+        wanted.extend_from_slice(&other[990..]);
+        wanted.extend_from_slice(&content[..3]);
+        assert_eq!(got, wanted);
         // A file that became shorter than the reply said: an error, not
         // fewer bytes than the head promised passed off as the body.
-        let short = FileBody {
-            length: 250_000,
-            ..body
-        };
-        assert!(short.piece(190_000).is_err());
+        let short = part(&f, 7, 250_000);
+        assert!(short.piece(&short.open().unwrap(), 190_000).is_err());
+        // Lengths that do not add up to a number are no body
+        assert!(FileBody::new(vec![part(&f, 0, u64::MAX), part(&g, 0, 1)]).is_none());
     }
 }

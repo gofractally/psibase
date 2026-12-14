@@ -429,6 +429,19 @@ const settings = openSettings({
    ANYTHING: a locked vault is the code `locked`, and the helper keeps the
    device's copy and tries again at the next load. Changed bytes, or bytes
    sealed for another app, account or name: `refused`.
+   IN THE TERMINAL (`clpsi`) the same two calls are the host calls
+   `app_seal(name, bytes)` / `app_open(name, sealed)` of a view or a
+   plugin. They are made to clpsi, THE CLI SUPERVISOR; its broker stamps
+   the app of the module that asked (no argument names one; a request
+   whose chain of calls is not that app's own is refused), and the cli
+   supervisor asks the terminal's vault process, which seals and opens
+   with the same key, bound text and wrapping as the browser's vault
+   (`rust/psibase_vault/src/sealing.rs`). No key goes into a module.
+   WHO MAY ASK `as` ANOTHER APP, everywhere: only the dock, and only as
+   `home`. On the web the dock's frame asks as `home`; in the terminal
+   clpsi's own shell (its Settings) is the dock, and
+   `AppSealCall::of_the_shell` gives it `home` and refuses every other app
+   (`rust/psibase_broker/src/broker.rs`, held by a test).
 3. THE FILE. An app reaches its folder `@<user>/apps/<app>/…` through the
    Files app's client plugin (`ipfs.apps`: `app_read`, `app_write`,
    `app_list`, `app_remove`, `app_usage`, `app_request`), called by the

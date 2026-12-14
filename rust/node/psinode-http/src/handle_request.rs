@@ -43,8 +43,9 @@ pub fn proxy_service() -> AccountNumber {
     "x-http".parse().expect("a valid account name")
 }
 
-/// C++ `sendFileFlag`.
-pub const SEND_FILE_FLAG: u32 = 1;
+/// `sendFilesFlag` (`Rpc.hpp`): the bytes of a `socketSend` are an
+/// `HttpFilesReply`.
+pub const SEND_FILES_FLAG: u32 = 2;
 
 /// The `Server` field. (The C++ sends Beast's version string; plan 2.12
 /// lets it differ.)
@@ -966,17 +967,26 @@ impl HttpSocket {
         }
     }
 
-    /// A reply whose body is part of a file in the node's file store
-    /// (`HttpFileReply`). The headers come from the service; the bytes go
-    /// from the file to the connection without passing through a service,
-    /// a piece at a time.
-    fn send_file(&self, data: &[u8], head: Option<&BlockStamp>) -> Result<()> {
+    /// A reply whose body is parts of files in the node's file store
+    /// (`HttpFilesReply`: the reply, the service whose files they are, and
+    /// the stretches: file, offset, length). The headers come from the
+    /// service; the bytes go from the files to the connection without
+    /// passing through a service, a piece at a time, the stretches in
+    /// order, as one body with one length.
+    ///
+    /// Every stretch is checked before the first byte is sent: there is
+    /// at least one and at most [`FileBody::MAX_PARTS`]; each file is the
+    /// service's and is there (`404`); each stretch is inside its file,
+    /// and the lengths add up (`500`). A stretch of no bytes is allowed: a
+    /// file may be empty. Nothing is cut down to fit.
+    fn send_files(&self, data: &[u8], head: Option<&BlockStamp>) -> Result<()> {
+        use crate::message::{FileBody, FilePart};
         if self.reply_sent() {
             return Ok(());
         }
-        type HttpFileReply = (HttpReply, AccountNumber, String, u64, u64);
-        let (reply, service, name, offset, length): HttpFileReply =
-            psio::from_pssz(data).map_err(|e| Error::msg(format!("HttpFileReply: {e}")))?;
+        type HttpFilesReply = (HttpReply, AccountNumber, Vec<(String, u64, u64)>);
+        let (reply, service, stretches): HttpFilesReply =
+            psio::from_pssz(data).map_err(|e| Error::msg(format!("HttpFilesReply: {e}")))?;
         let fail = |status: u16, message: &str| {
             // The node's own words: no state was read for them
             self.send_outcome(Outcome::Response(self.builder.service_reply(
@@ -993,19 +1003,37 @@ impl HttpSocket {
             fail(500, "Invalid status code");
             return Ok(());
         }
+        if stretches.is_empty() || stretches.len() > FileBody::MAX_PARTS {
+            fail(500, "A reply from files names 1 to 1024 stretches");
+            return Ok(());
+        }
         let store = self
             .node
             .upgrade()
             .and_then(|node| node.system.files.borrow().clone());
-        let Some(file) = store.and_then(|store| store.open(service, name.as_bytes())) else {
-            fail(404, "The file is not on this node");
+        let mut parts = Vec::with_capacity(stretches.len());
+        for (name, offset, length) in stretches {
+            let found = store
+                .as_ref()
+                .and_then(|store| store.located(service, name.as_bytes()));
+            let Some((path, size)) = found else {
+                fail(404, "The file is not on this node");
+                return Ok(());
+            };
+            if offset > size || length > size - offset {
+                fail(500, "The file is shorter than expected");
+                return Ok(());
+            }
+            parts.push(FilePart {
+                path,
+                offset,
+                length,
+            });
+        }
+        let Some(body) = FileBody::new(parts) else {
+            fail(500, "The stretches are longer than a reply can be");
             return Ok(());
         };
-        let size = file.metadata().map(|meta| meta.len()).unwrap_or(0);
-        if offset > size || length > size - offset {
-            fail(500, "The file is shorter than expected");
-            return Ok(());
-        }
         let no_type = reply.contentType.is_empty();
         let mut response = self.builder.service_reply(
             HttpReply {
@@ -1017,11 +1045,7 @@ impl HttpSocket {
         if no_type {
             response.headers.erase("Content-Type");
         }
-        response.file = Some(Box::new(crate::message::FileBody {
-            file: std::sync::Arc::new(file),
-            offset,
-            length,
-        }));
+        response.file = Some(Box::new(body));
         self.send_outcome(Outcome::Response(response));
         Ok(())
     }
@@ -1579,15 +1603,15 @@ impl Socket for HttpSocket {
         flags: u32,
         head_of_run: Option<HeadBlock<'_>>,
     ) -> Result<()> {
-        if flags != SEND_FILE_FLAG && flags != 0 {
+        if flags != SEND_FILES_FLAG && flags != 0 {
             return Err(Error::msg(format!("Invalid flags for HttpSocket: {flags}")));
         }
         let head = match head_of_run {
             Some(head_of_run) if !self.reply_sent() => head_of_run(),
             _ => None,
         };
-        if flags == SEND_FILE_FLAG {
-            return self.send_file(data, head.as_ref());
+        if flags == SEND_FILES_FLAG {
+            return self.send_files(data, head.as_ref());
         }
         if self.reply_sent() {
             return Ok(());

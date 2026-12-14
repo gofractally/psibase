@@ -488,7 +488,7 @@ if(DEFINED WASI_SDK_PREFIX)
         Transact VerifyBls VerifyBr1 VerifyK1 VerifyR1 XAdmin XBasic XDb XHttp XKeys XRun XSites XTimer XTransact
         PSubjectiveService CounterService AsyncQueryService
         SubjectiveCounterService KeepSocketService Loop
-        XPackages XPeers XProxy XSignup XUsage XIpfs XEvents XIntro XIndex XSocketListService WSEcho XDelay XVaultAsk ServerId
+        XPackages XPeers XProxy XSignup XUsage XIpfs XEvents XIntro XIndex XSocketListService WSEcho XDelay XVaultAsk XSendFiles ServerId
         UiEmitter VerifyMirror Nest Calls GraphqlProxy)
     set(WASM_BYPRODUCTS)
     foreach(s ${SERVICES})
@@ -2680,6 +2680,20 @@ psibase_package(
     DEPENDS wasm
 )
 
+# Keeps files and answers with the send-file header a test asks for
+psibase_package(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/test-packages/XSendFiles.psi
+    NAME XSendFiles
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "Sends stretches of its files, for tests"
+    LOCAL
+    SERVICE x-sendfile
+        WASM ${CMAKE_CURRENT_BINARY_DIR}/XSendFiles.wasm
+        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/XSendFiles-schema.json
+        SERVER x-sendfile
+    DEPENDS wasm
+)
+
 psibase_package(
     OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/test-packages/XWithServer.psi
     NAME XWithServer
@@ -2736,7 +2750,7 @@ psibase_package(
     DEPENDS wasm
 )
 
-write_package_index(test-index ${CMAKE_CURRENT_BINARY_DIR}/test-packages 0 PSubjective Counter AsyncQuery SubjectiveCounter KeepSocket Loop XSocketList WSEcho XDelay XVaultAsk XWithServer UiEmitter VerifyMirror Nest Calls)
+write_package_index(test-index ${CMAKE_CURRENT_BINARY_DIR}/test-packages 0 PSubjective Counter AsyncQuery SubjectiveCounter KeepSocket Loop XSocketList WSEcho XDelay XVaultAsk XSendFiles XWithServer UiEmitter VerifyMirror Nest Calls)
 
 ExternalProject_Add(
     reserved-names

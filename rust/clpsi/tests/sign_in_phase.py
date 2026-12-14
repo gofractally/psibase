@@ -132,7 +132,7 @@ def c10_browser_sign_in(t, alice):
     waiting = result.stdout.split('----\n')[0]
     show('S1. the sign-in screen while it waits for the browser', waiting)
     check('Paste it HERE, in this terminal, and nowhere else: not in a chat, not in a form, not to a person.' in waiting
-          and waiting.index('nowhere else') < waiting.index('/cli-login.html#v=2&k='),
+          and waiting.index('nowhere else') < waiting.index('/cli-login.html#v=3&k='),
           'the screen says where a pasted text belongs BEFORE it shows the link')
     check("The page asks for this terminal's code for %s. Type it there:" % name in waiting and ' left' in waiting
           and 'This terminal tells the page it is on' in waiting
@@ -145,8 +145,11 @@ def c10_browser_sign_in(t, alice):
     check(page.code_of(other_key, nonce_now, port_now, machine_now, name) != link_now[1]
           and page.code_of(key_now, nonce_now, port_now, machine_now, 'alice') != link_now[1],
           'a link with another key, or the same link for another account, has another code than this terminal shows')
-    check(status == 200 and 'signed in as %s on %s. You can close this tab.' % (name, t.HOSTNAME) in text and '<script' not in text,
-          'the page\'s POST to 127.0.0.1 is answered: signed in as dora, named from the record that was unsealed')
+    answered = status == 200 and 'signed in as %s on %s. You can close this tab.' % (name, t.HOSTNAME) in text and '<script' not in text
+    # (Where it fails, what the terminal answered and said is the finding: the page's status and body, and clpsi's own words.)
+    check(answered,
+          'the page\'s POST to 127.0.0.1 is answered: signed in as dora, named from the record that was unsealed'
+          + ('' if answered else ' [the POST was answered with status %r, body %r; clpsi said %r]' % (status, text[:800], result.stderr[-800:])))
     check('signed in as ' + name in result.stderr and name + ' on' in dora.clpsi('whoami') and name in dora.clpsi('key', 'list').split(),
           'the terminal is signed in as dora at once, her key in its vault')
     check(refused(port, sealed, nonce), 'a second request after the first: nobody listens any more')
@@ -172,12 +175,12 @@ def c10_browser_sign_in(t, alice):
     timed_out = result.stdout.split('----\n')[1]
     check('No browser reached this terminal in time' in timed_out and 'Paste the response' in timed_out,
           'nothing came in time: said so, and the paste is offered')
-    # A record for another account than the one the terminal was told; a record with no key roots; a record of another version.
+    # A record for another account than the one the terminal was told; a record with no vault secret; a record of another version.
     result, got = run('until:started_for dump', lambda link, code: post(link, code, account='alice'))
     check('Not signed in' in got[2] and 'is for the account alice, and this sign-in was started for ' + name in ' '.join(result.stdout.split()),
           'a record for another account than the one this terminal showed its code for: refused, said so')
-    result, got = run('until:not_a_sign-in_record dump', lambda link, code: post(link, code, roots=None))
-    check('Not signed in' in got[2], 'a record with the signing key alone (no key roots): no sign-in record, nothing is taken in')
+    result, got = run('until:not_a_sign-in_record dump', lambda link, code: post(link, code, secret=None))
+    check('Not signed in' in got[2], 'a record with the signing key alone (no vault secret): no sign-in record, nothing is taken in')
     result, got = run('until:different_versions dump', lambda link, code: post(link, code, v=1))
     check('Not signed in' in got[2] and 'Update the older one' in ' '.join(result.stdout.split()),
           'a record of another version: the terminal says the page and clpsi are of different versions, and what to do, on a screen 120 wide (the sentence is longer than a row)')
@@ -273,7 +276,7 @@ def c10_browser_sign_in(t, alice):
         waiting = result.stdout.split('----\n')[0]
         flat = ' '.join(waiting.split())
         show('S4. the sign-in screen with no passphrase given: the link at once', waiting)
-        check('/cli-login.html#v=2&k=' in waiting and 'Type it there:' in waiting and 'A passphrase to keep it under' not in waiting,
+        check('/cli-login.html#v=3&k=' in waiting and 'Type it there:' in waiting and 'A passphrase to keep it under' not in waiting,
               'no passphrase given: after the account is said the link is shown AT ONCE, no passphrase was typed and none is asked')
         check('This terminal keeps the key\'s passphrase in a file only you can read: anyone who can read your files can use this account from this machine.' in flat
               and 'If a website, a message or a person gave you a link or a code, stop' in flat,

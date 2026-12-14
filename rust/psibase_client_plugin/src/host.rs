@@ -339,6 +339,14 @@ crate::interface! {
         /// A signature for each digest, under the user's signing key in
         /// the asking plugin's app. Use [`app_sign`].
         fn app_sign(expected: Vec<u8>, items: Vec<SignItem>) -> Vec<Vec<u8>>;
+        // ---- the app's own sealed data of the user (see [`app_seal`]); a
+        // host without a vault answers "no such method" ----
+        /// `data` sealed by the user's vault for the asking module's app
+        /// under `name`. Use [`app_seal`].
+        fn app_seal(name: String, data: Vec<u8>) -> Vec<u8>;
+        /// What was sealed for the asking module's app under `name`. Use
+        /// [`app_open`].
+        fn app_open(name: String, sealed: Vec<u8>) -> Vec<u8>;
         // ---- the ask (see [`key_ask`]): for the key directory's plugin
         // ALONE; a host without a vault answers "no such method" ----
         /// The 49 bytes to put beside a message to `to` in `app`. Use
@@ -648,6 +656,66 @@ pub fn app_decap(key: AppKey, expected: Vec<u8>, items: Vec<DecapItem>) -> Call<
 /// failures are [`app_decap`]'s.
 pub fn app_pub(label: &str) -> Call<Vec<u8>> {
     api::Proxy(Remote::new(HOST)).app_pub(label.to_string())
+}
+
+/// The most [`app_seal`] seals in one call: settings, not files.
+pub const MAX_SEAL: usize = 256 * 1024;
+/// The most a sealed thing is ([`app_open`]): hex in a small wrapping.
+pub const MAX_SEALED: usize = 2 * MAX_SEAL + 256;
+
+/// Whether `name` is one data is sealed under: 1 to 64 bytes of
+/// `[a-z0-9][a-z0-9._-]*`.
+pub fn is_seal_name(name: &str) -> bool {
+    let plain = |b: &u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    let bytes = name.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && plain(&bytes[0])
+        && bytes
+            .iter()
+            .all(|b| plain(b) || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Why a sealing (`open` false) or an opening is not one the contract
+/// allows; None: it is.
+pub fn seal_fault(open: bool, name: &str, len: usize) -> Option<String> {
+    if !is_seal_name(name) {
+        return Some("the name is not one data is sealed under: 1 to 64 of a-z, 0-9, `.`, `_`, `-`, the first a letter or a digit".to_string());
+    }
+    if len > if open { MAX_SEALED } else { MAX_SEAL } {
+        return Some(format!(
+            "more than {MAX_SEAL} bytes are not sealed in one piece"
+        ));
+    }
+    None
+}
+
+/// `data`, SEALED FOR THE ASKING MODULE'S APP AND ITS USER under `name`
+/// (the app's own name for the data: [`is_seal_name`]), at most
+/// [`MAX_SEAL`] bytes: what an app keeps for a user in the user's own
+/// files, where anybody who can read the file reads ciphertext.
+///
+/// THE KEY NEVER COMES HERE. The module asks the client (in a terminal:
+/// the cli supervisor), which says WHICH APP by its own record of whose
+/// module asked (no argument is an app or an account) and has the
+/// user's vault seal; bytes come back. What is sealed is bound to the
+/// network, the account, the app and the name: it opens for no other.
+/// It is what the app's page in a browser has sealed there, so either
+/// opens the other's.
+///
+/// Fails `vault-locked` where the vault is locked or does not hold what
+/// it seals with (in a terminal: sign in through the browser again),
+/// `not-signed-in`, and `host` for what is not a sealing.
+pub fn app_seal(name: &str, data: Vec<u8>) -> Call<Vec<u8>> {
+    api::Proxy(Remote::new(HOST)).app_seal(name.to_string(), data)
+}
+
+/// WHAT [`app_seal`] (here, or the app's page in a browser) SEALED for
+/// the asking module's app and its user under `name`. Fails `host` where
+/// it was not sealed for this app, this account and this name, or was
+/// changed; otherwise as [`app_seal`].
+pub fn app_open(name: &str, sealed: Vec<u8>) -> Call<Vec<u8>> {
+    api::Proxy(Remote::new(HOST)).app_open(name.to_string(), sealed)
 }
 
 /// THE EXTENDED PUBLIC KEY (65 bytes: a compressed point, then a chain

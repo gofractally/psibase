@@ -677,6 +677,20 @@ set_tests_properties(rust-node-vault-ask PROPERTIES
     TIMEOUT 400
 )
 
+# A reply whose body is stretches of files of the node's file store, sent
+# in order as one body: the test service x-sendfile answers with the
+# send-file header a test asks for (programs/psinode/tests/test_send_files.py).
+add_test(
+    NAME rust-node-send-files
+    COMMAND ${rust_node_python_test} --test test_send_files --time-limit 300
+)
+set_tests_properties(rust-node-send-files PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 400
+)
+
 # psinode-rs with file loggers: made to log, its files rotated by size, by
 # time and at its end (psinode/live/logging_live.py; psinode/LOGGING.md).
 # The node's files are kept in ${CMAKE_BINARY_DIR}/rust-node-live/logging

@@ -135,6 +135,18 @@ impl FileStore {
         file.metadata().ok()?.is_file().then_some(file)
     }
 
+    /// Where the committed file `name` is and how long it is now, if it is
+    /// there: for a reply whose body is parts of many files, each opened
+    /// when its turn comes.
+    pub fn located(&self, service: AccountNumber, name: &[u8]) -> Option<(PathBuf, u64)> {
+        if !Self::valid_name(name) {
+            return None;
+        }
+        let path = self.path(service, name, false);
+        let meta = std::fs::metadata(&path).ok()?;
+        meta.is_file().then(|| (path, meta.len()))
+    }
+
     /// At most `length` bytes of the file `name` from `offset`.
     pub fn read(
         &self,

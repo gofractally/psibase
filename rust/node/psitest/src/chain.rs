@@ -155,8 +155,8 @@ impl Socket for NullSocket {
     }
 }
 
-/// `sendFileFlag`
-const SEND_FILE_FLAG: u32 = 1;
+/// `sendFilesFlag`
+const SEND_FILES_FLAG: u32 = 2;
 
 /// What a request was, for the record of its answer.
 #[derive(Default, Clone)]
@@ -326,21 +326,34 @@ impl Socket for HttpSocket {
         }
     }
     fn send(self: Rc<Self>, _writer: &Writer, data: &[u8], flags: u32) -> Result<()> {
-        if flags == SEND_FILE_FLAG {
-            // A reply whose body is part of a file. A node sends it from
-            // the file as the client takes it; a test gets it whole.
+        if flags == SEND_FILES_FLAG {
+            // A reply whose body is parts of files. A node sends it from
+            // the files as the client takes it; a test gets it whole.
             if !self.response.borrow().is_empty() {
                 return Ok(());
             }
-            // C++ `HttpFileReply`: reply, service, file, offset, length
-            type HttpFileReply = (HttpReply, AccountNumber, String, u64, u64);
-            let (mut reply, service, file, offset, length): HttpFileReply =
-                psio::from_pssz(data).map_err(|e| Error::msg(format!("HttpFileReply: {e}")))?;
-            let body = self
-                .files
-                .as_ref()
-                .and_then(|files| files.read(service, file.as_bytes(), offset, length as usize))
-                .filter(|body| body.len() as u64 == length);
+            // `HttpFilesReply`: reply, service, stretches (file, offset,
+            // length)
+            type HttpFilesReply = (HttpReply, AccountNumber, Vec<(String, u64, u64)>);
+            let (mut reply, service, stretches): HttpFilesReply =
+                psio::from_pssz(data).map_err(|e| Error::msg(format!("HttpFilesReply: {e}")))?;
+            let mut body = Some(Vec::new());
+            if stretches.is_empty() || stretches.len() > 1024 {
+                body = None;
+            }
+            for (file, offset, length) in &stretches {
+                let part = self
+                    .files
+                    .as_ref()
+                    .and_then(|files| {
+                        files.read(service, file.as_bytes(), *offset, *length as usize)
+                    })
+                    .filter(|part| part.len() as u64 == *length);
+                match (&mut body, part) {
+                    (Some(body), Some(part)) => body.extend_from_slice(&part),
+                    _ => body = None,
+                }
+            }
             match body {
                 Some(body) => reply.body = body,
                 None => {

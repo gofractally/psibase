@@ -2064,24 +2064,28 @@ async fn session(svc: Rc<Svc>, mut stream: BoxStream, socket: Option<RawFd>, mut
                             let stream = &mut stream;
                             let (svc, limits) = (&svc, &limits);
                             Box::pin(async move {
-                                let mut done = 0u64;
-                                while done < file.length {
-                                    let piece = file.piece(done).map_err(|e| {
-                                        log::error!(target: "http", "FAULT: a reply was cut short: {e}");
-                                        e
-                                    })?;
-                                    done += piece.len() as u64;
-                                    *sent += piece.len() as u64;
-                                    let mut rest = &piece[..];
-                                    while !rest.is_empty() {
-                                        let n = stream.write(rest).await?;
-                                        if n == 0 {
-                                            return Err(std::io::Error::from(
-                                                std::io::ErrorKind::WriteZero,
-                                            ));
+                                let cut = |e: std::io::Error| {
+                                    log::error!(target: "http", "FAULT: a reply was cut short: {e}");
+                                    e
+                                };
+                                for part in file.parts.iter().filter(|part| part.length != 0) {
+                                    let from = part.open().map_err(cut)?;
+                                    let mut done = 0u64;
+                                    while done < part.length {
+                                        let piece = part.piece(&from, done).map_err(cut)?;
+                                        done += piece.len() as u64;
+                                        *sent += piece.len() as u64;
+                                        let mut rest = &piece[..];
+                                        while !rest.is_empty() {
+                                            let n = stream.write(rest).await?;
+                                            if n == 0 {
+                                                return Err(std::io::Error::from(
+                                                    std::io::ErrorKind::WriteZero,
+                                                ));
+                                            }
+                                            rest = &rest[n..];
+                                            svc.set_deadline(id, idle_deadline(limits));
                                         }
-                                        rest = &rest[n..];
-                                        svc.set_deadline(id, idle_deadline(limits));
                                     }
                                 }
                                 Ok(())
