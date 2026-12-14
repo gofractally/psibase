@@ -2142,6 +2142,60 @@ TEST_CASE("x-admin login: the admin's cookie counts only on a request of the adm
              .status == HttpStatus::unauthorized);
 }
 
+TEST_CASE("x-admin login: a sign-in that was begun is finished, however many others begin after it")
+{
+   Fixture f{Fixture::production};
+   f.start(password);
+   REQUIRE(f.enroll().status == HttpStatus::ok);
+   const auto secret = secretOf(0x41);
+   {
+      auto [made, session] = f.vaultSignIn(secret);
+      REQUIRE(made == "made");
+   }
+   // The admin begins a sign-in, and has not touched the passkey yet
+   auto mine = f.vaultBegin();
+   REQUIRE(mine.vault.has_value());
+
+   // SOMEBODY ELSE BEGINS A HUNDRED, and spends each one it is given at
+   // once, so that none of its own is left waiting. Beginning needs no
+   // authority: an Origin, which a program writes as it likes.
+   int given = 0, refused = 0;
+   for (int i = 0; i < 100; ++i)
+   {
+      auto reply = f.post("/admin-login/begin", "{}", {remote});
+      if (reply.status == HttpStatus::ok)
+      {
+         ++given;
+         auto theirs = as<VaultSignInChallenge>(reply).challenge;
+         f.post("/admin-login/finish",
+                std::format(R"({{"challenge":"{}","credentialId":"AA","clientDataJSON":"AA",)"
+                            R"("authenticatorData":"AA","signature":"AA"}})",
+                            theirs),
+                {remote});
+      }
+      else
+      {
+         ++refused;
+         // Told to come back, and when
+         CHECK(reply.status == HttpStatus::tooManyRequests);
+         CHECK(hasHeader(reply, "retry-after"));
+      }
+   }
+   INFO("of the 100: " << given << " given a challenge, " << refused << " refused");
+   // (The fault: the admin's own sign-in pushed out by others' begins, in
+   // x-admin's record or in the vault's, which keeps sixteen: the admin
+   // touches the passkey and is told the challenge has expired.)
+   auto reply = f.vaultFinish(mine.challenge, boxTo(*mine.vault, secret));
+   INFO(text(reply));
+   REQUIRE(reply.status == HttpStatus::ok);
+   auto said = as<VaultSignedIn>(reply);
+   CHECK(said.signedIn);
+   CHECK(said.vault == "unlocked");
+   CHECK(cookieOf(reply).size() == 43);
+   // Fewer were given than the vault keeps, so none of them pushed it out
+   CHECK(given < 16);
+}
+
 // ------------------------------------------------------------ the node's vault
 
 TEST_CASE("node vault: the request and the reply are packed as the vault module packs them")
