@@ -26,11 +26,10 @@
 // nothing of the chain). The producer's account and its blocks are on keys
 // of the node's vault.
 //
-// WHERE IT STOPS: sign-up is set up at the admin page (open, the
-// development provider) and its key is shown, but the sign-up account is
-// not made on the chain: that is a transaction signed as the producer's
-// account, by the vault after an admin's touch, which the admin page
-// cannot send yet. The hand-off says signup.open = false and why.
+// SIGN-UP is opened from the admin page: its settings (open, the
+// development provider), and "Open sign-up", which makes and pays the
+// sign-up account as the producer's account with two touches. Where that
+// does not finish the hand-off says signup.open = false and why.
 //
 // AS A MODULE (tools that go on from where this ends, in the same process,
 // because a virtual authenticator's passkey cannot be moved to another
@@ -523,20 +522,38 @@ export const partOne = async (options = {}) => {
         expect(status.providers.some((p) => p.name === "dev"), `the development provider is not offered: ${JSON.stringify(status.providers)}`);
     });
 
-    // SIGN-UP IS NOT OPENED ON THE CHAIN HERE. The sign-up account has to be
-    // made with the key shown above and given fuel and a balance: acts of
-    // the producer's account, whose key is in the node's vault. The vault
-    // signs as that account after an admin's touch (`sign-as-accounts`), but
-    // the admin page has no control that builds and sends such a
-    // transaction yet. Nothing stands in for it: no key file, no other signer.
-    W.signup = {
-        open: false,
-        why: "sign-up cannot be opened yet: the sign-up account must be made and funded by a transaction signed as the producer's account, which the node's vault signs after an admin's touch (sign-as-accounts), and the admin page cannot send such a transaction yet",
-    };
-    await step("sign-up says it is not open, and a visitor is not let in half-way", async () => {
-        const status = JSON.parse((await ask(`x-signup.${host}`, "/status", { headers: { Accept: "application/json" } })).text);
-        // (The fault: sign-up open with no account that can pay for an invitation.)
-        same(status.open, false, "sign-up's own word");
+    // SIGN-UP IS OPENED ON THE CHAIN FROM THE ADMIN PAGE: the sign-up account
+    // made on the node's key and paid, by transactions sent as the
+    // producer's account and signed by the vault's key for that account
+    // (node.account.producer) after a touch each. No key file, no command
+    // line, nothing sent as root.
+    W.signup = { open: false, why: "the admin page's Open sign-up did not finish" };
+    await step("Open sign-up: the sign-up account is made and paid as the producer's account, each transaction signed by the vault after one touch", async () => {
+        await openTab("Sign-up");
+        const before = touches();
+        await W.page.click('[data-testid="signup-open-chain"]');
+        try {
+            await W.page.waitForSelector('[data-testid="signup-said"]:text-is("The sign-up account is made and paid.")', { timeout: 150000 });
+        } catch (e) {
+            const said = await W.page.locator('[data-testid="signup-said"]').innerText().catch(() => "");
+            W.signup.why = `Open sign-up stopped: ${said || e.message}`;
+            throw new Error(W.signup.why);
+        }
+        const after = touches();
+        // (The faults: a transaction signed with no touch; one touch kept for the second transaction.)
+        same({ create: after.create - before.create, get: after.get - before.get }, { create: 0, get: 2 }, "touches of the passkey for two transactions");
+        await W.page.waitForSelector('[data-testid="signup-key-standing"][data-ok="yes"]', { timeout: T });
+        let status;
+        for (let i = 0; i < 40; i += 1) {
+            status = JSON.parse((await ask(`x-signup.${host}`, "/status", { headers: { Accept: "application/json" } })).text);
+            if (status.open) break;
+            await pause(500);
+        }
+        expect(status.open, `sign-up did not open: ${JSON.stringify(status)}`);
+        W.signup = { open: true, inviter: status.inviter, gift: status.gift, fuel: status.fuel };
+        // The account on the chain has the key the page showed, and the producer's account as its recovery partner
+        const funds = (await W.page.locator('[data-testid="signup-funds"]').innerText()).trim();
+        expect(/enough for [1-9]\d* more invitations/.test(funds), `what the page says the account holds: ${funds}`);
     });
 
     await step("the node restarted is locked again: nothing but x-admin answers, and the passkey's sign-in unlocks it with one touch", async () => {
@@ -556,7 +573,13 @@ export const partOne = async (options = {}) => {
         await openTab("Sign-up");
         const again = (await W.page.locator('[data-testid="signup-key"]').inputValue({ timeout: T })).trim();
         same(again, signupKey, "the sign-up account's key after the restart");
-        // (A signature by it taken by the chain is not shown: the sign-up account does not exist on this chain. The chain's own verify-r1 taking the vault's signatures is packages/local/XKeys/test.)
+        if (!W.signup.open) return void console.log("     (sign-up was not opened on the chain: a signature by this key is not shown)");
+        // A transaction signed as the sign-up account by the vault's key, taken by the chain
+        await W.page.waitForSelector('[data-testid="signup-key-standing"][data-ok="yes"]', { timeout: T });
+        await W.page.click('[data-testid="signup-accept"]');
+        await W.page.waitForSelector('[data-testid="signup-said"]:has-text("accepts the network\'s token")', { timeout: T });
+        const status = JSON.parse((await ask(`x-signup.${host}`, "/status", { headers: { Accept: "application/json" } })).text);
+        expect(status.open, `sign-up is not open after the unlock: ${JSON.stringify(status)}`);
     });
 
     const gate = await pageGet(`https://x-http.${host}:${W.port}/identity_gate`).catch(() => undefined);
