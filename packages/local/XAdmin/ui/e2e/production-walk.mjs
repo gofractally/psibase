@@ -256,7 +256,7 @@ const adminToken = async (kind) => {
     return value;
 };
 /** A request to one of the chain's services as the admin: a chain that asks visitors to sign in answers nobody else. */
-const askChain = async (name, target, init = {}) => ask(name, target, { ...init, headers: { ...init.headers, Authorization: `Bearer ${await adminToken("chain")}` } });
+export const askChain = async (name, target, init = {}) => ask(name, target, { ...init, headers: { ...init.headers, Authorization: `Bearer ${await adminToken("chain")}` } });
 /** A request of the admin page's to another of the node's own services (`x-…`), made by the page itself: its origin, the node token, and the browser's own rules for reading the answer. */
 export const pageAskNode = async (service, target, { method = "GET", body } = {}) => {
     const token = await adminToken("node");
@@ -438,6 +438,10 @@ const cliRefused = (args, input) => {
         return `${e.stdout ?? ""}${e.stderr ?? ""}`.trim() || String(e.message);
     }
 };
+
+/** For a walk that goes on from this one in the same process (production-join.mjs): this walk's state, its steps and its checks. */
+export const walk = () => W;
+export { step, results, expect, same, pause };
 
 export const partOne = async (options = {}) => {
     const { chromium } = await import(process.env.PLAYWRIGHT_CORE ?? "playwright-core");
