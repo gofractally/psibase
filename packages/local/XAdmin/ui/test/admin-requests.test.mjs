@@ -151,7 +151,8 @@ test("an admin by other means: the chain token to every other host, never renewe
     const n = node({ session: false });
     await n.requests.fetch(`${PEERS}/graphql`, { method: "POST", credentials: "include", headers: { "Content-Type": "application/graphql" }, body: "query" });
     assert.deepEqual(n.sent.map((s) => `${s.method} ${s.path}`), ["POST /admin_login", "POST /graphql"]);
-    assert.deepEqual(n.sent[0].init, { headers: { Accept: "application/json" } });
+    // (A POST: the node makes and records a token for it.)
+    assert.deepEqual(n.sent[0].init, { method: "POST", credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } });
     assert.deepEqual(n.sent[1].init, { method: "POST", credentials: "include", headers: { "Content-Type": "application/graphql", Authorization: "Bearer chain-1" }, body: "query" });
     n.now = START + 40 * 24 * 3600 * 1000;
     await n.requests.fetch(`${TRANSACT}/stats`);
