@@ -14,10 +14,17 @@
 //   alice enters larimerllc in Home, saves its Profile; Home unwinds the send through auth-multi's plugin, which asks
 //   on its own page why; alice's own signed transaction is the proposal. bob finds it under Waiting, presses
 //   "Approve and send": his approval is his transaction, the send is larimerllc's own, with no signature.
-// PART 2, the owner's story: larimerllc moves, at tradeunion (a union that votes), to pay the printer 500 PSI.
-//   The proposal is pushed from the command line as alice (a Wallet send made as a role account is not there yet);
-//   everything after it is pressed on the pages: bob approves and sends (the motion opens with larimerllc's 12 votes),
-//   dave votes yes (32 of 60), dave presses "Send it now" (tradeunion's own send, no signature), the printer is paid.
+// PART 3, two rungs, all of it in the browsers: alice, as larimerllc, as a member of tradeunion, saves tradeunion's
+//   Profile. Home unwinds it through union-vote's plugin (its page asks for the motion's title) and then through
+//   auth-multi's (why): ONE transaction signed by alice, the proposal at larimerllc to open the motion. bob approves
+//   and sends; dave votes and sends; tradeunion has its name. (The payment of part 2 would go the same way from the
+//   Wallet, which does not open for a role account yet.)
+// PART 2, the owner's story: tradeunion (a union that votes) pays the printer 500 PSI, carried by larimerllc's vote.
+//   dave's motion is pushed from the command line (a payment is moved from the Wallet opened as tradeunion, and the
+//   Wallet does not open for a role account yet: the one step of the walk that is not pressed on a page);
+//   everything after it is pressed on the pages: alice, acting as
+//   larimerllc, presses "Vote yes" on the union's page and auth-multi asks why; bob approves and sends (32 of 60);
+//   dave presses "Send it now" (tradeunion's own send, no signature); the printer is paid, once.
 //
 // Every step is held to the CHAIN (read from the command line as one of the cast), not to what the page says.
 // Pictures: BOARD/social-rolesdemo-<nn>-<step>.png and the story page BOARD/social-rolesdemo.html.
@@ -84,6 +91,14 @@ const writeStory = (ended) => {
 <body style="font:16px/1.5 -apple-system,Segoe UI,Helvetica,Arial,sans-serif;max-width:1000px;margin:0 auto;padding:24px;color:#1b1f24;background:#fff">
 <h1 style="margin:0 0 4px">The roles demo, walked</h1>
 <p style="color:#555;margin:0 0 16px">A live chain (https://home.${esc(root)}), the real Home, each person in a headless browser of their own, signed in with a key file. ${esc(ended)}. Every picture is of the real pages on real data: there is no sample data in this walk. The mark on each step says how the step was DRIVEN.</p>
+<div style="border:2px solid #8a5a00;border-radius:10px;padding:10px 16px;margin:0 0 16px;background:#fff8e6">
+<b>Not real yet</b>
+<ul style="margin:6px 0 0;padding-left:20px">
+<li>On this demo chain an app opened in a role is TOLD the role, but its questions still go to the node as the person. So the app's server side can see who is behind the role, and the Wallet cannot load a role's balance. The fix is a change to the node that is still to be approved.</li>
+<li>For that reason, opening a payment is done from the command line here (the Wallet does not open for larimerllc or tradeunion).</li>
+<li>One Save of the Profile page, made as a role, can be two transactions, each asked about and proposed on its own.</li>
+<li>Everything else below is pressed on the real pages and signed in the browser; larimerllc's and tradeunion's own sends carry no signature and are pushed by Home.</li>
+</ul></div>
 <p style="margin:0 0 8px"><b>The cast.</b> alice, bob, carol: the three approvers of <b>larimerllc</b> (2 of 3 must approve). <b>tradeunion</b>: a union that acts by vote: larimerllc 12 votes, dave 20, erin 16, franksons 6, harborcoop 6; a motion passes at 31 of 60. The printer is paid.</p>
 ${told
     .map(
@@ -120,17 +135,48 @@ const frameAt = async (p, start, ready, what) => {
         await p.page.waitForTimeout(300);
     }
 };
-const waitingPage = async (p, id) => {
+/** Home, as the person themself: a role entered earlier is kept across a reload, and is left here. */
+const homeAsSelf = async (p) => {
     await p.page.goto(`${HOME}/`);
+    await p.page.waitForFunction((who) => window.__home?.account === who, p.name, { timeout: T });
+    await p.page.waitForTimeout(600);
+    if (await p.page.evaluate(() => !!window.__home?.role)) {
+        await p.page.click("#me");
+        await p.page.click("[data-role-return]");
+        await p.page.waitForFunction(() => !window.__home?.role, null, { timeout: T });
+    }
+};
+const waitingPage = async (p, id) => {
+    await homeAsSelf(p);
     await p.page.goto(`${HOME}/@auth-multi/#/larimerllc/waiting${id ? `/${id}` : ""}`);
     return frame(p, "auth-multi", async (f) => (await f.locator('#tab[data-tab="waiting"]').count()) > 0 && (id ? (await f.locator('[data-do="approve"], [data-do="send"], [data-do="withdraw"]').count()) > 0 : (await f.locator("[data-proposal], [data-card]").count()) > 0), `larimerllc's Waiting${id ? ` (proposal ${id})` : ""}`);
 };
 const menu = async (p) => {
-    await p.page.goto(`${HOME}/`);
+    await homeAsSelf(p);
     await p.page.waitForSelector("#me", { timeout: T });
     await p.page.click("#me");
     await p.page.waitForSelector('[data-role-enter="larimerllc"]', { timeout: T });
     return text(p.page.locator('[data-role-enter="larimerllc"]'));
+};
+/** Types a name into the Profile page and presses Save (the page fills its form in when the account's profile arrives, which may be after the typing: typed again until it stays). */
+const saveProfile = async (p, f, name, bio) => {
+    for (const end = Date.now() + T; ; ) {
+        await f.fill("#display-name", name);
+        await f.fill("#bio", bio);
+        await p.page.waitForTimeout(1500);
+        if ((await f.locator("#display-name").inputValue()) === name && (await f.locator("#save:not([disabled])").count())) break;
+        if (Date.now() > end) throw new Error(`${p.name}: the Profile page would not take the name`);
+    }
+    await f.click("#save");
+};
+/** Enters a role from the account menu (the first, or the next rung while in one). */
+const enter = async (p, role) => {
+    const row = p.page.locator(`[data-role-enter="${role}"]`);
+    if (!(await row.isVisible().catch(() => false))) await p.page.click("#me");
+    await row.waitFor({ state: "visible", timeout: T });
+    await row.click();
+    await p.page.waitForFunction((role) => window.__home?.role?.account === role, role, { timeout: T });
+    await p.page.waitForTimeout(800);
 };
 /** bob presses the one button of a proposal that lacks one approval: his approval, then the account's own send. */
 const approveAndSend = async (p, id) => {
@@ -157,23 +203,25 @@ try {
     });
 
     await step(alice, "alice-enters", "alice enters larimerllc: Home's bar says whom she acts as", "page", async () => {
-        await alice.page.click('[data-role-enter="larimerllc"]');
-        await alice.page.waitForFunction(() => window.__home?.role?.account === "larimerllc", null, { timeout: T });
+        await enter(alice, "larimerllc");
         const role = await alice.page.evaluate(() => window.__home.role);
         check(role.level === "approve" && role.path.join(">") === "alice>larimerllc", `Home's role: ${JSON.stringify(role)}`);
-        return `Home acts for ${role.path.join(" › ")} (${role.level})`;
+        // A RELOAD IN A ROLE keeps the role (what is pressed next must not be alice's own act).
+        await alice.page.reload();
+        await alice.page.waitForFunction(() => window.__home?.account === "alice" && window.__home?.role?.account === "larimerllc", null, { timeout: T });
+        return `Home acts for ${role.path.join(" › ")} (${role.level}), and still does after the page is loaded afresh`;
     });
 
     const before = open().map((p) => p.id);
+    const ownProfile = () => JSON.stringify(asks("profiles", '{ profile(account: "alice") { displayName bio } }').profile);
+    const aliceProfile = ownProfile();
     let ask;
     await step(alice, "alice-asked-why", "alice saves larimerllc's Profile; larimerllc's own service asks why, on its own page, showing the whole of what would be sent", "page", async () => {
         // (Opened from Home's own list: the role is held by the page; a reload is alice herself again.)
         await alice.page.click('a.app-row[data-open="profiles"]');
         const f = await frame(alice, "profiles", async (f) => (await f.locator("#display-name").count()) > 0, "the Profile page");
         check((await alice.page.evaluate(() => window.__home?.role?.account)) === "larimerllc", "Home is no longer acting as larimerllc");
-        await f.fill("#display-name", NAME);
-        await f.fill("#bio", "Three partners, two signatures.");
-        await f.click("#save");
+        await saveProfile(alice, f, NAME, "Three partners, two signatures.");
         ask = await frameAt(alice, `https://auth-multi.${root}/ask.html`, async (f) => (await f.locator("#reason").count()) > 0, "auth-multi's ask page");
         const head = await text(ask.locator("h1"));
         const rule = await text(ask.locator("[data-rule]"));
@@ -182,22 +230,50 @@ try {
         check(/^2 of its 3 approvers must approve/.test(rule), `its rule: ${rule}`);
         check(whole.length >= 1 && whole.every((w) => w.startsWith("profiles/")), `the whole of it: ${JSON.stringify(whole)}`);
         check(open().every((p) => before.includes(p.id)), "a proposal was made before alice answered");
-        return `nothing sent yet (the chain has no new proposal). The page shows: "${rule}" and ${whole.map((w) => `"${w}"`).join(", ")}`;
+        check(ownProfile() === aliceProfile, `the save went out as alice herself: her own profile is now ${ownProfile()}`);
+        return `nothing sent yet (the chain has no new proposal, and alice's own profile is untouched). The page shows: "${rule}" and ${whole.map((w) => `"${w}"`).join(", ")}`;
     });
 
-    let first;
+    let first, others;
     await step(alice, "alice-proposed", "alice says why and goes on: the proposal is her own signed transaction; her Waiting tab has it", "page", async () => {
-        await ask.fill("#reason", "Our registered name, for everybody who pays us");
-        await ask.click('[data-do="continue"]');
-        const made = await until("alice's proposal", open, (all) => all.some((p) => !before.includes(p.id)), 45000);
-        first = made.find((p) => !before.includes(p.id));
+        // (One Save of the Profile page may be more than one transaction: its name, and where it is reached. Each
+        // is asked about on its own; alice gives the same reason.)
+        let asked = 0;
+        for (let quiet = Date.now() + 12000; Date.now() < quiet; await alice.page.waitForTimeout(400)) {
+            const f = alice.page.frames().find((x) => x.url().startsWith(`https://auth-multi.${root}/ask.html`));
+            if (!f || !(await f.locator('[data-do="continue"]:not([disabled])').count().catch(() => 0)) || (await f.locator("#reason").inputValue().catch(() => "x")) !== "") continue;
+            await f.fill("#reason", "Our registered name, for everybody who pays us");
+            await f.click('[data-do="continue"]');
+            asked++;
+            quiet = Date.now() + 12000;
+        }
+        const made = await until("alice's proposal", open, (all) => all.filter((p) => !before.includes(p.id)).length >= asked, 45000);
+        const fresh = made.filter((p) => !before.includes(p.id));
+        first = fresh.find((p) => p.actions.some((a) => a.method.toLowerCase() === "setprofile"));
+        check(first, `no proposal sets the profile: ${JSON.stringify(fresh.map((p) => p.actions.map((a) => a.method)))}`);
+        others = fresh.filter((p) => p.id !== first.id);
         check(first.proposer === "alice" && first.reason === "Our registered name, for everybody who pays us", `the proposal: ${JSON.stringify(first).slice(0, 300)}`);
         check(first.approvals === 1 && first.approvals_needed === 2 && !first.complete, `its approvals: ${first.approvals} of ${first.approvals_needed}`);
         check(first.actions.every((a) => a.sender === "larimerllc" && a.service === "profiles"), `its actions: ${JSON.stringify(first.actions.map((a) => `${a.sender}>${a.service}::${a.method}`))}`);
         await alice.page.waitForTimeout(2500);
         const f = await waitingPage(alice);
         await f.locator(`[data-proposal="${first.id}"]`).waitFor({ timeout: T });
-        return `proposal ${first.id} by alice: ${first.actions.map((a) => `larimerllc → ${a.service}::${a.method}`).join(", ")}; 1 of 2 approvals (alice's came with it); bob or carol can approve`;
+        check(ownProfile() === aliceProfile, `alice's own profile changed: ${ownProfile()}`);
+        return `proposal ${first.id} by alice: ${first.actions.map((a) => `larimerllc → ${a.service}::${a.method}`).join(", ")}; 1 of 2 approvals (alice's came with it); bob or carol can approve${others.length ? `. The one Save was ${asked} transactions, each asked about on its own: also proposal ${others.map((p) => `${p.id} (${p.actions.map((a) => a.method).join(", ")})`).join(", ")}` : ""}`;
+    });
+
+    await step(alice, "alice-in-role-own-page", "alice, acting as larimerllc, loads larimerllc's own page afresh: the account's service still knows her as alice, and Waiting loads", "page", async () => {
+        await menu(alice);
+        await enter(alice, "larimerllc");
+        await alice.page.goto(`${HOME}/@auth-multi/#/larimerllc/waiting`);
+        await alice.page.waitForFunction(() => window.__home?.role?.account === "larimerllc", null, { timeout: T });
+        const f = await frame(alice, "auth-multi", async (f) => (await f.locator(`[data-proposal="${first.id}"]`).count()) > 0, `larimerllc's Waiting with proposal ${first.id}, in the role`);
+        const toldAs = await f.evaluate(async () => (await import("/common/common-lib.js")).account.ready);
+        // (Whatever name the frame is told, the page asks the service whom it answers: the proposal is "by you".)
+        const card = await text(f.locator(`[data-proposal="${first.id}"]`));
+        check(/proposed by you/.test(card), `the page does not know alice proposed it: ${card.slice(0, 200)}`);
+        if (process.env.TOLD_PERSON === "1") check(toldAs === "alice", `auth-multi's page is told "${toldAs}", not the person`);
+        return `in the role alice › larimerllc, after a fresh load, larimerllc's page lists proposal ${first.id} as "proposed by you" (the frame is told "${toldAs}"; the page asks the service whom it answers)`;
     });
 
     bob = await castMember("bob");
@@ -224,8 +300,13 @@ try {
         const mine = closed.find((h) => h.id === first.id);
         check(mine.outcome === "executed", `it ended as ${mine.outcome}`);
         check(mine.approved.map((a) => a.member).join(",") === "alice,bob", `approved by ${JSON.stringify(mine.approved)}`);
-        await bob.page.waitForTimeout(2500);
-        return `proposal ${first.id}: ${mine.outcome}, approved by ${mine.approved.map((a) => a.member).join(" and ")}`;
+        for (const p of others) {
+            await approveAndSend(bob, p.id);
+            await until(`proposal ${p.id} in larimerllc's history`, history, (all) => all.some((h) => h.id === p.id && h.outcome === "executed"), 60000);
+        }
+        await waitingPage(bob);
+        await bob.page.waitForTimeout(1500);
+        return `proposal ${first.id}: ${mine.outcome}, approved by ${mine.approved.map((a) => a.member).join(" and ")}${others.length ? `; likewise ${others.map((p) => p.id).join(", ")}` : ""}`;
     });
 
     await step(alice, "llc-has-its-name", "larimerllc's Profile on the chain is what alice wrote: the shared account acted. alice's Waiting tab files the proposal under Done", "page", async () => {
@@ -233,61 +314,75 @@ try {
         check(profile?.displayName === NAME, `larimerllc's profile on the chain: ${JSON.stringify(profile)}`);
         const f = await waitingPage(alice);
         await f.locator(`[data-closed="${first.id}"][data-outcome="executed"]`).waitFor({ timeout: T });
-        return `profiles says larimerllc's display name is "${profile.displayName}" ("${profile.bio}"). (The Profile PAGE opened as larimerllc still shows the person's own form: an app's page is not told the role account yet.)`;
+        return `profiles says larimerllc's display name is "${profile.displayName}" ("${profile.bio}")`;
     });
 
     // ---------------------------------------------------------------- part 2
     const known = motions().map((m) => m.id);
     const printerBefore = psiOf("printer");
-    let second;
-    await step(null, "", "alice proposes, as larimerllc, to open the motion \"Pay the printer\" (500 PSI) at tradeunion, with larimerllc's yes", "command line", async () => {
-        const had = open().map((p) => p.id);
-        const motion = pack("motion", "tradeunion", "Pay the printer", "yes", "tokens", "transfer", pack("transfer", "tradeunion", "printer", "5000000", "Pay the printer"));
-        push("alice", { sender: "alice", service: "auth-multi", method: "propose", data: { account: "larimerllc", reason: "The printer's invoice for the spring leaflets", lifetime: null, actions: [{ sender: "larimerllc", service: "union-vote", method: "propose", rawData: motion }] } });
-        second = (await until("the proposal", open, (all) => all.some((p) => !had.includes(p.id)))).find((p) => !had.includes(p.id));
-        return `proposal ${second.id}, signed by alice with her key file: larimerllc → union-vote::propose(tradeunion, "Pay the printer", [tradeunion → tokens::transfer 500 PSI to printer], yes). A Wallet send made AS a role account is not in Home yet.`;
+    let motion, second;
+    await step(null, "", "dave moves, at tradeunion, to pay the printer 500 PSI, with his 20 votes for", "command line", async () => {
+        push("dave", { sender: "dave", service: "union-vote", method: "propose", data: { account: "tradeunion", title: "Pay the printer", voteYes: true, actions: [{ sender: "tradeunion", service: "tokens", method: "transfer", rawData: pack("transfer", "tradeunion", "printer", "5000000", "Pay the printer") }] } });
+        motion = (await until("the motion", motions, (all) => all.some((m) => !known.includes(m.id)))).find((m) => !known.includes(m.id));
+        check(motion.yes === 20 && !motion.passed, `the motion: ${JSON.stringify(motion)}`);
+        return `motion ${motion.id} "Pay the printer": tradeunion → tokens::transfer 500 PSI to printer; 20 of 60 yes. Signed by dave with his key file: a payment can only be moved from the Wallet opened as tradeunion, and the Wallet does not open for a role account yet.`;
     });
 
-    await step(bob, "bob-reads-motion", "bob reads it: the union's own service describes what larimerllc would do there", "page", async () => {
+    await step(alice, "alice-votes-as-llc", "alice, acting as larimerllc, opens the motion on the union's page and presses \"Vote yes\": larimerllc's own service asks why", "page", async () => {
+        await menu(alice);
+        await enter(alice, "larimerllc");
+        await alice.page.goto(`${HOME}/@union-vote/?motion=${motion.id}`);
+        await alice.page.waitForFunction(() => window.__home?.role?.account === "larimerllc", null, { timeout: T });
+        const f = await frame(alice, "union-vote", async (f) => (await f.locator('[data-act="vote-yes"]').count()) > 0, `motion ${motion.id} with larimerllc's vote buttons`);
+        const had = open().map((p) => p.id);
+        await f.click('[data-act="vote-yes"]');
+        ask = await frameAt(alice, `https://auth-multi.${root}/ask.html`, async (f) => (await f.locator("#reason").count()) > 0, "auth-multi's ask page");
+        const whole = await ask.locator("[data-whole] li").evaluateAll((items) => items.map((li) => `${li.dataset.action}: ${li.querySelector("b").textContent}`));
+        check(whole.length === 1 && whole[0].startsWith("union-vote/vote"), `the whole of it: ${JSON.stringify(whole)}`);
+        check(motions().find((m) => m.id === motion.id).yes === 20, "larimerllc's vote was cast before its approvers agreed");
+        second = had;
+        return `nothing sent yet (the motion still has 20 yes). larimerllc's page shows, in the union's words: "${whole[0]}"`;
+    });
+
+    await step(alice, "alice-proposed-vote", "alice says why: her signed transaction is the proposal at larimerllc to vote yes", "page", async () => {
+        const had = second;
+        await ask.fill("#reason", "The printer's invoice for the spring leaflets");
+        await ask.click('[data-do="continue"]');
+        second = (await until("the proposal", open, (all) => all.some((p) => !had.includes(p.id)), 45000)).find((p) => !had.includes(p.id));
+        check(second.proposer === "alice" && second.actions.length === 1 && second.actions[0].service === "union-vote" && second.actions[0].method === "vote", `the proposal: ${JSON.stringify(second).slice(0, 300)}`);
+        check(motions().find((m) => m.id === motion.id).yes === 20, "larimerllc's vote was cast before its approvers agreed");
+        await alice.page.waitForTimeout(2500);
+        return `proposal ${second.id} by alice: larimerllc → union-vote::vote(${motion.id}, yes); 1 of 2 approvals; the motion still has 20 yes`;
+    });
+
+
+    await step(bob, "bob-reads-vote", "bob reads it: the union's own service describes what larimerllc would do there", "page", async () => {
         const f = await waitingPage(bob, second.id);
         const says = await text(f.locator(".says"));
         check(/Pay the printer/.test(says) && /union-vote/.test(says), `the description: ${says}`);
         return `"${says.slice(0, 200)}"`;
     });
 
-    let motion;
-    await step(bob, "bob-sent-motion-open", 'bob presses "Approve and send": larimerllc opens the motion at the union, with its 12 votes for', "page", async () => {
+    await step(bob, "bob-sent-vote-passed", 'bob presses "Approve and send": larimerllc\'s 12 votes are cast; 32 of 60, the motion has passed', "page", async () => {
         await approveAndSend(bob, second.id);
-        const now = await until("the motion at tradeunion", motions, (all) => all.some((m) => !known.includes(m.id)), 60000);
-        motion = now.find((m) => !known.includes(m.id));
-        check(motion.proposer === "larimerllc" && motion.title === "Pay the printer" && motion.yes === 12 && motion.total === 60 && !motion.passed, `the motion: ${JSON.stringify(motion)}`);
+        const m = await until("larimerllc's vote", () => motions().find((x) => x.id === motion.id), (x) => x.yes === 32, 60000);
+        check(m.passed && m.state === "open", `the motion: ${JSON.stringify(m)}`);
+        check(psiOf("printer") === printerBefore, "the printer was paid before the motion was carried out");
         await bob.page.waitForTimeout(2500);
-        return `motion ${motion.id} "${motion.title}", moved by ${motion.proposer}: ${motion.yes} of ${motion.total} votes yes, not passed`;
+        return `motion ${m.id}: ${m.yes} of ${m.total} yes, passed, not carried out yet; the printer still has ${printerBefore.toFixed(4)} PSI`;
     });
 
     dave = await castMember("dave");
-    const motionPage = async (p) => {
-        await p.page.goto(`${HOME}/`);
-        await p.page.goto(`${HOME}/@union-vote/?motion=${motion.id}`);
-        return frame(p, "union-vote", async (f) => (await f.locator(`.uv-body[data-motion="${motion.id}"]`).count()) > 0, `motion ${motion.id} on the union's page`);
+    const motionPage = async (p, id = motion.id) => {
+        await homeAsSelf(p);
+        await p.page.goto(`${HOME}/@union-vote/?motion=${id}`);
+        return frame(p, "union-vote", async (f) => (await f.locator(`.uv-body[data-motion="${id}"]`).count()) > 0, `motion ${id} on the union's page`);
     };
-    await step(dave, "dave-reads-motion", "dave, a member of the union with 20 votes, opens the motion", "page", async () => {
+    await step(dave, "dave-reads-motion", "dave opens the motion he moved: it has passed and waits to be sent", "page", async () => {
         const f = await motionPage(dave);
         const body = await text(f.locator(".uv-body"));
-        check(/Pay the printer/.test(body), `the motion's page: ${body.slice(0, 300)}`);
-        check(psiOf("printer") === printerBefore, "the printer was paid before the vote");
+        check(/Pay the printer/.test(body) && (await f.locator('[data-act="execute"]').count()) === 1, `the motion's page: ${body.slice(0, 300)}`);
         return `the page: "${body.slice(0, 220)}"`;
-    });
-
-    await step(dave, "dave-voted-passed", "dave votes yes: 32 of 60, the motion has passed", "page", async () => {
-        const f = frameOf(dave.page, "union-vote");
-        await f.click('[data-act="vote-yes"]');
-        const m = await until("dave's vote", () => motions().find((x) => x.id === motion.id), (x) => x.yes === 32, 60000);
-        check(m.passed && m.state === "open", `the motion: ${JSON.stringify(m)}`);
-        check(psiOf("printer") === printerBefore, "the printer was paid before the motion was carried out");
-        await motionPage(dave);
-        await dave.page.waitForTimeout(1500);
-        return `motion ${m.id}: ${m.yes} of ${m.total} yes, passed, not carried out yet; the printer still has ${printerBefore.toFixed(4)} PSI`;
     });
 
     await step(dave, "dave-carried-out", 'dave presses "Send it now": the union\'s own send, with no signature, paid by the union; the printer has 500 PSI more', "page", async () => {
@@ -308,6 +403,97 @@ try {
         const row = await text(f.locator(`[data-motion="${motion.id}"]`).first());
         check(/Carried out/.test(row), `the motion's row: ${row}`);
         return `the union's page: "${row}"`;
+    });
+
+    // ---------------------------------------------------------------- part 3: two rungs, all of it in the browsers
+    const UNION = `Trade Union ${rand().slice(0, 3)}`;
+    const hadMotions = motions().map((m) => m.id);
+    const hadProposals = open().map((p) => p.id);
+    await step(alice, "alice-two-rungs", "alice enters larimerllc, and through it tradeunion: Home's bar shows both rungs", "page", async () => {
+        await menu(alice);
+        await enter(alice, "larimerllc");
+        await enter(alice, "tradeunion");
+        const role = await alice.page.evaluate(() => window.__home.role);
+        check(role.path.join(">") === "alice>larimerllc>tradeunion", `Home's role: ${JSON.stringify(role)}`);
+        return `Home acts for ${role.path.join(" › ")} (${role.level}); the bar: "${await text(alice.page.locator("#me"))}"`;
+    });
+
+    await step(alice, "union-asks-title", "alice saves tradeunion's Profile: the union's own service asks, on its page, for the motion's title and whether larimerllc votes yes with it", "page", async () => {
+        await alice.page.click('a.app-row[data-open="profiles"]');
+        const f = await frame(alice, "profiles", async (f) => (await f.locator("#display-name").count()) > 0, "the Profile page");
+        await saveProfile(alice, f, UNION, "Sixty votes; thirty-one carry a motion.");
+        ask = await frameAt(alice, `https://union-vote.${root}/ask.html`, async (f) => (await f.locator("#title").count()) > 0, "union-vote's ask page");
+        const says = await text(ask.locator("[data-says]"));
+        check(/profiles/.test(says), `what the page says would be sent: ${says}`);
+        check(await ask.locator("#vote-yes").isChecked(), "the yes vote is not offered ticked");
+        check(open().every((p) => hadProposals.includes(p.id)) && motions().every((m) => hadMotions.includes(m.id)), "something was sent before alice answered");
+        return `nothing sent yet. The union's page shows what the motion would do: "${says.slice(0, 160)}"`;
+    });
+
+    await step(alice, "llc-asks-why", "alice names the motion and goes on: now larimerllc's service asks why, showing what larimerllc would send: the motion at the union", "page", async () => {
+        await ask.fill("#title", "Give the union its name");
+        await ask.click('[data-act="continue"]');
+        ask = await frameAt(alice, `https://auth-multi.${root}/ask.html`, async (f) => (await f.locator("#reason").count()) > 0, "auth-multi's ask page");
+        const whole = await ask.locator("[data-whole] li").evaluateAll((items) => items.map((li) => `${li.dataset.action}: ${li.querySelector("b").textContent}`));
+        check(whole.length === 1 && whole[0].startsWith("union-vote/propose"), `the whole of it: ${JSON.stringify(whole)}`);
+        check(open().every((p) => hadProposals.includes(p.id)), "a proposal was made before alice answered");
+        return `nothing sent yet. larimerllc's page shows what larimerllc would send: "${whole[0]}"${/Move a motion at tradeunion/.test(whole[0]) ? " (the union's own words, through the dock)" : " (the plain line: the dock did not hand this page the union's own description of it)"}`;
+    });
+
+    let thirds;
+    await step(alice, "alice-proposed-nested", "alice says why: what she signs is a proposal at larimerllc to open the motion at tradeunion; nothing is signed as larimerllc or tradeunion", "page", async () => {
+        // (As with larimerllc's own Profile: the one Save may be more than one transaction; each unwinds by itself,
+        // through the union's page and then larimerllc's.)
+        let asked = 0;
+        for (let quiet = Date.now() + 12000; Date.now() < quiet; await alice.page.waitForTimeout(400)) {
+            const u = alice.page.frames().find((x) => x.url().startsWith(`https://union-vote.${root}/ask.html`));
+            if (u && (await u.locator('[data-act="continue"]:not([disabled])').count().catch(() => 0)) && (await u.locator("#title").inputValue().catch(() => "Give the union its name")) !== "Give the union its name") {
+                await u.fill("#title", "Give the union its name");
+                await u.click('[data-act="continue"]');
+                quiet = Date.now() + 12000;
+                continue;
+            }
+            const f = alice.page.frames().find((x) => x.url().startsWith(`https://auth-multi.${root}/ask.html`));
+            if (!f || !(await f.locator('[data-do="continue"]:not([disabled])').count().catch(() => 0)) || (await f.locator("#reason").inputValue().catch(() => "x")) !== "") continue;
+            await f.fill("#reason", "The union should be findable by its name");
+            await f.click('[data-do="continue"]');
+            asked++;
+            quiet = Date.now() + 12000;
+        }
+        check(asked >= 1, "larimerllc's page never asked why");
+        thirds = (await until("alice's proposal", open, (all) => all.filter((p) => !hadProposals.includes(p.id)).length >= asked, 45000)).filter((p) => !hadProposals.includes(p.id));
+        for (const third of thirds) check(third.proposer === "alice" && third.actions.length === 1 && third.actions[0].sender === "larimerllc" && third.actions[0].service === "union-vote" && third.actions[0].method === "propose", `the proposal: ${JSON.stringify(third).slice(0, 400)}`);
+        check(motions().every((m) => hadMotions.includes(m.id)), "a motion opened before larimerllc's approvers agreed");
+        await alice.page.waitForTimeout(1500);
+        return `proposal ${thirds.map((p) => p.id).join(", ")} by alice: larimerllc → union-vote::propose; 1 of 2 approvals; no motion at the union yet${thirds.length > 1 ? ` (the one Save was ${thirds.length} transactions, each unwound by itself)` : ""}`;
+    });
+
+    let named;
+    await step(bob, "bob-sent-nested", 'bob presses "Approve and send": larimerllc opens the motion "Give the union its name" at the union', "page", async () => {
+        for (const third of thirds) {
+            await approveAndSend(bob, third.id);
+            await until(`proposal ${third.id} in larimerllc's history`, history, (all) => all.some((h) => h.id === third.id && h.outcome === "executed"), 60000);
+        }
+        named = (await until("the motions at tradeunion", motions, (all) => all.filter((m) => !hadMotions.includes(m.id)).length >= thirds.length, 60000)).filter((m) => !hadMotions.includes(m.id));
+        for (const m of named) check(m.proposer === "larimerllc" && m.title === "Give the union its name" && m.yes === 12 && !m.passed, `the motion: ${JSON.stringify(m)}`);
+        await bob.page.waitForTimeout(2500);
+        return `motion ${named.map((m) => m.id).join(", ")} "Give the union its name", moved by larimerllc: 12 of 60 yes`;
+    });
+
+    await step(dave, "dave-carried-nested", 'dave votes yes and presses "Send it now": tradeunion has the name alice typed two rungs up', "page", async () => {
+        for (const one of named) {
+            const f = await motionPage(dave, one.id);
+            await f.click('[data-act="vote-yes"]');
+            await until("dave's vote", () => motions().find((x) => x.id === one.id), (x) => x.passed, 60000);
+            const g = await motionPage(dave, one.id);
+            await g.click('[data-act="execute"]');
+            await until("the motion carried out", () => motions().find((x) => x.id === one.id), (x) => x.state === "executed", 60000);
+        }
+        const profile = asks("profiles", '{ profile(account: "tradeunion") { displayName bio } }').profile;
+        check(profile?.displayName === UNION, `tradeunion's profile on the chain: ${JSON.stringify(profile)}`);
+        await motionPage(dave, named[named.length - 1].id);
+        await dave.page.waitForTimeout(1500);
+        return `motion ${named.map((m) => m.id).join(", ")}: carried out (32 of 60 yes); profiles says tradeunion's display name is "${profile.displayName}"`;
     });
     ended = `Walked ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC: all ${told.length} steps passed`;
 } catch (e) {

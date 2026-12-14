@@ -89,6 +89,18 @@ const tabNow = () => {
 };
 /** The account the page is about: the shared account of the address, or the person signed in. */
 const subject = () => (config.shared ? tabNow().role : me);
+/**
+ * THE PERSON the service answers. On a person's own page: who is signed in. On a shared account's page the account
+ * is the address's and the person is whoever the SERVICE answers as (hooks.answeredAs): the name this page is told
+ * may be the role Home is showing, which is not who its questions are answered for.
+ */
+const answered = new Map();
+const personNow = async () => {
+    if (!config.shared) return me;
+    const key = `${me} ${subject()}`;
+    if (!answered.has(key)) answered.set(key, hooks.answeredAs(subject(), me).catch(() => me));
+    return answered.get(key);
+};
 /** The address of a tab (and a proposal) of the account the page is about. */
 const at = (tab, id) => `#/${config.shared ? `${tabNow().role}/` : ""}${tab}${id === undefined ? "" : `/${id}`}`;
 
@@ -282,9 +294,10 @@ const PRESETS = [
 ];
 let peopleEdit; // what the person changed on the People tab and has not saved
 const drawPeople = async () => {
-    const person = me, who = subject();
+    const asked = me, who = subject();
+    const person = await personNow();
     const r = await hooks.record(who);
-    if (person !== me || who !== subject() || tabNow().tab !== "people") return;
+    if (asked !== me || who !== subject() || tabNow().tab !== "people") return;
     if (!r) return shell(h("div", { class: "pcard", data: { card: "no-record" } }, h("div", { class: "pc-head" }, h("span", { class: "pc-ico", text: "?" }), h("div", { class: "pc-words" }, h("h3", { text: `${who} is not shown to you` }), h("p", { class: "sub2", text: "Its people are shown to its people. If you are one of them, sign in as yourself." })))), SAMPLE);
     peopleEdit ??= { preset: "just-me", public: r.public, levels: {}, added: [], removed: [], needed: r.approvalsNeeded, confirm: false };
     const edit = peopleEdit;
@@ -400,7 +413,8 @@ const left = (expires) => {
 const forWhom = (p) => (p.onBehalfOf.length ? `${hooks.nameOf(p.account)}, for ${p.onBehalfOf.map(hooks.nameOf).join(", for ")}` : hooks.nameOf(p.account));
 const sent = new Set(); // proposals approved and sent from this page: their page shows how it ended
 const drawWaiting = async () => {
-    const who = me, role = subject();
+    const asked = me, role = subject();
+    const who = await personNow();
     const { id } = tabNow();
     // What waits for the person and what the person proposed; on a shared account's page, of that account alone,
     // with whatever else is open there and how the last ones ended.
@@ -413,7 +427,7 @@ const drawWaiting = async () => {
     const all = fresh(awaiting.filter(here)), mine = fresh(proposed.filter(here));
     const others = fresh(atRole).filter((p) => ![...all, ...mine].some((x) => x.id === p.id));
     const told = new Map(await Promise.all([...ready, ...all, ...mine, ...others, ...(one ? [one] : [])].map(async (p) => [p.id, await hooks.describe(p.actions[0])])));
-    if (who !== me || role !== subject() || tabNow().tab !== "waiting") return;
+    if (asked !== me || role !== subject() || tabNow().tab !== "waiting") return;
     waitingCount = SAMPLE ? 0 : all.length;
     if (one) return shell(openProposal(one, told.get(one.id), who), SAMPLE);
 
@@ -542,6 +556,13 @@ const draw = async () => {
     }
     const { tab } = tabNow();
     if (config.shared && !subject()) {
+        // No account in the address. Where the page is told a shared account (Home shows it for the role in use),
+        // that is the one.
+        const told = me;
+        if (await hooks.record(told).then((r) => r && r.status === "ok", () => false)) {
+            if (told === me && !subject()) location.replace(`#/${told}/${tab}`);
+            return;
+        }
         document.title = "Shared account";
         return page.replaceChildren(h("div", { class: "pcard", data: { card: "no-account" } }, h("div", { class: "pc-head" }, h("span", { class: "pc-ico", text: "?" }), h("div", { class: "pc-words" }, h("h3", { text: "Which account?" }), h("p", { class: "sub2", text: "Open a shared account from your account menu: its page shows its people and what waits for approval." })))));
     }

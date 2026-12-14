@@ -105,6 +105,16 @@ export const hooks = {
     proposedBy: async (who) => ((person = who), (await read("proposed_by", { person: who })).map(proposal)),
     proposal: async (id) => proposal(await read("proposal", { id })),
     history: async (account) => (await read("history", { account })).map(closed),
+    /**
+     * The person the service answers on the page of `account`: the service answers "how many wait for <person>" only
+     * to that person, so the member it answers about is who is asking. (`told`, the name the page was given, is
+     * tried first; where nobody fits, it stands.)
+     */
+    answeredAs: async (account, told) => {
+        const members = ((await read("record", { account }))?.members ?? []).map((m) => m.account).filter(Boolean);
+        for (const person of [told, ...members.filter((m) => m !== told)]) if (await read("waiting_count", { person, role: account }).then(() => true, () => false)) return person;
+        return told;
+    },
     /** The account's proposals that have the approvals they need and only wait to be sent (any member may send). */
     readyOf: async (account) => (await read("ready_of", { account })).map(proposal),
     waitingCount: async (who, role) => Number(await read("waiting_count", { person: who, role })),

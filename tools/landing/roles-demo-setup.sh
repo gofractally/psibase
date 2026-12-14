@@ -22,7 +22,7 @@
 #   tradeunion                      under union-vote (where that service is installed; else left out): votes
 #                                   larimerllc 12, dave 20, erin 16, franksons 6, harborcoop 6 (60 in all; a motion
 #                                   passes with more than half); a motion is open for 3 days. (The cast's
-#                                   "trade-union" is not an account name either.) 2,000 PSI of funds.
+#                                   "trade-union" is not an account name either.) 50,000 PSI of funds (each walk pays 500).
 #
 # Run again any time: what exists is left as it is. Nothing is deleted.
 set -euo pipefail
@@ -119,7 +119,7 @@ if [ -n "$(exists union-vote)" ]; then
  {"sender":"tradeunion","service":"accounts","method":"setAuthServ","data":{"authService":"union-vote"}}]
 JSON
         printf '[{"sender":"dave","service":"union-vote","method":"refresh","data":{"account":"tradeunion"}}]' | P push -s "$KEYS/dave.pem" - > /dev/null
-        give tradeunion 0 "${DEMO_UNION_FUNDS:-20000000}" "funds for the roles demo"
+        give tradeunion 0 "${DEMO_UNION_FUNDS:-500000000}" "funds for the roles demo"
     fi
     echo "tradeunion: under $(exists tradeunion)"
 else
