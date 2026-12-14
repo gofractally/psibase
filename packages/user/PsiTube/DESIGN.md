@@ -1290,6 +1290,28 @@ libraries are KEPT AS FILES in `ui/vendor/` instead (`VENDORED.md`): a
 versions never walked, to obtain files already held. The inconsistency
 is accepted (the coordinator's ruling).
 
+A FRESH CHECKOUT, AND WHAT IT NEEDS (a landing note, 2026-12-13). The
+repository does NOT commit yarn's cache, for any package: no file under
+`.yarn/` or `.caches/` is tracked (`.gitignore` 1: `.caches`; 56-58:
+`/.yarn` but its `sdks`), `.yarnrc.yml` keeps the cache in
+`.caches/yarn` with no global one, and the build's one install step is
+a plain `yarn` at the repository's root (`web-apps.cmake` 30-44), which
+fetches what the cache lacks. CI keeps `.caches` between runs with
+`actions/cache` (`.github/workflows/ubuntu-builder.yml` 57-63), a
+restored folder and not a committed one. So mp4box is carried as every
+other yarn package is: bound by `yarn.lock` (version and checksum),
+its archive in the cache of whoever has installed.
+SHOWN on a new clone of this branch (2ff587a9a6): with no cache,
+`YARN_ENABLE_NETWORK=0 yarn install` fails (every archive "blocked",
+none asked for); given a copy of this worktree's `.caches/yarn` (1,064
+archives, mp4box's among them) the same command ends well and changes
+no tracked file, `node build.mjs` makes the site with
+`vendor/mp4box/`'s three files (the same bytes as here), the 21 unit
+tests and `test/cut.mjs` pass. There is no `proof/node_modules` in that
+clone. A machine that lands this needs ONE install with the network, or
+a cache that already holds `mp4box-npm-2.6.0-1b0df27d07-1c0b1af57c.zip`
+(the same is true of every package the lockfile names).
+
 PLANTED AND CAUGHT: the cutter, 41 (every bound, every refusal, the
 plan's cuts, the sound's place, the fragment's own bytes, a sample
 written with its whole run, a library fault thrown at the caller);
