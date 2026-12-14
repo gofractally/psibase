@@ -78,6 +78,18 @@ namespace LocalService
    using AdminEnrollTriesTable = psibase::Table<AdminEnrollTriesRow, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(AdminEnrollTriesTable)
 
+   /// What this run of the node listens on, written when its session
+   /// starts: `any` says that it has a listener of some kind (a port or a
+   /// UNIX socket), so that somebody can reach it. A chain in the tester
+   /// has none.
+   struct AdminListenRow
+   {
+      bool any = false;
+      PSIO_REFLECT(AdminListenRow, any)
+   };
+   using AdminListenTable = psibase::Table<AdminListenRow, psibase::SingletonKey{}>;
+   PSIO_REFLECT_TYPENAME(AdminListenTable)
+
    /// A challenge that was issued and not yet used. `challenge` is 32 random
    /// bytes in base64url. `vaultNonce`, of a sign-in challenge: the nonce of
    /// the challenge the node's vault gave with it (32 bytes), which names
@@ -168,7 +180,8 @@ namespace LocalService
                                                    AdminChainTokenTable>;
       using Session    = psibase::SessionTables<AdminOptionsTable,
                                                 AdminEnrollTriesTable,
-                                                AdminChallengeTable>;
+                                                AdminChallengeTable,
+                                                AdminListenTable>;
       /// Returns true if the account or the remote end of socket is a node admin
       bool isAdmin(std::optional<psibase::AccountNumber>          account,
                    std::optional<std::int32_t>                    socket,
@@ -182,13 +195,24 @@ namespace LocalService
       void startSession();
       /// This action can be called inside a subjective tx
       AdminOptionsRow options();
+
+      /// Whether this is a node for development and tests, and not one
+      /// that people are served by: a test node (one started with
+      /// --insecure-test-mode, whose vault says `development`: the fact
+      /// that makes its UNIX socket an admin by itself), a node that has
+      /// not started its session, or one that listens to nobody (a chain
+      /// in the tester, whichever vault it has). On every other node it is
+      /// false. x-http, the only caller, goes by it for what a node does
+      /// that no admin has set (whether visitors must sign in).
+      bool isTestNode();
    };
    PSIO_REFLECT(XAdmin,
                 method(isAdmin, account, socket, forwardedFor),
                 method(checkAuth, req, socket),
                 method(serveSys, req, socket),
                 method(startSession),
-                method(options))
+                method(options),
+                method(isTestNode))
    PSIBASE_REFLECT_TABLES(XAdmin, XAdmin::Subjective, XAdmin::Session)
 
    /// The CORS headers by which the admin page, and no other, may use a
