@@ -127,6 +127,7 @@ fn main() -> ExitCode {
                 if settings.packages.is_none() {
                     subsystems.push(Box::new(psinode::status::StatusEndpoint {
                         paths: settings.local_sockets.clone(),
+                        test_node: options.insecure_test_mode,
                     }));
                 }
                 psinode::run::run(

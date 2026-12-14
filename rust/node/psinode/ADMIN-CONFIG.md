@@ -214,6 +214,30 @@ logs what a restart will do. It is left there because the HTTP server's
 sockets, sessions and timers are being moved off the block thread
 (gofractally/psibase#2277, `claude/http-off-main-2277`).
 
+## The node's own addresses (`/native/...`)
+
+The node answers `/native/...` itself, after the services have left the
+request unanswered. Who may ask is x-admin's to say, and it says so of
+one request: once its check has passed it writes an `AdminSocketRow`
+(native table 27, `nativeSession`) naming the request's socket. The row
+is a message: the node takes it only from the local service x-admin's
+code, marks the socket, and stores nothing. A request has a socket of its
+own, so the mark is that request's and no other's (an upgrade to a
+WebSocket is the same request).
+
+A `/native/...` request whose socket carries no mark is answered `401
+Not authorized`, whatever the reason nobody said so: x-admin not
+installed, not registered with x-http, or not asked. A node without the
+node-local services has a small endpoint of its own on its UNIX sockets
+(`src/status.rs`: status and state checksum); it answers on a test node
+(`--insecure-test-mode`) and `401` on any other.
+
+`psinode-native/src/native_functions.rs` (`apply_admin_socket`),
+`psinode-native/src/socket.rs` (`said_admin`), `psinode-http/src/
+handle_request.rs` (`handle_native_request`); test
+`native_endpoints_need_x_admin_to_say_so` in
+`psinode-http/tests/robustness.rs`.
+
 ## Where it is in psinode-rs
 
 | | |

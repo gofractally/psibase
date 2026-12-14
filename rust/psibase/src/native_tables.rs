@@ -50,6 +50,8 @@ pub const INDEX_CONFIG_TABLE: NativeTable = 24;
 pub const DELTA_COMMIT_TABLE: NativeTable = 25;
 /// [`DeltaAttestRow`]: objective, in the `native` database.
 pub const DELTA_ATTEST_TABLE: NativeTable = 26;
+/// [`AdminSocketRow`]: subjective, a message in `nativeSession`.
+pub const ADMIN_SOCKET_TABLE: NativeTable = 27;
 
 pub const NATIVE_TABLE_PRIMARY_INDEX: NativeIndex = 0;
 
@@ -1891,6 +1893,9 @@ pub fn socket_identity_key(fd: i32) -> (NativeTable, NativeIndex, i32) {
 pub fn run_origin_key(run: u64) -> (NativeTable, NativeIndex, u64) {
     (RUN_ORIGIN_TABLE, NATIVE_TABLE_PRIMARY_INDEX, run)
 }
+pub fn admin_socket_key(fd: i32) -> (NativeTable, NativeIndex, i32) {
+    (ADMIN_SOCKET_TABLE, NATIVE_TABLE_PRIMARY_INDEX, fd)
+}
 
 /// The timer a node wakes a service for (table 19, `nativeSession`).
 #[derive(
@@ -2087,6 +2092,36 @@ impl RunOriginRow {
     pub const DB: DbId = DbId::NativeSession;
     pub fn key(&self) -> (NativeTable, NativeIndex, u64) {
         run_origin_key(self.run)
+    }
+}
+
+/// Table 27, `nativeSession`. A message to native code, not a stored row:
+/// writing it says that the request on socket `fd` is an admin's. The node
+/// answers a request for one of its own addresses (`/native/...`) only
+/// when the request was said to be. Native consumes the write; nothing is
+/// stored and nothing can be read back. It is taken only from the code of
+/// the local service `x-admin`, which writes it once its check of the
+/// request has passed.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct AdminSocketRow {
+    pub fd: i32,
+}
+
+impl AdminSocketRow {
+    pub const DB: DbId = DbId::NativeSession;
+    pub fn key(&self) -> (NativeTable, NativeIndex, i32) {
+        admin_socket_key(self.fd)
     }
 }
 

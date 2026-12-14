@@ -38,6 +38,7 @@ namespace psibase
    static constexpr NativeTableNum indexConfigTable = 24;  // objective
    static constexpr NativeTableNum deltaCommitTable = 25;  // objective
    static constexpr NativeTableNum deltaAttestTable = 26;  // objective
+   static constexpr NativeTableNum adminSocketTable = 27;  // subjective
 
    static constexpr uint8_t nativeTablePrimaryIndex = 0;
 
@@ -985,6 +986,24 @@ namespace psibase
    };
    using RunOriginTable = Table<RunOriginRow, &RunOriginRow::run>;
 
+   // A message to native code, not a stored row: writing it says that the
+   // request on socket `fd` is an admin's. The node answers a request for
+   // one of its own addresses (`/native/...`) only when the request was
+   // said to be. Native consumes the write; nothing is stored and nothing
+   // can be read back. It is taken only from the code of the local service
+   // x-admin, which writes it once its check of the request has passed.
+   using AdminSocketKeyType = std::tuple<std::uint16_t, std::uint8_t, std::int32_t>;
+   auto adminSocketKey(std::int32_t fd) -> AdminSocketKeyType;
+   struct AdminSocketRow
+   {
+      std::int32_t fd;
+
+      static const auto db = psibase::DbId::nativeSession;
+      auto              key() const -> AdminSocketKeyType;
+      PSIO_REFLECT(AdminSocketRow, fd)
+   };
+   using AdminSocketTable = Table<AdminSocketRow, &AdminSocketRow::fd>;
+
    // A commit a block included (Block::deltaCommits), without its proof:
    // what a reveal is counted against
    // (doc/consensus/delta-set-attestation.md, C3). Written by the node
@@ -1077,7 +1096,13 @@ namespace psibase
                                   UsageTable,
                                   UsageConfigTable,
                                   SocketIdentityTable,
-                                  RunOriginTable>;
+                                  RunOriginTable,
+                                  // 24, 25 and 26 are the node's own: no
+                                  // service opens them here
+                                  void,
+                                  void,
+                                  void,
+                                  AdminSocketTable>;
       static Tables tables(KvMode mode = KvMode::readWrite)
       {
          return Tables{proxyKvOpen(DbId::native, {}, mode), mode};
