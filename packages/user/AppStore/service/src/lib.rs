@@ -534,28 +534,66 @@ pub mod service {
     /// it.
     #[action]
     fn list(folder: String, name: String, line: String, category: String) {
-        let app = get_sender();
-        require(
-            text_ok(&name, MAX_NAME),
-            "an app's name is 1 to 40 bytes of text",
-        );
-        require(
-            line.is_empty() || text_ok(&line, MAX_LINE),
-            "the line about an app is at most 100 bytes of text",
-        );
-        let Some(category) = category_of(&category) else {
-            abort_message("not a category of the store")
-        };
-        require(
-            folder.len() <= MAX_PATH && folder.starts_with('/'),
-            "not a folder of your files",
-        );
-        let Some(site_id) = folder_id_of_site(app) else {
-            abort_message("you have no site: the store lists apps with a site deployed")
-        };
-        let Some(folder_id) = folder_id(app, &folder, "") else {
-            abort_message("there is no such folder in your files")
-        };
+        if let Err(why) = put_listing(get_sender(), folder, name, line, category) {
+            abort_message(why)
+        }
+    }
+
+    /// `list`, for an app that is INSTALLED AS A PACKAGE and lists itself
+    /// in its package's install scripts: the same arguments, the same
+    /// sender (the app's own account, which is who gets listed), the same
+    /// row and event. The one difference: where the sender has no site
+    /// yet, or `folder` is not a folder of its files yet, NOTHING IS
+    /// LISTED AND THE ANSWER IS FALSE, with no error. True: the sender is
+    /// listed as `list` would have listed it (sent again for an app that
+    /// is listed, it brings the listing up to date, or changes nothing).
+    ///
+    /// Why: `psibase install` names a package's site before its
+    /// postinstall actions, but a boot and a test chain store every site
+    /// after every package's postinstall, and then run the postboot
+    /// actions. A `list` in a postinstall would stop a boot. A package
+    /// names this action in BOTH its postinstall and its postboot: an
+    /// install on a running chain lists in the first, a boot in the
+    /// second.
+    ///
+    /// Words that could never be listed are still refused, as `list`
+    /// refuses them (the name, the line, the category, a path that is not
+    /// one): waiting does not mend them, and a package finds out the
+    /// first time it is installed anywhere.
+    #[action]
+    fn listIfReady(folder: String, name: String, line: String, category: String) -> bool {
+        match put_listing(get_sender(), folder, name, line, category) {
+            Ok(()) => true,
+            Err(NO_SITE | NO_FOLDER) => false,
+            Err(why) => abort_message(why),
+        }
+    }
+
+    const NO_SITE: &str = "you have no site: the store lists apps with a site deployed";
+    const NO_FOLDER: &str = "there is no such folder in your files";
+
+    /// Lists `app`, or brings its listing up to date. An error is why it
+    /// may not be listed: `NO_SITE` and `NO_FOLDER` are what is not there
+    /// (yet); anything else is wrong with the words.
+    fn put_listing(
+        app: AccountNumber,
+        folder: String,
+        name: String,
+        line: String,
+        category: String,
+    ) -> Result<(), &'static str> {
+        if !text_ok(&name, MAX_NAME) {
+            return Err("an app's name is 1 to 40 bytes of text");
+        }
+        if !(line.is_empty() || text_ok(&line, MAX_LINE)) {
+            return Err("the line about an app is at most 100 bytes of text");
+        }
+        let category = category_of(&category).ok_or("not a category of the store")?;
+        if !(folder.len() <= MAX_PATH && folder.starts_with('/')) {
+            return Err("not a folder of your files");
+        }
+        let site_id = folder_id_of_site(app).ok_or(NO_SITE)?;
+        let folder_id = folder_id(app, &folder, "").ok_or(NO_FOLDER)?;
 
         let table = ListingTable::new();
         let now = now();
@@ -576,7 +614,7 @@ pub mod service {
             site_id,
         };
         if before.as_ref() == Some(&row) {
-            return;
+            return Ok(());
         }
         table.put(&row).unwrap();
         Wrapper::emit().history().listed(
@@ -589,6 +627,7 @@ pub mod service {
             row.published,
             row.updated,
         );
+        Ok(())
     }
 
     fn folder_id_of_site(app: AccountNumber) -> Option<String> {

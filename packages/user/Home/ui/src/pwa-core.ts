@@ -425,8 +425,13 @@ export const resumeAt = (launch: { standalone: boolean; first: boolean; path: st
     return last;
 };
 
-/** What is kept for the next launch when the app is put away at `path` (the dock's own page: nothing). */
-export const lastOf = (path: string): string | null => (/^\/@[a-z0-9-]+\//.test(path) ? path.slice(0, 2100) : null);
+/**
+ * What is kept for the next launch when the app is put away at `path`: the address, ONLY WHILE AN APP OF THE DOCK IS
+ * IN FRONT (`front`) AND THE ADDRESS IS THAT APP'S. The dock's own page: nothing. An address that names an account
+ * which is not one of the dock's apps (the dock shows a plain line for it and frames nothing): nothing either, so
+ * the installed app does not start at that line the next time.
+ */
+export const lastOf = (path: string, front: string | undefined): string | null => (front && /^[a-z0-9-]+$/.test(front) && path.startsWith(`/@${front}/`) ? path.slice(0, 2100) : null);
 
 /**
  * A NEW BUILD OF THE SHELL IS READY. Whether it takes over NOW (the page is loaded again, on the new build) or waits

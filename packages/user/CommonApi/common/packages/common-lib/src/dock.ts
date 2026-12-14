@@ -26,9 +26,8 @@
 //      (`location.ancestorOrigins`: Chromium, Safari), the page is in the
 //      dock only if that list is exactly the dock's origin: one ancestor,
 //      the top-level page, at `home.<network>`. Where it does not
-//      (Firefox), the page says hello to its parent WITH THE DOCK'S ORIGIN
-//      AS THE ONLY ONE THAT MAY RECEIVE IT, and is in the dock when an
-//      answer arrives from its parent's window whose origin, as the
+//      (Firefox), the page is in the dock when the dock's word for this
+//      load (below) arrives from its parent's window whose origin, as the
 //      browser reports it, is the dock's.
 // A parent that is not the dock therefore fails twice: the browser does
 // not draw the page under it (1), and nothing it sends is from the dock's
@@ -41,6 +40,38 @@
 // WHAT THE PAGE TELLS THE DOCK is addressed to the dock's origin only (the
 // browser delivers it to no other), and is what the page shows anyway: how
 // tall it is, where in the app it is, its title. Nothing of the session.
+//
+// THE WORD OF THIS LOAD. The dock makes each app's frame, but it cannot see
+// which document is in it: a page can load another address in its own
+// frame. So for each load THE DOCK STARTS (the frame's first address, and
+// each page it loads there at the app's asking) it makes a fresh random
+// word, and hands it to the document of that load only, as
+// `{ dock: 1, type: "word", word }` addressed to the app's origin (the
+// browser hands it to no document of another origin). THE PAGE'S HELLO
+// CARRIES THE WORD BACK, WITH THE PATH THE DOCUMENT LOADED WITH:
+// `{ dock: 1, type: "hello", word, path }`, path being pathname, query and
+// fragment as they were when this file was first read (a page that tidies
+// its own address as it starts, with `history.replaceState`, is still the
+// page the dock loaded, and says the address the dock knows). The dock takes as the app's
+// greeting only a hello from the frame's window, at the app's origin, with
+// the word of the load it started and the path it loaded. A page therefore
+// SAYS NO HELLO OF ITS OWN: one without the word could not be told from a
+// hello of the document that was there before.
+// AS IT STARTS, in a frame, the library asks for the word once
+// (`{ dock: 1, type: "ask-word" }`), so that the page is greeted when its
+// script runs and not when its last picture has arrived; the dock also
+// posts the word at the frame's load. Whichever arrives first is answered,
+// with ONE hello: a document is one load, and any word after the first is
+// not answered. A document the frame loaded by itself is given no word by
+// the dock, asked or not, and is never greeted.
+//
+// WHO LOADS A PAGE IN THE FRAME: THE DOCK. A framed page does not load
+// another address in its frame by itself. Where it would (a route the dock
+// names on a page that does not move within itself, a press on a plain
+// link to another page of the app, `dock.go`), it asks the dock:
+// `{ dock: 1, type: "go", path }`, and the dock loads that path of the
+// app in the frame, or answers `{ dock: 1, type: "refused", path, why }`,
+// which the page shows in words (`refusedSentence`).
 //
 // This file imports only preferences.ts (the user's preferences, which import
 // nothing), so that the account module (`account.ts`, also served by itself)
@@ -74,6 +105,33 @@ export interface DockHello {
 
 /** (The name this had while the dock had one look; it is `Scheme` of preferences.ts.) */
 export type DockScheme = Scheme;
+
+/** Why the dock did not load a page in the frame (`refused`), as the dock names it. */
+export type DockRefusedWhy = "bad-path" | "not-your-slot" | "keys-slot" | "approval-open" | "busy";
+
+const REFUSED: Record<DockRefusedWhy, string> = {
+    "bad-path": "That address is not a page of this app, so it was not opened.",
+    "not-your-slot": "This page is not the one shown for this app here, so it cannot open another page.",
+    "keys-slot": "Account & keys stays on its own page. Nothing else is opened in its place.",
+    "approval-open": "A request is waiting for your answer. Answer it or close it, then try again.",
+    busy: "Another page is still being opened here. Try again in a moment.",
+};
+const REFUSED_OTHER = "That page was not opened here.";
+
+/** The dock's refusal in a sentence a person can read. A reason this library does not know: the general sentence. */
+export const refusedSentence = (why: unknown): string => (typeof why === "string" && Object.prototype.hasOwnProperty.call(REFUSED, why) ? REFUSED[why as DockRefusedWhy] : REFUSED_OTHER);
+
+/** The dock did not load `path` in this page's frame. `message` is the sentence; `why` is the dock's own name for the reason. */
+export class DockRefused extends Error {
+    readonly why: string;
+    readonly path: string;
+    constructor(path: string, why: unknown) {
+        super(refusedSentence(why));
+        this.name = "DockRefused";
+        this.why = typeof why === "string" ? why.slice(0, 40) : "refused";
+        this.path = path;
+    }
+}
 
 /** A round of the account's that an app's page cannot make inside a frame: the dock makes it, at the top. */
 export type DockRound = "sign-in" | "switch" | "manage" | "sign-out";
@@ -339,6 +397,16 @@ interface Known {
     nextWindow: number;
     /** What this page asked of the introducer through the dock, and who hears what arrives (`dock.peer`). */
     peer?: PeerState;
+    /** What this page asked the dock to load in its frame and has no answer to yet (`go`), by path. */
+    going?: Map<string, { reject(e: DockRefused): void; timer: ReturnType<typeof setTimeout> }[]>;
+    /** The word of this document's load, once the dock gave it: the one hello carried it. */
+    word?: string;
+    /** The path this document loaded with: read once, as this file was first read. */
+    loadedAt?: string;
+    /** What this page asked the dock to load before its hello was said: asked right after the hello. */
+    goAfterHello?: string[];
+    /** Who the page has shown a refusal to, in place of this library's own line. */
+    refusedHandler?: (refusal: DockRefused) => void;
     /** Shown to the person or not (`makeVisibility`): made when first asked, by whichever copy of this file is asked. */
     visibility?: Visibility;
     /** What this page asked the dock about hosts outside the network, by this page's own number for each (`dock.hosts`). */
@@ -346,9 +414,15 @@ interface Known {
 }
 const known = (): Known => {
     const held = window as Window & { __psibaseDock?: Known };
-    return (held.__psibaseDock ??= { inDock: false, hello: null, lastHeight: 0, windows: new Map(), nextWindow: 1 });
+    return (held.__psibaseDock ??= { inDock: false, hello: null, lastHeight: 0, windows: new Map(), nextWindow: 1, loadedAt: here() });
 };
+// (THE PATH THE DOCUMENT LOADED WITH is read as what this page knows of the dock is first made: now, as the module
+// is read, before anything of the page's own has run that could rewrite the address.)
+if (typeof window !== "undefined") known();
 const HELLO_WAIT_MS = 3000;
+/** How long the dock may take to load what it was asked (`go`) or to refuse, before the page says it was not opened. */
+const GO_WAIT_MS = 5000;
+const MAX_WORD = 128;
 const visibility = (): Visibility => (known().visibility ??= makeVisibility(document));
 /** For a page that is not in a browser (a test, a server's render): shown, and never told otherwise. */
 const NO_PAGE: Pick<Visibility, "visible" | "on"> = { visible: () => true, on: () => () => undefined };
@@ -390,6 +464,83 @@ const reportHeight = () => {
     known().lastHeight = height;
     post({ type: "height", height });
 };
+
+/**
+ * THE DOCK'S REFUSAL, SHOWN. To the page's own handler where it set one (`dock.onRefused`); otherwise one line at
+ * the top of the page, which goes at a press or after a while. (Made by script and styled through the element's own
+ * `style`: a page's content policy need not allow an inline style sheet.)
+ */
+const showRefused = (refusal: DockRefused) => {
+    const state = known();
+    if (state.refusedHandler) return void state.refusedHandler(refusal);
+    try {
+        document.querySelector("[data-dock-refused]")?.remove();
+        const line = document.createElement("div");
+        line.setAttribute("data-dock-refused", refusal.why);
+        line.setAttribute("role", "alert");
+        line.textContent = refusal.message;
+        Object.assign(line.style, { position: "fixed", top: "8px", left: "8px", right: "8px", zIndex: "2147483647", padding: "10px 14px", borderRadius: "8px", background: "#3b1d1d", color: "#ffe9e9", font: "14px/1.4 system-ui, sans-serif", boxShadow: "0 4px 18px rgba(0,0,0,.35)", cursor: "pointer" });
+        const away = () => line.remove();
+        line.addEventListener("click", away);
+        setTimeout(away, 8000);
+        (document.body ?? document.documentElement).append(line);
+    } catch {
+        // No document to say it in.
+    }
+};
+
+/** The dock's word on something this page asked it to load: every `go` that waits for that path is refused. */
+const refusedHeard = (path: string, why: unknown) => {
+    const state = known();
+    const waiting = state.going?.get(path);
+    state.going?.delete(path);
+    const refusal = new DockRefused(path, why);
+    if (!waiting?.length) return showRefused(refusal);
+    for (const asked of waiting) {
+        clearTimeout(asked.timer);
+        asked.reject(refusal);
+    }
+};
+
+/** This app's own address as a path, or undefined: an address of another origin, or not an address. */
+const ownPath = (href: string): { path: string; samePage: boolean } | undefined => {
+    try {
+        const at = window.location;
+        const to = new URL(href, `${at.origin}${at.pathname}${at.search}${at.hash}`);
+        if (to.origin !== at.origin) return undefined;
+        return { path: `${to.pathname}${to.search}${to.hash}`, samePage: to.pathname === at.pathname && to.search === at.search && to.hash !== "" };
+    } catch {
+        return undefined;
+    }
+};
+
+/**
+ * ANOTHER PAGE OF THIS APP, IN THIS FRAME: asked of the dock, which loads it (this document is then gone, and the
+ * promise with it). Rejects with a `DockRefused` when the dock refuses, or says nothing in `GO_WAIT_MS`.
+ */
+const askGo = (path: string): Promise<void> =>
+    new Promise<void>((_resolve, reject) => {
+        const state = known();
+        const going: NonNullable<Known["going"]> = (state.going ??= new Map());
+        const asked = {
+            reject,
+            timer: setTimeout(() => {
+                const waiting = going.get(path)?.filter((other) => other !== asked) ?? [];
+                if (waiting.length) going.set(path, waiting);
+                else going.delete(path);
+                reject(new DockRefused(path, "no-answer"));
+            }, GO_WAIT_MS),
+        };
+        going.set(path, [...(going.get(path) ?? []), asked]);
+        // NOT BEFORE THE HELLO: until the page has greeted, the dock does not take it for the page of its slot and
+        // refuses (a page that sends the visitor on as it starts would be refused every time). Asked right after
+        // the hello, which the dock therefore hears first.
+        if (state.word === undefined) (state.goAfterHello ??= []).push(path);
+        else post({ type: "go", path });
+    });
+
+/** The same, for what nobody awaits (a link, the dock's own route): a refusal is shown. */
+const goShown = (path: string) => void askGo(path).catch((refusal: DockRefused) => showRefused(refusal));
 
 /** Everything the page does differently in the dock, once it is known to be there. */
 const enter = () => {
@@ -464,6 +615,19 @@ const enter = () => {
         },
         true,
     );
+    // (c) A PLAIN LINK TO ANOTHER PAGE OF THIS APP would load it in this frame by the page's own doing. The dock
+    // loads it (`go`). Heard on the window AFTER the page's own handlers: a press the page handled itself (it moves
+    // within itself and said so with `preventDefault`) is the page's. A place on this same page (a fragment) is
+    // no other page and is left to the browser, as are a download and a link that names another window.
+    window.addEventListener("click", (event) => {
+        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        const link = (event.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
+        if (!link || link.hasAttribute("download") || (link.target && link.target !== "_self")) return;
+        const to = ownPath(link.href);
+        if (!to || to.samePage) return;
+        event.preventDefault();
+        goShown(to.path);
+    });
 };
 
 /**
@@ -480,6 +644,7 @@ const start = (): Promise<DockHello | null> => {
         // (A host that is not an app's on a network: no dock, whatever frames it.)
         if (!origin) return resolve(null);
         let over = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
         const end = (said: DockHello | null) => {
             if (over) return;
             over = true;
@@ -509,8 +674,23 @@ const start = (): Promise<DockHello | null> => {
                 }
                 return;
             }
+            if (said.type === "word") {
+                // THE WORD OF THIS LOAD: answered with the page's hello, which carries it. (Where the browser listed
+                // no ancestors, that the dock's window at the dock's origin said it is what says the parent is the dock.)
+                const word = (said as { word?: unknown }).word;
+                if (typeof word !== "string" || !word || word.length > MAX_WORD) return;
+                // ONE HELLO FOR THIS DOCUMENT: the dock's answer to `ask-word` and the word it posts at the load are
+                // the same word, and a word after the first is not this document's.
+                if (state.word !== undefined) return;
+                state.word = word;
+                if (!state.inDock) enter();
+                post({ type: "hello", word, path: state.loadedAt ?? here() });
+                for (const path of state.goAfterHello?.splice(0) ?? []) post({ type: "go", path });
+                return;
+            }
+            // The dock did not load what this page asked it to.
+            if (said.type === "refused") return void (state.inDock && typeof said.path === "string" && refusedHeard(said.path, said.why));
             if (said.type === "hello") {
-                // (Where the browser listed no ancestors, this answer is what says the parent is the dock.)
                 if (!state.inDock) enter();
                 const account = typeof said.account === "string" && said.account ? said.account : null;
                 // THE USER'S PREFERENCES, as the dock's Settings keep them for its account. (A dock from before them
@@ -532,15 +712,17 @@ const start = (): Promise<DockHello | null> => {
                 dockSaidPreferences(said.preferences);
             } else if (said.type === "route" && state.inDock && typeof said.path === "string" && said.path.startsWith("/") && !said.path.startsWith("//")) {
                 if (said.path === here()) return;
-                // A page that moves within itself says how (`onRoute`); any other loads the address, in this frame.
+                // A page that moves within itself says how (`onRoute`). For any other the page at that address is
+                // another document: the dock loads it in this frame (`go`); this page does not.
                 if (state.routeHandler) state.routeHandler(said.path);
-                else window.location.assign(said.path);
+                else goShown(said.path);
             }
         });
         // The browser said so: in the dock now, before anything is drawn twice.
         if (framed === true) enter();
-        post({ type: "hello" });
-        const timer = setTimeout(() => end(framed === true ? { account: null, supervisor: false } : null), HELLO_WAIT_MS);
+        // NO HELLO IS SAID HERE: the word of this load is asked for, once, and the hello answers it.
+        post({ type: "ask-word" });
+        timer = setTimeout(() => end(framed === true ? { account: null, supervisor: false } : null), HELLO_WAIT_MS);
     }));
 };
 
@@ -1039,6 +1221,43 @@ export const dock = {
     /** For a page that moves within itself: how it goes to a route the dock names (Back, a link from another app). */
     onRoute(handler: RouteHandler) {
         known().routeHandler = handler;
+    },
+    /**
+     * ANOTHER PAGE OF THIS APP, in place of this one (what `location.assign` is on a page of its own). In the dock
+     * the frame does not load it itself: the dock is asked and loads it, and this document is gone. Rejects with a
+     * `DockRefused` (its `message` is a sentence for the person) when the address is not this app's, when the dock
+     * refuses, or when the dock does not answer. A place on this same page (a fragment) is gone to at once.
+     */
+    go(href: string): Promise<void> {
+        const to = ownPath(href);
+        if (!to) return Promise.reject(new DockRefused(String(href).slice(0, 200), "bad-path"));
+        const self = () => {
+            window.location.assign(to.path);
+            return Promise.resolve();
+        };
+        if (window.parent === window || to.samePage) return self();
+        if (known().inDock) return askGo(to.path);
+        // Framed, and not known to be in the dock yet (a browser that lists no ancestors): the dock's word decides.
+        return start().then((hello) => (hello && known().inDock ? askGo(to.path) : self()));
+    },
+    /**
+     * THIS PAGE, LOADED AGAIN (what `location.reload` is on a page of its own). In the dock the frame does not load
+     * itself again, which would be a load the dock did not start: the dock is asked to load the page's current
+     * address, and this document is gone. Rejects with a `DockRefused` as `go` does.
+     */
+    reload(): Promise<void> {
+        if (window.parent !== window && known().inDock) return askGo(here());
+        const self = () => {
+            window.location.reload();
+            return Promise.resolve();
+        };
+        if (window.parent === window) return self();
+        // Framed, and not known to be in the dock yet (a browser that lists no ancestors): the dock's word decides.
+        return start().then((hello) => (hello && known().inDock ? askGo(here()) : self()));
+    },
+    /** Who is shown the dock's refusal to load a page (a link, a route of the dock's), in place of this library's own line. */
+    onRefused(handler: (refusal: DockRefused) => void) {
+        known().refusedHandler = handler;
     },
     /** Asks the dock to open another app. */
     open(app: string, path = "/") {

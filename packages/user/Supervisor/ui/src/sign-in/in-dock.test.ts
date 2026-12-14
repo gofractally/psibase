@@ -2,7 +2,7 @@
 // own page kept in this tab, under the one-time value the address carries, within two minutes, once.
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { fromDock, inDock, takeDockAction, takeNotice } from "./in-dock";
+import { DOCK_ORIGIN, fromDock, inDock, keysOpenWord, takeDockAction, takeNotice } from "./in-dock";
 
 const KEY = "psibase.sign-in.dock-action.v1";
 const at = (query: string) => window.history.replaceState(null, "", `/sign-in.html${query}`);
@@ -62,5 +62,37 @@ describe("a choice made in the dock's frame, taken up in the tab", () => {
         window.sessionStorage.setItem("psibase.sign-in.dock-notice.v1", "x".repeat(900));
         expect(takeNotice()?.length).toBe(600);
         expect(takeNotice()).toBeUndefined();
+    });
+});
+
+// THE DOCK OPENED THIS FRAME AS ITS KEYS VIEW (in-dock.ts `keysOpenWord`): the one message after which the manage
+// step draws in a frame. An app's frame that loaded this page by itself is never sent it: the dock posts it to the
+// frame it opened as "Account & keys", to this origin only.
+describe("the dock's keys-open", () => {
+    const parent = {} as Window;
+    const from = (data: unknown, origin = DOCK_ORIGIN, source: unknown = parent) => keysOpenWord({ data, origin, source } as MessageEvent, parent, DOCK_ORIGIN);
+
+    it("is the dock's window, at the dock's origin, saying keys-open with a word", () => {
+        expect(from({ dock: 1, type: "keys-open", word: "w-1" })).toBe("w-1");
+    });
+
+    it("is not any other window's, nor any other origin's", () => {
+        // FAULT: the page takes the message from whoever sent it (a frame beside it, a page of the app's origin).
+        expect(from({ dock: 1, type: "keys-open", word: "w-1" }, DOCK_ORIGIN, {})).toBeUndefined();
+        expect(from({ dock: 1, type: "keys-open", word: "w-1" }, "https://tokens.localhost:3000")).toBeUndefined();
+        expect(from({ dock: 1, type: "keys-open", word: "w-1" }, `${DOCK_ORIGIN}.evil.example`)).toBeUndefined();
+        expect(from({ dock: 1, type: "keys-open", word: "w-1" }, "null")).toBeUndefined();
+    });
+
+    it("is not the dock's other words (its hello, a load's word, its preferences), nor a keys-open without a word", () => {
+        // FAULT: the page draws on any message of the dock's.
+        expect(from({ dock: 1, type: "hello", account: "alice" })).toBeUndefined();
+        expect(from({ dock: 1, type: "word", word: "w-1" })).toBeUndefined();
+        expect(from({ dock: 1, type: "preferences", preferences: {} })).toBeUndefined();
+        expect(from({ dock: 1, type: "keys-open" })).toBeUndefined();
+        expect(from({ dock: 1, type: "keys-open", word: "" })).toBeUndefined();
+        expect(from({ dock: 1, type: "keys-open", word: 7 })).toBeUndefined();
+        expect(from({ type: "keys-open", word: "w-1" })).toBeUndefined();
+        expect(from(null)).toBeUndefined();
     });
 });

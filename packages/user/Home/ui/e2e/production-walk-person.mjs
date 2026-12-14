@@ -21,6 +21,7 @@
 //   import { personWalk } from ".../production-walk-person.mjs"; await personWalk(handOff)
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import path from "node:path";
 
 /** The walk. `handOff`: see above. `plant`: a fault to put in first (the walk's own proof, see the runner). Returns what it made (the two accounts), for the walks after it. */
 export const personWalk = async (handOff, { plant } = {}) => {
@@ -32,7 +33,8 @@ export const personWalk = async (handOff, { plant } = {}) => {
     // (Home's walk library takes the port and the host as its own script would be given them.)
     process.argv[2] = String(network.httpsPort);
     process.env.PSIBASE_HOST = network.host;
-    process.env.PSIBASE_CA = network.caCert;
+    // (PSIBASE_CA is the CA's DIRECTORY everywhere; the hand-off names the certificate in it.)
+    process.env.PSIBASE_CA = path.dirname(network.caCert);
     const { person, step, check, carryOn, frameOf, root, originOf, HOME, T, rand, done, browser } = await import(new URL("./lib.mjs", import.meta.url).href);
 
     /** What only the node's operator may ask: over its socket. */

@@ -25,13 +25,17 @@ const exe =
     path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
 // (A page this suite serves itself at another host, to frame an app's page from, is "public" to Chromium while the
 // node is on this machine; its request to the node would be stopped by the browser before the node could refuse it.)
-// A NODE WHOSE CERTIFICATE IS OF A CA THAT IS IN NO KEYCHAIN (PSIBASE_CA: that CA's certificate, a file). The node's
+// A NODE WHOSE CERTIFICATE IS OF A CA THAT IS IN NO KEYCHAIN (PSIBASE_CA: that CA's DIRECTORY, which holds its
+// certificate as ca.pem: the one meaning the name has in every tool here, boot-chain.sh, check-app,
+// clpsi-drivers.sh, production-walk.mjs. A file is not taken in its place.) The node's
 // own certificate is asked of the node and CHECKED AGAINST THAT CA here (openssl; a certificate the CA did not sign
 // ends the run); this headless browser alone is then told that certificate's public key, and that every name under
 // the network's is this machine and no other name is anywhere (nothing is asked of a name server).
 const pinned = () => {
-    const ca = process.env.PSIBASE_CA;
-    if (!ca) return [];
+    const dir = process.env.PSIBASE_CA;
+    if (!dir) return [];
+    const ca = path.join(dir, "ca.pem");
+    if (!fs.existsSync(ca) || !fs.statSync(ca).isFile()) throw new Error(`PSIBASE_CA is ${dir}, and there is no certificate at ${ca}: PSIBASE_CA names the DIRECTORY of the certificate authority (the one that holds ca.pem), not a file`);
     const name = process.env.PSIBASE_HOST ?? "psibase.localhost";
     const said = execFileSync("openssl", ["s_client", "-connect", `127.0.0.1:${port}`, "-servername", `home.${name}`, "-CAfile", ca, "-verify_return_error", "-verify_hostname", `home.${name}`], { input: "", stdio: ["pipe", "pipe", "pipe"] }).toString();
     if (!/Verify return code: 0 \(ok\)/.test(said)) throw new Error(`the node's certificate is not of the CA ${ca}`);
@@ -90,8 +94,52 @@ const following = (first) => {
 };
 
 /** One visitor: a browser profile, one page, the passkeys of one device, and everything the page and its frames said. */
+/**
+ * WHAT THE DOCK SAYS TO A FRAME, KEPT IN THE FRAME FOR THE WALK, and what a page must answer, spoken by hand.
+ * In every framed document of a context (`window.__dockSaid`): each `word`, `keys-open` and `refused` its parent
+ * posted to it. A document of an origin the dock did not post for is handed nothing by the browser, and its list
+ * stays empty: that is how a walk holds that a word never arrived.
+ *
+ *   - LIB_WORD_SHIM=1: `keys-open` is answered with `keys-ready` and the same word, as "Account & keys" answers
+ *     it (Home's slot.ts); a supervisor's page from before that does not, and this stands in for it. And every
+ *     framed page also does what the page library is to do (common-lib dock.ts, on its own
+ *     branch): asks for the word as it starts (`ask-word`), and says ONE hello with the first word it is given and
+ *     its own path. WITHOUT IT (the default) an app page built against the library of today brings no word back
+ *     and STAYS COVERED: the walk is then red at the first real app, for want of the library and nothing else.
+ *     With it the walk shows everything else holds. (With the real library in the pages both speak; the dock
+ *     takes the same word twice as once.)
+ *   - `walk.keys.mute` (session storage, set by a walk): no stand-in answers; the walk speaks by hand. And never
+ *     at `/page/mute…`, a test page that says only what its walk tells it to.
+ *
+ * Nothing of this is in the dock or in any package: it is put into the browser's pages by the walk.
+ */
+export const SHIM = process.env.LIB_WORD_SHIM === "1";
+export const dockEars = (context) =>
+    context.addInitScript((shim) => {
+        if (window.top === window) return;
+        window.__dockSaid = [];
+        const muted = () => sessionStorage.getItem("walk.keys.mute") === "1" || window.location.pathname.startsWith("/page/mute");
+        // (The path the document LOADED with, read before any script of the page: what the library says in its hello,
+        // whatever the page has made of its address since.)
+        const loadedAt = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+        let greeted = false;
+        window.addEventListener("message", (e) => {
+            const m = e.data;
+            if (e.source !== window.parent || !m || m.dock !== 1) return;
+            if (m.type === "word" || m.type === "keys-open" || m.type === "refused") window.__dockSaid.push(m);
+            // (Only a page: what a host answers a refusal with, an error's text, has no library and says nothing.)
+            if (m.type === "word" && shim && !greeted && !muted() && document.contentType === "text/html" && document.scripts.length > 0) {
+                greeted = true;
+                window.parent.postMessage({ dock: 1, type: "hello", word: m.word, path: loadedAt }, e.origin);
+            }
+            if (shim && m.type === "keys-open" && !muted()) window.parent.postMessage({ dock: 1, type: "keys-ready", word: m.word }, e.origin);
+        });
+        if (shim) window.parent.postMessage({ dock: 1, type: "ask-word" }, "*");
+    }, SHIM);
+
 export const person = async (viewport = { width: 1280, height: 900 }) => {
     const context = await browser.newContext({ viewport });
+    await dockEars(context);
     const first = await context.newPage();
     const p = { context, log: [], navigations: [] };
     Object.assign(p, await equip(p, first));

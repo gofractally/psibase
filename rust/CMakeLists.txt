@@ -788,16 +788,17 @@ set_tests_properties(rust-node-live-admin-config PROPERTIES
 # The terminal client's live drivers, whole (tools/landing/clpsi-drivers.sh:
 # wallet_test.py, pty_test.py, exchange_test.py, landing_many_apps.py), each on
 # a chain it boots from this build with psinode-rs, over https and a unix
-# socket, with homes of its own under a new directory in /tmp that the run
-# leaves (logs, chains, homes: nothing is removed). It builds clpsi and the
-# modules with cargo in <build>/clpsi-drivers-target. About an hour, so it is
-# under the label `live` and in no pattern a default run uses:
-#   ctest -L live          (PSIBASE_HOST and PSIBASE_CA as boot-chain.sh takes them)
+# socket, with homes of its own under a new directory the script makes in
+# TMPDIR (/tmp if that is not set) and the run leaves (logs, chains, homes:
+# nothing is removed). With no PSIBASE_CA it makes a certificate authority of
+# its own for the run there. It builds clpsi and the modules with cargo in
+# <build>/clpsi-drivers-target. About an hour, so it is under the label `live`
+# and in no pattern a default run uses:
+#   ctest -L live          (PSIBASE_HOST and PSIBASE_CA as boot-chain.sh takes them, or neither)
 add_test(
     NAME clpsi-drivers
     COMMAND ${CMAKE_COMMAND} -E env PSINODE_BIN=${rust_node_tools}/psinode-rs CLPSI_TARGET=${CMAKE_BINARY_DIR}/clpsi-drivers-target
-            sh -c "exec bash \"$0\" \"$1\" \"$(mktemp -d /tmp/clpsi-drivers.XXXXXX)\""
-            ${CMAKE_SOURCE_DIR}/tools/landing/clpsi-drivers.sh ${CMAKE_BINARY_DIR}
+            bash ${CMAKE_SOURCE_DIR}/tools/landing/clpsi-drivers.sh ${CMAKE_BINARY_DIR}
 )
 set_tests_properties(clpsi-drivers PROPERTIES
     FIXTURES_REQUIRED "rust-node-tools"

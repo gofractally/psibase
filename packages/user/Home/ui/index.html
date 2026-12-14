@@ -64,9 +64,11 @@
             <section id="welcome" hidden>
                 <h1>Welcome</h1>
                 <p>Sign in to open your apps. You sign in once, for all of them.</p>
-                <!-- Signed out at an app's address: where the person was going, as text (src/arrive.ts). -->
-                <p id="welcome-to" class="hint" hidden></p>
-                <button class="press" data-do="sign-in">Sign in</button>
+                <div class="row">
+                    <button class="press" data-do="sign-in">Sign in</button>
+                    <!-- A look at the apps without signing in: the store's own page, framed (main.ts `showVisitor`). -->
+                    <button class="press quiet" data-do="welcome-store">Browse the apps</button>
+                </div>
             </section>
             <!-- THE LANDING PAGE: the dock's own page, not a frame (main.ts, "the landing page"). -->
             <section id="desktop" hidden>
@@ -92,17 +94,19 @@
                     <p id="store-said" hidden></p>
                 </section>
             </section>
+            <!-- THE DOCK'S COVER over the place of an app nothing of whose frame may be shown (slot.ts): the stage's own ground, with the note on it. -->
+            <div id="cover" hidden></div>
             <div id="note" hidden></div>
             <!-- Another app's own page, put on top of the app that asked (main.ts, "asking"). The dock draws the frame around it and nothing inside it. -->
-            <section id="ask" hidden aria-live="polite">
-                <header>
+            <!-- A WINDOW of the dock's own, over the app in front, which is dimmed a little and takes no press and no key. The title bar is the dock's (who wants to act through whom); the body is the owning app's own page. A press on the dimmed part does nothing. -->
+            <section id="ask" hidden role="dialog" aria-modal="true" aria-labelledby="ask-app" aria-describedby="ask-why">
+                <header tabindex="-1">
                     <span id="ask-mark"></span>
                     <div class="grow">
                         <b id="ask-app"></b>
                         <small id="ask-why"></small>
                     </div>
-                    <button class="info" type="button" aria-label="Who is asking" data-tip="This question comes from the app named here, not from the app behind it. Only you can answer it."></button>
-                    <button class="press quiet" type="button" data-do="ask-close">Not now</button>
+                    <button class="ask-x" id="ask-x" type="button" data-do="ask-close">×</button>
                 </header>
                 <div id="ask-body"></div>
             </section>

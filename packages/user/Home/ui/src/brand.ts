@@ -69,9 +69,14 @@ const read = async () => {
     keep(next);
     for (const fn of listeners) fn();
 };
-void read().catch(() => undefined);
 
 export const brand = {
+    /**
+     * The network's profile is read from the chain. ASKED ONLY WHILE SOMEBODY IS SIGNED IN (main.ts `start`): the
+     * node answers nobody through the dock's own host, so a visitor's dock asks nothing there and shows what this
+     * device kept of the last reading.
+     */
+    read: () => void read().catch(() => undefined),
     /** The network's name as people read it, where its profile says one. */
     get name(): string | undefined {
         return now?.name;
