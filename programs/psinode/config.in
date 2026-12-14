@@ -9,7 +9,10 @@ host     = psibase.localhost
 # UNIX socket (listen = /path/to/socket).
 # tls-cert = /path/to/fullchain.pem
 # tls-key  = /path/to/privkey.pem
-listen   = https://0.0.0.0:8443
+# This machine only. A node that is reached from other machines without a
+# proxy in front of it names the address to listen on, or every address:
+# listen = https://0.0.0.0:8443
+listen   = https://127.0.0.1:8443
 # peer     = https://psibase.example.com/
 mount    = $PSIBASE_DATADIR/packages
 database-cache-policy = disabled
