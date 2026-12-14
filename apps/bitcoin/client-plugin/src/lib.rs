@@ -1,8 +1,13 @@
-//! THE BITCOIN APP'S CLIENT PLUGIN: the bridge half of the app.
+//! THE BITCOIN APP'S CLIENT PLUGIN: the bridge half of the app, and the
+//! way to the wallet's keys.
 //!
 //! The page (../site) shows two things under one name. A person's own
-//! bitcoin is the page's business and never comes here: the page reads
-//! Bitcoin from public servers and the vault signs. What the BRIDGE holds
+//! bitcoin is the page's business: it reads Bitcoin from public servers,
+//! builds each payment and computes what is to be signed. The WALLET'S
+//! KEYS are in the account's vault, and the page's questions about them
+//! (`wallet_*`) pass through here to the host unchanged: the host has the
+//! vault answer for this app's own keys, for this app's own page, and
+//! what comes back is public keys and signatures. What the BRIDGE holds
 //! for the account is on this chain, and everything of it goes through
 //! this plugin: one read (`overview`), and three commands, each ONE
 //! transaction of the bridge's own service (`btcbridge`), which the host
@@ -16,7 +21,10 @@
 
 pub use bitcoin_client_api as api;
 
-use api::{events, ApiHandler, Bridge, DepositAddress, Mine, Outpoint, Overview, Withdrawal};
+use api::{
+    events, ApiHandler, Bridge, DepositAddress, Mine, Outpoint, Overview, VaultKey, VaultSignItem,
+    Withdrawal,
+};
 use btcbridge::Wrapper as Service;
 use psibase::ServiceWrapper;
 use psibase_client_plugin::{envelope, host, kind, Error, Notify, Result};
@@ -371,6 +379,34 @@ impl ApiHandler for Bitcoin {
         let id = sats(&request).map_err(|_| Error::new("not a withdrawal's number"))?;
         send(Service::pack().cancel(id)).await?;
         Ok(format!("Cancelled withdrawal {id}"))
+    }
+
+    // The wallet's keys: this app's own view asks, the host answers. (The
+    // host itself refuses these outside a call this app's own page began.)
+
+    async fn wallet_status(&self) -> Result<u8> {
+        own_view_only()?;
+        host::vault_status().await
+    }
+
+    async fn wallet_xpub(&self, key: VaultKey) -> Result<Vec<u8>> {
+        own_view_only()?;
+        host::vault_xpub(key).await
+    }
+
+    async fn wallet_sign(&self, items: Vec<VaultSignItem>) -> Result<Vec<Vec<u8>>> {
+        own_view_only()?;
+        host::vault_sign(items).await
+    }
+
+    async fn wallet_names(&self) -> Result<Vec<String>> {
+        own_view_only()?;
+        host::vault_names().await
+    }
+
+    async fn wallet_ticket(&self, kind: u8, seed: String) -> Result<String> {
+        own_view_only()?;
+        host::vault_ticket(kind, &seed).await
     }
 }
 
