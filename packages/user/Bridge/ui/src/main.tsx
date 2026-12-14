@@ -14,7 +14,7 @@ import "@shared/styles/globals.css";
 import { dock } from "@psibase/common-lib";
 
 import { browserWindows, dockWindows } from "@/lib/other";
-import { leftFor, routeOf } from "@/lib/routes";
+import { goOn, leftFor, routeOf } from "@/lib/routes";
 
 import { AboutPage, aboutToken } from "./about";
 import { App } from "./app";
@@ -32,10 +32,7 @@ const Pages = () => {
     const [goingOn] = useState(() => (route.page === "home" ? leftFor() : null));
     useEffect(() => {
         // (In the dock's frame the dock is asked to load it: a frame does not load another page itself.)
-        if (goingOn) {
-            if (window.parent === window) window.location.replace(goingOn);
-            else void dock.go(goingOn).catch(() => undefined);
-        }
+        if (goingOn) goOn(goingOn, window.parent !== window, { replace: (path) => window.location.replace(path), ask: (path) => dock.go(path) });
     }, [goingOn]);
     if (goingOn) return null;
     switch (route.page) {

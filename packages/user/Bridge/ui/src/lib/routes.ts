@@ -56,3 +56,15 @@ export const leftFor = (kept: Kept = window.sessionStorage): string | null => {
         return null;
     }
 };
+
+/**
+ * GOING ON to one of the bridge's own pages without a press. On a tab of
+ * its own the page puts the other in its place. In a frame (the dock's) it
+ * loads nothing itself: the dock is asked to, and a refusal leaves the
+ * person on the front page, where Send is one press away.
+ */
+export type Ways = { replace: (path: string) => void; ask: (path: string) => Promise<unknown> };
+export const goOn = (path: string, framed: boolean, ways: Ways): void => {
+    if (framed) void ways.ask(path).catch(() => undefined);
+    else ways.replace(path);
+};
