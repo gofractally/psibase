@@ -9,7 +9,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { bootPackageList, chainPackages } from "../src/lib/chain-packages.ts";
+import {
+    producerNameRefusal, bootPackageList, chainPackages } from "../src/lib/chain-packages.ts";
 
 const pack = (name, scope, depends = []) => ({ name, version: "1.0.0", description: "", depends: depends.map((d) => ({ name: d, version: "^1.0.0" })), accounts: [], file: `${name}.psi`, sha256: "00", ...(scope ? { scope } : {}) });
 const index = [pack("Accounts", "network"), pack("Tokens", "network", ["Accounts"]), pack("XAdmin", "local"), pack("XHttp", "local"), pack("Old"), pack("DevDefault", "network", ["Accounts", "Tokens"])];
@@ -59,4 +60,20 @@ test("whatever the resolver gives back, a node service among it is refused", () 
     // (The fault: trusting the resolved list.)
     const all = () => index;
     assert.throws(() => bootPackageList(index, [id("Tokens")], all), /XAdmin, XHttp are node services, not chain packages/);
+});
+
+test("a producer name that one of the boot's packages holds is refused before anything is sent", () => {
+    const packs = [
+        { name: "Accounts", accounts: ["accounts"] },
+        { name: "ReservedNames", accounts: ["admin", "www", "adm1n"] },
+        { name: "NoAccounts" },
+    ];
+    // A name nobody holds: `prod`, the default, among them. (The fault: the default reserved, which stopped every such boot in its last step.)
+    assert.equal(producerNameRefusal(packs, "prod"), undefined);
+    assert.equal(producerNameRefusal(packs, "danpro"), undefined);
+    // Held: said in words that name the name. (The fault: the boot sent and left part-way, where it cannot be finished.)
+    assert.match(producerNameRefusal(packs, "admin"), /^admin is a name this network reserves/);
+    assert.match(producerNameRefusal(packs, " adm1n "), /^adm1n is a name this network reserves/);
+    assert.match(producerNameRefusal(packs, "accounts"), /^accounts is the account of the package Accounts/);
+    assert.match(producerNameRefusal(packs, "fndrkey"), /holds this node's key/);
 });
