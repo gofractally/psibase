@@ -779,10 +779,12 @@ add_test(
     COMMAND ${rust_node_ci} live ${rust_node_ci_inputs} --psinode-rs ${rust_node_tools}/psinode-rs
             --phase admin-config --out ${CMAKE_BINARY_DIR}/rust-node-live/admin-config --time-limit 600
 )
+# (77: this machine has no development certificate; the phase says so)
 set_tests_properties(rust-node-live-admin-config PROPERTIES
     FIXTURES_REQUIRED "rust-node-tools"
     LABELS rust-node
     TIMEOUT 900
+    SKIP_RETURN_CODE 77
 )
 
 # The terminal client's live drivers, whole (tools/landing/clpsi-drivers.sh:
