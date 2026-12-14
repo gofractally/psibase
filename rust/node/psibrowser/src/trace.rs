@@ -3,8 +3,8 @@
 //!
 //! Four times a second the recorder copies the segments' meta through the
 //! engine's passive reader (no lock a writer takes) and writes down what
-//! changed since the frame before: a segment whose freed bytes or state
-//! moved, a segment that was read, and the store's own counters. The file is
+//! changed since the frame before: a segment whose freed bytes, state or
+//! age moved, a segment that was read, and the store's own counters. The file is
 //! binary and little-endian, with fixed-size parts, so that a reader does no
 //! parsing: it reads integers.
 //!

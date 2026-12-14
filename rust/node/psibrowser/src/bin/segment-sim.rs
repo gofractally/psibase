@@ -30,14 +30,16 @@
 //! it is of all the segments the rule names.) Passes follow one another
 //! until one moves nothing. A wholly freed segment waits at that gate too.
 //! A segment of the simulated compactor's own has the age of what was moved
-//! into it, the mean of its sources' ages by the bytes each gave. That is
-//! the engine's age of it where the sources were written by users'
-//! sessions; where a source is itself a segment the compactor wrote, the
-//! engine has most of its bytes at the time of that first move (an object
-//! is aged by the sync before it in its source, and the compactor syncs
-//! after every source), so there the engine's segment is younger than this
-//! one. Its place in the file is not known, and the scan comes to it after
-//! the recorded segments. And the engine copies pass by pass, the youngest
+//! into it, the mean of its sources' ages by the bytes each gave. The
+//! engine's age of such a segment is near that and not the same: it ages
+//! each survivor by the sync before it in its source, so its mean is of the
+//! survivors' own times where this one is of all that was written into the
+//! sources (the two agree where the survivors are spread evenly over their
+//! source); and where a source is itself a segment the compactor wrote, the
+//! engine has most of its bytes at the time of that first move (the
+//! compactor syncs after every source), so there the engine's segment is
+//! younger than this one. Its place in the file is not known, and the scan
+//! comes to it after the recorded segments. And the engine copies pass by pass, the youngest
 //! first, where the survivors of all the passes of a frame are packed here
 //! in the scan's order. `--no-gate` lifts the gate, to see what it costs or
 //! saves; the ages are of no account then.
@@ -185,7 +187,12 @@ impl Policy {
         match *self {
             Policy::Fixed { share: at } => share >= at,
             Policy::Quiet { from, to, over_s } => {
-                let t = (s.quiet_for / over_s).clamp(0.0, 1.0);
+                // (over 0 seconds: at once)
+                let t = if over_s > 0.0 {
+                    (s.quiet_for / over_s).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
                 share >= from + (to - from) * t
             }
             Policy::Rate {
@@ -224,7 +231,8 @@ impl Policy {
             let number = value
                 .parse::<f64>()
                 .map_err(|e| format!("{text}: {key}: {e}"))?;
-            if !number.is_finite() || number < 0.0 {
+            // (infinity is a number here: a share or a time never reached)
+            if number.is_nan() || number < 0.0 {
                 return Err(format!("{text}: {key}: 0 or more"));
             }
             if values.insert(key, number).is_some() {
@@ -388,6 +396,9 @@ struct Recording {
     /// left them, and nothing of them is in a sum.
     from: usize,
     lives: Vec<Life>,
+    /// Over the counted frames: the sealed segments that were pinned, and
+    /// all the sealed segments (each once a frame it was there in).
+    sealed_pinned: (u64, u64),
     /// The store's synced bytes at the first counted frame and at the last.
     bytes_written: (u64, u64),
     /// `None`: a recording of version 1, which has no such figures.
@@ -432,6 +443,7 @@ fn read_within(
     let mut reads_first: Vec<f64> = Vec::new();
     // The first frame in the window, once there is one.
     let mut from: Option<usize> = None;
+    let mut sealed_pinned = (0u64, 0u64);
     while let Some(store) = reader.next_frame().map_err(|e| format!("{path}: {e}"))? {
         if store.time_ms > window.1 {
             break;
@@ -481,6 +493,10 @@ fn read_within(
         for (place, segment) in reader.segments.iter().enumerate() {
             let free = segment.state & STATE_FREE != 0;
             let emptied = segment.state & STATE_PENDING != 0;
+            if counted && !free && !emptied && segment.state & STATE_READ_ONLY != 0 {
+                sealed_pinned.1 += 1;
+                sealed_pinned.0 += u64::from(segment.state & STATE_PINNED != 0);
+            }
             match current[place] {
                 Some(life) if free || emptied => {
                     // The end of a life. With data in it by the count, the
@@ -570,6 +586,7 @@ fn read_within(
         times_ms,
         from,
         lives,
+        sealed_pinned,
         bytes_written: (written.unwrap_or(0), last_written),
         through,
     })
@@ -687,6 +704,9 @@ struct Outcome {
     live_sum: f64,
     /// The most that what was held was of what was live in it.
     bloat_peak: f64,
+    /// Segments were held at some counted frame with nothing live in them
+    /// (wholly freed ones waiting at the gate): no multiple of nothing.
+    bloat_unbounded: bool,
     held_sum: f64,
     held_peak: usize,
     held_end: usize,
@@ -983,6 +1003,8 @@ fn simulate(recording: &Recording, policy: Policy, rates: Rates, gate: bool) -> 
         if live > 0.0 {
             let bloat = count as f64 * recording.segment_bytes / live;
             outcome.bloat_peak = outcome.bloat_peak.max(bloat);
+        } else if count > 0 {
+            outcome.bloat_unbounded = true;
         }
         outcome.held_sum += count as f64;
         outcome.held_peak = outcome.held_peak.max(count);
@@ -1107,8 +1129,10 @@ fn through_text(through: &Through, seconds: f64, synced: f64) -> String {
 /// the background sessions' part and what syncs left unused. (The padding
 /// is of all sessions, and the background sessions' is in their part too:
 /// it is taken off twice. The frame does not have it apart; where a sync is
-/// not padded to a page it is 64 bytes a sync of theirs.) `None`: the
-/// counters did not move.
+/// not padded to a page it is 64 bytes a sync of theirs, and the unwritten
+/// end of every segment such a session closes.) `None`: nothing is left
+/// (the counters did not move, or went back, or the background sessions'
+/// part and the padding are all that was allocated).
 fn written_by_users(through: &Through) -> Option<f64> {
     let moved = |of: fn(&Io) -> u64| of(&through.last).saturating_sub(of(&through.first));
     let written = moved(|io| io.allocated_bytes)
@@ -1170,12 +1194,19 @@ fn report(
             "NOTE: {ended_live} lives ended with data still in them: the recorded compactor moved their survivors, and from then on they count as dead here. Costs below are too low and data looks shorter-lived than it was; record with the compactor's threshold at the segment size to avoid it.\n"
         ));
     }
+    // (With any pinned cache the engine pins every segment it hands out and
+    // unpins the oldest when over its budget: every life is pinned at some
+    // time, so what tells a small cache from a large one is the part of the
+    // sealed segments that was pinned, frame by frame.)
     let pinned = recording.lives.iter().filter(|life| life.pinned).count();
     if pinned > 0 {
+        let (were, all) = recording.sealed_pinned;
         out.push_str(&format!(
-            "NOTE: {pinned} of the {} lives were of pinned segments: the engine's compactor has \
-             another pass for those (16 a pass, a threshold of their own); here they are judged \
+            "NOTE: {:.0} % of the sealed segments were pinned while recorded (frame by frame; \
+             {pinned} of the {} lives at some time): the engine's compactor has another pass \
+             for a pinned segment (16 a pass, a threshold of their own); here they are judged \
              as the others are, as in a store with nothing pinned.\n",
+            100.0 * were as f64 / all.max(1) as f64,
             recording.lives.len()
         ));
     }
@@ -1190,7 +1221,7 @@ fn report(
             "written, for the amplification: the segments sealed while recorded, each taken to \
              be full ({})\n",
             if recording.through.is_some() {
-                "by the engine's counters the users' sessions wrote nothing while recorded"
+                "the engine's counters leave nothing for the users' sessions while recorded"
             } else {
                 "the recording has no counters"
             }
@@ -1231,8 +1262,21 @@ fn report(
             "-".to_string()
         };
         let held_bytes = (o.held_sum / frames) * size;
+        // what was held over what was live in it: on average, at most
+        let bloat = if o.live_sum > 0.0 {
+            format!("{:.2}", o.held_sum * size / o.live_sum)
+        } else if o.held_sum > 0.0 {
+            "-".to_string()
+        } else {
+            "0.00".to_string()
+        };
+        let bloat_peak = if o.bloat_unbounded {
+            "-".to_string()
+        } else {
+            format!("{:.2}", o.bloat_peak)
+        };
         out.push_str(&format!(
-            "{:<34} {:>11} {:>9} {:>7} {:>7} {:>6.1}% {:>13} {:>13} {:>7.1}% {:>10.2} {:>10.2} {:>9} {:>9}\n",
+            "{:<34} {:>11} {:>9} {:>7} {:>7} {:>6.1}% {:>13} {:>13} {:>7.1}% {:>10} {:>10} {:>9} {:>9}\n",
             name,
             mib(o.copied),
             mib(o.copied_old),
@@ -1251,13 +1295,8 @@ fn report(
             } else {
                 0.0
             },
-            // what was held over what was live in it: on average, at most
-            if o.live_sum > 0.0 {
-                o.held_sum * size / o.live_sum
-            } else {
-                0.0
-            },
-            o.bloat_peak,
+            bloat,
+            bloat_peak,
             o.held_end,
             o.held_peak,
         ));
@@ -1280,7 +1319,8 @@ Usage: segment-sim <recording> [options] [policy ...]
                                        the same with the rate kept from the segment's first
                                        frame and from 0 (what its session left unwritten is
                                        then a burst of freeing when it is sealed)
-  --fast, --slow  the seconds the two averages of the rate look back over (30, 3600)
+  --fast, --slow  the seconds the two averages of the rate look back over (30, 3600; from
+                  0.25 to 1e9)
   --no-gate       lift the engine's gate: without this a pass of the compactor takes the 8
                   youngest segments the rule names, and only if the dead bytes of those its
                   scan put on its list come to a whole segment
@@ -1289,9 +1329,9 @@ Usage: segment-sim <recording> [options] [policy ...]
                   replay still begins at the recording's first frame, and ends at --to-ms
 
   Columns: copied (by the simulated compactor) and the part of it that was in segments already
-  sealed in the first frame (old); amp = (written + copied) / written; share = copied /
-  (written + copied), `-` where nothing was written; dead and bloat (held over live) on
-  average and at the peak.
+  sealed in the first frame (old); amp = (written + copied) / written, `-` where nothing was
+  written; share = copied / (written + copied); dead and bloat (held over live, `-` where
+  segments were held with nothing live in them) on average and at the peak.
 
   With no policy: never, fixed at 0.5, quiet, rate at four patiences, and rate-from-zero.
 ";
@@ -1311,7 +1351,7 @@ fn main() -> std::process::ExitCode {
         let mut number = |name: &str| {
             args.next()
                 .and_then(|v| v.parse::<f64>().ok())
-                .filter(|v| v.is_finite() && *v >= 0.0)
+                .filter(|v| !v.is_nan() && *v >= 0.0)
                 .ok_or(format!("{name} needs a number, 0 or more"))
         };
         let step = match arg.as_str() {
@@ -1793,21 +1833,29 @@ mod tests {
         let mut equal = vec![(5.0, mib(3.0)); 8];
         equal.push((5.0, mib(20.0)));
         assert!(pass(&named(&equal), &[false; 9], segment).is_empty());
+        // A younger ninth goes on, for 44 MiB, and pushes off the last of
+        // the equals the scan came to.
         equal[8].0 = 6.0;
-        assert_eq!(pass(&named(&equal), &[false; 9], segment)[0], 8);
+        assert_eq!(
+            pass(&named(&equal), &[false; 9], segment),
+            [8, 0, 1, 2, 3, 4, 5, 6]
+        );
     }
 
     #[test]
     fn the_scan_is_in_the_order_of_the_file() {
-        // Eight young segments with 2 MiB dead each at the lower places and
-        // four old ones with 20 MiB each above them: the scan's list is
-        // full of the young when it comes to the old, the sum is 16 MiB,
-        // and nothing is moved. The old ones were taken for writing first
-        // (the young places are free in the first frame), so they are the
-        // first this program holds: the scan must not go by that.
-        let of = |young_low: bool| {
+        // Eight young segments with 2 MiB dead each and four old ones with
+        // 20 MiB each. With the young at the lower places the scan's list
+        // is full of them when it comes to the old, the sum is 16 MiB, and
+        // nothing is moved; with the old at the lower places every one of
+        // the twelve is on the list at one time or another, and all go, in
+        // two passes. Which of them were taken for writing first (the
+        // others' places are free in the first frame), and so are the first
+        // this program holds, is of no account: nor is their age, but for
+        // who is pushed off the list.
+        let of = |young_low: bool, young_first: bool| {
             recording_as(4 * 5, 12, move |segment, frame| {
-                let young = (segment < 8) == young_low;
+                let young = if young_low { segment < 8 } else { segment >= 4 };
                 Segment {
                     freed: match (frame < 8, young) {
                         (true, _) => 0,
@@ -1815,7 +1863,7 @@ mod tests {
                         (false, false) => 20 << 20,
                     },
                     state: match frame {
-                        0 if young => STATE_FREE,
+                        0 if young != young_first => STATE_FREE,
                         0 | 1 => STATE_ACTIVE,
                         _ => STATE_READ_ONLY,
                     },
@@ -1824,13 +1872,20 @@ mod tests {
             })
         };
         let rule = Policy::Fixed { share: 0.05 };
-        let r = of(true);
+        let r = of(true, false);
         assert_eq!((r.lives[0].place, r.lives[0].first), (8, 0));
-        assert_eq!(simulate(&r, rule, RATES, true).moves, 0);
-        // The other way round (eight old at the lower places, four young
-        // above them) every one of the twelve is on the list at one time or
-        // another, and all go, in two passes.
-        assert_eq!(simulate(&of(false), rule, RATES, true).moves, 12);
+        for (young_low, young_first, moves) in [
+            (true, false, 0),
+            (true, true, 0),
+            (false, false, 12),
+            (false, true, 12),
+        ] {
+            assert_eq!(
+                simulate(&of(young_low, young_first), rule, RATES, true).moves,
+                moves,
+                "{young_low} {young_first}"
+            );
+        }
     }
 
     #[test]
@@ -1982,8 +2037,8 @@ mod tests {
         );
         // What is held and what is dead in it are of the window too: the
         // same segment under a rule that never moves it holds 16 MiB dead
-        // in each of the window's 20 frames, and of the 36 that were dead
-        // in before it none is counted.
+        // in each of the window's 20 frames, and of the 16 frames it was
+        // dead in before the window none is counted.
         let never = simulate(&late, Policy::Fixed { share: 1.0 }, RATES, false);
         assert_eq!(
             (never.frames, never.held_sum, never.held_peak),
@@ -1994,20 +2049,43 @@ mod tests {
         // A recording without counters takes what was sealed while it was
         // recorded for what was written: not a segment that was sealed
         // before its first frame.
-        let file = recorded_as(&times, 2, |segment, frame| Segment {
+        // One that was taken and sealed between two frames, and so is first
+        // seen sealed, was written while recorded.
+        let file = recorded_as(&times, 3, |segment, frame| Segment {
             freed: 0,
-            state: if segment == 0 || frame > 0 {
-                STATE_READ_ONLY
-            } else {
-                STATE_ACTIVE
+            state: match (segment, frame) {
+                (0, _) => STATE_READ_ONLY,
+                (1, 0) => STATE_ACTIVE,
+                (1, _) => STATE_READ_ONLY,
+                (_, 0..4) => STATE_FREE,
+                _ => STATE_READ_ONLY,
             },
             age: 0,
         });
-        let both = read_within("f", file.as_slice(), ALL, 1 << 20).unwrap();
+        let three = read_within("f", file.as_slice(), ALL, 1 << 20).unwrap();
         assert_eq!(
-            simulate(&both, fixed, RATES, false).written,
-            f64::from(SIZE) - 64.0
+            simulate(&three, fixed, RATES, false).written,
+            2.0 * (f64::from(SIZE) - 64.0)
         );
+        // Copied with nothing written (a segment sealed before the window
+        // that is half dead inside it): no amplification, and all that was
+        // written is the compactor's.
+        let file = recorded(&times, 1, |_, s| if s < 6.0 { 0 } else { SIZE / 2 });
+        let late = read_within("f", file.as_slice(), (5_000, u64::MAX), 1 << 20).unwrap();
+        let text = report(&late, &[("fixed".to_string(), fixed)], RATES, false);
+        let row: Vec<&str> = text.lines().last().unwrap().split_whitespace().collect();
+        assert_eq!(
+            row[..6],
+            ["fixed", "16.0", "0.0", "1", "-", "100.0%"],
+            "{text}"
+        );
+        // Held with nothing live in it (one wholly freed segment alone at
+        // the gate): no bloat to state, on average or at the peak.
+        let file = recorded(&times, 1, |_, s| if s < 1.0 { 0 } else { SIZE - 64 });
+        let late = read_within("f", file.as_slice(), (5_000, u64::MAX), 1 << 20).unwrap();
+        let text = report(&late, &[("fixed".to_string(), fixed)], RATES, true);
+        let row: Vec<&str> = text.lines().last().unwrap().split_whitespace().collect();
+        assert_eq!(row[9..13], ["-", "-", "1", "1"], "{text}");
         let refused = read_within("f", file.as_slice(), (60_000, 70_000), 1 << 20)
             .err()
             .expect("refused");
@@ -2314,7 +2392,7 @@ mod tests {
         );
         assert!(
             text.contains(
-                "(by the engine's counters the users' sessions wrote nothing while recorded)"
+                "(the engine's counters leave nothing for the users' sessions while recorded)"
             ),
             "{text}"
         );
@@ -2377,7 +2455,6 @@ mod tests {
             "rate:patience=1,patience=2",
             "rate:patience=nan",
             "rate:floor=-0.1",
-            "fixed:share=inf",
         ] {
             assert!(Policy::parse(bad).is_err(), "{bad}");
         }
@@ -2393,5 +2470,37 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("NOTE"));
+        // (infinity: never; and a quiet rule over no time at all is at its end)
+        assert!(
+            matches!(Policy::parse("fixed:share=inf").unwrap(), Policy::Fixed { share } if share.is_infinite())
+        );
+        let quiet = Policy::parse("quiet:from=0.5,to=0.1,over=0").unwrap();
+        let seen = Seen {
+            dead: 0.2,
+            capacity: 1.0,
+            fast: 0.0,
+            slow: 0.0,
+            observed: true,
+            sealed_for: 0.0,
+            quiet_for: 0.0,
+        };
+        assert!(quiet.moves(&seen));
+        // Two sealed segments, one of them pinned in the second half of the
+        // frames: a quarter of the sealed segments, frame by frame (8 of
+        // the 2 x 16 frames they are sealed in), and one life of the two.
+        let r = recording_as(17, 2, |segment, frame| Segment {
+            freed: 0,
+            state: match (segment, frame) {
+                (_, 0) => STATE_ACTIVE,
+                (1, 9..) => STATE_READ_ONLY | STATE_PINNED,
+                _ => STATE_READ_ONLY,
+            },
+            age: 0,
+        });
+        let text = report(&r, &[], RATES, false);
+        assert!(
+            text.contains("NOTE: 25 % of the sealed segments were pinned while recorded (frame by frame; 1 of the 2 lives at some time)"),
+            "{text}"
+        );
     }
 }

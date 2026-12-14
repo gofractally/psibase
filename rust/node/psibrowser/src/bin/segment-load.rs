@@ -41,7 +41,8 @@
 //! when the run failed, unless `--keep` is given. The recording must not
 //! exist either, and the directory it goes to must, before the store's is
 //! made: so it cannot lie in `<dir>`. A run that failed leaves what it had
-//! recorded, and says so. The run ends early
+//! recorded, and says so; one that is killed leaves its store too. The run
+//! ends early
 //! if the store grows past `--max-store-gb`: with the compactor left only
 //! the wholly freed segments a store grows by all that is written. A writer
 //! that fails stops the others, and a recording that could not be written
@@ -327,19 +328,27 @@ fn run(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
     };
     let mut outcome = load(o, &dir);
     if !o.keep {
-        match std::fs::remove_dir_all(&dir) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound && outcome.is_ok() => {
-                return Err(format!("{}: {e}", dir.display()).into())
+        match (std::fs::remove_dir_all(&dir), &outcome) {
+            (Err(e), _) if e.kind() == std::io::ErrorKind::NotFound => {}
+            (Err(e), Ok(())) => return Err(format!("{}: {e}", dir.display()).into()),
+            (Err(e), Err(failed)) => {
+                outcome =
+                    Err(format!("{failed} (and the store is left: {}: {e})", dir.display()).into())
             }
-            _ => {}
+            (Ok(()), _) => {}
         }
     }
     if let Err(e) = &outcome {
-        if o.recording.exists() {
+        let left: Vec<String> = [o.recording.clone(), trace::sessions_path(&o.recording)]
+            .iter()
+            .filter(|file| file.symlink_metadata().is_ok())
+            .map(|file| file.display().to_string())
+            .collect();
+        if !left.is_empty() {
             outcome = Err(format!(
-                "{e} (what was recorded until then is left in {}: remove it before this run is \
+                "{e} (what was recorded until then is left: {}: remove it before this run is \
                  made again)",
-                o.recording.display()
+                left.join(", ")
             )
             .into());
         }
@@ -373,8 +382,9 @@ fn load(o: &Options, dir: &std::path::Path) -> Result<(), Box<dyn std::error::Er
         );
     }
     let health = db.health_reader()?;
+    // (the error is of one of the recorder's two files, and does not say which)
     let recorder = trace::record(health.clone(), &o.recording)
-        .map_err(|e| format!("{}: {e}", o.recording.display()))?;
+        .map_err(|e| format!("{} or its .sessions: {e}", o.recording.display()))?;
     let hot = ((o.keys as f64 * o.hot_part).ceil() as u64).clamp(1, o.keys);
     println!(
         "segment-load: {} thread(s), {} keys each ({} of them hot, taking {:.0} % of the \
@@ -507,7 +517,7 @@ fn load(o: &Options, dir: &std::path::Path) -> Result<(), Box<dyn std::error::Er
     recorder
         .join()
         .map_err(|_| "the recorder panicked")?
-        .map_err(|e| format!("{}: {e}", o.recording.display()))?;
+        .map_err(|e| format!("{} or its .sessions: {e}", o.recording.display()))?;
     Ok(())
 }
 
@@ -686,6 +696,10 @@ mod tests {
         assert!(!base.join("fresh").exists());
         std::os::unix::fs::symlink(base.join("nowhere"), base.join("link")).unwrap();
         assert!(refused(&o("link", "r")).ends_with("link: is there already"));
+        // (nor is a recording written through such a link, or its sessions)
+        assert!(refused(&o("store", "link")).ends_with("link: is there already"));
+        std::os::unix::fs::symlink(base.join("nowhere"), base.join("linked.sessions")).unwrap();
+        assert!(refused(&o("store", "linked")).ends_with("linked.sessions: is there already"));
         assert!(base.join("link").symlink_metadata().is_ok() && !base.join("nowhere").exists());
         assert_eq!(std::fs::read(base.join("there/file")).unwrap(), b"kept");
         assert_eq!(std::fs::read(base.join("old")).unwrap(), b"a recording");
@@ -696,13 +710,18 @@ mod tests {
         std::fs::create_dir(base.join("closed")).unwrap();
         std::fs::set_permissions(base.join("closed"), std::fs::Permissions::from_mode(0o555))
             .unwrap();
-        let failed = refused(&o("store", "closed/r"));
+        // (To one who may write anywhere no directory is closed: there the
+        // case cannot be made, and is left out.)
+        let closed = std::fs::File::create(base.join("closed/probe")).is_err();
+        let failed = closed.then(|| refused(&o("store", "closed/r")));
         std::fs::set_permissions(base.join("closed"), std::fs::Permissions::from_mode(0o755))
             .unwrap();
-        assert!(
-            failed.contains("closed/r: ") && !base.join("store").exists(),
-            "{failed}"
-        );
+        if let Some(failed) = failed {
+            assert!(
+                failed.contains("closed/r or its .sessions: ") && !base.join("store").exists(),
+                "{failed}"
+            );
+        }
         // A run: the store is gone at the end, the recording and the
         // sessions' file are there, and it took about its half second.
         let begun = Instant::now();
