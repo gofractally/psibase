@@ -6,7 +6,11 @@
 //
 // Run from a directory that holds node_modules/playwright-core and a copy of
 // packages/user/Home/ui/e2e/lib.mjs. APP names the app's account ("teams").
-import { HOME, T, carryOn, check, done, frameOf, originOf, person, rand, root, shots, signUpAtWww, step } from "./lib.mjs";
+import { HOME, T, carryOn, check, done, frameOf, originOf, person, rand, root, shots, signUpAtWww, step as stepOf } from "./lib.mjs";
+
+// GO_ON=1: a failed step does not end the walk (for seeing which steps a planted fault turns red, and that the
+// others stay green).
+const step = (p, label, fn) => stepOf(p, label, fn, !process.env.GO_ON);
 
 const APP = process.env.APP ?? "teams";
 const alice = `ta${rand()}`;
