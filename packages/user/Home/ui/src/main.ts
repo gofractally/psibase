@@ -80,7 +80,7 @@ const here = { protocol: location.protocol, host: location.host };
 /**
  * The network's PROVEN name, an account name, where it has one (asked of the supervisor once somebody is signed in).
  * What the bar shows first is the name AS PEOPLE READ IT, with the network's logo, where its profile document says
- * them (brand.ts; README, decision 42): the dock's own reading, signed in or not.
+ * them (brand.ts; README, decision 42): the dock's own reading, taken while somebody is signed in and kept on the device.
  */
 let networkName: string | undefined;
 /** The network's host, without the port: what the header shows where the network has no name. */
@@ -3169,6 +3169,8 @@ const start = (account_: string | null) => {
     // THE NOTICE of a published key that is not this device's: looked for once the dock has settled, by one read
     // (the rows and the host's marks; the vault is not asked and nothing is sent). Where the supervisor's frame is
     // not there yet, the account's panel reads it when it is opened.
+    // (The network's name and logo as its profile says them: read for an account, never for a visitor. brand.ts.)
+    if (who) brand.read();
     if (who) window.setTimeout(() => readKeyRows(true), KEY_NOTICE_AFTER_MS);
     // (What the supervisor's frame said was said of the dock as it was: it is asked again, below.)
     device = undefined;
