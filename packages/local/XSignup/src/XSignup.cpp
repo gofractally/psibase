@@ -3192,6 +3192,92 @@ namespace
                    providers)
    };
 
+   // WHAT IS WRONG WITH THE FORM OF A CONFIGURATION THAT WAS SENT, in words
+   // for the operator who sent it: the first member that has not the form
+   // it takes, by its name. Nothing if every member this service knows has
+   // its form (a member it does not know is not looked at: it is dropped).
+   //
+   // Nothing that was sent is said back but an `inviter` that is no
+   // account name, which is a name somebody typed: a configuration may
+   // carry what its sender took for a secret.
+   constexpr std::string_view configShape =
+       "A sign-up configuration is {`open`: true or false, `inviter`: an account name, `gift`: "
+       "an amount such as \"100\", `fuel`: an amount, `max_per_day`: a whole number, "
+       "`max_total`: a whole number, `dev_provider`: true or false, `providers`: a list of "
+       "{`name`, `client_id`, ...}}; any member may be left out.";
+
+   std::optional<std::string> configFault(std::span<const char> body)
+   {
+      psio::json_value json;
+      if (!psio::decode_json_checked(psio::ijson{}, body, json).ok() || !json.as_object())
+         return "That is not a sign-up configuration. " + std::string{configShape};
+      // A member that is left out, or null, has its default
+      auto given = [&](std::string_view name) -> const psio::json_value*
+      {
+         const auto* value = json.find(name);
+         if (!value || (!value->as_string() && !value->as_bool() && !value->as_number() &&
+                        !value->as_array() && !value->as_object()))
+            return nullptr;
+         return value;
+      };
+      auto whole = [](const psio::json_value& value)
+      {
+         const auto* number = value.as_number();
+         auto        n      = number ? number->as_uint64() : std::nullopt;
+         return n && *n <= std::numeric_limits<std::uint32_t>::max();
+      };
+      for (std::string_view name : {"open", "dev_provider"})
+         if (const auto* value = given(name); value && !value->as_bool())
+            return "`" + std::string{name} + "` is true or false.";
+      if (const auto* value = given("inviter"))
+      {
+         const auto* text = value->as_string();
+         if (!text)
+            return "`inviter` is the name of an account, as text.";
+         if (text->empty() || AccountNumber{*text}.str() != *text)
+         {
+            // (As it was typed, where it can be shown as a name: short, and plain characters.)
+            bool plain = text->size() <= 32 &&
+                         std::ranges::all_of(*text, [](unsigned char c) { return c >= 0x20 && c < 0x7f && c != '"' && c != '\\'; });
+            return "`inviter`: " + (plain ? "\"" + *text + "\" is" : std::string{"that is"}) +
+                   " not an account name (lower-case letters, digits and hyphens, at most 18 "
+                   "characters, starting with a letter).";
+         }
+      }
+      for (std::string_view name : {"gift", "fuel"})
+         if (const auto* value = given(name); value && !value->as_string())
+            return "`" + std::string{name} +
+                   "` is an amount as text, such as \"100\" or \"2.5\".";
+      for (std::string_view name : {"max_per_day", "max_total"})
+         if (const auto* value = given(name); value && !whole(*value))
+            return "`" + std::string{name} + "` is a whole number, 0 or more.";
+      if (const auto* value = given("providers"))
+      {
+         const auto* list = value->as_array();
+         if (!list)
+            return "`providers` is a list of {`name`, `client_id`, ...}.";
+         std::size_t at = 0;
+         for (const auto& provider : *list)
+         {
+            ++at;
+            auto which = "`providers`, entry " + std::to_string(at) + ": ";
+            if (!provider.as_object())
+               return which + "it is {`name`, `client_id`, ...}.";
+            const auto* name = provider.find("name");
+            if (!name || !name->as_string() || name->as_string()->empty())
+               return which + "`name` is the provider's name, as text (such as \"github\").";
+            for (std::string_view member :
+                 {"label", "client_id", "authorize_url", "token_url", "user_url", "scope",
+                  "id_field", "handle_field", "token_auth"})
+               if (const auto* text = provider.find(member);
+                   text && (text->as_bool() || text->as_number() || text->as_array() ||
+                            text->as_object()))
+                  return which + "`" + std::string{member} + "` is text.";
+         }
+      }
+      return {};
+   }
+
    // The configuration `input` asks for, or, in `why`, what is wrong with it.
    std::optional<SignupConfig> configOf(ConfigInput input, std::string& why)
    {
@@ -3349,9 +3435,15 @@ namespace
             return failNoCors(HttpStatus::unsupportedMediaType,
                               "Content-Type must be application/json");
          ConfigInput input;
-         if (!psio::decode_json_checked(psio::ijson{}, std::span<const char>{req.body}, input).ok())
+         // The member that has not its form is named (configFault); a body
+         // that still does not decode is told the whole shape.
+         auto fault = configFault(std::span<const char>{req.body});
+         if (!fault &&
+             !psio::decode_json_checked(psio::ijson{}, std::span<const char>{req.body}, input).ok())
+            fault = "That is not a sign-up configuration. " + std::string{configShape};
+         if (fault)
          {
-            auto reply    = failNoCors(HttpStatus::badRequest, "That is not a sign-up configuration.");
+            auto reply    = failNoCors(HttpStatus::badRequest, *fault);
             reply.headers = std::move(headers);
             return reply;
          }
