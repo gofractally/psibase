@@ -8,7 +8,9 @@
 //
 //   PSIBASE_HOST   the network's host name (default vault1213.localhost); a
 //                  name under .localhost, so that it is this machine's
-//   PSIBASE_CA     a CA's directory: ca.pem and ca.key (the developer CA, or
+//   PSIBASE_CA     a CA's directory: ca.pem, and either the host's own
+//                  certificate (<host>.pem, <host>.key) or the CA's key,
+//                  ca.key, to make one with (the developer CA, or
 //                  one made for the run: the walk's browser trusts exactly
 //                  this CA, whatever the keychain holds; `trustOnly`). REQUIRED,
 //                  with no default, so that a walk never takes a CA nobody
@@ -167,6 +169,31 @@ export const makeCertificate = (dir, host, ca) => {
     // certificate to check with, as before.
     fs.writeFileSync(cert, fs.readFileSync(leaf, "utf8") + fs.readFileSync(path.join(ca, "ca.pem"), "utf8"));
     return { cert, key };
+};
+
+/**
+ * The certificate the node serves `host` with. Where the CA's directory
+ * already holds one for the host (`<host>.pem` and `<host>.key`, as the
+ * developer CA's tools leave them), it is that one, and THE CA'S KEY IS NOT
+ * NEEDED: a CA whose key is kept on another machine is used as it is.
+ * Otherwise one is made (`makeCertificate`), which takes the CA's key; where
+ * that is missing the walk says which file it wants.
+ */
+const hostCertificate = (dir, host, ca) => {
+    const given = { cert: path.join(ca, `${host}.pem`), key: path.join(ca, `${host}.key`) };
+    if (fs.existsSync(given.cert) && fs.existsSync(given.key)) {
+        // What the node presents is the certificate and the CA's after it (see `trustOnly`), whether or not the file given has it already
+        const leaf = fs.readFileSync(given.cert, "utf8");
+        const authority = fs.readFileSync(path.join(ca, "ca.pem"), "utf8");
+        const served = path.join(dir, "tls.pem");
+        fs.writeFileSync(served, leaf.includes(authority.trim()) ? leaf : `${leaf.trimEnd()}\n${authority}`);
+        return { cert: served, key: given.key };
+    }
+    expect(
+        fs.existsSync(path.join(ca, "ca.key")),
+        `a certificate for ${host} has to be made, and the CA's key is not there: ${path.join(ca, "ca.key")} is missing. (Or give the host's own certificate, made elsewhere: ${given.cert} and ${given.key}; the CA's key is then not needed.)`,
+    );
+    return makeCertificate(dir, host, ca);
 };
 
 /** Starts the node with `W.commandLine`, as a person does; resolves when its socket is there. */
@@ -484,10 +511,10 @@ export const partOne = async (options = {}) => {
     expect(fs.readdirSync(chainDir).length === 0, `${chainDir} is not empty: every walk gets a new directory`);
     const host = options.host ?? "vault1213.localhost";
     const ca = options.ca;
-    expect(ca && fs.existsSync(path.join(ca, "ca.pem")) && fs.existsSync(path.join(ca, "ca.key")), "PSIBASE_CA must name the developer CA's directory (ca.pem, ca.key): there is no default");
+    expect(ca && fs.existsSync(path.join(ca, "ca.pem")), `PSIBASE_CA must name a CA's directory, and its certificate is not there (${ca ? path.join(ca, "ca.pem") : "PSIBASE_CA is not set"}): there is no default`);
     const password = options.password ?? "walk-one-time-password-1213";
     const node = options.node ?? path.join(build, "rust/rust-node-target/release/psinode-rs");
-    const tls = makeCertificate(chainDir, host, ca);
+    const tls = hostCertificate(chainDir, host, ca);
     // (For a walk that reads everything the node writes: every logger of the node at this filter, set as an operator
     // sets one, in the node's config file before its first start. production-secret.mjs.)
     if (options.logFilter) fs.writeFileSync(path.join(chainDir, "config"), `# (the line a node writes for itself: where its packages are)\nmount    = $PSIBASE_DATADIR/packages\n\n[logger.stderr]\ntype   = console\nfilter = ${options.logFilter}\nformat = [{TimeStamp}] [{Severity}]{?: [{Service}]}{?: [{RemoteEndpoint}]}: {Message}{?: {TransactionId}}{?: {BlockId}}{?RequestMethod:: {RequestMethod} {RequestHost}{RequestTarget}{?: {ResponseStatus}{?: {ResponseBytes}}}}{?: {ResponseTime} µs}{Indent:4:{TraceConsole}}\n`);
