@@ -231,6 +231,23 @@ All of it is automatic once the page loads the library:
 `dock.onRoute(handler)` lets a page that moves within itself take a route
 without a reload.
 
+**The dock loads every page of the frame.** A framed page does not load
+another address in its own frame. The library sees to it for a plain link to
+another page of the app (a press the page did not handle itself) and for a
+route the dock names on a page without `onRoute`: it asks the dock, which
+loads the page in the frame. Where the page's own script would call
+`location.assign` for a page of the app, call `dock.go(href)`: on a page of
+its own it is `location.assign`; in the dock it asks the dock and, if the dock
+refuses, rejects with a `DockRefused` whose `message` is a sentence to show.
+A refusal nobody awaits (a link) is shown by the library as one line on the
+page, or handed to `dock.onRefused(handler)`.
+
+**The hello.** The dock posts a fresh word to the frame at each load and the
+library's hello carries it back; the page is taken as there only then. A page
+says no hello of its own. Load the library with the page (a module the
+document names); one that starts after the load asks the dock for the word
+again.
+
 ## 9. A welcome page (an app with a question for a new account) — there
 
 The dock leads a new account through a short welcome: a list of apps, each
