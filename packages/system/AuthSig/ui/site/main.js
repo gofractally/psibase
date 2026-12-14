@@ -120,6 +120,18 @@ const say = (text, bad = false) => {
     if (said) document.getElementById("tab")?.prepend(h("p", { id: "said", class: `said-line${bad ? " bad" : ""}`, role: "status", text }));
 };
 const reasonOf = (e) => (e && typeof e === "object" && "message" in e ? String(e.message) : String(e));
+/**
+ * A send that did not go through, said. In a role the host turns a send into a PROPOSAL and answers it as not sent,
+ * with the kind `proposed` ("proposed: Proposed for <name> — waiting for approval"): that is said as it is, calmly
+ * (it waits for others; nothing failed). Anything else is a failure, under `lead` ("Not sent", "Not done").
+ */
+const PROPOSED = "proposed: ";
+const sayNot = (lead, e) => {
+    const reason = reasonOf(e);
+    if (!reason.startsWith(PROPOSED)) return say(`${lead}: ${reason}`, true);
+    say(reason.slice(PROPOSED.length).trim() || "Proposed — waiting for approval");
+    document.getElementById("said")?.setAttribute("data-kind", "proposed");
+};
 
 // ------------------------------------------------------ Sign-in & security
 
@@ -254,7 +266,7 @@ const drawSecurity = async ({ quiet = false } = {}) => {
                                 await drawSecurity();
                             } catch (e) {
                                 await drawSecurity();
-                                say(`Not done: ${reasonOf(e)}`, true);
+                                sayNot("Not done", e);
                             }
                         },
                     }),
@@ -493,7 +505,7 @@ const openProposal = (p, told, who) => {
                 say(SAMPLE ? "Sample data: nothing was sent." : "Sent.");
             } catch (e) {
                 await drawWaiting();
-                say(`Not sent: ${reasonOf(e)}`, true);
+                sayNot("Not sent", e);
             }
         },
     });
@@ -517,7 +529,7 @@ const openProposal = (p, told, who) => {
                         say(SAMPLE ? "Sample data: nothing was sent." : complete ? "Approved and sent." : "Approved.");
                     } catch (e) {
                         await drawWaiting();
-                        say(`Not done: ${reasonOf(e)}`, true);
+                        sayNot("Not done", e);
                     }
                 },
             }),

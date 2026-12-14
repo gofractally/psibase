@@ -60,6 +60,20 @@ const until = async (what, read, ok, ms = 30000) => {
     }
 };
 
+/**
+ * After a send in a role that became a proposal, the union's page says so as a calm notice (the host's answer of
+ * the kind `proposed`): "Proposed for <name> — waiting for approval". It may not say the vote was cast, nor that
+ * something failed. Answers the notice's words.
+ */
+const saidProposed = async (p, name) => {
+    const f = await frame(p, "union-vote", async (f) => (await f.locator('#said[data-kind="proposed"]').count()) > 0, "the union's page saying the send was proposed");
+    const notice = (await f.locator("#said").innerText()).trim();
+    const body = await f.locator("body").innerText();
+    check(new RegExp(`^Proposed for ${name}\\b.*waiting for approval`).test(notice), `the notice is "${notice}"`);
+    check(!/You voted|Nothing was sent|proposed:/.test(body), `the union's page says "${/You voted[^.]*|Nothing was sent[^.]*|proposed:/.exec(body)?.[0]}" after a vote that was only proposed`);
+    return notice;
+};
+
 /** A thing held true: said, and the step it is in fails. */
 const check = (ok, what) => {
     if (!ok) throw new Error(what);
@@ -387,8 +401,8 @@ try {
         second = (await until("the proposal", open, (all) => all.some((p) => !had.includes(p.id)), 45000)).find((p) => !had.includes(p.id));
         check(second.proposer === "alice" && second.actions.length === 1 && second.actions[0].service === "union-vote" && second.actions[0].method === "vote", `the proposal: ${JSON.stringify(second).slice(0, 300)}`);
         check(motions().find((m) => m.id === motion.id).yes === 20, "larimerllc's vote was cast before its approvers agreed");
-        await alice.page.waitForTimeout(2500);
-        return `proposal ${second.id} by alice: larimerllc → union-vote::vote(${motion.id}, yes); 1 of 2 approvals; the motion still has 20 yes`;
+        const notice = await saidProposed(alice, "larimerllc");
+        return `proposal ${second.id} by alice: larimerllc → union-vote::vote(${motion.id}, yes); 1 of 2 approvals; the motion still has 20 yes. The union's page says "${notice}", not that the vote was cast`;
     });
 
 
@@ -585,7 +599,8 @@ try {
         check(one.approvals === 1 && !one.complete, `its approvals: ${one.approvals}`);
         const m = motions().find((x) => x.id === banner.id);
         check(m.yes === 20 && motions().length === fourthKnown.length + 1, `the union's motions changed: ${JSON.stringify(m)}`);
-        return `proposal ${one.id} by alice: larimerllc → union-vote::vote(${banner.id}, yes); 1 of 2 approvals. One proposal, no other ask; the motion still has 20 yes (it is left open here: bob or carol can approve)`;
+        const notice = await saidProposed(alice, "larimerllc");
+        return `proposal ${one.id} by alice: larimerllc → union-vote::vote(${banner.id}, yes); 1 of 2 approvals. The union's page says "${notice}". One proposal, no other ask; the motion still has 20 yes (it is left open here: bob or carol can approve)`;
     });
     ended = `Walked ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC: all ${told.length} steps passed`;
 } catch (e) {
