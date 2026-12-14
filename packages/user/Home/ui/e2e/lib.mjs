@@ -98,6 +98,9 @@ export const dockEars = (context) =>
         if (window.top === window) return;
         window.__dockSaid = [];
         const muted = () => sessionStorage.getItem("walk.keys.mute") === "1" || window.location.pathname.startsWith("/page/mute");
+        // (The path the document LOADED with, read before any script of the page: what the library says in its hello,
+        // whatever the page has made of its address since.)
+        const loadedAt = `${window.location.pathname}${window.location.search}${window.location.hash}`;
         let greeted = false;
         window.addEventListener("message", (e) => {
             const m = e.data;
@@ -106,7 +109,7 @@ export const dockEars = (context) =>
             // (Only a page: what a host answers a refusal with, an error's text, has no library and says nothing.)
             if (m.type === "word" && shim && !greeted && !muted() && document.contentType === "text/html" && document.scripts.length > 0) {
                 greeted = true;
-                window.parent.postMessage({ dock: 1, type: "hello", word: m.word, path: `${window.location.pathname}${window.location.search}${window.location.hash}` }, e.origin);
+                window.parent.postMessage({ dock: 1, type: "hello", word: m.word, path: loadedAt }, e.origin);
             }
             if (shim && m.type === "keys-open" && !muted()) window.parent.postMessage({ dock: 1, type: "keys-ready", word: m.word }, e.origin);
         });

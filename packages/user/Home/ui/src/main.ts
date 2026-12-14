@@ -247,8 +247,14 @@ const appOf = (name: string): Named | undefined =>
 // ---------------------------------------------------------------------
 // Frames.
 
-/** How long the dock waits for the node's word on a path before it starts the path as it is. */
-const CANONICAL_WAIT_MS = 1500;
+/**
+ * How long the dock waits for the node's word on a path before it starts the path as it is (as the dock's page
+ * starts, its requests wait behind one another). The word is still taken when it comes: if the path is served with
+ * the slash after all, the dock loads it anew at that path (`loadAnew`).
+ */
+const CANONICAL_WAIT_MS = 400;
+/** And how long the node is given to answer at all. */
+const CANONICAL_ASK_MS = 10_000;
 /** What the node said of a path of an app, kept for this page's life: `<app> <path>` to the path the dock starts. */
 const canonical = new Map<string, string>();
 /** THE PATH THE NODE SERVES (slot.ts `canonicalOf`): asked through the dock's own host, as it is and with the slash, at once. */
@@ -256,7 +262,7 @@ const canonicalPath = async (app: string, path: string): Promise<string> => {
     const pathname = path.slice(0, path.search(/[?#]/) < 0 ? path.length : path.search(/[?#]/));
     const one = async (at: string): Promise<Served> => {
         try {
-            const reply = await fetch(`/proxy/${app}${at}`, { cache: "no-store", signal: AbortSignal.timeout(CANONICAL_WAIT_MS) });
+            const reply = await fetch(`/proxy/${app}${at}`, { cache: "no-store", signal: AbortSignal.timeout(CANONICAL_ASK_MS) });
             const said = reply.status === 502 ? ((await reply.json().catch(() => undefined)) as { error?: unknown } | undefined) : undefined;
             return servedAs(reply.status, said?.error);
         } catch {
@@ -307,10 +313,16 @@ const frameFor = (app: string, path: string): HTMLIFrameElement => {
         frame.src = `${own}${at}`;
     };
     if (known !== undefined) start(known);
-    else
-        void canonicalPath(app, path).then((at) => {
-            canonical.set(key, at);
+    else {
+        const asked = canonicalPath(app, path);
+        /** The node had not answered in time and the path was started as written. */
+        let late = false;
+        void Promise.race([asked, new Promise<undefined>((done) => window.setTimeout(() => done(undefined), CANONICAL_WAIT_MS))]).then((at) => {
             if (frames.get(app) !== frame) return;
+            if (at === undefined) {
+                late = true;
+                return start(path);
+            }
             if (at !== path) {
                 const slot = slots.get(app);
                 if (slot) slots.set(app, { ...slot, path: pathAsRead(own, at) });
@@ -322,6 +334,13 @@ const frameFor = (app: string, path: string): HTMLIFrameElement => {
             }
             start(at);
         });
+        void asked.then((at) => {
+            canonical.set(key, at);
+            // (The answer came after the path was started as written, and it is served with the slash: the frame is
+            // on its way to a page the dock did not start. The dock starts that page itself.)
+            if (late && at !== path && frames.get(app) === frame) loadAnew(app, frame, at);
+        });
+    }
     frame.addEventListener("load", () => {
         if (!started) return;
         // EVERY LOAD. At the frame's FIRST the word is posted to the frame's window FOR THE APP'S ORIGIN ONLY: a
@@ -343,6 +362,29 @@ const frameFor = (app: string, path: string): HTMLIFrameElement => {
     frames.set(app, frame);
     slots.set(app, made);
     return frame;
+};
+
+/**
+ * THE DOCK LOADS ANOTHER PAGE IN AN APP'S SLOT: the frame there is taken away with its document (what it had open
+ * through the dock goes with it, as at any load) and a new one made at `to`, with a word of its own. The app's
+ * place, and the tab's own address while the app is in front, are that path.
+ */
+const loadAnew = (app: string, frame: HTMLIFrameElement, to: string) => {
+    forget(frame);
+    frame.remove();
+    frames.delete(app);
+    slots.delete(app);
+    greeted.delete(app);
+    frameFor(app, to);
+    desk.routes[app] = to;
+    // (What the page before said of itself is not the new page's; it says its own.)
+    titles.delete(app);
+    save();
+    if (app === active) {
+        const url = placeOf(app, to);
+        if (url !== `${location.pathname}${location.search}${location.hash}`) history.replaceState(null, "", url);
+        draw();
+    }
 };
 
 const pageOfWindow = (source: MessageEventSource | null): (Shown & { id: PageId }) | undefined => {
@@ -2221,23 +2263,7 @@ window.addEventListener("message", (event: MessageEvent) => {
             const ruling = goRuling({ path: m.path, named: m.app, app, keys: app === KEYS_APP, slot, asking: !!asking && asking.askerApp === app, isRoute });
             // (The path is said back EXACTLY as it was asked: the page's library finds what it asked by it.)
             if ("why" in ruling) return void tell(app, { type: "refused", path: m.path, why: ruling.why });
-            forget(page.frame);
-            page.frame.remove();
-            frames.delete(app);
-            slots.delete(app);
-            greeted.delete(app);
-            frameFor(app, ruling.go);
-            // (The place, as a `route` records it: the app's, and the tab's own address while the app is in front.)
-            desk.routes[app] = ruling.go;
-            // (What the page before said of itself is not the new page's; it says its own.)
-            titles.delete(app);
-            save();
-            if (app === active) {
-                const url = placeOf(app, ruling.go);
-                if (url !== `${location.pathname}${location.search}${location.hash}`) history.replaceState(null, "", url);
-                draw();
-            }
-            return;
+            return void loadAnew(app, page.frame, ruling.go);
         }
         case "hello":
             greeted.set(app, Date.now());
