@@ -990,7 +990,7 @@ try {
     ]) {
         await become(options);
         await page.waitForSelector("#way-app .w-mode", { timeout: T });
-        await page.waitForFunction(() => document.querySelector("#get-downloads")?.dataset.state !== "asking" && /Psinet/.test(document.title), null, { timeout: T });
+        await page.waitForFunction(() => !["asking", "nobody", undefined].includes(document.querySelector("#get-downloads")?.dataset.state) && /Psinet/.test(document.title), null, { timeout: T });
         await sleep(300);
         const w = await page.evaluate(() => ({
             cards: [...document.querySelectorAll(".w-cards > .w-card > h2")].map((h) => h.firstChild.textContent),
@@ -1044,7 +1044,7 @@ try {
         await go(`${HOME}/`);
         await become({ width: 1280, height: 700, at: "/ways.html#way-build" });
         await page.waitForSelector("#way-build", { timeout: T });
-        await page.waitForFunction(() => document.querySelector("#get-downloads")?.dataset.state !== "asking" && /Psinet/.test(document.title), null, { timeout: T });
+        await page.waitForFunction(() => !["asking", "nobody", undefined].includes(document.querySelector("#get-downloads")?.dataset.state) && /Psinet/.test(document.title), null, { timeout: T });
         await sleep(400);
         const before = await page.evaluate(() => {
             window.scrollTo(0, 120);
