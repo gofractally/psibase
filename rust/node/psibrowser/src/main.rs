@@ -50,7 +50,8 @@ Usage: psibrowser [options] [-- <psinode options>]
   --record-segments <file>
                      Record the store's segments four times a second to
                      this file (for segment-sim, which replays compaction
-                     policies over it)
+                     policies over it), and the counters of each of the
+                     store's sessions to <file>.sessions (text)
   --engine-compact-mb <n>
                      An experiment's setting, not the node's: the freed
                      space (MiB, 0 to 32) at which the store's compactor

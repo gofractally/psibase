@@ -57,6 +57,8 @@ psinode-storage = { path = "../psinode-storage" }
 # The engine itself, for src/bin/segment-load.rs only: the revision
 # psinode-storage pins, so that there is one engine in the program.
 psitri = { git = "https://github.com/gofractally/psitri.git", rev = "b9cbdfe8" }
+# and its allocator, for the names of a session's row (src/trace.rs)
+sal = { git = "https://github.com/gofractally/psitri.git", rev = "b9cbdfe8" }
 fontdue = "0.9"
 # The passkeys this program keeps (src/passkeys.rs)
 serde = { version = "1.0", features = ["derive"] }

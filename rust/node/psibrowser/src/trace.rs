@@ -562,14 +562,65 @@ fn store_from(health: &psinode_storage::StoreHealth, time_ms: u64, read_counted:
     }
 }
 
+/// The first line of the file of the sessions' own counters (see
+/// [`sessions_path`]): its format's name and number, and the words of a line.
+pub const SESSIONS_HEADER: &str = "# psibrowser sessions 1: time_ms number kind \
+user_read_bytes user_write_bytes allocated_bytes background_allocated_bytes\n\
+# and, when the store's count of syncs moved: time_ms syncs count sync_padding_bytes";
+
+/// Where the sessions' own counters of the recording at `path` go: beside
+/// it, its name with `.sessions` added. Text, a line for a session number
+/// at a frame; the store's frame has only their sums.
+pub fn sessions_path(path: &std::path::Path) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".sessions");
+    name.into()
+}
+
+/// What one frame adds to the sessions' file: a line for every session
+/// number whose row is not what its last line said (a number that was never
+/// in use has none). The counters are totals since the store was opened, of
+/// every session that has had the number; the kind is what the number is in
+/// use for now (`-`: free).
+pub fn session_lines(
+    time_ms: u64,
+    rows: &[sal::SessionIoRow],
+    last: &mut [sal::SessionIoRow],
+    out: &mut String,
+) {
+    use std::fmt::Write;
+    for (number, (row, last)) in rows.iter().zip(last.iter_mut()).enumerate() {
+        if row == last {
+            continue;
+        }
+        *last = *row;
+        let kind = match row.kind {
+            None => "-",
+            Some(sal::SessionKind::Write) => "write",
+            Some(sal::SessionKind::Read) => "read",
+            Some(sal::SessionKind::Background) => "background",
+        };
+        let c = &row.counts;
+        let _ = writeln!(
+            out,
+            "{time_ms} {number} {kind} {} {} {} {}",
+            c.user_read_bytes, c.user_write_bytes, c.allocated_bytes, c.background_allocated_bytes
+        );
+    }
+}
+
+/// Session numbers the engine has (`sal::session_io::SESSION_CAP`).
+const SESSION_NUMBERS: usize = 64;
+
 /// Records the store behind `reader` to `path` until the store is gone
 /// (the node stopped), on a thread of its own. A frame is one passive read
 /// of the store's header and of the sessions' counters; nothing is asked of
-/// the node.
+/// the node. The sessions' own counters go beside it ([`sessions_path`]).
 pub fn record(
     reader: psinode_storage::HealthReader,
     path: &std::path::Path,
 ) -> io::Result<std::thread::JoinHandle<()>> {
+    use std::io::Write as _;
     use std::time::{Instant, SystemTime, UNIX_EPOCH};
     let now_ms = || {
         SystemTime::now()
@@ -578,6 +629,8 @@ pub fn record(
             .unwrap_or(0)
     };
     let file = std::fs::File::create(path)?;
+    let mut sessions = io::BufWriter::new(std::fs::File::create(sessions_path(path))?);
+    writeln!(sessions, "{SESSIONS_HEADER}")?;
     // The engine's segment size (`sal::SEGMENT_SIZE`).
     let header = Header {
         interval_ms: INTERVAL.as_millis() as u32,
@@ -591,6 +644,10 @@ pub fn record(
             let mut meta: Vec<psinode_storage::SegmentHealth> = Vec::new();
             let mut segments: Vec<Segment> = Vec::new();
             let mut reads: Vec<f64> = Vec::new();
+            let mut rows = [sal::SessionIoRow::default(); SESSION_NUMBERS];
+            let mut said = rows;
+            let mut lines = String::new();
+            let mut syncs_said = 0u64;
             let mut due = Instant::now();
             let mut frames = 0u32;
             while let Some(health) = reader.sample() {
@@ -607,16 +664,34 @@ pub fn record(
                 reads.clear();
                 reads.resize(read, 0.0);
                 reader.segment_reads(&mut reads);
+                let time_ms = now_ms();
                 if writer
-                    .frame(store_of(&health, now_ms()), &segments, &reads)
+                    .frame(store_of(&health, time_ms), &segments, &reads)
                     .is_err()
                 {
+                    break;
+                }
+                let read = reader.session_io(&mut rows);
+                lines.clear();
+                session_lines(time_ms, &rows[..read], &mut said, &mut lines);
+                // (the syncs of all sessions: the frame has what they left
+                // unused, not how many they were)
+                if health.syncs != syncs_said {
+                    syncs_said = health.syncs;
+                    lines.push_str(&format!(
+                        "{time_ms} syncs {} {}\n",
+                        health.syncs, health.sync_padding_bytes
+                    ));
+                }
+                if sessions.write_all(lines.as_bytes()).is_err() {
                     break;
                 }
                 frames += 1;
                 // To the file every second: a recording that is cut off loses
                 // at most that.
-                if frames.is_multiple_of(4) && writer.flush().is_err() {
+                if frames.is_multiple_of(4)
+                    && (writer.flush().is_err() || sessions.flush().is_err())
+                {
                     break;
                 }
                 due += INTERVAL;
@@ -627,12 +702,53 @@ pub fn record(
                 }
             }
             let _ = writer.flush();
+            let _ = sessions.flush();
         })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sessions_line_is_written_when_its_row_changed() {
+        let mut rows = [sal::SessionIoRow::default(); 4];
+        let mut said = rows;
+        let mut out = String::new();
+        // nothing in use, nothing counted: no line
+        session_lines(1000, &rows, &mut said, &mut out);
+        assert_eq!(out, "");
+        rows[1].kind = Some(sal::SessionKind::Write);
+        rows[1].counts.user_write_bytes = 7;
+        rows[1].counts.allocated_bytes = 64;
+        rows[3].kind = Some(sal::SessionKind::Background);
+        rows[3].counts.allocated_bytes = 4096;
+        rows[3].counts.background_allocated_bytes = 4096;
+        session_lines(1250, &rows, &mut said, &mut out);
+        assert_eq!(
+            out,
+            "1250 1 write 0 7 64 0\n1250 3 background 0 0 4096 4096\n"
+        );
+        // the same rows again: nothing; a row whose session ended (its
+        // counters stay) and one that read: a line each
+        out.clear();
+        session_lines(1500, &rows, &mut said, &mut out);
+        assert_eq!(out, "");
+        rows[1].kind = None;
+        rows[2].kind = Some(sal::SessionKind::Read);
+        rows[2].counts.user_read_bytes = 9;
+        session_lines(1750, &rows, &mut said, &mut out);
+        assert_eq!(out, "1750 1 - 0 7 64 0\n1750 2 read 9 0 0 0\n");
+        let header: Vec<&str> = SESSIONS_HEADER.lines().collect();
+        assert_eq!(header.len(), 2);
+        assert!(header.iter().all(|line| line.starts_with("# ")));
+        assert_eq!(header[0].split_whitespace().count(), 4 + 7);
+        assert!(header[1].ends_with("time_ms syncs count sync_padding_bytes"));
+        assert_eq!(
+            sessions_path(std::path::Path::new("/x/a.segments")),
+            std::path::Path::new("/x/a.segments.sessions")
+        );
+    }
 
     fn segment(freed: u32, state: u32) -> Segment {
         Segment {
