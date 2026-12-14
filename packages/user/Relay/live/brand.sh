@@ -27,7 +27,7 @@ case $CHAIN in
 esac
 DIR=$WORK/$CHAIN
 push() { # json
-    (cd "$BUILD" && echo "$1" | "$BUILD/rust/release/psibase" push -a "http://$HOST/" --proxy "unix:$DIR/socket" --sign "$DIR/block.key" - 2>&1 | tail -2 | cut -c1-300)
+    (cd "$BUILD" && echo "$1" | "$BUILD/rust/release/psibase" push -a "http://$HOST/" --proxy "unix:$DIR/socket" - 2>&1 | tail -2 | cut -c1-300)
 }
 FIRST='{"sender":"prod","service":"relay","method":"chainId","data":{}}'
 act() { # method data-json

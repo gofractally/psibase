@@ -101,8 +101,10 @@ Build: `cd packages/user/Relay/carrier && CARGO_TARGET_DIR=$BUILD/carrier-target
 ## Endorsing a channel
 
 `relay.endorse(channel)` is sent by the chain's producers, the account
-`producers+3`. On these chains the chain's own accounts answer to the
-producer's block key, so the transaction is signed with it:
+`producers+3`. The producers' authority is proven by the producers'
+accounts, and on these chains the one producer's account, `prod`, is on
+auth-any (they are booted without an account key), so the transaction
+needs no signature:
 
 (The command is under [Fuel](#fuel): billing changes how it begins.)
 
@@ -111,9 +113,9 @@ producer's block key, so the transaction is signed with it:
 | Account | Signs with |
 |---|---|
 | `carrier`, and any account made with `psibase create -i <name>` | Nothing: it accepts any sender |
-| `root`, `producers`, `producers+3`, `merkle`, `accounts` | The producer's block key, `$WORK/<a|b>/block.key` (`--sign`) |
+| `root`, `producers`, `producers+3`, `merkle`, `accounts` | What the producer's account `prod` signs with: nothing here (auth-any). The block key signs blocks and nothing else |
 
-A new account: `rust/release/psibase create -a http://rlya.lvh.me/ --proxy unix:$WORK/a/socket --sign $WORK/a/block.key -i alice`.
+A new account: `rust/release/psibase create -a http://rlya.lvh.me/ --proxy unix:$WORK/a/socket -i alice`.
 
 ## Queries
 
@@ -134,19 +136,18 @@ Billing is on. An account pays for the transactions whose first action it
 sends, so a new account needs fuel before it can send or carry:
 
 ```sh
-cd $BUILD && rust/release/psibase create -a http://rlya.lvh.me/ --proxy unix:$WORK/a/socket --sign $WORK/a/block.key -i alice
+cd $BUILD && rust/release/psibase create -a http://rlya.lvh.me/ --proxy unix:$WORK/a/socket -i alice
 packages/user/Relay/live/fuel.sh $BUILD $WORK/a rlya.lvh.me alice
 ```
 
 The chain's own accounts (`merkle`, `producers`, `producers+3`) hold no
 fuel: a transaction of theirs begins with an action of `prod` that changes
-nothing, `{"sender":"prod","service":"relay","method":"chainId","data":{}}`,
-and is signed with the block key. So the endorsement above, as it is run:
+nothing, `{"sender":"prod","service":"relay","method":"chainId","data":{}}`. So the endorsement above, as it is run:
 
 ```sh
 cd $BUILD && echo '[{"sender":"prod","service":"relay","method":"chainId","data":{}},
   {"sender":"producers+3","service":"relay","method":"endorse","data":{"channel":"<hex>"}}]' |
-    rust/release/psibase push -a http://rlyb.lvh.me/ --proxy unix:$WORK/b/socket --sign $WORK/b/block.key -
+    rust/release/psibase push -a http://rlyb.lvh.me/ --proxy unix:$WORK/b/socket -
 ```
 
 ## Stop and restart
