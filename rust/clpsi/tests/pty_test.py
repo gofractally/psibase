@@ -840,7 +840,9 @@ def p8_the_link_at_once(bob, broker, transcripts):
     chain = w.json.loads(subprocess.run(['curl', '-s', '--unix-socket', w.CHAIN + '/socket', 'http://transact.' + w.HOSTNAME + '/common/chainid'],
                                         capture_output=True, text=True).stdout)
     # Another terminal home of bob's: an empty vault, nobody signed in, and NO passphrase given.
-    other = w.User('bobs-other-terminal')
+    # (A short name: the home's broker socket is <scratch>/p-homes/<name>/broker/<16 hex>.sock and must fit a
+    # socket path, 103 bytes, at the longest scratch the driver script allows.)
+    other = w.User('bob2')
     other.name = 'bob'
     other.dev = bob.dev
     other.env = {k: v for k, v in other.env.items() if k != 'CLPSI_PASSPHRASE'}
