@@ -23,4 +23,6 @@ tree=$(cd "$(dirname "$0")/../.." && pwd)
 test -d "$run/node_modules/playwright-core" || { echo "$run/node_modules/playwright-core is not there" >&2; exit 2; }
 cp "$tree/packages/local/XAdmin/ui/e2e/production-walk.mjs" "$run/production-walk-node.mjs"
 cp "$tree/packages/user/Home/ui/e2e/lib.mjs" "$tree/packages/user/Home/ui/e2e/production-walk-person.mjs" "$tree/packages/user/Home/ui/e2e/production-walk-terminal.mjs" "$tree/packages/user/Home/ui/e2e/production-walk-person-faults.mjs" "$tree/packages/user/Home/ui/e2e/production-walk-terminal-faults.mjs" "$tree/tools/landing/production-walk.mjs" "$run/"
+# (The dock's names, which part 1 holds the store's listings against.)
+cp "$tree/rust/psibase_client_plugin/apps.txt" "$run/apps.txt"
 cd "$run" && exec node production-walk.mjs "$build" "$port" "$chain" "$@"
