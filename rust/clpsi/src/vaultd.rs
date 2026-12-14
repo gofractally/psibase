@@ -2962,6 +2962,111 @@ mod tests {
         tidy(&dir);
     }
 
+    /// WHICH OPERATIONS A LOCKED VAULT ANSWERS IS SAID HERE, NOT TAKEN FROM THE TABLE. The test above asks
+    /// every operation that is NOT in [`super::WHILE_LOCKED`], so a name ADDED to that table left its sight.
+    /// This one has its own two lists: the six a locked vault answers, which the table must equal exactly,
+    /// and every other operation, each asked of a locked vault (one that was unlocked and locked again with
+    /// alice's key and roots in it, and one freshly started) and each refused with the one sentence, which
+    /// names no account. The two lists together must be the table of all operations ([`super::OPS`]): a
+    /// new operation nobody put in one of them fails it.
+    /// FAULTS CAUGHT (each planted alone, seen to fail, taken out): `public`, `unlocked`, `set_idle`, `opens`,
+    /// `discard` or `export` added to `WHILE_LOCKED` (each caught by THIS test only); `names` or `has_roots`
+    /// added (caught here and by a neighbour).
+    #[test]
+    fn a_locked_vault_answers_these_six_operations_and_refuses_each_of_the_others_by_name() {
+        use super::{Ask, OPS, WHILE_LOCKED};
+        const ANSWERED: [&str; 6] = [
+            "status",
+            "unlock_vault",
+            "set_password",
+            "take_in",
+            "lock_now",
+            "stop",
+        ];
+        const REFUSED: [&str; 20] = [
+            "names",
+            "generate",
+            "import",
+            "put_aside",
+            "discard",
+            "has_roots",
+            "app_decap",
+            "app_sign",
+            "app_pub",
+            "app_seal",
+            "app_open",
+            "opens",
+            "rewrap",
+            "unlock",
+            "export",
+            "public",
+            "unlocked",
+            "spki",
+            "sign",
+            "set_idle",
+        ];
+        let sorted = |names: &[&'static str]| {
+            let mut names = names.to_vec();
+            names.sort();
+            names
+        };
+        assert_eq!(
+            sorted(WHILE_LOCKED),
+            sorted(&ANSWERED),
+            "the table of what a locked vault answers is not the six"
+        );
+        assert_eq!(
+            sorted(OPS),
+            sorted(&[&ANSWERED[..], &REFUSED[..]].concat()),
+            "an operation is in neither list of this test (or in both, or gone)"
+        );
+
+        let dir = std::env::temp_dir().join(format!("clpsi-vault-six-{}", std::process::id()));
+        let (mut server, decap, _, _) = with_alice(&dir);
+        let named = |op: &str| Ask {
+            op: op.to_string(),
+            name: "alice".to_string(),
+            ..Ask::default()
+        };
+        server
+            .handle(Ask {
+                passphrase: "correct horse".into(),
+                ..named("unlock")
+            })
+            .unwrap();
+        // Unlocked, it names her: what must not be said once it is locked.
+        assert!(server
+            .handle(named("names"))
+            .unwrap()
+            .names
+            .contains(&"alice".to_string()));
+        server.handle(named("lock_now")).unwrap();
+        let mut fresh = started(&dir);
+        for (which, vault) in [("locked again", &mut server), ("just started", &mut fresh)] {
+            for op in REFUSED {
+                // (Each as it would be answered unlocked, where one request can be.)
+                let said = vault.handle(Ask {
+                    passphrase: "correct horse".into(),
+                    password: PASSWORD.into(),
+                    text: "60".into(),
+                    bytes: if op == "sign" {
+                        vec![9; 32]
+                    } else {
+                        decap.bytes.clone()
+                    },
+                    ..named(op)
+                });
+                let why = refusal(said);
+                assert_eq!(why, crate::lock::LOCKED, "{op}, {which}");
+                assert!(
+                    !why.contains("alice"),
+                    "{op}, {which}: the refusal names her"
+                );
+            }
+        }
+        tidy(&dir);
+    }
+
     /// FAULTS CAUGHT: the idle clock moved by a REFUSED request; moved by `status`; moved by a request of a
     /// locked vault; not moved by a successful one; the idle time not locking at all.
     #[test]
