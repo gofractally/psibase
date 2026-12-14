@@ -1107,31 +1107,41 @@ test("a word that does not come from the dock's window at the dock's origin is n
 // back, and only that hello is the page's greeting. A framed page asks the dock to load another page of its app
 // in its frame (`go`); it does not load it itself.
 
+/** Where the page itself went that is not a sign-in round (a round an earlier test left on its way lands on whichever page stands). */
+const wentItself = (p) => p.went.filter(([, to]) => !String(to).startsWith(SIGN_IN));
 const said = (p, type) => p.told.filter(([m]) => m?.type === type);
 const fromDock = (p, data) => p.win.fire("message", { origin: DOCK, source: p.win.parent, data: { dock: 1, ...data } });
 
-test("a framed page says no hello of its own: it answers the dock's word with a hello that carries that word, to the dock's origin", async () => {
+const HERE = "/issuer?a=1#top";
+
+test("a framed page asks the dock for the word once as it starts, and says no hello until it has one", async () => {
     const p = await docked({ hello: null });
-    // FAULT: the library says hello as it starts (a hello the dock cannot tell from an earlier document's).
-    assert.deepEqual(said(p, "hello"), [], "nothing is said before the dock gave this load's word");
+    // FAULT: the library waits for the frame's load before it can be greeted (a page with a slow image is uncovered late).
+    assert.deepEqual(said(p, "ask-word"), [[{ dock: 1, type: "ask-word" }, DOCK]]);
+    // FAULT: the library says hello with no word (a hello the dock cannot tell from an earlier document's).
+    assert.deepEqual(said(p, "hello"), []);
+});
+
+test("the first word is answered with ONE hello, which carries the word and the page's own path; the same word again, or another, is not answered", async () => {
+    const p = await docked({ hello: null });
     fromDock(p, { type: "word", word: "w-1" });
-    assert.deepEqual(said(p, "hello"), [[{ dock: 1, type: "hello", word: "w-1" }, DOCK]]);
-    // (The frame was loaded again by the dock, as far as the page can tell: the newest word is the one answered.)
+    // FAULT: the hello does not say which page says it (the dock greets a document other than the one it loaded).
+    assert.deepEqual(said(p, "hello"), [[{ dock: 1, type: "hello", word: "w-1", path: HERE }, DOCK]]);
+    // (The dock's answer to ask-word and the word it posts at the load are the same word: one hello for the load.)
+    fromDock(p, { type: "word", word: "w-1" });
+    // FAULT: a second word makes a second hello (one document is one load: a later word is not this document's).
     fromDock(p, { type: "word", word: "w-2" });
-    assert.deepEqual(said(p, "hello").map(([m]) => m.word), ["w-1", "w-2"]);
+    assert.equal(said(p, "hello").length, 1);
+    assert.equal(said(p, "ask-word").length, 1);
     fromDock(p, { type: "hello", account: "alice", supervisor: true });
     assert.equal(await p.ready, "alice", "the dock's answer is taken as before");
 });
 
-test("a library that starts after the document has loaded asks the dock for the word, once, and says no hello until it has it", async () => {
-    // (The page of this file's stand-in has loaded: `readyState` is "complete".)
+test("the hello's path is the page's address when it says hello, not when the script started", async () => {
     const p = await docked({ hello: null });
-    // FAULT: a page that imports the library late is never greeted (the dock posts the word once, at the load).
-    assert.deepEqual(said(p, "ask-word"), [[{ dock: 1, type: "ask-word" }, DOCK]]);
-    assert.deepEqual(said(p, "hello"), []);
+    Object.assign(p.win.location, { pathname: "/moved", search: "?b=2", hash: "" });
     fromDock(p, { type: "word", word: "w-1" });
-    assert.deepEqual(said(p, "hello").map(([m]) => m.word), ["w-1"]);
-    assert.equal(said(p, "ask-word").length, 1);
+    assert.deepEqual(said(p, "hello").map(([m]) => m.path), ["/moved?b=2"]);
 });
 
 test("a word that is not from the dock's window at the dock's origin, or is not a word, is not answered", async () => {
@@ -1150,7 +1160,7 @@ test("a route the dock names, on a page that does not move within itself: the do
     await p.ready;
     fromDock(p, { type: "route", path: "/app/contacts?x=1" });
     // FAULT: the library loads the address in the frame (`location.assign`), a request the app's own page makes.
-    assert.deepEqual(p.went, [], "the frame went nowhere by itself");
+    assert.deepEqual(wentItself(p), [], "the frame went nowhere by itself");
     assert.deepEqual(said(p, "go"), [[{ dock: 1, type: "go", path: "/app/contacts?x=1" }, DOCK]]);
 });
 
@@ -1162,7 +1172,7 @@ test("a page that moves within itself is handed the route, and the dock is asked
     fromDock(p, { type: "route", path: "/app/contacts" });
     assert.deepEqual(routes, ["/app/contacts"]);
     assert.deepEqual(said(p, "go"), []);
-    assert.deepEqual(p.went, []);
+    assert.deepEqual(wentItself(p), []);
 });
 
 test("dock.go in a frame of the dock asks the dock, and the dock's refusal rejects it in a sentence a person can read", async () => {
@@ -1174,7 +1184,7 @@ test("dock.go in a frame of the dock asks the dock, and the dock's refusal rejec
         const going = p.dock.go("/second?a=1");
         await settle();
         assert.deepEqual(said(p, "go"), [[{ dock: 1, type: "go", path: "/second?a=1" }, DOCK]]);
-        assert.deepEqual(p.went, []);
+        assert.deepEqual(wentItself(p), []);
         fromDock(p, { type: "refused", path: "/second?a=1", why });
         const error = await going.then(() => undefined, (e) => e);
         assert.equal(error?.name, "DockRefused");
@@ -1205,12 +1215,12 @@ test("dock.go to an address that is not this app's is refused here, and the dock
     assert.equal(error?.name, "DockRefused");
     assert.equal(error.why, "bad-path");
     assert.deepEqual(said(p, "go"), []);
-    assert.deepEqual(p.went, []);
+    assert.deepEqual(wentItself(p), []);
 
     const own = await page({ whoami: [{ account: "alice" }] });
     own.win.parent = own.win;
     await own.dock.go("/second");
-    assert.deepEqual(own.went, [["assign", "/second"]], "not framed: the page loads it, as before");
+    assert.deepEqual(wentItself(own), [["assign", "/second"]], "not framed: the page loads it, as before");
 });
 
 /** A press on a link, as the window hears it after the page's own handlers. */
