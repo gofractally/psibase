@@ -26,9 +26,10 @@
 //   addressed to this origin. It is taken only from the parent's window at the dock's origin, as the browser
 //   reports both (`keysOpenWord`), answered with `{ dock: 1, type: "keys-ready", word }`, and only then is the
 //   page shown (`keysOpened`). Until then the whole document is hidden: no account's name, no control.
-// - THE HELLO CARRIES THE WORD OF THIS LOAD, as an app's page's does (common-lib `dock.ts`): the dock posts
-//   `{ dock: 1, type: "word", word }` at each load of the frame and this page answers `{ dock: 1, type: "hello",
-//   word }`. It says no hello of its own.
+// - THE HELLO CARRIES THE WORD OF THIS LOAD AND THIS PAGE'S PATH, as an app's page's does (common-lib `dock.ts`):
+//   the page asks for the word once as its script starts (`{ dock: 1, type: "ask-word" }`), the dock gives it
+//   (`{ dock: 1, type: "word", word }`, then or at the frame's load), and the first word is answered with one
+//   `{ dock: 1, type: "hello", word, path }`. It says no hello of its own.
 //
 // What the dock is asked: `{ dock: 1, type: "account", want: "go", href }`, to its own origin and nowhere else.
 // The dock goes only to this page, the vault's passkey page or itself (Home `main.ts`).
@@ -108,11 +109,12 @@ export const keysOpened: Promise<void> = new Promise<void>((resolve) => {
     if (!inDock) return;
     // (Hidden from the first line of this script: what the document holds before anything is drawn is not shown either.)
     document.documentElement.style.visibility = "hidden";
-    const greeted = new Set<string>();
+    // (One hello for this document: the first word the dock gives is this load's.)
+    let greeted = false;
     const hello = (word: string) => {
-        if (greeted.has(word)) return;
-        greeted.add(word);
-        sayToDock({ type: "hello", word });
+        if (greeted) return;
+        greeted = true;
+        sayToDock({ type: "hello", word, path: `${window.location.pathname}${window.location.search}${window.location.hash}` });
     };
     let opened = false;
     window.addEventListener("message", (event: MessageEvent) => {
@@ -134,6 +136,7 @@ export const keysOpened: Promise<void> = new Promise<void>((resolve) => {
         document.documentElement.style.visibility = "";
         resolve();
     });
+    sayToDock({ type: "ask-word" });
 });
 
 /** Goes to `href`: the tab does, also from the dock's frame (the dock is asked). */
