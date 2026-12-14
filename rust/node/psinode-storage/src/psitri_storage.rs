@@ -4,6 +4,11 @@ use crate::accounting;
 use crate::memory::Seek;
 use crate::walked::Walked;
 use psitri::big as engine;
+/// Whether the engine of this build counts `StoreHealth::io.user_read_bytes`
+/// (its feature `user-read-bytes`, on unless a build turns it off). Where it
+/// does not, the figure is 0 and says nothing of what was read: show "not
+/// counted", not 0.
+pub use psitri::big::USER_READ_BYTES_COUNTED;
 pub use psitri::big::{HealthLimitKind, HealthReader, PriorShutdown, SegmentHealth, StoreHealth};
 use psitri::prelude::*;
 use psitri::{EmptyCursor, MergedCursor, PooledDeltaStore};
