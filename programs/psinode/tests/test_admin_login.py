@@ -333,13 +333,13 @@ class TestAdminLogin(unittest.TestCase):
         passkey = Passkey()
 
         # A remote visitor is nobody; the pages are public and the routes are not
-        self.assertEqual(a.put('/login-test.html', service='x-admin', data='the login page',
-                               headers={'Content-Type': 'text/html'}).status_code, 200)
-        reply = admin.get('/login-test.html', REMOTE)
+        # (and so is the node's own socket, on a node that is not a test node)
+        reply = admin.get('/', REMOTE)
         self.assertEqual(reply.status_code, 200)
-        self.assertEqual(reply.text, 'the login page')
-        self.assertEqual(a.put('/login-test.html', service='x-admin', data='another page',
-                               headers=dict(REMOTE, **{'Content-Type': 'text/html'})).status_code, 401)
+        self.assertIn('<html', reply.text.lower())
+        for headers in [{'Content-Type': 'text/html'}, dict(REMOTE, **{'Content-Type': 'text/html'})]:
+            self.assertEqual(a.put('/login-test.html', service='x-admin', data='another page',
+                                   headers=headers).status_code, 401)
         for path in ['/config', '/admin_accounts', '/native/admin/status', '/native/admin/perf', '/services/x-admin']:
             self.assertEqual(admin.get(path, REMOTE).status_code, 401, path)
 
@@ -440,7 +440,9 @@ class TestAdminLogin(unittest.TestCase):
         self.assertEqual(admin.get('/vault', REMOTE).status_code, 401)
         # Until the vault is unlocked the node answers x-admin's host only
         def other_host():
-            reply = a.get('/peers', service='x-peers')
+            # (A route anybody may ask: on a node that is not a test node
+            # the socket is nobody's way to an admin's.)
+            reply = a.get('/status', service='x-signup')
             return (reply.status_code, reply.text.strip() if reply.status_code == 503 else '')
         self.assertEqual(other_host(), (503, GATE))
         # Enrolment by the one-time password does not make the vault
@@ -448,9 +450,7 @@ class TestAdminLogin(unittest.TestCase):
         self.assertEqual(reply.status_code, 200, reply.text)
         session = dict(REMOTE, **session_of(reply))
         view = admin.vault(session)
-        # (`claimable`: the account a boot left to be claimed; none, on a node with no vault yet.)
         self.assertEqual(view, {'state': 'none', 'development': False, 'admins': [], 'keys': [], 'secrets': [],
-                                'claimable': None,
                                 'thisCredential': {'id': first.id.hex(), 'status': 'unknown'},
                                 'canUnlock': True, 'why': None})
 
@@ -569,7 +569,8 @@ class TestAdminLogin(unittest.TestCase):
         session = dict(REMOTE, **session_of(reply))
         view = admin.vault(session)
         self.assertEqual((view['state'], view['thisCredential']), ('unlocked', {'id': passkey.id.hex(), 'status': 'sealed'}))
-        self.assertEqual(a.get('/peers', service='x-peers').status_code, 200)
+        # The other hosts are served now (and this one refuses whoever has no session, the socket too)
+        self.assertEqual(a.get('/peers', service='x-peers').status_code, 401)
         restart(a)
         self.assertEqual(admin.vault(session)['state'], 'locked')
         self.assertEqual(admin.sign_in(passkey).json(), {'signedIn': True, 'vault': 'unlocked'})
@@ -765,20 +766,18 @@ class TestAdminLogin(unittest.TestCase):
         (token, chain_token) = tokens(session_of(reply))
         self.assertEqual(peers(token), 200)
         self.assertEqual(stats(chain_token), 200)
-        # ... which a node whose vault is made refuses (this one's was made
-        # from the development secret): nothing is forgotten
+        # (This is a test node: its vault was unlocked by the node's test
+        # option, not by a passkey, so forgetting the passkey loses nothing
+        # in it and the reset is taken. A vault a passkey made refuses the
+        # reset: test_vault.)
         a.shutdown()
         a.env[VARIABLE] = PASSWORD
         a.extra_args = ['--admin-reset-passkey']
-        before = len(log_of(a))
-        with self.assertRaises(Exception):
-            a.start()
-        a.shutdown(force=True)
-        self.assertIn(RESET_REFUSED, ' '.join(log_of(a)[before:].split()))
-        a.extra_args = []
         a.start()
-        self.assertTrue(admin.state()['enrolled'])
-        self.assertEqual(peers(token), 200)
+        a.extra_args = []
+        self.assertFalse(admin.state()['enrolled'])
+        self.assertEqual(peers(token), 401)
+        self.assertEqual(stats(chain_token), 401)
         self.assertEqual(stats(standing['access_token']), 200)
 
     @testutil.psinode_test
