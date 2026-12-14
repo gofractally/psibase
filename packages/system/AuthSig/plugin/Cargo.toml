@@ -35,3 +35,4 @@ world = "impl"
 "transact:plugin" = { path = "../../Transact/plugin/transact/wit/world.wit" }
 "permissions:plugin" = { path = "../../../user/Permissions/plugin/wit/world.wit" }
 "virtual-server:plugin" = { path = "../../VirtualServer/plugin/wit/world.wit" }
+"supervisor:roles" = { path = "../../MultiAuth/plugin/wit/deps/supervisor-roles.wit" }
