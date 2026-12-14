@@ -777,6 +777,18 @@ namespace psibase
 
       std::uint32_t nativeHandle() const { return id; }
 
+      /// The chain's vault (rust/node/psinode/VAULT.md, section 9). A new
+      /// chain has none, as a node nobody signed in to. `unlockVault` makes
+      /// it the first time and unlocks it as a test node's is
+      /// (--insecure-test-mode: its state says `development`, and the
+      /// tester's connection, which is the node's socket, is an admin's);
+      /// `lockVault` locks it. `setVaultSecret` sets what an admin types
+      /// in, by its whole label (`<service>.<name>`), in a vault that
+      /// `unlockVault` unlocked; an empty value takes it away.
+      void unlockVault();
+      void lockVault();
+      void setVaultSecret(std::string_view label, std::string_view value);
+
       /// Get a key-value pair, if any
       std::optional<std::vector<char>> kvGetRaw(psibase::DbId db, std::span<const char> key);
 
