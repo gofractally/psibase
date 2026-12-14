@@ -43,6 +43,9 @@ namespace
    // Not loopback: a request that carries it is not an admin by the
    // socket rule, so a cookie is its only authority.
    const HttpHeader remote{"X-Forwarded-For", "203.0.113.9"};
+   // For Fixture::send: this request is no browser's (it says nothing of
+   // where it is from)
+   const HttpHeader noBrowser{"X-Test-No-Browser", "1"};
 
    struct State
    {
@@ -451,12 +454,24 @@ namespace
          expect(tester::runAction(t.nativeHandle(), RunMode::rpc, true, xhttp.startSession()));
       }
 
+      // A request with the admin's cookie is the admin page's own, as a
+      // browser marks one (`Sec-Fetch-Site: same-origin`), unless the test
+      // says where it is from itself (an Origin, a Sec-Fetch-Site) or that
+      // it is no browser's at all (`noBrowser`, which is taken off).
       HttpReply send(std::string             method,
                      std::string             target,
                      std::string             body    = "",
                      std::vector<HttpHeader> headers = {},
                      std::string             host    = adminHost)
       {
+         auto has = [&](std::string_view name)
+         { return std::ranges::any_of(headers, [&](const auto& h) { return h.matches(name); }); };
+         bool bare = has(noBrowser.name);
+         std::erase_if(headers, [](const auto& h) { return h.matches(noBrowser.name); });
+         if (!bare && host == adminHost && !has("origin") && !has("sec-fetch-site") &&
+             std::ranges::any_of(headers, [](const auto& h)
+                                 { return h.matches("cookie") && h.value.starts_with("__Host-ADMIN="); }))
+            headers.push_back({"Sec-Fetch-Site", "same-origin"});
          return t.http(HttpRequest{.host        = std::move(host),
                                    .method      = std::move(method),
                                    .target      = std::move(target),
@@ -925,7 +940,7 @@ TEST_CASE("x-admin login: the session is an admin's authority, from the admin ho
    CHECK(f.send("GET", "/native/admin/status", "", {remote}).status == HttpStatus::unauthorized);
 
    // A change needs the admin host's own Origin as well
-   CHECK(f.send("POST", "/admin_accounts", grant, {remote, cookie(session)}).status ==
+   CHECK(f.send("POST", "/admin_accounts", grant, {remote, cookie(session), noBrowser}).status ==
          HttpStatus::unauthorized);
    CHECK(f.send("POST", "/admin_accounts", grant,
                 {remote, cookie(session), {"Origin", "https://evil.psibase.io"}})
@@ -945,7 +960,7 @@ TEST_CASE("x-admin login: the session is an admin's authority, from the admin ho
             std::vector{AccountNumber{"alice"}});
    }
    // So does a protocol upgrade (the log stream), though it is a GET
-   CHECK(f.send("GET", "/config", "", {remote, cookie(session), {"Upgrade", "websocket"}})
+   CHECK(f.send("GET", "/config", "", {remote, cookie(session), {"Upgrade", "websocket"}, noBrowser})
              .status == HttpStatus::unauthorized);
    CHECK(f.send("GET", "/config", "",
                 {remote, cookie(session), {"Upgrade", "websocket"}, {"Origin", ownOrigin}})
@@ -1322,7 +1337,7 @@ TEST_CASE("x-admin login: a token for the node's other local services")
          HttpStatus::unauthorized);
    CHECK(f.askToken({remote, bearer}).status == HttpStatus::unauthorized);
    // ... and with the cookie the cookie's rule stands
-   CHECK(f.send("POST", "/admin_accounts", grant, {remote, bearer, cookie(session)}).status ==
+   CHECK(f.send("POST", "/admin_accounts", grant, {remote, bearer, cookie(session), noBrowser}).status ==
          HttpStatus::unauthorized);
    CHECK(as<std::vector<AccountNumber>>(f.send("GET", "/admin_accounts")).empty());
 
@@ -1425,20 +1440,20 @@ TEST_CASE("x-admin login: tokens and the chain's own tokens on a node with a cha
    CHECK(!stats(""));
 
    // As before for a caller without an admin session: a token of 30 days
-   auto standing = as<ChainLogin>(f.send("GET", "/admin_login"));
+   auto standing = as<ChainLogin>(f.send("POST", "/admin_login"));
    CHECK(standing.token_type == "bearer");
    CHECK(!standing.expires.has_value());
    CHECK(stats(standing.access_token));
-   CHECK(f.send("GET", "/admin_login", "", {remote}).status == HttpStatus::unauthorized);
+   CHECK(f.send("POST", "/admin_login", "", {remote}).status == HttpStatus::unauthorized);
 
    // For an admin session: ten minutes at most
    auto now   = nowSeconds();
-   auto first = as<ChainLogin>(f.send("GET", "/admin_login", "", {remote, cookie(session)}));
+   auto first = as<ChainLogin>(f.send("POST", "/admin_login", "", {remote, cookie(session)}));
    REQUIRE(first.expires.has_value());
    CHECK(*first.expires > now + 590);
    CHECK(*first.expires <= now + 601);
    CHECK(stats(first.access_token));
-   auto second = as<ChainLogin>(f.send("GET", "/admin_login", "", {remote, cookie(session)}));
+   auto second = as<ChainLogin>(f.send("POST", "/admin_login", "", {remote, cookie(session)}));
    CHECK(second.access_token != first.access_token);
    CHECK(stats(second.access_token));
 
@@ -1473,7 +1488,7 @@ TEST_CASE("x-admin login: tokens and the chain's own tokens on a node with a cha
    CHECK(!stats(first.access_token));
    CHECK(!stats(second.access_token));
    CHECK(!f.peers(tok));
-   CHECK(f.send("GET", "/admin_login", "", {remote, cookie(session)}).status ==
+   CHECK(f.send("POST", "/admin_login", "", {remote, cookie(session)}).status ==
          HttpStatus::unauthorized);
    // ... and what was not the session's is as it was
    CHECK(stats(standing.access_token));
@@ -2119,7 +2134,8 @@ TEST_CASE("x-admin login: the admin's cookie counts only on a request of the adm
              .status == HttpStatus::unauthorized);
    // A caller that says nothing of where it is from (no browser): the
    // cookie alone is nothing; with the admin host's own origin it counts.
-   CHECK(f.send("GET", "/config", "", {remote, mine}).status == HttpStatus::unauthorized);
+   CHECK(f.send("GET", "/config", "", {remote, mine, noBrowser}).status ==
+         HttpStatus::unauthorized);
    CHECK(f.send("GET", "/config", "", {remote, mine, {"Origin", ownOrigin}}).status ==
          HttpStatus::ok);
 
@@ -2537,6 +2553,8 @@ TEST_CASE("x-admin vault: a sign-in with the passkey unlocks the node's vault")
          std::vector<HttpHeader> headers{remote, cookie(session)};
          if (!origin.empty())
             headers.push_back({"Origin", origin});
+         else
+            headers.push_back(noBrowser);
          auto status = f.send("POST", path, "", headers).status;
          CHECK((status == HttpStatus::unauthorized || status == HttpStatus::forbidden));
       }
@@ -2647,6 +2665,8 @@ TEST_CASE("x-admin vault: a second passkey waits until a passkey that unlocks th
          std::vector<HttpHeader> headers{remote, cookie(aliceSession)};
          if (!origin.empty())
             headers.push_back({"Origin", origin});
+         else
+            headers.push_back(noBrowser);
          for (std::string path : {"/vault/approve", "/vault/remove-admin"})
          {
             auto status = f.send("POST", path, body, headers).status;

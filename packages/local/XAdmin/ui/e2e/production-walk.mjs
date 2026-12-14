@@ -235,7 +235,7 @@ const pageGet = (target) => W.page.evaluate(async (t) => {
 /**
  * The admin's two tokens, as the admin page asks for them (src/lib/admin-requests.ts):
  * `node` for the node's own services (`x-…`), from POST /admin-login/token;
- * `chain` for the chain's services, from GET /admin_login. Kept for three
+ * `chain` for the chain's services, from POST /admin_login. Kept for three
  * minutes (the node keeps only a few per session), and forgotten when the
  * node stops.
  */
@@ -248,7 +248,7 @@ const adminToken = async (kind) => {
             const r = await fetch("/admin-login/token", { method: "POST", credentials: "same-origin", cache: "no-store", headers: { "Content-Type": "application/json" }, body: "{}" });
             return r.ok ? `padm.${(await r.json()).token}` : null;
         }
-        const r = await fetch("/admin_login", { credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } });
+        const r = await fetch("/admin_login", { method: "POST", credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } });
         return r.ok ? (await r.json()).access_token : null;
     }, kind);
     expect(value, `the node gave the admin page no ${kind} token`);
