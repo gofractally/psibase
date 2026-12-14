@@ -13,7 +13,6 @@ const wantsSignIn = (error) => /sign in first|permission denied/.test(String(err
 export const realHooks = async () => {
     const plugin = clientPlugin();
     const me = (await account.ready) ?? "";
-    const cached = (name) => `psitube:${me}:${name}`;
     return {
         account: me,
         framed: dock.framed === true,
@@ -30,7 +29,6 @@ export const realHooks = async () => {
                   write: async (bytes) => void (await plugin.call("settings_write", { bytes: toHex(bytes) })),
               }
             : undefined,
-        cache: { read: () => localStorage.getItem(cached("settings")), write: (text) => localStorage.setItem(cached("settings"), text) },
         latest: async () => {
             if (!me) return { videos: [], signIn: true };
             try {

@@ -20,7 +20,7 @@
 // host or put a question, in order, with whether a press of the person was live when it was made.
 // THE SETTING IS REAL: common-lib's own `openSettings`, with a seal and a
 // store that are memory of this tab (sessionStorage, so that a reload
-// reads what was "written"), and the cache in localStorage as in the app.
+// reads what was "written"). Nothing else is kept: as in the app, every load reads the file.
 import { openSettings } from "/common/common-lib.js";
 import { browserCanShare } from "../src/sharing.mjs";
 
@@ -45,6 +45,8 @@ const seal = {
 };
 const store = {
     read: async () => {
+        // (A read of the account's files takes a moment: a page that did not wait for it would show.)
+        await new Promise((done) => setTimeout(done, 40));
         const text = sessionStorage.getItem(kept("file"));
         return text === null ? null : Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
     },
@@ -87,7 +89,6 @@ export const hooks = {
     openSettings,
     seal: account ? seal : undefined,
     store: account ? store : undefined,
-    cache: { read: () => localStorage.getItem(kept("cache")), write: (text) => localStorage.setItem(kept("cache"), text) },
     latest: async () => ({ videos: params.get("gate") === "1" && account === "" ? [] : VIDEOS.filter(mayRead), signIn: params.get("gate") === "1" && account === "" }),
     video: async (id) => VIDEOS.find((video) => video.id === id && mayRead(video) && !(params.get("gate") === "1" && account === "")) ?? null,
     play: (...all) => (note("play"), play(...all)),

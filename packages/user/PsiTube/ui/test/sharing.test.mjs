@@ -6,16 +6,13 @@ import { openSettings } from "../../../CommonApi/common/packages/common-lib/src/
 import { browserCanShare, clean, mayShare, openPsiTubeSettings, paysLine, sharingState, sourceLine } from "../src/sharing.mjs";
 import { OPT_IN, fromViewers, whoPays } from "../src/words.mjs";
 
-/** A person's files and vault, as memory: what was written, and each device's own cache. */
+/** A person's files and vault, as memory: what was written, and a page on each device. */
 const world = () => {
     let file = null;
     const writes = [];
     const seal = { seal: async (plain) => Uint8Array.from(plain, (b) => b ^ 0x5a), open: async (sealed) => Uint8Array.from(sealed, (b) => b ^ 0x5a) };
     const store = { read: async () => file, write: async (bytes) => void (writes.push(bytes), (file = bytes)) };
-    const device = () => {
-        let kept = null;
-        return openPsiTubeSettings({ openSettings, account: "alice", seal, store, cache: { read: () => kept, write: (text) => (kept = text) } });
-    };
+    const device = () => openPsiTubeSettings({ openSettings, account: "alice", seal, store });
     return { device, writes, put: (bytes) => (file = bytes), seal };
 };
 const state = (values, more = {}) => sharingState({ account: "alice", canShare: true, values, ...more });

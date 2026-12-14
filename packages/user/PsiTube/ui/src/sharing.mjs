@@ -16,11 +16,18 @@ export const clean = (values) => (values && values.peer_sharing === true ? { pee
 
 /**
  * The person's PsiTube settings. `openSettings`: common-lib's. `seal`,
- * `store`: the vault's two calls and the file (absent: the device's copy
- * only). `cache`: the device's copy, for the first picture.
+ * `store`: the vault's two calls and the file (absent: nothing is kept).
+ *
+ * NOTHING IS KEPT IN THE BROWSER, in any store of the device: an app keeps
+ * settings in the account's files and nowhere else.
+ * The copy common-lib works from is this page's own memory, gone with the
+ * page: every load reads the file, and until it has, the defaults stand
+ * (sharing off).
  */
-export const openPsiTubeSettings = ({ openSettings, account, seal, store, cache }) =>
-    openSettings({ account, app: APP, name: SETTINGS_FILE, defaults: { ...DEFAULTS }, clean, cache, seal, store });
+export const openPsiTubeSettings = ({ openSettings, account, seal, store }) => {
+    let copy = null;
+    return openSettings({ account, app: APP, name: SETTINGS_FILE, defaults: { ...DEFAULTS }, clean, cache: { read: () => copy, write: (text) => void (copy = text) }, seal, store });
+};
 
 /**
  * WHERE SHARING STANDS for this person in this browser:

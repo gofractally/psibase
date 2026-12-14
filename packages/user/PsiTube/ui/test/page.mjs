@@ -39,7 +39,8 @@ const person = async ({ width = 390, height = 800, scheme = "light", rtc = true 
         await page.waitForSelector("main");
     };
     const text = () => page.evaluate(() => document.querySelector("main").innerText);
-    const told = () => page.evaluate(() => document.querySelector(".player")?.dataset.sharing ?? null);
+    // (The player is started once the settings were read from the account's files: a moment after the page.)
+    const told = () => page.waitForSelector(".player[data-sharing]", { timeout: 5000 }).then((e) => e.getAttribute("data-sharing"), () => null);
     const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
     const shot = async (name) => shots && (await page.screenshot({ path: path.join(shots, `${name}.png`), fullPage: true }));
     return { page, open, text, told, fits, shot, close: () => context.close() };
@@ -80,8 +81,13 @@ try {
     const file = await a.page.evaluate(() => atob(sessionStorage.getItem("psitube-mock:alice:file") ?? ""));
     check(file.length > 0 && !file.includes("peer_sharing"), "turning it on wrote the settings file, sealed (the setting's name is not readable in it)");
     await a.shot("opt-in-on-narrow-light");
-    await a.open("account=alice&instant=1", "#/v/4");
+    // (Another address, so that the page is loaded anew.)
+    await a.open("account=alice&instant=1&anew=1", "#/v/4");
+    await a.page.waitForSelector(".player[data-sharing]");
     check((await a.told()) === "on", "after it: the player is started with sharing ON");
+    const starts = (await a.page.evaluate(() => window.mock.calls)).filter((call) => call.what === "play").length;
+    check(starts === 1, `and it was started ONCE, after the choice was read from the account's files (not first without sharing): ${starts}`);
+    check((await a.page.evaluate(() => localStorage.length)) === 0, "nothing of the settings is kept in the browser's own store");
     check((await line(a)) === "14 of 30 segments came from other viewers", 'and the line reads "14 of 30 segments came from other viewers"');
     check((await a.page.innerText(".pays")) === "You pay the host for the 16 it sent.", 'and paying is said for the rest only: "You pay the host for the 16 it sent."');
     check((await a.page.innerText("nav.top")).includes("alice"), "standing alone, the page says who is signed in");
@@ -91,11 +97,10 @@ try {
     await a.open("account=alice&instant=1", "#/v/4");
     await a.shot("watch-on-narrow-light");
 
-    // 5. Another device of the same account (the same files, a fresh cache) reads the choice from the file.
-    await a.page.evaluate(() => localStorage.clear());
+    // 5. A page loaded anew has no copy of its own: it reads the choice from the file.
     await a.open("account=alice&instant=1", "#/sharing");
     await a.page.waitForFunction((on) => document.querySelector("main").innerText.includes(on), OPT_IN.on);
-    check(true, "a device with no copy of its own reads the choice from the sealed file");
+    check(true, "a page loaded anew reads the choice from the sealed file");
     // ... and turning it off holds.
     await a.page.click(`button:text-is("${OPT_IN.turn_off}")`);
     await a.page.waitForFunction((off) => document.querySelector("main").innerText.includes(off), OPT_IN.off);

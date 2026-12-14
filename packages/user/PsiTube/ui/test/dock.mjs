@@ -364,6 +364,14 @@ try {
     await until(A, "the first viewer to have the whole video, sharing", async () => (await app(A).locator(".player").getAttribute("data-sharing")) === "on" && /30 segments/.test(await text(A)), 120000);
     check(A.sockets.some((s) => s === `wss://x-swarm.${root}/v1/socket`), `   ${A.name} plays with sharing on and is at the network's own tracker (${[...new Set(A.sockets.filter((s) => s.includes("x-swarm")))].join(", ")}); "${(await app(A).locator(".source").innerText()).trim()}"`);
 
+    // ---- 6b. THE PAGE LOADED ANEW: nothing of the settings is kept in the browser, so the choice is read from the
+    //          account's files again, and the player is started only then, with sharing on.
+    await app(A).evaluate(() => location.reload());
+    await sleep(300);
+    await until(A, "the player with sharing on after a new load", async () => (await app(A).locator(".player").getAttribute("data-sharing").catch(() => null)) === "on", 60000);
+    const anew = await app(A).evaluate(() => ({ now: Math.round(performance.now()), painted: Math.round(performance.getEntriesByType("paint").find((entry) => entry.name === "first-contentful-paint")?.startTime ?? -1), kept: Object.keys(localStorage).filter((key) => key.startsWith("psitube")), session: sessionStorage.length }));
+    check(anew.kept.length === 0, `6b. loaded anew, the page read the choice from the account's files and started the player with sharing on; nothing of PsiTube's is in the browser's store. MEASURED: first picture ${anew.painted} ms after the frame began to load; the player with sharing on seen by ${anew.now} ms (looked for every 250 ms)`);
+
     // ---- 7. THE SECOND PERSON, another account in another profile.
     at = B;
     await arrive(B);

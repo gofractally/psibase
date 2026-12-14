@@ -96,3 +96,12 @@ test("the site's policy: its own files, the network's tracker over wss, the dock
     // And the document needs nothing the policy refuses: no script or style written in it.
     assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>|<style|\son[a-z]+=|style="/.test(text("index.html")));
 });
+
+// THE FAULT: something of the person's kept in the browser's own stores (an app keeps settings in the account's
+// files, through its plugin, and nowhere else): the page's own code naming one of them.
+test("the page's own code names no store of the browser", () => {
+    for (const name of fs.readdirSync(path.join(ui, "src"))) {
+        const found = fs.readFileSync(path.join(ui, "src", name), "utf8").match(/\b(localStorage|sessionStorage|indexedDB|openDatabase|document\.cookie|caches\.(open|match))\b/g);
+        assert.equal(found, null, `src/${name} names ${found}`);
+    }
+});

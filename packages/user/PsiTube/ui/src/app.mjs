@@ -7,7 +7,7 @@
 //   account      the signed-in account's name; "": nobody
 //   framed       whether the page is inside the dock (which shows the account in its own bar)
 //   canShare     whether this browser can share at all (RTCPeerConnection)
-//   openSettings common-lib's; with `seal`, `store`, `cache` (settings.ts)
+//   openSettings common-lib's; with `seal`, `store` (settings.ts). Nothing is kept in the browser: sharing.mjs.
 //   latest()     -> { videos, signIn }   signIn: the node asks for a sign-in before more is answered
 //   video(id)    -> a video's record, or null
 //   play(video, { sharing }, tell) -> stop()
@@ -64,6 +64,10 @@ const placeOf = (hash) => {
 
 export const start = (root, hooks) => {
     const settings = openPsiTubeSettings(hooks);
+    // THE SETTINGS ARE READ FROM THE ACCOUNT'S FILES AS THE PAGE LOADS (nothing of them is kept in the browser). The
+    // page draws at once with the defaults; only the player waits for the read, so that it is started once, as the
+    // person set it, and not first without sharing and then again with it.
+    const read = settings.load();
     const state = () => sharingState({ account: hooks.account, canShare: hooks.canShare, values: settings.get() });
     let stop = null; // the player now playing
     let drawn = 0; // which drawing is the current one (an answer for an older one is dropped)
@@ -164,6 +168,8 @@ export const start = (root, hooks) => {
         const about = [h("h1", {}, record.title), h("p", { class: "quiet" }, `${record.owner} · ${clock(record.duration_ms)} · ${record.width}×${record.height}`)];
         if (at === null) return put(body, h("div", { class: "player" }, tile(record)), about, h("p", { class: "quiet" }, REACH.nowhere));
         if (may === false) return put(body, h("div", { class: "player" }, tile(record)), about, reachCard(at.domain, draw, REACH.kept(at.domain), at.kind));
+        await read;
+        if (!mine()) return;
         const where = state();
         const frame = h("div", { class: "player" }, tile(record));
         const line = h("p", { class: "source", "aria-live": "polite", hidden: true });
@@ -380,6 +386,5 @@ export const start = (root, hooks) => {
     // The file is the truth once it is read; the device's copy stands until then, and where it cannot be read.
     settings.subscribe(() => placeOf(location.hash).screen !== "latest" && draw());
     draw();
-    void settings.load();
     return { settings };
 };

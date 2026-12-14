@@ -589,6 +589,21 @@ a dummy player reports. The bytes line of the proof ("From the host:
 A guest whom the node asks to sign in before it answers more sees "Sign
 in to keep browsing" and a button, never an error (D4, P5).
 
+NOTHING OF THE SETTING IS KEPT IN THE BROWSER (the owner's rule: an app
+uses no localStorage; BUILT, `ui/src/sharing.mjs`). The copy common-lib's
+`openSettings` works from is the page's own memory, gone with the page.
+Every load reads the sealed file through the plugin; the page draws at
+once with the defaults (sharing off) and ONLY THE PLAYER WAITS for the
+read, so it is started once, as the person set it, and never first
+without sharing and then again with it (which would fetch from the host
+twice). What that costs, MEASURED once under the dock on the local
+scratch node: first picture 52 ms after the frame began to load, the
+player started with sharing on by 312 ms (looked for every 250 ms). What
+is lost: common-lib's "ask the vault only when the file changed" (the
+page no longer remembers which file it last opened), so the vault opens
+the file on every load; it asks the person nothing. A test fails if any
+file of `ui/src` names a store of the browser.
+
 ## 4. Finding peers
 
 ### 4.1 The tracker (RULED: on the network's own nodes, admitted by the host's pass; BUILT: `packages/local/XSwarm`, shown live on a node)
@@ -1451,7 +1466,7 @@ WHAT IT SHOWED (2026-12-13; 30 segments of 2 s):
 - A plugin that lies about the fourth segment: the video stops before it
   and the page says it cannot be played.
 - The setting: turning it on writes the settings file through the plugin,
-  sealed; with the device's copy gone the page reads the file.
+  sealed; a page loaded anew reads the file.
 - Sharing on, the library unmodified against the real tracker: the first
   viewer alone had all 30 from the host; the second had 19 and 22 of 30
   from the first in two runs, and the page said "You pay the host for the
