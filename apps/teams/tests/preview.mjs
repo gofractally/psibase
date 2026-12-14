@@ -167,7 +167,23 @@ const texts = (page, selector) => page.locator(selector).allInnerTexts();
     await page.click(".card .primary");
     await page.waitForSelector("#notice");
     check("an invitation says what happened", (await page.locator("#notice").innerText()) === "alice was invited to Book Club", await page.locator("#notice").innerText());
+    // The other team, from the strip of teams.
+    await page.click('.rail [data-team="t2"]');
+    await page.waitForFunction(() => document.querySelector(".side h1").textContent === "Garden Club");
+    check("pressing another team shows that team and marks it", (await page.locator(".rail .team.current").getAttribute("data-team")) === "t2" && (await texts(page, ".side .channels .name")).join() === "general", await texts(page, ".side .channels .name"));
+    await shot(page, "10-another-team");
+    await page.click('.rail [data-team="t1"]');
+    await page.waitForFunction(() => document.querySelector(".side h1").textContent === "Fractally");
     check("nothing failed in the page", faults.length === 0, faults);
+    await close();
+}
+// ---- a count in the lists is gone as soon as the conversation is opened ----
+{
+    const { page, close } = await open("light", 1360, 860);
+    check("a conversation with something new has a count", (await page.locator('[data-conversation="@mona"] .badge').count()) === 1, 0);
+    await page.click('[data-conversation="@mona"]');
+    await page.waitForSelector(".main h2:text('Mona Reyes')");
+    check("opened, its count is gone at once", (await page.locator('[data-conversation="@mona"] .badge').count()) === 0, 1);
     await close();
 }
 
@@ -203,6 +219,16 @@ const texts = (page, selector) => page.locator(selector).allInnerTexts();
     await page.waitForSelector(".main h2:text('# dev')");
     check("a conversation takes the whole screen", (await shown()).join() === "main", await shown());
     await shot(page, "03-narrow-conversation");
+    const tapped = page.locator(".main .line", { hasText: "Release notes are drafted" });
+    check("a message's buttons are out of the way until it is tapped", !(await tapped.locator(".actions").isVisible()), true);
+    await tapped.locator("p").click();
+    check("tapped, its buttons are shown, each at least 44 across", (await tapped.locator(".actions").isVisible()) && (await tapped.locator(".actions button").evaluateAll((all) => all.every((b) => b.getBoundingClientRect().width >= 44 && b.getBoundingClientRect().height >= 44))), null);
+    await shot(page, "03-narrow-message-buttons");
+    await page.fill(".main textarea", "");
+    await page.type(".main textarea", "@ja");
+    await page.waitForSelector(".main .mentions:not([hidden]) li");
+    await shot(page, "03-narrow-mention-list");
+    await page.fill(".main textarea", "");
     await page.locator(".main .line", { hasText: "the invite page needs your look" }).locator(".thread-summary").click();
     await page.waitForSelector(".thread .day span");
     check("a thread takes the whole screen", (await shown()).join() === "thread", await shown());

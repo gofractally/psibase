@@ -5,6 +5,7 @@
 #   ./build.sh preview   the pages on made-up data, for looking at with no
 #                        network behind them: preview/ (serve it with
 #                        tools/serve.py)
+#   ./build.sh preview-check   the same, in preview-check/, to walk first
 #
 # WHERE THE DATA COMES FROM IS CHOSEN HERE, ONCE, AT BUILD TIME: the page
 # loads js/data.js and nothing else, and this script decides which file
@@ -12,28 +13,44 @@
 set -eu
 cd "$(dirname "$0")"
 
-# Puts the pages and one data layer into the directory named (made new).
+# Puts the pages and one data layer into the directory named. EACH FILE IS
+# PUT IN PLACE WHOLE (written beside its place, then moved over it), so a
+# folder that is being served is never seen half-built, and nothing is
+# deleted.
+put() {
+    mkdir -p "$(dirname "$2")"
+    cp "$1" "$2.part"
+    mv -f "$2.part" "$2"
+}
 pages() {
     out=$1
     layer=$2
-    case "$out" in preview | teams.app/site) ;; *) echo "build.sh: not a directory this script makes: $out" >&2; exit 1 ;; esac
-    mkdir -p "$out/js"
-    cp site/index.html site/style.css site/icon.svg site/manifest.webmanifest "$out/"
-    cp site/js/app.js "$out/js/app.js"
-    cp "$layer" "$out/js/data.js"
+    case "$out" in preview | preview-check | teams.app/site) ;; *) echo "build.sh: not a directory this script makes: $out" >&2; exit 1 ;; esac
+    for file in index.html style.css icon.svg manifest.webmanifest js/app.js; do put "site/$file" "$out/$file"; done
+    put "$layer" "$out/js/data.js"
+}
+# The preview: the pages on made-up data, and what a network serves at
+# /common/preferences.js, stood in for.
+preview() {
+    pages "$1" data/mock.js
+    put preview-parts/preferences.js "$1/common/preferences.js"
+    put preview-parts/preview.css "$1/common/preview.css"
 }
 
 case "${1:-}" in
 preview)
-    pages preview data/mock.js
-    # What a network serves at /common/preferences.js, stood in for.
-    mkdir -p preview/common
-    cp preview-parts/preferences.js preview-parts/preview.css preview/common/
+    preview preview
     echo "Built preview/ (made-up data). Serve it:"
     echo "  python3 tools/serve.py --dir preview --cert <cert.pem> --key <key.pem> --port 8861"
     ;;
+preview-check)
+    # The same build in a folder nobody is looking at: walk this one
+    # (tests/preview.mjs) before `./build.sh preview` puts it where it is served.
+    preview preview-check
+    echo "Built preview-check/"
+    ;;
 *)
-    echo "usage: ./build.sh preview" >&2
+    echo "usage: ./build.sh preview | preview-check" >&2
     exit 2
     ;;
 esac

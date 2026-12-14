@@ -153,7 +153,7 @@
         );
         return h(
             "article",
-            { class: `line${compact ? " compact" : ""}${line.mentions.includes(state.me.account) ? " to-me" : ""}`, "data-line": line.id, tabindex: "0" },
+            { class: `line${compact ? " compact" : ""}${line.mentions.includes(state.me.account) ? " to-me" : ""}`, "data-line": line.id, tabindex: "0", onfocus: () => actions.scrollIntoView({ block: "nearest" }) },
             compact ? h("time", { class: "gutter" }, clockOf.format(line.at)) : avatar(author),
             h(
                 "div",
@@ -509,13 +509,14 @@
         const view = state.view;
         const thread = state.thread;
         const still = () => state.team && state.team.id === team && state.view === view;
-        if (team) {
-            const answer = await data.team(team);
-            if (still()) state.team = answer;
-        }
+        // The lines first: reading a conversation is what clears its count in the lists.
         if (team && view) {
             const answer = view.kind === "conversation" ? await data.lines(team, view.id) : await data[view.kind](team);
             if (still()) view.kind === "conversation" ? (state.lines = answer) : (state.list = answer);
+        }
+        if (team) {
+            const answer = await data.team(team);
+            if (still()) state.team = answer;
         }
         if (team && thread) {
             const answer = await data.thread(team, thread.conversation, thread.root.id);
