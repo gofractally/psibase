@@ -118,7 +118,8 @@ const writeStory = (ended) => {
 <p style="margin:0 0 10px"><b>1. A company three people run.</b> Alice, Bob and Carol share the account <b>larimerllc</b>; two of the three must approve anything it does. Alice picks larimerllc from her account menu, changes its profile and presses Save. Nothing is sent: the account's own page asks her why, shows exactly what would be sent, and her answer becomes a proposal. Bob sees "1 waiting" in his menu, reads the proposal and presses "Approve and send". The company's profile has changed. Nobody signed as the company; the company paid the fee.</p>
 <p style="margin:0 0 10px"><b>2. A union the company is a member of.</b> <b>tradeunion</b> acts by vote: 60 votes, 31 carry a motion. larimerllc holds 12, Dave 20, Erin 16. Dave moves to pay the printer 500 PSI. Alice, acting as larimerllc, presses "Vote yes" on the union's page; again it becomes a proposal at larimerllc, Bob approves, the company's 12 votes are cast, the motion has passed, Dave presses "Send it now", and the printer has 500 PSI more, once. Erin, who did nothing, sees what her union did.</p>
 <p style="margin:0 0 10px"><b>3. Two steps away.</b> Alice goes through larimerllc into tradeunion and changes the union's profile. The union asks for a motion's title, larimerllc asks why, and what Alice signs is one proposal at larimerllc to move that motion. Bob approves; Dave votes and sends; the union has the name Alice typed. Last, the union's own page opened three deep is larimerllc's page: its 12 votes, Alice's name nowhere on it.</p>
-<p style="margin:0 0 16px"><b>4. A company among the approvers of another.</b> <b>lholdings</b> needs both of its approvers: Carol, and the company larimerllc. Carol proposes its name; larimerllc's approval is itself something larimerllc decides, so it becomes a proposal at larimerllc, which Bob approves; then lholdings has its two approvals and Carol sends it. <i>Not in the browser yet:</i> Alice cannot enter lholdings through larimerllc, another account of the same kind, for the same reason as the Wallet (the node still answers a page as the person); her proposal at larimerllc is made from the command line here.</p>
+<p style="margin:0 0 10px"><b>4. A company among the approvers of another.</b> <b>lholdings</b> needs both of its approvers: Carol, and the company larimerllc. Carol proposes its name; larimerllc's approval is itself something larimerllc decides, so it becomes a proposal at larimerllc, which Bob approves; then lholdings has its two approvals and Carol sends it. <i>Not in the browser yet:</i> Alice cannot enter lholdings through larimerllc, another account of the same kind, for the same reason as the Wallet (the node still answers a page as the person); her proposal at larimerllc is made from the command line here.</p>
+<p style="margin:0 0 16px"><b>5. The people change.</b> Bob and Carol take Alice out of larimerllc, and later put her back. Bob has the account's People page open the whole time and touches nothing: the list follows by itself, because the account's service tells every open page when its people change.</p>
 <div style="border:2px solid #8a5a00;border-radius:10px;padding:10px 16px;margin:0 0 16px;background:#fff8e6">
 <b>Not real yet</b>
 <ul style="margin:6px 0 0;padding-left:20px">
@@ -749,6 +750,65 @@ try {
         await carol.page.waitForTimeout(2000);
         return `${HOLD}'s profile on the chain: "${profile.displayName}"; proposal ${held.id}: executed, approved by ${closed.approved.map((a) => a.member ?? a).join(" and ")}`;
     });
+    // ---------------------------------------------------------------- part 6: the people of an account change
+    // auth-multi's client plugin tells its views `roles_members_changed` {account} for every member change it is
+    // sent. bob's People page, left alone, follows it. (MEMBERS_NOTICE=1, for a Home that listens: alice, acting as
+    // larimerllc with the Profile form open, is told she no longer is, without pressing anything.)
+    const peopleOf = (f) => f.locator(".prow[data-member]").evaluateAll((rows) => rows.map((r) => r.dataset.member).sort().join(","));
+    const member = (account) => ({ account, key_service: "", key: "", level: "approve", label: "" });
+    /** bob proposes larimerllc's people, carol approves, larimerllc sends: all from the terminal and the command line. */
+    const setPeople = async (names, reason) => {
+        const id = Number(execFileSync(`${DEMO}/clpsi.sh`, ["bob", "call", "auth-multi", "propose_set_record", JSON.stringify({ account: "larimerllc", members: names.map(member), needed: 2, control: 2, public: false, lifetime: 604800, reason })], { encoding: "utf8" }).trim().split("\n").pop());
+        check(Number.isInteger(id) && id > 0, `the proposal's number: ${id}`);
+        asPerson("carol", "auth-multi", "approve", { id });
+        push(null, { sender: "larimerllc", service: "auth-multi", method: "sendPreApproved", data: { id } });
+        await until("larimerllc's new people", () => asPerson("bob", "auth-multi", "record", { account: "larimerllc" }), (r) => r.members.map((m) => m.account).sort().join(",") === [...names].sort().join(","), 45000);
+        return id;
+    };
+    let peoplePage;
+    await step(bob, "bob-people", "bob has larimerllc's People page open: alice, bob and carol", "page", async () => {
+        await homeAsSelf(bob);
+        await bob.page.goto(`${HOME}/@auth-multi/#/larimerllc/people`);
+        peoplePage = await frame(bob, "auth-multi", async (f) => (await f.locator(".prow[data-member]").count()) >= 3, "larimerllc's People");
+        check((await peopleOf(peoplePage)) === "alice,bob,carol", `the page lists ${await peopleOf(peoplePage)}`);
+        await peoplePage.evaluate(() => (window.__sinceLoad = 1));
+        return `the page lists ${await peopleOf(peoplePage)}`;
+    });
+    if (process.env.MEMBERS_NOTICE === "1") {
+        await menu(alice);
+        await enter(alice, "larimerllc");
+        await alice.page.click('a.app-row[data-open="profiles"]');
+        await frame(alice, "profiles", async (f) => (await f.locator("#display-name").count()) > 0, "the Profile page");
+    }
+    let out;
+    await step(null, "", "bob and carol take alice out of larimerllc: bob proposes its people without her, carol approves, larimerllc sends", "command line", async () => {
+        out = await setPeople(["bob", "carol"], "Alice steps out for a while");
+        const rows = asPerson("alice", "roles", "roles_of", { who: "alice" });
+        check(!rows.some((r) => r.account === "larimerllc"), `the registry still gives alice larimerllc: ${JSON.stringify(rows)}`);
+        return `proposal ${out}: larimerllc → auth-multi::setRecord (bob, carol; 2 of 2), proposed by bob, approved by carol, sent by larimerllc with no signature. The registry no longer gives alice larimerllc`;
+    });
+    await step(bob, "bob-people-follow", "bob's People page, which nobody touched, no longer lists alice: the account's service said its people changed", "page", async () => {
+        await until("bob's page without alice", () => peopleOf(peoplePage), (list) => list === "bob,carol", 30000);
+        check((await peoplePage.evaluate(() => window.__sinceLoad)) === 1, "the page was loaded again");
+        return `the same page, not loaded again, lists ${await peopleOf(peoplePage)}`;
+    });
+    if (process.env.MEMBERS_NOTICE === "1")
+        await step(alice, "alice-told-she-left", "alice, who was acting as larimerllc with the Profile form open and pressed nothing, is told she no longer is", "page", async () => {
+            const notice = alice.page.locator("text=/You are no longer acting as larimerllc/");
+            await notice.first().waitFor({ state: "visible", timeout: 30000 });
+            const words = await text(notice.first());
+            check(/You are no longer acting as larimerllc\. You are now yourself, alice\./.test(await text(alice.page.locator("body"))), `Home says: ${words}`);
+            check(!alice.page.frames().some((x) => x.url().startsWith(`https://profiles.${root}/`)), "the Profile page is still framed under the notice");
+            return `Home says "${words}"; no app is framed until she presses OK`;
+        });
+    await step(null, "", "bob and carol put alice back", "command line", async () => {
+        const back = await setPeople(["alice", "bob", "carol"], "Alice is back");
+        const rows = asPerson("alice", "roles", "roles_of", { who: "alice" });
+        check(rows.some((r) => r.account === "larimerllc" && r.level === "approve"), `the registry does not give alice larimerllc again: ${JSON.stringify(rows)}`);
+        await until("bob's page with alice", () => peopleOf(peoplePage), (list) => list === "alice,bob,carol", 30000);
+        check((await peoplePage.evaluate(() => window.__sinceLoad)) === 1, "the page was loaded again");
+        return `proposal ${back}: larimerllc's people are alice, bob, carol again (2 of 3); bob's page, still not loaded again, lists all three`;
+    });
     ended = `Walked ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC: all ${told.length} steps passed`;
 } catch (e) {
     ended = `Walked ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC: STOPPED at step ${told.length} (${e.message})`;
@@ -770,4 +830,4 @@ console.log(ended);
     for (const [k, c] of [...kinds].sort((a, b) => b[1] - a[1]).slice(0, 12)) console.log(`    ${c} × ${k}`);
 }
 await browser.close();
-process.exit(told.some((s) => s.failed) ? 1 : 0);
+process.exit(told.some((s) => s.failed) || /STOPPED/.test(ended) ? 1 : 0);

@@ -593,6 +593,16 @@ window.addEventListener("hashchange", () => void draw());
 // At its own address the page draws its own top; in the dock the dock's one bar is the only one, and this page has none anyway.
 document.documentElement.toggleAttribute("data-own-tab", ownsTab());
 
+// The people of the account shown changed, whoever changed them: what is shown is read again (not while the person
+// is in the middle of changing them here).
+hooks.onMembersChanged?.((changed) => {
+    if (!config.shared || changed !== subject()) return;
+    const e = peopleEdit;
+    if (e && (Object.keys(e.levels).length || e.added.length || e.removed.length || e.confirm)) return;
+    peopleEdit = undefined;
+    void draw();
+});
+
 account.on("change", (who) => {
     if (who === me && page.querySelector("#tab")) return;
     me = who ?? null;

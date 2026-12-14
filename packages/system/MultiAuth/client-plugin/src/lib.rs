@@ -498,9 +498,87 @@ async fn one(method: &str, data: Vec<u8>) -> Result<host::Applied> {
     transaction.submit().await
 }
 
+// ---------------------------------------------------------------- events
+
+/// Which of the service's events says that an account's members changed
+/// (`auth-multi`'s `Event::MembersChanged`).
+pub const MEMBERS_CHANGED_EVENT: u8 = 6;
+
+/// An event's body as a subscriber is sent it: the account whose members
+/// changed, if it is `service`'s member-change event. Who was added or
+/// removed is not read: the event is told for every change that arrives,
+/// whoever it concerns and whoever is signed in.
+pub fn members_changed(body: &[u8], service: u64) -> Option<String> {
+    let (emitter, index, data) = event_wire::unpack_body(body)?;
+    if emitter != service || index != MEMBERS_CHANGED_EVENT {
+        return None;
+    }
+    let account = event_wire::bytes::Reader(data).u64()?;
+    Some(AccountNumber::new(account).to_string())
+}
+
+/// What the plugin tells its views for the events of one update: one
+/// `roles_members_changed` per member change in it, in order.
+pub fn to_tell(events: &[Vec<u8>], service: u64) -> Vec<api::events::MembersChanged> {
+    events
+        .iter()
+        .filter_map(|body| members_changed(body, service))
+        .map(|account| api::events::MembersChanged { account })
+        .collect()
+}
+
+fn tell(event: api::events::MembersChanged) {
+    api::events::api::Proxy(psibase_client_plugin::Notify::views())
+        .roles_members_changed(event.account);
+}
+
+thread_local! {
+    /// The subscription to the service's events was started.
+    static FOLLOWING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Follows the service's events for as long as the instance lives: the node
+/// sends a subscriber the events the signed-in account may read. The
+/// subscription's query asks for nothing that is kept.
+async fn follow() -> Result<()> {
+    let service = AccountNumber::from_exact(api::SERVICE)
+        .map_err(|_| Error::new("the service's own name"))?
+        .value;
+    loop {
+        let user = host::user();
+        if user.is_empty() {
+            let _ = host::sleep(2_000).await;
+            continue;
+        }
+        let mut heard = false;
+        let mut updates = host::subscribe(format!(
+            "query {{ mayAct(role: \"{user}\", person: \"{user}\") }}"
+        ));
+        while let Some(update) = updates.next().await {
+            let Ok(update) = update else { break };
+            heard = true;
+            for event in to_tell(&update.events, service) {
+                tell(event);
+            }
+        }
+        // Subscribed again at once: the host holds the next subscription
+        // until the node can be asked. One that ended before it said
+        // anything is not asked for in a loop.
+        if !heard {
+            let _ = host::sleep(2_000).await;
+        }
+    }
+}
+
 impl ApiHandler for AuthMulti {
+    /// The broker signs the plugin in when a view of the app is opened
+    /// (a page, the terminal, or the dock with nothing asked): the
+    /// service's events are followed from then on.
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
         WAITING.with(|w| w.borrow_mut().clear());
+        if !FOLLOWING.with(|f| f.replace(true)) {
+            psibase_client_plugin::spawn(follow());
+        }
         Ok(())
     }
 
@@ -877,7 +955,7 @@ pub fn shared_of(rows: Vec<roles_client_api::Role>) -> Vec<Shared> {
 }
 
 psibase_client_plugin::export! {
-    interfaces: [api::api::Tag],
+    interfaces: [api::api::Tag, api::events::api::Tag],
     tables: [],
     dispatch: |m: psibase_client_plugin::Incoming| async move { api::api_dispatch(&AuthMulti, &m.method, &m.body).await },
 }

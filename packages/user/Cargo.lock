@@ -389,7 +389,9 @@ name = "auth-multi-client-plugin"
 version = "0.29.0"
 dependencies = [
  "auth-multi-client-api",
+ "event-wire",
  "psibase",
+ "psibase_broker",
  "psibase_client_plugin",
  "psio",
  "roles-client-api",
@@ -3976,6 +3978,15 @@ dependencies = [
  "hmac",
  "k256",
  "sha2",
+]
+
+[[package]]
+name = "psibase_broker"
+version = "0.29.0"
+dependencies = [
+ "anyhow",
+ "psibase_client_plugin",
+ "psio",
 ]
 
 [[package]]

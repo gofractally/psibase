@@ -267,3 +267,23 @@ interface! {
         fn shared() -> Vec<Shared>;
     }
 }
+
+/// What the client plugin tells its views.
+pub mod events {
+    use super::*;
+
+    interface! {
+        pub trait Api = "auth-multi.events" {
+            /// Who may act as `account` changed (the service's event 6,
+            /// `MembersChanged`). The name and the argument are the roles
+            /// contract's (notes/roles/auth-plugin-contract-calling.md):
+            /// every auth service's client plugin says it so, and Home
+            /// listens for it. Told for every change the plugin is sent,
+            /// whoever made it and whoever is signed in.
+            fn roles_members_changed(account: String);
+        }
+    }
+
+    /// The argument record of the event: `{ account }`.
+    pub type MembersChanged = api::args::roles_members_changed;
+}

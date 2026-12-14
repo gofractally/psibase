@@ -151,6 +151,9 @@ export const hooks = {
         await until(() => hooks.proposal(id), (p) => !p);
     },
     onEvent: () => () => {},
+    // The client plugin says `roles_members_changed` {account} for every change of an account's people that this
+    // person is sent (the service's event 6). Returns the function that stops it.
+    onMembersChanged: (fn) => reads.on("roles_members_changed", (args) => fn(args?.account)),
     // What an action says is its own service's to tell: the host asks that service's plugin (`render` of the roles
     // contract) for this service's plugin (`describe`), and answers the plain "service: method" for a service
     // that has no such word. The page asks no other service's plugin itself.
