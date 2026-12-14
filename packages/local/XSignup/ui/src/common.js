@@ -102,11 +102,22 @@ export const createsAccounts = (status) =>
     Array.isArray(status.providers) &&
     status.providers.some((provider) => typeof provider?.name === "string" && typeof provider.label === "string");
 
-/** What the page says where it creates none: the heading, and the words under it. */
-export const noAccountsWords = (hostName, network) => ({
+/**
+ * What the page says where it creates none: the heading, and the words
+ * under it. `host` is THIS NODE'S HOST as a person knows it (never this
+ * service's address on it: "x-signup.…" is plumbing), and `network` the
+ * network's name. Where the page has no name for the network but the
+ * host's, the host is not said twice: it is "this host" the second time.
+ * (The sign-in page says the same sentence: packages/user/Supervisor/ui/
+ * src/sign-in/new-here.ts, `closedWords`.)
+ */
+export const noAccountsWords = (host, network) => ({
     title: "This host does not create accounts",
-    lede: `New accounts on ${network} are made by invitation, and ${hostName} is not giving invitations. If you have an account, log in. If you do not, ask someone who has one to invite you.`,
+    lede: `New accounts on ${network} are made by invitation, and ${network === host ? "this host" : host} is not giving invitations. If you have an account, log in. If you do not, ask someone who has one to invite you.`,
 });
+
+/** The line under the heading: whose sign-up service this is, by the node's host. */
+export const hostLine = (host) => `The sign-up service of ${host}`;
 
 /** Why the provider sent the visitor back without a sign-in (`provider_error` in the address). */
 export const providerErrorWords = (code) =>

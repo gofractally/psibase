@@ -36,7 +36,7 @@
 // goes there itself. The ticket is the service's own name for this sign-up:
 // it is in the address of this host's pages only, and the pages send no
 // referrer.
-import { $, api, appAddress, appName, beginErrorWords, createsAccounts, localPath, noAccountsWords, notice, providerErrorWords, root, rootName, signInAddress } from "./common.js";
+import { $, api, appAddress, appName, beginErrorWords, createsAccounts, hostLine, localPath, noAccountsWords, notice, providerErrorWords, root, rootName, signInAddress } from "./common.js";
 
 const query = new URLSearchParams(location.search);
 const app = appName(query.get("app"));
@@ -54,7 +54,7 @@ const offered = (status) => {
 };
 
 const start = async () => {
-    $("host").textContent = `${location.hostname} · the sign-up service of ${rootName}`;
+    $("host").textContent = hostLine(rootName);
     // Why the provider sent the visitor back, if it did.
     const providerError = query.get("provider_error");
     if (providerError !== null) {
@@ -77,7 +77,7 @@ const start = async () => {
         // hidden: a new account enters by an invite, and anybody who has an
         // account can make one.) What is true here is offered: the way to
         // log in, and the way back.
-        const words = noAccountsWords(location.hostname, rootName);
+        const words = noAccountsWords(rootName, rootName);
         document.title = words.title;
         $("title").textContent = words.title;
         $("lede").textContent = words.lede;
