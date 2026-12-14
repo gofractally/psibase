@@ -528,7 +528,7 @@ fn fees_are_owed_at_settlement_and_paid_on_request(
     // the transaction's end, not as part of what the system stored while
     // it ran.)
     assert_eq!(enabling, Vec::<i64>::new());
-    assert_eq!(row_bytes(PRODUCER_ACCOUNT), 206); // (a key of 19 bytes and a value of 110: 129 + 12 + 65)
+    assert_eq!(row_bytes(PRODUCER_ACCOUNT), 239); // (a key of 19 bytes and a value of 126: 145 + 12 + 82)
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, 1_000_0000).get()?;
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, FEES, 1_000_0000).get()?;
 

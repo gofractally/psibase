@@ -299,7 +299,18 @@ SCENARIO("Accepting an invite")
                // The inviter was invited by nobody.
                CHECK(vserver.get_inviter(alice.id).returnVal() == std::nullopt);
                // Only `invite` says who invited whom.
-               CHECK(vserver.set_inviter(bob.id, alice.id).failed("Unauthorized"));
+               CHECK(vserver.set_inviter(bob.id, alice.id, id).failed("Unauthorized"));
+               // The invite's id went with the inviter: the inviter's list of
+               // its accounts names the new account under that invite.
+               auto        token = t.login(alice.id, VirtualServer::service);
+               std::string query =
+                   "query { invited(inviter: \"alice\") { edges { node { account invite } } } }";
+               auto reply =
+                   t.post<HttpReply>(VirtualServer::service, "/graphql", GraphQLBody{query}, token);
+               std::string body{reply.body.begin(), reply.body.end()};
+               INFO(body);
+               CHECK(body.find(std::format("\"account\":\"alexandria\",\"invite\":{}", id)) !=
+                     std::string::npos);
             }
          }
          THEN("A normal user may not create a new account")

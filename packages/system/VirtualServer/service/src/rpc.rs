@@ -4,8 +4,9 @@ use crate::{
     tables::disk::{self, Disk},
     tables::tables::{
         BillingConfig, BillingConfigTable, CapacityPricing, DiskAccountRow, DiskPool, DiskSurge,
-        InitRow, NetworkSpecs, NetworkSpecsTable, NetworkVariables, RateLimitPricing,
-        ResourceProvider, ResourceProviderTable, ServerSpecs as InternalServerSpecs, UserSettings,
+        InitRow, Invited, InvitedTable, NetworkSpecs, NetworkSpecsTable, NetworkVariables,
+        RateLimitPricing, ResourceProvider, ResourceProviderTable,
+        ServerSpecs as InternalServerSpecs, UserSettings,
     },
 };
 
@@ -474,6 +475,38 @@ pub struct DiskState {
     target_rate: u64,
     block: u32,
 }
+
+/// An account that was created through an invite, as its inviter or the
+/// account itself is told of it.
+#[derive(SimpleObject)]
+pub struct InvitedView {
+    /// The account that was invited.
+    account: AccountNumber,
+    /// The account that made the invite.
+    inviter: AccountNumber,
+    /// The invite the account was created through.
+    invite: u32,
+    /// All the commission ever paid to the inviter on this account's
+    /// fees, in the billing token.
+    commission: Decimal,
+    /// The same, in the billing token's smallest unit.
+    commission_units: String,
+}
+
+impl InvitedView {
+    fn of(row: &DiskAccountRow) -> Self {
+        Self {
+            account: row.account,
+            inviter: row.inviter,
+            invite: row.invite,
+            commission: amount(row.commission_paid),
+            commission_units: units(row.commission_paid),
+        }
+    }
+}
+
+/// The most rows a page of an inviter's accounts holds.
+const INVITED_MOST: i32 = 100;
 
 /// An account's disk.
 #[derive(SimpleObject)]
@@ -992,6 +1025,81 @@ impl Query {
             give_back_value: amount(give_back),
             give_back_value_units: units(give_back),
         })
+    }
+
+    /// THE ACCOUNTS `inviter` INVITED, a page at a time: each with the
+    /// invite it was created through and all the commission its fees have
+    /// ever paid the inviter. In the order of invite, then account, so
+    /// the accounts of one invite come together. `first` rows, at most
+    /// 100 (100 unless said); `after` the cursor of the last row of an
+    /// earlier page. FOR THE INVITER ALONE: the specified inviter must
+    /// have authorized the query.
+    ///
+    /// A page reads its own rows and no others: `first` rows of the
+    /// inviter's list from the cursor on, and the account row of each.
+    /// It does not look past its last row, so `hasNextPage` says only
+    /// that the page is full; the page after a last full page is empty.
+    async fn invited(
+        &self,
+        inviter: AccountNumber,
+        first: Option<i32>,
+        after: Option<String>,
+    ) -> async_graphql::Result<Connection<String, InvitedView>> {
+        use std::ops::Bound::{Excluded, Included};
+        self.check_user_auth(inviter)?;
+        let limit = first.unwrap_or(INVITED_MOST).clamp(0, INVITED_MOST) as usize;
+        // (Before every invite of the inviter: no account is numbered 0.)
+        let mut from = (inviter, 0u32, AccountNumber::new(0));
+        if let Some(cursor) = &after {
+            let parsed = cursor.split_once('/').and_then(|(invite, account)| {
+                Some((invite.parse::<u32>().ok()?, account.parse::<u64>().ok()?))
+            });
+            let Some((invite, account)) = parsed else {
+                return Err("'after' is not a cursor".into());
+            };
+            from = (inviter, invite, AccountNumber::new(account));
+        }
+        let mut connection = Connection::new(after.is_some(), false);
+        if limit == 0 {
+            return Ok(connection);
+        }
+        // The inviter's rows only: the key's range ends with the inviter.
+        let last = (inviter, u32::MAX, AccountNumber::new(u64::MAX));
+        let list = crate::db::read::<InvitedTable, Invited>();
+        for listed in list
+            .get_index_pk()
+            .range((Excluded(from), Included(last)))
+            .take(limit)
+        {
+            let row = DiskAccountRow::get(listed.account).unwrap_or_default();
+            connection.edges.push(Edge::new(
+                format!("{}/{}", listed.invite, listed.account.value),
+                InvitedView {
+                    account: listed.account,
+                    inviter: listed.inviter,
+                    invite: listed.invite,
+                    commission: amount(row.commission_paid),
+                    commission_units: units(row.commission_paid),
+                },
+            ));
+        }
+        connection.has_next_page = connection.edges.len() == limit;
+        Ok(connection)
+    }
+
+    /// WHO INVITED `account`, through which invite, and all the
+    /// commission its fees have ever paid that inviter: the account's own
+    /// row. Nothing: it was not created through an invite. FOR THE
+    /// ACCOUNT ITSELF ALONE: the specified account must have authorized
+    /// the query.
+    async fn invited_by(
+        &self,
+        account: AccountNumber,
+    ) -> async_graphql::Result<Option<InvitedView>> {
+        self.check_user_auth(account)?;
+        Ok(DiskAccountRow::get(account)
+            .filter(|row| row.inviter.value != 0)
+            .map(|row| InvitedView::of(&row)))
     }
 
     /// The bars of the network's resources at one resolution, the newest

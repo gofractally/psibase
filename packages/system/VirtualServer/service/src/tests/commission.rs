@@ -16,6 +16,7 @@ use super::helpers::{
     credit_of, escrow_balance, own_balance, records, stored_after, system_writes, token_calls,
     Tokens, ISSUER,
 };
+use crate::tables::tables::DiskAccountRow;
 use crate::Wrapper;
 use psibase::services::token_types::TID;
 use psibase::services::tokens::{Address, STATE_ASK, STATE_REJECT};
@@ -65,11 +66,24 @@ pub(super) fn new_account(chain: &Chain, token: TID, account: AccountNumber) {
     chain.new_account(account).unwrap();
 }
 
-/// `invite` records that `account` was invited by `inviter`.
+/// `invite` records that `account` was invited by `inviter` (through
+/// its invite 1).
 pub(super) fn invited(chain: &Chain, token: TID, account: AccountNumber, inviter: AccountNumber) {
+    invited_through(chain, token, account, inviter, 1)
+}
+
+/// `invite` records that `account` was invited by `inviter` through its
+/// invite `invite`.
+fn invited_through(
+    chain: &Chain,
+    token: TID,
+    account: AccountNumber,
+    inviter: AccountNumber,
+    invite: u32,
+) {
     invite_account(chain, token);
     Wrapper::push_from(chain, INVITE)
-        .set_inviter(account, inviter)
+        .set_inviter(account, inviter, invite)
         .get()
         .unwrap();
     billing_events(chain);
@@ -79,9 +93,20 @@ fn inviter_of(chain: &Chain, account: AccountNumber) -> Option<AccountNumber> {
     ask::<Option<AccountNumber>>(chain, Wrapper::pack_from(ALICE).get_inviter(account))
 }
 
+/// The commission due on the fees a row counts: the rate the count
+/// began at, of the whole count, rounded down.
+fn due_of(row: &DiskAccountRow) -> u64 {
+    share(row.fees, row.commission_ppm as u128)
+}
+
 /// The commission due from `account` to its inviter.
 pub(super) fn due(chain: &Chain, account: AccountNumber) -> u64 {
-    account_row(chain, account).map_or(0, |row| row.commission)
+    account_row(chain, account).map_or(0, |row| due_of(&row))
+}
+
+/// All the commission ever paid to the inviter of `account`.
+fn paid_to_inviter(chain: &Chain, account: AccountNumber) -> u64 {
+    account_row(chain, account).map_or(0, |row| row.commission_paid)
 }
 
 fn set_commission(chain: &Chain, rate_ppm: u32) {
@@ -109,7 +134,12 @@ fn plain(chain: &Chain, who: AccountNumber) -> Ran {
 
 /// The commission a transaction added to what its payer owes its inviter.
 fn accrued(ran: &Ran) -> u64 {
-    ran.after.1.commission - ran.before.1.commission
+    due_of(&ran.after.1) - due_of(&ran.before.1)
+}
+
+/// The fees a transaction added to its payer's count.
+fn counted(ran: &Ran) -> u64 {
+    ran.after.1.fees - ran.before.1.fees
 }
 
 fn share(fees: u64, rate: u128) -> u64 {
@@ -150,13 +180,16 @@ fn fees_owed(chain: &Chain) -> u64 {
 
 /// A plain transaction of `who`, measured from the rows (for a payer
 /// whose billing event is not the plain one): what its fuel fell by, the
-/// commission it added, and what it added to the fees owed.
-fn measured(chain: &Chain, who: AccountNumber) -> (u64, u64, u64) {
+/// commission it added, what it added to the fees owed, and what it
+/// added to its count of fees.
+fn measured(chain: &Chain, who: AccountNumber) -> (u64, u64, u64, u64) {
+    let count = |chain: &Chain| account_row(chain, who).map_or(0, |row| row.fees);
     chain.start_block();
     let before = (
         credit_of(chain, who, None),
         due(chain, who),
         fees_owed(chain),
+        count(chain),
     );
     Wrapper::push_from(chain, who)
         .conf_buffer(None)
@@ -166,6 +199,7 @@ fn measured(chain: &Chain, who: AccountNumber) -> (u64, u64, u64) {
         before.0 - credit_of(chain, who, None),
         due(chain, who) - before.1,
         fees_owed(chain) - before.2,
+        count(chain) - before.3,
     )
 }
 
@@ -179,30 +213,30 @@ fn the_inviter_is_set_by_invite_alone_and_once(chain: Chain) -> Result<(), psiba
     // Nobody else: not the account, not the inviter, not the producer.
     for sender in [BOB, ALICE, PRODUCER_ACCOUNT] {
         assert_error(
-            Wrapper::push_from(&chain, sender).set_inviter(BOB, ALICE),
+            Wrapper::push_from(&chain, sender).set_inviter(BOB, ALICE, 1),
             "Unauthorized",
         );
     }
     // Not the service itself either (a transaction the producers stage).
     assert!(chain
         .propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE)
-        .set_inviter(BOB, ALICE)
+        .set_inviter(BOB, ALICE, 1)
         .get()
         .is_err());
     assert_eq!(inviter_of(&chain, BOB), None);
 
     // An inviter is an account that exists, and not this service.
     assert_error(
-        Wrapper::push_from(&chain, INVITE).set_inviter(BOB, account!("nobody")),
+        Wrapper::push_from(&chain, INVITE).set_inviter(BOB, account!("nobody"), 1),
         "the inviter is not an account",
     );
     assert_error(
-        Wrapper::push_from(&chain, INVITE).set_inviter(BOB, Wrapper::SERVICE),
+        Wrapper::push_from(&chain, INVITE).set_inviter(BOB, Wrapper::SERVICE, 1),
         "the inviter is not an account",
     );
 
     Wrapper::push_from(&chain, INVITE)
-        .set_inviter(BOB, ALICE)
+        .set_inviter(BOB, ALICE, 1)
         .get()?;
     assert_eq!(inviter_of(&chain, BOB), Some(ALICE));
     assert_eq!(account_row(&chain, BOB).unwrap().inviter, ALICE);
@@ -210,11 +244,11 @@ fn the_inviter_is_set_by_invite_alone_and_once(chain: Chain) -> Result<(), psiba
     // Once: never changed, by anyone.
     chain.start_block();
     assert_error(
-        Wrapper::push_from(&chain, INVITE).set_inviter(BOB, CAROL),
+        Wrapper::push_from(&chain, INVITE).set_inviter(BOB, CAROL, 1),
         "the account has an inviter",
     );
     assert_error(
-        Wrapper::push_from(&chain, INVITE).set_inviter(BOB, ALICE),
+        Wrapper::push_from(&chain, INVITE).set_inviter(BOB, ALICE, 1),
         "the account has an inviter",
     );
     assert_eq!(inviter_of(&chain, BOB), Some(ALICE));
@@ -228,20 +262,23 @@ fn the_inviter_is_set_by_invite_alone_and_once(chain: Chain) -> Result<(), psiba
     let before = records(&chain);
     let set = run(
         &chain,
-        vec![Wrapper::pack_from(INVITE).set_inviter(DAVE, ALICE)],
+        vec![Wrapper::pack_from(INVITE).set_inviter(DAVE, ALICE, 5)],
     );
     let row = account_row(&chain, DAVE).expect("the row is made");
     assert_eq!(
-        (row.inviter, row.inviter2, row.commission, row.fuel),
-        (ALICE, AccountNumber::new(0), 0, 0)
+        (row.inviter, row.inviter2, row.invite, row.fees, row.fuel),
+        (ALICE, AccountNumber::new(0), 5, 0, 0)
     );
+    assert_eq!(row.commission_paid, 0);
+    // The account's row and its one row of the inviter's list (a key of
+    // 32 bytes and a value of 20: 52 + 12 + 10). Charged to nobody.
     assert_eq!(
         system_writes(&before, &chain, &set.trace),
-        vec![account_row_bytes(&chain, &row)]
+        vec![
+            account_row_bytes(&chain, &row),
+            psibase::storage_cost(32, 20) as i64
+        ]
     );
-    // (110 bytes of value and 19 of key: 129 + 12 + 65. Charged to
-    // nobody.)
-    assert_eq!(account_row_bytes(&chain, &row), 206);
     assert_eq!(
         (set.billed.disk_added, set.billed.disk_cost),
         (0, 0),
@@ -272,21 +309,19 @@ fn a_commission_accrues_only_for_a_payer_with_an_inviter(
     assert_eq!(hers.fees, fees);
     assert_eq!((accrued(&hers), due(&chain, ALICE)), (0, 0));
 
-    // Bob has: a tenth of what he pays, rounded down, is counted in his
-    // own row, and the fee receiver is owed the rest. He pays no more.
+    // Bob has: ALL he pays in fees is added to the count in his own row,
+    // and the fee receiver is owed it less what the commission on the
+    // whole count grew by. He pays no more.
     let mut total = 0;
     for i in 0..5 {
         let before = records(&chain);
         let his = plain(&chain, BOB);
         let fees = his.billed.net_cost + his.billed.cpu_cost;
         assert_eq!(his.paid as u64, fees, "transaction {i}");
-        let commission = share(fees, RATE);
-        assert!(
-            commission >= 1 && fees % 10 != 0 || commission * 10 == fees,
-            "{fees}"
-        );
-        assert_eq!(accrued(&his), commission, "transaction {i}");
-        assert_eq!(his.fees, fees - commission, "transaction {i}");
+        assert_eq!(counted(&his), fees, "transaction {i}");
+        total += fees;
+        assert_eq!(due_of(&his.after.1), share(total, RATE), "transaction {i}");
+        assert_eq!(his.fees, fees - accrued(&his), "transaction {i}");
         // NO TOKEN MOVES AND THE TOKEN SERVICE IS NOT ENTERED.
         assert_eq!(
             token_calls(&his.trace),
@@ -300,13 +335,12 @@ fn a_commission_accrues_only_for_a_payer_with_an_inviter(
             "transaction {i}"
         );
         assert_eq!(stored_after(&his.trace), 0, "transaction {i}");
-        total += commission;
         println!(
-            "COMMISSION transaction {i}: fees {fees} (net {}, cpu {}), commission {commission}",
+            "COMMISSION transaction {i}: fees {fees} (net {}, cpu {}), counted {total}",
             his.billed.net_cost, his.billed.cpu_cost
         );
     }
-    assert_eq!(due(&chain, BOB), total);
+    assert_eq!(due(&chain, BOB), share(total, RATE));
     assert_eq!(own_balance(&chain, token, Wrapper::SERVICE), held);
     assert_eq!(
         holdings(&chain, token, ALICE, true),
@@ -317,48 +351,50 @@ fn a_commission_accrues_only_for_a_payer_with_an_inviter(
     Ok(())
 }
 
-// VS-R38, the rounding and the rate; and the other fees that count: less
-// what an account that is sent no event is let off.
+// VS-R38, the rate; and the other fees that count: less what an account
+// that is sent no event is let off.
 #[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
-fn the_commission_is_the_rate_of_the_fees_rounded_down(chain: Chain) -> Result<(), psibase::Error> {
+fn a_count_takes_the_rate_in_force_when_it_begins_and_every_fee_counts(
+    chain: Chain,
+) -> Result<(), psibase::Error> {
     let token = setup_with(&chain, &[ALICE, BOB], 1000_0000);
     invited(&chain, token, BOB, ALICE);
 
-    // ROUNDED DOWN, EACH TRANSACTION BY ITSELF.
-    let small = plain(&chain, BOB);
-    let fees = small.billed.net_cost + small.billed.cpu_cost;
-    println!(
-        "COMMISSION a plain transaction on an idle chain pays {fees} in fees: commission {}",
-        share(fees, RATE)
-    );
-    assert_eq!(accrued(&small), share(fees, RATE));
-    assert_eq!(small.fees, fees - share(fees, RATE));
-    let mut rounded = fees % 10 != 0;
+    // A COUNT TAKES THE RATE IN FORCE WHEN IT BEGINS: each rate is set,
+    // then a refill pays the count before it and a new one begins.
+    let mut rounded = false;
     for rate in [333_333u32, 999_999, 1_000_000, 0, 1, 100_000] {
         set_commission(&chain, rate);
+        buy_fuel(&chain, token, ISSUER, BOB, 1_0000).get()?;
+        run(&chain, vec![Wrapper::pack_from(BOB).refresh_res()]);
         let ran = plain(&chain, BOB);
         let fees = ran.billed.net_cost + ran.billed.cpu_cost;
-        assert_eq!(accrued(&ran), share(fees, rate as u128), "rate {rate}");
+        let row = &ran.after.1;
+        if rate == 0 {
+            // No commission: nothing is counted.
+            assert_eq!((row.fees, counted(&ran)), (0, 0));
+            assert_eq!(ran.fees, fees);
+            continue;
+        }
+        assert_eq!(row.commission_ppm, rate);
+        assert_eq!(counted(&ran), fees, "rate {rate}");
+        assert_eq!(due_of(row), share(row.fees, rate as u128), "rate {rate}");
         assert_eq!(ran.fees, fees - accrued(&ran), "rate {rate}");
-        rounded |= (fees as u128 * rate as u128) % 1_000_000 != 0;
+        rounded |= (row.fees as u128 * rate as u128) % 1_000_000 != 0;
+        assert!(holds_what_it_owes(&chain, token), "rate {rate}");
     }
     assert!(rounded, "no case was rounded");
 
     // THE PRICE OF A RECORD IN THE HISTORY COUNTS.
-    for (price, rate) in [(1009u64, 100_000u32), (1009, 333_333), (7, 999_999)] {
-        set_commission(&chain, rate);
+    for price in [1009u64, 7] {
         set_billing_params(&chain, price, 0);
         Wrapper::push_from(&chain, BOB)
             .set_billing_events(BILLING_HISTORY)
             .get()?;
-        let (paid, commission, to_receiver) = measured(&chain, BOB);
+        let (paid, commission, to_receiver, counted) = measured(&chain, BOB);
         assert!(paid > price);
-        assert_eq!(
-            commission,
-            share(paid, rate as u128),
-            "price {price}, rate {rate}"
-        );
-        assert_eq!(to_receiver, paid - commission, "price {price}, rate {rate}");
+        assert_eq!(counted, paid, "price {price}");
+        assert_eq!(to_receiver, paid - commission, "price {price}");
     }
     assert!(due(&chain, BOB) > 0);
 
@@ -377,14 +413,13 @@ fn the_commission_is_the_rate_of_the_fees_rounded_down(chain: Chain) -> Result<(
     // bandwidth and CPU here, and the commission is on what it paid. (It
     // is told nothing, so the figures are taken from the rows: what its
     // fuel fell by is the fees, and they went to the two counts.)
-    set_commission(&chain, 500_000);
     set_billing_params(&chain, 0, 500_000);
     Wrapper::push_from(&chain, BOB)
         .set_billing_events(BILLING_QUIET)
         .get()?;
-    let (paid, commission, to_receiver) = measured(&chain, BOB);
+    let (paid, commission, to_receiver, counted) = measured(&chain, BOB);
     assert!(paid > 0);
-    assert_eq!(commission, paid / 2);
+    assert_eq!(counted, paid);
     assert_eq!(to_receiver, paid - commission);
     assert!(holds_what_it_owes(&chain, token));
     Ok(())
@@ -417,9 +452,10 @@ fn the_curves_price_for_disk_earns_no_commission_and_the_surge_fee_does(
     assert!(curve > 0 && surge > 0, "curve {curve}, surge {surge}");
     assert_eq!(stored.billed.disk_cost as u64, curve + surge);
     let fees = stored.billed.net_cost + stored.billed.cpu_cost + surge;
+    assert_eq!(stored.after.1.commission_ppm, 250_000);
     assert_eq!(
-        accrued(&stored),
-        share(fees, 250_000),
+        counted(&stored),
+        fees,
         "the surge fee counts, the curve's price does not"
     );
     assert_eq!(stored.fees, fees - accrued(&stored));
@@ -430,7 +466,7 @@ fn the_curves_price_for_disk_earns_no_commission_and_the_surge_fee_does(
     let (curve, surge) = (bought.billed.disk_curve, bought.billed.disk_surge);
     assert!(curve > 0 && surge > 0, "curve {curve}, surge {surge}");
     let fees = bought.billed.net_cost + bought.billed.cpu_cost + surge;
-    assert_eq!(accrued(&bought), share(fees, 250_000));
+    assert_eq!(counted(&bought), fees);
     assert_eq!(bought.fees, fees - accrued(&bought));
 
     // TAKING AND GIVING BACK EARNS NOTHING but on the fees paid each
@@ -458,11 +494,11 @@ fn the_curves_price_for_disk_earns_no_commission_and_the_surge_fee_does(
         bought.billed.disk_curve
     );
     let fees = bought.billed.net_cost + bought.billed.cpu_cost;
-    assert_eq!(accrued(&bought), share(fees, 250_000));
+    assert_eq!(counted(&bought), fees);
     assert_eq!(bought.fees, fees - accrued(&bought));
     let gave = run(&chain, vec![sell(BOB, 200_000_000)]);
     let fees = gave.billed.net_cost + gave.billed.cpu_cost;
-    assert_eq!(accrued(&gave), share(fees, 250_000));
+    assert_eq!(counted(&gave), fees);
     let kept_back = gave.fees + accrued(&gave) - fees;
     assert!(kept_back > 100, "the fee on giving back: {kept_back}");
     assert!(holds_what_it_owes(&chain, token));
@@ -840,6 +876,401 @@ fn a_reserve_has_its_accounts_inviter(chain: Chain) -> Result<(), psibase::Error
     assert_eq!(after.1 - before.1 .1, before.0 - before.0 / 2);
     assert!(due(&chain, BOB) >= 1, "{}", due(&chain, BOB));
     assert!(super::helpers::reserve_row(&chain, BOB, "spare").is_some());
+    assert!(holds_what_it_owes(&chain, token));
+    Ok(())
+}
+
+/// A refill of `who`: fuel is bought for it and it asks for it.
+fn refill(chain: &Chain, token: TID, who: AccountNumber) -> Ran {
+    buy_fuel(chain, token, ISSUER, who, 1_0000).get().unwrap();
+    run(chain, vec![Wrapper::pack_from(who).refresh_res()])
+}
+
+/// All that `inviter` holds, wherever a commission may have been paid.
+fn held_by(chain: &Chain, token: TID, inviter: AccountNumber, accepted: bool) -> u64 {
+    let (balance, fuel, escrow) = holdings(chain, token, inviter, accepted);
+    balance + fuel + escrow
+}
+
+// THE COMMISSION IS EXACT: the rate of ALL the fees paid since the last
+// refill, rounded down ONCE, at the refill. At a rate under which no
+// single transaction's fees earn a unit, many of them still earn the rate
+// of their sum; and the fee receiver is owed the rest, to the unit.
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn many_small_fees_earn_the_rate_of_their_sum_rounded_down_once(
+    chain: Chain,
+) -> Result<(), psibase::Error> {
+    const LOW: u32 = 9_999;
+    let token = setup_with(&chain, &[ALICE, BOB], 1000_0000);
+    invited(&chain, token, BOB, ALICE);
+    set_commission(&chain, LOW);
+    let owed_before = fees_owed(&chain);
+    let had = held_by(&chain, token, ALICE, true);
+
+    let (mut sum, mut each_rounded, mut to_receiver) = (0u64, 0u64, 0u64);
+    for _ in 0..24 {
+        let ran = plain(&chain, BOB);
+        let fees = ran.billed.net_cost + ran.billed.cpu_cost;
+        assert!(share(fees, LOW as u128) == 0, "fees of {fees} earn a unit");
+        sum += fees;
+        each_rounded += share(fees, LOW as u128);
+        to_receiver += ran.fees;
+    }
+    let exact = share(sum, LOW as u128);
+    assert!(
+        exact >= 10 && each_rounded == 0,
+        "{sum} in fees: {exact} exact, {each_rounded} rounded one by one"
+    );
+    assert_eq!(account_row(&chain, BOB).unwrap().fees, sum);
+    // The fee receiver was owed everything but that, as the count grew.
+    assert_eq!(to_receiver, sum - exact);
+    assert_eq!(fees_owed(&chain) - owed_before, sum - exact);
+    assert!(holds_what_it_owes(&chain, token));
+
+    // The refill pays exactly that, and the count starts again.
+    let service_held = own_balance(&chain, token, Wrapper::SERVICE);
+    let paid = refill(&chain, token, BOB);
+    assert_eq!(held_by(&chain, token, ALICE, true) - had, exact);
+    assert_eq!(
+        own_balance(&chain, token, Wrapper::SERVICE),
+        service_held + 1_0000 - exact
+    );
+    assert_eq!(paid_to_inviter(&chain, BOB), exact);
+    assert_eq!(
+        account_row(&chain, BOB).unwrap().fees,
+        paid.billed.net_cost + paid.billed.cpu_cost,
+        "the count is the fees since the refill"
+    );
+    assert!(holds_what_it_owes(&chain, token));
+    println!("COMMISSION at {LOW} ppm: 24 transactions paid {sum} in fees; {exact} paid at the refill, where rounding each would have paid {each_rounded}");
+    Ok(())
+}
+
+// A COUNT KEEPS THE RATE IT BEGAN AT until the refill that pays it: what
+// was held back from the fee receiver as it grew is what is paid, whatever
+// the rate was set to in between. The next count has the new rate.
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn a_change_of_rate_reaches_an_account_at_its_next_refill(
+    chain: Chain,
+) -> Result<(), psibase::Error> {
+    let token = setup_with(&chain, &[ALICE, BOB], 1000_0000);
+    invited(&chain, token, BOB, ALICE);
+    let owed = accrue(&chain, BOB, 30);
+    for rate in [900_000u32, 0] {
+        set_commission(&chain, rate);
+        let ran = plain(&chain, BOB);
+        let fees = ran.billed.net_cost + ran.billed.cpu_cost;
+        assert_eq!(ran.after.1.commission_ppm, RATE as u32, "set to {rate}");
+        assert_eq!(counted(&ran), fees, "set to {rate}");
+        assert_eq!(ran.fees, fees - accrued(&ran), "set to {rate}");
+        assert!(holds_what_it_owes(&chain, token), "set to {rate}");
+    }
+    let count = account_row(&chain, BOB).unwrap().fees;
+    let due_now = due(&chain, BOB);
+    assert_eq!(due_now, share(count, RATE));
+    assert!(due_now > owed);
+
+    set_commission(&chain, 500_000);
+    let had = held_by(&chain, token, ALICE, true);
+    let paid = refill(&chain, token, BOB);
+    assert_eq!(held_by(&chain, token, ALICE, true) - had, due_now);
+    let row = account_row(&chain, BOB).unwrap();
+    assert_eq!(row.commission_ppm, 500_000);
+    assert_eq!(row.fees, paid.billed.net_cost + paid.billed.cpu_cost);
+    assert!(holds_what_it_owes(&chain, token));
+    Ok(())
+}
+
+// VS-R44, VS-R45. WHAT AN ACCOUNT HAS EVER PAID ITS INVITER is a figure in
+// the INVITED account's own row: each refill adds the inviter's own share
+// of what it pays (not the share of the inviter's inviter), and nothing
+// is written to the inviter's row.
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn what_an_account_has_paid_its_inviter_is_kept_in_its_own_row(
+    chain: Chain,
+) -> Result<(), psibase::Error> {
+    let token = setup_with(&chain, &[ALICE, BOB, CAROL], 1000_0000);
+    // Carol invited Alice, and Alice invited Bob (through her invite 7).
+    invited_through(&chain, token, ALICE, CAROL, 3);
+    invited_through(&chain, token, BOB, ALICE, 7);
+    let row = account_row(&chain, BOB).unwrap();
+    assert_eq!(
+        (row.inviter, row.inviter2, row.invite, row.commission_paid),
+        (ALICE, CAROL, 7, 0)
+    );
+    let alices_before = account_row(&chain, ALICE).unwrap();
+
+    let mut total = 0;
+    for round in 0..2 {
+        let owed = accrue(&chain, BOB, 40 + 30 * round);
+        let second = share(owed, RATE);
+        assert!(second > 0);
+        let (alice_had, carol_had) = (
+            held_by(&chain, token, ALICE, true),
+            held_by(&chain, token, CAROL, true),
+        );
+        // Nothing is added before the refill pays.
+        assert_eq!(paid_to_inviter(&chain, BOB), total, "round {round}");
+        refill(&chain, token, BOB);
+        let alice_got = held_by(&chain, token, ALICE, true) - alice_had;
+        assert_eq!(alice_got, owed - second, "round {round}");
+        assert_eq!(
+            held_by(&chain, token, CAROL, true) - carol_had,
+            second,
+            "round {round}"
+        );
+        total += alice_got;
+        assert_eq!(paid_to_inviter(&chain, BOB), total, "round {round}");
+    }
+    assert!(total > 100, "{total}");
+    // Alice's row: not written. (She sent nothing; what she was paid is
+    // in her balance and her fuel escrow, and Bob's row says how much.)
+    assert_eq!(account_row(&chain, ALICE).unwrap(), alices_before);
+    assert_eq!(paid_to_inviter(&chain, ALICE), 0);
+    assert_eq!(paid_to_inviter(&chain, CAROL), 0);
+    assert!(holds_what_it_owes(&chain, token));
+    Ok(())
+}
+
+fn gql(chain: &Chain, query: &str, token: &str) -> serde_json::Value {
+    let reply: serde_json::Value = chain.graphql_auth(Wrapper::SERVICE, query, token).unwrap();
+    assert!(reply["errors"].is_null(), "{query}: {}", reply["errors"]);
+    reply["data"].clone()
+}
+
+fn refused(chain: &Chain, query: &str, token: &str) -> bool {
+    let reply: serde_json::Value = chain.graphql_auth(Wrapper::SERVICE, query, token).unwrap();
+    // An error, and nothing told with it.
+    !reply["errors"].is_null()
+        && reply["data"]
+            .as_object()
+            .is_none_or(|data| data.values().all(|value| value.is_null()))
+}
+
+/// A page of the accounts `inviter` invited, as `token` asks: each
+/// (account, invite, commission in units), the last cursor, and whether
+/// the page says there is more.
+fn page(
+    chain: &Chain,
+    inviter: AccountNumber,
+    args: &str,
+    token: &str,
+) -> (Vec<(String, u64, u64)>, Option<String>, bool) {
+    let data = gql(
+        chain,
+        &format!(
+            r#"query {{ invited(inviter: "{inviter}"{args}) {{
+                pageInfo {{ hasNextPage endCursor }}
+                edges {{ node {{ account inviter invite commissionUnits }} }} }} }}"#
+        ),
+        token,
+    );
+    let rows = data["invited"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| {
+            let node = &edge["node"];
+            assert_eq!(node["inviter"].as_str().unwrap(), inviter.to_string());
+            (
+                node["account"].as_str().unwrap().to_string(),
+                node["invite"].as_u64().unwrap(),
+                node["commissionUnits"].as_str().unwrap().parse().unwrap(),
+            )
+        })
+        .collect();
+    let info = &data["invited"]["pageInfo"];
+    (
+        rows,
+        info["endCursor"].as_str().map(str::to_string),
+        info["hasNextPage"].as_bool().unwrap(),
+    )
+}
+
+// VS-R46. AN INVITER'S LIST IS READ A PAGE AT A TIME, in the order of
+// invite and account, each account with its invite and what it has paid;
+// a page holds the inviter's own accounts and never another inviter's,
+// whichever side of it in the table the other's rows are.
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn an_inviters_accounts_are_listed_a_page_at_a_time(chain: Chain) -> Result<(), psibase::Error> {
+    let token = setup_with(&chain, &[ALICE, BOB, CAROL, DAVE], 1000_0000);
+    // Three inviters, in the order of the table's key.
+    let mut inviters = [ALICE, CAROL, DAVE];
+    inviters.sort_by_key(|account| account.value);
+    let [below, middle, above] = inviters;
+    invite_account(&chain, token);
+    // The middle one invites Bob (who pays fees) and five more, through
+    // three invites; the others an account each, through invites whose
+    // ids are among the middle one's.
+    let name = |text: &str| text.parse::<AccountNumber>().unwrap();
+    let mine = [
+        (9u32, name("zed")),
+        (2, name("yan")),
+        (9, BOB),
+        (2, name("ann")),
+        (4, name("moe")),
+        (9, name("abe")),
+    ];
+    let mut actions: Vec<_> = mine
+        .iter()
+        .map(|(invite, account)| Wrapper::pack_from(INVITE).set_inviter(*account, middle, *invite))
+        .collect();
+    actions.push(Wrapper::pack_from(INVITE).set_inviter(name("low"), below, 4));
+    actions.push(Wrapper::pack_from(INVITE).set_inviter(name("high"), above, 4));
+    run(&chain, actions);
+    billing_events(&chain);
+    // Bob has paid her a commission.
+    accrue(&chain, BOB, 40);
+    refill(&chain, token, BOB);
+    let bobs = paid_to_inviter(&chain, BOB);
+    assert!(bobs >= 40);
+
+    let mut expected: Vec<(u32, AccountNumber)> = mine.to_vec();
+    expected.sort_by_key(|(invite, account)| (*invite, account.value));
+    let expected: Vec<(String, u64, u64)> = expected
+        .into_iter()
+        .map(|(invite, account)| {
+            (
+                account.to_string(),
+                invite as u64,
+                if account == BOB { bobs } else { 0 },
+            )
+        })
+        .collect();
+
+    let hers = chain.login(middle, Wrapper::SERVICE)?;
+    // All of it in one page: her six and nobody else's.
+    let (all, _, more) = page(&chain, middle, "", &hers);
+    assert_eq!(all, expected);
+    assert!(!more);
+    // Two at a time: each page starts after the one before, and the
+    // page after the last is empty.
+    let mut read = Vec::new();
+    let mut after = String::new();
+    for turn in 0..3 {
+        let (rows, cursor, more) = page(&chain, middle, &format!(", first: 2{after}"), &hers);
+        assert_eq!(rows.len(), 2, "page {turn}");
+        assert!(more, "a full page says there may be more");
+        after = format!(r#", after: "{}""#, cursor.unwrap());
+        read.extend(rows);
+    }
+    assert_eq!(read, expected);
+    let (rows, _, more) = page(&chain, middle, &format!(", first: 2{after}"), &hers);
+    assert_eq!((rows, more), (Vec::new(), false));
+    // A page of four, then the two that are left of a page of four.
+    let (first, cursor, _) = page(&chain, middle, ", first: 4", &hers);
+    let (rest, _, more) = page(
+        &chain,
+        middle,
+        &format!(r#", first: 4, after: "{}""#, cursor.unwrap()),
+        &hers,
+    );
+    assert_eq!((first.as_slice(), rest.as_slice()), expected.split_at(4));
+    assert!(!more);
+    assert!(refused(
+        &chain,
+        &format!(
+            r#"query {{ invited(inviter: "{middle}", after: "x") {{ edges {{ node {{ account }} }} }} }}"#
+        ),
+        &hers
+    ));
+
+    // The others' lists are their own.
+    for (inviter, account) in [(below, "low"), (above, "high")] {
+        let theirs = chain.login(inviter, Wrapper::SERVICE)?;
+        let (rows, _, _) = page(&chain, inviter, "", &theirs);
+        assert_eq!(rows, vec![(account.to_string(), 4, 0)]);
+    }
+
+    // AT MOST 100 A PAGE, asked for or not.
+    let many: Vec<_> = (0..105u64)
+        .map(|i| {
+            Wrapper::pack_from(INVITE).set_inviter(AccountNumber::new(1_000_000 + i), below, 1)
+        })
+        .collect();
+    run(&chain, many);
+    billing_events(&chain);
+    let theirs = chain.login(below, Wrapper::SERVICE)?;
+    for args in ["", ", first: 500"] {
+        let (rows, cursor, more) = page(&chain, below, args, &theirs);
+        assert_eq!(rows.len(), 100, "{args}");
+        assert!(more);
+        let (rows, _, _) = page(
+            &chain,
+            below,
+            &format!(r#"{args}, after: "{}""#, cursor.unwrap()),
+            &theirs,
+        );
+        // (The 105 of invite 1 come first; `low`, of invite 4, is last.)
+        assert_eq!(rows.len(), 6, "{args}");
+        assert_eq!(rows[5], ("low".to_string(), 4, 0));
+    }
+    Ok(())
+}
+
+// WHO MAY ASK. An inviter's list is told to the inviter alone; an
+// account's own row (its inviter, its invite, what it has paid) to the
+// account alone: not to its inviter, and not to anybody signed out.
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn the_list_is_the_inviters_and_the_row_is_the_accounts(
+    chain: Chain,
+) -> Result<(), psibase::Error> {
+    let token = setup_with(&chain, &[ALICE, BOB, CAROL], 1000_0000);
+    invited_through(&chain, token, BOB, ALICE, 7);
+    accrue(&chain, BOB, 40);
+    refill(&chain, token, BOB);
+    let paid = paid_to_inviter(&chain, BOB);
+    assert!(paid >= 40);
+    let alice = chain.login(ALICE, Wrapper::SERVICE)?;
+    let bob = chain.login(BOB, Wrapper::SERVICE)?;
+    let carol = chain.login(CAROL, Wrapper::SERVICE)?;
+
+    let list = r#"query { invited(inviter: "alice") { edges { node { account invite commissionUnits } } } }"#;
+    let (rows, _, _) = page(&chain, ALICE, "", &alice);
+    assert_eq!(rows, vec![("bob".to_string(), 7, paid)]);
+    // Not the invited account, not a third, not somebody signed out.
+    for (who, token) in [("bob", bob.as_str()), ("carol", &carol), ("nobody", "")] {
+        assert!(refused(&chain, list, token), "{who} read alice's list");
+    }
+
+    let own = r#"query { invitedBy(account: "bob") { account inviter invite commissionUnits } }"#;
+    let row = gql(&chain, own, &bob);
+    assert_eq!(
+        row["invitedBy"],
+        serde_json::json!({
+            "account": "bob", "inviter": "alice", "invite": 7, "commissionUnits": paid.to_string()
+        })
+    );
+    // Not his inviter, not a third, not somebody signed out.
+    for (who, token) in [("alice", alice.as_str()), ("carol", &carol), ("nobody", "")] {
+        assert!(refused(&chain, own, token), "{who} read bob's row");
+    }
+    // An account nobody invited is told so, and only itself.
+    let none = r#"query { invitedBy(account: "carol") { inviter invite } }"#;
+    assert!(gql(&chain, none, &carol)["invitedBy"].is_null());
+    assert!(refused(&chain, none, &bob));
+    Ok(())
+}
+
+// VS-R47. ANY ACCOUNT THAT EXISTS MAY BE AN INVITER, A SERVICE'S ACCOUNT
+// INCLUDED: `accounts`, a service, is recorded as an inviter and paid
+// like any other (it has not accepted the token: the half in tokens is
+// in the escrow held for it).
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn a_services_account_is_an_inviter_and_is_paid(chain: Chain) -> Result<(), psibase::Error> {
+    const SERVICE: AccountNumber = psibase::services::accounts::SERVICE;
+    let token = setup_with(&chain, &[ALICE, BOB], 1000_0000);
+    invited(&chain, token, BOB, SERVICE);
+    assert_eq!(inviter_of(&chain, BOB), Some(SERVICE));
+    let owed = accrue(&chain, BOB, 41);
+    let before = holdings(&chain, token, SERVICE, false);
+    refill(&chain, token, BOB);
+    let after = holdings(&chain, token, SERVICE, false);
+    assert_eq!(
+        (after.1 - before.1, after.2 - before.2),
+        (owed - owed / 2, owed / 2)
+    );
+    assert_eq!(paid_to_inviter(&chain, BOB), owed);
     assert!(holds_what_it_owes(&chain, token));
     Ok(())
 }

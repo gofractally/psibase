@@ -143,6 +143,12 @@ fn load(payer: &Payer) {
     });
 }
 
+/// `amount x rate_ppm / 1,000,000`, rounded down: in 128 bits, so the
+/// product of a 64-bit count and a rate cannot overflow.
+fn commission_of(amount: u64, rate_ppm: u32) -> u64 {
+    (amount as u128 * rate_ppm as u128 / 1_000_000) as u64
+}
+
 /// A REFILL: takes ALL that waits in the payer's fuel escrow into its
 /// fuel: one read of the escrow's row and, if it holds anything, one
 /// `tokens` transfer into this service's own balance. Returns what was
@@ -176,12 +182,18 @@ pub fn take_escrow(token: TID, payer: &Payer) -> u64 {
     // it, and the figure goes to zero in the same write as the fuel.
     // (The account's row is the one the transaction has read already; a
     // reserve has its account's inviter.)
-    let due = account::get(payer.0);
-    let due = (due.commission > 0 && due.inviter.value != 0).then_some((
-        due.inviter,
-        due.inviter2,
-        due.commission,
-    ));
+    // WHAT IS DUE IS EXACT: the rate of ALL the fees counted since the
+    // last refill, rounded down once, here (a wide multiply: the count
+    // is 64 bits). It is what settlement held back from the fee receiver
+    // as the count grew, to the unit. The count starts again from zero
+    // whether or not it earned a unit.
+    let counted = account::get(payer.0);
+    let due = Some((
+        counted.inviter,
+        counted.inviter2,
+        commission_of(counted.fees, BillingConfig::get().map_or(0, |config| config.commission_ppm)),
+    ))
+    .filter(|(inviter, _, commission)| inviter.value != 0 && *commission > 0);
     // A new row, a reserve's escrow row that the transfer frees, and the
     // rows a payment to the inviter and to its own inviter may make (two
     // escrows each, the first time) are the system's own. (Inside `setBillableAcc`, and at
@@ -191,8 +203,28 @@ pub fn take_escrow(token: TID, payer: &Payer) -> u64 {
     if system {
         Transact::call().systemWrite(true);
     }
-    if due.is_some() {
-        account::update(payer.0, |row| row.commission = 0);
+    // DIVIDED ONCE, ON THE WHOLE SUM: the commission rate (the rate in
+    // force now) of it, rounded down, is for the inviter's own inviter,
+    // where it has one, and the rest for the inviter. It goes no further.
+    let due = due.map(|(inviter, inviter2, commission)| {
+        let second = if inviter2.value != 0 {
+            let rate = BillingConfig::get().map_or(0, |config| config.commission_ppm);
+            commission_of(commission, rate)
+        } else {
+            0
+        };
+        (inviter, inviter2, commission - second, second)
+    });
+    // The count goes to zero and the inviter's share is added to all
+    // this account has ever paid its inviter: the same row, the same
+    // write as the fuel. (For a reserve's refill that pays nothing the
+    // account's row is written with the others, at settlement.)
+    if counted.fees > 0 {
+        let first = due.map_or(0, |(_, _, first, _)| first);
+        account::update(payer.0, |row| {
+            row.fees = 0;
+            row.commission_paid = row.commission_paid.saturating_add(first);
+        });
     }
     match &payer.1 {
         None => {
@@ -212,17 +244,8 @@ pub fn take_escrow(token: TID, payer: &Payer) -> u64 {
         }
     }
     fuel::transfer(token, address, fuel::own(), amount);
-    if let Some((inviter, inviter2, commission)) = due {
-        // DIVIDED ONCE, ON THE WHOLE SUM: the commission rate of it,
-        // rounded down, is for the inviter's own inviter, where it has
-        // one, and the rest for the inviter. It goes no further.
-        let rate = BillingConfig::get().map_or(0, |config| config.commission_ppm);
-        let second = if inviter2.value != 0 {
-            (commission as u128 * rate as u128 / 1_000_000) as u64
-        } else {
-            0
-        };
-        fuel::pay_commission(token, inviter, commission - second);
+    if let Some((inviter, inviter2, first, second)) = due {
+        fuel::pay_commission(token, inviter, first);
         fuel::pay_commission(token, inviter2, second);
     }
     if system {
@@ -510,27 +533,41 @@ pub fn settle(config: Option<&BillingConfig>) -> Settled {
         let credit = bal.spendable() as u64;
         // (Told once for the account, with the first of its payers.)
         let moved = account::take_moved(payer.0);
-        // THE COMMISSION, for a payer whose account has an inviter: the
-        // commission rate of the FEES this payer's transaction adds to
-        // what the fee receiver is owed (bandwidth and CPU less what it
-        // was let off, the price of its record, the surge fee on the
-        // disk it took), rounded down. Never of the curve's price for
-        // disk, which is collateral and comes back on a give-back. It is
-        // a figure in the account's own row, the row this transaction
-        // read at its start and writes below: no row more, no token.
-        if config.commission_ppm > 0 && account::get(payer.0).inviter.value != 0 {
-            let fees = bal.net_cost as u128 + bal.cpu_cost as u128 - off as u128
-                + record as u128
-                + moved.surge as u128;
-            let commission = (fees * config.commission_ppm as u128 / 1_000_000) as u64;
-            if commission > 0 {
+        // THE COMMISSION, for a payer whose account has an inviter. The
+        // FEES this payer's transaction adds to what the fee receiver is
+        // owed (bandwidth and CPU less what it was let off, the price of
+        // its record, the surge fee on the disk it took; never the
+        // curve's price for disk, which is collateral and comes back on
+        // a give-back) are ADDED TO THE COUNT in the account's own row,
+        // the row this transaction read at its start and writes below:
+        // no row more, no token. Nothing is rounded here. What the fee
+        // receiver is not owed is what the commission ON THE WHOLE COUNT
+        // grew by: the sum of these over the count is exactly what the
+        // refill pays, `count x rate / 1,000,000` rounded down once.
+        // (A count that begins takes the rate now in force and keeps it
+        // until the refill that pays it.)
+        let counting = account::get(payer.0);
+        if counting.inviter.value != 0 {
+            let rate = if counting.fees == 0 {
+                config.commission_ppm
+            } else {
+                counting.commission_ppm
+            };
+            let fees = u64::try_from(
+                bal.net_cost as u128 + bal.cpu_cost as u128 - off as u128
+                    + record as u128
+                    + moved.surge as u128,
+            )
+            .ok()
+            .and_then(|fees| counting.fees.checked_add(fees))
+            .unwrap_or_else(|| abort_message("fees counted overflow"));
+            if rate > 0 && fees > counting.fees {
                 account::update(payer.0, |row| {
-                    row.commission = row
-                        .commission
-                        .checked_add(commission)
-                        .unwrap_or_else(|| abort_message("commission overflow"))
+                    row.fees = fees;
+                    row.commission_ppm = rate;
                 });
-                settled.commissions += commission;
+                settled.commissions +=
+                    commission_of(fees, rate) - commission_of(counting.fees, rate);
             }
         }
         match &payer.1 {

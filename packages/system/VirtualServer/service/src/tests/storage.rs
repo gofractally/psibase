@@ -362,7 +362,7 @@ fn the_systems_own_writes_are_not_the_users(chain: Chain) -> Result<(), psibase:
         "her row and nothing else"
     );
     // The system's: her account's row (a key of 19 bytes and a value of
-    // 110: 206) and the record of the transaction: its row in transact's
+    // 126: 239) and the record of the transaction: its row in transact's
     // table of applied transactions (35 bytes: 51), less the expired rows
     // it removed first, none, one or two (gofractally/psibase#2512).
     // `system_writes` reads which and takes it off.
@@ -371,7 +371,7 @@ fn the_systems_own_writes_are_not_the_users(chain: Chain) -> Result<(), psibase:
         &chain,
         &super::helpers::account_row(&chain, ALICE).unwrap(),
     );
-    assert_eq!(row, 206);
+    assert_eq!(row, 239);
     let system = |told: &Told| {
         told.settled.system.objectiveAdded as i64 - told.settled.system.objectiveRemoved as i64
     };

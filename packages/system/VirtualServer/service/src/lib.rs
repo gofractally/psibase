@@ -1209,8 +1209,10 @@ mod service {
 
     /// THE COMMISSION RATE: the part of the fees a payer pays that is for
     /// the payer's inviter, in parts per million; 100,000 until set, 0
-    /// for no commission. What is already due is not changed. The service
-    /// itself sends this.
+    /// for no commission. An account's count of fees that has begun keeps
+    /// the rate it began at until the refill that pays it; the new rate
+    /// is that of every count that begins after. The service itself sends
+    /// this.
     #[action]
     fn set_commission(rate_ppm: u32) {
         assert_eq!(get_sender(), get_service(), "Unauthorized");
@@ -1220,18 +1222,22 @@ mod service {
     /// RECORDS THE INVITER OF A NEW ACCOUNT: the account that made the
     /// invite `account` was created through. From `invite` alone, in its
     /// `createAccount`, and only for an account that has no inviter: it
-    /// is set once and never changed. The account's row is made here, as
-    /// the system's own, if it has none.
+    /// is set once and never changed. `invite` is the id of that invite,
+    /// as `invite` knows it: kept with the account, and what the
+    /// inviter's list of its accounts is grouped by. The account's row is
+    /// made here, as the system's own, if it has none, and one row of the
+    /// inviter's list (`Invited`), which is never written again.
     ///
-    /// From then on a tenth (the commission rate) of the fees `account`
-    /// pays is commission: counted in `account`'s own row as it is
-    /// charged, and paid each time `account`'s fuel is refilled. Of what
-    /// is paid, a tenth (the same rate) is for the inviter's own inviter,
-    /// if it has one (copied here from the inviter's row, and never
-    /// changed after), and the rest for `inviter`; each share half as
-    /// fuel and half as tokens.
+    /// From then on the fees `account` pays are counted in `account`'s
+    /// own row as they are charged, and a tenth (the commission rate) of
+    /// the count, rounded down once, is paid each time `account`'s fuel
+    /// is refilled. Of what is paid, a tenth (the same rate) is for the
+    /// inviter's own inviter, if it has one (copied here from the
+    /// inviter's row, and never changed after), and the rest for
+    /// `inviter`; each share half as fuel and half as tokens. The
+    /// inviter's share is added to a running total in `account`'s row.
     #[action]
-    fn set_inviter(account: AccountNumber, inviter: AccountNumber) {
+    fn set_inviter(account: AccountNumber, inviter: AccountNumber, invite: u32) {
         assert_eq!(
             get_sender(),
             psibase::services::invite::SERVICE,
@@ -1253,8 +1259,20 @@ mod service {
         tx_cache::account::update(account, |row| {
             row.inviter = inviter;
             row.inviter2 = inviter2;
+            row.invite = invite;
         });
         tx_cache::account::write(account, true);
+        // The inviter's list: one row, here and never again, the
+        // system's own.
+        Transact::call().systemWrite(true);
+        crate::db::write::<InvitedTable, _>()
+            .put(&Invited {
+                inviter,
+                invite,
+                account,
+            })
+            .unwrap();
+        Transact::call().systemWrite(false);
     }
 
     /// The inviter of `account`, if it has one. For anyone.

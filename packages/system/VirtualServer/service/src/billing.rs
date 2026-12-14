@@ -182,7 +182,8 @@ pub fn account_system_storage(net: i128) {
 /// curve's collateral (a number in its pricing row) and how
 /// much is owed to the fee receiver (a number in its `FeesOwed` row, paid
 /// out by `pay_fees`), and how much is commission due to payers' inviters
-/// (a number in each payer's own row, paid at the payer's next refill).
+/// (the commission rate of the fees counted in each payer's own row,
+/// rounded down once; paid at the payer's next refill).
 /// They always add up to the balance.
 ///
 /// Each payer is then told what the transaction cost it: a UI event,
@@ -220,9 +221,10 @@ pub fn reconcile() {
     //    accounts were paid.
     to_fee_receiver += disk_fees;
 
-    // 3a. Less the commission: what payers with an inviter now owe their
-    //     inviters, a figure in each payer's own row (`settle`). It is
-    //     never more than the fees it is a part of.
+    // 3a. Less the commission: what the commission on each payer's
+    //     count of fees grew by (`settle`), which is what its next
+    //     refill pays the payer's inviter more. It is never more than
+    //     the fees it is a part of.
     to_fee_receiver -= settled.commissions;
 
     // 4. What is owed to the fee receiver grows; `pay_fees` pays it out.
