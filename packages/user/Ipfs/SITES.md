@@ -379,6 +379,15 @@ the package, or a `sites` action in its postinstall):
 - Genesis (`packages/user/Genesis/service/Cargo.toml`, `data`), the test
   issuers of Tokens (`packages/user/Tokens/test-issuers/*/Cargo.toml`) and
   `rust/test_package`.
+- The vault's demo app, `vaultdemo` (`tools/vault-demo/install.sh`, in no
+  package set): its policy is set in `sites`
+  (`packages/user/Vault/demo-postinstall.json`, `setcsp`).
+- Everything under `packages/deprecated` (in no package set): the Rust
+  services there carry `data` and `plugins` with no `site-store`, several
+  with `sites` actions in their postinstall (`setcsp`, `enablespa`), and
+  Homepage sets its policy in `sites` (`postinstall.json`).
+- The Ipfs test app (`packages/user/Ipfs/test-site`, IpfsSiteTest, in no
+  package set) names Sites as a dependency.
 - Node-local packages (XAdmin, XCommonApi, XProxy, XUsage) carry `data/`
   too; it goes to the node's own `x-sites`, which is not this service.
 
@@ -388,20 +397,31 @@ the package, or a `sites` action in its postinstall):
   registered server has no answer, and for an account with none, `sites`
   is asked before the folder `site` (the order at the top of this file);
   the "Nothing here yet" page asks `sites` whether the account has an
-  index page or a proxy (`notFoundPage`).
+  index page or a proxy (`notFoundPage`). The entering-page check (is
+  the vault's `/enter.html` there, for a signed-out visitor) asks `sites`
+  first and then the vault's folder `site`, in the same order.
 - `packages/user/Www/service/src/lib.rs`, `installed()`: an app is listed
   on the network's home if its account has `/index.html` in `sites`
   (`getProps`), asked first, or a front page in its folder `site`.
 - The supervisor: `packages/user/Supervisor/ui/src/plugin/file-cache.ts`
   asks `sites.<network>/plugin-hashes` for the plugin files still kept in
   `sites`, and `ui/src/warm.ts` asks its `/graphql` for the version of
-  each app's `/warm.json`.
+  each app's `/warm.json`. NOT YET MENDED: `warm.ts` asks `sites` only,
+  so for an app whose site is in Files it is told of no list and fetches
+  nothing ahead, without an error. Supervisor, Vault and Escrow, which
+  write a `warm.json` and whose sites moved with this list, lost their
+  fetch-ahead that way (as Tokens and Www had before them). The pages
+  load as any page does; only the fetching ahead is gone until `warm.ts`
+  asks the file store.
 
 **Installers.** `rust/psibase/src/package.rs`, `rust/psibase/src/main.rs`
 (`psibase install`, `psibase upload`) and
 `libraries/psibase/common/src/package.cpp` install a package's `data/`
 into `sites` and its `site/` into Files; `rust/cargo-psibase` and
-`libraries/psibase/sdk/pack_service.cmake` build both kinds.
+`libraries/psibase/sdk/pack_service.cmake` build both kinds. When a
+package is removed, or an upgrade drops a service's server, the installer
+registers `sites` as that account's server (`reg_server(…,
+sites::SERVICE)` in `rust/psibase/src/package.rs`).
 
 Moved in the same change that wrote this list, and no longer in it: the
 file store's own page (`ipfs`: the folder `site` of its own account, served
