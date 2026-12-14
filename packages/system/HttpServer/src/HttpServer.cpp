@@ -1352,6 +1352,11 @@ namespace SystemService
                ask.host   = vaultService.str() + "." + root;
                ask.method = "HEAD";
                ask.target = std::string{vaultFrame};
+               // A site's files are stored compressed and are sent as stored:
+               // a request that does not take Brotli is told so (406), which
+               // is no "the page is there". This one takes it, as every
+               // browser that will load the page does.
+               ask.headers.push_back({"Accept-Encoding", "br"});
                // Asked as `serve` would answer it (the order stated at
                // siteFallbackApplies): `sites`, then the vault's `site`
                // folder in the file store. The vault's pages are kept

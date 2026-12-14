@@ -71,7 +71,7 @@ fn hex_text(size: usize) -> Vec<u8> {
 /// Stores the compressed form of `file` and puts it at `path` as an
 /// uploader does: by the name of the IPFS form (`<path>.br`). Its stored
 /// bytes and their id.
-fn put_compressed(
+pub(super) fn put_compressed(
     chain: &Chain,
     who: AccountNumber,
     path: &str,

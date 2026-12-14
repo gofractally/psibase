@@ -1422,14 +1422,19 @@ fn a_signed_out_page_load_is_sent_to_the_entering_page_when_the_vaults_pages_are
     );
 
     // The vault's pages are published where they are kept now: its `site` folder in Files. Nothing in `sites`.
-    publish(
-        &chain,
-        vault,
-        "/site",
-        &[
-            ("index.html", b"<p>vault</p>"),
-            ("enter.html", b"<!doctype html><p>entering</p>"),
-        ],
+    // The entering page is STORED COMPRESSED, as the package carries it (`enter.html.br`): the http service's
+    // own question whether the page is there must take Brotli, or the answer is 406 and no visitor is sent to it.
+    publish(&chain, vault, "/site", &[("index.html", b"<p>vault</p>")]);
+    let entering = format!(
+        "<!doctype html>{}",
+        "<p>entering, entering, entering</p>".repeat(40)
+    );
+    super::compressed::put_compressed(&chain, vault, "/site/enter.html", entering.as_bytes(), 5);
+    chain.finish_block();
+    assert_eq!(
+        ask(&chain, "vault", "HEAD", "/enter.html", &[]).status,
+        406,
+        "the page is stored compressed"
     );
     assert_eq!(
         load("/", "document"),
