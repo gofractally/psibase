@@ -114,10 +114,14 @@ export const legacySaid = (
     if (!told || caller === SUPERVISOR_CALLER) return { do: "run" };
     const no = (why: string) => ({ do: "refuse" as const, why });
     if (intf === "api" && method === "is-logged-in") return { do: "run" };
+    // (`admin`: the accounts plugin itself answers only the network's own privileged plugins there, which keep the
+    // session for everybody and are not the app's; they run as ever. Seen on a chain: the accounts app's plugin asks
+    // `admin.get-connected-accounts` while a layer's auth plugin is asked the level.)
+    if (intf === "admin") return { do: "run" };
     if (told.as === undefined) return no("who you act as is not known to this page");
     if (intf === "api" && method === "get-current-user") return { do: "answer", value: told.as };
     // (The accounts "connected" to the app: in a role, the one it is told and no other of the person's.)
     if (intf === "active-app" && method === "get-connected-accounts") return { do: "answer", value: [told.as] };
-    // (Anything else of `host:accounts` changes or lists the PERSON's session: not while acting as another account.)
+    // (Anything else, `active-app`'s login, logout, connect, disconnect, changes the PERSON's session: not while acting as another account.)
     return no("that is not done while you act as another account");
 };

@@ -476,6 +476,8 @@ export class Supervisor implements AppInterface {
      * `legacySaid`). Undefined: no role; the accounts plugin answers as ever.
      */
     private legacyTold: { as: string | undefined } | undefined;
+    /** The timer that says an entry has not finished after a while (`entry`): stopped where the wait is the person's. */
+    private slowTimer: number | undefined;
     /**
      * A LEGACY PAGE'S CALL WHILE THE DOCK SAYS ITS APP IS USED IN A ROLE (`entry`; host/roles-submit.ts `roleOfPage`).
      * Set for that one call. The actions its plugins add are noted here as they are added (the service is the
@@ -486,6 +488,11 @@ export class Supervisor implements AppInterface {
     private roleCapture: { actions: { service: string; method: string; data: string }[]; as: string | undefined; result?: any; stopped?: boolean } | undefined;
 
     /** A call of the legacy kind made for the dock's page, in its turn, whose answer comes back here. A plugin's error is thrown as an Error with its words. */
+    /** Whether the plugin of `service` is loaded and exports `method` of the roles hook: from its own list of exports, nothing is called or loaded. */
+    rolesHookExported(service: string, method: string): boolean {
+        return this.plugins.find({ service, plugin: "plugin" })?.exports(ROLES_HOOK, method) ?? false;
+    }
+
     private async ownCall(callerOrigin: string, args: QualifiedFunctionCallArgs, sending?: { service: string; method: string; data: Uint8Array }[], told?: string): Promise<any> {
         const id = `${OWN_CALL}${window.crypto.randomUUID()}`;
         const run = async () => {
@@ -584,7 +591,7 @@ export class Supervisor implements AppInterface {
         if (serviceFromOrigin(callerOrigin) !== DOCK_APP) throw new Error("roles: only the dock says which role is in use");
         const service = await this.rolesAuthService(callerOrigin, account);
         if (!service) return undefined;
-        const said: unknown = await this.ownCall(callerOrigin, getCallArgs(service, "plugin", ROLES_HOOK, "level", [account, person]), undefined, person);
+        const said: unknown = await this.ownCall(callerOrigin, getCallArgs(service, "plugin", ROLES_HOOK, "level", [account, person]));
         return { service, level: typeof said === "string" ? said : undefined };
     }
 
@@ -816,7 +823,11 @@ export class Supervisor implements AppInterface {
             const stack = this.context.stack.export();
             const said = legacySaid(stack[stack.length - 1] as string | undefined, this.legacyTold, intf, method);
             if (said.do === "answer") return said.value;
-            if (said.do === "refuse") throw new Error(`host:accounts ${intf ?? ""}.${method}: ${said.why}`);
+            if (said.do === "refuse") {
+                // (Said where somebody looking can read it: which plugin asked for what.)
+                console.debug(`Supervisor: ${String(stack[stack.length - 1])} asked host:accounts ${intf ?? ""}.${method} in a role: refused (${said.why})`);
+                throw new Error(`host:accounts ${intf ?? ""}.${method}: ${said.why}`);
+            }
         }
         // A CLIENT PLUGIN'S TRANSACTION (hostSubmit): nothing is added to
         // it after the check. The legacy `finish-tx` asks the legacy
@@ -2154,13 +2165,13 @@ export class Supervisor implements AppInterface {
             // A call that has not finished after a while is very likely
             // waiting on something that will never arrive. It can only hold
             // up this tab, and this says what it is.
-            const slow = window.setTimeout(
+            const slow = (this.slowTimer = window.setTimeout(
                 () =>
                     console.error(
                         `Supervisor: the call ${args.service}:${args.plugin}/${args.intf ?? ""}.${args.method} from ${callerOrigin} has not finished after 30 s; later calls from this tab wait for it.`,
                     ),
                 30_000,
-            );
+            ));
             try {
                 await this.seedFromVault(callerOrigin).catch(() => undefined);
                 // A PAGE OF AN APP THE DOCK SHOWS: is that app used in a role just now? (The dock's word, asked for
@@ -2360,6 +2371,8 @@ export class Supervisor implements AppInterface {
                 // THE CALL'S TRANSACTION WAS STOPPED BECAUSE A ROLE IS IN USE: the dock unwinds what the plugins added,
                 // and the page is answered by how that ended (the call's own answer, or why nothing was sent).
                 this.roleCapture = undefined;
+                // (What follows waits for THE PERSON, at the dock's window: it is not a call that hangs.)
+                window.clearTimeout(this.slowTimer);
                 const { handToDock } = await import("./host/roles-submit");
                 const said = await handToDock(serviceFromOrigin(callerOrigin) ?? "", capture.actions, capture.as).catch((x: unknown) => ({ sent: false as const, message: String((x as Error)?.message ?? x) }));
                 // (A send that became a proposal is NOT answered as done: roles-submit.ts `callAnswer`, kind "proposed".)

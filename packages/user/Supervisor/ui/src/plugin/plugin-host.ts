@@ -468,6 +468,8 @@ export class PluginHost implements HostInterface {
         return {
             [ROLES_HOST]: {
                 renderAction: (action: RolesAction): Rendered => {
+                    // (Asked only of a plugin that is loaded and exports the hook, known from its own list of exports.)
+                    if (!this.supervisor.rolesHookExported(action.service, "render")) return plainLine(action);
                     try {
                         const said = hook(action.service, "render", [action]);
                         return { headline: headline(said?.headline) || plainLine(action).headline, detail: sitePath(said?.detail) };
@@ -478,7 +480,7 @@ export class PluginHost implements HostInterface {
                 workingOn: (account: string, action: RolesAction): Working => {
                     const none: Working = { state: "none", headline: "", link: undefined };
                     const service = authServiceOf(account);
-                    if (!service) return none;
+                    if (!service || !this.supervisor.rolesHookExported(service, "working-on")) return none;
                     try {
                         const said = hook(service, "working-on", [account, action]);
                         const state = said?.state;

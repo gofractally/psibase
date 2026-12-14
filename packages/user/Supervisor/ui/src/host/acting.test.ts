@@ -97,7 +97,9 @@ describe("who a legacy plugin is answered is signed in, while a role is in use",
     it("rather nothing than the person: a role with no account named, and whatever changes or lists the person's session", () => {
         expect(legacySaid("union-vote", { as: undefined }, "api", "get-current-user")).toMatchObject({ do: "refuse" });
         expect(legacySaid("union-vote", told, "active-app", "login")).toMatchObject({ do: "refuse" });
-        expect(legacySaid("union-vote", told, "admin", "known-accounts")).toMatchObject({ do: "refuse" });
+        expect(legacySaid("union-vote", told, "active-app", "connect-account")).toMatchObject({ do: "refuse" });
+        // (`admin` is the accounts plugin's own to gate: it answers only the network's privileged plugins.)
+        expect(legacySaid("accounts", told, "admin", "get-connected-accounts")).toEqual({ do: "run" });
         expect(legacySaid("union-vote", told, "api", "is-logged-in")).toEqual({ do: "run" });
     });
 });
