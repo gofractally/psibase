@@ -40,6 +40,7 @@ const require = createRequire(path.join(process.env.APP_MODULES ?? process.cwd()
 const btc = require("@scure/btc-signer");
 const { hex } = require("@scure/base");
 const { secp256k1 } = require("@noble/curves/secp256k1");
+const { HDKey } = require("@scure/bip32");
 
 const APP = "btcbridge";
 const alice = `bt${rand()}`;
@@ -150,6 +151,22 @@ const unplayed = new Set();
 
 const a = await person({ width: 1280, height: 1000 });
 const { context } = a;
+// THE OLDER SUPERVISOR FRAME. A page that calls `getSupervisor()` puts a frame of supervisor.<root> under itself
+// and asks it; a page that reaches its own client plugin asks the dock (or, at its own address, frames
+// supervisor's /host.html and nothing else of it). Every frame the app's own pages load from supervisor's host,
+// other than that one page, is noted here.
+const older = [];
+context.on("request", (request) => {
+    try {
+        if (!request.isNavigationRequest()) return;
+        const above = request.frame().parentFrame();
+        if (!above) return;
+        const to = new URL(request.url());
+        if (new URL(above.url()).host === `${APP}.${root}` && to.host === `supervisor.${root}` && to.pathname !== "/host.html") older.push(to.pathname);
+    } catch {
+        // (A frame that went away while it was looked at.)
+    }
+});
 // Every request for a passkey, by any page or frame of this browser, is heard.
 await context.addInitScript(() => {
     const get = navigator.credentials?.get?.bind(navigator.credentials);
@@ -544,6 +561,28 @@ await step(a, "Settings holds what the wallet's held: the networks (Regtest amon
     check(prompts() === 0, "a passkey was asked for");
     check(new URL(page.url()).host === `home.${root}`, `the tab is at ${page.url()}`);
     check(new URL(app().url()).origin === originOf(APP), `the app's frame is at ${app().url()}`);
+});
+
+await step(a, "the wallet's keys and signatures came through the app's own client plugin: no page of the app framed the older supervisor, from the first screen to the last", async () => {
+    // FAULT CAUGHT: the wallet reaches the vault through `getSupervisor()` (host:vault in the older supervisor's
+    // frame): it then works only where a browser lists a frame's ancestors, and not in the dock in Firefox.
+    check(older.length === 0, `the app's page framed the older supervisor: ${[...new Set(older)].join(", ")} (${older.length} times)`);
+});
+
+await step(a, "the wallet's addresses did not move: the older way to the vault (host:vault, asked here by this script from the app's page, for the same person) gives the key of the address Receive showed", async () => {
+    // FAULT CAUGHT: the keys the client plugin answers are not the keys the wallet had (another seed, another
+    // derivation, another app's): a person's bitcoin is at addresses the wallet no longer watches or signs for.
+    // (This step frames the older supervisor itself: it is the last, after the check above.)
+    const H = 0x80000000;
+    const xpub = await app().evaluate(async (path) => {
+        const lib = await import("/common/common-lib.js");
+        return lib.getSupervisor().functionCall({ service: "host", plugin: "vault", intf: "keys", method: "extendedPublic", params: [{ seed: "bitcoin", suite: "bip39-bip32-k1-v1", path, tweak: undefined, expected: undefined }] });
+    }, [(H | 84) >>> 0, (H | 1) >>> 0, H >>> 0]);
+    check(typeof xpub === "string" && xpub.startsWith("xpub"), `the older way answered ${JSON.stringify(xpub)}`);
+    const receiving = HDKey.fromExtendedKey(xpub).deriveChild(0);
+    const first = Array.from({ length: 3 }, (_, i) => btc.p2wpkh(receiving.deriveChild(i).publicKey, REGTEST).address);
+    check(first[0] === own, `Receive showed ${own}; the key the wallet had before gives ${first.join(", ")}`);
+    return `m/84'/1'/0'/0/0 of the app's seed "bitcoin" is ${own} by both ways`;
 });
 
 check(elsewhere.size === 0, `the wallet asked servers this script does not play: ${[...elsewhere]}`);
