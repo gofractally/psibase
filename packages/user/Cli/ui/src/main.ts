@@ -262,7 +262,8 @@ const start = async () => {
                 const at = Number(sessionStorage.getItem("cli.reloaded") ?? 0);
                 if (Date.now() - at < 15_000) return log("the supervisor and this page do not agree on who is signed in");
                 sessionStorage.setItem("cli.reloaded", String(Date.now()));
-                return window.location.reload();
+                // (In the dock the frame does not load itself again: the dock is asked to, common-lib `dock.reload`.)
+                return void dock.reload().catch((e: unknown) => log(e instanceof Error ? e.message : String(e)));
             }
             default:
                 return log(`an unknown command: ${cmd.c}`);

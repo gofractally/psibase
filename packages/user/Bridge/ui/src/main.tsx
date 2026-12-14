@@ -31,7 +31,11 @@ const Pages = () => {
     // BACK FROM ANOTHER APP that had only the bridge's site to return to: on to the page the person left, once.
     const [goingOn] = useState(() => (route.page === "home" ? leftFor() : null));
     useEffect(() => {
-        if (goingOn) window.location.replace(goingOn);
+        // (In the dock's frame the dock is asked to load it: a frame does not load another page itself.)
+        if (goingOn) {
+            if (window.parent === window) window.location.replace(goingOn);
+            else void dock.go(goingOn).catch(() => undefined);
+        }
     }, [goingOn]);
     if (goingOn) return null;
     switch (route.page) {

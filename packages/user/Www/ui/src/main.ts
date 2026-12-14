@@ -12,7 +12,7 @@
 // are on their way together (gofractally/psibase#2315). The answer is taken
 // up, and every round of signing in begun, by the network's account module
 // (gofractally/psibase#2390): this page has no copy of either.
-import { account } from "@psibase/common-lib/account";
+import { account, dock } from "@psibase/common-lib/account";
 
 import { landingPage } from "./landing";
 
@@ -96,7 +96,8 @@ void account.ready.then((signedInAs) => {
         // (they signed in at another app and came by the network's name)
         // is not a stranger: the account module has this app entered as
         // them, with no question, once per tab.
-        if (homePage) location.reload();
+        // (At its own address this is a plain reload; in the dock's frame the dock is asked to load the page again.)
+        if (homePage) void dock.reload().catch(() => undefined);
         else account.enterQuietly();
     }
 });

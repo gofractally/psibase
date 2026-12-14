@@ -9,7 +9,7 @@
 // once per block. The page's first paint waits for none of this: the
 // scripts are modules, run once the document has been read.
 import type { LiveApp, LiveFeed, LiveNotice } from "@psibase/common-lib";
-import { DOCK_APP, account } from "@psibase/common-lib/account";
+import { DOCK_APP, account, dock } from "@psibase/common-lib/account";
 
 import { type AppsPlugin, showApps } from "./apps";
 
@@ -372,7 +372,8 @@ const openMenu = (button: HTMLButtonElement, user: string) => {
             h("div", {}, h("strong", { class: "who" }, user), h("span", {}, `@${user}`)),
         ),
         h("hr"),
-        item("Profile", ICON.user, () => location.assign(account.links.profile())),
+        // (Another app's page: in the dock's frame the dock is asked to open that app; a frame does not go there itself.)
+        item("Profile", ICON.user, () => (dock.framed ? dock.open("profiles", "/") : location.assign(account.links.profile()))),
         item("Accounts & keys", ICON.key, () => void account.manage(here())),
         h("hr"),
         themeRow,
