@@ -2032,7 +2032,8 @@ pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: Repl
             meter.enforce_quota(usage_record.as_ref());
         }
         {
-            let tc = TransactionContext::new(
+            // No trace is kept of serving a request: nobody is given it.
+            let tc = TransactionContext::untraced(
                 &bc,
                 Rc::new(psibase::SignedTransaction::default()),
                 DbMode::rpc(),
