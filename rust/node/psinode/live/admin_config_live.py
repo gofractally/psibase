@@ -306,7 +306,8 @@ class Test:
             output, code = str(e.stdout) + str(e.stderr), None
         self.check(code == 1 and 'This node has no admin passkey and cannot enrol one' in output,
                    'a node with a TCP listener, no passkey and no enrolment password does not start (status %s): '
-                   'loopback TCP without a passkey is not a state a node of these packages can be in' % code)
+                   'loopback TCP without a passkey is not a state a node of these packages can be in. '
+                   'The node\'s last words: %s' % (code, (output.strip().splitlines() or ['(nothing)'])[-1][:300]))
 
     def run(self):
         self.log_mark = 0

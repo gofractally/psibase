@@ -321,6 +321,17 @@ def step_admin_config(args):
     x-admin)."""
     check_build(args.build)
     need(args.psinode_rs, 'psinode-rs')
+    # Its nodes listen on https with the development CA's certificate
+    # (admin_config_live.py, DEV_CA). A machine without one cannot run the
+    # phase: that is said, and the phase is skipped (ctest: SKIP_RETURN_CODE),
+    # not failed in words that read like a refusal of the node's.
+    ca = os.environ.get('PSIBASE_CA') or os.path.expanduser('~/.psibase-dev-ca')
+    missing = [name for name in ('psibase.localhost.pem', 'psibase.localhost.key')
+               if not os.path.isfile(os.path.join(ca, name))]
+    if missing:
+        print('SKIPPED: admin-config needs the development certificate for psibase.localhost; '
+              '%s has no %s (PSIBASE_CA names the directory)' % (ca, ' and no '.join(missing)), flush=True)
+        sys.exit(77)
     fresh(args.out)
     work = scratch('psinode-rs-ci-')
     try:
