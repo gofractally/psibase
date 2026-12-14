@@ -344,11 +344,20 @@ namespace
                              std::optional<std::int32_t> socket,
                              AccountNumber               service)
    {
+      // https, but on the node's UNIX socket: there a proxy that serves TLS
+      // for the node says how its own client came (X-Forwarded-Proto), and
+      // with no such word the scheme is the socket's own, http. On a TLS
+      // connection the header is whatever a client wrote and is not read:
+      // a client does not choose the scheme of the addresses the node
+      // writes. (A node has no listener without TLS but its UNIX socket.)
       std::string scheme = "https://";
-      if (auto proto = forwardedProto(req))
-         scheme = *proto + "://";
-      else if (socket)
-         scheme = to<XHttp>().isSecure(*socket) ? "https://" : "http://";
+      if (socket && !to<XHttp>().isSecure(*socket))
+      {
+         if (auto proto = forwardedProto(req))
+            scheme = *proto + "://";
+         else
+            scheme = "http://";
+      }
       std::string origin = scheme + service.str() + ".";
       origin += to<XHttp>().rootHost(req.host);
       origin += hostHeaderPortSuffix(req);

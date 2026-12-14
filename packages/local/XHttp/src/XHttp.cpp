@@ -90,9 +90,12 @@ namespace
       // A read needs no section: outside one it is a read of what was
       // published last and takes no lock (gofractally/psibase#2276).
       auto socketRow = Native::session(KvMode::read).open<SocketTable>().get(socket);
-      if (auto proto = forwardedProto(req))
+      // The scheme a proxy names is taken on the UNIX socket only (see
+      // insecureTransport): on a TLS connection it is a client's word.
+      bool tls = hasTls(socketRow.value().info);
+      if (auto proto = tls ? std::optional<std::string>{} : forwardedProto(req))
          location += *proto + "://";
-      else if (hasTls(socketRow.value().info))
+      else if (tls)
          location += "https://";
       else
          location += "http://";
@@ -992,7 +995,13 @@ namespace
       if (bare == "localhost" || bare.ends_with(".localhost"))
          return false;
 
-      bool forwarded = false;
+      // WHAT A PROXY SAYS OF ITS OWN CLIENT IS HEARD ON THE UNIX SOCKET
+      // ONLY: that is where a proxy that serves TLS for the node connects.
+      // On a connection to a port the same headers are whatever a client
+      // wrote (a node listens on a port with TLS, which is answered above).
+      if (!unixSocket)
+         return true;
+
       for (const auto& header : req.headers)
       {
          if (header.matches("x-forwarded-proto"))
@@ -1006,16 +1015,12 @@ namespace
                return false;
             if (lower.find("proto=http") != std::string::npos)
                return true;
-            forwarded = true;
          }
-         else if (header.matches("x-forwarded-for"))
-            forwarded = true;
       }
-      if (forwarded)
-         return false;
 
-      // A plain connection to a port is refused: no address is trusted.
-      return !unixSocket;
+      // The UNIX socket itself, or a proxy on it that does not say: nothing
+      // travels over it that TLS would protect.
+      return false;
    }
 }  // namespace
 
