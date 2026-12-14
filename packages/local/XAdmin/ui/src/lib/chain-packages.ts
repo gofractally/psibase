@@ -50,3 +50,26 @@ export const bootPackageList = (index: PackageInfo[], chosenIds: string[], resol
 
 /** The same refusal, where the list is already made (src/lib/boot-chain.ts, before a transaction is built). */
 export const refuseNodeServices = refuse;
+
+/** The account that holds a node's key for the producer's account (rust/psibase boot.rs, `FOUNDER_KEY_ACCOUNT`). */
+export const FOUNDER_KEY_ACCOUNT = "fndrkey";
+
+/**
+ * WHY A CHAIN CANNOT BE BOOTED WITH THIS PRODUCER NAME, or nothing if it
+ * can. A package's accounts are made the installer's (`root`), and the
+ * packages service refuses an install whose listed account is anybody
+ * else's; the producer's account is its own. So a producer named as an
+ * account of one of the boot's packages (a service's account, or a name
+ * the ReservedNames package holds: `admin`, `www`, ...) would stop the boot
+ * in its last step, with a chain that cannot be finished. It is said here,
+ * before anything is set, fetched, built or sent.
+ */
+export const producerNameRefusal = (packages: { name: string; accounts?: string[] }[], producer: string): string | undefined => {
+    const name = producer.trim();
+    if (name === FOUNDER_KEY_ACCOUNT) return `${name} is the account that holds this node's key for the producer's account: the producer needs another name.`;
+    const holder = packages.find((pack) => pack.accounts?.includes(name));
+    if (!holder) return undefined;
+    return holder.name === "ReservedNames"
+        ? `${name} is a name this network reserves, so the producer's account cannot have it. Choose another name.`
+        : `${name} is the account of the package ${holder.name}, so the producer's account cannot have it. Choose another name.`;
+};
