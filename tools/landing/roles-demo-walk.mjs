@@ -96,7 +96,6 @@ const writeStory = (ended) => {
 <ul style="margin:6px 0 0;padding-left:20px">
 <li>On this demo chain an app opened in a role is TOLD the role, but its questions still go to the node as the person. So the app's server side can see who is behind the role, and the Wallet cannot load a role's balance. The fix is a change to the node that is still to be approved.</li>
 <li>For that reason, opening a payment is done from the command line here (the Wallet does not open for larimerllc or tradeunion).</li>
-<li>One Save of the Profile page, made as a role, can be two transactions, each asked about and proposed on its own.</li>
 <li>Everything else below is pressed on the real pages and signed in the browser; larimerllc's and tradeunion's own sends carry no signature and are pushed by Home.</li>
 </ul></div>
 <p style="margin:0 0 8px"><b>The cast.</b> alice, bob, carol: the three approvers of <b>larimerllc</b> (2 of 3 must approve). <b>tradeunion</b>: a union that acts by vote: larimerllc 12 votes, dave 20, erin 16, franksons 6, harborcoop 6; a motion passes at 31 of 60. The printer is paid.</p>
@@ -130,7 +129,15 @@ const frame = async (p, app, ready, what) => {
 const frameAt = async (p, start, ready, what) => {
     for (const end = Date.now() + T; ; ) {
         const f = p.page.frames().find((x) => x.url().startsWith(start));
-        if (f && (await ready(f).catch(() => false))) return (await settled(p)), f;
+        if (f && (await ready(f).catch(() => false))) {
+            await settled(p);
+            // An ask page waits for the person with a call open: the library's progress strip must not lie over it.
+            if (start.endsWith("/ask.html")) {
+                await p.page.waitForTimeout(1200);
+                check(!(await f.locator("psibase-progress .strip").isVisible().catch(() => false)), `${what} has drawn, and a "Loading…" strip still lies over it: "${await text(f.locator("psibase-progress .strip"))}"`);
+            }
+            return f;
+        }
         if (Date.now() > end) throw new Error(`${p.name}: ${what} did not show: ${(await text(p.page.locator("body"))).slice(0, 300)}`);
         await p.page.waitForTimeout(300);
     }
@@ -242,6 +249,8 @@ try {
         check(head === "larimerllc sends by proposal", `the ask page's head: ${head}`);
         check(/^2 of its 3 approvers must approve/.test(rule), `its rule: ${rule}`);
         check(whole.length >= 1 && whole.every((w) => w.startsWith("profiles/")), `the whole of it: ${JSON.stringify(whole)}`);
+        // (An account that never saved a profile also has no provider yet: the one Save is both actions, asked about once.)
+        if (process.env.NO_PROVIDER === "1") check(whole.length === 2, `a first Save lists ${whole.length} actions, not both: ${JSON.stringify(whole)}`);
         const reach = await inReach(alice, ask, '[data-do="continue"]');
         check(reach.ok, `the page's Continue button is not in reach without scrolling: ${JSON.stringify(reach)}`);
         check((await ask.locator("#reason").getAttribute("placeholder")) === "Say why, for the other approvers", "the Why box suggests a reason of its own");
@@ -268,6 +277,8 @@ try {
         first = fresh.find((p) => p.actions.some((a) => a.method.toLowerCase() === "setprofile"));
         check(first, `no proposal sets the profile: ${JSON.stringify(fresh.map((p) => p.actions.map((a) => a.method)))}`);
         others = fresh.filter((p) => p.id !== first.id);
+        check(asked === 1 && others.length === 0, `one Save was asked about ${asked} times and made ${fresh.length} proposals`);
+        if (process.env.NO_PROVIDER === "1") check(first.actions.length === 2, `the first Save's proposal holds ${first.actions.length} actions, not both`);
         check(first.proposer === "alice" && first.reason === "Our registered name, for everybody who pays us", `the proposal: ${JSON.stringify(first).slice(0, 300)}`);
         check(first.approvals === 1 && first.approvals_needed === 2 && !first.complete, `its approvals: ${first.approvals} of ${first.approvals_needed}`);
         check(first.actions.every((a) => a.sender === "larimerllc" && a.service === "profiles"), `its actions: ${JSON.stringify(first.actions.map((a) => `${a.sender}>${a.service}::${a.method}`))}`);
@@ -476,9 +487,10 @@ try {
             asked++;
             quiet = Date.now() + 12000;
         }
-        check(asked >= 1, "larimerllc's page never asked why");
+        check(asked === 1, `larimerllc's page asked why ${asked} times for the one Save`);
         thirds = (await until("alice's proposal", open, (all) => all.filter((p) => !hadProposals.includes(p.id)).length >= asked, 45000)).filter((p) => !hadProposals.includes(p.id));
         for (const third of thirds) check(third.proposer === "alice" && third.actions.length === 1 && third.actions[0].sender === "larimerllc" && third.actions[0].service === "union-vote" && third.actions[0].method === "propose", `the proposal: ${JSON.stringify(third).slice(0, 400)}`);
+        check(thirds.length === 1, `the one Save made ${thirds.length} proposals`);
         check(motions().every((m) => hadMotions.includes(m.id)), "a motion opened before larimerllc's approvers agreed");
         await alice.page.waitForTimeout(1500);
         return `proposal ${thirds.map((p) => p.id).join(", ")} by alice: larimerllc → union-vote::propose; 1 of 2 approvals; no motion at the union yet${thirds.length > 1 ? ` (the one Save was ${thirds.length} transactions, each unwound by itself)` : ""}`;

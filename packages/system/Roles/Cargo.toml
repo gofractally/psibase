@@ -19,6 +19,8 @@ HttpServer = "0.29.0"
 # (A client plugin carried in this package imports the host's interfaces,
 # which the supervisor finds through the package's dependencies.)
 Host = "0.29.0"
+# Files: the client plugin is in the folder `site` of the registry's files.
+Ipfs = "0.29.0"
 
 [lib]
 crate-type = ["rlib"]

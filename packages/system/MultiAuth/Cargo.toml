@@ -20,6 +20,10 @@ HttpServer = "0.29.0"
 # which the supervisor finds through the package's dependencies.)
 Host = "0.29.0"
 Roles = "0.29.0"
+# Files: the service's pages are the folder `site` of its account's files.
+Ipfs = "0.29.0"
+# The store: the package lists its pages (`appstore::list`, sent as it is installed).
+AppStore = "0.29.0"
 
 [lib]
 crate-type = ["rlib"]

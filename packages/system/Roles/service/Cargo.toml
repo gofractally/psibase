@@ -8,6 +8,10 @@ publish.workspace = true
 
 [package.metadata.psibase]
 server = "r-roles"
+# The registry's terminal side (`/client/client-plugin.wasm`: ../client-plugin/dist, where the build puts it:
+# ../../MultiAuth/ui/roles-ui.cmake), kept in Files. Home asks it for the roles menu (`roles_of`).
+site-store = "files"
+data = [{ src = "../client-plugin/dist", dst = "/" }]
 
 [dependencies]
 psio.workspace = true

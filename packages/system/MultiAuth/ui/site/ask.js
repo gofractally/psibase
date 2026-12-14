@@ -42,29 +42,32 @@ const rendered = (action) =>
         setTimeout(() => waiting.delete(id) && done(plain), 5000);
     });
 
+// (No progress strip of the library's here: this page waits for the person, with a call open the whole while, and
+// the strip would lie over its heading. The page says "One moment…" until it has drawn.)
+const supervisor = () => getSupervisor({ progress: false });
+
 const LIFETIMES = [[0, "As the account has it set"], [86400, "1 day"], [3 * 86400, "3 days"], [7 * 86400, "7 days"], [30 * 86400, "30 days"]];
 
 const draw = async () => {
     const { account, parent, actions } = whole;
     // (This frame has nobody signed in of its own; the plugin, which the supervisor calls as the person, reads the rule.)
-    const [lines, rule] = await Promise.all([Promise.all(actions.map(rendered)), getSupervisor().functionCall({ service: "auth-multi", plugin: "plugin", intf: "api", method: "accountRule", params: [account] }).catch((e) => (console.error(`ask: the rule of ${account} was not read: ${e?.message ?? e}`), null))]);
+    const [lines, rule] = await Promise.all([Promise.all(actions.map(rendered)), supervisor().functionCall({ service: "auth-multi", plugin: "plugin", intf: "api", method: "accountRule", params: [account] }).catch((e) => (console.error(`ask: the rule of ${account} was not read: ${e?.message ?? e}`), null))]);
     const reason = el("textarea", { id: "reason", maxlength: "500", placeholder: "Say why, for the other approvers", "aria-describedby": "reason-note" });
     const lifetime = el("select", { id: "lifetime" }, LIFETIMES.map(([seconds, label]) => el("option", { value: String(seconds), text: seconds === 0 && rule ? `${count(Math.round(Number(rule.lifetime) / 86400), "day")} (as ${account} has it set)` : label })));
     const status = el("p", { class: "note", id: "status", role: "status" });
     const go = el("button", { class: "go lg", type: "button", text: "Continue", data: { do: "continue" } });
-    const no = el("button", { class: "go lg quiet", type: "button", text: "Cancel", data: { do: "cancel" } });
-    no.addEventListener("click", () => tell({ type: "wrap-refused", reason: "You chose not to propose it." }));
+    // (Cancel and Back are the window's own, in its foot: this page has only the way on.)
     go.addEventListener("click", async () => {
-        go.disabled = no.disabled = true;
+        go.disabled = true;
         status.className = "note";
         status.textContent = "";
         try {
             // Packed by the plugin: a page packs no bytes.
-            const said = await getSupervisor().functionCall({ service: "auth-multi", plugin: "plugin", intf: "api", method: "packSaid", params: [reason.value, Number(lifetime.value)] });
+            const said = await supervisor().functionCall({ service: "auth-multi", plugin: "plugin", intf: "api", method: "packSaid", params: [reason.value, Number(lifetime.value)] });
             tell({ type: "wrap-said", said: hex(said) });
             status.textContent = "Going on…";
         } catch (e) {
-            go.disabled = no.disabled = false;
+            go.disabled = false;
             status.className = "note bad";
             status.textContent = e?.message ?? String(e);
         }
@@ -79,7 +82,7 @@ const draw = async () => {
         el("label", { for: "lifetime", text: "Stays open for" }),
         lifetime,
         status,
-        el("div", { class: "acts" }, no, go),
+        el("div", { class: "acts" }, go),
     );
     reason.focus();
 };

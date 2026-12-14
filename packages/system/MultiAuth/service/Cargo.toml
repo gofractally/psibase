@@ -8,9 +8,30 @@ publish.workspace = true
 
 [package.metadata.psibase]
 server = "r-auth-multi"
+# THE SHARED ACCOUNT'S PAGES (../ui/README-wiring.md): the site of `auth-multi`, kept in Files. Its own files
+# (../ui/site: the page, the ask page, the store's listing), the drawing it shares with the Account page
+# (four files of ../../AuthSig/ui/site), its plugin (`/plugin.wasm`: ../plugin/dist) and its terminal side
+# (`/client/client-plugin.wasm`: ../client-plugin/dist). The build puts the two wasm files there
+# (../ui/roles-ui.cmake).
+site-store = "files"
+data = [
+    { src = "../ui/site", dst = "/" },
+    { src = "../../AuthSig/ui/site/main.js", dst = "/main.js" },
+    { src = "../../AuthSig/ui/site/base.css", dst = "/base.css" },
+    { src = "../../AuthSig/ui/site/shared.css", dst = "/shared.css" },
+    { src = "../../AuthSig/ui/site/page.css", dst = "/page.css" },
+    { src = "../plugin/dist", dst = "/" },
+    { src = "../client-plugin/dist", dst = "/" },
+]
 postinstall = [
     # It answers the roles menu's question (`roles::RoleInfo`).
     { sender = "auth-multi", service = "roles", method = "informs", data = { answers = true } },
+    # The store's listing rides in the site (../ui/site/profile.json); the same words are sent here.
+    { sender = "auth-multi", service = "appstore", method = "list", data = { folder = "/site", name = "Shared accounts", line = "Accounts several people run together: who may look, propose and approve, and what is waiting.", category = "tools" } },
+]
+# (A boot stores every site after every postinstall, so there it is the postboot that lists.)
+postboot = [
+    { sender = "auth-multi", service = "appstore", method = "list", data = { folder = "/site", name = "Shared accounts", line = "Accounts several people run together: who may look, propose and approve, and what is waiting.", category = "tools" } },
 ]
 
 [dependencies]

@@ -795,6 +795,7 @@ add_rs_component_workspace(packages/:Plugins
     auth-any
     auth-none
     auth-delegate
+    auth-multi
     auth-sig
     base64
     brotli-codec
@@ -826,6 +827,10 @@ add_rs_component_workspace(packages/:Plugins
 )
 
 include(GNUInstallDirs)
+
+# Roles (gofractally/psibase#2536): the plugins and terminal sides of auth-multi, roles and auth-sig, put
+# where their packages take them from (ROLES_UI_*).
+include(packages/system/MultiAuth/ui/roles-ui.cmake)
 
 # Build service packages
 include(libraries/psibase/sdk/pack_service.cmake)
@@ -1306,13 +1311,21 @@ cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Roles.psi
     PATH packages/system/Roles
     TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
+    DEPENDS RolesUiClientPlugins
 )
 
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/MultiAuth.psi
     PATH packages/system/MultiAuth
     TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
+    DEPENDS RolesUiClientPlugins
 )
+# Their sites carry modules built outside cargo-psibase (packages/system/MultiAuth/ui/roles-ui.cmake:
+# the registry's client plugin; auth-multi's plugin and client plugin), taken from <package>/*/dist. As
+# with VirtualServer above, the packages wait for them by these lines.
+add_dependencies(Roles_ext RolesUiClientPlugins)
+add_dependencies(MultiAuth_ext RolesUiClientPlugins RolesUiAuthMultiPlugin)
+add_dependencies(MultiAuth RolesUiAuthMultiPlugin)
 
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/TestDefiner.psi
@@ -1421,8 +1434,8 @@ psibase_package(
     SERVICE auth-sig
         SITE ${Plugins_OUTPUT_FILE_auth_sig} /plugin.wasm
         # The account page (auth-sig.<network>/, opened from Home's account menu): plain files of the
-        # folder, nothing to build. Its terminal side (AuthSig/client-plugin and AuthSig/cli-view,
-        # /client/client-plugin.wasm and /cli/cli.wasm) has no build rule yet: see AuthSig/ui/NOTES.md.
+        # folder, nothing to build; `profile.json` is its listing in the store. Its terminal side
+        # (AuthSig/client-plugin and AuthSig/cli-view) is built by packages/system/MultiAuth/ui/roles-ui.cmake.
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/index.html /index.html
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/_csp /_csp
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/base.css /base.css
@@ -1431,7 +1444,11 @@ psibase_package(
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/main.js /main.js
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/security-data.js /security-data.js
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/hooks.js /hooks.js
-    DEPENDS ${Plugins_DEP}
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/page-config.js /page-config.js
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/profile.json /profile.json
+        SITE ${ROLES_UI_AUTH_SIG_CLIENT} /client/client-plugin.wasm
+        SITE ${ROLES_UI_AUTH_SIG_CLI} /cli/cli.wasm
+    DEPENDS ${Plugins_DEP} RolesUiClientPlugins
     # VirtualServer: auth-sig's plugin imports virtual-server:plugin (the
     # creator fuels an account it creates), and a plugin's imports are
     # resolved to service accounts through the exports of the packages its
