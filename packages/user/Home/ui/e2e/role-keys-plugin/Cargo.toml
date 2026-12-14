@@ -1,0 +1,25 @@
+# A CLIENT PLUGIN FOR THE ROLES WALK (../roles-x.mjs), and for nothing else: each of its methods hands one host
+# call about the user's keys straight to the host and answers what the host said. It is built by hand (see the top
+# of roles-x.mjs) and put on a SCRATCH chain as the client plugin of a walk's own account; it is in no package.
+[package]
+name = "role-keys-plugin"
+description = "roles-x.mjs: a client plugin that passes each host call about the user's keys through, unchanged"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+doctest = false
+
+[dependencies]
+psibase_client_plugin = { path = "../../../../../../rust/psibase_client_plugin" }
+psio = { path = "../../../../../../external/psio/rust/psio" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1

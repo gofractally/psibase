@@ -155,6 +155,18 @@ export type ClientPluginRequest = {
      */
     /** `marked`: ONLY WHERE THIS DEVICE HAS MARKED A ROW as another passkey's (the frame's own memory): else the answer is no rows and NOTHING IS ASKED OF THE NODE (the dock's look at its start). */
     | { action: "key-rows"; id: number; as: string; remove?: string; press: boolean; marked?: true }
+    /**
+     * A SEND IN A ROLE, UNWOUND BY THE DOCK (Supervisor host/roles-wire.ts): `roles-wrap` asks the auth plugin of
+     * `account` (which plugin is the host's to say, from the chain) to wrap `actions`; `roles-send` sends what the
+     * bottom layer signs, as the signed-in person. Bytes are lowercase hex. The dock's own channel only.
+     */
+    | { action: "roles-wrap"; id: number; as: string; account: string; parent?: string; actions: unknown; said?: string }
+    | { action: "roles-send"; id: number; as: string; account: string; actions: unknown }
+    /** One action described by the plugin of the service that owns it (its `render`), for a layer's ask page the dock frames. */
+    | { action: "roles-render"; id: number; as: string; account: string; actions: unknown }
+    /** THE DOCK SAYS WHICH ROLE IS IN USE (Supervisor host/acting.ts): the role account and the auth services of the stack; no `account`: none. */
+    /** `atLeast`: the dock asks because of an event of that block; the levels are read at it or after. */
+    | { action: "roles-use"; id: number; as: string; account?: string; stack?: string[]; auth?: string[]; atLeast?: number }
 );
 
 /** Supervisor to page. `json` is JSON text. */
@@ -173,7 +185,8 @@ export type ClientPluginPayload =
       }
     /** WHERE THIS PAGE GOES NEXT, at the supervisor's word (a top-level page only): an address of this network. */
     | { kind: "go"; to: string }
-    | { kind: "event"; session: number; name: string; json: string }
+    /** `block`: where the host says it, the block the event is of: a read made because of it is of that block or after. */
+    | { kind: "event"; session: number; name: string; json: string; block?: number }
     | {
           kind: "present";
           session: number;
@@ -205,6 +218,9 @@ export type ClientPluginPayload =
     /** The answer to `key-rows`: the account's published keys, an app each (`kind` 1: a plain key; 2: an extended one), or why they could not be read or the row removed. */
     | { kind: "key-rows"; id: number; ok: true; rows: { app: string; kind: number; other?: true }[] }
     | { kind: "key-rows"; id: number; ok: false; code: ClientPluginErrorCode; message: string }
+    /** The answer to `roles-wrap` ({ service, answer }) and `roles-send` (true), or why not. */
+    | { kind: "roles"; id: number; ok: true; value: unknown }
+    | { kind: "roles"; id: number; ok: false; message: string }
     /** The answer to `user-preferences`: what the account keeps (unknown keys left out by the reader), or that it cannot be said now. */
     | { kind: "user-preferences"; id: number; ok: true; preferences: Record<string, unknown> }
     | { kind: "user-preferences"; id: number; ok: false }
@@ -239,6 +255,8 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
         ((data.action === "seal" || data.action === "unseal") && typeof data.id === "number" && typeof data.name === "string" && typeof data.data === "string" && typeof data.as === "string") ||
         (data.action === "intro-ticket" && typeof data.id === "number" && typeof data.as === "string" && (data.provider === undefined || typeof data.provider === "string")) ||
         (data.action === "key-rows" && typeof data.id === "number" && typeof data.as === "string" && typeof data.press === "boolean" && (data.marked === undefined || data.marked === true) && (data.remove === undefined || typeof data.remove === "string")) ||
+        (data.action === "roles-use" && typeof data.id === "number" && typeof data.as === "string" && (data.account === undefined || typeof data.account === "string")) ||
+        ((data.action === "roles-wrap" || data.action === "roles-send" || data.action === "roles-render") && typeof data.id === "number" && typeof data.as === "string" && typeof data.account === "string" && Array.isArray(data.actions) && (data.parent === undefined || typeof data.parent === "string") && (data.said === undefined || typeof data.said === "string")) ||
         (data.action === "switch-intent" && typeof data.id === "number" && typeof data.account === "string" && typeof data.n === "string") ||
         (data.action === "undecided" && typeof data.app === "string" && typeof data.request === "string") ||
         (data.action === "proceed" && typeof data.hop === "string" && data.hop.length <= 64) ||

@@ -47,6 +47,11 @@ export class Plugins {
         return loaded;
     }
 
+    /** The plugin if it was asked for before; nothing is made or loaded (unlike `getPlugin`). */
+    public find(plugin: QualifiedPluginId): Plugin | undefined {
+        return this.serviceContexts[plugin.service]?.find(plugin.plugin);
+    }
+
     public getAssertPlugin(plugin: QualifiedPluginId): Plugin {
         const loaded = this.getServiceContext(plugin.service).loadPlugin(
             plugin.plugin,

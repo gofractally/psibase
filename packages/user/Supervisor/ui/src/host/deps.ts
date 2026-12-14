@@ -22,6 +22,8 @@ import { compileResponse } from "./wasm-module";
 
 export type Environment = {
     user: string;
+    /** While a role is in use (./acting.ts): the account the plugins are told. Their own tables are that account's. */
+    told?: string;
     /** The user's token as it is now. */
     token(): string | undefined;
     /** The chain's id, hex. */
@@ -60,9 +62,9 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
     const { user, chain } = env;
     let tables;
     try {
-        tables = createTableStore(user, indexedDbBackend(chain, user));
+        tables = createTableStore(env.told ?? user, indexedDbBackend(chain, env.told ?? user));
     } catch {
-        tables = createTableStore(user, memoryBackend());
+        tables = createTableStore(env.told ?? user, memoryBackend());
     }
     const authorized = (): Record<string, string> => {
         const token = env.token();
@@ -124,6 +126,7 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
     const post = pql.post;
     return {
         user,
+        ...(env.told ? { told: env.told } : {}),
         chain,
         pql,
         token: env.token,

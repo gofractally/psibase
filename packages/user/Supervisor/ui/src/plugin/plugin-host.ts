@@ -1,3 +1,4 @@
+import { REFUSED, ROLES_HOOK, ROLES_HOST, type Rendered, type RolesAction, type Working, headline, plainLine, refusal, sitePath, whyNotPushed, withinRate } from "./roles-host";
 import {
     QualifiedDynCallArgs,
     QualifiedFunctionCallArgs,
@@ -14,8 +15,11 @@ import {
 } from "../host-interface";
 import { guestBearerFor, isNetworkUrl } from "../guest-session";
 import { Supervisor } from "../supervisor";
+import { siblingUrl } from "@psibase/common-lib";
+import { type Head, carried, packUnsigned, whyNotAccepted } from "./roles-push";
 import { chainId } from "../utils";
 import { REFUSED_PUSH, RecoverableErrorPayload, isPush } from "./errors";
+import { BLOCK_STAMP, readAtLeast } from "../host/read-at-least";
 
 function convert(
     headers: { key: string; value: string }[],
@@ -165,6 +169,9 @@ export class PluginHost implements HostInterface {
     private supervisor: Supervisor;
 
     public bridge: BridgeImports;
+    public roles = this.rolesImports();
+    /** `push-pre-approved`: each page's pushes, by when (the per-page bound). */
+    private rolesPushes = new Map<string, number[]>();
 
     constructor(supervisor: Supervisor) {
         this.supervisor = supervisor;
@@ -246,14 +253,21 @@ export class PluginHost implements HostInterface {
             if (cacheKey && thisRound) thisRound.get(cacheKey)!.push(copyOf(response));
             return response;
         };
+        // (A QUERY OF A CALL THAT READS BECAUSE OF AN EVENT, Supervisor.readAtLeast: never answered from what is
+        // remembered, and the node is told the block it must be of or after. host/read-at-least.ts.)
+        const atLeast = cacheKey ? this.supervisor.readAtLeast : undefined;
         if (cacheKey) {
-            const kept = recentAnswer(cacheKey);
+            const kept = atLeast ? undefined : recentAnswer(cacheKey);
             if (kept) return remember(kept);
         } else {
             // Anything that is not a query may change what queries answer.
             forgetAnswers();
         }
-        const response = this.sendRequestNow(req, withCredentials);
+        const response = readAtLeast(
+            atLeast,
+            (headers) => this.sendRequestNow(req, withCredentials, headers),
+            (answer) => Number(answer.headers.find((h) => h.key.toLowerCase() === BLOCK_STAMP.toLowerCase())?.value ?? 0),
+        );
         // A client plugin's transaction was pushed: the block the node says it is in (Supervisor.hostSubmit).
         this.supervisor.pushAnswered(req, response);
         if (cacheKey && response.status === 200) keepAnswer(cacheKey, response);
@@ -263,6 +277,7 @@ export class PluginHost implements HostInterface {
     private sendRequestNow(
         req: HttpRequest,
         withCredentials: boolean = false,
+        more: Record<string, string> = {},
     ): HttpResponse {
         try {
             const xhr = new XMLHttpRequest();
@@ -285,6 +300,7 @@ export class PluginHost implements HostInterface {
             xhr.overrideMimeType("text/plain; charset=x-user-defined");
 
             const requestHeaders = new Headers(convert(req.headers));
+            for (const [name, value] of Object.entries(more)) requestHeaders.set(name, value);
             // A request with no account token is made on the guest's behalf.
             if (!requestHeaders.has("authorization")) {
                 const guestToken = guestBearerFor(req.uri);
@@ -437,6 +453,115 @@ export class PluginHost implements HostInterface {
             },
             "supervisor:bridge/prompt": {
                 requestPrompt: () => this.supervisor.requestPrompt(),
+            },
+        };
+    }
+
+    /**
+     * `supervisor:roles/host` (plugin/roles-host.ts; agents/app/notes/roles/auth-plugin-contract.wit): the host's
+     * calls for auth plugins. A plugin that is asked here must be loaded already (the host loads nothing in the
+     * middle of a call): one that is not is answered for by the host's plain line, or "none".
+     */
+    private rolesImports(): HostInterface["roles"] {
+        const hook = (service: string, method: string, params: unknown[]) =>
+            this.supervisor.call({ service, plugin: "plugin", intf: ROLES_HOOK, method, params: params as any[] });
+        /** The auth service of an account as the chain says it NOW; undefined: none, or it could not be asked. */
+        const authServiceOf = (account: string): string | undefined => {
+            try {
+                const said = this.supervisor.call({ service: "accounts", plugin: "query", intf: "api", method: "get-account", params: [account] });
+                const service = said?.authService ?? said?.["auth-service"];
+                return typeof service === "string" && service ? service : undefined;
+            } catch {
+                return undefined;
+            }
+        };
+        return {
+            [ROLES_HOST]: {
+                renderAction: (action: RolesAction): Rendered => {
+                    // (Asked only of a plugin that is loaded and exports the hook, known from its own list of exports.)
+                    if (!this.supervisor.rolesHookExported(action.service, "render")) return plainLine(action);
+                    try {
+                        const said = hook(action.service, "render", [action]);
+                        return { headline: headline(said?.headline) || plainLine(action).headline, detail: sitePath(said?.detail) };
+                    } catch {
+                        return plainLine(action);
+                    }
+                },
+                workingOn: (account: string, action: RolesAction): Working => {
+                    const none: Working = { state: "none", headline: "", link: undefined };
+                    const service = authServiceOf(account);
+                    if (!service || !this.supervisor.rolesHookExported(service, "working-on")) return none;
+                    try {
+                        const said = hook(service, "working-on", [account, action]);
+                        const state = said?.state;
+                        return state === "deciding" || state === "sent" || state === "declined" ? { state, headline: headline(said?.headline), link: sitePath(said?.link) } : none;
+                    } catch {
+                        return none;
+                    }
+                },
+                vaultHolds: (_keys: unknown[]): number => {
+                    throw refusal(REFUSED.notBuilt, "vault-holds: the vault cannot be asked which keys it holds yet");
+                },
+                pushPreApproved: (sender: string, method: string, packedArgs: Uint8Array): void => {
+                    let stack: string[] = [];
+                    try {
+                        stack = this.supervisor.getServiceStack();
+                    } catch {
+                        stack = [];
+                    }
+                    // THE CALLER IS WHO THE HOST'S OWN STACK SAYS IS RUNNING: the service of the action is that, never an argument.
+                    const caller = stack[stack.length - 1];
+                    const page = stack[0];
+                    const no = whyNotPushed({
+                        caller,
+                        pageCall: stack.length > 0,
+                        actions: caller ? [{ sender, service: caller, method }] : [],
+                        authServiceOfSender: authServiceOf(sender),
+                        claims: 0,
+                        withinRate: page === undefined ? false : withinRate(this.rolesPushes, page, Date.now()),
+                    });
+                    if (no) throw no;
+                    if (!caller) throw refusal(REFUSED.outsideCall, "only inside a call that a page began");
+                    // THE BYTES: one action, no claim, no proof. The vault is not asked. (Synchronous, as every call of a plugin's is.)
+                    const got = (uri: string, body?: Uint8Array): { status: number; text: string } => {
+                        try {
+                            const xhr = new XMLHttpRequest();
+                            xhr.open(body ? "POST" : "GET", uri, false);
+                            if (body) {
+                                xhr.setRequestHeader("Content-Type", "application/octet-stream");
+                                xhr.setRequestHeader("Accept", "application/json");
+                            }
+                            xhr.send(body ? new Blob([body as BlobPart]) : null);
+                            return { status: xhr.status, text: xhr.responseText ?? "" };
+                        } catch (e) {
+                            return { status: 0, text: String((e as Error)?.message ?? e) };
+                        }
+                    };
+                    let packed: Uint8Array;
+                    try {
+                        const head = got(siblingUrl(null, "transact", "/common/tapos/head"));
+                        if (head.status !== 200) throw new Error("the chain's head could not be read");
+                        packed = packUnsigned({ sender, service: caller, method, data: packedArgs }, JSON.parse(head.text) as Head);
+                    } catch (e) {
+                        throw refusal(REFUSED.node, String((e as Error)?.message ?? e).slice(0, 200));
+                    }
+                    // BOUND 3, ON THE BYTES THAT LEAVE: no claim and no proof.
+                    let extra: number;
+                    try {
+                        extra = carried(packed);
+                    } catch {
+                        extra = -1;
+                    }
+                    if (extra !== 0) throw refusal(REFUSED.claims, "it is sent with no claim and no proof");
+                    // (A client plugin's transaction is being signed in this frame: what leaves then is that one, or nothing.)
+                    const uri = siblingUrl(null, "transact", "/push_transaction?wait_for=block");
+                    this.supervisor.checkOutgoing({ uri, body: { tag: "bytes", val: packed } } as unknown as HttpRequest);
+                    forgetAnswers();
+                    const answer = got(uri, packed);
+                    // BOUND 5: accepted, or refused with the node's words (they name the check that failed, not the service's reason).
+                    const why = whyNotAccepted(answer.status, answer.text);
+                    if (why !== undefined) throw refusal(REFUSED.node, why);
+                },
             },
         };
     }

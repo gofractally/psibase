@@ -1883,11 +1883,21 @@ for (const each of LISTED)
             await question.waitFor({ timeout: T });
             const over = (await page.locator("#ask > header").innerText()).replace(/\s+/g, " ");
             check(over.includes(each.asks.says) && over.includes(each.asks.why), `the question over it: "${over}"`);
-            // (The dock shows its words over the question as it gives the frame its address: the frame is at that
-            // address a moment later, and is looked for until it is.)
-            const ownerOf = () => page.frames().find((x) => x.parentFrame() === page.mainFrame() && new URL(x.url() || "about:blank").host === `${each.asks.owner}.${root}` && new URL(x.url()).pathname === "/approve.html");
-            for (const until = Date.now() + T; !ownerOf() && Date.now() < until; ) await page.waitForTimeout(100);
-            check(ownerOf(), `the page on top is not ${each.asks.owner}'s own approval page: the dock's frames hold ${page.frames().filter((x) => x.parentFrame() === page.mainFrame()).map((x) => x.url() || "nothing").join(", ")}`);
+            // (THE FRAME IN THE WINDOW is given its address when the window comes up and is at it a moment later:
+            // waited for, within T. What is judged is the page that is IN THE WINDOW when the wait ends: the owner's
+            // own approval page and no other app's, so a wrong page there still fails, by its address.)
+            const onTop = async () => (await page.locator("#ask-body iframe").first().elementHandle().then((h) => h?.contentFrame()).catch(() => null))?.url() ?? "";
+            const isOwners = (address) => {
+                try {
+                    const at = new URL(address);
+                    return at.host === `${each.asks.owner}.${root}` && at.pathname === "/approve.html";
+                } catch {
+                    return false;
+                }
+            };
+            let top = await onTop();
+            for (const until = Date.now() + T; !isOwners(top) && Date.now() < until; top = await onTop()) await page.waitForTimeout(100);
+            check(isOwners(top), `the page on top is not ${each.asks.owner}'s own approval page: it is ${top || "no page"}`);
             const from = pushes.length;
             await page.click('#ask [data-do="ask-close"]');
             await page.waitForSelector("#ask", { state: "hidden", timeout: T });

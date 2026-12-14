@@ -16,6 +16,27 @@ describe("only an app the person has installed is framed", () => {
         expect(mayFrame({ app: "appstore", inDock: false })).toBe(true);
         expect(mayFrame({ app: "supervisor", inDock: false })).toBe(true);
     });
+    it("the auth service of the account in use is framed, in nobody's list; no other account's, and none before the accounts service answered", () => {
+        expect(mayFrame({ app: "auth-sig", inDock: false, sessionAuth: "auth-sig" })).toBe(true);
+        // Another account's auth service, and any app outside the list, are not let in by it.
+        expect(mayFrame({ app: "auth-other", inDock: false, sessionAuth: "auth-sig" })).toBe(false);
+        expect(mayFrame({ app: "evil", inDock: false, sessionAuth: "auth-sig" })).toBe(false);
+        // Not answered yet (or no such account): nothing by this rule.
+        expect(mayFrame({ app: "auth-sig", inDock: false, sessionAuth: undefined })).toBe(false);
+        expect(mayFrame({ app: "", inDock: false, sessionAuth: "" })).toBe(false);
+    });
+    it("the auth service of EVERY account on the stack in use is framed, listed in the store or not", () => {
+        // alice > larimerllc > tradeunion; none of the three services is in alice's list or in the store.
+        // THE FAULT THIS HOLDS: a rung's ask page refused ("auth-multi is not one of the apps here") because the
+        // service was not listed, although the chain names it as that account's auth service.
+        const stackAuth = ["auth-sig", "auth-multi", "union-vote"];
+        expect(mayFrame({ app: "auth-multi", inDock: false, sessionAuth: "union-vote", stackAuth })).toBe(true);
+        expect(mayFrame({ app: "auth-sig", inDock: false, sessionAuth: "union-vote", stackAuth })).toBe(true);
+        expect(mayFrame({ app: "union-vote", inDock: false, sessionAuth: undefined, stackAuth })).toBe(true);
+        // Still not: the auth service of an account that is not on the stack, nor any other unlisted app.
+        expect(mayFrame({ app: "auth-other", inDock: false, sessionAuth: "union-vote", stackAuth })).toBe(false);
+        expect(mayFrame({ app: "evil", inDock: false, stackAuth: [] })).toBe(false);
+    });
 });
 
 describe("another app's approval page on top of the app in front", () => {
