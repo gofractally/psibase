@@ -195,7 +195,8 @@ pub const MEMBERS_CHANGED_EVENT: u8 = 6;
 /// The data of that event, as the service packs it: the union.
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema)]
 pub struct MembersChangedData {
-    pub account: psibase::AccountNumber,
+    /// The account's number (an account packs as its number).
+    pub account: u64,
 }
 
 /// An event's body as a subscriber is sent it: the union whose members
@@ -207,7 +208,7 @@ pub fn members_changed(body: &[u8], service: u64) -> Option<String> {
         return None;
     }
     let event = psio::from_pssz::<MembersChangedData>(data).ok()?;
-    (event.account.value != 0).then(|| event.account.to_string())
+    (event.account != 0).then(|| psibase_names::account_number_to_string(event.account))
 }
 
 /// What the plugin tells its views for the events of one update: one
@@ -234,9 +235,7 @@ thread_local! {
 /// node sends a subscriber the events the signed-in account may read.
 /// The subscription's query asks for nothing that is kept.
 async fn follow() -> Result<()> {
-    let service = psibase::AccountNumber::from_exact(api::SERVICE)
-        .map_err(|_| Error::new("the service's own name"))?
-        .value;
+    let service = psibase_names::account_number_from_str(api::SERVICE);
     loop {
         let user = host::user();
         if user.is_empty() {
