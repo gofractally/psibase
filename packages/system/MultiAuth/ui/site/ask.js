@@ -48,7 +48,7 @@ const draw = async () => {
     const { account, parent, actions } = whole;
     // (This frame has nobody signed in of its own; the plugin, which the supervisor calls as the person, reads the rule.)
     const [lines, rule] = await Promise.all([Promise.all(actions.map(rendered)), getSupervisor().functionCall({ service: "auth-multi", plugin: "plugin", intf: "api", method: "accountRule", params: [account] }).catch((e) => (console.error(`ask: the rule of ${account} was not read: ${e?.message ?? e}`), null))]);
-    const reason = el("textarea", { id: "reason", maxlength: "500", placeholder: "Invoice 118, December hosting", "aria-describedby": "reason-note" });
+    const reason = el("textarea", { id: "reason", maxlength: "500", placeholder: "Say why, for the other approvers", "aria-describedby": "reason-note" });
     const lifetime = el("select", { id: "lifetime" }, LIFETIMES.map(([seconds, label]) => el("option", { value: String(seconds), text: seconds === 0 && rule ? `${count(Math.round(Number(rule.lifetime) / 86400), "day")} (as ${account} has it set)` : label })));
     const status = el("p", { class: "note", id: "status", role: "status" });
     const go = el("button", { class: "go lg", type: "button", text: "Continue", data: { do: "continue" } });
@@ -78,8 +78,8 @@ const draw = async () => {
         el("p", { class: "note", id: "reason-note", text: `The other approvers of ${account} see this with the proposal.` }),
         el("label", { for: "lifetime", text: "Stays open for" }),
         lifetime,
-        el("div", { class: "acts" }, no, go),
         status,
+        el("div", { class: "acts" }, no, go),
     );
     reason.focus();
 };

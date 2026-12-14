@@ -130,10 +130,23 @@ const frame = async (p, app, ready, what) => {
 const frameAt = async (p, start, ready, what) => {
     for (const end = Date.now() + T; ; ) {
         const f = p.page.frames().find((x) => x.url().startsWith(start));
-        if (f && (await ready(f).catch(() => false))) return f;
+        if (f && (await ready(f).catch(() => false))) return (await settled(p)), f;
         if (Date.now() > end) throw new Error(`${p.name}: ${what} did not show: ${(await text(p.page.locator("body"))).slice(0, 300)}`);
         await p.page.waitForTimeout(300);
     }
+};
+/** Home's "Loading…" strip is gone (it lies over the top of the window's body while the dock is still asking). */
+const settled = async (p) => {
+    const strip = p.page.locator("text=/Loading…/ >> visible=true");
+    for (const end = Date.now() + 20000; (await strip.count().catch(() => 0)) > 0; await p.page.waitForTimeout(250)) if (Date.now() > end) return console.log(`          (${p.name}: Home's "Loading…" strip stayed up for 20 s)`);
+    await p.page.waitForTimeout(300);
+};
+/** Whether the ask page's Continue button can be pressed as the window stands: inside its frame's own view, and the frame not covered there. */
+const inReach = async (p, f, selector) => {
+    const inside = await f.locator(selector).evaluate((b) => { const r = b.getBoundingClientRect(); return r.top >= 0 && r.bottom <= window.innerHeight && r.height >= 30; });
+    const box = await f.locator(selector).boundingBox();
+    const at = await p.page.evaluate(([x, y]) => { let e = document.elementFromPoint(x, y); while (e?.shadowRoot?.elementFromPoint(x, y) && e.shadowRoot.elementFromPoint(x, y) !== e) e = e.shadowRoot.elementFromPoint(x, y); return e?.tagName ?? ""; }, [box.x + box.width / 2, box.y + box.height / 2]);
+    return { ok: inside && at === "IFRAME", inside, at };
 };
 /** Home, as the person themself: a role entered earlier is kept across a reload, and is left here. */
 const homeAsSelf = async (p) => {
@@ -229,6 +242,9 @@ try {
         check(head === "larimerllc sends by proposal", `the ask page's head: ${head}`);
         check(/^2 of its 3 approvers must approve/.test(rule), `its rule: ${rule}`);
         check(whole.length >= 1 && whole.every((w) => w.startsWith("profiles/")), `the whole of it: ${JSON.stringify(whole)}`);
+        const reach = await inReach(alice, ask, '[data-do="continue"]');
+        check(reach.ok, `the page's Continue button is not in reach without scrolling: ${JSON.stringify(reach)}`);
+        check((await ask.locator("#reason").getAttribute("placeholder")) === "Say why, for the other approvers", "the Why box suggests a reason of its own");
         check(open().every((p) => before.includes(p.id)), "a proposal was made before alice answered");
         check(ownProfile() === aliceProfile, `the save went out as alice herself: her own profile is now ${ownProfile()}`);
         return `nothing sent yet (the chain has no new proposal, and alice's own profile is untouched). The page shows: "${rule}" and ${whole.map((w) => `"${w}"`).join(", ")}`;
@@ -495,6 +511,61 @@ try {
         await dave.page.waitForTimeout(1500);
         return `motion ${named.map((m) => m.id).join(", ")}: carried out (32 of 60 yes); profiles says tradeunion's display name is "${profile.displayName}"`;
     });
+    // ---------------------------------------------------------------- part 4: the union's own page, three deep
+    const fourthKnown = motions().map((m) => m.id);
+    let banner;
+    await step(null, "", "dave moves, at tradeunion, to buy a banner for 100 PSI, with his 20 votes for", "command line", async () => {
+        push("dave", { sender: "dave", service: "union-vote", method: "propose", data: { account: "tradeunion", title: "Buy a banner", voteYes: true, actions: [{ sender: "tradeunion", service: "tokens", method: "transfer", rawData: pack("transfer", "tradeunion", "printer", "1000000", "A banner") }] } });
+        banner = (await until("the motion", motions, (all) => all.some((m) => !fourthKnown.includes(m.id)))).find((m) => !fourthKnown.includes(m.id));
+        check(banner.yes === 20 && !banner.passed, `the motion: ${JSON.stringify(banner)}`);
+        return `motion ${banner.id} "Buy a banner": 20 of 60 yes. By command line, for the same reason as before.`;
+    });
+
+    let hadFourth;
+    await step(alice, "union-page-three-deep", "alice › larimerllc › tradeunion opens the union's own page: the page is larimerllc's (its 12 votes), alice's name nowhere on it; \"Vote yes\" brings larimerllc's ask page, and only that", "page", async () => {
+        await menu(alice);
+        await enter(alice, "larimerllc");
+        await enter(alice, "tradeunion");
+        await alice.page.goto(`${HOME}/@union-vote/?motion=${banner.id}`);
+        await alice.page.waitForFunction(() => window.__home?.role?.path?.join(">") === "alice>larimerllc>tradeunion", null, { timeout: T });
+        const f = await frame(alice, "union-vote", async (f) => (await f.locator(`.uv-body[data-motion="${banner.id}"]`).count()) > 0 && (await f.locator(".uv-row").count()) > 0, `motion ${banner.id} on the union's page`);
+        const toldAs = await f.evaluate(async () => (await import("/common/common-lib.js")).account.ready);
+        check(toldAs === "larimerllc", `the union's page, three deep, is told "${toldAs}", not the rung below the union (larimerllc)`);
+        await f.locator('[data-act="vote-yes"]').waitFor({ timeout: T });
+        const mine = await f.locator(".uv-row.mine").evaluateAll((rows) => rows.map((r) => r.dataset.member));
+        const body = await text(f.locator("body"));
+        check(mine.join(",") === "larimerllc", `the row marked "you" is ${JSON.stringify(mine)}`);
+        check(/Your vote counts for 12 votes/.test(body), `the page does not give larimerllc's 12 votes: ${body.slice(0, 300)}`);
+        check(!/alice/i.test(body), `alice's name is on the union's page: ${body.slice(0, 400)}`);
+        hadFourth = open().map((p) => p.id);
+        await f.click('[data-act="vote-yes"]');
+        ask = await frameAt(alice, `https://auth-multi.${root}/ask.html`, async (f) => (await f.locator("#reason").count()) > 0, "auth-multi's ask page");
+        const whole = await ask.locator("[data-whole] li").evaluateAll((items) => items.map((li) => `${li.dataset.action}: ${li.querySelector("b").textContent}`));
+        check(whole.length === 1 && whole[0].startsWith("union-vote/vote"), `the whole of it: ${JSON.stringify(whole)}`);
+        check(!alice.page.frames().some((x) => x.url().startsWith(`https://union-vote.${root}/ask.html`)), "the union's ask page came up as well: the vote is larimerllc's own, not the union's send");
+        check(motions().find((m) => m.id === banner.id).yes === 20 && open().every((p) => hadFourth.includes(p.id)), "something was sent before alice answered");
+        return `the union's page is told "${toldAs}"; its "you" row is larimerllc; it says "Your vote counts for 12 votes"; the word alice is not on it. After "Vote yes": larimerllc's ask page alone, showing "${whole[0]}"; nothing sent yet`;
+    });
+
+    await step(alice, "three-deep-one-proposal", "alice says why: one proposal at larimerllc, signed by alice, to cast larimerllc's vote; nothing else is sent", "page", async () => {
+        await ask.fill("#reason", "A banner for the spring march");
+        await ask.click('[data-do="continue"]');
+        const made = await until("the proposal", open, (all) => all.some((p) => !hadFourth.includes(p.id)), 45000);
+        // (Nothing more may follow: no second ask, no second proposal, no vote, no motion.)
+        let more = 0;
+        for (const end = Date.now() + 10000; Date.now() < end; await alice.page.waitForTimeout(400)) {
+            for (const x of alice.page.frames()) if (/\/ask\.html/.test(x.url()) && (await x.locator('[data-do="continue"]:not([disabled]), [data-act="continue"]:not([disabled])').count().catch(() => 0))) more++;
+        }
+        check(more === 0, "another ask page came up after alice answered");
+        const fresh = open().filter((p) => !hadFourth.includes(p.id));
+        check(made && fresh.length === 1, `${fresh.length} proposals were made: ${JSON.stringify(fresh.map((p) => p.id))}`);
+        const one = fresh[0];
+        check(one.proposer === "alice" && one.actions.length === 1 && one.actions[0].sender === "larimerllc" && one.actions[0].service === "union-vote" && one.actions[0].method === "vote", `the proposal: ${JSON.stringify(one).slice(0, 400)}`);
+        check(one.approvals === 1 && !one.complete, `its approvals: ${one.approvals}`);
+        const m = motions().find((x) => x.id === banner.id);
+        check(m.yes === 20 && motions().length === fourthKnown.length + 1, `the union's motions changed: ${JSON.stringify(m)}`);
+        return `proposal ${one.id} by alice: larimerllc → union-vote::vote(${banner.id}, yes); 1 of 2 approvals. One proposal, no other ask; the motion still has 20 yes (it is left open here: bob or carol can approve)`;
+    });
     ended = `Walked ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC: all ${told.length} steps passed`;
 } catch (e) {
     ended = `Walked ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC: STOPPED at step ${told.length} (${e.message})`;
@@ -506,5 +577,14 @@ try {
 }
 writeStory(ended);
 console.log(ended);
+// What the browsers' consoles said, counted (every person's, the whole walk).
+{
+    const lines = [alice, bob, dave, erin].filter(Boolean).flatMap((p) => p.log);
+    const counted = [/rolesHookAuth->render failed/, /Unrecognized call/, /Supervisor rejected postMessage/, /console\.error/].map((re) => `${lines.filter((l) => re.test(l)).length} × ${re.source}`);
+    console.log(`Console: ${counted.join("; ")}`);
+    const kinds = new Map();
+    for (const l of lines.filter((l) => /console\.error/.test(l))) kinds.set(l.replace(/[0-9a-f]{8,}|\d+/g, "#").slice(0, 160), (kinds.get(l.replace(/[0-9a-f]{8,}|\d+/g, "#").slice(0, 160)) ?? 0) + 1);
+    for (const [k, c] of [...kinds].sort((a, b) => b[1] - a[1]).slice(0, 12)) console.log(`    ${c} × ${k}`);
+}
 await browser.close();
 process.exit(told.some((s) => s.failed) ? 1 : 0);
