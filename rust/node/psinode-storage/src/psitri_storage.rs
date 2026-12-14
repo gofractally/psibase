@@ -2327,6 +2327,50 @@ impl Database {
             compact_threshold_pinned: h.compact_pinned_threshold_bytes,
         })
     }
+    /// Not in the C++ adapter, and not a setting of the node: the engine's
+    /// run-time setting of the compactor's thresholds on the open store,
+    /// for an experiment on a node of one's own (psibrowser's recordings of
+    /// the segments, gofractally/psitri#63). MiB of freed space at which
+    /// the compactor takes a segment that is not pinned, and one that is;
+    /// the segment size (32) leaves it only the wholly freed ones, more is
+    /// refused. In force at the compactor's next pass and in
+    /// [`store_sizes`](Self::store_sizes) at once; the next open of the
+    /// store sets the node's own again.
+    pub fn set_compact_thresholds(&self, unpinned_mb: u32, pinned_mb: u32) -> Result<()> {
+        let db = self.open_engine()?;
+        Ok(db.set_compact_thresholds(unpinned_mb, pinned_mb)?)
+    }
+    /// The same kind of setting: the engine's read cache on (reads are
+    /// sampled, and what they find hot is promoted into segments the store
+    /// keeps pinned) with a pinned cache of `pinned_cache_mb` MiB, or off.
+    /// The node opens its store with the cache off and no pinned cache,
+    /// and the next open does so again.
+    pub fn set_read_cache(&self, enabled: bool, pinned_cache_mb: u64) -> Result<()> {
+        let db = self.open_engine()?;
+        let mut settings = db.read_cache_settings()?;
+        settings.enabled = enabled;
+        settings.pinned_cache_mb = pinned_cache_mb;
+        Ok(db.set_read_cache_settings(settings)?)
+    }
+    /// Whether the engine's read cache is on, and its pinned cache's size
+    /// in MiB, as they are now. `None`: the store is closed.
+    pub fn read_cache(&self) -> Option<(bool, u64)> {
+        let settings = self
+            .view
+            .state
+            .engine
+            .as_ref()?
+            .read_cache_settings()
+            .ok()?;
+        Some((settings.enabled, settings.pinned_cache_mb))
+    }
+    fn open_engine(&self) -> Result<&engine::Database> {
+        self.view
+            .state
+            .engine
+            .as_ref()
+            .ok_or_else(|| Error::runtime("database is closed"))
+    }
     /// What the store asked for and was given at this open (its health
     /// figures); [`capped_store_warning`] makes the node's warning. `None`:
     /// the store is closed.

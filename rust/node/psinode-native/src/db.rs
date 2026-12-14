@@ -2078,6 +2078,19 @@ impl SharedDatabase {
     pub fn store_sizes(&self) -> Option<storage::StoreSizes> {
         self.imp.trie.store_sizes()
     }
+    /// An experiment's settings on the open store, not the node's
+    /// (`storage::Database::set_compact_thresholds` and `set_read_cache`):
+    /// for psibrowser's recordings of the segments, gofractally/psitri#63.
+    /// The next open of the store sets the node's own again.
+    pub fn set_engine_compact_thresholds(&self, unpinned_mb: u32, pinned_mb: u32) -> Result<()> {
+        Ok(self
+            .imp
+            .trie
+            .set_compact_thresholds(unpinned_mb, pinned_mb)?)
+    }
+    pub fn set_engine_read_cache(&self, enabled: bool, pinned_cache_mb: u64) -> Result<()> {
+        Ok(self.imp.trie.set_read_cache(enabled, pinned_cache_mb)?)
+    }
     /// What the store asked for and was given at this open
     /// (`storage::Database::address_space`). C++ `storageAddressSpace`.
     pub fn storage_address_space(&self) -> Option<storage::AddressSpaceInfo> {
