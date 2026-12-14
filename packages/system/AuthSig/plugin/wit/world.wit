@@ -90,6 +90,71 @@ interface queries {
 
     /// Gets the accounts whose auth-sig key is the specified public key.
     get-accounts-with-key: func(public-key: pem) -> result<list<string>, error>;
+
+    /// A key of an account as its record holds it.
+    record key-info {
+        key: pem,
+        /// The service that verifies signatures made with the key.
+        verifier: string,
+        /// The sequence value the key was derived with.
+        seq: u64,
+    }
+
+    /// A change that waits for the recovery partner, or for the account's wait to run out.
+    record pending-change {
+        /// "ownerKeys", "partner" or "delays".
+        kind: string,
+        /// ownerKeys: the owner key asked for.
+        owner: option<key-info>,
+        /// partner: the partner asked for; none with kind "partner" removes the partner.
+        partner: option<string>,
+        /// delays: the wait lengths asked for.
+        pause-seconds: option<u32>,
+        freeze-seconds: option<u32>,
+        /// When it was asked, as the chain writes a time.
+        requested: string,
+    }
+
+    /// Keys proposed for a frozen account, for its partner to install.
+    record recovery-request {
+        id: u32,
+        owner: key-info,
+        active: key-info,
+        time: string,
+    }
+
+    /// An account's record as of the current block.
+    record account-status {
+        account: string,
+        owner: key-info,
+        active: key-info,
+        partner: option<string>,
+        pause-seconds: u32,
+        freeze-seconds: u32,
+        /// "normal", "paused" or "frozen".
+        state: string,
+        state-since: option<string>,
+        state-until: option<string>,
+        pending: option<pending-change>,
+        recovery-requests: list<recovery-request>,
+    }
+
+    /// The record of `account`, or none if it is not a key-controlled account.
+    get-status: func(account: string) -> result<option<account-status>, error>;
+
+    /// The accounts whose recovery partner is `partner`. The service answers
+    /// this to the partner alone: `partner` is the current user, and any
+    /// other name is refused there.
+    ///
+    /// Callable only by auth-sig's own page.
+    get-partner-accounts: func(partner: string) -> result<list<account-status>, error>;
+
+    /// Those of `partner`'s accounts that wait for it: the paused ones, with
+    /// the change that is pending, and the frozen ones, with their recovery
+    /// requests. Answered to the partner alone, as `get-partner-accounts`.
+    ///
+    /// Callable only by auth-sig's own page.
+    get-partner-requests: func(partner: string) -> result<list<account-status>, error>;
 }
 
 world imports {

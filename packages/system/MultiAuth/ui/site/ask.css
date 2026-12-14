@@ -1,0 +1,18 @@
+/* The ask page: one card in Home's window. */
+/* The frame is the page's one scroller, as tall as Home's window gives it. */
+html, body { height: 100%; }
+.ask { padding: 16px 16px 0; max-width: 520px; margin: 0 auto; }
+.ask h1 { font-size: 20px; line-height: 1.25; margin: 0 0 4px; }
+.ask .lead { margin: 0 0 14px; }
+.ask .whole { margin: 0 0 14px; padding: 0; list-style: none; border: 1px solid var(--line, rgba(128, 128, 128, 0.3)); border-radius: 12px; overflow: hidden; }
+.ask .whole li { padding: 11px 14px; min-height: 44px; display: flex; flex-direction: column; justify-content: center; }
+.ask .whole li + li { border-top: 1px solid var(--line, rgba(128, 128, 128, 0.3)); }
+.ask .whole small { opacity: 0.7; }
+.ask label { display: block; font-weight: 600; margin: 12px 0 6px; }
+.ask textarea, .ask select { width: 100%; min-height: 44px; font: inherit; color: inherit; background: transparent; border: 1px solid var(--line, rgba(128, 128, 128, 0.4)); border-radius: 10px; padding: 10px 12px; box-sizing: border-box; }
+.ask textarea { min-height: 60px; resize: vertical; }
+.ask .status { min-height: 0; }
+/* The two buttons stay in reach however short Home's window is: the page scrolls under them. */
+.ask .acts { position: sticky; bottom: 0; margin: 12px -16px 0; padding: 10px 16px 12px; background: var(--bg); border-top: 1px solid var(--line, rgba(128, 128, 128, 0.3)); }
+.ask .note { opacity: 0.75; font-size: 13px; margin: 10px 0 0; }
+.ask .bad { color: var(--bad, #c0392b); }

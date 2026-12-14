@@ -1,0 +1,34 @@
+[package]
+name = "auth-multi-pkg"
+description = "The basic auth service of a shared account: members with levels, approvals needed, its own proposals and the unsigned send (gofractally/psibase#2536)"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+package-name = "MultiAuth"
+services = ["auth-multi"]
+
+[package.metadata.psibase.dependencies]
+Accounts = "0.29.0"
+Transact = "0.29.0"
+HttpServer = "0.29.0"
+# (A client plugin carried in this package imports the host's interfaces,
+# which the supervisor finds through the package's dependencies.)
+Host = "0.29.0"
+Roles = "0.29.0"
+# Files: the service's pages are the folder `site` of its account's files.
+Ipfs = "0.29.0"
+# The store: the package lists its pages (`appstore::list`, sent as it is installed).
+AppStore = "0.29.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+auth-multi = { path = "service", version = "0.29.0" }
+r-auth-multi = { path = "query-service", version = "0.29.0" }
+psibase-system-workspace-hack.workspace = true

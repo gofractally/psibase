@@ -350,6 +350,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "auth-multi"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-plugin-workspace-hack",
+ "psio",
+ "serde",
+ "serde_json",
+ "wit-bindgen-rt",
+]
+
+[[package]]
 name = "auth-none"
 version = "0.29.0"
 dependencies = [

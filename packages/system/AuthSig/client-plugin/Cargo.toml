@@ -1,0 +1,18 @@
+[package]
+name = "auth-sig-client-plugin"
+description = "auth-sig's client plugin (/client/client-plugin.wasm): an account's sign-in and security as the chain has it, and what waits on a recovery partner"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+workspace = "../../../user"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
+auth-sig-client-api = { path = "api", version = "0.29.0" }
+serde_json.workspace = true

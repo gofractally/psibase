@@ -23,6 +23,14 @@ members = [
     "AuthRecover/plugin",
     "WsAuth",
     "WsAuth/service",
+    "MultiAuth",
+    "MultiAuth/service",
+    "MultiAuth/query-service",
+    "MultiAuth/test-definer",
+    "MultiAuth/test-definer/service",
+    "Roles",
+    "Roles/service",
+    "Roles/query-service",
 ]
 
 exclude = [
