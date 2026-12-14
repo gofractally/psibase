@@ -1377,15 +1377,26 @@ it, each with what it needs.
     keys-open, so loaded by an app in the app's own slot it stays blank,
     and covered.
   - *The approval window's frame* is under the same rule (a word, the
-    path of the owning app's `approve.html`, one load): a page there that
-    brings neither, or moves itself, is not shown, and the window says
-    nothing can be answered here.
+    path of the owning app's `approve.html`, one load; `slot.ts`
+    `askPage`): nothing of its page is drawn, and it takes no press, until
+    its hello is taken. A page there that brings neither, or moves itself,
+    is never shown, and the window says nothing can be answered here.
   - One limit: the cover comes at the frame's `load`, the first thing the
     browser tells the dock, so a page that takes its frame elsewhere can be
     on screen from the other page's first paint until its `load`.
 
 ## Not done
 
+- REVISIT (with the storage clean-up): Bridge's front page is refused by
+  the path check, and its slot covered, when the tab's session storage
+  holds the mark `bridge:left` (Bridge `ui/src/main.tsx:30-35`: it then
+  does `location.replace("/send" or "/history")`, a load the dock did not
+  start). The mark is set only on a page of Bridge's own host, before a
+  trip to another app (`ui/src/app.tsx:325`), so it takes a person who did
+  that in a tab and then opens Bridge in the dock in the same tab. No walk
+  of Home's reaches it (they use Bridge's host only for a test page);
+  Bridge's own `bridge.mjs` has steps under the dock and was not run
+  against this rule.
 - The wallet's page still makes a supervisor frame of its own for the parts
   of it that use the older supervisor. Every other frame of the supervisor's
   host on the tab is the dock's one. The walk asserts exactly that. Where the
