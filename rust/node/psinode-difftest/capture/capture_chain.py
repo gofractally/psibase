@@ -35,6 +35,7 @@ Run it under a time limit as well:
   perl -e 'alarm 900; exec @ARGV' python3 capture_chain.py ...
 """
 import argparse
+import copy
 import json
 import os
 import re
@@ -63,19 +64,21 @@ import socket_paths  # noqa: E402
 def record_reply(entry, reply):
     '''Puts what a push was answered (a PushReply as parsed JSON:
     packages/system/Transact/PUSH-LEVELS.md) in the record of the push:
-    `trace` is its trace, with the error of a transaction that did not reach
-    its level (or only that error, for a reply that has no trace); `level`,
+    `trace` is its trace as the node gave it (a transaction may fail with
+    an empty message: the record keeps it empty, as a replay has it), or
+    only the reply's words for a reply that has no trace; `level`,
     `outcome` and `block` are the reply's.'''
-    try:
-        trace = psinode.reply_trace(reply)
-    except psinode.TransactionError as e:
-        trace = e.trace
+    trace = reply.get('trace')
+    if trace is None and reply['outcome'] != 'ok':
+        trace = {'error': reply.get('error') or reply['outcome']}
     entry['outcome'] = reply['outcome']
     for name in ('level', 'block'):
         if reply.get(name) is not None:
             entry[name] = reply[name]
     if trace is not None:
-        entry['trace'] = trace
+        # (A copy: the caller's reading of the reply writes its words
+        # into an empty error.)
+        entry['trace'] = copy.deepcopy(trace)
 
 # The token service. A boot with the TestUsers package gives alice and bob 1000000000
 # each of token 1, and each takes what the other sends at once.
@@ -323,9 +326,11 @@ class Capture:
     def statedump(self, node, path):
         """The native databases of a stopped node, read by a wasm tool under the C++ psitest."""
         if self.rust:
-            # The Rust node writes the same file itself.
-            subprocess.run([self.psinode, node.dir, '--dump-state', path], check=True, timeout=120,
-                           stdout=subprocess.DEVNULL)
+            # The Rust node writes the same file itself, of the databases
+            # the tool dumps when it is given none (native, the previous
+            # auth services, the node's own rows).
+            subprocess.run([self.psinode, node.dir, '--dump-state', path, '--dump-dbs', '2,5,65'],
+                           check=True, timeout=120, stdout=subprocess.DEVNULL)
             return
         tool = self.args.state_dump
         if not os.path.exists(tool):
