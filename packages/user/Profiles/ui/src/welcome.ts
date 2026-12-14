@@ -4,9 +4,13 @@
 // asks the dock for Home, and the dock, which leads the welcome, goes on
 // (packages/user/Home/README.md, decision 21). At this app's own address
 // it goes to the Profile page instead.
+//
+// THE PAGE IS FOR A NAME AND A PICTURE, and asks nothing else: the invite
+// that made the account was accepted before this page, and what it gave is
+// not this page's to say (it read the invite's record and drew a "From
+// @inviter" box until 2026-12-14). Whatever the address carries is not read.
 import { type ClientPluginState, clientPlugin, dock } from "@psibase/common-lib";
 
-import { invitedBy } from "./invited";
 import { proposedWords } from "./proposed";
 
 type Profile = { account: string; display_name: string; bio: string; avatar: string };
@@ -14,14 +18,11 @@ type Methods = {
     my_profile: { args: Record<string, never>; result: Profile };
     save: { args: { profile: { display_name: string; bio: string } | null; provider: string | null }; result: string };
     set_picture: { args: { image: string; content_type: string }; result: string };
-    made_by_invite: { args: { id: number }; result: boolean };
 };
 
 const plugin = clientPlugin<Methods, Record<string, never>>();
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const why = (e: unknown) => (e as Error)?.message ?? String(e);
-/** Who invited this account and by which invite, as the address says: a claim, said only once the invite's record bears it out (`drawGift`). */
-const asked = new URLSearchParams(window.location.search);
 
 /** THE STEP IS OVER, whatever was chosen. In the dock: Home, please (the dock goes on). On a page of its own: the Profile page. */
 const done = async () => {
@@ -137,24 +138,6 @@ $("form").addEventListener("submit", (event) => {
 });
 $("skip").addEventListener("click", () => void done());
 
-// ------------------------------------------------- what the inviter gave
-//
-// THE INVITE'S OWN RECORD. The line "From @inviter: 100 PSI fuel · 100 PSI
-// gift · a 200 PSI favor" is what the invite that made this account gave
-// it: figures of the chain, read from the invite service's record of that
-// invite (invited.ts), which also says whether the address's claim holds
-// (the invite was used, made this account, and that inviter paid for it).
-// Where it does not, or the record cannot be read, the line is not shown.
-// No figure is written here.
-
-const drawGift = async (account: string) => {
-    const given = await invitedBy(asked.get("inviter"), asked.get("invite"), account, (id) => plugin.call("made_by_invite", { id }));
-    $("from").hidden = !given;
-    if (!given) return;
-    $("from-who").textContent = `From @${given.inviter}`;
-    $("from-what").textContent = [given.fuel && `${given.fuel} fuel`, given.gift && `${given.gift} gift`, given.favor && `a ${given.favor} favor`].filter(Boolean).join(" · ");
-};
-
 // --------------------------------------------------------------- wiring
 
 let started = false;
@@ -163,6 +146,5 @@ plugin.onState((state) => {
     if (!started && state.status !== "starting") {
         started = true;
         if (state.user) void read().catch((e) => console.error("profiles:", why(e)));
-        void drawGift(state.user ?? "");
     }
 });

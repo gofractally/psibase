@@ -101,13 +101,6 @@ pub struct Granted {
 interface! {
     pub trait Api = "profiles" {
         fn login(user: String, service: String, chain: String);
-        /// Whether the gift invite `id` made THE SIGNED-IN ACCOUNT, as the
-        /// invite app's plugin says it (`made_me`: asked of the invite
-        /// service with the account's own session, which is answered about
-        /// itself). For this app's welcome page, before it names an
-        /// inviter; this app's own view only. The account is never an
-        /// argument. False for nobody signed in.
-        fn made_by_invite(id: u32) -> bool;
         /// What the app says of itself on the user's landing page (the
         /// convention of `psibase_client_plugin::card`): for this app's
         /// own view and for the landing page's plugin, nobody else.
