@@ -262,3 +262,28 @@ handle_request.rs` (`handle_native_request`); test
 * `live/admin_config_live.py` (ctest `rust-node-live-admin-config`): a
   running `psinode-rs`, a logger and a setting changed, a refused
   document, a restart, a shutdown.
+
+## The node-local packages follow the build
+
+The node-local services (`x-admin`, `x-http`, `x-packages` and the rest of
+the template) are the node's own, and every start brings them to the
+packages in `<prefix>/share/psibase/packages` before the node serves:
+
+- A package whose file is the one the node installed stays. Any other is
+  installed over what is there: code, registrations, files (a file the new
+  version does not have is removed), manifest. What the services keep in
+  their tables is not touched. The log names each package that is brought
+  to the build.
+- All of it is one write. If a package cannot be read or installed, the
+  database is as it was, the reason is the last line on standard error,
+  and the node ends with status 1 without listening.
+- A build whose package has a LOWER version than the installed one is
+  older than the database: the node refuses to start. Setting
+  `PSINODE_RS_LOCAL_PACKAGES_GO_BACK=1` installs the older packages all
+  the same; the older services then read what the newer ones wrote.
+- Packages an administrator installed beside the template are left alone.
+
+The node's record of what it installed is `LocalBuildRow` (native table
+28, `nativeSubjective`): name, version, sha256 and files of each package.
+A database from before the record was kept gets every package of the
+build once, at its first start on a build that keeps it.

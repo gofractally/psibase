@@ -52,6 +52,8 @@ pub const DELTA_COMMIT_TABLE: NativeTable = 25;
 pub const DELTA_ATTEST_TABLE: NativeTable = 26;
 /// [`AdminSocketRow`]: subjective, a message in `nativeSession`.
 pub const ADMIN_SOCKET_TABLE: NativeTable = 27;
+/// [`LocalBuildRow`]: subjective, in `nativeSubjective`; the node's own.
+pub const LOCAL_BUILD_TABLE: NativeTable = 28;
 
 pub const NATIVE_TABLE_PRIMARY_INDEX: NativeIndex = 0;
 
@@ -1896,6 +1898,9 @@ pub fn run_origin_key(run: u64) -> (NativeTable, NativeIndex, u64) {
 pub fn admin_socket_key(fd: i32) -> (NativeTable, NativeIndex, i32) {
     (ADMIN_SOCKET_TABLE, NATIVE_TABLE_PRIMARY_INDEX, fd)
 }
+pub fn local_build_key() -> KeyPrefixType {
+    (LOCAL_BUILD_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
+}
 
 /// The timer a node wakes a service for (table 19, `nativeSession`).
 #[derive(
@@ -2122,6 +2127,57 @@ impl AdminSocketRow {
     pub const DB: DbId = DbId::NativeSession;
     pub fn key(&self) -> (NativeTable, NativeIndex, i32) {
         admin_socket_key(self.fd)
+    }
+}
+
+/// One node-local package as the node installed it: what it is called,
+/// its version, the sha256 of its file, and the files it put on its
+/// accounts' hosts (account, path).
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct LocalBuildPackage {
+    pub name: String,
+    pub version: String,
+    pub sha256: Checksum256,
+    pub files: Vec<(AccountNumber, String)>,
+}
+
+/// Table 28, `nativeSubjective`: the node-local packages the node itself
+/// installed from its package directory (the database template and what
+/// it depends on), as of its last start. The node's own: it writes the
+/// row in the section that installs, and no service writes it. A package
+/// an administrator installed beside them is not here.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct LocalBuildRow {
+    pub packages: Vec<LocalBuildPackage>,
+}
+
+impl LocalBuildRow {
+    pub const DB: DbId = DbId::NativeSubjective;
+    pub fn key(&self) -> KeyPrefixType {
+        local_build_key()
     }
 }
 

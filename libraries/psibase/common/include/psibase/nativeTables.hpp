@@ -39,6 +39,10 @@ namespace psibase
    static constexpr NativeTableNum deltaCommitTable = 25;  // objective
    static constexpr NativeTableNum deltaAttestTable = 26;  // objective
    static constexpr NativeTableNum adminSocketTable = 27;  // subjective
+   // The node's own record of the node-local packages it installed from
+   // its package directory (rust/psibase native_tables.rs, LocalBuildRow).
+   // No service reads or writes it.
+   static constexpr NativeTableNum localBuildTable = 28;  // subjective
 
    static constexpr uint8_t nativeTablePrimaryIndex = 0;
 
