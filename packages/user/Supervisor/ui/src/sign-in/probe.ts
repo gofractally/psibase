@@ -16,12 +16,14 @@
 // (device.ts ENTERED_AS_CURRENT_USER, which says why that is safe). Why the
 // answer goes to named origins only: "this browser is signed in to the
 // network" is something an app must not learn of a visitor who has not
-// chosen an account for it. That still holds: the answer is posted twice,
-// each time to ONE exact origin, and the browser hands a message to a
-// window only if its origin is the one named.
+// chosen an account for it. That still holds: the answer is posted to ONE
+// exact origin at a time, and the browser hands a message to a window only
+// if its origin is the one named. Where the browser says which page framed
+// this one, only that asker is posted to (./probe-askers.ts).
 import { loadGuestSession, rootHost } from "../guest-session";
 import { DOCK_APP } from "../host/origin";
 import { signedButApart } from "../signed-mark";
+import { askersToAnswer } from "./probe-askers";
 
 const FRONT_PAGE = "www"; // live/home-page.ts HOME_PAGE_APP
 
@@ -56,10 +58,10 @@ const signedIn = (asker: string): boolean => {
     }
 };
 
+const originOf = (asker: string) => `${window.location.protocol}//${asker}.${rootHost()}`;
+
 if (window.parent !== window) {
-    for (const asker of ASKERS)
-        window.parent.postMessage(
-            { type: "PSIBASE_SIGNED_IN", signedIn: signedIn(asker) },
-            `${window.location.protocol}//${asker}.${rootHost()}`,
-        );
+    // (Only the asker that framed this page, where the browser says which that is: ./probe-askers.ts.)
+    for (const asker of askersToAnswer(ASKERS, originOf, window.location.ancestorOrigins as ArrayLike<string> | undefined))
+        window.parent.postMessage({ type: "PSIBASE_SIGNED_IN", signedIn: signedIn(asker) }, originOf(asker));
 }

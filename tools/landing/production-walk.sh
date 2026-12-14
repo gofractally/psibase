@@ -5,14 +5,11 @@
 # <run-dir> must exist and hold node_modules (nothing is installed or fetched here).
 #
 # WHAT HAS AND HAS NOT BEEN SHOWN (2026-12-14, on a Mac):
-# - The whole walk, on a chain made by Create on a node with no test flag: part 1's 16 steps, then part 2's 18 (a
-#   person, the terminal). Each fault of production-walk-person-faults.mjs and production-walk-terminal-faults.mjs,
-#   on a chain of its own, fails the run where its line says.
-# - Three things had to be supplied from outside the tree for that, and are not this script's doing:
-#   CHROME (part 1's browser is given no way to trust a CA that is in no keychain: a wrapper told it the node's
-#   certificate); <build-dir>/rust/release/psibase reaching the node (on a Mac that command trusts only a
-#   keychain's CAs); and <build-dir>/rust/release/clpsi with vault.wasm beside it (rust/clpsi/dev-build.sh makes
-#   them; the tree's build does not put them there, and without them the hand-off names no terminal client).
+# - The whole walk, on a chain made by Create on a node with no test flag: part 1's 17 steps, then part 2's 18 (a
+#   person, the terminal), with nothing supplied from outside the tree: part 1's browser and the psibase command
+#   trust the CA in PSIBASE_CA, and the tree's build puts clpsi and vault.wasm in <build-dir>/rust/release.
+# - Each fault of production-walk-person-faults.mjs and production-walk-terminal-faults.mjs, on a chain of its own,
+#   failed the run where its line says; that was shown when part 1 had 16 steps and has not been run again since.
 # - NOT SHOWN: sign-up by a real provider (GitHub: the development provider stands for it); a real passkey device.
 # - Part 2 (C), the host's key on a real vault (rotation, the relay's secret), IS NOT WRITTEN: its steps are in the
 #   notes of production-walk.mjs. Pushes that need the producer's account have no implementation

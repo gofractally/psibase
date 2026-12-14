@@ -2,6 +2,7 @@
 // frame did. Run from a directory that holds node_modules/playwright-core.
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=<ca.pem> node <script>.mjs <port>
 import fs from "node:fs";
+import https from "node:https";
 import os from "node:os";
 import path from "node:path";
 import tls from "node:tls";
@@ -18,6 +19,30 @@ export const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`
 export const originOf = (app) => `https://${app}.${root}`;
 export const WWW = originOf("www");
 export const HOME = originOf("home");
+/**
+ * WHETHER THIS NODE MAKES NEW ACCOUNTS, as its sign-up service says to anybody (`x-signup`'s `/status`): a node whose
+ * operator has not opened sign-up there (one that joined a network, say) does not, and a walk that needs a new
+ * account cannot be walked on it. `{ open, providers, ... }`; `creates`: plainly open, with a way offered.
+ */
+export const signUpStatus = () =>
+    new Promise((resolve, reject) => {
+        const name = process.env.PSIBASE_HOST ?? "psibase.localhost";
+        const ca = process.env.PSIBASE_CA ? fs.readFileSync(path.join(process.env.PSIBASE_CA, "ca.pem")) : undefined;
+        https
+            .get({ host: "127.0.0.1", port: Number(port), servername: `x-signup.${name}`, path: "/status", ca, headers: { Host: `x-signup.${root}`, Accept: "application/json" } }, (reply) => {
+                let text = "";
+                reply.on("data", (chunk) => (text += chunk));
+                reply.on("end", () => {
+                    try {
+                        const status = JSON.parse(text);
+                        resolve({ ...status, creates: status.open === true && Array.isArray(status.providers) && status.providers.length > 0 });
+                    } catch {
+                        reject(new Error(`the sign-up service's /status answered ${reply.statusCode}: ${text.slice(0, 200)}`));
+                    }
+                });
+            })
+            .on("error", (e) => reject(new Error(`the sign-up service's /status could not be asked: ${e.message}`)));
+    });
 export const shots = process.env.SHOTS ?? "/tmp/home-dock/shots";
 fs.mkdirSync(shots, { recursive: true });
 const exe =
@@ -223,6 +248,11 @@ export const carryOn = async (p, name, until, ms = 90000, to) => {
             switched++;
             did.push(`pressed "Switch to ${name}"`);
             await page.waitForTimeout(600);
+        } else if (sup && !started && (await visible('#view-welcome:not([hidden]) #start-new[data-state="closed"] #start-said'))) {
+            // THIS NODE MAKES NO NEW ACCOUNT, and its sign-in page says so: there is no "Create an account" to wait
+            // for. The round ends here, with the page's own words (a walk that holds them: visitor.mjs).
+            const words = (await page.locator("#start-said").innerText()).trim();
+            throw Object.assign(new Error(`sign-up is closed on this node; its sign-in page says: "${words}"`), { signUpClosed: true, words });
         } else if (!started && !signup && (await visible("#view-welcome:not([hidden]) #start-providers button"))) {
             await page.click("#start-providers button >> nth=0");
             started = true;

@@ -11,6 +11,7 @@
 // handle for what a passkey unlocked and asks the vault for public keys
 // and signatures (passkey.ts), and is handed one private key, the
 // account's active key, for the supervisor's key store.
+import { type SignupProvider, type StatusAnswer, answerOf, newHereOf } from "./new-here";
 import { noteRelogin, noteTakeover, takeRelogin, takeTakeover } from "./switch-sent";
 import { settleArrivals } from "../arrived-list";
 import { dropHostSession } from "../host/sign-out";
@@ -306,25 +307,21 @@ const labelButtonForName = async (delay = 0) => {
 
 // ------------------------------------------------- "New here?": signing up
 
-interface SignupProvider {
-    name: string;
-    label: string;
-}
-
-let providersAsked: Promise<SignupProvider[]> | undefined;
-/** The sign-in providers a first account can be made with; none if the network is not making accounts. */
-const signupProviders = () =>
-    (providersAsked ??= fetch(`${siblingOrigin("x-signup")}/status`)
-        .then((res) => (res.ok ? res.json() : { open: false, providers: [] }))
-        // (How a new account is made is the sign-up service's own, on its own pages: one way there, whatever it offers.)
-        .then((status: { open?: boolean; providers?: SignupProvider[] }) => ({ ...status, providers: status.providers?.length ? [{ name: "new", label: "Create an account" }] : [] }))
-        .then((status: { open?: boolean; providers?: SignupProvider[] }) =>
-            status.open ? (status.providers ?? []) : [],
-        )
-        .catch(() => {
-            providersAsked = undefined;
-            return [];
-        }));
+/** This node's sign-up service, by the name its own page gives itself. */
+const signupHost = new URL(siblingOrigin("x-signup")).hostname;
+/** What the sign-up service answered at `/status` (new-here.ts); undefined: not answered yet. */
+let signupAnswer: StatusAnswer | undefined;
+let signupAsked: Promise<StatusAnswer> | undefined;
+const askSignup = () =>
+    (signupAsked ??= answerOf(fetch(`${siblingOrigin("x-signup")}/status`)).then((answer) => {
+        signupAnswer = answer;
+        return answer;
+    }));
+/** The ways a first account can be made here; none where this host is not making accounts, or could not be asked. */
+const signupProviders = async (): Promise<SignupProvider[]> => {
+    const shown = newHereOf(await askSignup(), signupHost, rootName);
+    return shown.is === "offered" ? shown.providers : [];
+};
 
 // The development provider keeps its own label; it is no identity check.
 const providerButtonLabel = (provider: SignupProvider) => provider.label;
@@ -359,29 +356,53 @@ const startSignup = async (_provider: SignupProvider, _beside: boolean) => {
     return new Promise<void>(() => undefined);
 };
 
-/** The buttons under "New here?": one per provider. */
-const renderProviders = async () => {
+/**
+ * Under "New here?" (new-here.ts): the way to make an account, where this node's sign-up service is making them; its
+ * own sentence where it is not; that it could not be asked, with a way to ask again; and nothing until it answered.
+ */
+const renderProviders = () => {
     const section = $("start-new");
     const list = $("start-providers");
+    const said = $("start-said");
+    const again = $("start-again");
     // (Nor on "Log in to another account": that screen makes no account.)
-    const providers = logInScreen ? [] : await signupProviders();
-    list.textContent = "";
-    for (const provider of providers) {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "si-btn si-provider";
-        button.dataset.provider = provider.name;
-        button.textContent = providerButtonLabel(provider);
-        button.addEventListener("click", () => {
-            setNotice();
-            void startSignup(provider, false).catch((e) => {
-                renderWelcome();
-                setNotice(describeFailure(e));
+    if (logInScreen) return void (section.hidden = true);
+    const draw = () => {
+        const shown = newHereOf(signupAnswer, signupHost, rootName);
+        section.dataset.state = shown.is;
+        section.hidden = shown.is === "asking";
+        list.textContent = "";
+        said.textContent = shown.is === "closed" || shown.is === "unasked" ? shown.words : "";
+        said.hidden = said.textContent === "";
+        // (The press that asks again is not among the ways to make an account: it has a place of its own.)
+        again.textContent = "";
+        const press = (to: HTMLElement, label: string, name: string, act: () => void) => {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "si-btn si-provider";
+            button.dataset.provider = name;
+            button.textContent = label;
+            button.addEventListener("click", act);
+            to.append(button);
+        };
+        if (shown.is === "offered")
+            for (const provider of shown.providers)
+                press(list, providerButtonLabel(provider), provider.name, () => {
+                    setNotice();
+                    void startSignup(provider, false).catch((e) => {
+                        renderWelcome();
+                        setNotice(describeFailure(e));
+                    });
+                });
+        if (shown.is === "unasked")
+            press(again, shown.again, "again", () => {
+                signupAnswer = undefined;
+                signupAsked = undefined;
+                renderProviders();
             });
-        });
-        list.append(button);
-    }
-    section.hidden = providers.length === 0;
+    };
+    draw();
+    if (signupAnswer === undefined) void askSignup().then(draw);
 };
 
 const renderWelcome = () => {
@@ -393,7 +414,7 @@ const renderWelcome = () => {
     const greeting = holder.displayName ?? holder.name;
     $("headline").textContent = greeting ? `Welcome back, ${greeting}` : "Log in";
     $("lede").textContent = "Enter your username, and your passkey signs you in.";
-    void renderProviders();
+    renderProviders();
     const name = $<HTMLInputElement>("start-name");
     if (!logInScreen && !name.value && holder.name) name.value = holder.name;
     setButton(LOG_IN);

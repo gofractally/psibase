@@ -1108,7 +1108,10 @@
                          visitor is one person; the username and its passkey come after. -->
                     <div id="start-new" class="si-new" hidden>
                         <p class="si-label">New here?</p>
+                        <!-- Where this host is not making accounts, or could not be asked: said, not hidden (src/sign-in/new-here.ts). -->
+                        <p id="start-said" class="si-below" role="status" hidden></p>
                         <div id="start-providers" class="si-stack"></div>
+                        <div id="start-again" class="si-stack"></div>
                     </div>
 
                     <ul class="si-points">

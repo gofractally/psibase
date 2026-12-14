@@ -36,7 +36,7 @@
 //
 // Run from a directory that holds lib.mjs and node_modules/playwright-core. Headless Chromium only. It changes
 // nothing of the chain but the one account it makes.
-import { HOME, T, browser, carryOn, check, done, originOf, person, rand, root, shots, step } from "./lib.mjs";
+import { HOME, T, browser, carryOn, check, done, originOf, person, rand, root, shots, signUpStatus, step } from "./lib.mjs";
 
 const A = `vi${rand()}`;
 const PUBLIC_APP = process.env.PUBLIC_APP ?? "appstore";
@@ -342,6 +342,55 @@ await step(p, `THE BAR'S CALL, WITH A PUBLIC APP IN FRONT, wide and narrow, ligh
     check(at.searchParams.get("app") === "home" && at.searchParams.get("path") === `/@${PUBLIC_APP}${PUBLIC_PAGE}`, `the sign-in page was opened at ${page.url()}`);
     return `the call's boxes: ${Object.entries(callLooks).map(([n, c]) => `${n} ${c.height}px, ${c.right}px from the right`).join("; ")}; the press led to ${at.host}${at.pathname}?app=${at.searchParams.get("app")}&path=${at.searchParams.get("path")}`;
 });
+
+// WHETHER THIS NODE MAKES NEW ACCOUNTS is its sign-up service's word (`/status`). Where it does not, the rest of this
+// walk (which needs a new account) cannot be walked here; what a visitor is told instead is held, and the walk ends.
+const signUp = await signUpStatus();
+
+await step(p, `THE SIGN-UP SERVICE CANNOT BE ASKED (its answer is cut, in a tab beside this one): the sign-in page says that it could not be asked and offers to try again; it does NOT say that this host gives no invitations, and offers no "Create an account"; asked again once the service answers, it shows what the service says (${signUp.creates ? "the way to create an account" : "that this host gives no invitations"})`, async () => {
+    const cut = (route) => route.abort("connectionrefused");
+    const tab = await context.newPage();
+    // (Cut for that tab alone: the visitor's own tab is at the sign-in page too, and is asked nothing of this.)
+    await tab.route(/x-signup\.[^/]+\/status/, cut);
+    try {
+        await tab.goto(`${originOf("supervisor")}/sign-in.html`);
+        const block = tab.locator("#view-welcome:not([hidden]) #start-new");
+        await tab.waitForFunction(() => document.getElementById("start-new")?.dataset.state === "unasked", null, { timeout: T });
+        const words = (await tab.locator("#start-said").innerText()).trim();
+        check(await block.isVisible(), "the page does not show its words");
+        check(/could not be asked/.test(words) && !/invitation/.test(words), `with no answer the page says: "${words}"`);
+        check((await tab.locator("#start-providers button").count()) === 0, "with no answer the page offers a way to create an account");
+        const again = tab.locator("#start-again button");
+        check((await again.count()) === 1 && (await again.innerText()).trim() === "Try again", `the page's press to ask again: ${await again.allInnerTexts()}`);
+        await tab.unroute(/x-signup\.[^/]+\/status/, cut);
+        await again.click();
+        const want = signUp.creates ? "offered" : "closed";
+        await tab.waitForFunction((state) => document.getElementById("start-new")?.dataset.state === state, want, { timeout: T }).catch(() => undefined);
+        const now = await tab.evaluate(() => ({ state: document.getElementById("start-new").dataset.state, said: document.getElementById("start-said").textContent, ways: [...document.querySelectorAll("#start-providers button")].map((b) => b.textContent), again: document.querySelectorAll("#start-again button").length }));
+        check(now.state === want && now.again === 0 && (signUp.creates ? now.ways.join() === "Create an account" && now.said === "" : now.ways.length === 0 && /is not giving invitations/.test(now.said)), `asked again, the page has ${JSON.stringify(now)}`);
+        return `"${words}"; asked again: ${now.state}`;
+    } finally {
+        await tab.close();
+    }
+});
+if (!signUp.creates) {
+    await step(p, `SIGN-UP IS CLOSED ON THIS NODE (its sign-up service says ${JSON.stringify({ open: signUp.open, providers: signUp.providers })}): the bar's call led to the sign-in page, which SAYS that new accounts are made by invitation and that this host gives none, offers no button to make one, and still has its Log in form; nobody was signed up`, async () => {
+        const stopped = await carryOn(p, A, async () => false, 60000).then(
+            () => undefined,
+            (e) => e,
+        );
+        check(stopped?.signUpClosed === true, `the round did not end at the page's sentence: ${stopped?.message}`);
+        const host = `x-signup.${root.split(":")[0]}`;
+        check(stopped.words === `New accounts on ${root.split(":")[0]} are made by invitation, and ${host} is not giving invitations. If you have an account, log in. If you do not, ask someone who has one to invite you.`, `the sign-in page says: "${stopped.words}"`);
+        check(new URL(page.url()).host === `supervisor.${root}`, `the tab is at ${page.url().slice(0, 100)}`);
+        check((await page.locator("#start-providers button").count()) === 0 && (await page.locator("#start-again button").count()) === 0, "the page offers a press under its sentence");
+        check(await page.locator("#view-welcome:not([hidden]) #start-name").isVisible(), "the page has no Log in form");
+        await shot("6-sign-up-closed");
+        return `"${stopped.words}"`;
+    });
+    console.log("\nSIGN-UP IS CLOSED ON THIS NODE: the steps that need a new account (the account's menu, signing out and in, a slow line, a network that does not answer) were NOT RUN here.");
+    await done();
+}
 
 await step(p, `SIGNED UP FROM THERE (${A}): the same spot is now the ACCOUNT'S MENU: it names @${A}, a press opens the account's panel; in each of the four looks it ends where the call ended`, async () => {
     p.arrived = undefined;
