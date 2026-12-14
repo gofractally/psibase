@@ -28,6 +28,20 @@
 # A set without AuthAny (ProdDefault, PrivDefault) needs it: without a key
 # the boot puts `prod` on auth-any.
 #
+# A chain with BOOT_KEY ALWAYS HAS A BLOCK-SIGNING KEY TOO, and there is no
+# way to ask for one without: a key of its own is made for the run in
+# <chain-dir>/block.key (readable by its owner only; it goes when the chain
+# directory is removed), the node is started holding it (`--key`), and the
+# chain is booted with it as the producer's block-signing key (`psibase boot
+# --block-key`). It is never BOOT_KEY: that one is the ACCOUNT `prod`'s, and
+# a block key signs blocks and nothing of an account's. What is sent as an
+# account whose authority is the producers' (`root`, and the services'
+# accounts that `root` owns: `psibase create` sends as `root`) is signed with
+# the block key; this script does so, and prints the file's path (`block key:`)
+# for what is run against the chain afterwards (BOOT_BLOCK_KEY of the e2e
+# scripts, which find <chain-dir>/block.key by themselves).
+# Without BOOT_KEY nothing signs, as before: that form is for tests.
+#
 # Extra psinode options go in PSINODE_ARGS, e.g. PSINODE_ARGS="--http-timeout 120"
 # (the mobile profile needs it: see README.md).
 #
@@ -107,7 +121,19 @@ mkdir -p "$DIR"
 # It is printed at the end with the admin page's address; it is good once.
 : "${PSIBASE_ADMIN_ENROLL_PASSWORD:=$(python3 -c "import secrets;print('-'.join(secrets.token_hex(3) for _ in range(4)))")}"
 export PSIBASE_ADMIN_ENROLL_PASSWORD
-nohup "$NODE" "$DIR" --producer prod --host $HOST \
+# With BOOT_KEY, the block-signing key: made here, for this chain only, and
+# held by the node from its start. (The node takes it as the string, on its
+# command line: `--key`. A key of a chain that is thrown away.)
+BLOCK_KEY=
+NODE_KEY_ARGS=()
+if [ -n "${BOOT_KEY:-}" ]; then
+    [ -f "$BOOT_KEY" ] || { echo "no key file at $BOOT_KEY" >&2; exit 1; }
+    BLOCK_KEY=$DIR/block.key
+    ./rust/release/psibase key generate -o "$BLOCK_KEY" > /dev/null 2>&1 || { echo "could not make a block-signing key at $BLOCK_KEY" >&2; exit 1; }
+    chmod 600 "$BLOCK_KEY"
+    NODE_KEY_ARGS=(--key "$(cat "$BLOCK_KEY")")
+fi
+nohup "$NODE" "$DIR" --producer prod ${NODE_KEY_ARGS[@]+"${NODE_KEY_ARGS[@]}"} --host $HOST \
     --listen "https://127.0.0.1:$PORT" --listen "$DIR/socket" \
     --tls-cert "$CERT" --tls-key "$KEY" ${PSINODE_ARGS:-} > "$DIR/node.log" 2>&1 &
 PID=$!
@@ -122,9 +148,10 @@ SRC="--package-source share/psibase/packages"
 SIGN=()
 BOOT_KEY_ARGS=()
 if [ -n "${BOOT_KEY:-}" ]; then
-    [ -f "$BOOT_KEY" ] || { echo "no key file at $BOOT_KEY" >&2; kill $PID; exit 1; }
-    SIGN=(--sign "$BOOT_KEY")
-    BOOT_KEY_ARGS=(-k "$BOOT_KEY")
+    # `prod` signs with BOOT_KEY; `root` (as which `psibase create` sends)
+    # is the producers', who sign with the block key.
+    SIGN=(--sign "$BOOT_KEY" --sign "$BLOCK_KEY")
+    BOOT_KEY_ARGS=(-k "$BOOT_KEY" --block-key "$BLOCK_KEY")
 fi
 P boot $API -p prod ${BOOT_KEY_ARGS[@]+"${BOOT_KEY_ARGS[@]}"} $SRC ${BOOT_PACKAGES:-DevDefault} > "$DIR/boot.log" 2>&1 || { echo "boot failed; see $DIR/boot.log" >&2; kill $PID; exit 1; }
 sleep 5
@@ -151,6 +178,7 @@ A -X PUT "http://x-http.$HOST/identity_gate" -H "Content-Type: application/json"
 # (Anyone may ask this one: it is asked as a visitor would, through the port.)
 echo "signup status: $(curl -sS $R "https://x-signup.$HOST:$PORT/status")"
 echo "chain: $DIR"
+[ -z "$BLOCK_KEY" ] || echo "block key: $BLOCK_KEY"
 echo "pid:   $PID"
 echo "node:  $NODE"
 echo "url:   https://$HOST:$PORT"
