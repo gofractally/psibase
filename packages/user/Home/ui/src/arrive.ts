@@ -44,8 +44,15 @@ export const isOwn = (app: string): boolean => app === STORE_APP || app === KEYS
  * role's while in a role, as the accounts service says it). That last is where the account's own "Sign-in &
  * security" page lives; it is in no list and named nowhere in the dock. ONLY THAT ONE: not another account's auth
  * service, and not known until the accounts service has answered for THIS account.
+ *
+ * AND THE AUTH SERVICE OF EVERY ACCOUNT ON THE STACK IN USE, the person's own included (`stackAuth`: as the
+ * supervisor's frame read them FROM THE CHAIN when it confirmed the stack). Each is asked in turn when something is
+ * sent in a role (its ask page, its plugin), and each has its account's page. The chain names an account's auth
+ * service, and the chain is the authority: whether the store lists it, or the person has it in their list, is not
+ * asked. Still not: the auth service of an account that is not on the stack.
  */
-export const mayFrame = (app: { app: string; inDock: boolean; sessionAuth?: string | undefined }): boolean => app.inDock || isOwn(app.app) || (!!app.sessionAuth && app.app === app.sessionAuth);
+export const mayFrame = (app: { app: string; inDock: boolean; sessionAuth?: string | undefined; stackAuth?: readonly string[] }): boolean =>
+    app.inDock || isOwn(app.app) || (!!app.sessionAuth && app.app === app.sessionAuth) || !!app.stackAuth?.includes(app.app);
 
 /**
  * WHETHER AN APP'S FRAME WAITS FOR THE STORE'S ANSWER (main.ts `show`). On a visit after the first the dock draws its

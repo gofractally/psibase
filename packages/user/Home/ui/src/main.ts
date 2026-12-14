@@ -154,7 +154,8 @@ const inDock = (app: string) => apps.some((a) => a.app === app);
  * (arrive.ts `mayFrame`; README, decision 45). An app the store lists that the account has not installed is never
  * framed: its page in the store is shown instead (`show`, "carried").
  */
-const mayShow = (app: string) => mayFrame({ app, inDock: inDock(app), sessionAuth: sessionAuth?.service });
+// (`stackAuth`: the auth services of the stack in use, once the frame has confirmed it: `roleAuth`, below.)
+const mayShow = (app: string) => mayFrame({ app, inDock: inDock(app), sessionAuth: sessionAuth?.service, stackAuth: roleConfirmed && rolePath.length ? roleAuth : [] });
 /**
  * THE AUTH SERVICE OF THE ACCOUNT IN USE (the person's; the role's while in a role), as the accounts service said
  * it for THAT account: the one app the dock frames that is in nobody's list (arrive.ts `mayFrame`). It is where the
