@@ -1035,7 +1035,7 @@ def x10_history(alice, bob, market, base, quote):
 
 def main():
     resume = sys.argv[sys.argv.index('--from') + 1] if '--from' in sys.argv else ''
-    for path in (wt.CLPSI, PSI, DEV + '/client/client-plugin.wasm', DEV + '/cli/cli.wasm', wt.NODE + '/psinode'):
+    for path in (wt.CLPSI, PSI, DEV + '/client/client-plugin.wasm', DEV + '/cli/cli.wasm', os.environ.get('PSINODE_BIN') or wt.NODE + '/psinode'):
         if not os.path.exists(path):
             sys.exit('missing: ' + path)
     state = wt.CHAIN + '-state.json'

@@ -1,7 +1,7 @@
 #!/bin/bash
 # The terminal client's live drivers, whole, as one landing check:
 #
-#   rust/clpsi/tests/wallet_test.py         the wallet and the client, phase by phase
+#   rust/clpsi/tests/wallet_test.py --tcp   the wallet and the client, phase by phase
 #   rust/clpsi/tests/pty_test.py            the interactive terminal in a pseudo-terminal
 #   rust/clpsi/tests/exchange_test.py       the exchange's plugin and view
 #   rust/clpsi/tests/landing_many_apps.py   the landing page with more than nine apps
@@ -15,10 +15,13 @@
 # once, because nothing ran them.
 #
 # <tools-dir>    what a chain is booted from: rust/release/psibase,
-#                share/psibase/packages and the Rust node, as `psinode-rs`,
-#                as `psinode` (a copied tool set), or where a build directory
-#                has it (rust/rust-node-target/release/psinode-rs).
-#                PSINODE_BIN names another node.
+#                share/psibase/packages and the Rust node, as `psinode-rs`
+#                there or where a build directory has it
+#                (rust/rust-node-target/release/psinode-rs). PSINODE_BIN
+#                names another. It is started as a TEST NODE
+#                (--insecure-test-mode, its vault unlocked with no passkey:
+#                tools/page-load/boot-chain.sh does it), which only the
+#                Rust node is.
 # <scratch-dir>  an existing directory UNDER A TEMPORARY DIRECTORY (/tmp,
 #                /var/tmp, $TMPDIR): the drivers start a vault only for a home
 #                there. Everything this script writes is in
@@ -29,9 +32,12 @@
 # [port]         the first of four ports, one a chain (default 8760).
 #
 # Environment:
-#   PSIBASE_HOST, PSIBASE_CA   the chains' host name (a name under .localhost)
-#                              and the developer CA, as tools/page-load/boot-chain.sh
-#                              takes them (its defaults if not set)
+#   PSIBASE_HOST   the chains' host name, a name under .localhost
+#                  [psibase.localhost]
+#   PSIBASE_CA     the directory of the certificate authority that signs it
+#                  (ca.pem, ca.key), as tools/page-load/boot-chain.sh takes
+#                  it. MUST BE GIVEN: this script has no default for it, so
+#                  that no run reaches for one in somebody's home.
 #   CLPSI_TARGET               where cargo builds clpsi and the modules
 #                              [<scratch-dir>/clpsi-drivers/target: a cold build]
 #   CLPSI_DRIVERS              the drivers to run, by name, in the order above
@@ -88,16 +94,18 @@ WORK="$SCRATCH/clpsi-drivers"
 PSIBASE="$TOOLS/rust/release/psibase"
 [ -x "$PSIBASE" ] && [ -d "$TOOLS/share/psibase/packages" ] || { echo "no rust/release/psibase or no share/psibase/packages in $TOOLS" >&2; exit 2; }
 if [ -z "${PSINODE_BIN:-}" ]; then
-    for node in "$TOOLS/psinode-rs" "$TOOLS/rust/rust-node-target/release/psinode-rs" "$TOOLS/psinode"; do
+    for node in "$TOOLS/psinode-rs" "$TOOLS/rust/rust-node-target/release/psinode-rs"; do
         if [ -x "$node" ]; then PSINODE_BIN=$node; break; fi
     done
 fi
-[ -n "${PSINODE_BIN:-}" ] && [ -x "$PSINODE_BIN" ] || { echo "no node in $TOOLS (psinode-rs, rust/rust-node-target/release/psinode-rs or psinode) and PSINODE_BIN names none" >&2; exit 2; }
+[ -n "${PSINODE_BIN:-}" ] && [ -x "$PSINODE_BIN" ] || { echo "no node in $TOOLS (psinode-rs or rust/rust-node-target/release/psinode-rs) and PSINODE_BIN names none" >&2; exit 2; }
 export PSINODE_BIN
 export PSINODE_RS_PREFIX=${PSINODE_RS_PREFIX:-$TOOLS}
 HOST=${PSIBASE_HOST:-psibase.localhost}
 case "$HOST" in *.localhost) ;; *) echo "PSIBASE_HOST is $HOST: a name under .localhost is needed" >&2; exit 2;; esac
 export PSIBASE_HOST=$HOST
+[ -n "${PSIBASE_CA:-}" ] && [ -f "$PSIBASE_CA/ca.pem" ] || { echo "PSIBASE_CA is not set or has no ca.pem: name the directory of the certificate authority the chains are booted with (there is no default)" >&2; exit 2; }
+export PSIBASE_CA
 
 DRIVERS_DIR=${CLPSI_DRIVERS_DIR:-$TREE/rust/clpsi/tests}
 DRIVERS=${CLPSI_DRIVERS:-wallet_test pty_test exchange_test landing_many_apps}
@@ -139,9 +147,9 @@ said() {  # said <name> <status of the driver>: its line of the summary
     fi
 }
 
-own_chain() {  # own_chain <name> <port> <chain>: a driver that boots its chain itself
-    echo "run:     $1.py (chain $WORK/$3, port $2), log $WORK/logs/$1.log"
-    CLPSI_PORT=$2 CLPSI_CHAIN="$WORK/$3" python3 -u "$DRIVERS_DIR/$1.py" > "$WORK/logs/$1.log" 2>&1
+own_chain() {  # own_chain <name> <port> <chain> [option]: a driver that boots its chain itself
+    echo "run:     $1.py ${4:-} (chain $WORK/$3, port $2), log $WORK/logs/$1.log"
+    CLPSI_PORT=$2 CLPSI_CHAIN="$WORK/$3" python3 -u "$DRIVERS_DIR/$1.py" ${4:-} > "$WORK/logs/$1.log" 2>&1
     said "$1" $?
 }
 
@@ -182,7 +190,8 @@ for name in wallet_test pty_test exchange_test landing_many_apps; do
     case " $DRIVERS " in
         *" $name "*)
             case "$name" in
-                wallet_test) own_chain "$name" $((PORT + offset)) w;;
+                # (--tcp: also over https on the chain's port, with the certificate authority of PSIBASE_CA.)
+                wallet_test) own_chain "$name" $((PORT + offset)) w --tcp;;
                 pty_test) own_chain "$name" $((PORT + offset)) p;;
                 exchange_test) own_chain "$name" $((PORT + offset)) x;;
                 landing_many_apps) many_apps $((PORT + offset));;
