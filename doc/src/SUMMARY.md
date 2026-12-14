@@ -112,7 +112,6 @@
   - [x-admin](default-apps/x-admin.md)
     - [HTTP Endpoints](default-apps/x-admin/http-endpoints.md)
     - [Service](default-apps/x-admin/service.md)
-  - [x-basic](default-apps/x-basic.md)
   - [x-http](default-apps/x-http.md)
   - [x-peers](default-apps/x-peers.md)
 

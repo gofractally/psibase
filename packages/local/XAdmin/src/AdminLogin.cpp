@@ -81,6 +81,8 @@ namespace LocalService::AdminLogin
       constexpr std::size_t   vaultPoint        = 65;
       constexpr std::size_t   vaultNonce        = 32;
       constexpr std::size_t   maxVaultBody      = 2048;
+      constexpr std::size_t   maxVaultLabel     = 64;
+      constexpr std::size_t   maxVaultSecret    = 1024;
       // The name the one admin passkey is enrolled under (enrollBegin)
       constexpr std::string_view adminName      = "admin";
       constexpr std::size_t   maxPasswordBody   = 1024;
@@ -1402,6 +1404,81 @@ namespace LocalService::AdminLogin
             return fail(HttpStatus::forbidden, *reply.error);
          return vaultView(req);
       }
+
+      // POST /vault/set-secret, /vault/remove-secret, /vault/prepare and
+      // /vault/activate: what an admin does to ONE name in the vault
+      // (VAULT.md, sections 6 and 7). The body is {"label", "touch":
+      // {"nonce", "box"}} and, for set-secret, "value": the secret as it
+      // was typed. Nothing else. The value goes to the vault and nowhere
+      // else: it is not kept, not logged and not in any reply (the view
+      // that is answered lists the labels of the secrets, never a value).
+      //
+      // `acting` is the session's passkey. On a test node
+      // (--insecure-test-mode) there is none and the vault asks for no
+      // touch: there the body has no "touch" and the request is the
+      // socket's.
+      HttpReply vaultLabelled(const HttpRequest&                      req,
+                              std::string_view                        method,
+                              const std::optional<std::vector<char>>& acting)
+      {
+         const bool takesValue = method == "set-secret";
+         const auto shape      = std::string{"Expected {\"label\""} +
+                                 (takesValue ? ", \"value\"" : "") +
+                                 (acting ? ", \"touch\": {\"nonce\", \"box\"}" : "") +
+                                 "} and nothing else";
+         auto             bad = [&] { return fail(HttpStatus::badRequest, shape); };
+         psio::json_value body;
+         if (req.body.size() > maxVaultBody || !parse(req.body, body))
+            return bad();
+         const auto* members = body.as_object();
+         const auto* label   = body.find("label");
+         const auto* value   = body.find("value");
+         const auto* touch   = body.find("touch");
+         if (!members || members->size() != 1u + (takesValue ? 1 : 0) + (acting ? 1 : 0) ||
+             !label || !label->as_string() || (takesValue != (value != nullptr)) ||
+             (value && !value->as_string()) || (acting.has_value() != (touch != nullptr)))
+            return bad();
+         const auto& name = *label->as_string();
+         if (name.empty() || name.size() > maxVaultLabel)
+            return fail(HttpStatus::badRequest,
+                        "label is the name in the vault, <owner>.<name>, such as x-signup.github");
+         if (value && (value->as_string()->empty() || value->as_string()->size() > maxVaultSecret))
+            return fail(HttpStatus::badRequest,
+                        "value is the secret, 1 to 1024 bytes (to take one away, remove it)");
+
+         NodeVault::Request request{.method = std::string{method}};
+         if (acting)
+         {
+            if (!touch->as_object() || touch->as_object()->size() != 2)
+               return bad();
+            const auto* nonceText = touch->find("nonce");
+            const auto* boxText   = touch->find("box");
+            if (!nonceText || !nonceText->as_string() || !boxText || !boxText->as_string())
+               return bad();
+            auto nonce = decode(*nonceText->as_string(), vaultNonce);
+            auto box   = decode(*boxText->as_string(), maxBox);
+            if (!nonce || nonce->size() != vaultNonce || !box)
+               return fail(HttpStatus::badRequest, "The touch is not base64url or is too long");
+            // x-admin's own wall, before the vault's
+            std::string error;
+            auto        state = vaultState(error);
+            if (!state)
+               return fail(HttpStatus::serviceUnavailable, error);
+            if (standing(*state, hexOf(std::span<const char>{*acting})) != "sealed")
+               return fail(HttpStatus::forbidden,
+                           "This session's passkey does not unlock the node's vault, so it cannot "
+                           "change what is in it");
+            request = touched(method, *acting, bytesFrom(*nonce), bytesFrom(*box));
+         }
+         request.name = name;
+         if (value)
+            request.bytes.assign(value->as_string()->begin(), value->as_string()->end());
+         auto reply = vaultCall(request);
+         // The vault's own words
+         if (reply.error)
+            return fail(HttpStatus::forbidden, *reply.error);
+         return vaultView(req);
+      }
    }  // namespace
 
    std::optional<std::pair<LogMessage::Severity, std::string>> onStart(bool reset)
@@ -1577,15 +1654,17 @@ namespace LocalService::AdminLogin
           "The password is spent by that.\n"
           "After that the node starts without the variable: the passkey is kept. To replace "
           "it, start the node once with " + option + " and a new one-time password.\n"
-          "A node that listens only on a UNIX socket needs neither: the socket is its "
-          "administrator.";
+          "A test node (--insecure-test-mode, on this machine only) needs neither: its UNIX "
+          "socket is its administrator. On no other node is a connection an admin's by where "
+          "it comes from.";
       return message;
    }
 
-   bool inUse()
+   bool development()
    {
-      return getEnv(passwordVariable).has_value() ||
-             XAdmin{}.open<AdminPasskeyTable>().get({}).has_value();
+      std::string error;
+      auto        state = vaultState(error);
+      return state && inDevelopment(*state);
    }
 
    bool authorizes(const HttpRequest& req)
@@ -1703,8 +1782,16 @@ namespace LocalService::AdminLogin
    std::optional<HttpReply> serveVault(const HttpRequest& req, const std::function<bool()>& authorized)
    {
       auto path     = req.path();
+      static constexpr std::string_view labelled[] = {"set-secret", "remove-secret", "prepare",
+                                                      "activate"};
+      std::string_view labelledMethod;
+      for (auto method : labelled)
+         if (path.size() == 7 + method.size() && path.starts_with("/vault/") &&
+             path.substr(7) == method)
+            labelledMethod = method;
       bool isAction = path == "/vault/lock" || path == "/vault/challenge" ||
-                      path == "/vault/approve" || path == "/vault/remove-admin";
+                      path == "/vault/approve" || path == "/vault/remove-admin" ||
+                      !labelledMethod.empty();
       if (path != "/vault" && !isAction)
          return fail(HttpStatus::notFound, "No such route");
       if (req.method != (isAction ? "POST" : "GET"))
@@ -1719,10 +1806,18 @@ namespace LocalService::AdminLogin
       // the vault (VAULT.md section 3): everything but reading its state is
       // for a session that a passkey made, from the admin host's own pages.
       auto credential = passkeyOf(req);
+      // A test node (--insecure-test-mode) has no passkey and its vault
+      // asks for no touch (VAULT.md, section 9): there, what is done to a
+      // name in the vault is done for whoever is the node's admin, which
+      // is its socket.
+      if (!credential && !labelledMethod.empty() && development())
+         return vaultLabelled(req, labelledMethod, {});
       if (!credential)
          return fail(HttpStatus::forbidden,
                      "Only a session of an admin passkey, from the admin page, administers the "
                      "node's vault");
+      if (!labelledMethod.empty())
+         return vaultLabelled(req, labelledMethod, credential);
       if (path == "/vault/lock")
       {
          auto reply = vaultCall({.method = "lock"});
