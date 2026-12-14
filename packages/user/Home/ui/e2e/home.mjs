@@ -61,8 +61,24 @@ const HARNESS = "/common/chainid";
 const OTHER = "https://bridge.other-network.example";
 
 await needsNewAccounts("home.mjs");
+/**
+ * PROFILE'S WELCOME PAGE ASKS WHO YOU ARE AND NOTHING ELSE (a name, a picture). It says nothing of the invite that
+ * made the account: nobody it is "From", no amount, no gift or fuel, and no favor. And it did not ask for the invite's
+ * record: no request of this browser went to the invite app by Profile's host (`toInviteByProfiles`, heard from the
+ * walk's start).
+ */
+const toInviteByProfiles = [];
+const hearProfilesAskingInvite = (context) => context.on("request", (r) => void (new URL(r.url()).host === `profiles.${root}` && /^\/proxy\/invite\b/.test(new URL(r.url()).pathname) && toInviteByProfiles.push(r.url())));
+const asksOnlyWhoYouAre = async (frame, when) => {
+    const said = (await frame.locator("body").innerText()).replace(/\s+/g, " ").trim();
+    check((await frame.locator("#from, #from-who, #from-what").count()) === 0, `Profile's welcome page (${when}) has a place for who it is from`);
+    check(!/From @|\b(favor|gift|fuel|invit\w*)\b/i.test(said) && !/\d\s*PSI\b/.test(said), `Profile's welcome page (${when}) speaks of the invite: "${said.slice(0, 200)}"`);
+    check((await frame.locator("#display-name").isVisible()) && (await frame.locator("#choose").isVisible()), `Profile's welcome page (${when}) does not ask for a name and a picture`);
+    check(toInviteByProfiles.length === 0, `Profile's page asked the invite app: ${toInviteByProfiles.slice(0, 3).join(", ")}`);
+};
 const p = await person();
 const { page, context } = p;
+hearProfilesAskingInvite(context);
 const shot = (name) => page.screenshot({ path: `${shots}/${name}.png` }).catch(() => {});
 
 // The asking app's page: the harness, run where the node serves that document at the app's host, top or framed.
@@ -333,7 +349,7 @@ const WELCOME = ["profiles", "contacts", "favor"];
 let inviter = "";
 let invite = "";
 
-await step(p, `${A} signs up and ARRIVES IN THE WELCOME: the sign-up ends in Home at /?welcome=<inviter>&invite=<id>&next=www/; Profile's welcome page is in front and no other frame; it greets ${A} and says who it is from, which is who the invite's record on the chain says paid for ${A}'s account`, async () => {
+await step(p, `${A} signs up and ARRIVES IN THE WELCOME: the sign-up ends in Home at /?welcome=<inviter>&invite=<id>&next=www/; Profile's welcome page is in front and no other frame; it greets ${A}, asks for a name and a picture, and says nothing of the invite (nobody it is from, no amount, no favor); the address's inviter is who the invite's record on the chain says paid for ${A}'s account`, async () => {
     const arrived = new URL(await signUp(p, A));
     // (`next`: where the visitor was going when they chose to sign up, carried through the sign-up: this one started
     // at the network's front page, `www/`. Written with every byte but letters, digits and -._~/ percent-encoded.)
@@ -362,19 +378,18 @@ await step(p, `${A} signs up and ARRIVES IN THE WELCOME: the sign-up ends in Hom
     check(s.address === "/@profiles/", `the dock's address is ${s.address}`);
     check(s.here.endsWith("Profile") && s.me.startsWith(`Your account: ${A}`), `the bar says "${s.here}" and "${s.me}"`);
     const f = await framed(page, "profiles");
-    await f.locator("#from:not([hidden]) #from-who").waitFor({ timeout: 20000 }).catch(() => undefined);
-    check(await f.locator("#from:not([hidden]) #from-who").isVisible(), `Profile's welcome page names nobody it is from: ${(await f.locator("body").innerText()).replace(/\s+/g, " ").slice(0, 160)}`);
+    await f.waitForFunction(() => /,/.test(document.getElementById("title")?.textContent ?? ""), null, { timeout: 20000 }).catch(() => undefined);
     const title = await f.locator("#title").innerText();
-    const from = await f.locator("#from-who").innerText();
     check(title === `Welcome, ${A}`, `the page greets: ${title}`);
-    check(from === `From @${record.inviter}`, `the page says: ${from}; the chain says ${record.inviter} invited ${A}`);
+    // THE PAGE IS FOR A NAME AND A PICTURE: the invite was accepted before it, and what it gave is not said here.
+    await asksOnlyWhoYouAre(f, "after a sign-up through the node");
     check((await f.locator("#skip").innerText()) === "Not now" && (await f.locator("#skip").isVisible()), "the page has no Not now");
     check(await page.evaluate(() => window.__home.oneSupervisor === true), "the dock holds no supervisor");
     // The dock asked for nothing that is not there: no 404 of its own making (it once probed each app for a page).
     const missing = p.log.filter((l) => /\[http 404\].*https:\/\/home\./.test(l));
     check(missing.length === 0, `the dock's page asked for what is not there: ${missing.join(" | ")}`);
     await shot("1-welcome");
-    return `arrived at ${arrived.pathname}${arrived.search}; "${title}", "${from}" (the chain: invite ${invite}, used, paid by ${record.inviter}; which account it made, told to ${A}: "${record.account}"; whether it made ${A}, told to a request with no session: ${record.mine})`;
+    return `arrived at ${arrived.pathname}${arrived.search}; "${title}", and nothing of the invite (the chain: invite ${invite}, used, paid by ${record.inviter}; which account it made, told to ${A}: "${record.account}"; whether it made ${A}, told to a request with no session: ${record.mine})`;
 });
 
 await step(p, `"Not now" on each page of the welcome goes on to the next and takes that page away; after the last the itinerary is OVER: the landing page with ${A}'s apps and no frame, nothing was signed, nothing of it is kept, a reload starts none, and Profile then opens at its own first page`, async () => {
@@ -2020,6 +2035,7 @@ await step(p, `back to ${A}, who comes by the accounts page and NOT from an invi
 const B = `dl${rand()}`;
 await step(p, `somebody else (${B}), in the welcome, opens the Terminal from the bar FIRST: the welcome is over and its page gone, the terminal is ${B}'s; the Wallet opens beside it second, and back at the terminal it is still ${B}'s`, async () => {
     const q = await person();
+    hearProfilesAskingInvite(q.context);
     const tab = q.page;
     await signUp(q, B);
     await tab.waitForFunction(() => window.__home?.welcome?.step?.app === "profiles" && window.__home.frames.includes("profiles"), null, { timeout: T });
@@ -2069,29 +2085,28 @@ await step(p, `somebody else (${B}), in the welcome, opens the Terminal from the
 }, false);
 
 const D = `dn${rand()}`;
-await step(p, `THE THREE WELCOME PAGES name the inviter and what the invite gave, for ${D} (a new account, with Favor in its dock); then AN INVITER'S OWN INVITES, in the Invite app under the dock: ${D} makes an invite, paying on the wallet's own page, and the app lists it as ${D}'s, open, with what it carries, when the dock is loaded anew; and the invite service refuses ${D} the list of ANOTHER inviter's invites (which account an invite made is its inviter's alone to read, gofractally/psibase#2532)`, async () => {
+await step(p, `THE THREE WELCOME PAGES, for ${D}: Profile asks only who they are; Contacts and Favor name the inviter (a new account, with Favor in its dock); then AN INVITER'S OWN INVITES, in the Invite app under the dock: ${D} makes an invite, paying on the wallet's own page, and the app lists it as ${D}'s, open, with what it carries, when the dock is loaded anew; and the invite service refuses ${D} the list of ANOTHER inviter's invites (which account an invite made is its inviter's alone to read, gofractally/psibase#2532)`, async () => {
     const q = await person();
+    hearProfilesAskingInvite(q.context);
     const tab = q.page;
     await signUp(q, D);
-    // ITS WELCOME FIRST, ALL THREE PAGES (Favor is in the dock by now), each of which asks the invite service for
-    // itself whether the invite made THIS account before it names the inviter: Profile says who the account is from
-    // and what the invite gave, in the figures the sign-up service says it gives; Contacts offers the inviter as a
-    // contact; Favor speaks of the inviter's favor.
-    const gives = await (await q.context.request.get(`${originOf("x-signup")}/status`)).json();
-    check(gives.inviter === inviter && gives.fuel && gives.gift && gives.unit, `the sign-up service says it gives: ${JSON.stringify(gives)}`);
+    // ITS WELCOME FIRST, ALL THREE PAGES (Favor is in the dock by now). Profile asks who the account is (a name, a
+    // picture) and says nothing of the invite. Contacts and Favor each ask the invite service for themselves whether
+    // the invite made THIS account before they name the inviter: Contacts offers the inviter as a contact; Favor
+    // speaks of the inviter's favor.
     const pages = [];
     for (const app of WELCOME) {
         await tab.waitForFunction((a) => window.__home.welcome?.step?.app === a && window.__home.active === a && window.__home.frames.includes(a), app, { timeout: T });
         const w = await framed(tab, app);
         await w.locator("#skip").waitFor({ timeout: T });
-        await w.waitForFunction((who) => document.body.innerText.includes(who), `@${inviter}`, { timeout: 20000 }).catch(() => undefined);
+        // (Profile's page names no inviter: it is not waited for there.)
+        if (app !== "profiles") await w.waitForFunction((who) => document.body.innerText.includes(who), `@${inviter}`, { timeout: 20000 }).catch(() => undefined);
         const text = (await w.locator("body").innerText()).replace(/\s+/g, " ").trim();
         pages.push(`${app}: "${text.slice(0, 70)}"`);
         if (app === "profiles") {
             await w.waitForFunction(() => /,/.test(document.getElementById("title")?.textContent ?? ""), null, { timeout: 20000 }).catch(() => undefined);
-            const what = (await w.locator("#from-what").innerText().catch(() => "")).replace(/\s+/g, " ");
-            check((await w.locator("#title").innerText()) === `Welcome, ${D}` && (await w.locator("#from-who").innerText().catch(() => "")) === `From @${inviter}`, `Profile's welcome page says: ${text.slice(0, 200)}`);
-            check(what.includes(`${gives.fuel} ${gives.unit} fuel`) && what.includes(`${gives.gift} ${gives.unit} gift`), `Profile's welcome page says the invite gave "${what}"; the sign-up service gives ${gives.fuel} ${gives.unit} of fuel and ${gives.gift} ${gives.unit} as a gift`);
+            check((await w.locator("#title").innerText()) === `Welcome, ${D}`, `Profile's welcome page says: ${text.slice(0, 200)}`);
+            await asksOnlyWhoYouAre(w, `of ${D}`);
         } else if (app === "contacts") {
             check((await w.locator("#title").innerText()) === `Add @${inviter} as a contact?` && (await w.locator("#about").innerText()).startsWith("They invited you.") && (await w.locator("#add").isVisible()), `Contacts' welcome page says: ${text.slice(0, 200)}`);
         } else {

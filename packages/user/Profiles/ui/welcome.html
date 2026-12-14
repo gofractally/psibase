@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
     Profiles' welcome page:
-    https://profiles.<root>/welcome.html?inviter=<account>
+    https://profiles.<root>/welcome.html
 
     ONE STEP OF A NEW ACCOUNT'S WELCOME. The dock (home.<root>) shows it in
     its stage as the first step of the welcome it leads a new account
@@ -57,11 +57,6 @@
             .big.ghost { min-height: 44px; margin-top: 6px; background: none; color: var(--acc); }
             .big:disabled { opacity: .5; cursor: default; }
             .link { display: inline-grid; place-items: center; min-height: 44px; min-width: 44px; padding: 0 10px; border: 0; background: none; color: var(--acc); cursor: pointer; }
-            .lines { border: 1px solid var(--line); border-radius: 14px; background: var(--card); margin: 0 0 10px; }
-            .lines > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; padding: 9px 14px; border-top: 1px solid var(--line); }
-            .lines > div:first-child { border-top: 0; }
-            .lines small { display: block; color: var(--dim); font-size: 13px; }
-            .amt { flex: none; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
             .fine { margin: 10px 2px 0; color: var(--dim); font-size: 14px; }
             .fine.bad { color: var(--bad); }
             .fine:empty { display: none; }
@@ -83,13 +78,6 @@
                 <button class="big" id="save" type="submit">Save</button>
                 <button class="big ghost" id="skip" type="button">Not now</button>
             </form>
-            <!-- WHAT THE INVITER GAVE ("From @inviter: 100 PSI fuel · 100 PSI gift · a 200 PSI favor"): filled from the
-                 invite's own record (src/welcome.ts `readGift`), and not shown while that cannot be read. -->
-            <div class="lines" id="from" hidden>
-                <div>
-                    <div><span id="from-who"></span><small id="from-what"></small></div>
-                </div>
-            </div>
         </main>
         <script type="module" src="/src/welcome.ts"></script>
     </body>
