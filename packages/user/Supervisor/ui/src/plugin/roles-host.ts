@@ -27,6 +27,8 @@ export const REFUSED = {
     claims: { code: 5, name: "claims" },
     outsideCall: { code: 6, name: "outside-call" },
     rate: { code: 7, name: "rate" },
+    /** The node did not take it (or could not be asked): its words. */
+    node: { code: 8, name: "node-refused" },
     notBuilt: { code: 99, name: "not-built" },
 } as const;
 export type Refusal = (typeof REFUSED)[keyof typeof REFUSED];

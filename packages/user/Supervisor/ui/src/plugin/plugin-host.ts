@@ -15,6 +15,8 @@ import {
 } from "../host-interface";
 import { guestBearerFor, isNetworkUrl } from "../guest-session";
 import { Supervisor } from "../supervisor";
+import { siblingUrl } from "@psibase/common-lib";
+import { type Head, carried, packUnsigned, whyNotAccepted } from "./roles-push";
 import { chainId } from "../utils";
 import { REFUSED_PUSH, RecoverableErrorPayload, isPush } from "./errors";
 
@@ -488,7 +490,7 @@ export class PluginHost implements HostInterface {
                 vaultHolds: (_keys: unknown[]): number => {
                     throw refusal(REFUSED.notBuilt, "vault-holds: the vault cannot be asked which keys it holds yet");
                 },
-                pushPreApproved: (sender: string, method: string, _packedArgs: Uint8Array): void => {
+                pushPreApproved: (sender: string, method: string, packedArgs: Uint8Array): void => {
                     let stack: string[] = [];
                     try {
                         stack = this.supervisor.getServiceStack();
@@ -507,7 +509,46 @@ export class PluginHost implements HostInterface {
                         withinRate: page === undefined ? false : withinRate(this.rolesPushes, page, Date.now()),
                     });
                     if (no) throw no;
-                    throw refusal(REFUSED.notBuilt, "push-pre-approved: the bounds hold, but the host cannot send a transaction with no claim yet");
+                    if (!caller) throw refusal(REFUSED.outsideCall, "only inside a call that a page began");
+                    // THE BYTES: one action, no claim, no proof. The vault is not asked. (Synchronous, as every call of a plugin's is.)
+                    const got = (uri: string, body?: Uint8Array): { status: number; text: string } => {
+                        try {
+                            const xhr = new XMLHttpRequest();
+                            xhr.open(body ? "POST" : "GET", uri, false);
+                            if (body) {
+                                xhr.setRequestHeader("Content-Type", "application/octet-stream");
+                                xhr.setRequestHeader("Accept", "application/json");
+                            }
+                            xhr.send(body ? new Blob([body as BlobPart]) : null);
+                            return { status: xhr.status, text: xhr.responseText ?? "" };
+                        } catch (e) {
+                            return { status: 0, text: String((e as Error)?.message ?? e) };
+                        }
+                    };
+                    let packed: Uint8Array;
+                    try {
+                        const head = got(siblingUrl(null, "transact", "/common/tapos/head"));
+                        if (head.status !== 200) throw new Error("the chain's head could not be read");
+                        packed = packUnsigned({ sender, service: caller, method, data: packedArgs }, JSON.parse(head.text) as Head);
+                    } catch (e) {
+                        throw refusal(REFUSED.node, String((e as Error)?.message ?? e).slice(0, 200));
+                    }
+                    // BOUND 3, ON THE BYTES THAT LEAVE: no claim and no proof.
+                    let extra: number;
+                    try {
+                        extra = carried(packed);
+                    } catch {
+                        extra = -1;
+                    }
+                    if (extra !== 0) throw refusal(REFUSED.claims, "it is sent with no claim and no proof");
+                    // (A client plugin's transaction is being signed in this frame: what leaves then is that one, or nothing.)
+                    const uri = siblingUrl(null, "transact", "/push_transaction?wait_for=block");
+                    this.supervisor.checkOutgoing({ uri, body: { tag: "bytes", val: packed } } as unknown as HttpRequest);
+                    forgetAnswers();
+                    const answer = got(uri, packed);
+                    // BOUND 5: accepted, or refused with the node's words (they name the check that failed, not the service's reason).
+                    const why = whyNotAccepted(answer.status, answer.text);
+                    if (why !== undefined) throw refusal(REFUSED.node, why);
                 },
             },
         };
