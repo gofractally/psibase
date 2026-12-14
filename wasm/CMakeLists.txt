@@ -92,6 +92,9 @@ function(target_mapped_include_directories target type)
 endfunction()
 
 set(DEP_URL https://github.com/avelsi-io/psibase/releases/download/deps)
+if(PSIBASE_DEP_MIRROR)
+    set(DEP_URL ${PSIBASE_DEP_MIRROR})
+endif()
 set(GMP_ARCHIVE gmp-6.2.1.tar.zst)
 set(GMP_EXTRACTED gmp-6.2.1)
 set(GMP_SHA256 8a0c3596c09855450eb67f6e81c5fb6a10babfc4a803d012a877b54c430ea66b)
@@ -174,7 +177,7 @@ if(NOT EXISTS ${DEP_PREFIX}/lib/libssl.a)
                rm -rf ${OPENSSL_EXTRACTED}                                                  \
             && tar xf ${OPENSSL_ARCHIVE}                                                    \
             && cd ${OPENSSL_EXTRACTED}                                                      \
-            && ./Configure linux-generic32                                                  \
+            && perl ./Configure linux-generic32                                                  \
                 --prefix=${DEP_PREFIX}                                                      \
                 no-afalgeng no-asm no-autoalginit no-autoerrinit no-autoload-config no-dso no-async no-shared no-sock no-tests no-threads no-ui       \
                 CC=\"${CMAKE_C_COMPILER_LAUNCHER} ${CMAKE_C_COMPILER}\"                     \

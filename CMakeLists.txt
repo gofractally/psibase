@@ -28,6 +28,13 @@ file(WRITE ${CMAKE_BINARY_DIR}/CTestTestfile.cmake)
 
 option(BUILD_STATIC "Build static binaries" OFF)
 option(ENABLE_SSL "Build psinode with TLS support" ON)
+# Used by nix/release.nix, whose sandbox has no network. Pinned hashes are still checked.
+set(PSIBASE_DEP_MIRROR "" CACHE STRING "Fetch third-party archives by file name from this URL (e.g. file:///path) instead of upstream")
+
+set(DEP_URL https://github.com/avelsi-io/psibase/releases/download/deps)
+if(PSIBASE_DEP_MIRROR)
+    set(DEP_URL ${PSIBASE_DEP_MIRROR})
+endif()
 
 set(USER_WORKSPACE_TARGET ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/target)
 set(SYSTEM_WORKSPACE_TARGET ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/target)
@@ -77,12 +84,12 @@ if(DEFINED WASI_SDK_PREFIX)
     # The stack protector requires an entropy source so we can't support it.
     #  -msimd128 is disabled because binaryen 105 doesn't fully support it
     ExternalProject_Add(wasm-botan
-        URL https://github.com/avelsi-io/psibase/releases/download/deps/Botan-3.1.1.tar.xz
+        URL ${DEP_URL}/Botan-3.1.1.tar.xz
         URL_HASH SHA256=30c84fe919936a98fef5331f246c62aa2c0e4d2085b2d4511207f6a20afa3a6b
         DEPENDS ${wasm-deps}
         PREFIX ${CMAKE_CURRENT_BINARY_DIR}/wasm/botan
         INSTALL_DIR ${CMAKE_CURRENT_BINARY_DIR}/wasm/deps
-        CONFIGURE_COMMAND <SOURCE_DIR>/configure.py --cc-bin=${WASI_SDK_PREFIX}/bin/clang++ --cc=gcc --cpu=generic --os=none --ar-command=${WASI_SDK_PREFIX}/bin/llvm-ar --build-targets=static --with-sysroot-dir=${WASI_SDK_PREFIX}/share/wasi-sysroot --minimized-build --enable-modules=ecdsa,bcrypt,raw_hash,auto_rng,sha2_64,getentropy --with-os-feature=getentropy "--cxxflags=--target=wasm32-wasip1 -O3 -msign-ext -mnontrapping-fptoint -mbulk-memory" --without-stack-protector --prefix=<INSTALL_DIR>
+        CONFIGURE_COMMAND python3 <SOURCE_DIR>/configure.py --cc-bin=${WASI_SDK_PREFIX}/bin/clang++ --cc=gcc --cpu=generic --os=none --ar-command=${WASI_SDK_PREFIX}/bin/llvm-ar --build-targets=static --with-sysroot-dir=${WASI_SDK_PREFIX}/share/wasi-sysroot --minimized-build --enable-modules=ecdsa,bcrypt,raw_hash,auto_rng,sha2_64,getentropy --with-os-feature=getentropy "--cxxflags=--target=wasm32-wasip1 -O3 -msign-ext -mnontrapping-fptoint -mbulk-memory" --without-stack-protector --prefix=<INSTALL_DIR>
         BUILD_COMMAND make -j${NUM_PROCS}
         INSTALL_COMMAND make install
     )
@@ -178,6 +185,7 @@ if(DEFINED WASI_SDK_PREFIX)
             -DPSITEST_EXECUTABLE=$<TARGET_FILE:psitest>
             -DUSER_WORKSPACE_TARGET=${USER_WORKSPACE_TARGET}
             -DSYSTEM_WORKSPACE_TARGET=${SYSTEM_WORKSPACE_TARGET}
+            -DPSIBASE_DEP_MIRROR=${PSIBASE_DEP_MIRROR}
         BUILD_BYPRODUCTS ${WASM_BYPRODUCTS}
     )
     file(APPEND ${CMAKE_BINARY_DIR}/CTestTestfile.cmake "subdirs(\"wasm\")\n")
@@ -687,7 +695,7 @@ psibase_package(
 )
 
 set(COMMON_API ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/CommonApi)
-set(THIRD_SRC ${COMMON_API}/common/resources/thirdParty/src)
+set(THIRD_SRC ${CMAKE_CURRENT_BINARY_DIR}/wasm/packages/user/CommonApi/common/resources/thirdParty/src)
 set(THIRD_FILES
     ${THIRD_SRC}/htm.module.js
     ${THIRD_SRC}/react-dom.production.min.js
