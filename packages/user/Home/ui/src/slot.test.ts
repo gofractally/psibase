@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { isRoute } from "./desk";
-import { WORD_BYTES, goRuling, leftWords, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf, type Slot } from "./slot";
+import { WORD_BYTES, goRuling, keysOpens, leftWords, pathAsRead, pathSaid, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf, type Slot } from "./slot";
 
 const OWN = "https://notes.net.example";
 const OTHER = "https://supervisor.net.example";
@@ -29,7 +29,7 @@ describe("what a slot may show", () => {
 
     it("posts the word at the frame's FIRST load only, and nothing at any later one", () => {
         expect(posts(run())).toBeUndefined();
-        expect(posts(run("load"))).toEqual({ word: "w", keys: undefined });
+        expect(posts(run("load"))).toBe("w");
         expect(posts(run("load", "load"))).toBeUndefined();
         expect(posts(run("load", "hello:w", "load"))).toBeUndefined();
         expect(posts(run("load", "load", "load"))).toBeUndefined();
@@ -86,6 +86,22 @@ describe("what a slot may show", () => {
         expect(run("load", "hello:w", "hello:w:/other").cover).toBe("left");
     });
 
+    it("takes the path as the browser reads it at the app's origin, on both sides: a path that needs encoding is greeted either way it is written", () => {
+        const spaced = slotLoaded(slotMade("w", pathAsRead(OWN, "/a b/ü?q=c d#é f")));
+        expect(spaced.path).toBe("/a%20b/%C3%BC?q=c%20d#%C3%A9%20f");
+        // (As the document reads its own address, as the dock was asked for it, and a mix of the two.)
+        for (const path of ["/a%20b/%C3%BC?q=c%20d#%C3%A9%20f", "/a b/ü?q=c d#é f", "/a%20b/ü?q=c d#%C3%A9 f", "/a b/x/../ü?q=c d#é f", `${OWN}/a b/ü?q=c d#é f`]) expect(slotHello(spaced, OWN, OWN, "w", path).cover, path).toBeUndefined();
+        // (Still another path: refused.)
+        for (const path of ["/a%20b/%C3%BC?q=c%20d", "/a%2520b/%C3%BC?q=c%20d#%C3%A9%20f", "/a b/u?q=c d#é f", "/A b/ü?q=c d#é f", "a b/ü?q=c d#é f/"]) expect(slotHello(spaced, OWN, OWN, "w", path).cover, path).toBe("left");
+        // (What reads as an address of ANOTHER origin is no path of this app, whatever its path part.)
+        for (const path of [`${OTHER}${PATH}`, `//supervisor.net.example${PATH}`, `/\\supervisor.net.example${PATH}`, `http://notes.net.example${PATH}`, "https://"]) expect(slotHello(run("load"), OWN, OWN, "w", path).cover, path).toBe("left");
+        expect(pathSaid(OWN, PATH)).toBe(PATH);
+        expect(pathSaid(OWN, `${OTHER}${PATH}`)).toBeUndefined();
+        expect(pathSaid(OWN, 7)).toBeUndefined();
+        // (A relative path is read at the origin's root, as the dock has no page of the app to read it against.)
+        expect(pathSaid(OWN, "list?x=1#top")).toBe(PATH);
+    });
+
     it("says the page did not come up when the wait after the load runs out with no hello", () => {
         expect(run("load", "waited").cover).toBe("silent");
         expect(run("load", "hello:w", "waited").cover).toBeUndefined();
@@ -111,8 +127,23 @@ describe("what a slot may show", () => {
     describe("Account & keys: the load's word AND the keys-open word", () => {
         const opened = slotLoaded(made("k"));
 
-        it("is posted both at the first load, and shown only when both have come back, in either order", () => {
-            expect(posts(opened)).toEqual({ word: "w", keys: "k" });
+        it("posts only the load's word at the load; keys-open is posted when the hello is TAKEN, once, and to no slot that is not the keys view", () => {
+            expect(posts(opened)).toBe("w");
+            expect(keysOpens(made("k"), opened)).toBeUndefined();
+            expect(keysOpens(opened, step(opened, "hello:w"))).toBe("k");
+            // (Before the load too, for a page that asked for its word.)
+            expect(keysOpens(made("k"), step(made("k"), "hello:w"))).toBe("k");
+            // (Not for a hello that is not taken: no word, another word, the keys word, another origin, another path.)
+            for (const said of ["hello", "hello:v", "hello:k", "other:w", "hello:w:/sign-in.html?step=account"]) expect(keysOpens(opened, step(opened, said)), said).toBeUndefined();
+            // (Not again for the hello said again, nor after a later load.)
+            const greeted = step(opened, "hello:w");
+            expect(keysOpens(greeted, step(greeted, "hello:w"))).toBeUndefined();
+            expect(keysOpens(greeted, slotLoaded(greeted))).toBeUndefined();
+            // (A slot that is not the keys view: never.)
+            expect(keysOpens(run("load"), run("load", "hello:w"))).toBeUndefined();
+        });
+
+        it("is shown only when both have come back", () => {
             expect(opened.cover).toBe("wait");
             expect(step(opened, "hello:w").cover).toBe("wait");
             expect(step(opened, "ready:k").cover).toBe("wait");
@@ -203,8 +234,11 @@ describe("a page asks to go on", () => {
         expect(ask({ asking: true })).toEqual({ why: "approval-open" });
     });
 
-    it("is refused from a page that is not shown: busy before its frame's load, not its slot after", () => {
+    it("is refused from a page that is not shown: busy before its frame's load, not its slot after, and not its slot at any time once it is dead", () => {
         expect(ask({ slot: made() })).toEqual({ why: "busy" });
+        // (Refused for its path BEFORE its frame's load: dead, so not its slot, though the frame has not loaded.)
+        expect(run("hello:w:/other").loads).toBe(0);
+        expect(ask({ slot: run("hello:w:/other") })).toEqual({ why: "not-your-slot" });
         expect(ask({ slot: run("load") })).toEqual({ why: "not-your-slot" });
         expect(ask({ slot: run("load", "waited") })).toEqual({ why: "not-your-slot" });
         expect(ask({ slot: run("load", "hello:w", "load") })).toEqual({ why: "not-your-slot" });

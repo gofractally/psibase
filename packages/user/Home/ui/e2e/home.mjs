@@ -887,7 +887,7 @@ await step(p, `EVERY PAGE CHANGE GOES THROUGH THE DOCK: ${SHOP}'s page got ONE w
     return `words ${first[0].word.length * 4} bits; the go loaded ${two} in a new frame; ${refused.length + 1} refusals, each with its reason; nothing of the dock's changed at a refusal`;
 });
 
-await step(p, `A HELLO MUST SAY THE PATH THE DOCK STARTED, AND A LOAD THE DOCK DID NOT START STAYS COVERED: a page that greets with the word of its load and another path, or none, is refused and covered. ${SHOP}'s page takes ITSELF to another page of its own, which is given no word and is covered at the frame's load; the word of the page before, no word and a made-up word lift nothing, and its go is refused; "Reload" brings the app back. Then it says its word AGAIN and leaves for the supervisor's sign-in.html?step=manage: covered at the load, nothing of that page is drawn, a press where its controls are meets the dock's cover, no key reaches it, it was handed no word and its hello lifts nothing. Then a go the dock takes ends at ANOTHER ORIGIN (the node redirects it): the word posted for ${SHOP}'s origin never arrives there and the slot is never shown`, async () => {
+await step(p, `A HELLO MUST SAY THE PATH THE DOCK STARTED, AND A LOAD THE DOCK DID NOT START STAYS COVERED: a page that greets with the word of its load and another path, or none, is refused and covered; a path with spaces is greeted as asked and as the browser encodes it. ${SHOP}'s page takes ITSELF to another page of its own, which is given no word and is covered at the frame's load; the word of the page before, no word and a made-up word lift nothing, and its go is refused; "Reload" brings the app back. Then it says its word AGAIN and leaves for the supervisor's sign-in.html?step=manage: covered at the load, nothing of that page is drawn, a press where its controls are meets the dock's cover, no key reaches it, it was handed no word and its hello lifts nothing. Then a go the dock takes ends at ANOTHER ORIGIN (the node redirects it): the word posted for ${SHOP}'s origin never arrives there and the slot is never shown`, async () => {
     let f = await slotFrame(SHOP);
     const first = (await f.evaluate(() => JSON.parse(sessionStorage.getItem("walk.words") ?? "[]")))[0];
     const before = await topAt(60, 200);
@@ -956,6 +956,28 @@ await step(p, `A HELLO MUST SAY THE PATH THE DOCK STARTED, AND A LOAD THE DOCK D
     await sayHello(f, w, undefined);
     await shownSlot(SHOP, 5000).catch(() => undefined);
     check((await slotOf(SHOP)).cover === "" && (await topAt(60, 200)).tag === "IFRAME", `after a hello with the word and its own path the slot is ${JSON.stringify(await slotOf(SHOP))}`);
+
+    // A PATH THE BROWSER WRITES ITS OWN WAY IS THE SAME PATH. The page asks to go on to a path with spaces and
+    // letters the browser encodes; the document there reads its own address encoded. Greeted when it says the path
+    // AS IT WAS ASKED (not encoded: the two are compared as the browser reads them, not letter by letter), and
+    // the next page, which says its own address as it reads it, is greeted too.
+    const spaced = "/page/mute sp?q=a b#é f";
+    await askGo(f, { path: spaced });
+    await page.waitForFunction((a) => window.__home.slots[a]?.loads === 1 && window.__home.slots[a]?.path.startsWith("/page/mute%20sp"), SHOP, { timeout: T }).catch(() => undefined);
+    f = await slotFrame(SHOP);
+    await harnessUp(f, "at the path with spaces");
+    const read = await f.evaluate(() => `${window.location.pathname}${window.location.search}${window.location.hash}`);
+    w = (await wordsOf(f))[0];
+    check(read !== spaced && read.includes("%20") && (await slotOf(SHOP)).path === read && (await slotOf(SHOP)).cover === "wait" && typeof w === "string", `at the path with spaces the document reads its address as ${read}, the slot is ${JSON.stringify(await slotOf(SHOP))}`);
+    await sayHello(f, w, spaced);
+    await shownSlot(SHOP, 5000).catch(() => undefined);
+    check((await slotOf(SHOP)).cover === "" && (await topAt(60, 200)).tag === "IFRAME", `after a hello with the word and the path AS ASKED ("${spaced}", which the document reads as ${read}) the slot is ${JSON.stringify(await slotOf(SHOP))}`);
+    const spaced2 = "/page/5 sp?q=a b#é f";
+    await askGo(f, { path: spaced2 });
+    await page.waitForFunction((a) => window.__home.slots[a]?.path.startsWith("/page/5%20sp") && window.__home.slots[a]?.cover === "", SHOP, { timeout: T }).catch(() => undefined);
+    f = await slotFrame(SHOP);
+    check((await slotOf(SHOP)).cover === "" && new URL(f.url()).pathname === "/page/5%20sp", `a page at a path with spaces that says its own address as it reads it (${f.url()}): the slot is ${JSON.stringify(await slotOf(SHOP))}`);
+    await harnessUp(f, "at the second path with spaces");
     await askGo(f, { path: "/page/4" });
     await page.waitForFunction(([a, to]) => window.__home.routes[a] === to && window.__home.slots[a]?.cover === "", [SHOP, "/page/4"], { timeout: T }).catch(() => undefined);
     f = await slotFrame(SHOP);
@@ -1099,38 +1121,52 @@ await step(p, `A HELLO MUST SAY THE PATH THE DOCK STARTED, AND A LOAD THE DOCK D
     return `covered ${tookSelf} ms after its own move's load and ${took} ms after the sign-in page's; ${boxes.length - 1} controls of the sign-in page tested, the cover on top at each; no word reached a page the dock did not load or a page of another origin`;
 });
 
-await step(p, `"ACCOUNT & KEYS" IS TOLD IT IS THE DOCK'S KEYS VIEW, AND NO OTHER SLOT IS: opened from the account's panel, its page is handed the word of its load AND "keys-open" with a second word, and no other frame is handed a keys-open; it is shown only when BOTH came back, the load's word in a hello and the other in "keys-ready" (neither alone, neither in the other's place); its go is refused`, async () => {
+await step(p, `"ACCOUNT & KEYS" IS TOLD IT IS THE DOCK'S KEYS VIEW, AND NO OTHER SLOT IS: opened from the account's panel, its page is handed the word of its load and NOTHING ELSE until its hello is taken; then "keys-open" with a second word, and no other frame is handed a keys-open; it is shown only when BOTH came back, the load's word in a hello and the other in "keys-ready" (neither alone, neither in the other's place); its go is refused`, async () => {
     const KEYS = "supervisor";
     await page.click("#me");
     await page.waitForSelector("#panel-me.open", { timeout: T });
     await page.locator('#panel-me.open [data-do="manage"]:visible').first().click({ timeout: T });
-    await page.waitForFunction((k) => window.__home.active === k && window.__home.slots[k]?.keyed === true, KEYS, { timeout: T });
+    await page.waitForFunction((k) => window.__home.active === k && window.__home.slots[k]?.loads === 1, KEYS, { timeout: T });
     const k = await slotFrame(KEYS);
     await k.waitForLoadState("load");
-    for (const end = Date.now() + 5000; (await saidTo(k, "keys-open").catch(() => [])).length < 1 && Date.now() < end; ) await page.waitForTimeout(100);
+    for (const end = Date.now() + 5000; (await wordsOf(k).catch(() => [])).length < 1 && Date.now() < end; ) await page.waitForTimeout(100);
     const word = (await wordsOf(k)).map((word) => ({ word }));
-    const open = await saidTo(k, "keys-open");
-    check(new URL(k.url()).origin === originOf("supervisor") && new URL(k.url()).pathname === "/sign-in.html" && word.length === 1 && open.length === 1 && /^[0-9a-f]{32,}$/.test(open[0].word) && open[0].word !== word[0].word, `"Account & keys" (${k.url()}) was handed ${JSON.stringify({ word, open })}`);
-    // (Every other frame the dock's page holds, the supervisor's own /host.html among them: none was told.)
-    const others = [];
-    for (const x of page.frames().filter((x) => x.parentFrame() === page.mainFrame() && x !== k)) others.push({ url: x.url().slice(0, 80), open: await x.evaluate(() => (window.__dockSaid ?? []).filter((m) => m.type === "keys-open").length).catch(() => "?") });
-    check(others.length >= 2 && others.every((o) => o.open === 0), `"keys-open" in the other frames: ${JSON.stringify(others)}`);
+    check(new URL(k.url()).origin === originOf("supervisor") && new URL(k.url()).pathname === "/sign-in.html" && word.length === 1, `"Account & keys" (${k.url()}) was handed ${JSON.stringify(await k.evaluate(() => window.__dockSaid))}`);
     // THE WALK ANSWERS BY HAND HERE (this browser's stand-ins were told to keep quiet for this page, the step before;
-    // a page that answers by itself, the real one, has shown itself already and the "not yet" claims are left out).
-    const byHand = (await slotOf(KEYS)).cover !== "";
+    // a page that answers by itself, the real one, has greeted already and the "not yet" claims are left out).
+    await page.waitForTimeout(600);
+    const byHand = (await slotOf(KEYS)).greeted !== true;
     const say = (type, w) => k.evaluate(([type, w]) => window.parent.postMessage({ dock: 1, type, ...(w === null ? {} : { word: w }), path: `${window.location.pathname}${window.location.search}${window.location.hash}` }, "*"), [type, w ?? null]);
     const stays = async (what) => {
         await page.waitForTimeout(400);
         check((await slotOf(KEYS)).cover !== "", `"Account & keys" was shown ${what}: ${JSON.stringify(await slotOf(KEYS))}`);
     };
     if (byHand) {
-        await say("hello", open[0].word);
+        // NOT AT THE LOAD: 600 ms after it, with no hello said, no keys-open has come; nor for a hello that is not taken.
+        check((await saidTo(k, "keys-open")).length === 0 && (await slotOf(KEYS)).keyed === true, `before its hello "Account & keys" was handed ${JSON.stringify(await saidTo(k, "keys-open"))}; the slot ${JSON.stringify(await slotOf(KEYS))}`);
+        await say("hello", undefined);
+        await say("hello", "0".repeat(48));
         await say("keys-ready", undefined);
-        await stays("for the keys-open word in a hello, or keys-ready with no word");
+        await stays("for a hello with no word, a made-up word, or keys-ready with no word");
+        check((await saidTo(k, "keys-open")).length === 0, `after hellos that are not its load's word "Account & keys" was handed ${JSON.stringify(await saidTo(k, "keys-open"))}`);
         await say("hello", word[0].word);
+    }
+    for (const end = Date.now() + 5000; (await saidTo(k, "keys-open").catch(() => [])).length < 1 && Date.now() < end; ) await page.waitForTimeout(100);
+    const open = await saidTo(k, "keys-open");
+    check(open.length === 1 && /^[0-9a-f]{32,}$/.test(open[0].word) && open[0].word !== word[0].word, `after its hello "Account & keys" was handed ${JSON.stringify({ word, open })}`);
+    // (Every other frame the dock's page holds, the supervisor's own /host.html among them: none was told.)
+    const others = [];
+    for (const x of page.frames().filter((x) => x.parentFrame() === page.mainFrame() && x !== k)) others.push({ url: x.url().slice(0, 80), open: await x.evaluate(() => (window.__dockSaid ?? []).filter((m) => m.type === "keys-open").length).catch(() => "?") });
+    check(others.length >= 2 && others.every((o) => o.open === 0), `"keys-open" in the other frames: ${JSON.stringify(others)}`);
+    if (byHand) {
         await stays("for the hello with its load's word alone");
+        await say("hello", open[0].word);
         await say("keys-ready", word[0].word);
-        await stays("for keys-ready with the LOAD's word");
+        await stays("for keys-ready with the LOAD's word, and the keys-open word in a hello");
+        // (The hello said again: no second keys-open.)
+        await say("hello", word[0].word);
+        await page.waitForTimeout(300);
+        check((await saidTo(k, "keys-open")).length === 1, `the hello said again brought ${JSON.stringify(await saidTo(k, "keys-open"))}`);
         await say("keys-ready", open[0].word);
     }
     await shownSlot(KEYS, 5000).catch(() => undefined);

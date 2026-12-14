@@ -54,7 +54,7 @@ import { isAccount, peerRouter } from "./peer";
 // (The one list of what each app is called: read as text, as it is written.)
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 
-import { type Slot, WORD_BYTES, goRuling, leftWords, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
+import { type Slot, WORD_BYTES, goRuling, keysOpens, leftWords, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
 import { type Desk, type HomeSettings, type Named, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
 import "./dock.css";
 import type { OpenedWindow } from "./opener";
@@ -269,7 +269,8 @@ const frameFor = (app: string, path: string): HTMLIFrameElement => {
     frame.src = `${originOf(app, here)}${path}`;
     pages.set(nextPage++, { app, frame });
     // THE DOCK STARTS THIS LOAD (slot.ts): a fresh word for it, and the path it starts, as the document there will
-    // read its own. ("ACCOUNT & KEYS": a second word, for the dock's `keys-open`, to the slot the dock opened as that.)
+    // read its own. ("ACCOUNT & KEYS": a second word, for the dock's `keys-open`, to the slot the dock opened as
+    // that, posted when its hello is taken.)
     const own = originOf(app, here);
     const made = slotMade(freshWord(), pathAsRead(own, path), app === KEYS_APP ? freshWord() : undefined);
     frame.addEventListener("load", () => {
@@ -279,12 +280,9 @@ const frameFor = (app: string, path: string): HTMLIFrameElement => {
         if (frames.get(app) !== frame) return;
         const slot = slotLoaded(slots.get(app) ?? made);
         slotIs(app, frame, slot);
-        const post = posts(slot);
-        if (!post) return;
-        frame.contentWindow?.postMessage({ dock: 1, type: "word", word: post.word }, own);
-        // (The page is told it is the dock's own keys view, in this slot and in no other; it answers `keys-ready`
-        // with this word. Posted for the supervisor's origin, which is this slot's app's.)
-        if (post.keys !== undefined) frame.contentWindow?.postMessage({ dock: 1, type: "keys-open", word: post.keys }, own);
+        const word = posts(slot);
+        if (word === undefined) return;
+        frame.contentWindow?.postMessage({ dock: 1, type: "word", word }, own);
         // (The wait before the dock says anything is counted from the load.)
         setTimeout(() => {
             const now = slots.get(app);
@@ -2248,7 +2246,15 @@ window.addEventListener("message", (event: MessageEvent) => {
             // is shown is told who is signed in.)
             {
                 const slot = slots.get(app);
-                if (slot) slotIs(app, page.frame, slotHello(slot, event.origin, originOf(app, here), (m as { word?: unknown }).word, m.path));
+                if (slot) {
+                    const now = slotHello(slot, event.origin, originOf(app, here), (m as { word?: unknown }).word, m.path);
+                    slotIs(app, page.frame, now);
+                    // ("ACCOUNT & KEYS", ITS HELLO TAKEN: now, and not before, the page is told it is the dock's own
+                    // keys view, in this slot and in no other; it answers `keys-ready` with this word. Posted for
+                    // the supervisor's origin, which is this slot's app's.)
+                    const keys = keysOpens(slot, now);
+                    if (keys !== undefined) tell(app, { type: "keys-open", word: keys });
+                }
                 if (slots.get(app)?.greeted !== true) return;
             }
             // (THE LOOK: the account's preferences, which every page under the bar takes from this word; `scheme` is
@@ -2472,8 +2478,8 @@ const ask = (asked: Asked) => {
         // page's own doing: nothing of it is shown, and the window says nothing can be answered here.)
         if (asking !== mine) return;
         mine.slot = slotLoaded(mine.slot);
-        const post = posts(mine.slot);
-        if (post) return void frame.contentWindow?.postMessage({ dock: 1, type: "word", word: post.word }, owner);
+        const word = posts(mine.slot);
+        if (word !== undefined) return void frame.contentWindow?.postMessage({ dock: 1, type: "word", word }, owner);
         mine.greeted = false;
         noPage();
     });

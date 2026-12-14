@@ -1323,9 +1323,11 @@ it, each with what it needs.
     posts it again by itself.
   - *Shown only for* `{type:"hello", word, path}` from the frame's own
     window, at the app's origin, with W and exactly the path the dock
-    started (pathname, query and fragment as the page reads its own). W
-    with another path, or with no path, is refused: W is dead and the slot
-    covered. A hello with no word or another word is nothing; a page built
+    started: pathname, query and fragment, both sides read as the browser
+    reads an address at the app's origin (`new URL(path, origin)`), so a
+    path the browser encoded its own way is the same path and one that
+    reads as another origin's is none. W with another path, or with no
+    path, is refused: W is dead and the slot covered. A hello with no word or another word is nothing; a page built
     against a library from before the word stays covered, and after 2.5 s
     from the load the dock says the app cannot open here. Until the hello
     nothing of the frame is drawn and no press or key reaches it.
@@ -1339,6 +1341,13 @@ it, each with what it needs.
     page on the stock library, there: its hello says its own path. A page
     that lies about its own path is stopped only by the node's per-load
     hash check. The word alone proves the origin, never the page.
+  - *A limit of the load count.* A frame that leaves before its first load
+    completes makes the next document the "first load": the browser
+    reports one load, of the document the frame ended at, and the word is
+    posted to it. The path check refuses it unless it is at the same path.
+    So a page that changes its own address before its hello (a
+    `replaceState` as it starts, a redirect inside the app's host by the
+    node) is refused as well; the check is not loosened for it.
   - *A page goes on through the dock:* `{type:"go", path}` from the slot's
     own frame window at the app's own origin. The dock takes that frame
     away and makes a new one at the app's origin plus the path (a new word,
@@ -1351,14 +1360,17 @@ it, each with what it needs.
     path exactly as asked, and THE DOCK SHOWS NOTHING for it (the page's
     library says it in words): `bad-path` (not a path of the app: `//host`,
     a scheme, a backslash, too long), `not-your-slot` (names another app;
-    the page that asks is covered; an approval page), `keys-slot`
+    the page that asks is covered, or was refused or left at any time, its
+    frame loaded or not; an approval page), `keys-slot`
     ("Account & keys" asks for the tab with `want:"go"` and nothing else),
     `approval-open` (a question is over the app), `busy` (the page is not
     shown yet and its frame has not loaded).
   - *"Account & keys" has a second word.* To the frame it opened as its
     keys view, and to no other, the dock also posts `{type:"keys-open",
-    word}` at the load (a word of its own, for the supervisor's origin),
-    and the page answers `{type:"keys-ready", word}`. The hello says a
+    word}` (a word of its own, for the supervisor's origin) when that
+    frame's hello is taken, not at its load: a document that has not shown
+    it is the page the dock started is told nothing. The page answers
+    `{type:"keys-ready", word}`. The hello says a
     document of that origin at that path is there; the keys-open word says
     the dock chose to open it as its keys view. That slot is shown when
     both are back. The sign-in page draws its controls only after a
