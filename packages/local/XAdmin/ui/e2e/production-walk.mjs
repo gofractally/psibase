@@ -637,7 +637,7 @@ export const partOne = async (options = {}) => {
         // (The fault: a listing under another name, e.g. `ipfs` as "ipfs app": the dock then shows that and not "Files".)
         const here = path.dirname(fileURLToPath(import.meta.url));
         const file = [path.join(here, "apps.txt"), path.join(here, "../../../../../rust/psibase_client_plugin/apps.txt")].find((f) => fs.existsSync(f));
-        expect(file, `the dock's names (apps.txt) are neither beside this walk nor in its tree (${here})`);
+        expect(file, `this step needs the dock's list of names, the tree's rust/psibase_client_plugin/apps.txt: it is neither beside this walk as apps.txt (${path.join(here, "apps.txt")}; a walk that is run from a copy has it copied beside it) nor at its place in the walk's tree`);
         const dock = new Map(fs.readFileSync(file, "utf8").split("\n").filter((line) => line.trim() && !line.startsWith("#")).map((line) => line.split("|").map((part) => part.trim())).map(([account, name]) => [account, name]));
         const named = apps.filter((app) => dock.has(app.account));
         same(apps.filter((app) => !dock.has(app.account)).map((app) => app.account), ["appstore"], "the listed apps the dock's list does not name");
