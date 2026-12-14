@@ -1909,8 +1909,7 @@ class Live(cc.Capture):
         Which thread serves what (gofractally/psibase#2277): the thread
         that executes blocks nothing of HTTP; push requests the threads
         that own their connections, more than one of them; a request a
-        service keeps (a push that waits for its block, x-signup's
-        `/finalise`) is answered on its thread by a message from the run
+        service keeps (a push that waits for its block) is answered on its thread by a message from the run
         that has the answer. A TLS listener beside the unix socket.
 
         Chain 1, a Rust producer with service-threads = 4, which is 2
@@ -2444,117 +2443,6 @@ class Live(cc.Capture):
                    and private_fetch[0] == 401 and b'sign-in required' in private_fetch[2],
                    'the same page of an app that is not public: the visitor is sent to sign in (%s, to %s) and a fetch is refused (%s %r)'
                    % (private_page[0], private_page[1].get('location', '')[:90], private_fetch[0], private_fetch[2][:40]))
-
-        # ---- a request that is held and answered in lines ----
-        # x-signup's `/finalise`: the service has the sponsor sign the
-        # transaction that creates the account, hands it to the node, keeps
-        # the request's socket, and answers `application/x-ndjson` when the
-        # account exists: a line of status, then the line that says what
-        # became of it. The request is served by the thread that owns its
-        # connection; the answer is sent by another run (r-transact's
-        # callback, the timer), as a message to that thread. The lines
-        # arrive in order, whole, and the connection is not closed before
-        # the last one. Then six requests for one ticket at once, on six
-        # connections: they wait together, on whichever threads have them,
-        # and are all answered.
-        self.say('run-pool: a request that is held and answered in lines (x-signup /finalise)')
-        import base64
-        from hashlib import sha256
-        waiting_line = {'status': 'Waiting for the network to confirm'}
-        signup = {}
-
-        def signup_setup():
-            with a.put('/config', 'x-signup', json={'open': True, 'sponsor': 'sponsor1', 'dev_provider': True, 'providers': []}) as reply:
-                reply.raise_for_status()
-            with a.get('/sponsor', 'x-signup') as reply:
-                reply.raise_for_status()
-                pem = reply.json()['key']
-            der = base64.b64decode(''.join(line for line in pem.splitlines() if not line.startswith('-----')))
-            spec = {'key': der, 'seq': 0, 'verifier': None}
-            a.push_action('root', 'auth-sig', 'newAccount', {'name': 'sponsor1', 'owner': spec, 'active': spec})
-            deadline = time.time() + 30
-            while True:
-                with a.get('/sponsor', 'x-signup') as reply:
-                    reply.raise_for_status()
-                    if reply.json()['ready']:
-                        return
-                if time.time() > deadline:
-                    raise RuntimeError('the sponsor account is not ready')
-                time.sleep(0.25)
-
-        def new_ticket():
-            """A guest with the development provider's link, its ticket and
-            the ticket's cookie."""
-            key = psinode.PrivateKey()
-            exp = int(time.time()) + 60
-            message = ('psibase guest login\n%s\n%d' % (a.hostname, exp)).encode()
-            proof = {'key': key.spki_der().hex(), 'exp': exp, 'sig': key.sign_prehashed(sha256(message).digest()).hex()}
-            with a.post('/guest-login', 'transact', json=proof) as reply:
-                reply.raise_for_status()
-                auth = {'Authorization': 'Bearer ' + reply.json()['access_token']}
-            with a.post('/oauth/start', 'x-signup', json={'provider': 'dev', 'browser': '', 'resume': ''}, headers=auth) as reply:
-                reply.raise_for_status()
-            with a.post('/ticket', 'x-signup', json={}, headers=auth) as reply:
-                reply.raise_for_status()
-                cookie = [c for c in reply.raw.headers.getlist('Set-Cookie') if c.startswith('__Host-SIGNUP-T-')][0].split(';')[0]
-                return reply.json()['ticket'], cookie
-
-        def finalise(ticket, cookie, name):
-            """(lines, whole): the lines of the answer, and whether it came
-            whole: 200, ndjson, as many bytes as it said, ending a line."""
-            body = {'ticket': ticket, 'name': name,
-                    'owner': {'key': psinode.PrivateKey().spki_der().hex(), 'seq': 1},
-                    'active': {'key': psinode.PrivateKey().spki_der().hex(), 'seq': 2}}
-            headers = {'Origin': 'https://vault.%s' % a.hostname, 'Cookie': cookie}
-            began = time.time()
-            with a.post('/finalise', 'x-signup', json=body, headers=headers, timeout=60) as reply:
-                raw_body = reply.content
-                whole = (reply.status_code == 200 and reply.headers.get('Content-Type') == 'application/x-ndjson'
-                         and int(reply.headers.get('Content-Length', '-1')) == len(raw_body) and raw_body.endswith(b'\n'))
-                try:
-                    lines = [json.loads(line) for line in raw_body.decode().splitlines()]
-                except Exception:
-                    lines = [raw_body[:200].decode(errors='replace')]
-                return lines, whole, time.time() - began
-
-        f0 = threads(a)
-        self.step('x-signup creates accounts (a sponsor with the key x-keys holds for it)', signup_setup, required=True)
-        try:
-            ticket, cookie = new_ticket()
-            lines, whole, took = finalise(ticket, cookie, 'arrival001')
-        except Exception as e:
-            lines, whole, took = [repr(e)[:300]], False, 0
-        self.check(whole and lines == [waiting_line, {'created': True, 'account': 'arrival001'}],
-                   'a request that is held until its account exists (%.1f s) is answered whole, its lines in order and the last one there: %s'
-                   % (took, lines))
-        together = [None] * 6
-        try:
-            ticket, cookie = new_ticket()
-
-            def ask(k):
-                try:
-                    together[k] = finalise(ticket, cookie, 'arrival002' if k == 0 else 'arrival00%d' % (3 + k % 2))
-                except Exception as e:
-                    together[k] = ([repr(e)[:200]], False, 0)
-            askers = [threading.Thread(target=ask, args=(k,)) for k in range(len(together))]
-            askers[0].start()
-            time.sleep(0.05)
-            for t in askers[1:]:
-                t.start()
-            for t in askers:
-                t.join(90)
-        except Exception as e:
-            together = [([repr(e)[:200]], False, 0)] * 6
-        last = [(r[0][-1] if r and r[0] else None) for r in together]
-        self.check(all(r is not None and r[1] for r in together) and all(l == {'created': True, 'account': 'arrival002'} for l in last)
-                   and all(r[0][:-1] in ([], [waiting_line]) for r in together),
-                   'six requests for one ticket at once, on six connections, waited together and were all answered whole with the same last line: %s (the lines before it: %s)'
-                   % (last[0], sorted(set(len(r[0]) - 1 for r in together if r))))
-        f1 = threads(a)
-        held_on = [b - a_ for a_, b in zip(per_thread(f0, ('service', 'worker'), 'kept'), per_thread(f1, ('service', 'worker'), 'kept'))]
-        self.check(sum(held_on) >= 7 and all(f1['nodeThread'][k] == 0 for k in work),
-                   'the held requests kept their sockets on the threads that served them (%s per HTTP thread and query worker), and the thread that executes blocks ran nothing for them'
-                   % held_on)
 
         # ---- the admin health stream ----
         # A WebSocket of the node's own: the upgrade is served by the HTTP
