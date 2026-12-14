@@ -1,5 +1,6 @@
 // THE CUTTER ON REAL FILES AND ON HOSTILE ONES (`src/cut.mjs` with mp4box, the very files the site carries, in node).
-//   node test/cut.mjs <folder for the files>          (ffmpeg and ffprobe make and read the files: test/cut-fixtures.mjs)
+//   node test/cut.mjs <folder for the files>          (ffmpeg and ffprobe make and read the files: test/cut-fixtures.mjs;
+//                                                      without them this says FAILED TO RUN and ends with 3)
 //
 // 1. ORDINARY FILES are cut, and what was cut IS THE FILE'S OWN PICTURES AND SOUND: ffprobe reads the same packets
 //    (time, size, key frame, the bytes' hash) from the init and segments put end to end as from the file.
@@ -15,7 +16,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { mp4boxInNode } from "../libs.mjs";
 import { BOUNDS, cut, overhead, Refusal, top } from "../src/cut.mjs";
-import { make } from "./cut-fixtures.mjs";
+import { make, need } from "./cut-fixtures.mjs";
 
 const lib = await mp4boxInNode(fs.mkdtempSync(path.join(os.tmpdir(), "psitube-mp4box-")));
 const u32 = (b, at) => ((b[at] << 24) | (b[at + 1] << 16) | (b[at + 2] << 8) | b[at + 3]) >>> 0;
@@ -84,6 +85,7 @@ if (!folder) {
     console.error("usage: node test/cut.mjs <folder for the files>");
     process.exit(2);
 }
+need("ffprobe");
 make(folder);
 let bad = 0;
 const check = (ok, what) => (ok || bad++, console.log(`${ok ? "ok  " : "FAIL"} ${what}`), ok);
