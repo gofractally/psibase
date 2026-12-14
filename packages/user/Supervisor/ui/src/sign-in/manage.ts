@@ -239,7 +239,8 @@ export const runManageStep = async (ctx: PageContext) => {
     const keysTable = (record: ChainRecord) => {
         const table = el("table", { class: "si-keys" });
         table.setAttribute("data-testid", "keys");
-        table.style.cssText = "width:100%;border-collapse:collapse;text-align:left;margin:0.5rem 0";
+        // (The whole width of the panel, where the facts are laid in two columns: a key shown in full needs it.)
+        table.style.cssText = "grid-column:1 / -1;width:100%;border-collapse:collapse;text-align:left;margin:0.5rem 0";
         const head = el("tr", {}, el("th", { text: "Key Name" }), el("th", { text: "Key ID" }));
         for (const th of Array.from(head.children) as HTMLElement[]) {
             th.setAttribute("scope", "col");
@@ -281,6 +282,8 @@ export const runManageStep = async (ctx: PageContext) => {
             const nameCell = el("td", { text: name });
             const idCell = el("td", {}, button, shown);
             for (const cell of [nameCell, idCell]) cell.style.cssText = "padding:0.25rem 0.5rem 0.25rem 0;vertical-align:top";
+            nameCell.style.whiteSpace = "nowrap";
+            idCell.style.width = "100%";
             const tr = el("tr", {}, nameCell, idCell);
             tr.setAttribute("data-key", use);
             body.append(tr);

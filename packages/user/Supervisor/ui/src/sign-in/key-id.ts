@@ -10,7 +10,7 @@
 // page's keys, a key file): its body is base64 of the key's
 // SubjectPublicKeyInfo, which for every key of one curve starts with the
 // same bytes (what says "a public key of this curve"), so the short form
-// starts where the key's own point starts and two keys have two ids.
+// starts inside the key's own point and two keys have two ids.
 // Pressing the id shows the whole text.
 //
 // The chain's record gives a key as PEM or as hex of the same bytes
@@ -50,11 +50,15 @@ export const keyId = (key: string): KeyId => {
     if (!der || der.length < 33 + 20) return { short: "", full: key };
     const body = btoa(String.fromCharCode(...der));
     const full = `-----BEGIN PUBLIC KEY-----\n${body.match(/.{1,64}/g)!.join("\n")}\n-----END PUBLIC KEY-----\n`;
-    // What every key of the kind begins with: the header and, for a point
-    // written in full, the byte that says so (04). The key's own part
-    // starts there; base64 is cut where three bytes end, at or before it.
+    // The key's own part is its point's first number (X): the last 32 bytes
+    // of a point written short, the 32 before the last 32 of one written in
+    // full. Everything before it (the header, and the byte that says how
+    // the point is written) is the same for every key of the kind, or one
+    // of two values. base64 is cut where three bytes end: the id starts at
+    // the first such place at or after the number's start, so that all
+    // five characters are the key's own.
     const uncompressed = der.length >= 65 + 20 && der[der.length - 65] === 0x04;
-    const fixed = uncompressed ? der.length - 64 : der.length - 33;
-    const start = Math.floor(fixed / 3) * 4;
+    const own = uncompressed ? der.length - 64 : der.length - 32;
+    const start = Math.ceil(own / 3) * 4;
     return { short: body.slice(start, start + 5), full };
 };
