@@ -19,7 +19,12 @@ data = [
     # The site's policy (`_csp`: the default with the dock, `home`, allowed to frame the pages;
     # gofractally/psibase#2444, an experiment).
     { src = "../site-settings", dst = "/" },
+    # The store's listing (../listing: `profile.json` and `appstore/`) rides in the site.
+    { src = "../listing", dst = "/" },
 ]
+# THE STORE: the package lists itself (packages/user/AppStore/STORE.md, "A package that lists itself") with the
+# store's `listIfReady`, the words of ../listing/profile.json, in BOTH scripts: `psibase install` names the site
+# before the postinstall and lists there; a boot stores every site after every postinstall and lists in the postboot.
 postinstall = [
     { sender = "exchange", service = "exchange", method = "init", data = {} },
     { sender = "exchange", service = "events", method = "addIndex", data = { db = 0, service = "exchange", event = "traded", column = 1 } },
@@ -30,6 +35,10 @@ postinstall = [
     { sender = "exchange", service = "events", method = "addIndex", data = { db = 0, service = "exchange", event = "candle1m", column = 0 } },
     { sender = "exchange", service = "events", method = "addIndex", data = { db = 0, service = "exchange", event = "candle1h", column = 0 } },
     { sender = "exchange", service = "events", method = "addIndex", data = { db = 0, service = "exchange", event = "candle1d", column = 0 } },
+    { sender = "exchange", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Exchange", line = "Trade tokens with other accounts, at prices you set.", category = "money" } },
+]
+postboot = [
+    { sender = "exchange", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Exchange", line = "Trade tokens with other accounts, at prices you set.", category = "money" } },
 ]
 [dependencies]
 psio.workspace = true

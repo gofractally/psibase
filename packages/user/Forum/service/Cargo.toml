@@ -21,6 +21,17 @@ data = [
     # policy with `home.{{root}}` in `frame-ancestors`, so the dock may
     # frame the pages).
     { src = "../site-settings", dst = "/" },
+    # The store's listing (../listing: `profile.json` and `appstore/`) rides in the site.
+    { src = "../listing", dst = "/" },
+]
+# THE STORE: the package lists itself (packages/user/AppStore/STORE.md, "A package that lists itself") with the
+# store's `listIfReady`, the words of ../listing/profile.json, in BOTH scripts: `psibase install` names the site
+# before the postinstall and lists there; a boot stores every site after every postinstall and lists in the postboot.
+postinstall = [
+    { sender = "forum", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Forum", line = "Communities: topics, replies, likes, and the people who keep them.", category = "social" } },
+]
+postboot = [
+    { sender = "forum", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Forum", line = "Communities: topics, replies, likes, and the people who keep them.", category = "social" } },
 ]
 
 [dependencies]

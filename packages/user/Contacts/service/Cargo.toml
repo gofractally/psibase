@@ -18,11 +18,22 @@ data = [
     # policy with `home.{{root}}` in `frame-ancestors`, so the dock may frame
     # the pages, and the hosts the page shows pictures from).
     { src = "../site-settings", dst = "/" },
+    # The store's listing (../listing: `profile.json` and `appstore/`) rides in the site.
+    { src = "../listing", dst = "/" },
 ]
 # The site is kept in Files: the folder `site` of this account's files in
 # `ipfs`, which the server serves (`serve_site`). Sites is not used.
 site-store = "files"
 server = "contacts"
+# THE STORE: the package lists itself (packages/user/AppStore/STORE.md, "A package that lists itself") with the
+# store's `listIfReady`, the words of ../listing/profile.json, in BOTH scripts: `psibase install` names the site
+# before the postinstall and lists there; a boot stores every site after every postinstall and lists in the postboot.
+postinstall = [
+    { sender = "contacts", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Contacts", line = "Accounts you gave a name of your own, kept on this device.", category = "social" } },
+]
+postboot = [
+    { sender = "contacts", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Contacts", line = "Accounts you gave a name of your own, kept on this device.", category = "social" } },
+]
 
 [dependencies]
 psio.workspace = true
