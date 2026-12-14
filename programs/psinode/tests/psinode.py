@@ -681,6 +681,13 @@ class API:
         refuses the set.
         '''
         keyed = [p for p in producers if p['auth'].get('service')]
+        # A producer with no key is an account too (auth-any): what the
+        # producers' account may do is asked of the producers' accounts,
+        # and a producer whose name is no account's is not counted, so a
+        # set of such names could not be changed again.
+        for p in producers:
+            if not p['auth'].get('service'):
+                self.push_action(creator, 'accounts', 'newAccount', {'name': p['name'], 'authService': 'auth-any', 'mode': 0}, keys=keys)
         if not keyed:
             return
         for p in keyed:
