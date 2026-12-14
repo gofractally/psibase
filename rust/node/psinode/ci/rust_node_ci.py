@@ -213,6 +213,8 @@ def capture(args, out, scenario, extra, work, keep=False):
             '--aot-cache', os.path.join(args.fixtures, 'aot-cache'), '--time-limit', '820'] + extra
     if keep:
         argv.append('--keep')
+    if args.psinode_rs:
+        argv += ['--psinode-rs', args.psinode_rs]
     run(argv, 880)
 
 
@@ -286,7 +288,8 @@ def step_logs(args):
     work = scratch('psinode-rs-ci-')
     try:
         run([sys.executable, LOG_CAPTURE, '--build', args.build, '--out', out, '--work', work,
-             '--aot-cache', os.path.join(args.fixtures, 'aot-cache'), '--time-limit', '560'], 600)
+             '--aot-cache', os.path.join(args.fixtures, 'aot-cache'), '--time-limit', '560']
+            + (['--psinode-rs', args.psinode_rs] if args.psinode_rs else []), 600)
     finally:
         remove_scratch(work)
     need(os.path.join(out, 'meta.json'), 'the description of the log capture')
@@ -565,7 +568,7 @@ def main():
     parser.add_argument('--fixtures', required=True, help='where the generated inputs go (CMake: <build>/rust-node-fixtures)')
     parser.add_argument('--tools', help='the directory of p2p-tap, ws-relay, snapshot-file, p2p-dump')
     parser.add_argument('--state-dump', help='state-dump.wasm')
-    parser.add_argument('--psinode-rs', help='live, node-test, logging, mounts: the Rust node')
+    parser.add_argument('--psinode-rs', help='live, node-test, logging, mounts: the Rust node; corpus, kept, logs: capture from it instead of the C++ node')
     parser.add_argument('--test', help='node-test: the test of programs/psinode/tests, without .py')
     parser.add_argument('--pythonpath', help="node-test, delta-join, delta-attest: where PSIO's Python package is")
     parser.add_argument('--phase', help='live: the phase of sync_live.py')
@@ -596,6 +599,10 @@ def main():
     args.build = os.path.abspath(args.build)
     if args.step in ('corpus', 'kept'):
         required('tools', 'state_dump')
+    # With --psinode-rs the captures are of the Rust node (the C++ node
+    # is no test node: it does not know --insecure-test-mode).
+    if args.step in ('corpus', 'kept', 'logs') and args.psinode_rs:
+        args.psinode_rs = os.path.abspath(args.psinode_rs)
     if args.step == 'live':
         required('tools', 'state_dump', 'psinode_rs', 'phase', 'out')
         args.out = os.path.abspath(args.out)

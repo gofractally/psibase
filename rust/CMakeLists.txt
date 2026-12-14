@@ -228,25 +228,33 @@ set_tests_properties(rust-node-build-state-dump PROPERTIES
     TIMEOUT 1800
 )
 
-# ---- fixtures: what C++ nodes of this build did ---------------------------
+# ---- fixtures: what nodes of this build did --------------------------------
+#
+# The captures are of the Rust node (--psinode-rs): the C++ psinode is no
+# test node (it does not know --insecure-test-mode, which every node of the
+# tests is started with), so a capture from it cannot start. What the crate
+# tests then hold is that a replay, a second node and the tools agree with
+# what a running Rust node did and wrote; the comparison with the C++ node
+# comes back with a C++ node that can be a test node.
+set(rust_node_capture_node --psinode-rs ${rust_node_tools}/psinode-rs)
 
 # The two scenarios of capture_chain.py in full (PSINODE_DIFFTEST_CORPUS):
 # about 12 minutes, about 750 MB.
 add_test(
     NAME rust-node-capture-corpus
-    COMMAND ${rust_node_ci} corpus ${rust_node_ci_inputs}
+    COMMAND ${rust_node_ci} corpus ${rust_node_ci_inputs} ${rust_node_capture_node}
 )
 # A capture that kept the directories of its C++ nodes, with every database
 # dumped by the C++ psitest (PSINODE_STORAGE_CPP_CAPTURE, and
 # PSINODE_REPLAY_CAPTURE for its traces): about 5 minutes, about 1.2 GB.
 add_test(
     NAME rust-node-capture-kept
-    COMMAND ${rust_node_ci} kept ${rust_node_ci_inputs}
+    COMMAND ${rust_node_ci} kept ${rust_node_ci_inputs} ${rust_node_capture_node}
 )
 # The log records of a C++ node in every format (PSINODE_LOG_CAPTURE).
 add_test(
     NAME rust-node-capture-logs
-    COMMAND ${rust_node_ci} logs --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures}
+    COMMAND ${rust_node_ci} logs --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures} ${rust_node_capture_node}
 )
 # Copies of the build's service modules (PSINODE_ADMISSION_MODULES): the
 # admission test walks a directory recursively, and the build directory
@@ -258,12 +266,15 @@ add_test(
 set_tests_properties(rust-node-capture-corpus rust-node-capture-kept PROPERTIES
     FIXTURES_REQUIRED "rust-node-tools;rust-node-state-dump"
 )
+set_tests_properties(rust-node-capture-logs PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+)
 set_tests_properties(rust-node-capture-corpus rust-node-capture-kept rust-node-capture-logs rust-node-capture-modules PROPERTIES
     FIXTURES_SETUP rust-node-capture
     LABELS rust-node
     TIMEOUT 3600
 )
-# They start C++ nodes.
+# They start nodes.
 set_tests_properties(rust-node-capture-corpus rust-node-capture-kept rust-node-capture-logs PROPERTIES RUN_SERIAL TRUE)
 
 # ---- fixtures: the C++ reference tools ------------------------------------
