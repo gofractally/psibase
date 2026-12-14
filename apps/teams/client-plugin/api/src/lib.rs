@@ -141,6 +141,27 @@ pub struct NewMessage {
     pub also: bool,
 }
 
+/// WHAT ONE OPEN PAGE SAYS TO A TEAMMATE'S OPEN PAGE, with no transaction
+/// (the dock's introducer carries it while both are there): only "I wrote
+/// something: read my files again". It names no team, no conversation and
+/// no words; the node that passes it on learns that one account nudged
+/// another and nothing else. Who it is from is the node's word, never the
+/// note's. The receiver reads the files of the teams it shares with the
+/// sender; a note from somebody who is in none of its teams does nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Wrote {
+    /// Always 1.
+    pub v: u8,
+}
+
+psibase_client_plugin::messages! {
+    /// The app's live notes: the file `/message-schema` of its site says
+    /// these, and the dock passes nothing else for the app.
+    pub enum TeamsWire: app = "teams", version = 1 {
+        clear Wrote("wrote") => Wrote, max = 16;
+    }
+}
+
 interface! {
     pub trait Api = "teams" {
         fn login(user: String, service: String, chain: String);
@@ -165,6 +186,11 @@ interface! {
         fn saved(team: String) -> Vec<Found>;
         /// A picture's bytes. None: its author's files do not have it now.
         fn picture(team: String, author: String, file: String) -> Option<Vec<u8>>;
+
+        /// A live note arrived from `from` (the node's word for who sent
+        /// it). Answers whether it was taken: a note of this app's from
+        /// somebody the person shares a team with.
+        fn heard(from: String, bytes: Vec<u8>) -> bool;
 
         // ---- each of these is one transaction of the person's own ----
         fn send(team: String, conversation: String, message: NewMessage) -> String;
@@ -193,6 +219,9 @@ pub mod events {
             fn changed(team: String);
             /// The list of teams changed.
             fn teams_changed();
+            /// The person wrote something: a page that is open sends this
+            /// live note to those of `to` who are there now.
+            fn tell(to: Vec<String>, bytes: Vec<u8>);
         }
     }
 }

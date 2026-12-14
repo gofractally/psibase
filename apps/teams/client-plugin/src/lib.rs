@@ -5,8 +5,8 @@
 //! this app's folder, through the Files app's plugin):
 //!
 //!   own              the teams the person is in, each with its secret, and
-//!                    what they saved: sealed by the vault with this app's
-//!                    key for the account (`host::app_seal`)
+//!                    what they saved: a box to the person's own key in this
+//!                    app, which only their vault opens
 //!   t/<team>         what the person did in the team (channels made,
 //!                    people invited, messages, edits, reactions): sealed
 //!                    with the team's secret
@@ -23,7 +23,7 @@
 //!
 //! The plugin holds the team secrets in memory while it runs; they are what
 //! membership is. The person's own key never comes here: the vault opens
-//! boxes (`host::app_decap`) and seals `own`.
+//! boxes (`host::app_decap`).
 
 pub mod fold;
 
@@ -47,6 +47,7 @@ const GENERAL: &str = "general";
 const QUOTA: u64 = 16 * 1024 * 1024;
 const INVITE_CONTEXT: &[u8] = b"teams/1/invite";
 const DIRECT_CONTEXT: &[u8] = b"teams/1/direct-key";
+const OWN_CONTEXT: &[u8] = b"teams/1/own";
 
 /// A team the person is in.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
@@ -89,8 +90,8 @@ struct DirectFile {
     v: u32,
     /// The file's secret, for the teammate.
     for_peer: Boxed,
-    /// The same secret, sealed by the writer's own vault (`app_seal`).
-    for_me: Vec<u8>,
+    /// The same secret, for the writer: a box to their own key in this app.
+    for_me: Boxed,
     body: Vec<u8>,
 }
 
@@ -127,6 +128,14 @@ fn directory() -> keys::api::Proxy<Remote> {
 fn profiles() -> profiles_client_api::api::Proxy<Remote> {
     profiles_client_api::api::Proxy(Remote::new(profiles_client_api::SERVICE))
 }
+/// Asks an open page to say "read my files again" to those of `to` who are there now.
+fn tell(to: Vec<String>) {
+    use psibase_client_plugin::message::Messages;
+    if let (false, Ok(bytes)) = (to.is_empty(), teams_client_api::TeamsWire::Wrote(teams_client_api::Wrote { v: 1 }).pack()) {
+        emit().tell(to, bytes);
+    }
+}
+
 fn emit() -> events::api::Proxy<Notify> {
     events::api::Proxy(Notify::views())
 }
@@ -240,9 +249,11 @@ async fn own() -> Result<Own> {
     }
     let own = match files().app_read(OWN_FILE.to_string()).await? {
         None => Own::default(),
-        Some(sealed) => {
-            let plain = host::app_open(OWN_FILE, sealed).await?;
-            psio::from_pssz::<Own>(&plain).map_err(|_| Error::new("your list of teams could not be read"))?
+        Some(bytes) => {
+            let unreadable = || Error::new("your list of teams could not be read");
+            let boxed = psio::from_pssz::<Boxed>(&bytes).map_err(|_| unreadable())?;
+            let plain = unbox(&boxed, OWN_CONTEXT).await?.ok_or_else(unreadable)?;
+            psio::from_pssz::<Own>(&plain).map_err(|_| unreadable())?
         }
     };
     STATE.with(|s| s.borrow_mut().own = Some(own.clone()));
@@ -259,8 +270,8 @@ async fn room() -> Result<()> {
 
 async fn own_store(own: Own) -> Result<()> {
     room().await?;
-    let sealed = host::app_seal(OWN_FILE, psio::to_pssz(&own)).await?;
-    files().app_write(OWN_FILE.to_string(), sealed).await?;
+    let boxed = box_for_me(OWN_CONTEXT, &psio::to_pssz(&own)).await?;
+    files().app_write(OWN_FILE.to_string(), psio::to_pssz(&boxed)).await?;
     STATE.with(|s| s.borrow_mut().own = Some(own));
     Ok(())
 }
@@ -356,9 +367,10 @@ async fn change(team: &Joined, f: impl FnOnce(&mut Stored) -> Result<()>) -> Res
     }
     files().app_write(format!("t/{}", team.id), sealed).await?;
     STATE.with(|s| {
-        s.borrow_mut().held.entry(team.id.clone()).or_default().files.insert(user, mine);
+        s.borrow_mut().held.entry(team.id.clone()).or_default().files.insert(user.clone(), mine);
     });
     emit().changed(team.id.clone());
+    tell(members_of(team).into_iter().filter(|m| *m != user).collect());
     Ok(())
 }
 
@@ -389,6 +401,20 @@ async fn box_for(account: &str, context: &[u8], plain: &[u8]) -> Result<Boxed> {
     Ok(Boxed { kind: key.kind, key: key.key, sealed })
 }
 
+/// A box that only the signed-in person's own vault opens: sealed to their key in this app, which the vault
+/// makes from their passkey (so it opens on every device of theirs).
+async fn box_for_me(context: &[u8], plain: &[u8]) -> Result<Boxed> {
+    let key = host::app_pub("enc").await?;
+    let point: [u8; 33] = key[..].try_into().map_err(|_| Error::new("your vault gave no key for this app"))?;
+    let scope = psibase_app_keys::Scope {
+        chain_id: keys::chain_id(&host::chain()).ok_or_else(|| Error::new("the network did not say which it is"))?,
+        account: keys::number_of(&host::user()).ok_or_else(|| Error::new("sign in first"))?,
+        app: keys::number_of(&host::service()).ok_or_else(|| Error::new("this app has no name"))?,
+    };
+    let sealed = psibase_app_keys::seal_to(&point, &scope, context, plain, &random()?).map_err(|_| Error::new("that could not be sealed"))?;
+    Ok(Boxed { kind: keys::key_kind::PLAIN, key, sealed })
+}
+
 /// The file `from` keeps for `to`: what it says, if the signed-in person
 /// (one of the two) can open it.
 async fn read_direct(team: &Joined, from: &str, to: &str) -> Result<Option<(DirectFile, [u8; 32], Vec<Entry>)>> {
@@ -396,29 +422,51 @@ async fn read_direct(team: &Joined, from: &str, to: &str) -> Result<Option<(Dire
     let path = format!("d/{}/{}", team.id, to);
     let bytes = if from == user { files().app_read(path).await? } else { files().app_read_of(from.to_string(), path).await? };
     let Some(bytes) = bytes else { return Ok(None) };
-    let Ok(file) = psio::from_pssz::<DirectFile>(&bytes) else { return Ok(None) };
-    let secret = if from == user { host::app_open("direct", file.for_me.clone()).await.ok() } else { unbox(&file.for_peer, DIRECT_CONTEXT).await? };
-    let Some(secret) = secret.and_then(|s| <[u8; 32]>::try_from(&s[..]).ok()) else { return Ok(None) };
-    let Some(entries) = open_with(&secret, &direct_context(&team.id, from, to), &file.body).and_then(|p| psio::from_pssz::<StoredDirect>(&p).ok()) else { return Ok(None) };
+    // A file that is there and does not open is said, never passed over: the person would otherwise
+    // see a conversation with lines missing and no word of it.
+    let whose = if from == user { format!("your messages to {to}") } else { format!("{from}'s messages to you") };
+    let unreadable = |why: &str| Error::new(format!("{whose} could not be opened ({why})"));
+    let file = psio::from_pssz::<DirectFile>(&bytes).map_err(|_| unreadable("the file is not in a form this version reads"))?;
+    let secret = unbox(if from == user { &file.for_me } else { &file.for_peer }, DIRECT_CONTEXT).await?;
+    let secret = secret.and_then(|s| <[u8; 32]>::try_from(&s[..]).ok()).ok_or_else(|| unreadable("your key does not open it"))?;
+    let entries = open_with(&secret, &direct_context(&team.id, from, to), &file.body).and_then(|p| psio::from_pssz::<StoredDirect>(&p).ok()).ok_or_else(|| unreadable("it was changed after it was locked"))?;
     Ok(Some((file, secret, entries.entries)))
 }
 
-async fn read_conversation_direct(team: &Joined, peer: &str) -> Result<()> {
+/// Reads both files of the conversation with `peer`. The answer: whether what is held of it changed.
+async fn read_conversation_direct(team: &Joined, peer: &str) -> Result<bool> {
     let user = host::user();
     let mine = read_direct(team, &user, peer).await?;
-    let theirs = read_direct(team, peer, &user).await.ok().flatten();
-    STATE.with(|s| {
+    let theirs = read_direct(team, peer, &user).await?;
+    Ok(STATE.with(|s| {
         let mut state = s.borrow_mut();
         let held = state.held.entry(team.id.clone()).or_default();
+        let mut changed = false;
         if let Some((_, secret, entries)) = mine {
             held.direct_secret.insert(peer.to_string(), secret);
-            held.direct.insert((user.clone(), peer.to_string()), entries);
+            changed |= held.direct.insert((user.clone(), peer.to_string()), entries.clone()) != Some(entries);
         }
-        if let Some((_, _, entries)) = theirs {
-            held.direct.insert((peer.to_string(), user.clone()), entries);
-        }
-    });
-    Ok(())
+        // (Held even when they have written nothing yet: it is how the conversation is known to be open.)
+        let entries = theirs.map(|(_, _, entries)| entries).unwrap_or_default();
+        changed |= held.direct.insert((peer.to_string(), user.clone()), entries.clone()).is_some_and(|before| before != entries);
+        changed
+    }))
+}
+
+/// Reads every member's file of the team again, and the direct conversations this page has opened (each is two
+/// files of its own). The answer: whether anything held changed.
+async fn read_again(team: &Joined) -> Result<bool> {
+    let mut changed = read_team(team).await?;
+    for peer in opened_direct(team) {
+        changed |= read_conversation_direct(team, &peer).await?;
+    }
+    Ok(changed)
+}
+
+/// The teammates whose direct conversation this page has opened.
+fn opened_direct(team: &Joined) -> BTreeSet<String> {
+    let user = host::user();
+    with_held(&team.id, |held| held.direct.keys().map(|(from, to)| if *from == user { to.clone() } else { from.clone() }).collect())
 }
 
 async fn change_direct(team: &Joined, peer: &str, f: impl FnOnce(&mut Vec<Entry>) -> Result<()>) -> Result<()> {
@@ -428,7 +476,7 @@ async fn change_direct(team: &Joined, peer: &str, f: impl FnOnce(&mut Vec<Entry>
         Some((file, secret, entries)) => (file.for_peer, file.for_me, secret, entries),
         None => {
             let secret: [u8; 32] = random()?;
-            (box_for(peer, DIRECT_CONTEXT, &secret).await?, host::app_seal("direct", secret.to_vec()).await?, secret, Vec::new())
+            (box_for(peer, DIRECT_CONTEXT, &secret).await?, box_for_me(DIRECT_CONTEXT, &secret).await?, secret, Vec::new())
         }
     };
     f(&mut entries)?;
@@ -445,6 +493,7 @@ async fn change_direct(team: &Joined, peer: &str, f: impl FnOnce(&mut Vec<Entry>
         held.direct.insert((user, peer.to_string()), entries);
     });
     emit().changed(team.id.clone());
+    tell(vec![peer.to_string()]);
     Ok(())
 }
 
@@ -458,12 +507,17 @@ async fn folded(team: &Joined, conversation: &str) -> Result<Vec<Line>> {
         if !is_account(peer) {
             return Err(Error::new("that is not a teammate"));
         }
-        read_conversation_direct(team, peer).await?;
+        // Read when it is first opened; after that when the page looks again (`refresh`) or its writer says so (`heard`).
+        if !opened_direct(team).contains(peer) {
+            read_conversation_direct(team, peer).await?;
+        }
         return Ok(with_held(&team.id, |held| {
             let none = Vec::new();
             let mine = held.direct.get(&(user.clone(), peer.to_string())).unwrap_or(&none);
             let theirs = held.direct.get(&(peer.to_string(), user.clone())).unwrap_or(&none);
-            fold::fold(&[(user.as_str(), mine.as_slice()), (peer, theirs.as_slice())], conversation, &saved)
+            // (An entry of a direct file names no conversation: the two files ARE it, and each of the two
+            // calls it by the other's name.)
+            fold::fold(&[(user.as_str(), mine.as_slice()), (peer, theirs.as_slice())], "", &saved)
         }));
     }
     ensure_read(team).await?;
@@ -479,6 +533,8 @@ async fn add_entry(team: &Joined, conversation: &str, entry: Entry) -> Result<()
             if !members_of(team).iter().any(|m| m == peer) {
                 return Err(Error::new(format!("{peer} is not on this team")));
             }
+            let mut entry = entry;
+            entry.conv.clear();
             change_direct(team, peer, |entries| Ok(entries.push(entry))).await
         }
         None => {
@@ -560,10 +616,31 @@ impl ApiHandler for Teams {
         }))
     }
 
+    async fn heard(&self, from: String, bytes: Vec<u8>) -> Result<bool> {
+        use psibase_client_plugin::message::Messages;
+        let user = me()?;
+        if from == user || teams_client_api::TeamsWire::open(&bytes).is_err() {
+            return Ok(false);
+        }
+        // Only the teams this page has read: the sender is known as a member from the members' own files.
+        let mut taken = false;
+        for team in own().await?.teams {
+            let loaded = STATE.with(|s| s.borrow().held.contains_key(&team.id));
+            if !loaded || !members_of(&team).contains(&from) {
+                continue;
+            }
+            taken = true;
+            if read_again(&team).await? {
+                emit().changed(team.id.clone());
+            }
+        }
+        Ok(taken)
+    }
+
     async fn refresh(&self, team: String) -> Result<bool> {
         me()?;
         let joined = joined(&team).await?;
-        let changed = read_team(&joined).await?;
+        let changed = read_again(&joined).await?;
         if changed {
             emit().changed(team);
         }

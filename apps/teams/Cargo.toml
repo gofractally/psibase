@@ -7,7 +7,7 @@
 
 [workspace]
 resolver = "2"
-members = ["client-plugin", "client-plugin/api"]
+members = ["client-plugin", "client-plugin/api", "cli"]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,6 +19,7 @@ publish = false
 psibase_client_plugin = { path = "../../rust/psibase_client_plugin" }
 psibase_app_keys = { path = "../../rust/psibase_app_keys" }
 psio = { path = "../../external/psio/rust/psio" }
+ratatui = { version = "0.29", default-features = false }
 # Other apps' client plugins: their interfaces only.
 ipfs-client-api = { path = "../../packages/user/Ipfs/client-plugin/api" }
 key-roots-client-api = { path = "../../packages/user/KeyRoots/client-plugin/api" }
