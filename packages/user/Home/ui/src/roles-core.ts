@@ -197,6 +197,27 @@ export const keptPath = (text: string | null): Entered[] => {
     }
 };
 
+/** Why the dock's ask of an app's plugin is failed when the host's session changed under it (carry.ts). */
+export const SESSION_ENDED = "the session ended";
+/** How often in all a read is asked where the session ended under it (a change of role is told as two states: starting, then live). */
+export const READ_TRIES = 3;
+/**
+ * A READ OF THE DOCK'S THAT A CHANGE OF SESSION DOES NOT LOSE. When a role is entered or left, the dock's channel to
+ * an app's plugin moves to the host of the account now told: what was asked of the host before is failed, with
+ * `SESSION_ENDED`. A read made at that moment (the Roles of the account now in use, read the moment the role
+ * changes) was dropped, and the menu's section stayed empty until something read again (seen: one walk in four).
+ * So such a read is asked again, of the new session, at most `READ_TRIES` times in all, and only while `still()`
+ * says the answer is still wanted. ANY OTHER FAILURE IS THE READ'S ANSWER, at once: nothing is asked twice for it.
+ */
+export const readThrough = async <T>(read: () => Promise<T>, still: () => boolean, tries = READ_TRIES): Promise<T> => {
+    for (let asked = 1; ; ++asked) {
+        try {
+            return await read();
+        } catch (error) {
+            if (asked >= tries || !still() || (error as Error | null)?.message !== SESSION_ENDED) throw error;
+        }
+    }
+};
 /**
  * NOTHING OF A ROLE BEFORE THE PERSON IS KNOWN. `known`: who the network has answered is signed in (arrive.ts
  * `knownWho`): an account; null, nobody; UNDEFINED, IT HAS NOT ANSWERED (a slow line, or a node that cannot be

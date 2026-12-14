@@ -76,7 +76,7 @@
 // Nothing here touches the document: `post` sends to the supervisor's
 // frame, `tell` to a page's window, so that this is tested without a
 // browser.
-import { eventBlockOf } from "./roles-core";
+import { eventBlockOf, SESSION_ENDED } from "./roles-core";
 
 export const REQUEST = "CLIENT_PLUGIN_REQUEST";
 export const MESSAGE = "CLIENT_PLUGIN_MESSAGE";
@@ -572,7 +572,7 @@ export const carrier = (deps: {
                     deps.device(runsAs);
                     // (Another session of the host: what was asked of the last one is not answered any more.)
                     const session = typeof said.state?.session === "number" ? said.state.session : undefined;
-                    if (mine.session !== undefined && session !== undefined && session !== mine.session) endAsks(mine, "the session ended");
+                    if (mine.session !== undefined && session !== undefined && session !== mine.session) endAsks(mine, SESSION_ENDED);
                     if (session) mine.session = session;
                 } else if (said.kind === "reply" && typeof said.id === "number") {
                     const waits = mine.waiting.get(said.id);

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { type Entered, MAX_PATH, roleUse, eventBlockOf, confirmDown, stackOnStart, stackFor, notEnteredWords, PROPOSED_NOTE_MS, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, HELD_CONFIRMING, roleLeftWords, sendHold, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
+import { type Entered, MAX_PATH, roleUse, eventBlockOf, confirmDown, readThrough, SESSION_ENDED, READ_TRIES, stackOnStart, stackFor, notEnteredWords, PROPOSED_NOTE_MS, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, HELD_CONFIRMING, roleLeftWords, sendHold, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
 import { type Action, type Answer, layerHeight } from "./roles-hooks";
 import { story as roles } from "./roles-story";
 
@@ -437,5 +437,35 @@ describe("nothing of a role before the person is known (stackOnStart, stackFor)"
         // (So the bar has no role in it: the account's own word alone.)
         expect(barOf("alice", stackFor(undefined, stack) as Entered[])).toEqual(barOf("alice", []));
         expect(barOf("alice", stack)).not.toEqual(barOf("alice", []));
+    });
+});
+
+describe("a read of the dock's that a change of session does not lose (readThrough)", () => {
+    /** A read that fails with each of `whys` in turn, then answers "rows". */
+    const reader = (whys: string[]) => {
+        let asked = 0;
+        return { read: async () => { if (asked < whys.length) throw new Error(whys[asked++]); asked++; return "rows"; }, asked: () => asked };
+    };
+    it("THE SESSION ENDED UNDER IT (a role was just entered): it is asked again, of the new session, and its answer is the read's", async () => {
+        const once = reader([SESSION_ENDED]);
+        expect(await readThrough(once.read, () => true)).toBe("rows");
+        expect(once.asked()).toBe(2);
+        // (A change of role is told as two states: both may end what was asked.)
+        const twice = reader([SESSION_ENDED, SESSION_ENDED]);
+        expect(await readThrough(twice.read, () => true)).toBe("rows");
+        expect(twice.asked()).toBe(3);
+    });
+    it("BOUNDED: a session that keeps ending is the read's failure after the set number of asks", async () => {
+        const ever = reader(Array(10).fill(SESSION_ENDED));
+        await expect(readThrough(ever.read, () => true)).rejects.toThrow(SESSION_ENDED);
+        expect(ever.asked()).toBe(READ_TRIES);
+    });
+    it("any other failure is the answer at once, and nothing is asked again once the answer is no longer wanted", async () => {
+        const refused = reader(["no answer"]);
+        await expect(readThrough(refused.read, () => true)).rejects.toThrow("no answer");
+        expect(refused.asked()).toBe(1);
+        const moved = reader([SESSION_ENDED]);
+        await expect(readThrough(moved.read, () => false)).rejects.toThrow(SESSION_ENDED);
+        expect(moved.asked()).toBe(1);
     });
 });
