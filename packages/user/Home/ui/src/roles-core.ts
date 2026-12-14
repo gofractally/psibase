@@ -209,7 +209,7 @@ export const shownAccount = (person: string | null, stack: readonly string[], co
 };
 
 /** The blocking notice of a role that was left without the person asking: read, and acknowledged with OK, before anything goes out as the person. */
-export const leftWords = (name: string, person: string): string => `You are no longer acting as ${name}. You are now yourself, ${person}.`;
+export const roleLeftWords = (name: string, person: string): string => `You are no longer acting as ${name}. You are now yourself, ${person}.`;
 /** What a held send is answered: the role's confirmation is under way. */
 export const HELD_CONFIRMING = "The account you act as is still being confirmed. Try again in a moment";
 /**

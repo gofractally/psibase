@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { type Entered, MAX_PATH, HELD_CONFIRMING, leftWords, sendHold, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
+import { type Entered, MAX_PATH, HELD_CONFIRMING, roleLeftWords, sendHold, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
 import { type Action, type Answer, layerHeight } from "./roles-hooks";
 import { story as roles } from "./roles-story";
 
@@ -314,6 +314,6 @@ describe("a role left without the person asking", () => {
         expect(sendHold(null, [], false, null)).toBeNull();
     });
     it("the notice says who the person is now", () => {
-        expect(leftWords("Larimer LLC", "alice")).toBe("You are no longer acting as Larimer LLC. You are now yourself, alice.");
+        expect(roleLeftWords("Larimer LLC", "alice")).toBe("You are no longer acting as Larimer LLC. You are now yourself, alice.");
     });
 });
