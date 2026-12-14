@@ -1058,6 +1058,12 @@ mod tests {
         let started = Instant::now();
         for i in 1..=all {
             hub.publish_transaction(5, i, id(i), &vec![event("tokens", &i.to_string(), None)]);
+            // The consumer is in the socket with the first before the rest
+            // come: taken later, it would make room after the first loss,
+            // and the one let in then is not delivered either.
+            while i == 1 && hub.stream().taken.transactions.load(Ordering::Relaxed) == 0 {
+                std::thread::yield_now();
+            }
         }
         assert!(
             started.elapsed() < Duration::from_secs(5),
@@ -1066,8 +1072,8 @@ mod tests {
         );
         let stream = hub.stream();
         let dropped = stream.sent.dropped_transactions.load(Ordering::Relaxed);
-        // (the consumer holds one, or has not taken it yet)
-        assert!((999..=1000).contains(&dropped), "{dropped}");
+        // (the consumer holds one)
+        assert_eq!(dropped, 999);
         assert!(stream.transactions_waiting() <= MAX_TRANSACTIONS_WAITING);
         assert_eq!(
             stream.sent.transactions.load(Ordering::Relaxed) + dropped,
