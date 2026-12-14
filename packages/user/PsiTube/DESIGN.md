@@ -1020,6 +1020,15 @@ FALLBACK THAT ALWAYS EXISTS: a file prepared elsewhere. A terminal command
 in `clpsi` (the app's CLI view) that takes an already-cut directory and
 uploads it; the proof's fixture is made exactly that way.
 
+DECIDED (2026-12-13, the owner through the coordinator): `mp4box` is
+approved and in the tree (2.6.0, BSD-3-Clause, no dependencies).
+`mp4-muxer` was NOT fetched: ITS AUTHOR HAS DEPRECATED IT ("superseded
+by Mediabunny"), and it brings two more packages. So candidate A is half
+taken: demux and fragment-writing with mp4box alone, NO ENCODING (7.4).
+Re-encoding in the browser, and with which muxer (the successor,
+Mediabunny, is candidate B and is not approved), goes back to the owner
+as a new question now that the remux is shown.
+
 ### 7.2 Segmenting, storing, progress, bounds
 
 - THE SEGMENTER closes a segment when the next group of pictures would
@@ -1064,8 +1073,8 @@ uploads it; the proof's fixture is made exactly that way.
 
 ### 7.3 A video already prepared (BUILT: the plugin's `upload_*`, the page's Publish screen)
 
-Until a cutter is approved (7.1, Q2), the page publishes a video that is
-ALREADY PREPARED: its files are its blocks (a packed manifest, an init,
+The page also publishes a video that is ALREADY PREPARED (the person
+chooses that on the Publish screen; an ordinary file is 7.4): its files are its blocks (a packed manifest, an init,
 the segments; `fixture/blocks-pssz` is one), each at most 1,040,000
 bytes. No library was fetched for this. The page reads no file's inside:
 it hands each to the plugin.
@@ -1100,6 +1109,161 @@ common-lib's packing, not here.)
 
 WHAT THIS IS NOT YET: 7.2's root orders as the upload goes (a video of
 more than 4,096 blocks), resume, a thumbnail, a list of readers.
+
+### 7.4 An ordinary video file, cut without encoding (BUILT: `ui/src/cut.mjs`, `cutting.mjs`, `cut-worker.mjs`; the plugin's `upload_manifest`)
+
+A person chooses an ordinary MP4 or MOV on the Publish screen. The page
+copies the file's OWN pictures and sound, sample for sample, into an
+init block and fragments (`moof`+`mdat` for the pictures, then for the
+sound) that EACH BEGIN AT ONE OF THE FILE'S OWN KEY FRAMES and fit one
+block. NOTHING IS DECODED OR ENCODED. ffprobe reads the same packets
+(time, size, key frame, the hash of the bytes) from the pieces put end
+to end as from the file.
+
+HOW.
+- The file's top is read by box headers alone (16 bytes each) to find
+  the index (`moov`); the media is not read to find it.
+- THE INDEX IS CHECKED BEFORE THE LIBRARY SEES IT (`index`): every box
+  inside its parent, every table's stated count no more than its own box
+  can hold, the samples of all tracks counted.
+- mp4box is handed ONLY `ftyp` and `moov`. It never reads the media: the
+  page reads each segment's samples from the file itself, in runs, by
+  the offsets in the index (each checked against the file's size), and
+  gives them to mp4box's fragment writer.
+- THE PLAN (`plan`): a segment is closed before the key frame at which it
+  would pass 4 seconds or 1,040,000 bytes (the fragment's own boxes
+  counted); it takes the sound that begins within its time.
+- Each piece is stored (`upload_block`) before the next is made. THE
+  MANIFEST IS WRITTEN BY THE PLUGIN (`upload_manifest(host, cut)`), with
+  the manifest crate, from the ids the page names: each segment's size is
+  what was stored, never what the page says, and an id not stored in this
+  upload is refused. Then `upload_adopt` and `publish`, as in 7.3.
+- The cutting runs in a thread of its own. The page ends the thread when
+  it has said nothing for 20 seconds while it was its turn, and says so.
+
+BOUNDS (all in `BOUNDS`, `cut.mjs`): a file of at most 4 GB; an index of
+at most 48 MB held in memory; at most 1,000,000 samples in all tracks
+(about 3.5 hours at 30 pictures a second with sound); at most 4,096
+boxes walked; media read in runs of at most 4 MB; at most 4,094
+segments (an upload's 4,096 blocks less the init and the manifest). At
+any time the page holds the index and one segment.
+
+WHAT IS CUT AS IT IS (each shown on a file made here with ffmpeg):
+H.264 Baseline, Main or High, 8-bit, with AAC-LC sound or none; in MP4
+or QuickTime (MOV); the index at the end (as cameras write it) or the
+front; B-frames; frames that are not evenly spaced (they keep their own
+times: uneven frame rate is NOT a reason to refuse); a video held
+sideways (the file's turn is kept in the init and the size said is the
+size shown: Chromium shows 360x640 for a 640x360 file turned a quarter);
+a second sound track (the first is kept and the page says one was left
+out).
+
+WHAT IS REFUSED, IN WORDS, WITH WHAT THE PERSON CAN DO (`CUT`,
+`words.mjs`), before anything is stored. These are the real cases that
+would need encoding or another cutter:
+
+| the file | code | why remux cannot do it |
+|---|---|---|
+| H.265/HEVC (an iPhone's default), VP9, AV1, 10-bit or studio H.264 | `video_codec` | PsiTube publishes H.264 for every browser; another codec needs re-encoding |
+| sound that is not AAC-LC (Opus, MP3, Dolby, HE-AAC) | `audio_codec` | the same, for the sound |
+| MORE THAN ONE BLOCK BETWEEN TWO KEY FRAMES (1,040,000 bytes with its sound) | `key_frames_heavy` | a segment must begin at a key frame and fit a block; only an encoder can put key frames closer or make the pictures smaller. THIS IS THE COMMON ONE: see below |
+| key frames more than 60 s apart | `key_frames_far` | a segment plays at most 60 s (`MAX_SEGMENT_MS`) |
+| a file already in fragments (a browser's recorder, a streaming download) | `fragmented` | not built: a different reader, no encoding needed; a later step |
+| no pictures; two picture tracks; no key frame at the start | `no_video`, `many_videos`, `no_key_frame` | |
+| too large or too long for the bounds | `too_big`, `too_long` | |
+| cut short; not an MP4; a damaged index; reading that never ends | `cut_short`, `not_mp4`, `damaged`, `stopped` | hostile or broken input |
+
+HOW MUCH OF WHAT PEOPLE HAVE DOES REMUX ALONE HANDLE. Not measured on
+real phone files (none were used; nothing of anyone's was read). What
+decides it is arithmetic: one group of pictures must fit 1,040,000
+bytes, so with a key frame each second the file may run at about
+8 Mbit/s, with one every two seconds about 4 Mbit/s. FROM MEMORY,
+UNVERIFIED: phone cameras write 1080p H.264 at 12 to 20 Mbit/s with a
+key frame about each second, and newer iPhones write HEVC unless set to
+"Most Compatible". So MOST VIDEO STRAIGHT FROM A PHONE'S CAMERA IS
+REFUSED (too heavy, or HEVC), and what is taken is video that was
+already made for sharing: exports from an editor or a messaging app,
+screen recordings at modest rates, downloads, 720p camera settings.
+Shown here: a 1080p test file at 16 Mbit/s is refused with "2.6 MB
+between two key frames"; 640x360 at 0.6 Mbit/s is cut.
+
+A CHEAPER WIDENING THAN ENCODING, NOT BUILT, for the heavy case: let a
+group of pictures span several segments (a segment that does not begin
+with a key frame). The manifest and "one segment is one block" stay as
+they are; hls.js has code to go back to the previous fragment when one
+does not begin with a key frame. It would take every H.264/AAC file
+whose single largest frame fits a block. UNVERIFIED (seeking, the
+sharing library, Safari's own player); it changes 1.3's "a segment
+begins with a key frame", so it is a design decision, not a detail.
+
+BROWSERS. SHOWN: headless Chromium (Chrome for Testing from Playwright's
+cache) cuts in the page and plays the pieces through Media Source, from
+the start and after a seek. NOT SHOWN: Firefox and Safari. The cutter
+uses nothing but `Blob.slice`, a module worker and typed arrays (no
+WebCodecs), so I expect it to run in both; Playwright's Firefox and
+WebKit are on this machine and that walk is not done.
+
+SHOWN ON A NODE, UNDER THE DOCK (`ui/test/dock.mjs`, step 11; the real
+supervisor, vault and plugin, psinode-rs): the first person chooses an
+ordinary MP4 (1,062,952 bytes, 12 s), the page cuts it in its thread
+with mp4box as the node serves it, stores an init and 4 segments through
+the plugin, the plugin writes the manifest, the host adopts them, the
+record is published with no further question, and the video then plays
+through hls.js from the host's blocks (640x360, 12.0 s).
+
+HOSTILE INPUT IS THE MAIN RISK, AND WHAT IS TESTED (`ui/test/cut.test.mjs`
+without the library; `ui/test/cut.mjs` with it, on files):
+- a file cut short at 120 lengths, index at the end and at the front:
+  each refused before anything is handed over;
+- an index that states four thousand million samples in a box of twenty
+  bytes, counts beyond their boxes in each table, boxes past their
+  parents, more boxes than the bound: refused by `index` before the
+  library is called;
+- 600 files with a damaged index (bytes of the good file's `moov`
+  changed from a fixed seed), in a process of their own that is ended if
+  it stops answering: each refused or cut; none thrown at the caller,
+  none refused after its init was handed over, no block over the bound;
+- single fields changed by hand (a second description part way, a
+  picture of no bytes, a clock with no ticks, no width, a table that
+  ends early, a chunk past the file's end): refused;
+- pictures scattered through a 22 MB file: never more than 4 MB read at
+  once;
+- in the page: a thread that never answers is ended after its quiet
+  time, the page says so and still answers; a refused file leaves
+  nothing stored and no thread running.
+WHAT IS NOT PROVEN: that mp4box cannot be made to loop or to allocate
+without bound by a `moov` that passes `index` (600 damaged files found
+none; that is evidence, not proof). The thread and its clock are the
+answer to a loop. A thread that allocates until the tab dies is not
+covered by anything here.
+
+THE LIBRARIES, AND WHY TWO WAYS. `mp4box` is a dependency of the UI's
+yarn workspace (`@psibase/psitube-ui`, as Forum's and Home's UIs are):
+it has no dependencies of its own and yarn's lockfile binds its bytes
+(the tarball's sha512 was checked against the registry's before yarn
+fetched it, and yarn's cache entry compared with it file by file). It is
+never built: `built: false` under the ROOT's `dependenciesMeta` (yarn
+reads that field from the root only). The site carries its own browser
+build unchanged (`libs.mjs`, `vendor/mp4box/`). The player's three
+libraries are KEPT AS FILES in `ui/vendor/` instead (`VENDORED.md`): a
+`yarn add` of them would have resolved 13 further packages afresh, at
+versions never walked, to obtain files already held. The inconsistency
+is accepted (the coordinator's ruling).
+
+PLANTED AND CAUGHT: the cutter, 41 (every bound, every refusal, the
+plan's cuts, the sound's place, the fragment's own bytes, a sample
+written with its whole run, a library fault thrown at the caller);
+the plugin's `upload_manifest`, 7 (a block not stored named, the peak
+not counted, the order, the init, another host's upload, answered and
+not stored, a size invented); the page, 13 (a file's own fault said as a general failure, reading that
+never ends waited for, the thread left running, the next piece made
+before the last is stored, a piece the host did not take passed over,
+the manifest not written, its segments or init misnamed, what was left
+out not said, progress not said, the wrong choice already made, a
+sideways video's size, the format not named).
+REMOVED AS UNREACHABLE after a planted fault showed them so: a check of
+the track's clock, of a short read, of the id's length in the plugin, of
+the init's size, and a second "already in fragments".
 
 ## 8. Asks of other builders (nothing here edits their areas)
 
@@ -1336,26 +1500,57 @@ host), and before it shows Publish:
 Standing alone (not in the dock) there is nobody to ask: the player is
 tried and the plugin's own refusal is what the person reads.
 
-### 10.2 WATCHING A VIDEO KEPT AT A HOST THAT IS NOT ON YOUR OWN LIST IS NOT POSSIBLE TODAY
+### 10.2 Whose host a video is kept at decides whether Home asks (RULED by the owner; the page side BUILT against a mock hook)
 
-OPEN, THE OWNER'S DECISION. Home puts its question only for a host the
-account itself lists as its own (the registry's `hosts_of`); for any
-other registered host it answers no and draws nothing. So a viewer can
-watch only videos kept at a host that is also one of the viewer's own.
-A channel's video at a host the viewer never chose cannot be played by
-that viewer under the dock, whatever its read level.
+THE OWNER'S WORDS: "you can access your own host or the host of any
+producer without prompt." So, for the host a video is kept at:
 
-This was deliberate in Home, and changing it has two consequences that
-are the owner's to weigh:
+| the host is | what happens |
+|---|---|
+| one of the viewer's own hosts | it plays; no question |
+| run by a producer of the network | it plays; no question |
+| any other registered host | HOME ASKS FIRST |
+| not a registered host | no player; nothing is asked (as before) |
 
-- THE VIEWER'S ADDRESS AND ACCOUNT GO TO A HOST THEY DID NOT CHOOSE (a
-  session is opened there in the account's name, from the viewer's
-  network address);
-- A SIGNED-IN READER PAYS THAT HOST for what it reads, so the viewer
-  needs a balance (or credit) at a host they have no dealings with.
+WHAT HOME'S QUESTION MUST SAY for another registered host, and what the
+page already says BEFORE its button (`REACH.other`): this is not your
+host and is not run by a producer; if you allow it, IT SEES YOUR NETWORK
+ADDRESS AND YOUR ACCOUNT, AND YOU PAY IT for what you watch from it.
 
-Nothing here changes Home or the supervisor. The walk under the dock
-(10.3) therefore shows a viewer and a channel WHO SHARE A HOST.
+WHO IS A PRODUCER is read from the Producers service's set IN FORCE (the
+producers that sign blocks now, not candidates and not a set that is
+only scheduled): a producer already sees every account's transactions
+and is already paid by the network, which is why no question is put for
+one. A host counts as a producer's when the account that registered it
+is in that set.
+
+WHOSE CHANGE THIS IS. Today Home puts its question only for a host on
+the account's own list and answers no, drawing nothing, for any other
+(`not-your-host`). Making it answer yes for a producer's host and ASK
+for another registered host is HOME'S change, in the Hosts follow-up
+after landing; nothing here changes Home or the supervisor, and nothing
+here is built against Home's handler.
+
+WHAT PSITUBE DOES (BUILT, `ui/src/app.mjs`): the gate of 10.1 is
+unchanged in shape. `kept(video)` answers the host with its `kind`
+(`own`, `producer`, `other`; absent where it is not known);
+`mayReach(domain)` is the dock's answer NOW. Where the dock says yes
+(own, producer) the player starts with no card and no question. Where
+it says no, the card names the host, and for `other` says what a yes
+means before the button whose press lets Home ask. The page never
+decides by itself that a host is a producer's and may be contacted: it
+only words the card by `kind`; the yes is the dock's.
+
+NOT BUILT: the real `kind` (the plugin's `where_kept` does not say it
+yet: it needs the Producers query, and is worth building only together
+with Home's change, so that the page's words and Home's answer cannot
+disagree), and Home's change itself. The mock's `?kind=` stands for
+both. The walk under the dock (10.3) still shows a viewer and a channel
+WHO SHARE A HOST.
+
+PLANTED AND CAUGHT (page walk, 4): what a yes to another host means is
+not said; it is said after the button; it is said of every host; a
+producer's host is put to the question.
 
 ### 10.3 The page under the dock (BUILT: `ui/test/dock.mjs`; pictures in `forum-build/psitube/shots/real`)
 

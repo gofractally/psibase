@@ -72,7 +72,8 @@ const play = (video, { sharing, frame }, tell) => {
     return () => clearInterval(timer);
 };
 
-const did = (window.mock = { calls: [], published: [] });
+const did = (window.mock = { calls: [], published: [], kept: [], cut: null, most: 0 });
+let storing = 0;
 const note = (what) => did.calls.push({ what, pressed: navigator.userActivation?.isActive === true });
 const reach = params.get("reach") ?? "yes";
 let allowed = reach === "yes";
@@ -101,13 +102,27 @@ export const hooks = {
     keep: async (host, bytes) => {
         note(`keep ${host}`);
         stored.push(bytes.length);
+        // (What the page hands over is kept for the walk to look at, and how many were being stored at once.)
+        did.kept.push(bytes);
+        // (?keepbad=3: the host does not take the third piece.)
+        if (did.kept.length === Number(params.get("keepbad"))) throw new Error("the host has no room for it");
+        did.most = Math.max(did.most, ++storing);
         await new Promise((done) => setTimeout(done, 20));
+        storing--;
+        return `id-${did.kept.length}`;
     },
+    write: async (host, cut) => {
+        note(`write ${host}`);
+        did.cut = cut;
+    },
+    // (?cutter=stuck: a thread that never answers, in the cutter's place, given up after a second and a half.)
+    cutter: params.get("cutter") === "stuck" ? { worker: new URL("./stuck-worker.mjs", import.meta.url), quiet_ms: 1500 } : undefined,
     adopt: async (host, read) => {
         note(`adopt ${host} ${read}`);
         if (params.get("bad") === "1") throw new Error("one manifest is adopted with its blocks: 0 were stored");
         const blocks = stored.length;
         stored = [];
+        if (did.cut) return { manifest: block(9), duration_ms: did.cut.segments.reduce((sum, s) => sum + s.duration_ms, 0), width: did.cut.width, height: did.cut.height, bytes: "7521747", blocks };
         return { manifest: block(9), duration_ms: 60_000, width: 640, height: 360, bytes: "7521747", blocks };
     },
     giveUp: async (host) => (note(`give up ${host}`), (stored = [])),

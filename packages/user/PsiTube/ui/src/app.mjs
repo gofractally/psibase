@@ -20,12 +20,16 @@
 //                NOW; nothing is shown. null: the page is not in the dock, which is where the question lives.
 //   askReach(domain) -> true | false   THE DOCK ASKS THE PERSON. Called only inside a press of theirs.
 //   myHosts()    -> [{ account, domain }]  the account's own hosts
-//   keep(host, bytes)  stores one prepared block at the account's host `host`
+//   keep(host, bytes)  -> the block's id, as the plugin says it. Stores one block at the account's host `host`
+//   write(host, cut)   writes and stores the manifest of a video the page cut: { codecs, width, height, init, segments: [{ cid, duration_ms }] }, ids as `keep` answered them
+//   cutter       (only where the page is worked on) { worker, quiet_ms }: another thread in the cutter's place
 //   adopt(host, read)  -> { manifest, duration_ms, width, height, bytes, blocks }  has the host keep what was stored, readable at `read`
 //   giveUp(host) forgets what was stored and not adopted
 //   publish(video)     the record: { title, manifest, hosts, duration_ms, width, height, bytes, read }
 import { mayShare, openPsiTubeSettings, paysLine, sharingState, sourceLine } from "./sharing.mjs";
-import { MAX_BLOCK, OPT_IN, PUBLISH, REACH, SHARING_NAME, SIGN_IN, SIGN_IN_TO_BROWSE, fromViewers } from "./words.mjs";
+import { Refusal } from "./cut.mjs";
+import { cutFile } from "./cutting.mjs";
+import { CUT, MAX_BLOCK, OPT_IN, PUBLISH, REACH, SHARING_NAME, SIGN_IN, SIGN_IN_TO_BROWSE, fromViewers } from "./words.mjs";
 
 /** An element: attributes (`on…`: a listener; `class`), then children (text or elements; null: none). */
 /** Puts `children` in `parent` in place of what it holds; what is null, undefined or false is nothing. */
@@ -237,7 +241,15 @@ export const start = (root, hooks) => {
         }
         if (!mine()) return;
         if (hosts.length === 0) return put(body, h("h1", {}, PUBLISH.name), h("p", { class: "lead" }, PUBLISH.lead), h("p", { class: "card" }, PUBLISH.no_hosts));
+        // WHAT IS CHOSEN: an ordinary video file, which the page cuts (cut.mjs); or the files of one already prepared.
+        const file = h("input", { type: "file", id: "file", accept: "video/mp4,video/quicktime,.mp4,.m4v,.mov" });
         const files = h("input", { type: "file", multiple: true, id: "files" });
+        const kind = (value, text, checked) => h("label", { class: "choice" }, h("input", { type: "radio", name: "kind", value, checked }), h("span", {}, text));
+        const kinds = h("div", { class: "choices" }, kind("file", PUBLISH.kind_file, true), kind("prepared", PUBLISH.kind_prepared, false));
+        const prepared = () => kinds.querySelector("input:checked").value === "prepared";
+        const one = h("div", {}, h("label", { class: "field", for: "file" }, PUBLISH.file), file);
+        const many = h("div", { hidden: true }, h("label", { class: "field", for: "files" }, PUBLISH.files), files);
+        kinds.addEventListener("change", () => ((one.hidden = prepared()), (many.hidden = !prepared()), (fault.hidden = true)));
         const title = h("input", { type: "text", id: "title", maxlength: 200, autocomplete: "off" });
         const host = h("select", { id: "host" }, hosts.map((one) => h("option", { value: one.account }, `${one.account} (${one.domain})`)));
         // The level a hurried press lands on is the one already chosen: anyone signed in, each paying for their own watching.
@@ -247,26 +259,49 @@ export const start = (root, hooks) => {
         const read = () => Number(levels.querySelector("input:checked").value);
         const progress = h("p", { class: "source", role: "status", hidden: true });
         const fault = h("p", { class: "fault", role: "alert", hidden: true });
+        const note = h("p", { class: "quiet", id: "left-out", hidden: true });
         const reach = h("div", {});
         const says = (text) => ((progress.textContent = text), (progress.hidden = false));
         const fails = (text) => ((fault.textContent = text), (fault.hidden = false), (progress.hidden = true));
         const at = () => hosts.find((one) => one.account === host.value);
         const go = h("button", { class: "primary", id: "go", onclick: async () => {
             fault.hidden = true;
-            const chosen = [...files.files];
+            const chosen = prepared() ? [...files.files] : [...file.files];
             if (chosen.length === 0 || title.value.trim() === "") return fails(PUBLISH.need);
-            const big = chosen.find((file) => file.size > MAX_BLOCK || file.size === 0);
+            const big = prepared() && chosen.find((file) => file.size > MAX_BLOCK || file.size === 0);
             if (big) return fails(PUBLISH.too_big(big.name));
             const to = at().account;
             const level = read();
             go.disabled = true;
+            note.hidden = true;
             try {
-                let done = 0;
-                says(PUBLISH.storing(done, chosen.length));
-                for (const file of chosen) {
-                    await hooks.keep(to, new Uint8Array(await file.arrayBuffer()));
-                    if (!mine()) return void hooks.giveUp(to);
-                    says(PUBLISH.storing(++done, chosen.length));
+                if (prepared()) {
+                    let done = 0;
+                    says(PUBLISH.storing(done, chosen.length));
+                    for (const file of chosen) {
+                        await hooks.keep(to, new Uint8Array(await file.arrayBuffer()));
+                        if (!mine()) return void hooks.giveUp(to);
+                        says(PUBLISH.storing(++done, chosen.length));
+                    }
+                } else {
+                    // THE FILE IS CUT AND STORED PIECE BY PIECE: each piece is stored before the next is made, and
+                    // the manifest is written by the plugin from what was stored. A file that cannot be cut is
+                    // refused before anything is stored.
+                    says(PUBLISH.reading);
+                    const cut = { segments: [] };
+                    const gone = () => {
+                        throw new Error("left");
+                    };
+                    const said = await cutFile(chosen[0], {
+                        init: async (bytes) => (cut.init = await hooks.keep(to, bytes)),
+                        segment: async (bytes, duration_ms, n, of) => {
+                            cut.segments.push({ cid: await hooks.keep(to, bytes), duration_ms });
+                            if (!mine()) gone();
+                            says(PUBLISH.cutting(n + 1, of));
+                        },
+                    }, hooks.cutter);
+                    if (said.dropped.length) (note.textContent = PUBLISH.left_out(said.dropped.map((what) => (what === "audio" ? "a second sound track" : `a ${what} track`)).join(", "))), (note.hidden = false);
+                    await hooks.write(to, { codecs: said.codecs, width: said.width, height: said.height, ...cut });
                 }
                 says(PUBLISH.adopting);
                 const stored = await hooks.adopt(to, level);
@@ -276,7 +311,8 @@ export const start = (root, hooks) => {
             } catch (error) {
                 await Promise.resolve(hooks.giveUp(to)).catch(() => {});
                 if (!mine()) return;
-                fails(PUBLISH.failed(error?.message ?? error));
+                // (The file's own fault is said as what it is and what to do; anything else as what failed.)
+                fails(error instanceof Refusal ? CUT[error.code](error.about) : PUBLISH.failed(error?.message ?? error));
                 go.disabled = false;
             }
         } }, PUBLISH.go);
@@ -293,13 +329,14 @@ export const start = (root, hooks) => {
         };
         host.addEventListener("change", gate);
         // (What was said of the last press is not said of the next choice.)
-        for (const field of [files, title]) field.addEventListener("input", () => (fault.hidden = true));
+        for (const field of [file, files, title]) field.addEventListener("input", () => (fault.hidden = true));
         put(
             body,
             h("h1", {}, PUBLISH.name),
             h("p", { class: "lead" }, PUBLISH.lead),
-            h("label", { class: "field", for: "files" }, PUBLISH.files),
-            files,
+            kinds,
+            one,
+            many,
             h("label", { class: "field", for: "title" }, PUBLISH.title),
             title,
             h("label", { class: "field", for: "host" }, PUBLISH.host),
@@ -309,6 +346,7 @@ export const start = (root, hooks) => {
             pays,
             reach,
             progress,
+            note,
             fault,
             h("div", { class: "actions" }, go),
         );

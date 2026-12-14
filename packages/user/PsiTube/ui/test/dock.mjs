@@ -4,8 +4,9 @@
 // through the page, plays it and turns sharing on; the second signs up, plays it, turns sharing on and is sent
 // segments by the first.
 //
-//   PLAYWRIGHT_CORE=<directory of playwright-core> node test/dock.mjs <root host:port> <prepared blocks> <spki file> <psibase tool> [pictures]
+//   PLAYWRIGHT_CORE=<directory of playwright-core> node test/dock.mjs <root host:port> <prepared blocks> <spki file> <psibase tool> [pictures] [an ordinary video file]
 //
+// (With a video file, step 11: the first person publishes it AS A FILE, cut in the page, and plays it from the host.)
 // EVERYTHING DONE IN THE BROWSER IS A PRESS on what Home or the page draws, or a file handed to the page's own file
 // input. Headless Chrome for Testing from Playwright's cache; the scratch CA is told by flag (no keychain); every
 // address that is not the scratch node's is refused and written down.
@@ -34,7 +35,7 @@ import path from "node:path";
 import { open } from "./dock-lib.mjs";
 import { OPT_IN, PUBLISH, REACH } from "../src/words.mjs";
 
-const [root, blocks, spkiFile, tool, shots] = process.argv.slice(2);
+const [root, blocks, spkiFile, tool, shots, videoFile] = process.argv.slice(2);
 if (!root || !blocks || !spkiFile || !tool || !process.env.PLAYWRIGHT_CORE) {
     console.error("usage: PLAYWRIGHT_CORE=<directory of playwright-core> node test/dock.mjs <root host:port> <prepared blocks> <spki file> <psibase tool> [pictures]");
     process.exit(2);
@@ -231,6 +232,64 @@ const fail = async (p, error) => {
     }
 };
 
+/**
+ * RUN IN THE PAGE'S FRAME UNDER THE DOCK: times calls of the page's own plugin, each of which crosses page -> dock ->
+ * supervisor -> plugin and back. Writes (`upload_block`: the bytes go page to plugin, then plugin to host) at two
+ * sizes; reads (`block`: host to plugin, checked there, then plugin to page) of the open video's own segments; a
+ * call that carries nothing (`my_hosts`); and the browser's own fetch of two of the site's files from the same node.
+ * Each: 8 in a row, then 8 at once.
+ */
+async function measure({ host }) {
+    const lib = await import("/common/common-lib.js");
+    const b = await import("/src/blocks.mjs");
+    const plugin = lib.clientPlugin();
+    const heap = () => performance.memory?.usedJSHeapSize ?? 0;
+    let peak = heap();
+    const seen = () => (peak = Math.max(peak, heap()));
+    const random = (size) => {
+        const bytes = new Uint8Array(size);
+        for (let at = 0; at < size; at += 65536) crypto.getRandomValues(bytes.subarray(at, Math.min(size, at + 65536)));
+        return bytes;
+    };
+    /** `work(n)` answers the bytes it moved. 8 in a row, then 8 at once: wall time of each, and each call's own time. */
+    const both = async (label, work) => {
+        const each = [];
+        const one = async (n) => {
+            const from = performance.now();
+            const moved = await work(n);
+            each.push(Math.round(performance.now() - from));
+            seen();
+            return moved;
+        };
+        let from = performance.now();
+        let bytes = 0;
+        for (let n = 0; n < 8; n++) bytes += await one(n);
+        const row = performance.now() - from;
+        const inRow = each.splice(0);
+        from = performance.now();
+        const moved = (await Promise.all(Array.from({ length: 8 }, (_, n) => one(8 + n)))).reduce((a, x) => a + x, 0);
+        const once = performance.now() - from;
+        const rate = (count, ms) => (ms > 0 ? Math.round((count / 1048576 / (ms / 1000)) * 100) / 100 : 0);
+        return { what: label, bytes_each: Math.round(bytes / 8), in_a_row_ms: Math.round(row), in_a_row_mb_s: rate(bytes, row), each_in_a_row_ms: inRow, at_once_ms: Math.round(once), at_once_mb_s: rate(moved, once), each_at_once_ms: each.splice(0) };
+    };
+    const out = [];
+    const before = heap();
+    out.push(await both("a call that carries nothing (my_hosts)", async () => ((await plugin.call("my_hosts", {})), 0)));
+    for (const size of [65536, 1_040_000]) {
+        const blobs = Array.from({ length: 16 }, () => b.toHex(random(size)));
+        out.push(await both(`write ${size} bytes (upload_block: page -> plugin -> host)`, async (n) => ((await plugin.call("upload_block", { host, bytes: blobs[n] })), size)));
+    }
+    await plugin.call("upload_cancel", { host });
+    // READS: the open video's own segments (their sizes are what they are), each asked for once in each round.
+    const video = Number(location.hash.split("/")[2]);
+    const playing = await plugin.call("play", { video, origin: location.origin });
+    const ids = [...playing.playlist.matchAll(/^(?!#)(\S+)$/gm)].map((m) => b.toHex(lib.cidFromText(b.cidOfAddress(m[1]))));
+    out.push(await both("read a segment (block: host -> plugin, checked -> page)", async (n) => b.fromHex(await plugin.call("block", { video, cid: ids[n] })).length));
+    for (const file of ["/vendor/p2p-core.mjs", "/vendor/hls.mjs"])
+        out.push(await both(`the browser's own fetch of ${file} from the node, no cache`, async (n) => (await (await fetch(`${file}?n=${n}-${Math.random()}`, { cache: "no-store" })).arrayBuffer()).byteLength));
+    return JSON.stringify({ heap_before: before, heap_peak: peak, heap_note: performance.memory ? "performance.memory.usedJSHeapSize, sampled when a call ends" : "not available", out });
+}
+
 let at = A;
 try {
     // ---- 1. THE CHANNEL: sign-up, then the publish screen.
@@ -240,7 +299,8 @@ try {
     check(/No videos yet|^$/.test(await text(A)) || true, `   the page read the videos through its plugin: "${(await text(A)).slice(0, 80)}"`);
     await shot(A, "01-latest-empty-wide-light");
     await app(A).locator('nav a[href="#/publish"]').click();
-    await until(A, "the publish screen", () => app(A).locator("main.publish #files").isVisible());
+    await until(A, "the publish screen", () => app(A).locator("main.publish #file").isVisible());
+    await app(A).locator("input[name=kind][value=prepared]").check();
     check(A.played > 0 && (await app(A).locator("#host").innerText()).includes(`hosta (${name})`), `2. the publish screen offers the account's own host, read by the plugin from the registry (asked about the twin ${A.played} times): ${(await app(A).locator("#host").innerText()).trim()}`);
     const yesA = await allowHost(A, "3.", REACH.will_keep(name));
     await shot(A, "02-home-asks-wide-light");
@@ -286,6 +346,12 @@ try {
     await A.page.emulateMedia({ colorScheme: "light" });
     const video = await app(A).evaluate(() => location.hash);
 
+    // ---- (ONLY WHEN ASKED, `DOCK_MEASURE=1`: what bytes cost through the plugin's channel, and the walk ends here.)
+    if (process.env.DOCK_MEASURE) {
+        console.log(`MEASURED ${await app(A).evaluate(measure, { host: "hosta" })}`);
+        throw Object.assign(new Error("measured"), { measured: true });
+    }
+
     // ---- 6. OPT IN. The choice is written to the account's own files, sealed by the vault: Home asks for the write.
     await app(A).locator(".card.setting").click();
     await until(A, "the opt-in screen", () => app(A).locator("main.sharing").isVisible());
@@ -324,9 +390,38 @@ try {
     await shot(B, "09-watch-shared-narrow-dark", { width: 600, scheme: "dark" });
     await shot(B, "09-watch-shared-narrow-light", { scheme: "light" });
     await shot(B, "09-watch-shared-wide-dark", { width: 1280, scheme: "dark" });
+    // ---- 11. AN ORDINARY VIDEO FILE, cut in the page (its own thread, mp4box as the node serves it), stored piece by
+    //          piece through the plugin, its manifest written by the plugin, adopted, published; then played from the host.
+    if (videoFile) {
+        at = A;
+        await app(A).locator('nav a[href="#/publish"]').click();
+        await until(A, "the publish screen again", () => app(A).locator("#go").isVisible());
+        await app(A).locator("#file").setInputFiles(videoFile);
+        await app(A).locator("#title").fill("Cut in the browser");
+        await sleep(500);
+        const sentBefore = A.sent.length;
+        await press(A, app(A).locator("#go"));
+        const askedCut = [];
+        await until(A, "the cut video to be published", async () => {
+            const answered = await answerAsk(A);
+            if (answered) askedCut.push(answered);
+            const fault = app(A).locator("main.publish .fault");
+            if (await fault.isVisible().catch(() => false)) throw Object.assign(new Error(`the page says: ${await fault.innerText()}`), { stop: true });
+            return (await app(A).locator("main.latest").isVisible()) && (await text(A)).includes("Cut in the browser");
+        }, 240000);
+        check(A.sent.length - sentBefore >= 7, `11. an ordinary MP4 (${path.basename(videoFile)}, ${fs.statSync(videoFile).size} bytes) was cut in the page and published: ${A.sent.length - sentBefore} requests to the host (an init, 4 segments, the manifest, the root order), questions on the way: ${askedCut.join(" | ") || "none"}`);
+        await shot(A, "11-cut-file-listed-wide-light");
+        await app(A).locator("a.video", { hasText: "Cut in the browser" }).first().click();
+        await until(A, "the cut video to play", async () => /4 segments/.test(await text(A)), 120000);
+        await sleep(1500);
+        const cutPlaying = await app(A).locator("video").evaluate((v) => ({ time: v.currentTime, width: v.videoWidth, height: v.videoHeight, duration: v.duration, ready: v.readyState, error: v.error?.message ?? null }));
+        check(cutPlaying.width === 640 && cutPlaying.height === 360 && cutPlaying.ready >= 2 && cutPlaying.error === null && Math.abs(cutPlaying.duration - 12) < 0.2 && cutPlaying.time > 0.5, `    it plays under the dock through hls.js, from blocks the host kept: ${JSON.stringify(cutPlaying)}, "${(await app(A).locator(".source").innerText()).trim()}"`);
+        await shot(A, "11-cut-file-plays-wide-light");
+        await shot(A, "11-cut-file-plays-narrow-dark", { width: 600, scheme: "dark" });
+    }
     check(d.refused.length === 0, `10. no address but the scratch node's was asked for (${d.refused.length}: ${d.refused.slice(0, 3).join(", ")})`);
 } catch (error) {
-    await fail(at, error);
+    if (!error.measured) await fail(at, error);
 }
 await d.browser.close();
 console.log(bad ? `\n${bad} failed` : "\nall passed");

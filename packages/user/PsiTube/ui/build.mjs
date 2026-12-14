@@ -11,10 +11,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { mp4boxFiles } from "./libs.mjs";
 
 const ui = path.dirname(fileURLToPath(import.meta.url));
 // (The libraries' built files, kept in `vendor/` byte for byte: `vendor/VENDORED.md` says which, from where, and their hashes.)
-export const PAGE = ["index.html", "src/main.mjs", "src/app.mjs", "src/real.mjs", "src/player.mjs", "src/blocks.mjs", "src/block-loader.mjs", "src/p2p-config.mjs", "src/sharing.mjs", "src/words.mjs", "src/style.css"];
+export const PAGE = ["index.html", "src/main.mjs", "src/app.mjs", "src/real.mjs", "src/player.mjs", "src/blocks.mjs", "src/block-loader.mjs", "src/cut.mjs", "src/cutting.mjs", "src/cut-worker.mjs", "src/p2p-config.mjs", "src/sharing.mjs", "src/words.mjs", "src/style.css"];
 export const VENDOR = ["vendor/hls.mjs", "vendor/p2p-hlsjs.mjs", "vendor/p2p-core.mjs"];
 const NAMES = { "hls.js": "./hls.mjs", "p2p-media-loader-hlsjs": "./p2p-hlsjs.mjs", "p2p-media-loader-core": "./p2p-core.mjs", "p2p-media-loader-core/hls": "./p2p-core.mjs" };
 
@@ -34,6 +35,8 @@ export const build = (out = path.join(ui, "../client-plugin/dist")) => {
         });
         put(name, text.replace(/\n\/\/# sourceMappingURL=.*\s*$/, "\n"));
     }
+    // The cutter's library: mp4box's own browser files, from the package yarn installed.
+    for (const [name, text] of Object.entries(mp4boxFiles())) put(`vendor/mp4box/${name}`, text);
     return out;
 };
 

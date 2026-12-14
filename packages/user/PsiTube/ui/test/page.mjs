@@ -1,19 +1,22 @@
 // THE PAGE IN A BROWSER, against the dummy hooks: what a person sees and
 // what the player is told, in each state. Headless Chrome for Testing from
 // Playwright's cache, every address but 127.0.0.1 refused.
-//   PLAYWRIGHT_CORE=<directory of playwright-core> node test/page.mjs [directory for pictures]
+//   PLAYWRIGHT_CORE=<directory of playwright-core> node test/page.mjs [directory for pictures] [folder of video files]
+// (The video files are made by the machine's own ffmpeg where they are not there yet: test/cut-fixtures.mjs.)
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { serve } from "../mock/serve.mjs";
-import { OPT_IN, PUBLISH, REACH, SIGN_IN_TO_BROWSE } from "../src/words.mjs";
+import { CUT, OPT_IN, PUBLISH, REACH, SIGN_IN_TO_BROWSE } from "../src/words.mjs";
+import { make } from "./cut-fixtures.mjs";
 
 if (!process.env.PLAYWRIGHT_CORE) {
     console.error("usage: PLAYWRIGHT_CORE=<directory of playwright-core> node test/page.mjs [directory for pictures]");
     process.exit(2);
 }
 const shots = process.argv[2] ?? null;
+const mp4 = make(process.argv[3] ?? path.join(os.tmpdir(), "psitube-cut-files"));
 if (shots) fs.mkdirSync(shots, { recursive: true });
 const { chromium } = await import(pathToFileURL(path.join(process.env.PLAYWRIGHT_CORE, "index.mjs")).href);
 const exe = process.env.CHROME ?? path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
@@ -191,6 +194,7 @@ try {
     const three = [1, 2, 3].map((n) => ({ name: `block-${n}`, mimeType: "application/octet-stream", buffer: Buffer.alloc(1000 * n, n) }));
     await r.open("account=alice", "#/publish");
     await r.page.waitForSelector("#go:not([hidden])");
+    await r.page.check("input[name=kind][value=prepared]");
     check((await r.page.$eval("input[name=read]:checked", (e) => e.value)) === "2" && (await r.page.innerText(".pays")) === PUBLISH.pays, "the level already chosen is anyone signed in, and who pays is said");
     await r.page.click("#go");
     check((await r.page.innerText(".fault")) === PUBLISH.need && (await calls(r)).length === 0, "no files or no title: said, and nothing is stored");
@@ -210,6 +214,7 @@ try {
     // (Another address, so that the page is loaded anew and what the hooks wrote down starts empty.)
     await r.open("account=alice&again=1", "#/publish");
     await r.page.waitForSelector("#go:not([hidden])");
+    await r.page.check("input[name=kind][value=prepared]");
     await r.page.setInputFiles("#files", [...three, { name: "huge", mimeType: "application/octet-stream", buffer: Buffer.alloc(1_040_001) }]);
     await r.page.fill("#title", "Mine");
     await r.page.click("#go");
@@ -223,6 +228,7 @@ try {
     check((await calls(r)).map((c) => c.what).slice(-2).join() === "adopt hostb 3,publish" && (await r.page.evaluate(() => window.mock.published[0].read)) === 3, "the host and the level chosen are the ones used");
     await r.open("account=alice&bad=1", "#/publish");
     await r.page.waitForSelector("#go:not([hidden])");
+    await r.page.check("input[name=kind][value=prepared]");
     await r.page.setInputFiles("#files", three);
     await r.page.fill("#title", "Not one video");
     await r.page.click("#go");
@@ -238,6 +244,7 @@ try {
     await r.shot("publish-reach-narrow-light");
     await r.page.click(".card.reach button");
     await r.page.waitForSelector("#go:not([hidden])");
+    await r.page.check("input[name=kind][value=prepared]");
     check((await calls(r)).length === 1 && (await calls(r))[0].pressed === true && (await r.page.$(".card.reach")) === null, "after the person's yes Publish is there");
     await r.open("account=alice&hosts=0", "#/publish");
     await r.page.waitForFunction((text) => document.querySelector("main").innerText.includes(text), PUBLISH.no_hosts);
@@ -245,6 +252,117 @@ try {
     await r.open("", "#/publish");
     check((await r.text()).includes(SIGN_IN_TO_BROWSE) && (await r.page.$("#go")) === null && (await r.page.$('nav a[href="#/publish"]')) === null, "nobody signed in: no form and no link to it");
     await r.close();
+
+    // 11. PUBLISHING AN ORDINARY VIDEO FILE: THE REAL CUTTER, in its own thread, with the library the site carries;
+    //     the hooks are still the dummy ones (what is stored is kept in the page for this walk to look at).
+    const c = await person();
+    const publishFile = async (query, file, title = "A file") => {
+        await c.open(`account=alice&${query}`, "#/publish");
+        await c.page.waitForSelector("#go:not([hidden])");
+        await c.page.evaluate(() => {
+            window.said = [];
+            new MutationObserver(() => window.said.push(document.querySelector("p.source").textContent)).observe(document.querySelector("p.source"), { childList: true, characterData: true, subtree: true });
+        });
+        await c.page.setInputFiles("#file", file);
+        await c.page.fill("#title", title);
+        await c.page.click("#go");
+    };
+    const refusedAs = async (query, file, words, what) => {
+        await publishFile(query, file);
+        await c.page.waitForSelector(".fault:not([hidden])");
+        const says = await c.page.innerText(".fault");
+        // (A thread that is ended while it spins is gone a moment later: looked for up to three seconds.)
+        for (let n = 0; n < 30 && c.page.workers().length > 0; n++) await new Promise((done) => setTimeout(done, 100));
+        // (Giving up tells the plugin to forget the upload; nothing else may have been called.)
+        check(says === words && (await calls(c)).every((call) => call.what === "give up hosta") && !(await c.page.$eval("#go", (e) => e.disabled)) && c.page.workers().length === 0, `${what}: "${says.slice(0, 150)}"; nothing was stored, Publish can be pressed again, and the cutter's thread is ended`);
+    };
+    await c.open("account=alice", "#/publish");
+    await c.page.waitForSelector("#go:not([hidden])");
+    check((await c.page.$eval("input[name=kind]:checked", (e) => e.value)) === "file" && (await c.page.isVisible("#file")) && !(await c.page.isVisible("#files")) && (await c.text()).includes(PUBLISH.lead), "the choice already made is a video file, and the page says what kind it takes and that nothing is converted");
+    check(await c.fits(), "390 px wide: nothing runs off the side (publish a file)");
+    await c.shot("publish-file-narrow-light");
+    await publishFile("first=1", path.join(mp4, "ok.mp4"), "Harbour");
+    await c.page.waitForFunction(() => window.mock.published.length === 1);
+    const order = (await calls(c)).map((call) => call.what).join();
+    check(order === "keep hosta,keep hosta,keep hosta,keep hosta,keep hosta,write hosta,adopt hosta 2,publish", `an ordinary MP4: its init and four segments stored one by one, then the manifest written, then adopted, then published (${order})`);
+    const made = await c.page.evaluate(() => ({ cut: window.mock.cut, most: window.mock.most, kept: window.mock.kept.map((b) => ({ bytes: b.length, starts: String.fromCharCode(...b.slice(4, 8)) })), said: window.said, record: window.mock.published[0] }));
+    check(JSON.stringify(made.cut) === JSON.stringify({ codecs: "avc1.4d401e,mp4a.40.2", width: 640, height: 360, segments: [2, 3, 4, 5].map((n, i) => ({ cid: `id-${n}`, duration_ms: [4000, 4000, 3000, 1033][i] })), init: "id-1" }), `the manifest is asked for with the ids the host answered, in order, and each segment's length: ${JSON.stringify(made.cut)}`);
+    check(made.kept[0].starts === "ftyp" && made.kept.slice(1).every((k) => k.starts === "moof") && made.kept.every((k) => k.bytes <= 1_040_000) && made.most === 1, `the init, then fragments, each at most one block (${made.kept.map((k) => k.bytes)}), and never two being stored at once`);
+    check(made.said.includes(PUBLISH.reading) && made.said.includes(PUBLISH.cutting(1, 4)) && made.said.includes(PUBLISH.cutting(4, 4)) && made.said.indexOf(PUBLISH.cutting(4, 4)) < made.said.indexOf(PUBLISH.adopting), `the page said how far it was (${[...new Set(made.said)].join(" | ")})`);
+    check(made.record.title === "Harbour" && made.record.duration_ms === 12033 && made.record.width === 640 && c.page.workers().length === 0, "the record says the cut video's length and size, and the cutter's thread is ended");
+    // WHAT WAS MADE PLAYS IN THIS BROWSER: the pieces, as stored, given to a player in the order of the manifest.
+    const play = () =>
+        c.page.evaluate(async () => {
+            const video = document.createElement("video");
+            video.muted = true;
+            document.body.append(video);
+            const source = new MediaSource();
+            video.src = URL.createObjectURL(source);
+            await new Promise((open) => source.addEventListener("sourceopen", open, { once: true }));
+            const type = `video/mp4; codecs="${window.mock.cut.codecs}"`;
+            const buffer = source.addSourceBuffer(type);
+            for (const piece of window.mock.kept) {
+                buffer.appendBuffer(piece);
+                await new Promise((done, fail) => (buffer.addEventListener("updateend", done, { once: true }), buffer.addEventListener("error", () => fail(new Error("the browser refused a piece")), { once: true })));
+            }
+            source.endOfStream();
+            await video.play();
+            await new Promise((done) => setTimeout(done, 1500));
+            video.currentTime = 9.5;
+            await new Promise((done) => video.addEventListener("seeked", done, { once: true }));
+            await new Promise((done) => setTimeout(done, 700));
+            return { supported: MediaSource.isTypeSupported(type), buffered: video.buffered.length === 1 ? [video.buffered.start(0), video.buffered.end(0)] : `${video.buffered.length} ranges`, width: video.videoWidth, height: video.videoHeight, time: video.currentTime, decoded: video.getVideoPlaybackQuality().totalVideoFrames, error: video.error?.message ?? null };
+        });
+    const played = await play();
+    check(played.supported && played.error === null && Array.isArray(played.buffered) && played.buffered[0] < 0.1 && Math.abs(played.buffered[1] - 12.03) < 0.1 && played.width === 640 && played.height === 360 && played.time > 9.6 && played.decoded > 20, `and it plays here from its pieces, from the start and after a seek to 9.5 s: ${JSON.stringify(played)}`);
+    await c.shot("publish-file-done-narrow-light");
+
+    // A PHONE HELD SIDEWAYS, uneven frames, no sound, a second sound track.
+    await publishFile("second=1", path.join(mp4, "rotated.mp4"));
+    await c.page.waitForFunction(() => window.mock.published.length === 1);
+    const turned = await play();
+    check((await c.page.evaluate(() => [window.mock.cut.width, window.mock.cut.height].join("x"))) === "360x640" && turned.error === null && `${turned.width}x${turned.height}` === "360x640", `a video held sideways is said to be 360x640, and this browser shows it so: ${turned.width}x${turned.height}`);
+    for (const [name, codecs] of [["uneven.mp4", "avc1.4d401e,mp4a.40.2"], ["silent.mp4", "avc1.4d401e"], ["phone.mov", "avc1.4d401e,mp4a.40.2"]]) {
+        await publishFile(`again=${name}`, path.join(mp4, name));
+        await c.page.waitForFunction(() => window.mock.published.length === 1);
+        const one = await play();
+        check((await c.page.evaluate(() => window.mock.cut.codecs)) === codecs && one.error === null && one.decoded > 20 && Array.isArray(one.buffered), `${name} is cut and plays here: ${JSON.stringify(one)}`);
+    }
+    await publishFile("third=1", path.join(mp4, "two-sounds.mp4"));
+    await c.page.waitForFunction(() => window.mock.published.length === 1);
+    check(true, "a file with two sound tracks is published");
+    await publishFile("fourth=1&bad=1", path.join(mp4, "two-sounds.mp4"));
+    await c.page.waitForSelector(".fault:not([hidden])");
+    check((await c.page.innerText("#left-out")) === PUBLISH.left_out("a second sound track") && (await calls(c)).map((call) => call.what).at(-1) === "give up hosta", `and what was left out of it is said: "${await c.page.innerText("#left-out")}" (and a host that then does not take it: given up)`);
+
+    // The host does not take the third piece: said, the cutter is ended, no more is stored, nothing is published.
+    await publishFile("keepbad=3", path.join(mp4, "ok.mp4"));
+    await c.page.waitForSelector(".fault:not([hidden])");
+    await new Promise((done) => setTimeout(done, 400));
+    const stopped = (await calls(c)).map((call) => call.what).join();
+    check((await c.page.innerText(".fault")) === PUBLISH.failed("the host has no room for it") && stopped === "keep hosta,keep hosta,keep hosta,give up hosta" && c.page.workers().length === 0, `a piece the host does not take: said, no more pieces made or stored, the upload given up (${stopped})`);
+
+    // WHAT IS NOT PUBLISHED AS IT IS: said in words with what to do, and nothing stored.
+    await refusedAs("r=1", path.join(mp4, "hevc.mp4"), CUT.video_codec({ codec: "hvc1.1.6.L63.90" }), "H.265 video");
+    check((await c.page.innerText(".fault")).includes("H.265 (HEVC)") && (await c.page.innerText(".fault")).includes("Most Compatible"), "   it names the format and says what to do");
+    await c.shot("publish-refused-narrow-light");
+    await refusedAs("r=2", path.join(mp4, "mp3.mp4"), CUT.audio_codec({ codec: "mp4a.6b" }), "MP3 sound");
+    await refusedAs("r=3", path.join(mp4, "big-gop.mp4"), CUT.key_frames_heavy({ bytes: 2638438, seconds: 29 / 30 }), "too much between two key frames");
+    check(/1\.0 s\) this video has 2\.6 MB/.test(await c.page.innerText(".fault")), "   with the numbers");
+    await refusedAs("r=4", path.join(mp4, "long-gop.mp4"), CUT.key_frames_far({ seconds: 70, most: 60 }), "key frames 70 s apart");
+    await refusedAs("r=5", path.join(mp4, "fragmented.mp4"), CUT.fragmented(), "a file already in fragments");
+    await refusedAs("r=6", path.join(mp4, "sound-only.mp4"), CUT.no_video(), "a file with no video");
+    const whole = fs.readFileSync(path.join(mp4, "ok.mp4"));
+    await refusedAs("r=7", { name: "half.mp4", mimeType: "video/mp4", buffer: whole.subarray(0, whole.length >> 1) }, CUT.cut_short(), "a file cut short");
+    await refusedAs("r=8", { name: "notes.mp4", mimeType: "video/mp4", buffer: Buffer.from("these are not the bytes of a video\n".repeat(400)) }, CUT.not_mp4(), "a file that is no video");
+    const front = Buffer.from(fs.readFileSync(path.join(mp4, "ok-front.mp4")));
+    front.writeUInt32BE(0xffffffff, front.indexOf("stsz") + 4 + 8);
+    await refusedAs("r=9", { name: "hostile.mp4", mimeType: "video/mp4", buffer: front }, CUT.damaged(), "an index that says it has four thousand million pictures");
+    // A FILE THAT MAKES THE READING NEVER END (a thread that never answers stands in for it): given up, in words.
+    const before = Date.now();
+    await refusedAs("r=10&cutter=stuck", path.join(mp4, "ok.mp4"), CUT.stopped(), "reading that never ends");
+    check(Date.now() - before < 15000 && (await c.page.evaluate(() => 6 * 7)) === 42, `   given up in ${Date.now() - before} ms, and the page still answers`);
+    await c.close();
     const pw = await person({ width: 1100, height: 800, scheme: "dark" });
     await pw.open("account=alice", "#/publish");
     await pw.page.waitForSelector("#go:not([hidden])");

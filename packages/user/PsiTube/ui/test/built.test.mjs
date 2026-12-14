@@ -12,11 +12,11 @@ const ui = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const out = build(fs.mkdtempSync(path.join(os.tmpdir(), "psitube-site-")));
 const files = fs.readdirSync(out, { recursive: true }).filter((name) => fs.statSync(path.join(out, name)).isFile());
 const text = (name) => fs.readFileSync(path.join(out, name), "utf8");
-/** What a module of the site loads: its static imports, its dynamic ones, and what a document names. */
+/** What a module of the site loads: its static imports, its dynamic ones, a thread it starts (`new URL("…", import.meta.url)`), and what a document names. */
 const loads = (name) =>
     name.endsWith(".html")
         ? [...text(name).matchAll(/(?:src|href)="([^"]+)"/g)].map((m) => m[1])
-        : [...text(name).matchAll(/^(?:import|export)\b[^;'"\n]*?\bfrom\s*["']([^"'\n]+)["']|^import\s*["']([^"'\n]+)["']|\bimport\(\s*["']([^"']+)["']\s*\)/gm)].map((m) => m[1] ?? m[2] ?? m[3]);
+        : [...text(name).matchAll(/^(?:import|export)\b[^;'"\n]*?\bfrom\s*["']([^"'\n]+)["']|^import\s*["']([^"'\n]+)["']|\bimport\(\s*["']([^"']+)["']\s*\)|\bnew URL\(\s*["']([^"']+)["']\s*,\s*import\.meta\.url\s*\)/gm)].map((m) => m[1] ?? m[2] ?? m[3] ?? m[4]);
 const resolved = (from, to) => (to.startsWith("/") ? to.slice(1) : path.posix.join(path.posix.dirname(from), to));
 
 // THE FAULT: the mock (dummy hooks, the stand-in for the vault that is not encryption) or a test file shipped in

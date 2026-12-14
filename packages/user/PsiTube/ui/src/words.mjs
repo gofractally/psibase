@@ -86,8 +86,14 @@ export const REACH = {
 /** The screen that publishes a video already prepared (DESIGN.md, 7.3). */
 export const PUBLISH = {
     name: "Publish a video",
-    lead: "Choose the files of a video that is already prepared: its manifest, its init and its segments. This browser does not prepare video yet.",
+    lead: "Choose a video file. PsiTube publishes its own pictures and sound as they are, cut into pieces at the video's own key frames: nothing is converted, so the file must be H.264 video (with AAC sound, or none) in an MP4 or MOV file.",
+    kind_file: "A video file (MP4 or MOV)",
+    kind_prepared: "A video already prepared (its manifest, its init and its segments)",
+    file: "The video file",
     files: "The prepared video's files",
+    reading: "Reading the file…",
+    cutting: (done, total) => `Prepared and stored ${done} of ${total} pieces at the host`,
+    left_out: (what) => `Left out of the video: ${what}.`,
     title: "Title",
     host: "Keep it at",
     no_hosts: "You have no host to keep a video at. Choose one in Home, under Hosts.",
@@ -104,5 +110,29 @@ export const PUBLISH = {
     need: "Choose the files and give the video a title.",
     failed: (why) => `The video was not published: ${why}`,
 };
+const megabytes = (bytes) => (bytes / 1_000_000).toFixed(1);
+const CODECS = [[/^hvc1|^hev1/, "H.265 (HEVC)"], [/^vp09/, "VP9"], [/^av01/, "AV1"], [/^avc[13]\.6e/, "10-bit H.264"], [/^avc[13]\.(7a|f4)/, "H.264 in a studio colour format"], [/^mp4a\.6b|^mp4a\.69|^\.mp3/, "MP3"], [/^opus$/i, "Opus"], [/^ac-3|^ec-3/, "Dolby Digital"], [/^mp4a\.40\.(5|29)$/, "HE-AAC"]];
+const codec = (text) => CODECS.find(([like]) => like.test(text))?.[1] ?? text;
+/**
+ * WHY A VIDEO FILE IS NOT PUBLISHED AS IT IS (`cut.mjs` refuses with a code and numbers): what is wrong with the
+ * file, and what the person can do. Nothing was stored when any of these is said.
+ */
+export const CUT = {
+    not_mp4: () => "This is not an MP4 or MOV video file.",
+    cut_short: () => "This file is incomplete: it ends before its video does. Copy or download it again, then choose it.",
+    damaged: () => "This file's index is damaged, so it cannot be read safely. Export it again from the app that made it.",
+    stopped: () => "Reading this file stopped making progress, so it was given up. The file is probably damaged: export it again from the app that made it.",
+    fragmented: () => "This file is already in fragments, as a browser's recorder or a streaming site writes them. PsiTube cannot cut those yet. Export it as an ordinary MP4.",
+    too_big: ({ bytes }) => `This file is ${(bytes / 1_073_741_824).toFixed(1)} GB. A video file can be at most 4 GB.`,
+    too_long: () => "This video is too long for one upload (it would be more than 4,094 pieces, or has more than a million frames). Publish it in parts.",
+    no_video: () => "This file has no video in it.",
+    no_key_frame: () => "This video does not begin with a key frame, so it cannot be cut without converting it. Export it again from the app that made it.",
+    many_videos: ({ count }) => `This file holds ${count} videos. Export the one you mean as its own file.`,
+    video_codec: (about) => `Its video is ${codec(about.codec)}. PsiTube publishes H.264 video as it is and does not convert. Convert the file to H.264 (8-bit), then choose it. (On an iPhone, new recordings are H.264 with Settings › Camera › Formats › Most Compatible.)`,
+    audio_codec: (about) => `Its sound is ${codec(about.codec)}. PsiTube publishes AAC sound as it is and does not convert. Convert the file's sound to AAC, then choose it.`,
+    key_frames_heavy: ({ bytes, seconds }) => `Between two of its key frames (${seconds.toFixed(1)} s) this video has ${megabytes(bytes)} MB, and one piece PsiTube stores holds at most 1.0 MB. PsiTube does not convert. Export it at a lower quality (a lower bitrate, or a smaller size such as 720p), then choose it.`,
+    key_frames_far: ({ seconds, most }) => `Its key frames are ${Math.round(seconds)} seconds apart, and PsiTube needs one at least every ${most} seconds to cut it. Export it again with a key frame every few seconds.`,
+};
+
 /** The most bytes one block has (`psitube_core::MAX_BLOCK`). */
 export const MAX_BLOCK = 1_040_000;
