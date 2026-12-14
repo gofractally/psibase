@@ -766,6 +766,52 @@ impl Node {
         }
     }
 
+    /// Why the boot in `bc` is refused for its producers' keys, if it is:
+    /// see `push_boot`. A test node (`--insecure-test-mode`) and a node
+    /// without a vault (a test's) boot any chain.
+    fn keyless_boot(&self, bc: &psinode_native::block_context::BlockContext) -> Option<String> {
+        let vault = self.chain.system_context().vault.borrow().clone()?;
+        if vault
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .view()
+            .development
+        {
+            return None;
+        }
+        let status = match bc
+            .db
+            .kv_get::<psibase::StatusRow, _>(psibase::StatusRow::DB, &psibase::status_key())
+        {
+            Ok(Some(status)) => status,
+            Ok(None) => return Some("the boot sets no chain status".to_string()),
+            Err(e) => return Some(e.to_string()),
+        };
+        let consensus = match &status.consensus.next {
+            Some(next) => &next.consensus,
+            None => &status.consensus.current,
+        };
+        let producers = match &consensus.data {
+            psibase::ConsensusData::CftConsensus(c) => &c.producers,
+            psibase::ConsensusData::BftConsensus(c) => &c.producers,
+        };
+        if producers.is_empty() {
+            return Some(
+                "the boot names no producer: only a test node (--insecure-test-mode) boots such a chain"
+                    .to_string(),
+            );
+        }
+        producers
+            .iter()
+            .find(|producer| producer.auth == psibase::Claim::default())
+            .map(|producer| {
+                format!(
+                    "the boot gives producer {} no block signing key: only a test node (--insecure-test-mode) boots such a chain",
+                    producer.name
+                )
+            })
+    }
+
     /// C++ `blocknet::push_boot`: the boot transactions become the genesis
     /// block. `Ok`: the trace the HTTP endpoint answers with (its `error`
     /// says why the chain was not booted); `Err`: an exception of the C++
@@ -830,6 +876,15 @@ impl Node {
                 }
                 return Ok(trace);
             }
+        }
+        // The producers the boot named each sign with a key, on every node
+        // but a test node: a chain whose producers have no key is a test
+        // chain.
+        if let Some(why) = self.keyless_boot(&bc) {
+            self.chain.abort_block();
+            trace.error = Some(why.into());
+            trace.cause = Some(12);
+            return Ok(trace);
         }
         drop(bc);
         match self.chain.finish_block() {
