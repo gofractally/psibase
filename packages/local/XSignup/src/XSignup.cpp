@@ -763,11 +763,19 @@ namespace
       return std::nullopt;
    }
 
+   // What a provider answered, if it answered 200 with JSON. Anything else
+   // is nothing: a provider's page, an empty body or text cut short is ITS
+   // answer, and is read as that (the caller takes "nothing" for the
+   // provider's refusal). It must not stop this run: the browser that
+   // waits for the provider is answered from here and nowhere else.
    std::optional<psio::json_value> parseJson(const HttpReply& reply)
    {
       if (reply.status != HttpStatus::ok)
          return std::nullopt;
-      return psio::from_ijson<psio::json_value>(std::string(reply.body.begin(), reply.body.end()));
+      psio::json_value value;
+      if (!psio::decode_json_checked(psio::ijson{}, std::span<const char>{reply.body}, value).ok())
+         return std::nullopt;
+      return value;
    }
 
    // -------------------------------------------------------------- status
