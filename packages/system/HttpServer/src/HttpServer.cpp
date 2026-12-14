@@ -1604,7 +1604,7 @@ namespace SystemService
          else if (auto page = notFoundPage(recurse().to<IpfsSiteInterface>(IpfsSiteInterface::service),
                                            recurse().to<SystemService::Sites>(SystemService::Sites::service), service, req))
          {
-            sendReplyImpl(server, sock, std::move(*page), proxied);
+            sendReplyImpl(server, sock, std::move(*page), via());
          }
          else
          {
