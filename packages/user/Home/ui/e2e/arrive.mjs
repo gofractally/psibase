@@ -156,19 +156,25 @@ const atStoreFor = (app, place) => until(async () => {
  * loads the address in the frame (common-lib dock.ts, `location.assign`), and that request is the store's own page's,
  * not the dock's. THE NODE'S IDENTITY GATE serves a frame's document without a session only when `home` asked for it
  * (HttpServer.cpp, `dockServed`): it answers this one with a redirect to the supervisor's sign-in page, which draws
- * nothing in a frame. The person then sees an empty card where the store's page should be.
- * (Diagnosed 2026-12-13; the fix is the node's or the store's, not the dock's. Until then these FAIL, and say so.)
+ * nothing in a frame. THE DOCK THEN COVERS THE STORE'S PLACE (slot.ts: a load with no hello from the app's origin):
+ * the person sees the dock's note, "App Store's page left for another page.", where the store's page should be.
+ * (Diagnosed 2026-12-13; the fix is the node's or the store's, not the dock's. Until then these FAIL, and say which
+ * of the two happened: the gate's redirect, and whether the dock's cover is over it.)
  */
 const storeShows = async (app, where) => {
     const at = await until(async () => framesOf("appstore").find((f) => new URL(f.url()).pathname === `/app/${app}`), 8000);
     const held = page.frames().filter((f) => f.parentFrame() === page.mainFrame()).map((f) => f.url()).filter((url) => !url.startsWith(`${HOME}/`) && !url.includes("/host.html"));
     const gated = held.find((url) => url.startsWith(`${originOf("supervisor")}/sign-in.html`) && new URL(url).searchParams.get("app") === "appstore");
+    // (WHAT THE PERSON SEES THEN: the dock covers a slot whose frame loaded a document that said no hello from the
+    // app's own origin, slot.ts. The sign-in page is never drawn under the store's name; the dock's note is.)
+    const cover = await page.evaluate(() => ({ left: window.__home.left ?? [], up: !document.getElementById("cover")?.hidden, note: document.getElementById("note")?.hidden ? "" : document.getElementById("note").innerText.replace(/\s+/g, " ").trim() }));
+    const covered = cover.left.includes("appstore") && cover.up;
     hold(
-        !!at,
-        `${where}: the store's own frame is at /app/${app}`,
+        !!at && !cover.left.includes("appstore"),
+        `${where}: the store's own frame is at /app/${app}, and the dock does not cover it`,
         gated
-            ? `THE NODE'S GATE sent the store's frame to its sign-in page (${gated}): the store's page moved itself there in place, and a frame's document is served without a session only when home asked for it`
-            : `no frame of the store's host is at /app/${app}; the frames the dock holds: ${held.join(", ")}`,
+            ? `THE NODE'S GATE sent the store's frame to its sign-in page (${gated}): the store's page moved itself there in place, and a frame's document is served without a session only when home asked for it. ${covered ? `THE DOCK'S COVER is over the store's place ("${cover.note}"): nothing of the sign-in page is shown under the store's name, and the person sees the dock's note where the store's page of ${app} should be` : `AND THE DOCK DOES NOT COVER IT (${JSON.stringify(cover)}): the sign-in page is in the store's place, under the store's name`}`
+            : `no frame of the store's host is at /app/${app}${covered ? `, and the dock's cover is over the store's place ("${cover.note}")` : ""}; the frames the dock holds: ${held.join(", ")}`,
     );
 };
 
