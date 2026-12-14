@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { type Entered, MAX_PATH, roleUse, eventBlockOf, confirmDown, readThrough, SESSION_ENDED, READ_TRIES, stackOnStart, stackFor, notEnteredWords, PROPOSED_NOTE_MS, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, HELD_CONFIRMING, roleLeftWords, sendHold, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
+import { type Entered, MAX_PATH, roleUse, eventBlockOf, confirmDown, askTillAnswered, oneAnswer, couldNotAsk, COULD_NOT_ASK, readThrough, SESSION_ENDED, READ_TRIES, stackOnStart, stackFor, notEnteredWords, PROPOSED_NOTE_MS, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, HELD_CONFIRMING, roleLeftWords, sendHold, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
 import { type Action, type Answer, layerHeight } from "./roles-hooks";
 import { story as roles } from "./roles-story";
 
@@ -467,5 +467,81 @@ describe("a read of the dock's that a change of session does not lose (readThrou
         const moved = reader([SESSION_ENDED]);
         await expect(readThrough(moved.read, () => false)).rejects.toThrow(SESSION_ENDED);
         expect(moved.asked()).toBe(1);
+    });
+});
+
+describe("a question has three states: not asked, could not be asked, answered (askTillAnswered, oneAnswer)", () => {
+    /** The auth service of an account, where the first `fails` askings could not be put. */
+    const service = (fails: number, answer: string | undefined) => {
+        let asked = 0;
+        return { ask: async () => { if (asked++ < fails) throw couldNotAsk("who is signed in is not known"); return answer; }, asked: () => asked };
+    };
+    const noWait = () => Promise.resolve();
+    it("COULD NOT BE ASKED is asked again until it is answered; the waits are the caller's, one per failed asking", async () => {
+        const s = service(2, "auth-sig");
+        const waits: number[] = [];
+        expect(await askTillAnswered(s.ask, () => true, async (n) => void waits.push(n))).toEqual({ answer: "auth-sig" });
+        expect(s.asked()).toBe(3);
+        expect(waits).toEqual([1, 2]);
+    });
+    it("AN ANSWER OF 'NONE' IS AN ANSWER (the account names no service): it is not asked again", async () => {
+        const s = service(0, undefined);
+        expect(await askTillAnswered(s.ask, () => true, noWait)).toEqual({ answer: undefined });
+        expect(s.asked()).toBe(1);
+    });
+    it("NO LONGER WANTED: nothing is answered (not 'none'), and it is not asked again", async () => {
+        const s = service(5, "auth-sig");
+        let wanted = true;
+        expect(await askTillAnswered(s.ask, () => wanted, async () => void (wanted = false))).toBeUndefined();
+        expect(s.asked()).toBe(1);
+        expect(await askTillAnswered(s.ask, () => false, noWait)).toBeUndefined();
+        expect(s.asked()).toBe(1);
+        // (It stopped being wanted while the question was out: no wait is begun for an answer nobody wants.)
+        let out = true;
+        let waited = 0;
+        expect(await askTillAnswered(async () => { out = false; throw couldNotAsk("no answer"); }, () => out, async () => void waited++)).toBeUndefined();
+        expect(waited).toBe(0);
+    });
+    it("NOTHING IS KEPT FROM A COULD-NOT-ASK: the next read asks anew, and only then is there an answer", async () => {
+        const kept = oneAnswer<string | undefined>();
+        expect(kept.known("alice")).toBeUndefined();
+        // (The question could not be put, and whoever asked stopped wanting it: nothing answered.)
+        expect(await kept.read("alice", async () => undefined)).toBe(false);
+        expect(kept.known("alice")).toBeUndefined();
+        // (So too where the asking itself fails.)
+        expect(await kept.read("alice", () => Promise.reject(new Error(COULD_NOT_ASK)))).toBe(false);
+        expect(kept.known("alice")).toBeUndefined();
+        let asked = 0;
+        expect(await kept.read("alice", async () => (asked++, { answer: "auth-sig" }))).toBe(true);
+        expect(kept.known("alice")).toEqual({ answer: "auth-sig" });
+        // (Answered: not asked again. And the answer is that account's alone.)
+        expect(await kept.read("alice", async () => (asked++, { answer: "other" }))).toBe(true);
+        expect(asked).toBe(1);
+        expect(kept.known("team")).toBeUndefined();
+    });
+    it("'IT HAS NONE' IS KEPT AS AN ANSWER, apart from not known", async () => {
+        const kept = oneAnswer<string | undefined>();
+        expect(await kept.read("ghost", async () => ({ answer: undefined }))).toBe(true);
+        expect(kept.known("ghost")).toEqual({ answer: undefined });
+    });
+    it("ONE ASKING however many wait for it; an answer on its way for the account before is dropped", async () => {
+        const kept = oneAnswer<string | undefined>();
+        let asked = 0;
+        let give: (said: { answer: string }) => void = () => undefined;
+        const ask = () => (asked++, new Promise<{ answer: string }>((r) => (give = r)));
+        const first = kept.read("alice", ask);
+        const second = kept.read("alice", ask);
+        expect(asked).toBe(1);
+        const old = give;
+        // (A role was entered meanwhile: the account in use is another.)
+        kept.forget();
+        const team = kept.read("team", ask);
+        old({ answer: "auth-sig" });
+        expect(await first).toBe(false);
+        expect(await second).toBe(false);
+        expect(kept.known("alice")).toBeUndefined();
+        give({ answer: "auth-multi" });
+        expect(await team).toBe(true);
+        expect(kept.known("team")).toEqual({ answer: "auth-multi" });
     });
 });

@@ -8,7 +8,7 @@
 // NO APP IS NAMED IN HOME FOR THIS: an account's "Sign-in & security" page lives at the account's own auth service,
 // whichever the accounts service says that is (`authServiceOf`). The names below are the dummy story's data.
 import { type Who, throughHome } from "./asks";
-import { roleUse } from "./roles-core";
+import { couldNotAsk, roleUse } from "./roles-core";
 
 /**
  * THE HEIGHT OF A LAYER'S FRAME from what its page says it wants (`wrap-height`): that, and never more than the screen
@@ -139,7 +139,8 @@ export interface RolesHooks {
     /**
      * THE AUTH SERVICE OF AN ACCOUNT, as the accounts service has it. It is where the account's own "Sign-in &
      * security" page lives, and the one app the dock frames for the account in use without its being in anybody's
-     * list (arrive.ts `mayFrame`). Undefined: no such account, or no answer.
+     * list (arrive.ts `mayFrame`). Resolves undefined: ANSWERED, and there is no such account or it names none.
+     * REJECTS where it could not be asked (roles-core.ts `couldNotAsk`): nothing is concluded or kept from that.
      */
     authServiceOf(account: string): Promise<string | undefined>;
     /**
@@ -160,14 +161,20 @@ export interface RolesHooks {
 
 const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
 const LEVELS: ReadonlySet<string> = new Set(["none", "view", "propose", "approve"]);
-/** A query service asked in GraphQL text through the dock's own host, FOR the signed-in account (asks.ts: there is no address to ask at for a visitor, or before it is known who is there). Undefined: no answer. */
-const asked = async (service: string, query: string): Promise<Record<string, unknown> | undefined> => {
+/**
+ * A query service asked in GraphQL text through the dock's own host, FOR the signed-in account (asks.ts: there is no
+ * address to ask at for a visitor, or before it is known who is there). Resolves ONLY WITH AN ANSWER. Where it could
+ * not be asked (nobody known to ask for; the node refused or said nothing readable) it REJECTS (roles-core.ts
+ * `couldNotAsk`): that is never "asked, and there is none".
+ */
+const asked = async (service: string, query: string): Promise<Record<string, unknown>> => {
     const at = throughHome(person(), service, "/graphql");
-    if (!at) return undefined;
+    if (!at) throw couldNotAsk("who is signed in is not known");
     const reply = await fetch(at, { method: "POST", headers: { "Content-Type": "application/graphql" }, body: query, cache: "no-store" });
-    if (!reply.ok) return undefined;
+    if (!reply.ok) throw couldNotAsk(`${service} answered ${reply.status}`);
     const data = ((await reply.json()) as { data?: unknown }).data;
-    return data && typeof data === "object" ? (data as Record<string, unknown>) : undefined;
+    if (!data || typeof data !== "object") throw couldNotAsk(`${service} gave no answer`);
+    return data as Record<string, unknown>;
 };
 /** One row of the registry's answer, read strictly: anything that is not the shape is no row. */
 const roleOf = (row: unknown): Role | undefined => {
@@ -226,7 +233,7 @@ export const roles: RolesHooks = {
     nameOf: (account) => account,
     authServiceOf: async (account) => {
         if (!ACCOUNT.test(account)) return undefined;
-        const named = ((await asked("accounts", `{ getAccount(accountName: "${account}") { authService } }`))?.getAccount as { authService?: unknown } | null | undefined)?.authService;
+        const named = ((await asked("accounts", `{ getAccount(accountName: "${account}") { authService } }`)).getAccount as { authService?: unknown } | null | undefined)?.authService;
         return typeof named === "string" && ACCOUNT.test(named) ? named : undefined;
     },
     // NOT BUILT: the account service's event 6 is not subscribed to yet. The dock asks the registry again each time

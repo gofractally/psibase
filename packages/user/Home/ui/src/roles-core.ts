@@ -339,6 +339,68 @@ export const sendAfterConfirm = (before: readonly string[], after: readonly stri
     return before.join() === after.join() ? null : "The account you act as has changed. Nothing was sent";
 };
 
+/**
+ * A QUESTION HAS THREE STATES: not asked, COULD NOT BE ASKED (nobody is known to ask for yet; the node did not
+ * answer), and ANSWERED. Only an answer is an answer: "could not ask" is never taken for "asked, and there is none",
+ * and nothing is kept from it.
+ */
+export const COULD_NOT_ASK = "could not ask";
+/** The failure of a question that could not be put, or was not answered. */
+export const couldNotAsk = (why: string): Error => new Error(`${COULD_NOT_ASK}: ${why}`);
+
+/**
+ * `ask`, UNTIL IT IS ANSWERED. Whatever way it fails it could not be asked, and it is asked again after `wait(n)`
+ * (n: the askings so far), for as long as `still()` says the answer is wanted. `{ answer }`: what was answered, which
+ * may itself be "none". Undefined: no longer wanted; NOTHING WAS ANSWERED, and the caller concludes nothing.
+ */
+export const askTillAnswered = async <T>(ask: () => Promise<T>, still: () => boolean, wait: (asked: number) => Promise<void>): Promise<{ answer: T } | undefined> => {
+    for (let asked = 1; ; ++asked) {
+        if (!still()) return undefined;
+        try {
+            return { answer: await ask() };
+        } catch {
+            if (!still()) return undefined;
+            await wait(asked);
+        }
+    }
+};
+
+/**
+ * ONE ANSWER KEPT, about one subject (the auth service of the account in use, say). `read(of, ask)` asks once for a
+ * subject however many want it meanwhile, and KEEPS ONLY AN ANSWER: where `ask` resolves undefined (nothing was
+ * answered) nothing is kept and the next `read` asks anew. `known(of)`: the answer kept for that very subject.
+ * `forget()`: the subject changed; an answer on its way for the one before is dropped.
+ */
+export const oneAnswer = <T>() => {
+    let kept: { of: string; answer: T } | undefined;
+    let asking: { of: string; done: Promise<boolean> } | undefined;
+    return {
+        known: (of: string): { answer: T } | undefined => (kept?.of === of ? { answer: kept.answer } : undefined),
+        forget: (): void => {
+            kept = undefined;
+            asking = undefined;
+        },
+        /** Resolves whether there is now an answer for `of`. */
+        read: (of: string, ask: () => Promise<{ answer: T } | undefined>): Promise<boolean> => {
+            if (kept?.of === of) return Promise.resolve(true);
+            if (asking?.of === of) return asking.done;
+            const mine: { of: string; done: Promise<boolean> } = {
+                of,
+                done: ask()
+                    .catch(() => undefined)
+                    .then((said) => {
+                        if (asking !== mine) return kept?.of === of;
+                        asking = undefined;
+                        if (said) kept = { of, answer: said.answer };
+                        return !!said;
+                    }),
+            };
+            asking = mine;
+            return mine.done;
+        },
+    };
+};
+
 /** The words for a send that became a proposal: the dock's own notice, and what the page that sent is answered (with the kind "proposed"). */
 export const proposedWords = (name: string): string => `Proposed for ${name} — waiting for approval`;
 

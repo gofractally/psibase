@@ -1,7 +1,6 @@
 // THE STORY: dummy answers to the hooks of roles-hooks.ts, in the mock's names (agents/app/roles-ui-mock). FOR THE UNIT
 // TESTS ONLY: the dock itself asks the chain (roles-hooks.ts `roles`), and nothing of this file is in its pages.
 import type { Action, Answer, AskPage, Handed, Level, MembersChanged, Role, RolesHooks } from "./roles-hooks";
-import { roles as chain } from "./roles-hooks";
 
 // ---------------------------------------------------------------------
 // THE DUMMY STORY (roles-ui-mock/mock/hooks2.js). The person is whoever is signed in: the story's "alice".
@@ -136,11 +135,8 @@ export const story: RolesHooks = {
     nameOf: (account) => NAMES[account] ?? account,
     rolesOf: (who) => ok((isRole(who) ? (OF_ROLE[who] ?? []) : PERSON).filter((r) => !removedFrom.has(r.account))),
     waitingCount: (_person, account) => ok(PERSON.find((r) => r.account === account)?.waiting ?? 0),
-    // (An account of the story is not on the chain: the story says its service. Any other is read from the accounts service.)
-    authServiceOf: async (account) => {
-        if (SAYS[account]) return SAYS[account].service;
-        return chain.authServiceOf(account);
-    },
+    // (An account of the story is not on the chain: the story says its service. Any other has none, answered so.)
+    authServiceOf: async (account) => SAYS[account]?.service,
     // (THE STORY'S SERVICES, each deciding for itself: an account owned outright has nothing to ask and answers at
     // once; a shared account and the union ask on their own pages; a person's own service asks before it signs.)
     wrap: async (account, actions, _parent, said) => {

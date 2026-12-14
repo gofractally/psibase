@@ -47,9 +47,9 @@
 // the other, and then that landing page.
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
-import { askUntilAnswered, unreachedWords } from "./reach";
-import { type Carried, accountControl, knownWho, welcomeShown, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore } from "./arrive";
-import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, readThrough, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
+import { askUntilAnswered, nextWait, unreachedWords } from "./reach";
+import { type Carried, accountControl, knownWho, welcomeShown, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, STORE_ASKS, strayWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore } from "./arrive";
+import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, readThrough, askTillAnswered, oneAnswer, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
 import { type Action, type Role, REGISTRY_APP, connectRoles, connectRolesSend, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { mayAskApps, throughHome } from "./asks";
@@ -159,29 +159,30 @@ const inDock = (app: string) => apps.some((a) => a.app === app);
  * framed: its page in the store is shown instead (`show`, "carried").
  */
 // (`stackAuth`: the auth services of the stack in use, once the frame has confirmed it: `roleAuth`, below.)
-const mayShow = (app: string) => mayFrame({ app, inDock: inDock(app), sessionAuth: sessionAuth?.service, stackAuth: roleConfirmed && rolePath.length ? roleAuth : [] });
+const mayShow = (app: string) => mayFrame({ app, inDock: inDock(app), sessionAuth: sessionAuthNow(), stackAuth: roleConfirmed && rolePath.length ? roleAuth : [] });
 /**
  * THE AUTH SERVICE OF THE ACCOUNT IN USE (the person's; the role's while in a role), as the accounts service said
  * it for THAT account: the one app the dock frames that is in nobody's list (arrive.ts `mayFrame`). It is where the
- * account's "Sign-in & security" page is. Undefined: not answered yet for the account now in use, and nothing is
- * framed by this rule; an answer for an account that is no longer the one in use is dropped.
+ * account's "Sign-in & security" page is. THREE STATES (roles-core.ts `oneAnswer`): not asked; could not be asked
+ * (nothing is kept, and it is asked again: `askTillAnswered`); answered, which may be "it has none". Only an answer
+ * for the account now in use counts: `sessionAuthNow`. The question is put once the network has said who is signed
+ * in, never before; an answer for an account that is no longer the one in use is dropped.
  */
-let sessionAuth: { of: string; service: string | undefined } | undefined;
-let sessionAuthAsked: { of: string; answer: Promise<void> } | undefined;
-const readSessionAuth = (): Promise<void> => {
+const sessionAuth = oneAnswer<string | undefined>();
+const sessionAuthNow = (): string | undefined => (who ? sessionAuth.known(inUse(who, rolePath))?.answer : undefined);
+/** Resolves whether the auth service of the account now in use is answered (false: that account is no longer the one in use). */
+const readSessionAuth = (): Promise<boolean> => {
     const as = who;
-    if (!as) return Promise.resolve();
+    if (!as || !answered) return Promise.resolve(false);
     const of = inUse(as, rolePath);
-    if (sessionAuth?.of === of) return Promise.resolve();
-    if (sessionAuthAsked?.of === of) return sessionAuthAsked.answer;
-    const answer = roles
-        .authServiceOf(of)
-        .catch(() => undefined)
-        .then((service) => {
-            if (who === as && inUse(as, rolePath) === of) sessionAuth = { of, service };
-        });
-    sessionAuthAsked = { of, answer };
-    return answer;
+    const still = () => who === as && inUse(as, rolePath) === of;
+    return sessionAuth.read(of, () =>
+        askTillAnswered(
+            () => roles.authServiceOf(of),
+            still,
+            (asked) => new Promise((go) => window.setTimeout(go, nextWait(asked - 1))),
+        ),
+    );
 };
 /**
  * WHERE THE PERSON WAS GOING when the dock took them to the store's page of an app they have not installed
@@ -191,7 +192,7 @@ const readSessionAuth = (): Promise<void> => {
  */
 let carried: (Carried & { who: string }) | undefined;
 /** An address that names an account that is not one of the dock's apps: said in a line, with no frame. */
-let stray: { app: string; path: string } | undefined;
+let stray: { app: string; path: string; unasked?: true } | undefined;
 /** What the address asked for before the network's apps were known. */
 let pending: { app: string; path: string | undefined; push: boolean; asker?: string; how?: Carried["how"] } | undefined;
 /** How long the approval page that was just put on top takes no press: a press already on its way is not its answer. */
@@ -619,11 +620,12 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
         return void roleWaiters.push(() => void (who === as && (roleLeft || rolePath === before) && show(app, path, push, asker, how)));
     }
     // (Whether it is the account in use's own auth service is not known yet: asked of the accounts service first.)
-    if (!mayShow(app) && sessionAuth?.of !== inUse(who, rolePath)) {
+    // (AN ARRIVAL WAITS FOR THE ANSWER: "could not be asked" is not "it is not this account's", and concludes nothing.)
+    if (!mayShow(app) && !sessionAuth.known(inUse(who, rolePath))) {
         const as = who;
         const of = inUse(who, rolePath);
         // (The role was left unasked meanwhile: the app asked for is the one that comes up on OK, `roleLeft`.)
-        return void readSessionAuth().then(() => who === as && (roleLeft ? show(app, path, push, asker, how) : inUse(as, rolePath) === of && sessionAuth?.of === of && show(app, path, push, asker, how)));
+        return void readSessionAuth().then((is) => who === as && (roleLeft ? show(app, path, push, asker, how) : is && inUse(as, rolePath) === of && show(app, path, push, asker, how)));
     }
     // Which apps this network has is not known yet: shown when it is.
     // (Or the list is only this device's copy of the store's last answer: NO APP IS FRAMED FROM THE COPY. What was
@@ -658,11 +660,32 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
                 // (Only if the person is still where they asked from: the asking app in front, or no app.)
                 if (wanted && (wanted.asker ? active === wanted.asker : !active)) show(app, wanted.path, wanted.push, wanted.asker, wanted.how);
             };
-            return void carry.ask(STORE_APP, "app", { account: app }).then((answer) => {
-                const card = cardOf((answer as { card?: unknown } | null)?.card);
-                if (card) noteCards([card]);
-                again();
-            }, again);
+            // THE STORE'S ANSWER, which may be "not listed". WHERE IT COULD NOT BE ASKED (the channel's session ended
+            // under the question; no answer) that is NOT "the store does not list it": it is asked again, a few times
+            // (roles-core.ts `askTillAnswered`), and if there is still no answer NOTHING IS KEPT of the asking (the
+            // next request asks anew) and the dock's line says that the store could not be asked.
+            const store = carry;
+            let asks = 0;
+            return void askTillAnswered(
+                () => (asks++, store.ask(STORE_APP, "app", { account: app })),
+                () => who === as && storeAsking.waits(app) && asks < STORE_ASKS,
+                (asked) => new Promise((go) => window.setTimeout(go, nextWait(asked - 1))),
+            ).then((said) => {
+                if (who !== as) return;
+                if (said) {
+                    const card = cardOf((said.answer as { card?: unknown } | null)?.card);
+                    if (card) noteCards([card]);
+                    return again();
+                }
+                storeAskedOf.delete(app);
+                const wanted = storeAsking.take(app);
+                if (!wanted || !(wanted.asker ? active === wanted.asker : !active)) return;
+                carried = undefined;
+                stray = { app, path: wanted.path ?? "/", unasked: true };
+                active = undefined;
+                drawDesktop();
+                draw();
+            });
         }
         // LISTED, AND NOT INSTALLED: the app's own page IN THE STORE, where the person may add it; the dock keeps
         // where they were going, says it over that page, and goes on if the app is added (`readDock`).
@@ -1185,7 +1208,7 @@ const drawDesktop = () => {
     // site is not shown in this page and is told nothing.
     if (who && stray)
         $("lead").replaceChildren(
-            el("span", { id: "stray" }, `"${stray.app}" is not one of the apps here. `),
+            el("span", { id: "stray" }, strayWords(stray.app, stray.unasked === true)),
             el("a", { id: "stray-open", href: `${originOf(stray.app, here)}${stray.path}`, target: "_blank", rel: "noopener noreferrer" }, `Open ${stray.app}.${NETWORK} in its own tab`),
         );
     drawApps();
@@ -2245,7 +2268,7 @@ const reconfirm = (atLeast?: number): Promise<void> => {
         unloadAll();
         active = undefined;
         roleRows = undefined;
-        sessionAuth = undefined;
+        sessionAuth.forget();
         void readSessionAuth();
         takeSettings();
         draw();
@@ -2266,7 +2289,7 @@ const roleChanged = () => {
     unloadAll();
     roleRows = undefined;
     // (The auth service that may be framed was the account before's.)
-    sessionAuth = undefined;
+    sessionAuth.forget();
     void readSessionAuth();
     takeSettings();
     closePanel();
@@ -2625,7 +2648,7 @@ const showRolePage = () => {
     closePanel();
     const of = inUse(as, rolePath);
     void readSessionAuth().then(() => {
-        const service = sessionAuth?.of === of ? sessionAuth.service : undefined;
+        const service = sessionAuth.known(of)?.answer;
         if (who === as && service) show(service, "/", true, undefined, "pressed");
     });
 };
@@ -3277,8 +3300,14 @@ const runRelay = async (mine: Asking, person: string): Promise<void> => {
         if (!still()) return;
         if (typeof said === "string") return refuse(`Nothing was sent: ${roles.nameOf(account)} could not be asked how it sends (${said.slice(0, 120)})`);
         if ("page" in said) {
-            const own = await roles.authServiceOf(account).catch(() => undefined);
+            // (WHICH SERVICE IS THE ACCOUNT'S OWN could not be asked: that is not "this is not its own", and it is said as it is.)
+            const asked = await roles.authServiceOf(account).then(
+                (answer) => ({ answer }),
+                () => undefined,
+            );
             if (!still()) return;
+            if (!asked) return refuse(`Nothing was sent: which sign-in service is ${roles.nameOf(account)}'s own could not be asked`);
+            const own = asked.answer;
             // NOT THAT ACCOUNT'S OWN AUTH SERVICE: it is shown nothing, and nothing is sent.
             if (!mayHandWhole(said.page, own)) return refuse(`${namedApp(said.page.service, "")} is not ${roles.nameOf(account)}'s own sign-in service: it was shown nothing`);
             // (A layer that asks again and again is not gone on with.)
@@ -4012,10 +4041,11 @@ const start = (account_: string | null) => {
     roleRows = undefined;
     roleSaid = "";
     roleNoteIs("role-changed");
-    sessionAuth = undefined;
+    sessionAuth.forget();
     who = account_;
-    void readSessionAuth();
+    // (THE NETWORK HAS ANSWERED WHO IS SIGNED IN: only now is anything asked for that account.)
     answered = true;
+    void readSessionAuth();
     // THE NOTICE of a published key that is not this device's: looked for once the dock has settled, by one read
     // (the rows and the host's marks; the vault is not asked and nothing is sent). Where the supervisor's frame is
     // not there yet, the account's panel reads it when it is opened.

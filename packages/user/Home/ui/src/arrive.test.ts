@@ -362,3 +362,15 @@ describe("the dock's words over an approval page, and for a window of another ne
         expect(outsideWords({ app: "evil", name: "Bridge (@bridge)", host: "x.example" }).who).toBe("@evil");
     });
 });
+
+describe("the dock's line for an address it frames nothing for (strayWords)", () => {
+    it("THE STORE ANSWERED 'not listed': it is not one of the apps here", async () => {
+        const { strayWords } = await import("./arrive");
+        expect(strayWords("exchange", false)).toBe('"exchange" is not one of the apps here. ');
+    });
+    it("THE STORE COULD NOT BE ASKED: the line says that, and does NOT say the app is not one of the apps here", async () => {
+        const { strayWords } = await import("./arrive");
+        expect(strayWords("exchange", true)).toContain("could not be asked");
+        expect(strayWords("exchange", true)).not.toContain("not one of the apps");
+    });
+});

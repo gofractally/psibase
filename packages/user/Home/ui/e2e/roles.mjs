@@ -7,6 +7,9 @@
 // WHAT IT HOLDS, each on a line of its own ("ok" / "FAIL"), with a picture of each stage in SHOTS:
 //   a  as the person, one Save on the Profile page is ONE transaction of both actions
 //   b  as the person, an auth service that is in no list of theirs is NOT framed
+//   b1 as the person, AN ARRIVAL BY ADDRESS at their OWN auth service (in no list, and not in the store by design), on
+//      a fresh load: its page is framed and told the person; the dock does not say it is not one of the apps here
+//   c1 in the team: the same arrival, at the auth service of the rung below (the person's own), is framed too
 //   c  in the team: a fresh load at the team's own auth service tells its page THE PERSON; an ordinary app THE TEAM
 //   d  in the team: one Save is ONE ask and ONE proposal; the page says "Proposed for … — waiting for approval" calmly
 //      and keeps the form; the console has no error line for it
@@ -39,6 +42,8 @@
 // (2026-12-14; the line that failed is named):
 //   Home, `roleWordFor` answers every app as ordinary (the team's own service told the team)   -> c
 //   Home, `mayFrame` without the stack's auth services                                          -> e
+//   Home, the account's own auth service asked before it is known who is signed in, and "could not ask" kept as
+//   "it has none" (the tree at e5629a8892, as installed)                                        -> b1
 //   Home, `sendHold`/`leftRole` not holding (the role left with a passing note, frames kept)    -> i
 //   Home, `confirmDown` dropping the whole role                                                 -> h
 //   common-lib, the page's floor not raised by an event (client-plugin.ts `raiseReadFloor`)       -> j0 (fetch, older plugin), most runs
@@ -231,11 +236,31 @@ try {
     let at = await page.evaluate(() => ({ active: window.__home.active ?? null, frames: window.__home.frames }));
     say(!at.frames.includes("auth-multi") && !frameOf(page, "auth-multi"), `b. AS THE PERSON, AN AUTH SERVICE IN NO LIST OF THEIRS IS NOT FRAMED: ${JSON.stringify(at)}`);
 
+    // b1. AS THE PERSON, AN ARRIVAL BY ADDRESS AT THEIR OWN AUTH SERVICE (whichever the accounts service says it is).
+    const ownService = await page.evaluate(async (who) => (await (await fetch("/proxy/accounts/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: `{ getAccount(accountName: "${who}") { authService } }` })).json()).data?.getAccount?.authService ?? null, name);
+    /** A fresh load of Home at `/@<service>/#/security`: what the dock made of it within 20 s. */
+    const arriveAt = async (service) => {
+        await page.goto("about:blank");
+        await page.goto(`${HOME}/@${service}/#/security`);
+        await page.waitForFunction(() => window.__home?.account, null, { timeout: T });
+        let frame;
+        for (let i = 0; i < 40 && !(frame = frameOf(page, service)); i++) await page.waitForTimeout(500);
+        const dock = await page.evaluate(() => ({ active: window.__home.active ?? null, frames: window.__home.frames, stray: window.__home.stray ?? null, line: document.getElementById("stray")?.textContent ?? null }));
+        return { frame, dock };
+    };
+    let arrived = await arriveAt(ownService);
+    const arrivedTold = await toldTo(arrived.frame);
+    say(!!ownService && !!arrived.frame && arrived.dock.active === ownService && arrived.dock.stray === null && arrivedTold === name, `b1. AS THE PERSON, AN ARRIVAL BY ADDRESS AT THEIR OWN AUTH SERVICE (${ownService}) IS FRAMED and told ${arrivedTold}: ${JSON.stringify(arrived.dock)}`);
+    await shot("b1-arrived-own-service");
+
     // c. IN THE TEAM, fresh loads.
     await page.goto(`${HOME}/`);
     await page.waitForFunction(() => window.__home?.account, null, { timeout: T });
     await enter(team, 2);
     await shot("c-entered-team");
+    // c1. THE SAME ARRIVAL IN THE TEAM, at the auth service of the rung below (the person's own).
+    arrived = await arriveAt(ownService);
+    say(!!arrived.frame && arrived.dock.active === ownService && arrived.dock.stray === null && (await rolePath())?.length === 2, `c1. IN THE TEAM, AN ARRIVAL BY ADDRESS AT THE PERSON'S OWN AUTH SERVICE (${ownService}) IS FRAMED: ${JSON.stringify(arrived.dock)}; role: ${JSON.stringify(await rolePath())}`);
     const ownTold = await toldTo(await loadAt("auth-multi"));
     say(ownTold === name, `c. IN THE TEAM, A FRESH LOAD AT ITS OWN AUTH SERVICE tells the page ${ownTold} (the person, ${name}); role: ${JSON.stringify(await rolePath())}`);
     const appTold = await toldTo(await loadAt("profiles"));

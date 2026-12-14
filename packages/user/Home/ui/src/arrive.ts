@@ -375,3 +375,12 @@ export const outsideWords = (at: { app: string; name: string; host: string }): {
     opens: " wants to open ",
     openFor: `${at.host} is open in another window, for ${namedApp(at.app, at.name)}`,
 });
+
+/** How often the store is asked about one app before the dock says it could not be asked (main.ts `show`). */
+export const STORE_ASKS = 3;
+/**
+ * THE DOCK'S LINE FOR AN ADDRESS IT FRAMES NOTHING FOR. The store ANSWERED that it does not list the app: it is not
+ * one of the apps here. The store COULD NOT BE ASKED (`unasked`): the dock says only that, and concludes nothing
+ * about the app.
+ */
+export const strayWords = (app: string, unasked: boolean): string => (unasked ? `The App Store could not be asked about "${app}" just now. ` : `"${app}" is not one of the apps here. `);
