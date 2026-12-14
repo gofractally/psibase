@@ -31,6 +31,10 @@
 //! member gets no. A transaction with no sufficient claims is accepted
 //! for the account only when it is exactly the one action
 //! `sendPreApproved` of a proposal that is approved.
+//! (Before a node runs a transaction it asks about the first action
+//! alone, with no transaction to read: there the send is let in when the
+//! account has any proposal that could be sent, and checked exactly when
+//! it runs.)
 //!
 //! Approvals of a proposal are counted the same way: over distinct
 //! Approve members that are accounts, and two approvals brought by
@@ -43,7 +47,7 @@
 //!
 //! A SET DEFINED BY ANOTHER SERVICE. An account may name a definer: then
 //! no member list is stored, and each time the members are needed the
-//! definer is asked (`definer_interface::authSet`). It answers from
+//! definer is asked (`ask_definer`). It answers from
 //! whatever it keeps (the producers service: the producers in force).
 //!
 //! NESTING. A member that is an account may itself be under this service
@@ -106,6 +110,42 @@ pub const REJECTED: u8 = 2;
 pub const EXPIRED: u8 = 3;
 pub const WITHDRAWN: u8 = 4;
 
+/// What an account is doing about one exact action (`Work::state`).
+pub const DECIDING: u8 = 1;
+pub const SENT: u8 = 2;
+pub const DECLINED: u8 = 3;
+
+/// THE HASH OF AN ACTION an account sends, by which anybody (another
+/// auth service's page, a plugin) asks whether the account is working on
+/// sending it: the SHA-256 of
+///
+/// ```text
+/// service   8 bytes, the account number, least significant byte first
+/// method    8 bytes, the method number, least significant byte first
+/// rawData   the packed arguments, as they are in the action
+/// ```
+///
+/// The sender is not part of it: it is the account that is asked about.
+pub fn action_hash(service: AccountNumber, method: MethodNumber, rawData: &[u8]) -> [u8; 32] {
+    let mut bytes = Vec::with_capacity(16 + rawData.len());
+    bytes.extend_from_slice(&service.value.to_le_bytes());
+    bytes.extend_from_slice(&method.value.to_le_bytes());
+    bytes.extend_from_slice(rawData);
+    psibase::sha256(&bytes)
+}
+
+/// The hashes of a proposal's actions, each once.
+pub fn action_hashes(actions: &[Action]) -> Vec<[u8; 32]> {
+    let mut list = Vec::new();
+    for action in actions {
+        let hash = action_hash(action.service, action.method, &action.rawData);
+        if !list.contains(&hash) {
+            list.push(hash);
+        }
+    }
+    list
+}
+
 /// The word of a level, as the queries give it.
 pub fn level_word(level: u8) -> &'static str {
     match level {
@@ -144,6 +184,26 @@ pub fn claim_number(claim: &Claim) -> u64 {
     bytes.extend_from_slice(&claim.rawData);
     let hash = psibase::sha256(&bytes);
     u64::from_le_bytes(hash[..8].try_into().unwrap())
+}
+
+/// What the registry's query service is told of a role, for its menu.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct RoleInfo {
+    /// Anyone may view the account.
+    pub public: bool,
+    /// Proposals of the account that wait for the person to approve.
+    pub waiting: u32,
 }
 
 /// The members of an account, however they are kept, and what it takes.
@@ -324,24 +384,31 @@ pub fn matching(
     size
 }
 
-/// What a definer answers. A definer is any service with this action; an
-/// account's record names it (`setDefiner`).
-#[psibase::service(
-    name = "i-definer",
-    actions = "DefinerActions",
-    wrapper = "DefinerWrapper",
-    structs = "definer_action_structs",
-    dispatch = false,
-    pub_constant = false
-)]
-#[allow(non_snake_case, unused_variables)]
-pub mod definer_interface {
-    /// The members of `account` and what it takes, as they are in force
-    /// now. Asked by `auth-multi` (and its query service) every time they
-    /// are needed; nothing of the answer is stored.
-    #[action]
-    fn authSet(account: psibase::AccountNumber) -> crate::MemberSet {
-        unimplemented!()
+/// THE DEFINER'S QUESTION. A definer is any service with the action
+///
+/// ```text
+/// authSet(account: AccountNumber) -> MemberSet
+/// ```
+///
+/// which answers the members of `account` and what it takes, as they are
+/// in force now. An account's record names its definer (`setDefiner`).
+/// It is asked by `auth-multi` (and its query service) every time the
+/// members are needed; nothing of the answer is stored.
+pub fn ask_definer(definer: AccountNumber, account: AccountNumber) -> MemberSet {
+    #[derive(psio::PsszPack)]
+    struct AuthSet {
+        account: AccountNumber,
+    }
+    let answer = psibase::call_or_abort(
+        psibase::get_service(),
+        definer,
+        MethodNumber::from("authSet"),
+        &psio::to_pssz(&AuthSet { account }),
+        0,
+    );
+    match psio::from_pssz::<MemberSet>(&answer) {
+        Ok(set) => set,
+        Err(_) => psibase::abort_message("the definer's answer is not a set of members"),
     }
 }
 
@@ -536,11 +603,73 @@ pub mod tables {
         pub rejections: Vec<Rejection>,
         /// Which methods it would have called.
         pub methods: Vec<psibase::services::transact::ServiceMethod>,
+        /// The hashes of its actions (`action_hash`): its rows of `Work`.
+        pub hashes: Vec<[u8; 32]>,
     }
     impl Closed {
         #[primary_key]
         fn pk(&self) -> (AccountNumber, u64) {
             (self.account, self.id)
+        }
+    }
+
+    /// Which accounts `member` was told to the registry as a member of:
+    /// the registry's rows of this service, kept here too, because a
+    /// service reads no table but its own. Written when the registry is
+    /// told (`publish`), and only then.
+    #[table(name = "MemberOfTable", index = 5)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct MemberOf {
+        pub member: AccountNumber,
+        pub account: AccountNumber,
+    }
+    impl MemberOf {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, AccountNumber) {
+            (self.member, self.account)
+        }
+    }
+
+    /// What an account is doing about one exact action, by the action's
+    /// hash (`action_hash`): a row for each proposal that holds it, open
+    /// (deciding) or among the closed ones that are kept (sent,
+    /// declined). Erased with the `Closed` row of its proposal.
+    #[table(name = "WorkTable", index = 4)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Work {
+        pub account: AccountNumber,
+        pub hash: [u8; 32],
+        /// The proposal.
+        pub id: u64,
+        /// 1 deciding, 2 sent, 3 declined (rejected, withdrawn, expired).
+        pub state: u8,
+    }
+    impl Work {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, [u8; 32], u64) {
+            (self.account, self.hash, self.id)
         }
     }
 
@@ -600,7 +729,7 @@ pub mod read {
                 control: record.control,
             },
             Some(definer) => {
-                let mut set = DefinerWrapper::call_to(definer).authSet(record.account);
+                let mut set = ask_definer(definer, record.account);
                 set.members.truncate(MAX_DEFINED);
                 set.needed = set.needed.max(1);
                 set.control = set.control.max(set.needed);
@@ -626,6 +755,27 @@ pub mod read {
         ClosedTable::with_service(SERVICE)
             .get_index_pk()
             .range((account, 0)..=(account, u64::MAX))
+            .collect()
+    }
+
+    /// The proposals of `account` that hold the action with this hash,
+    /// open or kept: (proposal, state).
+    pub fn work(account: AccountNumber, hash: [u8; 32]) -> Vec<Work> {
+        WorkTable::with_service(SERVICE)
+            .get_index_pk()
+            .range((account, hash, 0)..=(account, hash, u64::MAX))
+            .collect()
+    }
+
+    /// The accounts under this service that `person` was told to the
+    /// registry as a member of, and that this service still controls.
+    pub fn accounts_of(person: AccountNumber) -> Vec<AccountNumber> {
+        MemberOfTable::with_service(SERVICE)
+            .get_index_pk()
+            .range((person, AccountNumber::MIN)..=(person, AccountNumber::MAX))
+            .take(256)
+            .map(|row| row.account)
+            .filter(|account| in_force(*account))
             .collect()
     }
 
@@ -659,7 +809,7 @@ pub mod service {
     use crate::events::{self, Event};
     use crate::tables::*;
     use crate::*;
-    use psibase::services::transact::auth_interface::AuthWrapper;
+    use psibase::services::transact::auth_interface::{AuthWrapper, READ_ONLY_FLAG};
     use psibase::services::transact::ServiceMethod;
     use psibase::services::{accounts, transact};
     use psibase::*;
@@ -802,9 +952,20 @@ pub mod service {
     /// Whether the transaction that runs is exactly the send of an
     /// approved proposal of `account`: one action,
     /// `account -> auth-multi::sendPreApproved(id)`.
-    fn is_pre_approved_send(account: AccountNumber, record: &Record) -> bool {
+    fn is_pre_approved_send(account: AccountNumber, record: &Record, flags: u32) -> bool {
         if !transact::Wrapper::call().isTransaction() {
-            return false;
+            // THE NODE'S CHECK BEFORE IT RUNS A TRANSACTION
+            // (`transact::checkFirstAuth`): no transaction runs yet, so
+            // which proposal is meant cannot be read. It is let in when
+            // the account has a proposal that could be sent now; what is
+            // let in is checked exactly, here again, when it runs.
+            if flags & READ_ONLY_FLAG == 0 {
+                return false;
+            }
+            let (set, now) = (read::set_of(record), now());
+            return read::proposals_of(account).iter().any(|proposal| {
+                now < proposal.expires && set.approvals_of(proposal) >= set.needed_for(proposal)
+            });
         }
         let transaction = transact::Wrapper::call().getTransaction();
         let [action] = &transaction.actions[..] else {
@@ -903,20 +1064,27 @@ pub mod service {
     }
 
     /// Tells the registry who may act as `account` now, and emits the
-    /// change to everybody it concerns. What was told before is read from
-    /// the registry itself. Only while this service is the account's.
+    /// change to everybody it concerns. What was told before is the
+    /// registry's answer. Only while this service is the account's.
     fn publish(account: AccountNumber, set: &MemberSet) {
         if !read::in_force(account) {
             return;
         }
-        let old: Vec<(AccountNumber, u8)> = roles::tables::RoleTable::with_service(roles::SERVICE)
-            .get_index_by_account()
-            .range((account, SERVICE, AccountNumber::MIN)..=(account, SERVICE, AccountNumber::MAX))
-            .take(roles::MAX_SET + 1)
-            .map(|row| (row.user, row.level))
-            .collect();
         let mut new = set.accounts();
         new.truncate(roles::MAX_SET);
+        let old: Vec<(AccountNumber, u8)> = roles::Wrapper::call()
+            .set(
+                account,
+                new.iter()
+                    .map(|(user, level)| roles::Grant {
+                        user: *user,
+                        level: *level,
+                    })
+                    .collect(),
+            )
+            .into_iter()
+            .map(|grant| (grant.user, grant.level))
+            .collect();
         let level_in = |list: &[(AccountNumber, u8)], who: AccountNumber| {
             list.iter()
                 .find(|(a, _)| *a == who)
@@ -937,18 +1105,21 @@ pub mod service {
             .filter(|(a, level)| level_in(&old, *a).is_some_and(|was| was != *level))
             .map(|(a, _)| a.value)
             .collect();
+        let members = MemberOfTable::read_write();
+        for member in &removed {
+            members.erase(&(AccountNumber::new(*member), account));
+        }
+        for member in &added {
+            members
+                .put(&MemberOf {
+                    member: AccountNumber::new(*member),
+                    account,
+                })
+                .unwrap();
+        }
         if added.is_empty() && removed.is_empty() && changed.is_empty() {
             return;
         }
-        roles::Wrapper::call().set(
-            account,
-            new.iter()
-                .map(|(user, level)| roles::Grant {
-                    user: *user,
-                    level: *level,
-                })
-                .collect(),
-        );
         let mut readers: Vec<u64> = old.iter().map(|(a, _)| a.value).collect();
         readers.extend(new.iter().map(|(a, _)| a.value));
         readers.push(account.value);
@@ -1121,7 +1292,7 @@ pub mod service {
         if action.service == SERVICE
             && action.method == MethodNumber::from("sendPreApproved")
             && asking().is_empty()
-            && is_pre_approved_send(sender, &record)
+            && is_pre_approved_send(sender, &record, flags)
         {
             return true;
         }
@@ -1199,11 +1370,25 @@ pub mod service {
     fn close(proposal: &Proposal, outcome: u8, by: AccountNumber, closeReason: String) {
         ProposalTable::read_write().erase(&proposal.id);
         let table = ClosedTable::read_write();
+        let work = WorkTable::read_write();
         let kept = read::closed_of(proposal.account);
         if kept.len() >= MAX_CLOSED {
             for old in &kept[..kept.len() + 1 - MAX_CLOSED] {
                 table.erase(&(old.account, old.id));
+                for hash in &old.hashes {
+                    work.erase(&(old.account, *hash, old.id));
+                }
             }
+        }
+        let hashes = action_hashes(&proposal.actions);
+        for hash in &hashes {
+            work.put(&Work {
+                account: proposal.account,
+                hash: *hash,
+                id: proposal.id,
+                state: if outcome == EXECUTED { SENT } else { DECLINED },
+            })
+            .unwrap();
         }
         table
             .put(&Closed {
@@ -1220,6 +1405,7 @@ pub mod service {
                 approvals: proposal.approvals.clone(),
                 rejections: proposal.rejections.clone(),
                 methods: proposal.actions.iter().map(method_of).collect(),
+                hashes,
             })
             .unwrap();
     }
@@ -1291,6 +1477,16 @@ pub mod service {
             expires: now + lifetime,
         };
         ProposalTable::read_write().put(&proposal).unwrap();
+        for hash in action_hashes(&proposal.actions) {
+            WorkTable::read_write()
+                .put(&Work {
+                    account,
+                    hash,
+                    id,
+                    state: DECIDING,
+                })
+                .unwrap();
+        }
         tell(
             Event::Proposed {
                 id,
@@ -1483,6 +1679,24 @@ pub mod service {
     }
 
     // ---- reads ---------------------------------------------------------------
+
+    /// What the registry's menu shows of `role` for `person`: whether
+    /// the account is public, and how many of its proposals wait for the
+    /// person. Answered to the person, and to the registry's query
+    /// service (`roles+1`), which answers a person about itself and
+    /// about the accounts it may act as.
+    #[action]
+    fn roleInfo(role: AccountNumber, person: AccountNumber) -> RoleInfo {
+        let sender = get_sender();
+        check(
+            sender == person || sender == account!("roles+1"),
+            "not authorized: a person is answered about itself",
+        );
+        RoleInfo {
+            public: read::controlling(role).is_some_and(|record| record.public),
+            waiting: read::waiting_count(person, role, now()),
+        }
+    }
 
     /// The level at which `person` may act as `role`: 0 none, 1 view,
     /// 2 propose, 3 approve. Anyone is at least a viewer of an account

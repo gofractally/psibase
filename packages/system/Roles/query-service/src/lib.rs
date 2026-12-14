@@ -8,10 +8,10 @@
 //! account's auth service NOW, read from `accounts` for each answer.
 //! Rows of a former auth service are never answered, cleared or not.
 //!
-//! ACCOUNTS OWNED THROUGH `auth-delg` are answered too, at the level
-//! approve and marked `owned`. `auth-delg` does not tell the registry
-//! yet, so they are read from its own index of owners: a stand-in until
-//! it tells.
+//! ACCOUNTS OWNED THROUGH `auth-delg` are answered once `auth-delg`
+//! tells the registry (marked `owned`, full control). It does not yet,
+//! and a query service reads no other service's table: until then an
+//! owned account is not in the answer.
 //!
 //! `rolesOf(who)` gives the roles of `who` and, under each, the roles
 //! that role has in turn (`via` names the account they are reached
@@ -24,47 +24,9 @@
 //! nobody.
 #![allow(non_snake_case)]
 
-/// The table `auth-delg` keeps: who owns an account. Declared here as
-/// that service has it (packages/system/AuthDelegate), to read its index
-/// of owners.
-#[psibase::service_tables]
-mod delegate {
-    use psibase::*;
-
-    #[table(name = "AuthDelegateTable", index = 0)]
-    #[derive(
-        Debug,
-        Clone,
-        psio::PsszPack,
-        psio::PsszUnpack,
-        psio::PsszView,
-        psio::ToPsszSchema,
-        psio::JsonText,
-        psio::Serde,
-    )]
-    pub struct AuthDelegateRecord {
-        pub account: AccountNumber,
-        pub owner: AccountNumber,
-    }
-    impl AuthDelegateRecord {
-        #[primary_key]
-        fn pk(&self) -> AccountNumber {
-            self.account
-        }
-        #[secondary_key(1)]
-        fn by_owner(&self) -> (AccountNumber, AccountNumber) {
-            (self.owner, self.account)
-        }
-    }
-}
-
-// (`tables`: the declaration above is tied to this service only to be
-// compiled; it is always opened on `auth-delg`.)
-#[psibase::service(name = "roles+1", tables = "delegate")]
+#[psibase::service(name = "roles+1")]
 mod service {
-    use crate::delegate::AuthDelegateTable;
-    use auth_multi::read;
-    use psibase::services::{accounts, auth_delegate, http_server, transact};
+    use psibase::services::{accounts, auth_delegate, http_server};
     use psibase::*;
     use roles::tables::RoleTable;
 
@@ -106,36 +68,26 @@ mod service {
     /// The accounts `user` itself may act as: (account, auth service,
     /// level, owned).
     fn direct(user: AccountNumber) -> Vec<(AccountNumber, AccountNumber, u8, bool)> {
-        let mut found: Vec<(AccountNumber, AccountNumber, u8, bool)> =
+        let found: Vec<(AccountNumber, AccountNumber, u8, bool)> =
             RoleTable::with_service(roles::SERVICE)
                 .get_index_pk()
                 .range((user, MIN, MIN)..=(user, MAX, MAX))
                 .take(MAX_ROLES)
                 .filter(|row| auth_of(row.account) == Some(row.authService))
-                .map(|row| (row.account, row.authService, row.level, false))
+                .map(|row| {
+                    (
+                        row.account,
+                        row.authService,
+                        row.level,
+                        row.authService == auth_delegate::SERVICE,
+                    )
+                })
                 .collect();
-        let delegate = auth_delegate::SERVICE;
-        for row in AuthDelegateTable::with_service(delegate)
-            .get_index_by_owner()
-            .range((user, MIN)..=(user, MAX))
-            .take(MAX_ROLES)
-        {
-            if auth_of(row.account) == Some(delegate)
-                && !found.iter().any(|(account, ..)| *account == row.account)
-            {
-                found.push((row.account, delegate, roles::APPROVE, true));
-            }
-        }
         found
     }
 
     /// The roles of `who`, then theirs, breadth first.
     fn roles_of(who: AccountNumber) -> Vec<Role> {
-        let now = transact::Wrapper::call()
-            .currentBlock()
-            .time
-            .floor::<psibase::psio::time::Seconds>()
-            .ticks() as u32;
         let mut result: Vec<Role> = Vec::new();
         // (account, the lowest level so far, depth)
         let mut frontier: Vec<(AccountNumber, u8, usize)> = vec![(who, roles::APPROVE, 0)];
@@ -151,20 +103,19 @@ mod service {
                     break;
                 }
                 let level = level.min(from_level);
-                let by_basic = authService == auth_multi::SERVICE;
+                // What only the account's auth service knows is asked of
+                // it: of the basic service, which answers this service.
+                let info = (authService == auth_multi::SERVICE)
+                    .then(|| auth_multi::Wrapper::call().roleInfo(account, from));
                 result.push(Role {
                     account,
                     authService,
                     level: auth_multi::level_word(level).to_string(),
-                    public: by_basic && read::record(account).is_some_and(|r| r.public),
+                    public: info.as_ref().is_some_and(|info| info.public),
                     owned,
                     via: (from != who).then_some(from),
                     deeper: false,
-                    waiting: if by_basic {
-                        read::waiting_count(from, account, now)
-                    } else {
-                        0
-                    },
+                    waiting: info.map_or(0, |info| info.waiting),
                 });
                 if depth + 1 < MAX_DEPTH {
                     frontier.push((account, level, depth + 1));

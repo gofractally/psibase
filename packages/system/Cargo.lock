@@ -314,8 +314,9 @@ dependencies = [
  "roles-pkg",
  "serde",
  "serde_json",
- "test-definer",
+ "t-definer",
  "test-definer-pkg",
+ "virtual-server",
 ]
 
 [[package]]
@@ -2375,7 +2376,6 @@ dependencies = [
  "psibase-system-workspace-hack",
  "psibase_service",
  "psio",
- "roles",
  "serde",
  "serde_json",
 ]
@@ -3170,6 +3170,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "t-definer"
+version = "0.29.0"
+dependencies = [
+ "auth-multi",
+ "psibase",
+ "psibase-system-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "t-storage"
 version = "0.29.0"
 dependencies = [
@@ -3194,25 +3208,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "test-definer"
-version = "0.29.0"
-dependencies = [
- "auth-multi",
- "psibase",
- "psibase-system-workspace-hack",
- "psibase_macros",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "test-definer-pkg"
 version = "0.29.0"
 dependencies = [
  "psibase-system-workspace-hack",
- "test-definer",
+ "t-definer",
 ]
 
 [[package]]

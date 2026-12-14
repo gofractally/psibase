@@ -1,5 +1,5 @@
 [package]
-name = "test-definer"
+name = "t-definer"
 description = "Test service: answers auth-multi's definer question from a row anybody sets"
 version.workspace = true
 rust-version.workspace = true
