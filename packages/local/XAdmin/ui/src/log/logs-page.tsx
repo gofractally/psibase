@@ -23,13 +23,8 @@ import {
 import { websocketURL } from "../helpers";
 import { adminWebSocket } from "../lib/admin-fetch";
 import { LogFilterInputs, LogRecord } from "./interfaces";
-import {
-    LEVELS,
-    filterMessage,
-    filterNote,
-    levelFilter,
-    levelOf,
-} from "./level";
+import { filterSocket } from "./filter-socket.ts";
+import { LEVELS, filterNote, levelFilter, levelOf } from "./level";
 
 const MAX_LOGS_ROWS = 20;
 
@@ -92,6 +87,9 @@ export const LogsPage = () => {
     });
 
     const keepAllLogs = useRef(false);
+    // What the socket is sent: the page's filter, when the socket opens and
+    // at each change (src/log/filter-socket.ts).
+    const sender = useRef(filterSocket(logFilter));
 
     useEffect(() => {
         if (logSocket === null && logTimeout === null) {
@@ -101,12 +99,10 @@ export const LogsPage = () => {
                     ? new WebSocket(websocketURL("/native/admin/log"))
                     : adminWebSocket("/native/admin/log");
             setLogSocket(newSocket);
+            sender.current.attach(newSocket);
             newSocket.addEventListener("open", () => {
                 setLogConnectionError(undefined);
-                if (logFilter) {
-                    setFilterError(undefined);
-                    newSocket.send(filterMessage(logFilter));
-                }
+                if (sender.current.current()) setFilterError(undefined);
             });
             newSocket.addEventListener("message", (event: MessageEvent) => {
                 setLogData((prev) => {
@@ -142,10 +138,8 @@ export const LogsPage = () => {
             clearTimeout(logTimeout);
             setLogTimeout(null);
         }
-        if (logSocket !== null && logSocket.readyState == 1) {
-            setFilterError(undefined);
-            logSocket.send(filterMessage(input.filter));
-        }
+        // Sent now if the socket is open; if it is not yet, when it opens.
+        if (sender.current.set(input.filter)) setFilterError(undefined);
     };
 
     return (
