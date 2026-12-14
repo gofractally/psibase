@@ -132,13 +132,23 @@ class TestSignup(unittest.TestCase):
             headers = {} if cookie is None else {'Cookie': cookie}
             return a.get('/ready?ticket=' + ticket, 'x-signup', headers=headers, allow_redirects=False)
 
-        # The pages are the service's own: a node has them before it has a chain
+        # A node with no chain has nothing to sign up to: a page is sent to the
+        # admin page, as from every other address of such a node, and anything
+        # else is told that the node is not connected to a network
+        for path in ['/', '/ready', '/status']:
+            with a.get(path, 'x-signup', allow_redirects=False) as reply:
+                self.assertEqual(reply.status_code, 302, path)
+                self.assertTrue(reply.headers['Location'].endswith('://x-admin.%s/' % a.hostname), reply.headers['Location'])
+        with begin('dev') as reply:
+            self.assertEqual(reply.status_code, 503, reply.text)
+            self.assertIn('not connected to any psibase network', reply.text)
+
+        a.boot(packages=['Minimal', 'Explorer', 'AuthSig'])
+        # The pages are the service's own; and until its operator opens it, it invites nobody
         pages()
         with begin('dev') as reply:
             self.assertEqual(reply.status_code, 403, reply.text)
             self.assertIn("isn't inviting new accounts", reply.json()['error'])
-
-        a.boot(packages=['Minimal', 'Explorer', 'AuthSig'])
         provider = StandInProvider()
         with a.put('/config', 'x-signup', json={'open': True, 'inviter': INVITER, 'dev_provider': True, 'providers': [provider.config()]}) as reply:
             reply.raise_for_status()
