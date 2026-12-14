@@ -3613,16 +3613,43 @@ fn the_producers_account_key_acts_for_root_and_for_every_account_root_owns(
     use relay_testing::PRODUCER;
     let own = Key::account(79);
     let own_key = psibase::AnyPublicKey { key: own.claim() };
+    // THE SAME TRANSACTION RETIRES THE ACCOUNT THAT HELD THE BOOTSTRAP KEY
+    // (`fndrkey`): put on auth-none, which authorizes nothing, as its own
+    // last act. It owned the producer's account and nothing else that is
+    // read once that account is on auth-sig.
+    let founder = psibase::FOUNDER_KEY_ACCOUNT;
+    let as_founder = |keys: &[&Key]| {
+        let trace = chain.push_signed(
+            vec![http_server::Wrapper::pack_from(founder).setPublic(false)],
+            keys,
+        );
+        chain.chain.start_block();
+        trace
+    };
+    // (Before: the bootstrap key acts as that account, as any account's key does.)
+    as_founder(&[held]).ok()?;
     chain
         .push_signed(
             vec![
                 psibase::set_key_action(PRODUCER, &own_key),
                 psibase::set_auth_service_action(PRODUCER, auth_sig::SERVICE),
+                psibase::set_auth_service_action(founder, account!("auth-none")),
             ],
             &[held],
         )
         .ok()?;
     chain.chain.start_block();
+    // THE BOOTSTRAP KEY NOW ACTS AS NOTHING AT ALL: not as the account
+    // that held it, and (below) not as the producer's account or `root`'s.
+    // (The fault: a key left on the node that still names an account.)
+    refused(
+        as_founder(&[held]),
+        &format!("Authorization for {founder} -> "),
+    );
+    refused(
+        as_founder(&[&own]),
+        &format!("Authorization for {founder} -> "),
+    );
     for sender in ["mining", "vserver", "root"] {
         let sender: AccountNumber = sender.parse().unwrap();
         let act = |keys: &[&Key]| {
