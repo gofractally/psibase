@@ -337,3 +337,78 @@ The account's settings in `sites` (single-page mode, a policy for every path, ca
 their defaults in the same transaction. The Packages app does not move a site: it refuses such an upgrade and
 names these commands. `tools/sites-in-both.py <node url> <package directory>` lists, for a running chain, every
 account that has files (or a proxy) in `sites` and a site here; it exits 1 if there is one.
+
+## What still uses sites
+
+Stated here so that the two stores are not a hidden dual path: `sites` is
+deprecated and is STILL INSTALLED (it is in every default set), because the
+things below use it. Each needs a design before it moves; none has a
+fallback added for it, and nothing new may be built on `sites`.
+
+**User data kept in `sites` by a service.**
+
+- Avatars. `packages/user/Profiles/service/src/lib.rs` stores and removes
+  an account's avatar in `sites` under the account `profiles` (`storeSys`,
+  `remove`); `packages/user/Profiles/query-service/src/lib.rs` reads it
+  (`getProps`) to answer `profiles.<network>/avatar/<account>`.
+- Token icons. `packages/user/Tokens/service/src/chain.rs` (`hardlink`,
+  `getSize`, `remove`), and `packages/user/Tokens/terms/src/lib.rs`, which
+  reads a file from `sites` (`getProps`, `getData`).
+- The network logo. `packages/user/Branding/service/src/lib.rs` reads
+  `/network_logo` from `sites` (`getProps`); the Branding plugin uploads
+  it through `sites:plugin`.
+
+**Plugins that import `sites:plugin`** (uploads and settings of a site in
+`sites`, or its queries): Workshop (`upload`, `upload_tree`, `enable_spa`,
+`set_csp`, `set_cache_mode`, `delete_csp`, `remove`), Config and Explorer
+(`authorized::graphql`), Packages (the upload of a package's `data/`),
+Tokens and Branding (the icon and the logo above).
+
+**Packages whose own files are still installed into `sites`** (`data/` in
+the package, or a `sites` action in its postinstall):
+
+- Profiles: its page and client plugin, and its policy (`setcsp`). Left
+  whole until its avatars move: no account in two stores.
+- Branding: its plugin file (`plugins = ["branding-plugin"]`, no
+  `site-store`).
+- Host: its nine plugin files (`DATA` in CMakeLists.txt). Parked.
+- HostLoginPrompt: its page and plugin under the account `host`, and its
+  policy (`setcsp` in `packages/user/Host/LoginPrompt/postinstall.json`).
+  Parked.
+- Sites itself: its plugin and client plugin.
+- Genesis (`packages/user/Genesis/service/Cargo.toml`, `data`), the test
+  issuers of Tokens (`packages/user/Tokens/test-issuers/*/Cargo.toml`) and
+  `rust/test_package`.
+- Node-local packages (XAdmin, XCommonApi, XProxy, XUsage) carry `data/`
+  too; it goes to the node's own `x-sites`, which is not this service.
+
+**Services and clients that ask `sites` about an account.**
+
+- `packages/system/HttpServer/src/HttpServer.cpp`: where an account's
+  registered server has no answer, and for an account with none, `sites`
+  is asked before the folder `site` (the order at the top of this file);
+  the "Nothing here yet" page asks `sites` whether the account has an
+  index page or a proxy (`notFoundPage`).
+  KNOWN FAULT of that order: `sites` looks the path up as part of a row's
+  key, and the Rust node refuses a key longer than the chain's
+  `maxKeySize` (128). A request whose path is that long is answered with
+  the node's 500 "key is too big" on every host `sites` is asked for, a
+  site kept in Files included, where the site's own 404 is what it should
+  get.
+- `packages/user/Www/service/src/lib.rs`, `installed()`: an app is listed
+  on the network's home if its account has `/index.html` in `sites`
+  (`getProps`), asked first, or a front page in its folder `site`.
+- The supervisor: `packages/user/Supervisor/ui/src/plugin/file-cache.ts`
+  asks `sites.<network>/plugin-hashes` for the plugin files still kept in
+  `sites`, and `ui/src/warm.ts` asks its `/graphql` for the version of
+  each app's `/warm.json`.
+
+**Installers.** `rust/psibase/src/package.rs`, `rust/psibase/src/main.rs`
+(`psibase install`, `psibase upload`) and
+`libraries/psibase/common/src/package.cpp` install a package's `data/`
+into `sites` and its `site/` into Files; `rust/cargo-psibase` and
+`libraries/psibase/sdk/pack_service.cmake` build both kinds.
+
+Moved in the same change that wrote this list, and no longer in it: the
+file store's own page (`ipfs`: the folder `site` of its own account, served
+by its query service) and the web terminal (`cli`).
