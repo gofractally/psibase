@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { ROLES_ASK, ROLES_ASK_REPLY, ROLES_SUBMIT, ROLES_SUBMIT_REPLY, ROLE_ASK_MS, type RoleDoors, handToDock, roleOfAnswer, roleOfPage, submitInRole, whyNotHanded } from "./roles-submit";
+import { PROPOSED, callAnswer, ROLES_ASK, ROLES_ASK_REPLY, ROLES_SUBMIT, ROLES_SUBMIT_REPLY, ROLE_ASK_MS, type RoleDoors, handToDock, roleOfAnswer, roleOfPage, submitInRole, whyNotHanded } from "./roles-submit";
 
 const doors = () => {
     const posted: any[] = [];
@@ -102,14 +102,27 @@ describe("a legacy page's call while a role is in use: the decision", () => {
         expect(t.posted[0]).toMatchObject({ type: ROLES_SUBMIT, app: "union-vote", as: "larimerllc", actions: [{ service: "union-vote", method: "vote", data: "0a01" }] });
         expect(t.posted[0].user).toBeUndefined();
         t.say({ type: ROLES_SUBMIT_REPLY, id: t.posted[0].id, role: true });
-        t.say({ type: ROLES_SUBMIT_REPLY, id: t.posted[0].id, role: true, done: true, ok: true, result: "proposed", words: "" });
-        expect(await p).toEqual({ ok: true });
-        expect(await handToDock("union-vote", [], "larimerllc", t.d)).toMatchObject({ ok: false });
+        t.say({ type: ROLES_SUBMIT_REPLY, id: t.posted[0].id, role: true, done: true, ok: true, result: "proposed", words: "Proposed for Larimer LLC - waiting for approval" });
+        // WHAT BECAME A PROPOSAL IS NOT DONE: the page's call fails with the kind "proposed".
+        expect(await p).toEqual({ sent: false, message: "proposed: Proposed for Larimer LLC - waiting for approval" });
+        expect(await handToDock("union-vote", [], "larimerllc", t.d)).toMatchObject({ sent: false });
     });
     it("a dock that then says there is no role: nothing was sent, in words", async () => {
         const t = doors();
         const p = handToDock("union-vote", [{ service: "union-vote", method: "vote", data: "0a01" }], "larimerllc", t.d);
         t.say({ type: ROLES_SUBMIT_REPLY, id: t.posted[0].id, role: false });
-        expect(await p).toMatchObject({ ok: false });
+        expect(await p).toMatchObject({ sent: false });
+    });
+    it("a send that became a proposal is never answered to the page as done", () => {
+        // THE FAULT THIS HOLDS: "Saved" / "You voted yes" on a page whose send only became a proposal.
+        const proposed = callAnswer({ role: true, answered: true, ok: true, result: "proposed", words: "Proposed for Larimer LLC - waiting for approval" });
+        expect(proposed).toEqual({ sent: false, message: `${PROPOSED}: Proposed for Larimer LLC - waiting for approval` });
+        expect(PROPOSED).toBe("proposed");
+        // Really sent (the account's own keys signed what was asked): the call's own answer.
+        expect(callAnswer({ role: true, answered: true, ok: true, result: "sent", words: "" })).toEqual({ sent: true });
+        // Refused, or no role after all: not sent, in the dock's words, and not of the kind "proposed".
+        expect(callAnswer({ role: true, answered: true, ok: false, words: "It was not sent as Larimer LLC" })).toEqual({ sent: false, message: "It was not sent as Larimer LLC" });
+        expect(callAnswer({ role: false, answered: true })).toMatchObject({ sent: false });
+        expect(callAnswer(undefined)).toMatchObject({ sent: false });
     });
 });

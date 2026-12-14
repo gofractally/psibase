@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { type Entered, MAX_PATH, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
-import type { Action, Answer } from "./roles-hooks";
+import { type Entered, MAX_PATH, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
+import { type Action, type Answer, layerHeight } from "./roles-hooks";
 import { story as roles } from "./roles-story";
 
 const acme: Entered = { account: "acme-treasury", name: "Acme Treasury", level: "approve" };
@@ -140,6 +140,14 @@ describe("the Roles section and who pays", () => {
         expect(shownAccount("alice", ["larimerllc"], false, [], "tokens")).toBeUndefined();
         expect(shownAccount("alice", [], false, [], "tokens")).toBe("alice");
         expect(shownAccount(null, [], true, [], "tokens")).toBeNull();
+    });
+    it("a layer's frame is as tall as its page asks, within the screen", () => {
+        expect(layerHeight(512.2)).toBe("min(513px, calc(100vh - 230px))");
+        expect(layerHeight(20)).toBe("min(120px, calc(100vh - 230px))");
+        expect(layerHeight(1e9)).toBe("min(4000px, calc(100vh - 230px))");
+        expect(layerHeight("600")).toBeUndefined();
+        expect(layerHeight(NaN)).toBeUndefined();
+        expect(proposedWords("Larimer LLC")).toBe("Proposed for Larimer LLC — waiting for approval");
     });
     it("a stack the frame has not confirmed yet sends nothing", () => {
         // THE FAULT THIS HOLDS: after a reload, a rung's own service judged before the rungs were read.

@@ -2338,8 +2338,9 @@ export class Supervisor implements AppInterface {
                 // and the page is answered by how that ended (the call's own answer, or why nothing was sent).
                 this.roleCapture = undefined;
                 const { handToDock } = await import("./host/roles-submit");
-                const said = await handToDock(serviceFromOrigin(callerOrigin) ?? "", capture.actions, capture.as).catch((x: unknown) => ({ ok: false as const, words: String((x as Error)?.message ?? x) }));
-                result = said.ok ? capture.result : new PluginErrorObject({ service: "host", plugin: "roles" }, said.words || "Nothing was sent");
+                const said = await handToDock(serviceFromOrigin(callerOrigin) ?? "", capture.actions, capture.as).catch((x: unknown) => ({ sent: false as const, message: String((x as Error)?.message ?? x) }));
+                // (A send that became a proposal is NOT answered as done: roles-submit.ts `callAnswer`, kind "proposed".)
+                result = said.sent ? capture.result : new PluginErrorObject({ service: "host", plugin: "roles" }, said.message);
             } else if (e instanceof PromptSignal && e.kind === "prompt") {
                 result = new RedirectErrorObject(
                     { service: "host", plugin: "prompt" },

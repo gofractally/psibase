@@ -8,6 +8,14 @@
 // NO APP IS NAMED IN HOME FOR THIS: an account's "Sign-in & security" page lives at the account's own auth service,
 // whichever the accounts service says that is (`authServiceOf`). The names below are the dummy story's data.
 
+/**
+ * THE HEIGHT OF A LAYER'S FRAME from what its page says it wants (`wrap-height`): that, and never more than the screen
+ * leaves under the window's title, strip and foot (the style sheet's own bound, roles.css). Undefined: not a height;
+ * the frame keeps the room the style sheet gives it.
+ */
+export const layerHeight = (wanted: unknown): string | undefined =>
+    typeof wanted === "number" && Number.isFinite(wanted) && wanted > 0 ? `min(${Math.min(Math.max(Math.ceil(wanted), 120), 4000)}px, calc(100vh - 230px))` : undefined;
+
 /** What a person may do as an account. The level at a depth of a path is the lowest along it (roles-core.ts). */
 export type Level = "none" | "view" | "propose" | "approve";
 
@@ -253,6 +261,9 @@ export const roles: RolesHooks = {
                         () => tell({ type: "rendered", id, ...plain }),
                     );
                 }
+                // (OPTIONAL: the page says how tall it wants to be; the window grows to that, up to what the screen
+                // leaves under its title, strip and foot. A page that says nothing gets all of that room.)
+                else if (m.type === "wrap-height") frame.style.height = layerHeight((m as { height?: unknown }).height) ?? "";
                 else if (m.type === "wrap-said" && typeof m.said === "string" && /^(?:[0-9a-f]{2})*$/.test(m.said) && m.said.length <= 2 * 64 * 1024) {
                     window.removeEventListener("message", heard);
                     resolve({ said: m.said });

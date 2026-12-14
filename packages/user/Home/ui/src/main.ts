@@ -48,7 +48,7 @@
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { type Carried, accountControl, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore } from "./arrive";
-import { type Entered, type Relay, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
+import { type Entered, type Relay, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
 import { type Action, type Role, REGISTRY_APP, connectRoles, connectRolesSend, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { introLink } from "./intro-link";
@@ -3018,6 +3018,8 @@ type Asking = Asked & {
     shown?: number[];
     layer?: { account: string; service: string; no: number } | undefined;
     /** A send in a role (`askRole`): how the app that sent is answered. The window has no page of another app's. */
+    /** A send in a role: how many rungs of the stack it unwinds (from the person up). */
+    rungs?: number;
     roleSend?: { reply(answer: { result: "proposed" | "sent" } | { refused: string }): void };
     /** In a role: the vault is signing. */
     busy?: boolean;
@@ -3074,16 +3076,20 @@ const drawRoleAsk = () => {
     else if (strip) $("ask-body").before(strip);
     else hadStrip?.remove();
     // THE TITLE BAR: who asks. A layer: its auth service, for its account. Refused: why, in the dock's words.
+    // (THE RUNGS UNWOUND IN THIS SEND, in order, and no more of the stack: a deeper rung's own service sends as the rung below it.)
+    const unwound = rolePath.slice(0, mine.rungs ?? rolePath.length);
     if (refused) {
         $("ask-app").textContent = refused.title;
-        $("ask-why").textContent = `${pathWords(who, rolePath)} · asked by ${namedApp(mine.askerApp, appOf(mine.askerApp)?.name ?? "")}`;
+        $("ask-why").textContent = `${pathWords(who, unwound)} · asked by ${namedApp(mine.askerApp, appOf(mine.askerApp)?.name ?? "")}`;
     } else if (layer) {
+        // (THE ICON IS THE ASKING SERVICE'S OWN, as the name beside it is.)
+        $("ask-mark").replaceChildren(mark(layer.service, appOf(layer.service)?.name ?? layer.service));
         $("ask-app").textContent = namedApp(layer.service, appOf(layer.service)?.name ?? "");
-        $("ask-why").textContent = `asks for ${layer.account === who ? "you" : roles.nameOf(layer.account)} · ${pathWords(who, rolePath)}`;
+        $("ask-why").textContent = `asks for ${layer.account === who ? "you" : roles.nameOf(layer.account)} · ${pathWords(who, unwound)}`;
     } else if (mine.roleSend) {
         // (No layer's page is up: a layer is being asked, or the vault signs. The dock's own plain words.)
         $("ask-app").textContent = `Sending as ${roles.nameOf(mine.relay?.order[0] ?? inUse(who, rolePath))}`;
-        $("ask-why").textContent = `${pathWords(who, rolePath)} · asked by ${namedApp(mine.askerApp, appOf(mine.askerApp)?.name ?? "")}`;
+        $("ask-why").textContent = `${pathWords(who, unwound)} · asked by ${namedApp(mine.askerApp, appOf(mine.askerApp)?.name ?? "")}`;
     }
     const root = had ?? el("div", { id: "ask-role" }, el("div", { id: "ask-layer-box" }), el("div", { id: "ask-role-foot" }));
     if (!had) $("ask").append(root);
@@ -3188,7 +3194,7 @@ const runRelay = async (mine: Asking, person: string): Promise<void> => {
                 else carry?.roleAnswer(mine, { result: relayAnswer(relay) });
                 // (And said to the asking page as the dock's own word, for a page that listens: which proposal, of which account.)
                 tell(mine.askerApp, { type: "role-sent", answer: relayAnswer(relay), id, account: relay.order[0] });
-                if (relayAnswer(relay) === "proposed") roleNote(`Proposed for ${roles.nameOf(relay.order[0])} — waiting for approval`, true);
+                if (relayAnswer(relay) === "proposed") roleNote(proposedWords(roles.nameOf(relay.order[0])), true);
                 delete mine.roleSend;
                 endAsking(true);
             },
@@ -3236,6 +3242,7 @@ const askRole = (app: string, actions: Action[], reply: NonNullable<Asking["role
     // directly below it, unwinds from that rung downward.)
     const path = rolePath.slice(0, rungs);
     if (!path.length) return reply({ refused: "no role is in use" });
+    mine.rungs = path.length;
     const viewOnly = viewRefusal(person, path, roles.nameOf);
     // THE STACK THE PERSON ENTERED, and no other way to the account, is what is unwound.
     const relay = viewOnly ? undefined : relayStart(person, path, actions);
@@ -3287,7 +3294,7 @@ window.addEventListener("message", (event: MessageEvent) => {
     back({ role: true });
     // (`user`: said by the frame that knows it, the dock's own; a legacy page's frame says none.)
     if ((m.user !== undefined && m.user !== who) || (m.as !== undefined && m.as !== sender) || !isApp(m.app) || !read.length || read.length !== actions.length) return back({ role: true, done: true, ok: false, words: "the send could not be read" });
-    askRole(m.app, read, (answer) => back({ role: true, done: true, ...("result" in answer ? { ok: true, result: answer.result, words: `as ${roles.nameOf(sender)}` } : { ok: false, words: answer.refused }) }), word.rungs);
+    askRole(m.app, read, (answer) => back({ role: true, done: true, ...("result" in answer ? { ok: true, result: answer.result, words: answer.result === "proposed" ? proposedWords(roles.nameOf(sender)) : `as ${roles.nameOf(sender)}` } : { ok: false, words: answer.refused }) }), word.rungs);
 });
 /** Back: to the last layer whose page was shown. What the layers after it answered is forgotten, and it asks again. */
 const backRole = () => {

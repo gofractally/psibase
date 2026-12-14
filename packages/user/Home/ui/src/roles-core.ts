@@ -208,6 +208,9 @@ export const shownAccount = (person: string | null, stack: readonly string[], co
     return word.role === "none" ? person : word.role === "role" ? word.as : undefined;
 };
 
+/** The words for a send that became a proposal: the dock's own notice, and what the page that sent is answered (with the kind "proposed"). */
+export const proposedWords = (name: string): string => `Proposed for ${name} — waiting for approval`;
+
 /** What an app is in the stack in use: not in a role; not known yet; or in one, told `as`, with `rungs` rungs to unwind for what it sends. */
 export type RoleWord = { role: "none" | "unknown" } | { role: "role"; as: string; rungs: number };
 /**

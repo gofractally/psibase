@@ -154,9 +154,11 @@ const host = createClientPluginHost(
             const { whereItGoes } = await import("./host/acting");
             let dockSays: boolean | undefined;
             let said: import("./host/roles-submit").RoleSubmitted | undefined;
+            let callAnswer: typeof import("./host/roles-submit").callAnswer | undefined;
             if (app) {
                 const dock = carried ? origin : window.location.ancestorOrigins[1];
                 const { submitInRole, whyNotHanded } = await import("./host/roles-submit");
+                callAnswer = (await import("./host/roles-submit")).callAnswer;
                 const no = whyNotHanded(transaction);
                 const answer = await submitInRole(
                     {
@@ -187,7 +189,9 @@ const host = createClientPluginHost(
             const goes = whereItGoes(!!told, dockSays);
             if (goes === "nothing") throw new Error(told ? "Nothing was sent: this was made for an account you act as, and the dock did not take it" : "Nothing was sent: you are acting as another account now. Load the page again");
             if (goes === "dock") {
-                if (!said?.role || !said.ok) throw new Error((said?.role && said.words) || "Nothing was sent");
+                // (A send that became a proposal is NOT answered as done: roles-submit.ts `callAnswer`.)
+                const answer = callAnswer ? callAnswer(said) : { sent: false as const, message: "Nothing was sent" };
+                if (!answer.sent) throw new Error(answer.message);
                 // (No block of this frame's: the transaction that went out is the dock's, as the person.)
                 return { block: 0, floor: 0 };
             }

@@ -36,6 +36,24 @@ export const ROLE_DONE_MS = 10 * 60 * 1000;
 /** `answered`: the dock said it (false: it did not answer in time, and no role is assumed). */
 export type RoleSubmitted = { role: false; answered: boolean } | { role: true; answered: true; ok: true; result: "proposed" | "sent"; words: string } | { role: true; answered: true; ok: false; words: string };
 
+/**
+ * THE KIND of the failure a page's call is answered with when what it sent in a role BECAME A PROPOSAL: stable, for a
+ * page to test (`kind: words`, the form of every failure with a kind, host/failure.ts). The words are the dock's.
+ */
+export const PROPOSED = "proposed";
+/**
+ * HOW THE CALL OF THE PAGE THAT SENT IS ANSWERED, from what the dock said of the send. SENT (the account's own keys
+ * signed what was asked for): the call's own answer. PROPOSED: NEVER as done; the call fails with the kind
+ * [`PROPOSED`], so that a page that knows nothing of roles says that nothing was sent and why, and one that knows
+ * the kind may say it its own way. Anything else: the dock's words, or that nothing was sent.
+ */
+export const callAnswer = (said: RoleSubmitted | undefined): { sent: true } | { sent: false; message: string } => {
+    if (!said?.role) return { sent: false, message: "Nothing was sent: the dock did not take it for the account you act as" };
+    if (!said.ok) return { sent: false, message: said.words || "Nothing was sent" };
+    if (said.result === "sent") return { sent: true };
+    return { sent: false, message: `${PROPOSED}: ${said.words || "Proposed, waiting for approval"}` };
+};
+
 /** What the frame needs of the browser (tests give their own). */
 export type RoleDoors = {
     /** Posts to the dock's page. */
@@ -152,9 +170,8 @@ export const roleOfPage = (app: string, doors: RoleDoors = dockDoors()): Promise
     });
 
 /** Hands the dock what a legacy call's plugins added, and waits for how it ended. */
-export const handToDock = async (app: string, actions: { service: string; method: string; data: string }[], as?: string, doors: RoleDoors = dockDoors()): Promise<{ ok: true } | { ok: false; words: string }> => {
-    if (!actions.length) return { ok: false, words: "Nothing was sent: what was to be sent could not be read" };
+export const handToDock = async (app: string, actions: { service: string; method: string; data: string }[], as?: string, doors: RoleDoors = dockDoors()): Promise<{ sent: true } | { sent: false; message: string }> => {
+    if (!actions.length) return { sent: false, message: "Nothing was sent: what was to be sent could not be read" };
     const said = await submitInRole(doors, app, undefined, actions.map((a) => ({ service: a.service, method: a.method, data: Uint8Array.from(a.data.match(/../g) ?? [], (pair) => parseInt(pair, 16)) })), as);
-    if (said.role && said.ok) return { ok: true };
-    return { ok: false, words: said.role ? said.words : "Nothing was sent: the dock did not take it for the account you act as" };
+    return callAnswer(said);
 };
