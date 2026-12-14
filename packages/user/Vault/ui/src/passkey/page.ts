@@ -709,7 +709,7 @@ const exportActive = async () => {
     screen(`Signing key of ${account}`, "");
     $("export-wif").textContent = wif;
     $("export-warn").textContent =
-        `Anyone with this key can act as ${account}: send transactions and sign in. It cannot change the owner key or the recovery partner, and it stops working when you choose "Sign out other devices". This is signing key number ${activeSeq}.`;
+        `Anyone with this key can act as ${account}: send transactions and sign in. It cannot change the owner key or the recovery partner, and it stops working when you choose "Sign out other devices". This is signing key #${activeSeq}.`;
     $("export-command").textContent = `psibase push -a ${location.protocol}//${rootHost()} -s ${file} actions.json\n\n(${file} can be the downloaded key file, or a file holding the key text above)`;
     const copy = $<HTMLButtonElement>("export-copy");
     copy.onclick = () =>
