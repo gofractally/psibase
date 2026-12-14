@@ -4736,6 +4736,7 @@ fn what_an_account_may_run_up_is_one_figure_for_all_its_apps(
     // ---- WHAT ANOTHER APP'S SESSION IS TOLD (M11 of the review): ITS OWN APP, AND ONE TOTAL. "chat" does not
     // learn that the person keeps things under 63 other names, nor what under each; the Files app's session
     // is told them all, and the total is the same to both: the sum of what the apps are told.
+    wait(2);
     let own: wire::AccountUse =
         psio::from_pssz(&ask(&chain, AT, "GET", "/account", vec![], &chat).body).unwrap();
     assert_eq!(
@@ -4770,17 +4771,30 @@ fn what_an_account_may_run_up_is_one_figure_for_all_its_apps(
         "{:?}",
         all.total
     );
-    // (What is owed grows with the time the megabyte is kept, and "chat" asked a moment later.)
     assert_eq!(
         (own.grace, own.balance),
         (all.grace, all.balance),
         "what the account may run up is one figure, told to both"
     );
+    // WHAT IS OWED IS THE ACCOUNT'S, THE SAME TO BOTH. It grows with the time the megabyte is kept, and "chat"
+    // asked two milliseconds later, so the two figures differ; but each answer's `total.charge` is taken at the
+    // same instant as its `owed`, and nothing else in `owed` (months that ended, what the host drew) moved
+    // between the two. So what was owed more to the later asker is exactly what the total cost more: a figure
+    // on another basis for one session (its own app twice, storage time left out of one of the two) breaks it.
     assert!(
-        own.owed >= all.owed && all.owed >= owed_before && all.owed > 0,
-        "what the account owes is the account's, told to both: {} {}",
+        own.total.charge > all.total.charge && all.owed >= owed_before,
+        "the megabyte went on costing: {} {}",
+        all.total.charge,
+        own.total.charge
+    );
+    assert_eq!(
+        own.owed - all.owed,
+        own.total.charge - all.total.charge,
+        "owed {} then {}, the total's charge {} then {}",
+        all.owed,
         own.owed,
-        all.owed
+        all.total.charge,
+        own.total.charge
     );
     // The sessions of the name that went are sessions no more (no request of a session makes a row).
     assert_eq!(
