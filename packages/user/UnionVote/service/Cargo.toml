@@ -24,7 +24,11 @@ data = [
 # itself: `listInStore` lists the site folder, so the listing is exactly what is installed, and each install
 # sends it again with the new site. An install on a running chain names the site before its postinstall; a
 # boot stores every site after every postinstall, so there it is the postboot that lists.
-postinstall = [{ sender = "union-vote", service = "union-vote", method = "listInStore", data = {} }]
+postinstall = [
+    # The registry asks `roleInfo` only of a service that said it answers (`roles::informs`).
+    { sender = "union-vote", service = "roles", method = "informs", data = { answers = true } },
+    { sender = "union-vote", service = "union-vote", method = "listInStore", data = {} },
+]
 postboot = [{ sender = "union-vote", service = "union-vote", method = "listInStore", data = {} }]
 
 [dependencies]

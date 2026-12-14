@@ -166,27 +166,9 @@ pub const STORE_NAME: &str = "Union Vote";
 pub const STORE_LINE: &str = "Members hold votes; the account acts by a motion that passed.";
 pub const STORE_CATEGORY: &str = "tools";
 
-/// What the registry's menu shows of an account for a person. The same
-/// name and types as `auth-multi`'s, so the registry asks any auth
-/// service the same question.
-#[derive(
-    Debug,
-    Clone,
-    PartialEq,
-    Eq,
-    psio::PsszPack,
-    psio::PsszUnpack,
-    psio::PsszView,
-    psio::ToPsszSchema,
-    psio::JsonText,
-    psio::Serde,
-)]
-pub struct RoleInfo {
-    /// Anyone may view the account.
-    pub public: bool,
-    /// Motions of the account that wait for the person's vote.
-    pub waiting: u32,
-}
+/// What the registry's menu shows of an account for a person: the
+/// registry's own type, the answer of `roleInfo`.
+pub use roles::RoleInfo;
 
 /// Whether `actions` are something a motion may hold for `account`.
 /// Why not, in words.
@@ -816,13 +798,17 @@ pub mod service {
     /// anyone may view the account (a union's members, votes and
     /// motions are answered to anybody, so: yes, for an account this
     /// service governs), and how many of its motions wait for the
-    /// person's vote. Answered to the person, and to the registry's
-    /// query service (`roles+1`). The same as `auth-multi::roleInfo`.
+    /// person's vote. The registry's contract (`roles::RoleInfo`; this
+    /// service says that it answers, `roles::informs`, as its package is
+    /// installed): answered to the person and to the registry's query
+    /// service (`roles+1`), anybody else is refused. Those two are never
+    /// refused: an account that is not a union, or a person who is not a
+    /// member, is answered `{false, 0}` and `{.., 0}`.
     #[action]
     fn roleInfo(role: AccountNumber, person: AccountNumber) -> RoleInfo {
         let sender = get_sender();
         check(
-            sender == person || sender == account!("roles+1"),
+            sender == person || sender == roles::QUERY_SERVICE,
             "not authorized: a person is answered about itself",
         );
         RoleInfo {

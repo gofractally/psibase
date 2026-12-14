@@ -836,6 +836,18 @@ fn the_registry_is_told_what_waits_for_a_members_vote(
     assert_eq!(waiting(MALLORY), 0);
     let none = role_info(&chain, DAVE, MALLORY, DAVE)?;
     assert_eq!((none.public, none.waiting), (false, 0));
+    // The same for an account that does not exist, and for the
+    // registry's query service asking about one: never a refusal.
+    for sender in [DAVE, roles::QUERY_SERVICE] {
+        let none = role_info(&chain, sender, account!("nounion"), DAVE)?;
+        assert_eq!((none.public, none.waiting), (false, 0));
+    }
+    // The package said to the registry that this service answers.
+    assert!(chain
+        .open::<_, roles::tables::InformsTable>()
+        .get_index_pk()
+        .get(&Wrapper::SERVICE)
+        .is_some());
 
     // A motion carried out waits for nobody: dave's 20 and erin's 16 are
     // 36 of 60 on the third.
@@ -860,7 +872,7 @@ fn the_registry_is_told_what_waits_for_a_members_vote(
     // A person is answered about itself; the registry's query service
     // about anybody; nobody else.
     propose(&chain, LLC, vec![mint(UNION, 634)], false);
-    let told = role_info(&chain, account!("roles+1"), UNION, DAVE)?;
+    let told = role_info(&chain, roles::QUERY_SERVICE, UNION, DAVE)?;
     assert_eq!((told.public, told.waiting), (true, 1));
     for sender in [MALLORY, ERIN] {
         let error = role_info(&chain, sender, UNION, DAVE).unwrap_err();
