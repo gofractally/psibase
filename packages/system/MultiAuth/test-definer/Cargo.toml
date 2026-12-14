@@ -16,6 +16,7 @@ services = ["t-definer"]
 Accounts = "0.29.0"
 Transact = "0.29.0"
 MultiAuth = "0.29.0"
+Roles = "0.29.0"
 
 [lib]
 crate-type = ["rlib"]
