@@ -233,18 +233,34 @@ export const notEnteredWords = (name: string, through: string): string => `${nam
  * this person may act there does not cost the person the role they entered it from). `kept`: how many rungs are
  * confirmed (0: none, the role is left whole), with what `tell` answered for them; `why`: the words of the first
  * refusal, where there was one.
+ *
+ * ONE FAILED ANSWER DOES NOT COST A RUNG. The frame asks each rung's own service the level NOW, and one such read
+ * may fail for a moment (seen on a chain: a stack three deep came back two deep after a page load). So BEFORE A RUNG
+ * IS DROPPED the stack that includes it is asked again: `tries` times in all (CONFIRM_TRIES), with `wait` between
+ * (CONFIRM_WAIT_MS; given by a test so that it does not sleep). A refusal that repeats on every try drops the rung
+ * as before. A stack that confirms at the first try costs one request and no wait.
  */
-export const confirmDown = async <T>(stack: readonly string[], tell: (stack: readonly string[]) => Promise<T>): Promise<{ kept: number; said?: T; why?: string }> => {
+export const confirmDown = async <T>(
+    stack: readonly string[],
+    tell: (stack: readonly string[]) => Promise<T>,
+    { tries = CONFIRM_TRIES, wait = () => new Promise<void>((go) => setTimeout(go, CONFIRM_WAIT_MS)) }: { tries?: number; wait?: () => Promise<void> } = {},
+): Promise<{ kept: number; said?: T; why?: string }> => {
     let why: string | undefined;
     for (let kept = stack.length; kept > 0; kept--) {
-        try {
-            return { kept, said: await tell(stack.slice(0, kept)), ...(why === undefined ? {} : { why }) };
-        } catch (e) {
-            why ??= String((e as Error)?.message ?? e);
+        for (let tried = 1; tried <= Math.max(1, tries); tried++) {
+            if (tried > 1) await wait();
+            try {
+                return { kept, said: await tell(stack.slice(0, kept)), ...(why === undefined ? {} : { why }) };
+            } catch (e) {
+                why ??= String((e as Error)?.message ?? e);
+            }
         }
     }
     return { kept: 0, ...(why === undefined ? {} : { why }) };
 };
+/** How often a stack is asked before its last rung is dropped, and how long is waited between (`confirmDown`). */
+export const CONFIRM_TRIES = 3;
+export const CONFIRM_WAIT_MS = 400;
 
 /** The name of the event an auth service's client plugin says to the dock when the members of an account of its own changed (the contract's calling note). */
 export const MEMBERS_CHANGED = "roles_members_changed";

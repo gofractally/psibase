@@ -320,14 +320,53 @@ describe("a role left without the person asking", () => {
 
 describe("a rung the frame does not confirm", () => {
     const tell = (good: number) => (stack: readonly string[]) => (stack.length <= good ? Promise.resolve(stack.map((a) => `auth-of-${a}`)) : Promise.reject(new Error(`no: ${stack.length}`)));
+    /** No real sleep between the tries; `waits` counts them. */
+    let waits = 0;
+    const quick = { wait: () => (waits++, Promise.resolve()) };
+    /** A `tell` that keeps what it was asked, and fails as `fails` says (the nth request, counted from 1). */
+    const counted = (fails: (stack: readonly string[], nth: number) => boolean) => {
+        const asked: string[] = [];
+        const tell = (stack: readonly string[]) => (asked.push(stack.join(">")), fails(stack, asked.length) ? Promise.reject(new Error(`no: ${stack.length}`)) : Promise.resolve(stack.map((a) => `auth-of-${a}`)));
+        return { asked, tell };
+    };
+    it("ONE FAILED ANSWER DOES NOT COST A RUNG: a stack that fails once and then confirms stays whole in use", async () => {
+        // FAULT CAUGHT: no retry (the rung dropped at the first failure): kept would be 2, asked ["team>union>guild", "team>union"].
+        waits = 0;
+        const { asked, tell } = counted((_stack, nth) => nth === 1);
+        const down = await confirmDown(["team", "union", "guild"], tell, quick);
+        expect(down.kept).toBe(3);
+        expect(down.said).toEqual(["auth-of-team", "auth-of-union", "auth-of-guild"]);
+        expect(asked).toEqual(["team>union>guild", "team>union>guild"]);
+        expect(waits).toBe(1);
+        // (No rung is dropped: main.ts `sayRole` says "could not be entered" only where kept < the stack.)
+    });
+    it("A REFUSAL THAT REPEATS DROPS THE RUNG AFTER EXACTLY THREE TRIES: the rungs below stay, with the words as before", async () => {
+        // FAULT CAUGHT: retries without bound (never returns), one try too few (2) or too many (4), or the wait left out between tries.
+        waits = 0;
+        const { asked, tell } = counted((stack) => stack.length === 3);
+        const down = await confirmDown(["team", "union", "guild"], tell, quick);
+        expect(asked).toEqual(["team>union>guild", "team>union>guild", "team>union>guild", "team>union"]);
+        expect(waits).toBe(2);
+        expect(down).toEqual({ kept: 2, said: ["auth-of-team", "auth-of-union"], why: "no: 3" });
+        // (The note main.ts makes of it: the rung dropped, through the one below.)
+        expect(notEnteredWords(["team", "union", "guild"][down.kept], ["team", "union", "guild"][down.kept - 1])).toBe("guild could not be entered through union yet");
+    });
+    it("A STACK THAT CONFIRMS AT ONCE COSTS ONE REQUEST AND NO WAIT", async () => {
+        // FAULT CAUGHT: a wait before the first try, or a second request to make sure.
+        waits = 0;
+        const { asked, tell } = counted(() => false);
+        expect(await confirmDown(["team", "union", "guild"], tell, quick)).toEqual({ kept: 3, said: ["auth-of-team", "auth-of-union", "auth-of-guild"] });
+        expect(asked).toEqual(["team>union>guild"]);
+        expect(waits).toBe(0);
+    });
     it("THE RUNGS THAT DO CONFIRM ARE KEPT: only what is above them is left, and the first refusal's words are kept", async () => {
-        expect(await confirmDown(["llc", "holdings"], tell(1))).toEqual({ kept: 1, said: ["auth-of-llc"], why: "no: 2" });
-        expect(await confirmDown(["llc", "holdings", "deeper"], tell(1))).toEqual({ kept: 1, said: ["auth-of-llc"], why: "no: 3" });
+        expect(await confirmDown(["llc", "holdings"], tell(1), quick)).toEqual({ kept: 1, said: ["auth-of-llc"], why: "no: 2" });
+        expect(await confirmDown(["llc", "holdings", "deeper"], tell(1), quick)).toEqual({ kept: 1, said: ["auth-of-llc"], why: "no: 3" });
     });
     it("a stack that confirms whole is kept whole, and one of which nothing confirms is left whole", async () => {
-        expect(await confirmDown(["llc", "holdings"], tell(2))).toEqual({ kept: 2, said: ["auth-of-llc", "auth-of-holdings"] });
-        expect(await confirmDown(["llc", "holdings"], tell(0))).toEqual({ kept: 0, why: "no: 2" });
-        expect(await confirmDown([], tell(0))).toEqual({ kept: 0 });
+        expect(await confirmDown(["llc", "holdings"], tell(2), quick)).toEqual({ kept: 2, said: ["auth-of-llc", "auth-of-holdings"] });
+        expect(await confirmDown(["llc", "holdings"], tell(0), quick)).toEqual({ kept: 0, why: "no: 2" });
+        expect(await confirmDown([], tell(0), quick)).toEqual({ kept: 0 });
     });
     it("the words are plain and name the two accounts", () => {
         expect(notEnteredWords("L Holdings", "Larimer LLC")).toBe("L Holdings could not be entered through Larimer LLC yet");
