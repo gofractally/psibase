@@ -13,6 +13,7 @@
 //                  named. A certificate for the host is made in the chain
 //                  directory and goes with it
 //   PACKAGE_SET    prod (ProdDefault, the default) or dev (DevDefault)
+//   PSINODE_BIN    the node to start (default the build's psinode-rs)
 //   KEEP_RUNNING=1 leave the node running at the end and write the hand-off
 //                  beside the chain directory (<chain-dir>.handoff.json);
 //                  default: the node is stopped by its PID and the chain
@@ -581,7 +582,7 @@ const main = async () => {
     const keep = process.env.KEEP_RUNNING === "1";
     let handoff;
     try {
-        handoff = await partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: process.env.PACKAGE_SET ?? "prod" });
+        handoff = await partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: process.env.PACKAGE_SET ?? "prod", node: process.env.PSINODE_BIN || undefined });
         console.log(JSON.stringify(handoff, null, 2));
         if (keep) {
             const file = `${W.chainDir}.handoff.json`;
