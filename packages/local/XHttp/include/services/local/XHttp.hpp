@@ -63,10 +63,12 @@ namespace LocalService
 
       using Subjective = psibase::SubjectiveTables<RegServTable, IdentityGateTable, TransportPolicyTable>;
 
-      /// A request from a local connection (loopback, a Unix socket or an
-      /// admin address) that carries this header and no forwarding header
-      /// skips the identity gate. The header is removed from every request
-      /// before it reaches a chain service.
+      /// A request over the UNIX socket of a TEST node (--insecure-test-mode:
+      /// the one connection that is an admin's by itself, XAdmin::isAdmin)
+      /// that carries this header and no forwarding header skips the
+      /// identity gate. On any other node, and on any TCP connection, it
+      /// does nothing. The header is removed from every request before it
+      /// reaches a chain service.
       static constexpr auto localBypassHeader = "x-psibase-local";
 
       /// Set by this service, and only by it, on a request the chain's

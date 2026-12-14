@@ -41,12 +41,14 @@ namespace LocalService::AdminLogin
    /// message.
    std::optional<std::string> startRefusal(bool reset, const std::string& adminUrl);
 
-   /// Whether the node is administered by passkey: one is enrolled, or the
-   /// enrolment password's variable is in the environment at all (armed or
-   /// not: a password that is spent, too short or locked out by wrong
-   /// tries is still the operator saying that a passkey is the way in).
-   /// On such a node only the UNIX socket is an admin by its connection.
-   bool inUse();
+   /// Whether this is a test node: one started with --insecure-test-mode,
+   /// whose vault says `development` (rust/node/psinode/VAULT.md, section
+   /// 9). The node refuses that option on any listener beyond this machine
+   /// and on any host name others resolve. It is the one case in which the
+   /// node's UNIX socket is an admin by itself, and in which a node with a
+   /// TCP listener starts with no way to get a passkey. A vault that is
+   /// locked, not made, or unlocked by a passkey is not one.
+   bool development();
 
    /// True if the request carries a valid `__Host-ADMIN` session for the
    /// admin host and may act on it: a GET or HEAD that is not a protocol

@@ -26,7 +26,6 @@ endfunction()
 add_library(services_local INTERFACE)
 target_mapped_include_directories(services_local INTERFACE
     XAdmin/include
-    XBasic/include
     XDb/include
     XEvents/include
     XIntro/include
@@ -47,7 +46,6 @@ target_mapped_include_directories(services_local INTERFACE
 
 if(DEFINED IS_WASM)
     add_subdirectory(XAdmin)
-    add_subdirectory(XBasic)
     add_subdirectory(XDb)
     add_subdirectory(XEvents)
     add_subdirectory(XIntro)

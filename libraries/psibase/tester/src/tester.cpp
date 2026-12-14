@@ -366,6 +366,21 @@ psibase::TestChain::TestChain(uint32_t chain_id, bool clone, bool pub, bool init
    }
 }
 
+void psibase::TestChain::unlockVault()
+{
+   tester::raw::testerVault(id, 1);
+}
+
+void psibase::TestChain::lockVault()
+{
+   tester::raw::testerVault(id, 2);
+}
+
+void psibase::TestChain::setVaultSecret(std::string_view label, std::string_view value)
+{
+   tester::raw::testerVaultSecret(id, label.data(), label.size(), value.data(), value.size());
+}
+
 psibase::TestChain::TestChain(const TestChain& other, bool pub)
     : TestChain{other.id, true, pub, false}
 {
