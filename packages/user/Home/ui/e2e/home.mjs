@@ -49,7 +49,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
-import { HOME, T, carryOn, check, done, dockState, frameOf, originOf, person, rand, root, shots, step } from "./lib.mjs";
+import { HOME, SHIM, T, carryOn, check, done, dockState, frameOf, originOf, person, rand, root, shots, step } from "./lib.mjs";
 
 const A = `dk${rand()}`;
 // THE ASKING APP STANDS AT THE ACCOUNT `bridge`. The dock shows only the apps of its list, so the test's asking app
@@ -66,11 +66,13 @@ const shot = (name) => page.screenshot({ path: `${shots}/${name}.png` }).catch((
 
 // The asking app's page: the harness, run where the node serves that document at the app's host, top or framed.
 await context.addInitScript(
-    ([harness, shop]) => {
+    ([harness, shop, shim]) => {
         // (At the asking app's host, and at the wallet's: the wallet's own view, for the claim below.)
         // (And at the test app's further pages, `/page/…`, which the walk answers itself: see PAGES.)
         if ((window.location.pathname !== harness && !window.location.pathname.startsWith("/page/")) || !["tokens.", `${shop}.`].some((h) => window.location.hostname.startsWith(h))) return;
         const run = async () => {
+            // (`/page/mute…` has NO library: it says to the dock only what the walk tells it to.)
+            if (window.location.pathname.startsWith("/page/mute")) return void (window.ready = true);
             const lib = await import("/common/common-lib.js");
             window.lib = lib;
             window.plugin = lib.clientPlugin();
@@ -88,27 +90,28 @@ await context.addInitScript(
             press.addEventListener("click", () => window.location.assign(`${window.location.origin.replace(`//${shop}.`, "//supervisor.")}/sign-in.html?step=manage`));
             document.body.append(press);
         };
-        // THE WORD OF THIS LOAD, BROUGHT BACK BY HAND: what the page library is to do (common-lib dock.ts, not on
-        // this branch yet). The dock shows a slot only when the word it posted at the frame's load comes back
-        // in a hello (Home's slot.ts). Each word is also kept where the next document of this host can read it,
-        // for the step that says an OLD word again.
-        // (As the library is to: it asks for the word as it starts and also hears the one posted at the load; the
-        // first wins, ONE hello per load, with the page's own path. `/page/mute…` says only what the walk tells it.)
+        // THE WORD OF THIS LOAD is brought back by the page library (common-lib dock.ts), which the harness loads:
+        // the dock shows a slot only when the word of the frame's load comes back in a hello with the path the
+        // dock started (Home's slot.ts). Each word is kept where the next document of this host can read it, for
+        // the step that says an OLD word again.
+        // (LIB_WORD_SHIM=1, for a chain whose library is from before the word: the walk brings it back BY HAND,
+        // as the library does: it asks for the word as it starts and also hears the one posted at the load; the
+        // first wins, ONE hello per load, with the page's own path.)
         let greeted = false;
         window.addEventListener("message", (e) => {
             const m = e.data;
             if (e.source !== window.parent || !m || m.dock !== 1 || m.type !== "word") return;
             sessionStorage.setItem("walk.words", JSON.stringify([...new Set([...JSON.parse(sessionStorage.getItem("walk.words") ?? "[]"), m.word])]));
-            if (greeted || window.location.pathname.startsWith("/page/mute")) return;
+            if (!shim || greeted || window.location.pathname.startsWith("/page/mute")) return;
             greeted = true;
             window.parent.postMessage({ dock: 1, type: "hello", word: m.word, path: `${window.location.pathname}${window.location.search}${window.location.hash}` }, e.origin);
         });
-        if (window.top !== window && !window.location.pathname.startsWith("/page/mute")) window.parent.postMessage({ dock: 1, type: "ask-word" }, "*");
+        if (shim && window.top !== window && !window.location.pathname.startsWith("/page/mute")) window.parent.postMessage({ dock: 1, type: "ask-word" }, "*");
         const start = () => (leave(), run().catch((e) => console.error("harness:", e)));
         if (document.body) start();
         else document.addEventListener("DOMContentLoaded", start);
     },
-    [HARNESS, SHOP],
+    [HARNESS, SHOP, SHIM],
 );
 // THE TEST APP'S FURTHER PAGES (`/page/<n>` at its host), answered here: a document of the app's own origin with
 // nothing in it, in which the harness runs like at its first page. For the steps in which the app's page asks the
@@ -1049,8 +1052,12 @@ await step(p, `A HELLO MUST SAY THE PATH THE DOCK STARTED, AND A LOAD THE DOCK D
     }
     const frameBox = await page.locator(`#stage > iframe[data-app="${SHOP}"]`).boundingBox();
     check(frameBox && frameBox.width > 200 && frameBox.height > 200, `the frame's box is ${JSON.stringify(frameBox)}`);
-    boxes.push({ x: frameBox.x + frameBox.width / 2, y: frameBox.y + frameBox.height / 2 });
-    check(boxes.length > 1, `the sign-in page in the frame has no button or field to test a press on: ${(await f.locator("body").innerText().catch(() => "")).slice(0, 200)}`);
+    // (A sign-in page that knows it was not opened as the dock's keys view draws NOTHING there, no control at all:
+    // then the presses are made across the frame's box instead. One from before that draws its controls: at each.)
+    const controls = boxes.length;
+    const drew = (await f.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").trim();
+    check(controls > 0 || drew === "", `the sign-in page in the frame shows no control and yet says: "${drew.slice(0, 200)}"`);
+    for (const fx of [0.2, 0.5, 0.8]) for (const fy of [0.2, 0.5, 0.8]) boxes.push({ x: frameBox.x + frameBox.width * fx, y: frameBox.y + frameBox.height * fy });
     const drawn = await page.evaluate((app) => {
         const frame = document.querySelector(`#stage > iframe[data-app="${app}"]`);
         return { visibility: getComputedStyle(frame).visibility, inert: frame.inert, waiting: frame.dataset.waiting ?? "" };
@@ -1064,7 +1071,7 @@ await step(p, `A HELLO MUST SAY THE PATH THE DOCK STARTED, AND A LOAD THE DOCK D
     });
     for (const b of boxes) {
         const at = await topAt(b.x, b.y);
-        check(at.inCover, `at (${Math.round(b.x)}, ${Math.round(b.y)}), where the sign-in page has a control, the top element is <${at.tag} id="${at.id}">, not the dock's cover`);
+        check(at.inCover, `at (${Math.round(b.x)}, ${Math.round(b.y)}), over the sign-in page, the top element is <${at.tag} id="${at.id}">, not the dock's cover`);
         await page.mouse.click(b.x, b.y);
     }
     await page.locator('#note [data-do="slot-reload"]').focus();
@@ -1124,7 +1131,7 @@ await step(p, `A HELLO MUST SAY THE PATH THE DOCK STARTED, AND A LOAD THE DOCK D
     // (Back to the app's own page, by its address in the dock.)
     await harnessIn(SHOP);
     await shownSlot(SHOP);
-    return `covered ${tookSelf} ms after its own move's load and ${took} ms after the sign-in page's; ${boxes.length - 1} controls of the sign-in page tested, the cover on top at each; no word reached a page the dock did not load or a page of another origin`;
+    return `covered ${tookSelf} ms after its own move's load and ${took} ms after the sign-in page's; ${controls ? `${controls} controls of the sign-in page and 9 more points tested` : "the sign-in page drew nothing there (no control, no text); 9 points over it tested"}, the cover on top at each; no word reached a page the dock did not load or a page of another origin`;
 });
 
 await step(p, `"ACCOUNT & KEYS" IS TOLD IT IS THE DOCK'S KEYS VIEW, AND NO OTHER SLOT IS: opened from the account's panel, its page is handed the word of its load and NOTHING ELSE until its hello is taken; then "keys-open" with a second word, and no other frame is handed a keys-open; it is shown only when BOTH came back, the load's word in a hello and the other in "keys-ready" (neither alone, neither in the other's place); its go is refused`, async () => {
