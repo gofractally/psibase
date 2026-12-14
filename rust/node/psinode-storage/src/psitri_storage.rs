@@ -1357,6 +1357,19 @@ impl WriteSession {
             None => self.read.view.state.writer(),
         }
     }
+    /// An [`OwnedWriter`] that writes through this session's engine session:
+    /// the thread's own, which lives as long as the thread's handle. (An
+    /// engine session of its own for every writer would end with the
+    /// writer, and the engine seals the segment a session was allocating
+    /// in when the session ends: a writer made for every block gave up a
+    /// whole segment a block.)
+    pub fn owned_writer(&self) -> Result<OwnedWriter> {
+        self.writable()?;
+        Ok(OwnedWriter {
+            state: self.read.view.state.clone(),
+            session: self.engine()?.clone(),
+        })
+    }
     /// One edit of `source`: continue from it, change it, make the result a
     /// root.
     fn edit(
