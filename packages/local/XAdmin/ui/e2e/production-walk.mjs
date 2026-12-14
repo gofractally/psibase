@@ -45,7 +45,10 @@
 // browser with its secret): `partOne(options)` does all of the above,
 // returns the hand-off object and KEEPS the browser and the node; the
 // functions below it drive this walk's own browser for an admin's touches
-// (`setSecret`, `removeSecret`, `prepare`, `activate`, `lock`, `unlock`);
+// (`setSecret`, `removeSecret`, `prepare`, `activate`, `lock`, `unlock`),
+// and `pageAskNode` asks one of the node's own services (`x-…`) what only
+// its admin may ask, as the admin page does (on such a node the socket is
+// nobody's way in);
 // `close()` stops the node by its PID and cleans up.
 //
 // WHAT IS NOT SHOWN: a real passkey device (the authenticator is
@@ -219,7 +222,7 @@ const adminToken = async (kind) => {
 /** A request to one of the chain's services as the admin: a chain that asks visitors to sign in answers nobody else. */
 const askChain = async (name, target, init = {}) => ask(name, target, { ...init, headers: { ...init.headers, Authorization: `Bearer ${await adminToken("chain")}` } });
 /** A request of the admin page's to another of the node's own services (`x-…`), made by the page itself: its origin, the node token, and the browser's own rules for reading the answer. */
-const pageAskNode = async (service, target, { method = "GET", body } = {}) => {
+export const pageAskNode = async (service, target, { method = "GET", body } = {}) => {
     const token = await adminToken("node");
     return W.page.evaluate(
         async ({ address, method, body, token }) => {
@@ -822,7 +825,7 @@ export const partOne = async (options = {}) => {
             ? { open: true, url: `https://x-signup.${host}:${W.port}/`, provider: "dev", inviter: W.signup.inviter, gift: W.signup.gift, fuel: W.signup.fuel }
             : /* as it is today */ { open: false, openWhy: W.signup.why, url: null, urlWhy: "sign-up is not open", provider: "dev", inviter: W.inviter ?? null, ...(W.inviter ? {} : { inviterWhy: "the sign-up settings were not saved" }), gift: null, giftWhy: "sign-up is not open", fuel: null, fuelWhy: "sign-up is not open" },
         chain: { producer: W.producer, tokenId, ...(tokenId === null ? { tokenIdWhy } : {}), packageSet },
-        admin: { unlocked: view.state === "unlocked", development: view.development === true, url: adminUrl() },
+        admin: { unlocked: view.state === "unlocked", vault: view.state ?? null, development: view.development === true, url: adminUrl() },
         xfiles: { installed: null, installedWhy: "x-files is not part of this line", hostAccount: null, hostAccountWhy: "x-files is not part of this line", hostAccountKey: null, hostAccountKeyWhy: "x-files is not part of this line", relaySecretSet: null, relaySecretSetWhy: "x-files is not part of this line", relayUrl: null, relayUrlWhy: "x-files is not part of this line" },
         node: { pid: W.pid, commandLine: W.commandLine, environment: { PSIBASE_ADMIN_ENROLL_PASSWORD: "(spent: the passkey is enrolled)", PSINODE_RS_PREFIX: build } },
         gate: { on: gateOn, ...(gateOn === null ? { onWhy: gateWhy } : {}) },

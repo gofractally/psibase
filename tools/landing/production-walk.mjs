@@ -34,7 +34,7 @@ if (!build || !/^\d+$/.test(port ?? "") || !chainDir || !process.env.PSIBASE_CA)
     process.exit(2);
 }
 const one = await import("./production-walk-node.mjs");
-const handOff = await one.partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: process.env.PACKAGE_SET ?? "prod" });
+const handOff = await one.partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: process.env.PACKAGE_SET ?? "prod", openSignup: true });
 fs.writeFileSync(`${chainDir}.handoff.json`, `${JSON.stringify(handOff, null, 2)}\n`);
 // However part 2 ends (a failed step ends the process), the node part 1 started is stopped by its PID.
 process.on("exit", () => {
@@ -53,6 +53,13 @@ if (!handOff.signup.open) {
 }
 const { personWalk } = await import("./production-walk-person.mjs");
 const { terminalWalk } = await import("./production-walk-terminal.mjs");
-const { people, accounts, lib, done } = await personWalk(handOff);
+// What only the node's operator may ask is asked by the admin's own page (part 1's browser): the socket of a node
+// that is not a test node is nobody's way in.
+const operator = async (service, target) => {
+    const said = await one.pageAskNode(service, target);
+    if (said.status !== 200) throw new Error(`${service}${target}, asked as the node's admin: ${said.status} ${said.text.slice(0, 200)}`);
+    return JSON.parse(said.text);
+};
+const { people, accounts, lib, done } = await personWalk(handOff, { operator });
 await terminalWalk(handOff, { person: people[0], name: accounts[0], other: people[1], otherName: accounts[1], lib });
 await done();

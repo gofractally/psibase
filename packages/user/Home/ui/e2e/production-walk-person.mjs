@@ -23,8 +23,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
-/** The walk. `handOff`: see above. `plant`: a fault to put in first (the walk's own proof, see the runner). Returns what it made (the two accounts), for the walks after it. */
-export const personWalk = async (handOff, { plant } = {}) => {
+/** The walk. `handOff`: see above. `operator(service, pathAndQuery)`: how the node's operator asks one of the node's own services, on a chain that is not a test chain. `plant`: a fault to put in first (the walk's own proof, see the runner). Returns what it made (the two accounts), for the walks after it. */
+export const personWalk = async (handOff, { plant, operator: asAdmin } = {}) => {
     const { network, signup, chain, admin } = handOff;
     const TEST = process.env.PRODUCTION_WALK_TEST_CHAIN === "1";
     if (admin?.development !== false && !TEST) throw new Error(`this is not a production chain: the hand-off says admin.development = ${JSON.stringify(admin?.development)}`);
@@ -37,8 +37,13 @@ export const personWalk = async (handOff, { plant } = {}) => {
     process.env.PSIBASE_CA = path.dirname(network.caCert);
     const { person, step, check, carryOn, frameOf, root, originOf, HOME, T, rand, done, browser } = await import(new URL("./lib.mjs", import.meta.url).href);
 
-    /** What only the node's operator may ask: over its socket. */
-    const operator = (service, pathAndQuery) =>
+    /**
+     * What only the node's operator may ask. `operator` (given by whoever holds the admin's browser: the admin page's
+     * own request, tools/landing/production-walk.mjs) on a production node, where the socket is nobody's way in;
+     * over the socket on a test chain, where the socket is the admin.
+     */
+    const operator = async (service, pathAndQuery) =>
+        asAdmin ? asAdmin(service, pathAndQuery) :
         JSON.parse(execFileSync("curl", ["-sS", "-m", "20", "--unix-socket", network.socket, `http://${service}.${network.host}${pathAndQuery}`], { encoding: "utf8" }));
     /** A question a signed-in page asks through its own host (the network answers who is signed in). */
     const asks = async (page, service, query) => {
@@ -85,7 +90,7 @@ export const personWalk = async (handOff, { plant } = {}) => {
     let madeBefore;
 
     await step(a, "the node's sign-up is open, and its operator's inviting account is the one the hand-off names", async () => {
-        const said = operator("x-signup", "/inviter");
+        const said = await operator("x-signup", "/inviter");
         check(said.ready === true && said.account === signup.inviter, `the inviting account is not ready: ${JSON.stringify(said)}`);
         madeBefore = said.made_total;
         return `@${said.account}, ${said.made_total} invites made so far`;
@@ -114,7 +119,7 @@ export const personWalk = async (handOff, { plant } = {}) => {
     await step(a, `a person signs up by passkey through the operator's invite and is in Home as ${A}; the chain has the account, keyed, with @${signup.inviter} as its partner`, () => signsUp(a, A));
     await step(b, `a second person, on another device, the same: ${B}`, () => signsUp(b, B));
     await step(a, "the sign-up service counted the two invites", async () => {
-        const said = operator("x-signup", "/inviter");
+        const said = await operator("x-signup", "/inviter");
         check(said.made_total === madeBefore + 2, `the service made ${said.made_total - madeBefore} invites in this walk, not 2`);
         return `${madeBefore} -> ${said.made_total}`;
     });
