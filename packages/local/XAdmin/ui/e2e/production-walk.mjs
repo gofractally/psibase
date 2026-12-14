@@ -691,8 +691,15 @@ export const partOne = async (options = {}) => {
         expect(status.open, `sign-up did not open: ${JSON.stringify(status)}`);
         W.signup = { open: true, inviter: status.inviter, gift: status.gift, fuel: status.fuel };
         // The account on the chain has the key the page showed, and the producer's account as its recovery partner
-        const funds = (await W.page.locator('[data-testid="signup-funds"]').innerText()).trim();
-        expect(/enough for [1-9]\d* more invitations/.test(funds), `what the page says the account holds: ${funds}`);
+        // The page asks the node again every few seconds, and the node's view of the chain is a block or two behind the payment:
+        // waited for until the sentence shows a holding that is not zero. (The fault: the payment not arriving, or the page never showing it.)
+        let funds = "";
+        const paid = (words) => Number(/^It holds ([0-9.]+) /.exec(words)?.[1] ?? 0) > 0 && /enough for [1-9]\d* more invitations/.test(words);
+        for (const until = Date.now() + 60000; Date.now() < until && !paid(funds); ) {
+            funds = (await W.page.locator('[data-testid="signup-funds"]').innerText().catch(() => "")).trim();
+            if (!paid(funds)) await pause(500);
+        }
+        expect(paid(funds), `60 s after the payment the page still says of the sign-up account: ${funds || "(nothing)"}`);
     });
 
     await step("the operator reads at Sign-up that visitors must sign in, turns that off and a visitor is served, turns it on and a visitor is refused again", async () => {
