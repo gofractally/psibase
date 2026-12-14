@@ -843,6 +843,10 @@ auto XHttp::serveSys(HttpRequest request, std::optional<std::int32_t> socket)
          return error(HttpStatus::unsupportedMediaType, "Content-Type must be application/json");
 
       auto body = psio::from_ijson<RegisteredServiceRow>(request.body);
+      // x-admin is the server of its own host, and stays it (see
+      // /unregister_server)
+      if (body.service == XAdmin::service && body.server != XAdmin::service)
+         return error(HttpStatus::forbidden, "x-admin is the server of its own host");
       PSIBASE_SUBJECTIVE_TX
       {
          open<RegServTable>().put(body);
@@ -911,6 +915,13 @@ auto XHttp::serveSys(HttpRequest request, std::optional<std::int32_t> socket)
          return error(HttpStatus::unsupportedMediaType, "Content-Type must be application/json");
 
       auto service = psio::from_ijson<AccountNumber>(request.body);
+      // X-ADMIN'S SERVER IS NOT TAKEN AWAY, by an admin either. What is
+      // under /native/ on its host is answered by the node itself once
+      // x-admin has been asked and has let the request through; x-admin is
+      // asked because it is the server registered for its host. Without
+      // that row nobody is asked.
+      if (service == XAdmin::service)
+         return error(HttpStatus::forbidden, "x-admin is the server of its own host");
       PSIBASE_SUBJECTIVE_TX
       {
          auto serverTable = open<RegServTable>();
