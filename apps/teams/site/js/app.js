@@ -421,7 +421,7 @@
                 c.about ? h("p", {}, c.about) : null,
                 h("h3", {}, `${c.members.length} ${c.members.length === 1 ? "member" : "members"}`),
                 h("ul", { class: "members" }, c.members.map((a) => person(a)).map((p) => h("li", {}, avatar(p, "small"), h("b", {}, p.name), h("span", {}, `@${p.account}`), dot(p.here), h("span", { class: "presence" }, presence(p.here))))),
-                h("details", {}, h("summary", {}, "Details"), h("p", {}, "Messages here are kept in each member's own files, locked with a key that only the members of this team hold.")),
+                h("details", {}, h("summary", {}, "Details"), h("p", {}, "Messages here are kept in each member's own files, locked with a key that only the members of this team hold."), h("p", {}, "A dot beside a name says the person has Teams open now. It is shown for teammates who have you in their contacts; of anybody else nothing is known.")),
             ),
         );
     const editLine = (where, line) =>

@@ -7,7 +7,7 @@ A place for a team to talk.
 - **Direct messages.** Write to one teammate.
 - **Threads.** Answer a message without filling the channel; send the answer to the channel too when it matters.
 - **Mentions, reactions and pictures.** `@name` gets a teammate's attention.
-- **Who is here.** A dot beside a name says the person has Teams open now.
+- **Who is here.** A dot beside a name says the person has Teams open now. It is shown for teammates who have you in their contacts.
 
 ## Where your messages are
 
