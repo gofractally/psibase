@@ -2437,7 +2437,10 @@ class Live(cc.Capture):
         self.check((public_page[0], public_page[2]) == (200, b'alice home') and (public_fetch[0], public_fetch[2]) == (200, b'alice home'),
                    'with the gate on, the public app\'s page is served to a visitor with no session: a page load %s %r, a fetch %s %r'
                    % (public_page[0], public_page[2][:40], public_fetch[0], public_fetch[2][:40]))
-        self.check(private_page[0] == 302 and '/sign-in.html?app=bob' in private_page[1].get('location', '')
+        # (A chain with the vault, which Supervisor brings to every package
+        # set, sends the visitor to /common/enter, which goes on to the
+        # vault's sign-in.)
+        self.check(private_page[0] == 302 and private_page[1].get('location', '').startswith('/common/enter?path=')
                    and private_fetch[0] == 401 and b'sign-in required' in private_fetch[2],
                    'the same page of an app that is not public: the visitor is sent to sign in (%s, to %s) and a fetch is refused (%s %r)'
                    % (private_page[0], private_page[1].get('location', '')[:90], private_fetch[0], private_fetch[2][:40]))
