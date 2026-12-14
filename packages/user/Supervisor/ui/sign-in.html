@@ -498,6 +498,28 @@
                 word-break: break-all;
             }
 
+            /* An account's keys under this passkey, by their short ids (handed-keys.ts), and what Copy copies. */
+            #signin .si-keys {
+                display: grid;
+                gap: 6px;
+                margin: 0;
+                padding: 12px 14px;
+                list-style: none;
+                border-radius: 10px;
+                border: 1px solid var(--si-card-border);
+                font: 600 15px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+            }
+            #signin .si-raw summary {
+                cursor: pointer;
+                color: var(--si-muted);
+                font-size: 13px;
+                min-height: 28px;
+            }
+            #signin .si-raw .si-code {
+                margin-top: 6px;
+                font-size: 11.5px;
+            }
+
             #signin #start-form .si-field {
                 margin-bottom: 14px;
             }
