@@ -292,10 +292,12 @@ DefaultTestChain::DefaultTestChain() : TestChain(defaultChainInstance(), true)
 DefaultTestChain::DefaultTestChain(const std::vector<std::string>& names,
                                    bool                            installUI,
                                    const DatabaseConfig&           dbconfig,
-                                   bool                            pub)
+                                   bool                            pub,
+                                   bool                            testNode)
     : TestChain(dbconfig, pub)
 {
-   unlockVault();
+   if (testNode)
+      unlockVault();
    boot(names, installUI);
 }
 

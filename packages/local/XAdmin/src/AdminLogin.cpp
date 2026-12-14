@@ -1601,6 +1601,10 @@ namespace LocalService::AdminLogin
             const auto* word = state.find("state");
             if (word && word->as_string() && *word->as_string() == "none")
                return {};
+            // A test node's vault was unlocked by the node's test option,
+            // not by a passkey: forgetting the passkey loses nothing in it
+            if (inDevelopment(state))
+               return {};
          }
       }
       // Made (locked or unlocked), or a vault that cannot say
