@@ -909,6 +909,42 @@ impl NodeVault {
             .to_vec())
     }
 
+    /// A key of the node's own that signs for an ACCOUNT (the producer's
+    /// account and its recovery partner, until the person's passkey takes
+    /// the account over): its public key, the key made at the first ask.
+    /// Never the block-signing key, which signs blocks and nothing else.
+    pub fn account_key(&mut self, label: &str) -> Result<Vec<u8>> {
+        account_label(label)?;
+        self.ensure_key(label)?;
+        self.spki(label, None)
+    }
+
+    /// One digest signed by each of `labels` (separated by commas), the
+    /// signatures one after the other, after an admin's touch: the node
+    /// acts as an account only while an admin is there to say so.
+    pub fn sign_as_accounts(
+        &mut self,
+        touch: &Touch,
+        labels: &str,
+        digest: &[u8],
+    ) -> Result<Vec<u8>> {
+        // (what is asked is checked first: a touch is used up by its use)
+        let labels: Vec<&str> = labels.split(',').collect();
+        for label in &labels {
+            account_label(label)?;
+        }
+        if digest.len() != 32 {
+            return Err("a digest is 32 bytes".to_string());
+        }
+        self.proven(touch)?;
+        let mut signatures = Vec::new();
+        for label in labels {
+            self.entry(label)?;
+            signatures.extend(self.sign(label, None, digest)?);
+        }
+        Ok(signatures)
+    }
+
     /// HMAC-SHA256 of `data` under the MAC key of `label` (made from `M`;
     /// nothing is stored for it).
     pub fn mac(&self, label: &str, data: &[u8]) -> Result<[u8; 32]> {
@@ -1241,6 +1277,20 @@ pub mod node_method {
     pub const EXPORT: &str = "export";
     pub const PREPARE: &str = "prepare";
     pub const ACTIVATE: &str = "activate";
+    pub const ACCOUNT_KEY: &str = "account-key";
+    pub const SIGN_AS_ACCOUNTS: &str = "sign-as-accounts";
+}
+
+/// The labels of the keys that sign for an account: `node.account.<name>`.
+pub const ACCOUNT_KEYS: &str = "node.account.";
+
+fn account_label(label: &str) -> Result<()> {
+    match label.strip_prefix(ACCOUNT_KEYS) {
+        Some(name) if !name.is_empty() && valid_label(label) => Ok(()),
+        _ => Err(format!(
+            "{label} is not an account's key: those are {ACCOUNT_KEYS}<name>"
+        )),
+    }
 }
 
 /// What a service is told on a node that has no vault object at all.
@@ -1415,6 +1465,14 @@ impl NodeVault {
             }),
             m::PREPARE => self.prepare(&touch, &r.name).map(|()| reply),
             m::ACTIVATE => self.activate(&touch, &r.name).map(|()| reply),
+            m::ACCOUNT_KEY => Ok(Reply {
+                bytes: self.account_key(&r.name)?,
+                ..reply
+            }),
+            m::SIGN_AS_ACCOUNTS => Ok(Reply {
+                bytes: self.sign_as_accounts(&touch, &r.name, &r.bytes)?,
+                ..reply
+            }),
             other => Err(format!("{other} is not a method of the node's vault")),
         }
     }
