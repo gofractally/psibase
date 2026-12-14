@@ -13,8 +13,10 @@ import { Label } from "@shared/shadcn/ui/label";
 import { Switch } from "@shared/shadcn/ui/switch";
 
 import { useConfig } from "../hooks/use-config";
+import { useProducerStanding } from "../hooks/use-producer-standing";
 import { wasCancelled } from "../lib/admin-login";
 import { openSignup } from "../lib/open-signup";
+import { insteadOfBootstrap } from "../lib/producer-standing";
 import {
     type SignupConfig,
     inviterStanding,
@@ -61,6 +63,9 @@ export const SignupSettingsContent = ({
     });
 
     const { data: nodeConfig } = useConfig();
+    // (After the producer's account is handed over, the node's vault no longer signs for it: no button then.)
+    const { producer, standing: producerStanding } = useProducerStanding();
+    const instead = insteadOfBootstrap(producerStanding, producer);
     const { data: contents } = useQuery({
         queryKey: vaultContentsKey,
         queryFn: () => vault.contents(),
@@ -171,76 +176,84 @@ export const SignupSettingsContent = ({
                                 ? "Give the account more to hand out"
                                 : "Make the account on the chain"}
                         </p>
-                        <p className="text-muted-foreground text-xs">
-                            Sent as your producer account
-                            {nodeConfig?.producer
-                                ? ` (${nodeConfig.producer})`
-                                : ""}
-                            , which pays. The node&apos;s vault signs for
-                            that account after you touch your passkey:
-                            once to make the account and give it fuel,
-                            once to pay it.
-                        </p>
-                        <div className="grid grid-cols-2 gap-2">
-                            <div className="grid gap-1">
-                                <Label htmlFor="signup-fund-fuel">Fuel</Label>
-                                <Input
-                                    id="signup-fund-fuel"
-                                    data-testid="signup-fund-fuel"
-                                    value={fuel}
-                                    disabled={inviter.ready}
-                                    onChange={(e) => setFuel(e.target.value)}
-                                />
+                        {instead ? (
+                            <p className="text-sm" data-testid="signup-instead">
+                                {instead}
+                            </p>
+                        ) : (
+                            <>
+                            <p className="text-muted-foreground text-xs">
+                                Sent as your producer account
+                                {nodeConfig?.producer
+                                    ? ` (${nodeConfig.producer})`
+                                    : ""}
+                                , which pays. The node&apos;s vault signs for
+                                that account after you touch your passkey:
+                                once to make the account and give it fuel,
+                                once to pay it.
+                            </p>
+                            <div className="grid grid-cols-2 gap-2">
+                                <div className="grid gap-1">
+                                    <Label htmlFor="signup-fund-fuel">Fuel</Label>
+                                    <Input
+                                        id="signup-fund-fuel"
+                                        data-testid="signup-fund-fuel"
+                                        value={fuel}
+                                        disabled={inviter.ready}
+                                        onChange={(e) => setFuel(e.target.value)}
+                                    />
+                                </div>
+                                <div className="grid gap-1">
+                                    <Label htmlFor="signup-fund-balance">
+                                        To hand out
+                                    </Label>
+                                    <Input
+                                        id="signup-fund-balance"
+                                        data-testid="signup-fund-balance"
+                                        value={balance}
+                                        onChange={(e) =>
+                                            setBalance(e.target.value)
+                                        }
+                                    />
+                                </div>
                             </div>
-                            <div className="grid gap-1">
-                                <Label htmlFor="signup-fund-balance">
-                                    To hand out
-                                </Label>
-                                <Input
-                                    id="signup-fund-balance"
-                                    data-testid="signup-fund-balance"
-                                    value={balance}
-                                    onChange={(e) =>
-                                        setBalance(e.target.value)
+                            <div>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    disabled={
+                                        busy || !nodeConfig?.producer || !contents
                                     }
-                                />
+                                    data-testid="signup-open-chain"
+                                    onClick={() =>
+                                        void run(
+                                            () =>
+                                                openSignup({
+                                                    producer:
+                                                        nodeConfig!.producer,
+                                                    fuel,
+                                                    balance,
+                                                    passkeys:
+                                                        navigator.credentials,
+                                                    development:
+                                                        contents!.development,
+                                                    progress: setSaid,
+                                                }).catch((e) => {
+                                                    if (wasCancelled(e))
+                                                        throw new Error(
+                                                            "The passkey was not touched: nothing more was sent.",
+                                                        );
+                                                    throw e;
+                                                }),
+                                            "The sign-up account is made and paid.",
+                                        )
+                                    }
+                                >
+                                    {inviter.ready ? "Pay the account" : "Open sign-up"}
+                                </Button>
                             </div>
-                        </div>
-                        <div>
-                            <Button
-                                type="button"
-                                size="sm"
-                                disabled={
-                                    busy || !nodeConfig?.producer || !contents
-                                }
-                                data-testid="signup-open-chain"
-                                onClick={() =>
-                                    void run(
-                                        () =>
-                                            openSignup({
-                                                producer:
-                                                    nodeConfig!.producer,
-                                                fuel,
-                                                balance,
-                                                passkeys:
-                                                    navigator.credentials,
-                                                development:
-                                                    contents!.development,
-                                                progress: setSaid,
-                                            }).catch((e) => {
-                                                if (wasCancelled(e))
-                                                    throw new Error(
-                                                        "The passkey was not touched: nothing more was sent.",
-                                                    );
-                                                throw e;
-                                            }),
-                                        "The sign-up account is made and paid.",
-                                    )
-                                }
-                            >
-                                {inviter.ready ? "Pay the account" : "Open sign-up"}
-                            </Button>
-                        </div>
+                            </>
+                        )}
                     </div>
                 )}
                 {inviter?.ready && (
