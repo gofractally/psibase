@@ -8,7 +8,9 @@
 //
 //   PSIBASE_HOST   the network's host name (default vault1213.localhost); a
 //                  name under .localhost, so that it is this machine's
-//   PSIBASE_CA     the developer CA's directory: ca.pem and ca.key. REQUIRED,
+//   PSIBASE_CA     a CA's directory: ca.pem and ca.key (the developer CA, or
+//                  one made for the run: the walk's browser trusts exactly
+//                  this CA, whatever the keychain holds; `trustOnly`). REQUIRED,
 //                  with no default, so that a walk never takes a CA nobody
 //                  named. A certificate for the host is made in the chain
 //                  directory and goes with it
@@ -62,6 +64,7 @@
 //
 // Each step says the fault it is there to catch.
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import https from "node:https";
 import http from "node:http";
@@ -122,7 +125,30 @@ const askSocket = (name, target, { method = "GET", headers = {}, body } = {}) =>
         request.end();
     });
 
-const makeCertificate = (dir, host, ca) => {
+/**
+ * THE WALK'S BROWSER TRUSTS THE CA OF PSIBASE_CA AND NO OTHER THING, for this
+ * run only, whether or not any keychain knows that CA: Chromium is told the
+ * hash of the CA's public key, and takes a chain of certificates that does
+ * not check out (the CA is unknown to it) where one of the certificates the
+ * server sent has that key. The node sends the CA's certificate after its
+ * own (`makeCertificate`). Nothing is added to a keychain or a trust store,
+ * and no certificate error is ignored for a server that does not present
+ * that key.
+ *
+ * Its limits: Chromium does not check the chain it is shown for such a key
+ * (a server that sends the CA's certificate, which is public, is taken
+ * whatever its own certificate is), so this is for a browser that a test
+ * starts, with a profile of its own, that asks only this machine. Playwright
+ * starts every browser with a new profile directory, which the option
+ * needs.
+ */
+export const trustOnly = (ca) => {
+    const key = execFileSync("openssl", ["x509", "-in", path.join(ca, "ca.pem"), "-pubkey", "-noout"]);
+    const der = execFileSync("openssl", ["pkey", "-pubin", "-outform", "der"], { input: key });
+    return [`--ignore-certificate-errors-spki-list=${createHash("sha256").update(der).digest("base64")}`];
+};
+
+export const makeCertificate = (dir, host, ca) => {
     const cert = path.join(dir, "tls.pem");
     const key = path.join(dir, "tls.key");
     const cnf = path.join(dir, "tls.cnf");
@@ -133,7 +159,13 @@ const makeCertificate = (dir, host, ca) => {
     execFileSync("openssl", ["ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", key], { stdio: "ignore" });
     const csr = path.join(dir, "tls.csr");
     execFileSync("openssl", ["req", "-new", "-key", key, "-config", cnf, "-out", csr], { stdio: "ignore" });
-    execFileSync("openssl", ["x509", "-req", "-in", csr, "-CA", path.join(ca, "ca.pem"), "-CAkey", path.join(ca, "ca.key"), "-CAserial", path.join(dir, "tls.srl"), "-CAcreateserial", "-days", "30", "-extfile", cnf, "-extensions", "v3_leaf", "-out", cert], { stdio: "ignore" });
+    const leaf = path.join(dir, "tls.leaf.pem");
+    execFileSync("openssl", ["x509", "-req", "-in", csr, "-CA", path.join(ca, "ca.pem"), "-CAkey", path.join(ca, "ca.key"), "-CAserial", path.join(dir, "tls.srl"), "-CAcreateserial", "-days", "30", "-extfile", cnf, "-extensions", "v3_leaf", "-out", leaf], { stdio: "ignore" });
+    // What the node presents is its certificate AND the CA's after it: the
+    // walk's browser trusts the CA by its key, which it finds in what the
+    // node sends (`trustOnly`); every other client is given the CA's
+    // certificate to check with, as before.
+    fs.writeFileSync(cert, fs.readFileSync(leaf, "utf8") + fs.readFileSync(path.join(ca, "ca.pem"), "utf8"));
     return { cert, key };
 };
 
@@ -486,7 +518,7 @@ export const partOne = async (options = {}) => {
     await step("before anybody signs in the node answers x-admin's host and no other; its front page goes to x-admin", () => lockedAnswers("before the vault is made"));
 
     const exe = process.env.CHROME ?? path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
-    W.browser = await chromium.launch({ executablePath: exe, headless: true });
+    W.browser = await chromium.launch({ executablePath: exe, headless: true, args: trustOnly(ca) });
     W.context = await W.browser.newContext();
     await W.context.exposeBinding("__walkTouched", (_source, kind) => {
         W.touched[kind] += 1;
