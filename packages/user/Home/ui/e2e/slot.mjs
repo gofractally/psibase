@@ -91,12 +91,9 @@ await context.addInitScript(
     [HARNESS, APP, HOME],
 );
 
-// The slow picture: answered here, two seconds after it is asked for.
+// The slow picture is answered by this walk, two seconds after it is asked for (in its own step, the last: while a
+// walk answers requests itself the browser's own headers of the others are not all reported to it).
 const SLOW_MS = 2000;
-await context.route(`${originOf(APP)}/slot-slow.png`, async (route) => {
-    await new Promise((r) => setTimeout(r, SLOW_MS));
-    await route.fulfill({ status: 200, contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64") });
-});
 // WHEN THE DOCK GAVE A FRAME ITS ADDRESS, AND WHEN IT UNCOVERED IT (the dock's own mark on the frame, `data-waiting`,
 // which keeps it out of sight: dock.css), by the dock page's own clock.
 await context.addInitScript((home) => {
@@ -313,20 +310,6 @@ await each(`THE FRAME LOADS ANOTHER PAGE OF ITS OWN APP BY ITSELF (location.assi
     return `covered (not in sight), "${s.note.slice(0, 50)}…", no word given, account not told`;
 });
 
-await each(`A PAGE WITH A SLOW PICTURE (answered after ${SLOW_MS} ms) is uncovered when its library has started, not when the picture has arrived`, async () => {
-    await dockAt(`/@${APP}${at("plain")}&img=1`);
-    const f = await slotAt(APP, ready("plain"));
-    await f.waitForFunction(() => window.slot.picture !== undefined, null, { timeout: 15000 });
-    const t = await page.evaluate((app) => window.__uncover[app], APP);
-    check(t && t.shown !== undefined, `the dock never uncovered the slot: ${JSON.stringify(t ?? null)}`);
-    const ms = Math.round(t.shown - t.made);
-    const shownBeforePicture = await f.evaluate(() => window.slot.picture);
-    // FAULT CAUGHT: the page's greeting waits for the frame's load (the hello answers only a word posted at the load).
-    check(ms < SLOW_MS, `the slot was uncovered ${ms} ms after the dock gave the frame its address: it waited for the picture (${SLOW_MS} ms)`);
-    console.log(`     measured: frame given its address -> uncovered: ${ms} ms (the picture arrived ${Math.round(shownBeforePicture)} ms into the frame's document)`);
-    return `uncovered after ${ms} ms`;
-});
-
 await each(`A LINK TO ANOTHER PAGE OF THE APP, pressed in its slot: the frame does not load it by itself (no request for it that the app's own page made reaches the node); the dock loads it, and the page arrives, greeted`, async () => {
     await dockAt(`/@${APP}${at("plain")}`);
     const f = await slotAt(APP, ready("plain"));
@@ -366,6 +349,26 @@ await each(`A GO TO SOMEWHERE ELSE IS REFUSED, AND THE PAGE SAYS SO: another app
     check((await f.evaluate(() => window.slot.mode)) === "second" && documents.length === from, `the slot moved: ${(await slotOf(APP))?.url()}; documents asked for: ${documents.slice(from).map((d) => d.url).join(", ")}`);
     await shot("go-refused");
     return `refused three times as "bad-path"; the page shows: "${SENTENCE}"`;
+});
+
+await each(`A PAGE WITH A SLOW PICTURE (answered after ${SLOW_MS} ms) is uncovered when its library has started, not when the picture has arrived`, async () => {
+    const picture = `${originOf(APP)}/slot-slow.png`;
+    await context.route(picture, async (route) => {
+        await new Promise((r) => setTimeout(r, SLOW_MS));
+        await route.fulfill({ status: 200, contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64") });
+    });
+    await dockAt(`/@${APP}${at("plain")}&img=1`);
+    const f = await slotAt(APP, ready("plain"));
+    await f.waitForFunction(() => window.slot.picture !== undefined, null, { timeout: 15000 });
+    await context.unroute(picture);
+    const t = await page.evaluate((app) => window.__uncover[app], APP);
+    check(t && t.shown !== undefined, `the dock never uncovered the slot: ${JSON.stringify(t ?? null)}`);
+    const ms = Math.round(t.shown - t.made);
+    const shownBeforePicture = await f.evaluate(() => window.slot.picture);
+    // FAULT CAUGHT: the page's greeting waits for the frame's load (the hello answers only a word posted at the load).
+    check(ms < SLOW_MS, `the slot was uncovered ${ms} ms after the dock gave the frame its address: it waited for the picture (${SLOW_MS} ms)`);
+    console.log(`     measured: frame given its address -> uncovered: ${ms} ms (the picture arrived ${Math.round(shownBeforePicture)} ms into the frame's document)`);
+    return `uncovered after ${ms} ms`;
 });
 
 await done();
