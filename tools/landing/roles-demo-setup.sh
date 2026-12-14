@@ -9,6 +9,9 @@
 #                                   SCRATCH KEYS, for a walk to sign with and to import at the sign-in page.
 #   printer                         who is paid in the story (auth-sig, key in <keys-dir>/printer.pem)
 #   franksons, harborcoop           two more members of the union (auth-sig, keys as above)
+#   lholdings                       under auth-multi: 2 of larimerllc and carol approve (a shared account among
+#                                   the approvers of a shared account). ("larimerholdings" does not fit the
+#                                   chain's 64-bit names.)
 #   larimerllc                      under auth-multi: 2 of alice, bob, carol approve. (The cast's "larimer-llc"
 #                                   is not an account name: it does not fit the chain's 64-bit names.)
 #
@@ -105,6 +108,23 @@ JSON
 fi
 echo "larimerllc: under $(exists larimerllc)"
 
+# lholdings: a shared account one of whose two approvers is itself a shared account (the same service on
+# both rungs): 2 of larimerllc and carol.
+if [ -z "$(exists lholdings)" ]; then
+    P create -i lholdings > /dev/null
+fi
+if [ "$(exists lholdings)" != auth-multi ]; then
+    give lholdings 31 "${DEMO_FUEL:-10000000}" "fuel for the roles demo"
+    m() { printf '{"account":"%s","key":null,"level":3,"label":""}' "$1"; }
+    cat <<JSON | push
+[$(opens lholdings),
+ {"sender":"lholdings","service":"auth-multi","method":"setRecord","data":{"account":"lholdings",
+  "members":[$(m larimerllc),$(m carol)],"needed":2,"control":2,"public":false,"lifetime":604800}},
+ {"sender":"lholdings","service":"accounts","method":"setAuthServ","data":{"authService":"auth-multi"}}]
+JSON
+fi
+echo "lholdings: under $(exists lholdings)"
+
 UNION=""
 if [ -n "$(exists union-vote)" ]; then
     UNION=tradeunion
@@ -126,7 +146,7 @@ else
     echo "tradeunion: left out (the service union-vote is not installed)"
 fi
 
-for a in $PEOPLE larimerllc $UNION; do
+for a in $PEOPLE larimerllc lholdings $UNION; do
     give "$a" 31 "${DEMO_FUEL:-10000000}" "fuel for the roles demo"
     give "$a" 0 "${DEMO_FUNDS:-10000000}" "funds for the roles demo"
 done
@@ -134,7 +154,8 @@ echo "fuel and funds given (token $TOKEN)"
 
 # The registry is told who may act as larimerllc (anybody may send it; alice signs).
 printf '[{"sender":"alice","service":"auth-multi","method":"refresh","data":{"account":"larimerllc"}}]' | P push -s "$KEYS/alice.pem" - > /dev/null
-echo "the registry is told who may act as larimerllc"
-for a in larimerllc $UNION; do
+printf '[{"sender":"alice","service":"auth-multi","method":"refresh","data":{"account":"lholdings"}}]' | P push -s "$KEYS/alice.pem" - > /dev/null
+echo "the registry is told who may act as larimerllc and as lholdings"
+for a in larimerllc lholdings $UNION; do
     [ "$(lands "$a")" = 1 ] || echo "NOTE: $a has not accepted the token: what is sent to it waits. Its members must send tokens::accept and setState by its own rule." >&2
 done

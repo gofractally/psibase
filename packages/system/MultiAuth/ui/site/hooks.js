@@ -151,12 +151,15 @@ export const hooks = {
         await until(() => hooks.proposal(id), (p) => !p);
     },
     onEvent: () => () => {},
-    // What an action says is its own service's to tell: that service's plugin renders it (`render` of the roles
-    // contract). A service that does not: its name and the method, plainly.
+    // What an action says is its own service's to tell: the host asks that service's plugin (`render` of the roles
+    // contract) for this service's plugin (`describe`), and answers the plain "service: method" for a service
+    // that has no such word. The page asks no other service's plugin itself.
     describe: async (action) => {
         const plain = { app: action.service, title: `${action.service}: ${action.method}`, lines: [] };
         try {
-            const said = await getSupervisor().functionCall({ service: action.service, plugin: "plugin", intf: "rolesHookAuth", method: "render", params: [{ sender: action.sender, service: action.service, method: action.method, rawData: action.rawData, "raw-data": action.rawData }] });
+            // (The host asks only a plugin that is loaded: it loads nothing in the middle of a call.)
+            await getSupervisor().preLoadPlugins([{ service: action.service, plugin: "plugin" }]);
+            const said = await command("api", "describe", [{ sender: action.sender, service: action.service, method: action.method, rawData: action.rawData }]);
             return said?.headline ? { ...plain, title: said.headline } : plain;
         } catch {
             return plain;

@@ -254,6 +254,11 @@ impl Api for AuthMulti {
         logic::pack_said(&reason, lifetime).map_err(|text| ErrorType::Refused(text).into())
     }
 
+    fn describe(action: Action) -> Result<Rendered, Error> {
+        own_page_only("describe")?;
+        RolesHost::render_action(&action)
+    }
+
     fn account_rule(account: String) -> Result<Option<Rule>, Error> {
         own_page_only("account-rule")?;
         name(&account)?;

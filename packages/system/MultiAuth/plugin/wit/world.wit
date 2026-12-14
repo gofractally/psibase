@@ -4,6 +4,7 @@ package auth-multi:plugin;
 /// the same name from the current user. Callable only by auth-multi's own pages.
 interface api {
     use host:types/types.{error};
+    use supervisor:roles/types.{action, rendered};
 
     /// A member as `setRecord` takes it: an account, or a key (its verify service and
     /// the key as that service reads it). `level` is `view`, `propose` or `approve`.
@@ -32,6 +33,11 @@ interface api {
     /// (`wrap`'s `said`): the reason and how long the proposal stays open
     /// (seconds; 0: the record's setting), packed by this plugin, which reads them.
     pack-said: func(reason: string, lifetime: u32) -> result<list<u8>, error>;
+
+    /// What `action` says, for the service's own pages: the host's `render-action` (the plugin of the
+    /// service that owns the action, where it exports `render`; otherwise the plain line "service: method",
+    /// with no error). A page never asks another service's plugin itself.
+    describe: func(action: action) -> result<rendered, error>;
 
     /// The rule of `account` as the ask page states it; none where the account is not
     /// shown to whoever is signed in.
