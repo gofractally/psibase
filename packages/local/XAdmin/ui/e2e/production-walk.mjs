@@ -456,6 +456,39 @@ export const payMinerPot = async (amount) => {
     return { before, after };
 };
 
+/**
+ * THE PRODUCER ACCOUNT's block at Sign-up (the hand-over), driven for a walk that has the person's half elsewhere:
+ * `producerStanding()` what the page reads from the chain ("held", "handed-over", "other") and says of it;
+ * `pasteProducerKeys(text)` pastes a block and answers the two key lines the page shows for it, or its refusal;
+ * `pressHandOver()` presses Hand over with ONE touch and waits until the page reads "handed over" from the chain.
+ */
+export const producerStanding = async () => {
+    await openTab("Sign-up");
+    const block = W.page.locator('[data-testid="producer-account"]');
+    await block.waitFor({ timeout: T });
+    return { standing: await block.getAttribute("data-standing"), said: (await W.page.locator('[data-testid="producer-standing"]').innerText()).trim() };
+};
+export const pasteProducerKeys = async (text) => {
+    await openTab("Sign-up");
+    await W.page.fill('[data-testid="producer-keys"]', text);
+    await W.page.waitForSelector('[data-testid="producer-keys-read"], [data-testid="producer-keys-refused"]', { timeout: T });
+    if (await W.page.locator('[data-testid="producer-keys-refused"]').count()) return { refused: (await W.page.locator('[data-testid="producer-keys-refused"]').innerText()).trim() };
+    const line = async (which) => (await W.page.locator(`[data-testid="producer-key-${which}"]`).innerText()).replace(/\s+/g, " ").trim();
+    return { owner: await line("owner"), active: await line("active"), account: (await W.page.locator('[data-testid="producer-keys-read"] b').first().innerText()).trim() };
+};
+export const pressHandOver = async () => {
+    await changed("hand over", async () => {
+        await W.page.click('[data-testid="producer-hand-over"]');
+        try {
+            await W.page.waitForSelector('[data-testid="producer-account"][data-standing="handed-over"]', { timeout: 120000 });
+        } catch (e) {
+            throw new Error(`the page said: ${(await W.page.locator('[data-testid="producer-said"]').innerText().catch(() => "")) || e.message}`);
+        }
+    });
+    W.producerStanding = "handed-over";
+    return (await W.page.locator('[data-testid="producer-standing"]').innerText()).trim();
+};
+
 /** `prepare` and `activate` have no control on the page yet: the page's own session and a touch through the page's own passkey, sent as the page's client code sends them. */
 const labelled = async (method, label) => {
     await changed(`${method} ${label}`, async () => {
