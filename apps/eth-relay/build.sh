@@ -23,6 +23,15 @@ if [ -z "${WASI_SDK_PREFIX:-}" ] && [ -f "$PSIBASE_BUILD/CMakeCache.txt" ]; then
     WASI_SDK_PREFIX=$(sed -n 's/^WASI_SDK_PREFIX:[A-Z]*=//p' "$PSIBASE_BUILD/CMakeCache.txt")
 fi
 
+# The tester `cargo psibase` runs: `psitest` of the build tree, or, where the
+# tree was configured for the Rust tester (PSIBASE_TESTER=rust) and has no
+# `psitest`, psitest-rs with the tree's data directory.
+if [ -z "${CARGO_PSIBASE_PSITEST:-}" ] && ! command -v psitest > /dev/null 2>&1 && [ -n "${PSIBASE_BUILD:-}" ] && [ -x "$PSIBASE_BUILD/rust/rust-node-target/release/psitest-rs" ]; then
+    CARGO_PSIBASE_PSITEST=$PSIBASE_BUILD/rust/rust-node-target/release/psitest-rs
+    PSIBASE_DATADIR=${PSIBASE_DATADIR:-$PSIBASE_BUILD/share/psibase}
+    export CARGO_PSIBASE_PSITEST PSIBASE_DATADIR
+fi
+
 need() { command -v "$1" > /dev/null 2>&1 || { echo "build.sh: '$1' was not found on PATH. $2" >&2; exit 1; }; }
 need node "Install Node.js 22."
 need cargo "Install Rust: https://rustup.rs"
@@ -38,7 +47,7 @@ fi
 
 case "${1:-}" in
 test)
-    need psitest "Set PSIBASE_BUILD to a psibase build tree."
+    [ -n "${CARGO_PSIBASE_PSITEST:-}" ] || need psitest "Set PSIBASE_BUILD to a psibase build tree."
     # The proofs themselves (SSZ, BLS, tries), natively: the test
     # fixture, tampered copies of it, and saved mainnet evidence.
     cargo test -p ethrelay-core --features bls
