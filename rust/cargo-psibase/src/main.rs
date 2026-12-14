@@ -532,7 +532,9 @@ enum Command {
 fn compress_site(top: &Path, dir: &Path) -> Result<(u64, u64, u32), Error> {
     use psibase::files_format::{compress, BR_ENDING};
     let (mut before, mut after, mut files) = (0u64, 0u64, 0u32);
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)?.map(|entry| entry.map(|entry| entry.path())).collect::<Result<_, _>>()?;
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<_, _>>()?;
     entries.sort();
     for path in entries {
         if path.is_dir() {
@@ -1800,8 +1802,15 @@ async fn main2(jclient: jobserver::FromEnv) -> Result<(), Error> {
 
     if let Command::CompressSite { dir } = &args.command {
         refuse_csp_paths_naming_nothing(dir)?;
-        let (before, after, files) = compress_site(dir, dir).with_context(|| format!("compressing the site in {}", dir.display()))?;
-        pretty("Compressed", &format!("{files} file(s) of {}: {before} -> {after} bytes", dir.display()));
+        let (before, after, files) = compress_site(dir, dir)
+            .with_context(|| format!("compressing the site in {}", dir.display()))?;
+        pretty(
+            "Compressed",
+            &format!(
+                "{files} file(s) of {}: {before} -> {after} bytes",
+                dir.display()
+            ),
+        );
         return Ok(());
     }
 

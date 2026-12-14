@@ -887,24 +887,46 @@ mod tests {
     // being built; one that names a file, a folder or a compressed file does not.
     #[test]
     fn a_policy_for_a_path_that_is_no_file_of_the_site_stops_the_build() {
-        let dir = std::env::temp_dir().join(format!("cargo-psibase-csp-paths-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("cargo-psibase-csp-paths-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let paths = dir.join("_csp-paths");
         let app = psibase::account!("app");
         let other = psibase::account!("other");
         let files = |names: &[&str]| -> Vec<(AccountNumber, String, PathBuf)> {
-            let mut out: Vec<_> = names.iter().map(|n| (app, n.to_string(), dir.join("unread"))).collect();
+            let mut out: Vec<_> = names
+                .iter()
+                .map(|n| (app, n.to_string(), dir.join("unread")))
+                .collect();
             out.push((app, "/_csp-paths".to_string(), paths.clone()));
             out
         };
         let in_files: HashSet<AccountNumber> = [app].into_iter().collect();
-        std::fs::write(&paths, r#"{"/approve.html":"default-src 'none'","/docs/":"default-src 'self'"}"#).unwrap();
-        reject_csp_paths_naming_nothing(&files(&["/approve.html.br", "/docs/a.html", "/index.html"]), &in_files).unwrap();
+        std::fs::write(
+            &paths,
+            r#"{"/approve.html":"default-src 'none'","/docs/":"default-src 'self'"}"#,
+        )
+        .unwrap();
+        reject_csp_paths_naming_nothing(
+            &files(&["/approve.html.br", "/docs/a.html", "/index.html"]),
+            &in_files,
+        )
+        .unwrap();
         // The page was renamed: the key names nothing.
-        let err = reject_csp_paths_naming_nothing(&files(&["/approval.html", "/docs/a.html"]), &in_files).unwrap_err().to_string();
-        assert!(err.contains("/approve.html") && err.contains("no file of the site"), "{err}");
+        let err =
+            reject_csp_paths_naming_nothing(&files(&["/approval.html", "/docs/a.html"]), &in_files)
+                .unwrap_err()
+                .to_string();
+        assert!(
+            err.contains("/approve.html") && err.contains("no file of the site"),
+            "{err}"
+        );
         // A site kept in `sites` (not in Files) is not looked at, nor another account's.
-        reject_csp_paths_naming_nothing(&files(&["/approval.html"]), &[other].into_iter().collect()).unwrap();
+        reject_csp_paths_naming_nothing(
+            &files(&["/approval.html"]),
+            &[other].into_iter().collect(),
+        )
+        .unwrap();
         std::fs::remove_file(&paths).unwrap();
         std::fs::remove_dir(&dir).unwrap();
     }

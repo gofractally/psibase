@@ -2583,8 +2583,13 @@ async fn ask_stored<T: Read + Seek>(
     // One store per account, asked of the chain: what `sites` still has
     // for an account of this site after this install wins over Files.
     if sites_installed {
-        let mut accounts: Vec<AccountNumber> =
-            package.manifest().files.unwrap_or_default().iter().map(|file| file.account).collect();
+        let mut accounts: Vec<AccountNumber> = package
+            .manifest()
+            .files
+            .unwrap_or_default()
+            .iter()
+            .map(|file| file.account)
+            .collect();
         accounts.sort();
         accounts.dedup();
         for account in accounts {
@@ -2700,7 +2705,16 @@ async fn apply_packages<
                     package.name(),
                     package.version()
                 ));
-                ask_stored(base_url, client, &mut package, files_installed, files_serve_apps, sites_installed, None).await?;
+                ask_stored(
+                    base_url,
+                    client,
+                    &mut package,
+                    files_installed,
+                    files_serve_apps,
+                    sites_installed,
+                    None,
+                )
+                .await?;
                 out.push_all(psibase::package_actions(
                     &mut package,
                     None,
@@ -2729,7 +2743,16 @@ async fn apply_packages<
                 ));
                 let old_manifest =
                     get_installed_manifest(base_url, client, &meta.name, sender).await?;
-                ask_stored(base_url, client, &mut package, files_installed, files_serve_apps, sites_installed, Some(&old_manifest)).await?;
+                ask_stored(
+                    base_url,
+                    client,
+                    &mut package,
+                    files_installed,
+                    files_serve_apps,
+                    sites_installed,
+                    Some(&old_manifest),
+                )
+                .await?;
                 // A site that leaves `sites` with this upgrade leaves no
                 // setting behind there (psibase::sites_settings_cleanup).
                 let cleanup = psibase::sites_settings_cleanup(

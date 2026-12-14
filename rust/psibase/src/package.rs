@@ -1082,7 +1082,16 @@ impl<R: Read + Seek> PackagedService<R> {
         schemas: &SchemaMap,
         packages: &PackageList,
     ) -> Result<(), anyhow::Error> {
-        self.install_but_site(actions, uploader, sender, install_ui, compression_level, schemas, packages, true)
+        self.install_but_site(
+            actions,
+            uploader,
+            sender,
+            install_ui,
+            compression_level,
+            schemas,
+            packages,
+            true,
+        )
     }
 
     /// `install`; with `site` false the package's site is NOT stored: the
@@ -1892,7 +1901,11 @@ fn account_in_both(data: &[AccountNumber], site: &[AccountNumber]) -> Option<Acc
 /// the site for it.
 pub fn csp_path_naming_nothing(paths: &[u8], files: &[&str]) -> Option<String> {
     let keys: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(paths).ok()?;
-    let has = |name: &str| files.iter().any(|f| *f == name || f.strip_suffix(".br") == Some(name));
+    let has = |name: &str| {
+        files
+            .iter()
+            .any(|f| *f == name || f.strip_suffix(".br") == Some(name))
+    };
     keys.keys()
         .find(|key| {
             if key.ends_with('/') {
@@ -1926,7 +1939,12 @@ fn free_installed_from_files(
 /// (not `root` itself, unless it is in a cycle of them).
 fn packages_needed_by(root: &str, depends: &HashMap<String, Vec<String>>) -> HashSet<String> {
     let mut found = HashSet::new();
-    let mut todo: Vec<&str> = depends.get(root).into_iter().flatten().map(|s| s.as_str()).collect();
+    let mut todo: Vec<&str> = depends
+        .get(root)
+        .into_iter()
+        .flatten()
+        .map(|s| s.as_str())
+        .collect();
     while let Some(name) = todo.pop() {
         if found.insert(name.to_string()) {
             todo.extend(depends.get(name).into_iter().flatten().map(|s| s.as_str()));
@@ -1940,7 +1958,9 @@ mod order_tests {
     use super::*;
 
     fn deps(list: &[(&str, &[&str])]) -> HashMap<String, Vec<String>> {
-        list.iter().map(|(name, d)| (name.to_string(), d.iter().map(|s| s.to_string()).collect())).collect()
+        list.iter()
+            .map(|(name, d)| (name.to_string(), d.iter().map(|s| s.to_string()).collect()))
+            .collect()
     }
 
     // The edge "after the file store" is dropped only for packages the file
@@ -1971,7 +1991,11 @@ mod order_tests {
 
     #[test]
     fn an_account_with_files_for_both_stores_is_found() {
-        let (a, b, c) = (AccountNumber::from(1u64), AccountNumber::from(2u64), AccountNumber::from(3u64));
+        let (a, b, c) = (
+            AccountNumber::from(1u64),
+            AccountNumber::from(2u64),
+            AccountNumber::from(3u64),
+        );
         assert_eq!(account_in_both(&[a, b], &[c]), None);
         assert_eq!(account_in_both(&[], &[a]), None);
         assert_eq!(account_in_both(&[a, b, b], &[c, b]), Some(b));
@@ -1984,8 +2008,17 @@ mod order_tests {
     // file store does not need, still waits for it.
     #[test]
     fn the_file_store_can_be_installed_again_on_a_chain_whose_packages_keep_sites_in_it() {
-        let r = |name: &str| PackageRef { name: name.to_string(), version: "*".to_string() };
-        let refs = [r("Ipfs"), r("SetCode"), r("AuthNone"), r("Accounts"), r("Relay")];
+        let r = |name: &str| PackageRef {
+            name: name.to_string(),
+            version: "*".to_string(),
+        };
+        let refs = [
+            r("Ipfs"),
+            r("SetCode"),
+            r("AuthNone"),
+            r("Accounts"),
+            r("Relay"),
+        ];
         let (ipfs, setcode, authnone, accounts) = (&refs[0], &refs[1], &refs[2], &refs[3]);
         let graph = || -> HashMap<String, Vec<&PackageRef>> {
             HashMap::from([
@@ -2006,17 +2039,33 @@ mod order_tests {
         // As it was: what Ipfs needs reaches Ipfs itself.
         assert!(reached(&graph(), "Ipfs").contains(&"Ipfs".to_string()));
 
-        let names: HashMap<String, Vec<String>> =
-            graph().iter().map(|(k, v)| (k.clone(), v.iter().map(|d| d.name.clone()).collect())).collect();
+        let names: HashMap<String, Vec<String>> = graph()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.iter().map(|d| d.name.clone()).collect()))
+            .collect();
         let needed = packages_needed_by("Ipfs", &names);
         // Only Ipfs is part of the run.
         let updated: HashSet<&str> = ["Ipfs"].into_iter().collect();
         let mut deps = graph();
         free_installed_from_files(&mut deps, &needed, "Ipfs", &updated);
-        assert!(!reached(&deps, "Ipfs").contains(&"Ipfs".to_string()), "no cycle");
-        assert!(reached(&deps, "Ipfs").contains(&"AuthNone".to_string()), "what it needs is still reached");
-        assert_eq!(deps["Relay"].len(), 1, "a package the file store does not need keeps waiting for it");
-        assert_eq!(deps["Ipfs"].len(), 2, "the file store's own needs are untouched");
+        assert!(
+            !reached(&deps, "Ipfs").contains(&"Ipfs".to_string()),
+            "no cycle"
+        );
+        assert!(
+            reached(&deps, "Ipfs").contains(&"AuthNone".to_string()),
+            "what it needs is still reached"
+        );
+        assert_eq!(
+            deps["Relay"].len(),
+            1,
+            "a package the file store does not need keeps waiting for it"
+        );
+        assert_eq!(
+            deps["Ipfs"].len(),
+            2,
+            "the file store's own needs are untouched"
+        );
 
         // A package that IS part of the run is not this function's: its
         // edge is decided where its site is known.
@@ -2028,21 +2077,39 @@ mod order_tests {
     }
 
     #[test]
-    fn rows_in_sites_that_no_manifest_lists_are_found_and_a_move_is_refused_where_it_cannot_be_asked() {
+    fn rows_in_sites_that_no_manifest_lists_are_found_and_a_move_is_refused_where_it_cannot_be_asked(
+    ) {
         let a = "alice".parse::<AccountNumber>().unwrap();
         let b = "bob".parse::<AccountNumber>().unwrap();
-        let file = |account, name: &str| PackageDataFile { account, filename: name.to_string() };
+        let file = |account, name: &str| PackageDataFile {
+            account,
+            filename: name.to_string(),
+        };
         let old = PackageManifest {
             services: Default::default(),
-            data: vec![file(a, "/index.html"), file(a, "/app.js"), file(b, "/hand.html")],
+            data: vec![
+                file(a, "/index.html"),
+                file(a, "/app.js"),
+                file(b, "/hand.html"),
+            ],
             files: None,
         };
-        let on_chain = vec!["/app.js".to_string(), "/hand.html".to_string(), "/index.html".to_string()];
+        let on_chain = vec![
+            "/app.js".to_string(),
+            "/hand.html".to_string(),
+            "/index.html".to_string(),
+        ];
         // What the old package listed for the account is removed by the upgrade:
         // only the rest is left to win.
-        assert_eq!(sites_rows_kept(a, &on_chain, Some(&old)), vec!["/hand.html".to_string()]);
+        assert_eq!(
+            sites_rows_kept(a, &on_chain, Some(&old)),
+            vec!["/hand.html".to_string()]
+        );
         // Another account's row of the same name is not this account's.
-        assert_eq!(sites_rows_kept(b, &on_chain[..1], Some(&old)), vec!["/app.js".to_string()]);
+        assert_eq!(
+            sites_rows_kept(b, &on_chain[..1], Some(&old)),
+            vec!["/app.js".to_string()]
+        );
         // A first install removes nothing.
         assert_eq!(sites_rows_kept(a, &on_chain, None), on_chain);
         assert!(sites_rows_kept(a, &[], Some(&old)).is_empty());
@@ -2055,7 +2122,10 @@ mod order_tests {
         };
         let words = site_move_refused("Demo", &old, &moved).unwrap();
         assert!(words.contains("alice") && !words.contains("bob"), "{words}");
-        assert!(words.contains("psibase install --reinstall HttpServer Ipfs"), "{words}");
+        assert!(
+            words.contains("psibase install --reinstall HttpServer Ipfs"),
+            "{words}"
+        );
         assert!(words.contains("Nothing was changed"), "{words}");
         // Nothing moves: not refused.
         assert_eq!(site_move_refused("Demo", &old, &old), None);
@@ -2064,12 +2134,21 @@ mod order_tests {
 
     #[test]
     fn a_policy_for_a_path_that_names_no_file_of_the_site_is_found() {
-        let files = ["/index.html.br", "/host.html", "/docs/index.html.br", "/assets/a.js.br", "/_csp-paths"];
+        let files = [
+            "/index.html.br",
+            "/host.html",
+            "/docs/index.html.br",
+            "/assets/a.js.br",
+            "/_csp-paths",
+        ];
         let ok = br#"{"/index.html":"a","/host.html":"b","/docs":"c","/assets/":"d"}"#;
         assert_eq!(csp_path_naming_nothing(ok, &files), None);
         // A page that was renamed, a subtree that is gone, a name that is only the start of another.
         for (paths, key) in [
-            (&br#"{"/host.html":"b","/old-name.html":"x"}"#[..], "/old-name.html"),
+            (
+                &br#"{"/host.html":"b","/old-name.html":"x"}"#[..],
+                "/old-name.html",
+            ),
             (&br#"{"/gone/":"x"}"#[..], "/gone/"),
             (&br#"{"/host":"x"}"#[..], "/host"),
         ] {
@@ -2169,18 +2248,29 @@ fn build_package_order_graph<R: Read + Seek>(
     // SERVICE calls the file store at run time (a relay that keeps
     // messages there) cannot be read from a package, and a package the
     // file store does not need loses nothing by waiting for it.
-    if let Some(files) = provides_service.get(&ipfs::SERVICE).map(|meta| meta.name.clone()) {
+    if let Some(files) = provides_service
+        .get(&ipfs::SERVICE)
+        .map(|meta| meta.name.clone())
+    {
         let mut names: HashMap<String, Vec<String>> = HashMap::new();
         for (name, versions) in &existing.packages {
             for (_version, (meta, _origin)) in versions {
-                names.insert(name.clone(), meta.depends.iter().map(|d| d.name.clone()).collect());
+                names.insert(
+                    name.clone(),
+                    meta.depends.iter().map(|d| d.name.clone()).collect(),
+                );
             }
         }
         for package in packages {
             if let PackageOpFull::Install(package) | PackageOpFull::Replace(_, package) = package {
                 names.insert(
                     package.name().to_string(),
-                    package.meta().depends.iter().map(|d| d.name.clone()).collect(),
+                    package
+                        .meta()
+                        .depends
+                        .iter()
+                        .map(|d| d.name.clone())
+                        .collect(),
                 );
             }
         }
@@ -2193,7 +2283,12 @@ fn build_package_order_graph<R: Read + Seek>(
         // ("Cycle in install dependencies for Ipfs", seen on a chain two
         // runs after its upgrade). What an installed package's site step
         // needed is in the past; nothing of it is run here.
-        free_installed_from_files(&mut service_deps, &needed_by_files, &files, &updated_packages);
+        free_installed_from_files(
+            &mut service_deps,
+            &needed_by_files,
+            &files,
+            &updated_packages,
+        );
         for package in packages {
             match package {
                 PackageOpFull::Install(package) | PackageOpFull::Replace(_, package) => {
@@ -2900,7 +2995,9 @@ impl PackageManifest {
     pub fn accounts_leaving_sites(&self, new: &PackageManifest) -> Vec<AccountNumber> {
         let mut out = Vec::new();
         for file in &self.data {
-            if !out.contains(&file.account) && !new.data.iter().any(|other| other.account == file.account) {
+            if !out.contains(&file.account)
+                && !new.data.iter().any(|other| other.account == file.account)
+            {
                 out.push(file.account);
             }
         }
@@ -2916,12 +3013,20 @@ impl PackageManifest {
 /// refuses the upgrade with these words. Upgrading CommonApi that way on a
 /// chain whose http service is older took `/common/*` away from every
 /// host, the Packages page included.
-pub fn site_move_refused(name: &str, old: &PackageManifest, new: &PackageManifest) -> Option<String> {
+pub fn site_move_refused(
+    name: &str,
+    old: &PackageManifest,
+    new: &PackageManifest,
+) -> Option<String> {
     let leaving = old.accounts_leaving_sites(new);
     if leaving.is_empty() {
         return None;
     }
-    let accounts = leaving.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(", ");
+    let accounts = leaving
+        .iter()
+        .map(|a| a.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
     Some(format!(
         "This upgrade of {name} moves the site of {accounts} out of `sites`. That step is made from the command line, which first asks the chain whether such a site will be served. Nothing was changed. Run:\n    psibase install --reinstall HttpServer Ipfs\n    psibase install --reinstall {name}"
     ))
@@ -2942,7 +3047,9 @@ pub fn sites_rows_kept(
         .iter()
         .filter(|path| {
             !old.is_some_and(|old| {
-                old.data.iter().any(|file| file.account == account && &file.filename == *path)
+                old.data
+                    .iter()
+                    .any(|file| file.account == account && &file.filename == *path)
             })
         })
         .cloned()
@@ -3015,8 +3122,19 @@ pub async fn refuse_site_in_both(
                 ))?
             }
         }
-        paths.extend(answer.getContent.edges.into_iter().map(|edge| edge.node.path));
-        let Some(cursor) = answer.getContent.pageInfo.endCursor.filter(|_| answer.getContent.pageInfo.hasNextPage) else {
+        paths.extend(
+            answer
+                .getContent
+                .edges
+                .into_iter()
+                .map(|edge| edge.node.path),
+        );
+        let Some(cursor) = answer
+            .getContent
+            .pageInfo
+            .endCursor
+            .filter(|_| answer.getContent.pageInfo.hasNextPage)
+        else {
             break;
         };
         after = format!(", after: \"{cursor}\"");
@@ -3074,7 +3192,9 @@ pub async fn sites_settings_cleanup(
             format!("query {{ getConfig(account: \"{account}\") {{ spa cache globalCsp }} }}"),
         )
         .await?;
-        let Some(config) = answer.getConfig else { continue };
+        let Some(config) = answer.getConfig else {
+            continue;
+        };
         if config.spa {
             out.push(sites::Wrapper::pack_from(account).enableSpa(false));
         }

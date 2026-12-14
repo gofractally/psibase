@@ -1330,7 +1330,11 @@ mod service {
     /// `siteFallbackApplies`): the files, policies and headers are the
     /// folder's, exactly as `serveSite` sends them.
     #[action]
-    fn serveSiteFiles(account: AccountNumber, folder: String, request: HttpRequest) -> Option<HttpReply> {
+    fn serveSiteFiles(
+        account: AccountNumber,
+        folder: String,
+        request: HttpRequest,
+    ) -> Option<HttpReply> {
         site::serve_as(account, &folder, &request, false)
     }
 

@@ -26,7 +26,11 @@ pub mod service {
     /// As `serveSite`, files only: `_spa` is not used, so a path that
     /// names no file is never answered with the folder's `index.html`.
     #[action]
-    fn serveSiteFiles(account: AccountNumber, folder: String, request: HttpRequest) -> Option<HttpReply> {
+    fn serveSiteFiles(
+        account: AccountNumber,
+        folder: String,
+        request: HttpRequest,
+    ) -> Option<HttpReply> {
         unimplemented!()
     }
 }

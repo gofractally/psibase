@@ -1209,11 +1209,25 @@ pub mod site_policy {
                     && !has_hashed_name("/js/index-B7hKq2Lx.js")
                     && !has_hashed_name("/assets/lowercase-abcdefgh.js")
             );
-            assert!(names_content(None, "/assets/index-B7hKq2Lx.js", "id", true, || true));
+            assert!(names_content(
+                None,
+                "/assets/index-B7hKq2Lx.js",
+                "id",
+                true,
+                || true
+            ));
             // A hashed name the site's build did not list is asked about each time; and the list is
             // not read for a name without the shape.
-            assert!(!names_content(None, "/assets/index-B7hKq2Lx.js", "id", true, || false));
-            assert!(!names_content(None, "/js/app.js", "id", true, || panic!("the list was read")));
+            assert!(!names_content(
+                None,
+                "/assets/index-B7hKq2Lx.js",
+                "id",
+                true,
+                || false
+            ));
+            assert!(!names_content(None, "/js/app.js", "id", true, || panic!(
+                "the list was read"
+            )));
             assert!(
                 !names_content(None, "/assets/index-B7hKq2Lx.js", "id", false, || true),
                 "the page sent in place of a path that names nothing"
@@ -1222,10 +1236,19 @@ pub mod site_policy {
                 names_content(Some("v=ID"), "/module.wasm", "id", true, || true)
                     && names_content(Some("a=1&v=id"), "/app.js", "id", true, || true)
             );
-            assert!(!names_content(Some("v=other"), "/app.js", "id", true, || true));
+            assert!(!names_content(
+                Some("v=other"),
+                "/app.js",
+                "id",
+                true,
+                || true
+            ));
             // A document is never kept by `?v=`: not by its own name, not as an index page, not as the single page.
             for sent in ["/frame.html", "/index.html", "/docs/index.html", "/old.htm"] {
-                assert!(!names_content(Some("v=id"), sent, "id", true, || true), "{sent}");
+                assert!(
+                    !names_content(Some("v=id"), sent, "id", true, || true),
+                    "{sent}"
+                );
             }
         }
 
