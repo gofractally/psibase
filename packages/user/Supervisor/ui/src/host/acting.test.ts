@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { actingOf, hostKey, mayBeTold, legacySaid, toldAs, whereItGoes } from "./acting";
+import { actingOf, hostKey, mayBeTold, legacySaid, vaultNamed, toldAs, whereItGoes } from "./acting";
 
 const acting = actingOf("alice", ["larimerllc"], ["auth-sig", "auth-multi"])!;
 const deep = actingOf("alice", ["larimerllc", "tradeunion"], ["auth-sig", "auth-multi", "union-vote"])!;
@@ -108,3 +108,18 @@ describe("who a legacy plugin is answered is signed in, while a role is in use",
         expect(legacySaid("union-vote", told, "api", "is-logged-in")).toEqual({ do: "run" });
     });
 });
+
+describe("whose vault an app is told it is", () => {
+    const page = "https://vault.example/?account=alice";
+    it("IN A ROLE AN APP IS TOLD THE ACCOUNT IT IS TOLD, AND NO PAGE: never the person, nor the page whose address names them", () => {
+        const named = vaultNamed("profiles", "alice", page, { as: "team" });
+        expect(named).toEqual({ account: "team" });
+        expect(JSON.stringify(named)).not.toContain("alice");
+        expect(vaultNamed("profiles", "alice", page, { as: undefined })).toEqual({});
+    });
+    it("with no role the person and their page are told, and the supervisor's, the host's and the transaction's own are told them in a role too", () => {
+        expect(vaultNamed("profiles", "alice", page, undefined)).toEqual({ account: "alice", page });
+        for (const own of ["supervisor", "host", "transact"]) expect(vaultNamed(own, "alice", page, { as: "team" })).toEqual({ account: "alice", page });
+    });
+});
+

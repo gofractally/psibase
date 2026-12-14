@@ -1,5 +1,5 @@
 import { type WireAction, type WireAnswer, answerOf, whyNotSent, whyNotWrapped } from "./host/roles-wire";
-import { legacySaid } from "./host/acting";
+import { legacySaid, vaultNamed } from "./host/acting";
 import { ROLES_HOOK, headline as rolesHeadline, sitePath as rolesSitePath } from "./plugin/roles-host";
 import {
     type Refusal,
@@ -798,9 +798,11 @@ export class Supervisor implements AppInterface {
         // The vault's page for this account goes with the answers that lead
         // to it, so that an app need not know where the vault is.
         if (answer.ok && ["status", "export-ticket", "import-ticket", "destroy-ticket"].includes(JSON.parse(request).op)) {
+            // (In a role an app is not told the person, nor the person's page: host/acting.ts `vaultNamed`.)
+            const named = vaultNamed(service, account, vaultPage(account), this.legacyTold);
             return JSON.stringify({
                 ...answer,
-                value: { ...(answer.value as object), account, page: vaultPage(account) },
+                value: { ...(answer.value as object), account: named.account, page: named.page },
             });
         }
         return JSON.stringify(answer);

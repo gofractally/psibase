@@ -138,3 +138,17 @@ export const legacySaid = (
     // (Anything else, `active-app`'s login, logout, connect, disconnect, changes the PERSON's session: not while acting as another account.)
     return no("that is not done while you act as another account");
 };
+
+/**
+ * WHOSE VAULT AN APP IS TOLD IT IS (`host:vault` `keys.status` and the ticket answers, which name the account and
+ * the vault's page for it). The vault is the PERSON's; an app used in a role is told the account it is told for
+ * everything else, and NO PAGE (its address names the person). `caller`: who called host:vault, from the host's own
+ * stack; the supervisor's, the host's and the transaction's own plugins are answered the person, as in `legacySaid`.
+ * Found by the walk that calls every such export from an app's page in a role (roles-x.mjs): the status answered
+ * the person's name and the person's vault page to an ordinary app.
+ */
+export const vaultNamed = (caller: string | undefined, person: string, page: string, told: { as: string | undefined } | undefined): { account?: string; page?: string } => {
+    if (!told || caller === SUPERVISOR_CALLER || caller === HOST_CALLER || caller === TRANSACT_CALLER) return { account: person, page };
+    return told.as === undefined ? {} : { account: told.as };
+};
+
