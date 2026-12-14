@@ -285,8 +285,8 @@ The (i) beside the mark on the app's page says it in a sentence.
 
 ## What the query service gives out
 
-At `appstore.<network>`, to a session of that host or to a visitor where
-the network lets visitors in:
+At `appstore.<network>`, to a session of that host and to a visitor (the
+store is a public app: "A visitor", below):
 
 - Queries, served as pql (`serve_pql`; the service holds no GraphQL server. GraphQL text POSTed to
   `/graphql` is compiled to pql by the network's proxy, which is how the page and the plugin ask):
@@ -308,3 +308,78 @@ the network lets visitors in:
 
 An app's files are otherwise served only at the app's own host; this door
 is what lets a page of the store show a listing without a session there.
+
+## A visitor
+
+The owner's rule: the store is browsable by somebody who is not signed in;
+an app that is not willing to pay for hosting itself demands sign-in. So
+the store is a PUBLIC APP: the package's install sends
+`http.setPublic(true)` as `appstore` (`service/Cargo.toml`), as Www, Home,
+Invite, Vault and Cli do for themselves.
+
+**What that opens.** On a node that answers only requests somebody answers
+for (the identity gate), the http service sends a page load with no
+account session to the sign-in page and refuses every other request with
+401. For a public app it does neither: EVERY request to
+`appstore.<network>` is answered, whoever asks, and the service is told
+that nobody is asking. It is the whole host or none of it: the http
+service has no "public for these paths". It opens nothing of any other
+app: an app's own host still asks for sign-in unless that app made itself
+public.
+
+**So what is a person's is refused here, by the store's own queries**, and
+not by the node:
+
+| asked with no session | answered |
+|---|---|
+| the page and its files, `/pql-schema` | yes |
+| `categories`, `featured`, `apps`, `app(account)`, `rating`, `reviews`, `preAdded` | yes: the same to everybody |
+| `/listing/<app>/icon`, `/banner`, `/shot/<n>` | yes |
+| `myApps`, `myCards` (the asker's apps) | an error, in words: "sign in to see your apps" |
+| `app(account) { mine myReview }`, `myReview(app)` | `false` and none, whoever has the app or reviewed it |
+| `add`, `remove`, `review` | they are transactions: an account signs them |
+
+`myAppsStamp(account)` is as it was: the number of the block in which a
+NAMED account's list last changed, to anybody who names the account (it
+says when, never what; `query-service/src/lib.rs` has the reasons). With
+the store public, "anybody" now includes somebody who is not signed in.
+
+**Who pays.** A request nobody is signed in for is the app's own: the
+node counts each one against the account of the host it was sent to
+(the node's usage metering, gofractally/psibase#2270 and #2328), so the
+account `appstore` is who a visitor's page loads, queries and listing
+pictures are counted against (the pictures are read from each listed
+app's folder, and are still the store's requests). The visitor's address
+and the node's id for the browser are counted too, which is what a limit
+on anonymous use goes by. NO INSTALL STEP FUNDS A PUBLIC APP: neither
+Www's, Home's, Invite's, Vault's nor Cli's package gives its account
+anything, and none was added here. Measured on a new chain with the gate
+on: the store answered a visitor's queries while `appstore` had no fuel
+at all, as `www` and `home` answer theirs. So the store needs no funding
+at boot to stay open today. If the count against an app's account comes
+to be paid from its balance, `appstore` needs one as `www` and `home`
+will, or the store goes dark for visitors while it still answers people
+who are signed in.
+
+**Tested.** On a simulated chain with the gate on
+(`a_visitor_browses_the_store_on_a_node_that_gates_and_is_told_nothing_of_a_person`):
+the install made the store public and no other app; a visitor gets the
+page, the schema, the list, an app's page and its icon, while another
+app's host sends the same visitor to sign in; the asker's apps are
+refused and an app's page says nothing of a person who has it and
+reviewed it; her own session is answered. In a browser with no cookie, on
+a node with the gate on (`ui/e2e/visitor.mjs`): the store's front page,
+a category, an app's page with its icon, nothing refused and no session
+made on the way, and the personal queries refused. Both were run with two
+faults planted, one at a time: the install action taken out (the chain
+test fails where it asks whether the store is public; the walk's first
+step ends at the sign-in page), and the refusal taken out of `mine`
+(the chain test and the walk's last step fail: nobody is answered the
+pre-added list).
+
+**Not done here.** Home shows somebody who is not signed in its welcome
+and no app, so a visitor reaches the store at its own address only; a way
+to it from Home's first screen is Home's to add. The store lists an app
+only after that app's account uploaded its listing folder and sent `list`
+(`listings/README.md`), which takes fuel in that account: a network whose
+apps were never listed shows a visitor an empty store.

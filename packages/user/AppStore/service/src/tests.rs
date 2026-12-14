@@ -1479,3 +1479,133 @@ fn the_stores_schema_is_tagged_with_its_code_and_answered_304_to_who_kept_it(
     assert_eq!((other.status, &other.body), (200, &schema.body));
     Ok(())
 }
+
+/// THE STORE IS A PUBLIC APP, AND SAYS NOTHING OF A PERSON TO NOBODY. On a
+/// node that answers only requests somebody answers for (the identity
+/// gate), a visitor with no session and no billing identity is still
+/// given the store's page, its schema, the categories, the list, one
+/// app's page and a listing's icon: the package's install makes the
+/// store's host public (`http.setPublic`). The http service's "public" is
+/// the whole host or none of it, so what is a person's is refused HERE, by
+/// the store's own queries: the asker's apps (`myApps`, `myCards`) are an
+/// error in words, and an app's page says `mine: false` and no review of
+/// the asker's for nobody, whoever has the app. The same questions with a
+/// session are answered.
+#[psibase::test_case(packages("AppStore"))]
+fn a_visitor_browses_the_store_on_a_node_that_gates_and_is_told_nothing_of_a_person(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::services::http_server;
+    let who = apps(&chain, &["todo", "alice"]);
+    let (todo, alice) = (who[0], who[1]);
+    deploy(&chain, todo, "/rel-1", "<p>todo</p>", true);
+    assert_eq!(list(&chain, todo, "/site", "To do", "productivity"), "");
+    Wrapper::push_from(&chain, alice).add(todo).get()?;
+    assert_eq!(review(&chain, alice, todo, 5, "Lovely"), "");
+    chain.finish_block();
+
+    // The install made the store's host public, and nothing else did.
+    assert!(http_server::Wrapper::push(&chain).isPublic(STORE).get()?);
+    assert!(!http_server::Wrapper::push(&chain).isPublic(todo).get()?);
+
+    // The node is told to answer only requests somebody answers for (as a public node is run).
+    let reply = chain.http(&HttpRequest {
+        host: "x-http.psibase.io".into(),
+        method: "PUT".into(),
+        target: "/identity_gate".into(),
+        contentType: "application/json".into(),
+        body: br#"{"required":true}"#.to_vec().into(),
+        headers: Vec::new(),
+    })?;
+    assert_eq!(reply.status, 200);
+    let visitor = |host: AccountNumber, method: &str, target: &str, page: bool| {
+        chain
+            .http(&HttpRequest {
+                host: format!("{host}.psibase.io"),
+                method: method.into(),
+                target: target.into(),
+                contentType: "".into(),
+                body: Vec::new().into(),
+                // (As a browser asks: a page by what it accepts; the store's files are kept compressed.)
+                headers: if page {
+                    vec![
+                        HttpHeader::new("Accept", "text/html,application/xhtml+xml,*/*;q=0.8"),
+                        HttpHeader::new("Accept-Encoding", "gzip, br"),
+                    ]
+                } else {
+                    Vec::new()
+                },
+            })
+            .unwrap()
+    };
+    // (The gate is on: another app's host sends the same visitor to sign in, and refuses its files.)
+    assert_eq!(visitor(todo, "GET", "/", true).status, 302);
+    assert_eq!(visitor(todo, "GET", "/index.html", false).status, 401);
+
+    // The store's page (and an app's page, which is the same document), its schema and a listing's icon.
+    for target in ["/", "/app/todo"] {
+        let page = visitor(STORE, "GET", target, true);
+        assert_eq!(page.status, 200, "{target}");
+        assert!(page.contentType.starts_with("text/html"), "{target}");
+    }
+    assert_eq!(visitor(STORE, "GET", "/pql-schema", false).status, 200);
+    let icon = visitor(STORE, "GET", "/listing/todo/icon", false);
+    assert_eq!((icon.status, icon.contentType.as_str()), (200, "image/svg+xml"));
+    assert_eq!(&icon.body[..], ICON);
+
+    // What a visitor browses.
+    let browse = ask(
+        &chain,
+        None,
+        r#"query { categories featured { account } apps { edges { node { account name icon } } } app(account: "todo") { card { name category } about mine myReview { stars } rating { reviews } } }"#,
+    );
+    assert!(browse.get("errors").is_none(), "{browse}");
+    let data = &browse["data"];
+    assert!(data["categories"]
+        .as_array()
+        .unwrap()
+        .contains(&"productivity".into()));
+    assert_eq!(
+        data["apps"]["edges"],
+        serde_json::json!([{ "node": { "account": "todo", "name": "To do", "icon": true } }])
+    );
+    assert_eq!(
+        data["app"]["card"],
+        serde_json::json!({ "name": "To do", "category": "productivity" })
+    );
+    assert_eq!(data["app"]["rating"]["reviews"], 1);
+
+    // WHAT IS A PERSON'S: alice has the app and reviewed it. Nobody is told so, and nobody has a list.
+    assert_eq!(data["app"]["mine"], false);
+    assert_eq!(data["app"]["myReview"], serde_json::Value::Null);
+    assert_eq!(
+        ask(&chain, None, r#"query { myReview(app: "todo") { stars } }"#)["data"]["myReview"],
+        serde_json::Value::Null
+    );
+    for personal in ["myApps", "myCards { account }"] {
+        let reply = ask(&chain, None, &format!("query {{ {personal} }}"));
+        assert!(
+            reply["errors"][0]["message"]
+                .as_str()
+                .is_some_and(|said| said.contains("sign in")),
+            "{personal}: {reply}"
+        );
+        assert!(reply["data"].get(personal.split(' ').next().unwrap()).map_or(true, |v| v.is_null()), "{personal}: {reply}");
+    }
+
+    // The same questions, alice's session asking: they are hers.
+    let hers = ask(
+        &chain,
+        Some(alice),
+        r#"query { myApps app(account: "todo") { mine myReview { stars } } }"#,
+    );
+    assert!(hers["data"]["myApps"]
+        .as_array()
+        .unwrap()
+        .contains(&"todo".into()));
+    assert_eq!(
+        hers["data"]["app"],
+        serde_json::json!({ "mine": true, "myReview": { "stars": 5 } })
+    );
+    Ok(())
+}

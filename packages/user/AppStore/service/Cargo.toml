@@ -26,6 +26,10 @@ data = [
     { src = "../site-settings", dst = "/" },
 ]
 postinstall = [
+    # A PUBLIC APP (gofractally/psibase#2329): the store is browsable by a
+    # visitor who is not signed in, on a network that asks who is asking.
+    # What that opens, and what it does not: ../STORE.md, "A visitor".
+    { sender = "appstore", service = "http", method = "setPublic", data = { isPublic = true } },
     # What everybody has without adding it: the network's basics. Kept only
     # where no list was ever set, so installing the package again leaves the
     # network's own list as it is.
