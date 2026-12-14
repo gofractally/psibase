@@ -314,6 +314,12 @@ set_tests_properties(rust-node-build-vm-reference PROPERTIES
 # Removes ${CMAKE_BINARY_DIR}/rust-node-fixtures: each directory a step made,
 # by name, then the directory itself. It runs after the last test that needs
 # any of the fixtures, whether they passed or not.
+#
+# It also runs at the end of a ctest call that ran only a setup step
+# (`ctest -R rust-node-capture-corpus`), so a later call finds nothing and
+# the crate tests fail with "the full capture is missing". Run the steps and
+# the tests that need them in one call, or keep what a call made with
+# `ctest -FC .` (no fixture cleanup).
 add_test(
     NAME rust-node-fixtures-clean
     COMMAND ${rust_node_ci} clean --fixtures ${rust_node_fixtures}

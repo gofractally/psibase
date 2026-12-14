@@ -86,6 +86,12 @@ struct NodeArgs {
         hide_env_values = true
     )]
     token: Option<String>,
+
+    /// A certificate authority to trust besides the system's: the
+    /// directory that holds its `ca.pem`, or a PEM file. For a network
+    /// whose certificate is signed by an authority of its own.
+    #[clap(long, value_name = "DIR_OR_FILE", env = "PSIBASE_CA")]
+    ca: Option<PathBuf>,
 }
 
 /// transaction-related Args
@@ -3893,6 +3899,28 @@ fn authorization_of(token: &str) -> Result<reqwest::header::HeaderValue, anyhow:
     Ok(value)
 }
 
+/// The certificates of the authority `--ca` names: of `ca.pem` in it when
+/// it is a directory, of the file itself otherwise.
+fn authority_certificates(ca: &Path) -> Result<Vec<reqwest::Certificate>, anyhow::Error> {
+    let file = if ca.is_dir() {
+        ca.join("ca.pem")
+    } else {
+        ca.to_path_buf()
+    };
+    let pem = std::fs::read(&file).with_context(|| {
+        format!(
+            "--ca: cannot read {} (name the directory that holds the authority's ca.pem, or a PEM file)",
+            file.display()
+        )
+    })?;
+    let certificates = reqwest::Certificate::from_pem_bundle(&pem)
+        .map_err(|e| anyhow!("--ca: {} is not PEM certificates: {e}", file.display()))?;
+    if certificates.is_empty() {
+        return Err(anyhow!("--ca: {} holds no certificate", file.display()));
+    }
+    Ok(certificates)
+}
+
 async fn build_client(node_args: &NodeArgs) -> Result<reqwest::Client, anyhow::Error> {
     let builder = apply_proxy(reqwest::Client::builder(), &node_args.proxy)?;
     // A node that requires a session before serving app queries lets a
@@ -3906,6 +3934,10 @@ async fn build_client(node_args: &NodeArgs) -> Result<reqwest::Client, anyhow::E
     if let Some(token) = &node_args.token {
         headers.insert(reqwest::header::AUTHORIZATION, authorization_of(token)?);
     }
+    let builder = match &node_args.ca {
+        Some(ca) => builder.tls_certs_merge(authority_certificates(ca)?),
+        None => builder,
+    };
     Ok(builder
         .default_headers(headers)
         .gzip(true)
