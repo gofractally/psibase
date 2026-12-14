@@ -1694,10 +1694,14 @@ TEST_CASE("x-admin login: a node that listens on TCP starts only with a passkey 
       REQUIRE(error.has_value());
       CHECK(error->find("https://x-admin.psibase.io/ ") != std::string::npos);
    }
-   // On a UNIX socket alone, or with no listener: it starts with nothing
-   CHECK(!f.startListening("", local).has_value());
+   // On a UNIX socket alone it is the same: the socket is nobody's way in,
+   // so such a node would have no admin and no way to make one. (The
+   // fault: a node behind a proxy that comes up with nobody able to enrol
+   // and no word of what to do.) With no listener at all (the tester's
+   // own chain) nobody reaches it, and it starts.
+   refused(f.startListening("", local), "PSIBASE_ADMIN_ENROLL_PASSWORD is not set");
+   refused(f.startListening("fifteen chars..", local), "is too short");
    CHECK(!f.startListening("", "[]").has_value());
-   CHECK(!f.startListening("fifteen chars..", local).has_value());
 
    // A password that can enrol
    CHECK(!f.startListening(password, http).has_value());
@@ -1720,7 +1724,7 @@ TEST_CASE("x-admin login: a node that listens on TCP starts only with a passkey 
       CHECK(!f.state().enrolled);
       CHECK(!f.state().armed);
       refused(f.startListening(password, http), "was already used");
-      CHECK(!f.startListening(password, local).has_value());
+      refused(f.startListening(password, local), "was already used");
       CHECK(!f.startListening("another password, long enough", http).has_value());
       CHECK(f.state().armed);
       table.put(*row);

@@ -1081,7 +1081,9 @@ class Node(API):
         # compiled once, not once per node per test.
         cache_home = env.get('XDG_CACHE_HOME') or os.path.join(os.path.expanduser('~'), '.cache')
         env.setdefault('PSIBASE_NATIVE_AOT_CACHE', os.path.join(cache_home, 'psibase', 'native-aot'))
-        if any(_is_tcp_listener(interface) for interface in self.listen):
+        # (A node that is not a test node does not start without a passkey
+        # or this password, whatever it listens on.)
+        if not self.insecure_test_mode or any(_is_tcp_listener(interface) for interface in self.listen):
             env[ADMIN_ENROLL_VARIABLE] = ADMIN_ENROLL_PASSWORD
         for (k, v) in self.env.items():
             if v is None:
