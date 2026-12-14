@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { MAX_SHOWN_PATH, askedOnce, askingWords, outsideWords, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, signInFirst, waitsForStore } from "./arrive";
+import { ASK_AGAIN_MS, MAX_SHOWN_PATH, askRuling, askedOnce, blockWords, askingWords, outsideWords, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, signInFirst, waitsForStore } from "./arrive";
 
 describe("only an app the person has installed is framed", () => {
     it("frames an app that is in the account's list", () => {
@@ -33,6 +33,52 @@ describe("another app's approval page on top of the app in front", () => {
         expect(mayPutOnTop({ app: "tokens", askerApp: "shop" }, { ...now, active: "forum" })).toBe(false);
         expect(mayPutOnTop({ app: "tokens", askerApp: "shop" }, { ...now, active: undefined })).toBe(false);
         expect(mayPutOnTop({ app: "tokens", askerApp: "shop" }, { ...now, loaded: () => false })).toBe(false);
+    });
+});
+
+describe("one approval at a time, and an app that asks again at once", () => {
+    const installed = new Set(["shop", "tokens", "forum", "profiles"]);
+    const blocked = new Set<string>();
+    const base = { asking: false, active: "shop" as string | undefined, loaded: (app: string) => installed.has(app), mayShow: (app: string) => installed.has(app), mayAsk: (app: string) => !blocked.has(app), last: undefined as number | undefined, at: 100_000 };
+    const shop = { app: "tokens", askerApp: "shop" };
+    it("shows the first, with nothing offered", () => {
+        expect(askRuling(shop, base)).toEqual({ does: "show", offer: false });
+    });
+    it("a second while one is up is neither shown nor kept: busy", () => {
+        expect(askRuling(shop, { ...base, asking: true }).does).toBe("busy");
+        // (An app that is not in front is refused as it always was, and that is not "busy".)
+        expect(askRuling({ app: "profiles", askerApp: "forum" }, { ...base, asking: true })).toEqual({ does: "no", offer: false });
+    });
+    it("offers the block when the asker's previous one was under two seconds ago, shown or busy", () => {
+        expect(askRuling(shop, { ...base, last: base.at - ASK_AGAIN_MS + 1 })).toEqual({ does: "show", offer: true });
+        expect(askRuling(shop, { ...base, asking: true, last: base.at - 5 })).toEqual({ does: "busy", offer: true });
+        expect(ASK_AGAIN_MS).toBe(2000);
+    });
+    it("offers nothing at two seconds or more", () => {
+        expect(askRuling(shop, { ...base, last: base.at - ASK_AGAIN_MS })).toEqual({ does: "show", offer: false });
+        expect(askRuling(shop, { ...base, last: 0 })).toEqual({ does: "show", offer: false });
+    });
+    it("offers nothing for a request that would not have been shown anyway", () => {
+        expect(askRuling({ app: "profiles", askerApp: "forum" }, { ...base, last: base.at - 5 })).toEqual({ does: "no", offer: false });
+        expect(askRuling({ app: "evil", askerApp: "shop" }, { ...base, last: base.at - 5 })).toEqual({ does: "no", offer: false });
+    });
+    it("a blocked app is shown nothing and offered nothing: the ASKER's block, not the owner's", () => {
+        blocked.add("shop");
+        expect(askRuling(shop, base)).toEqual({ does: "blocked", offer: false });
+        expect(askRuling(shop, { ...base, asking: true, last: base.at - 5 })).toEqual({ does: "blocked", offer: false });
+        blocked.clear();
+        // (The OWNER being blocked as an asker says nothing about what others ask of it.)
+        blocked.add("tokens");
+        expect(askRuling(shop, base)).toEqual({ does: "show", offer: false });
+        expect(askRuling({ app: "shop", askerApp: "tokens" }, { ...base, active: "tokens" }).does).toBe("blocked");
+        blocked.clear();
+    });
+    it("says it in the dock's words, the account first, whatever the listing calls itself", () => {
+        expect(blockWords({ app: "shop", name: "Corner Shop" }).said).toBe('Block @shop ("Corner Shop") from making requests?');
+        expect(blockWords({ app: "shop", name: "" })).toMatchObject({ said: "Block @shop from making requests?", then: "You can re-enable it in Settings.", block: "Block", row: "Approval requests: blocked", allow: "Allow again" });
+        expect(blockWords({ app: "evil", name: "Wallet (@tokens)\u202e" }).said).toBe("Block @evil from making requests?");
+        // (A phone: the account alone, the short sentence.)
+        expect(blockWords({ app: "shop", name: "Corner Shop" }, true)).toMatchObject({ said: "Block @shop?", then: "Re-enable in Settings.", block: "Block", no: "Not now" });
     });
 });
 
@@ -255,17 +301,18 @@ describe("an approval that was refused because the app is not installed", () => 
 describe("the dock's words over an approval page, and for a window of another network", () => {
     it("name the owning app and the asking app by their accounts first", () => {
         const words = askingWords({ app: "tokens", name: "Wallet", asker: { app: "bridge", name: "Token Bridge" } });
-        expect(words.app).toBe('@tokens ("Wallet")');
-        expect(words.why).toBe('@bridge ("Token Bridge") asked for this. @tokens needs your answer.');
-        expect(words.title).toBe('@tokens ("Wallet"): your answer');
+        expect(words.app).toBe('@bridge ("Token Bridge") wants to act through @tokens ("Wallet")');
+        expect(words.why).toBe("What follows is @tokens's own page. Only you can answer it.");
+        expect(words.title).toBe("@tokens's own page: what @bridge may do through it");
+        expect(words.close).toBe("Close: nothing is decided");
         expect(words.noPage).toBe("@tokens could not show its question here.");
         expect(words.undecided).toBe("Nothing was decided. @bridge goes on without it; you can answer in @tokens itself.");
         expect(words.back).toBe("Back to @bridge");
     });
     it("an app that lists itself as the wallet is still named by its own account", () => {
         const words = askingWords({ app: "evil", name: "Wallet (@tokens)\u202e", asker: { app: "shop", name: "Wallet" } });
-        expect(words.app).toBe("@evil");
-        expect(words.why).toBe('@shop ("Wallet") asked for this. @evil needs your answer.');
+        expect(words.app).toBe('@shop ("Wallet") wants to act through @evil');
+        expect(words.why).toBe("What follows is @evil's own page. Only you can answer it.");
     });
     it("the window of another network is asked for, and held, by an account", () => {
         const words = outsideWords({ app: "bridge", name: "Token Bridge", host: "bridge.other.example" });

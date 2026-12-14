@@ -102,7 +102,8 @@ const watch = (d) => {
                 if (!text || (!buttons.length && Date.now() - first.at < 4000)) continue;
                 if (!seenSheets.has(url)) {
                     seenSheets.add(url);
-                    const dock = flat(await d.page.locator("#ask-why").innerText({ timeout: 1000 }).catch(() => ""));
+                    // (The window's title bar, the dock's own words: "@<asking app> … wants to act through @<owning app> …".)
+                    const dock = flat(await d.page.locator("#ask-app").innerText({ timeout: 1000 }).catch(() => ""));
                     d.asked.push({ app, where: "a sheet the dock shows over Chat", id: url, dock, text, buttons, deadEnd: buttons.length === 0, during: d.doing ?? "" });
                     await shot(d, `asked-${d.label}-${d.asked.length}-${app}`);
                 }
@@ -304,7 +305,7 @@ try {
     printAsked(N, N.told);
     // (Profiles asks once, later: when Chat first lists the people the account talks to, which is after there is a conversation.)
     for (const d of [A, N]) {
-        const before = d.asked.slice(0, d.atFirstMessage ?? d.asked.length).filter((q) => q.app === "profiles" && q.dock.startsWith("Chat "));
+        const before = d.asked.slice(0, d.atFirstMessage ?? d.asked.length).filter((q) => q.app === "profiles" && /^@chat\b/.test(q.dock));
         say(d.atFirstMessage !== undefined && before.length === 0, `${d.account}: Profiles asked nothing for Chat before the first message was sent`, before.map((q) => q.during).join(" | "));
     }
     say(sheetsOf(N, "contacts").length === 1, `${refuses}: Contacts asked once in the session, after a press that said so`, `${sheetsOf(N, "contacts").length} time(s)`);

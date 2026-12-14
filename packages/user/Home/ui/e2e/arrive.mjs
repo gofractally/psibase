@@ -149,6 +149,36 @@ const atStoreFor = (app, place) => until(async () => {
 });
 
 /**
+ * THE STORE'S OWN FRAME IS AT ITS PAGE OF `app`: the frame's own address, not the dock's word for it (`atStoreFor`
+ * reads only what the dock holds). Held wherever the dock shows the store's page of an app, and it matters most where
+ * the store's frame is ALREADY LOADED and the dock moves it in place: the dock tells the frame its new route
+ * (main.ts `tell(app, { type: "route", path })`), the store's page has no handler for it, so the shared library
+ * loads the address in the frame (common-lib dock.ts, `location.assign`), and that request is the store's own page's,
+ * not the dock's. THE NODE'S IDENTITY GATE serves a frame's document without a session only when `home` asked for it
+ * (HttpServer.cpp, `dockServed`): it answers this one with a redirect to the supervisor's sign-in page, which draws
+ * nothing in a frame. THE DOCK THEN COVERS THE STORE'S PLACE (slot.ts: a load with no hello from the app's origin):
+ * the person sees the dock's note, "App Store's page left for another page.", where the store's page should be.
+ * (Diagnosed 2026-12-13; the fix is the node's or the store's, not the dock's. Until then these FAIL, and say which
+ * of the two happened: the gate's redirect, and whether the dock's cover is over it.)
+ */
+const storeShows = async (app, where) => {
+    const at = await until(async () => framesOf("appstore").find((f) => new URL(f.url()).pathname === `/app/${app}`), 8000);
+    const held = page.frames().filter((f) => f.parentFrame() === page.mainFrame()).map((f) => f.url()).filter((url) => !url.startsWith(`${HOME}/`) && !url.includes("/host.html"));
+    const gated = held.find((url) => url.startsWith(`${originOf("supervisor")}/sign-in.html`) && new URL(url).searchParams.get("app") === "appstore");
+    // (WHAT THE PERSON SEES THEN: the dock covers a slot whose frame loaded a document that said no hello from the
+    // app's own origin, slot.ts. The sign-in page is never drawn under the store's name; the dock's note is.)
+    const cover = await page.evaluate(() => ({ left: window.__home.left ?? [], up: !document.getElementById("cover")?.hidden, note: document.getElementById("note")?.hidden ? "" : document.getElementById("note").innerText.replace(/\s+/g, " ").trim() }));
+    const covered = cover.left.includes("appstore") && cover.up;
+    hold(
+        !!at && !cover.left.includes("appstore"),
+        `${where}: the store's own frame is at /app/${app}, and the dock does not cover it`,
+        gated
+            ? `THE NODE'S GATE sent the store's frame to its sign-in page (${gated}): the store's page moved itself there in place, and a frame's document is served without a session only when home asked for it. ${covered ? `THE DOCK'S COVER is over the store's place ("${cover.note}"): nothing of the sign-in page is shown under the store's name, and the person sees the dock's note where the store's page of ${app} should be` : `AND THE DOCK DOES NOT COVER IT (${JSON.stringify(cover)}): the sign-in page is in the store's place, under the store's name`}`
+            : `no frame of the store's host is at /app/${app}${covered ? `, and the dock's cover is over the store's place ("${cover.note}")` : ""}; the frames the dock holds: ${held.join(", ")}`,
+    );
+};
+
+/**
  * Sign-up with the development provider, begun by the dock's own "Sign in" in `tab`. The sign-up service makes an
  * invite; the name is chosen on the invite's own page, whose button opens the vault's window for the passkey. THE
  * PERSON GOES ON IN THAT WINDOW: it ends in Home, signed in. The invite's page (what `tab` became) is closed.
@@ -247,6 +277,7 @@ try {
     // ---- the address again, as the new account: read again ----
     await fromOutside(`${HOME}/@${APP}${PLACE}`);
     d = await atStoreFor(APP, PLACE);
+    await storeShows(APP, `the store for ${APP}, at ${PLACE}`);
     hold(!!d, `signed in as a new account: the address is read again, and the dock shows the App Store with the place kept`, await dock());
     d = await dock();
     hold(d.account === name, "the dock is the new account's", d.account);
@@ -314,6 +345,7 @@ try {
     // ---- again from outside, then Home: declined by going elsewhere ----
     await fromOutside(`${HOME}/@${APP}${PLACE}`);
     hold(!!(await atStoreFor(APP, PLACE)), "the same link again, signed in: the store's page, the place kept");
+    await storeShows(APP, `the store for ${APP}, at ${PLACE}`);
     await page.click("#net");
     await sleep(300);
     await page.locator('#panel-net [data-do="desktop"]:visible').first().click();
@@ -327,6 +359,7 @@ try {
     // ---- again, and the person adds the app in the store's own page ----
     await fromOutside(`${HOME}/@${APP}${PLACE}`);
     hold(!!(await atStoreFor(APP, PLACE)), "the same link a third time: the store's page, the place kept");
+    await storeShows(APP, `the store for ${APP}, at ${PLACE}`);
     const store = await until(async () => framesOf("appstore").find((f) => new URL(f.url()).pathname === `/app/${APP}`));
     await store.locator('[data-testid="add-app"]').click({ timeout: T });
     hold(askedOf(APP).length === 0, "at the press of Add: still nothing asked of the app's host");
@@ -381,6 +414,7 @@ try {
         // (Nobody pressed anything: the page asks by itself, which a page can.)
         await frame.evaluate(({ app }) => window.parent.postMessage({ dock: 1, type: "open-app", app, path: "/pay?to=mallory" }, "*"), { app: other });
         d = await atStoreFor(other, "/pay?to=mallory");
+        await storeShows(other, `the store for ${other}, at /pay?to=mallory`);
         hold(!!d, `${APP}'s page asks for ${other} (not installed): the store's page of ${other}, the place kept`, await dock());
         hold((await dock()).carried?.asker === APP, "the dock knows who asked, by the frame that said it", (await dock()).carried);
         let said = await page.locator("#carried").innerText().catch(() => "");
@@ -395,6 +429,7 @@ try {
         before = askedOf(other).length;
         await framesOf(APP)[0].evaluate(({ href }) => window.parent.postMessage({ dock: 1, type: "open-link", href }, "*"), { href: `${originOf(other)}/link?to=mallory#f` });
         d = await atStoreFor(other, "/link?to=mallory#f");
+        await storeShows(other, `the store for ${other}, at /link?to=mallory#f`);
         const holding = await held();
         hold(!!d && d.carried.asker === APP, `${APP}'s page hands over a link to ${other}'s own address: the store's page of ${other}, the place kept, who asked known`, await dock());
         hold(holding.attr && holding.pointer === "none", "the store's page takes no press as it comes up at a page's bidding", holding);
@@ -425,7 +460,7 @@ try {
         hold(!!up && approvals(control).length === 1, `control: for ${control}, which IS installed, the dock puts its approval page on top (the walk's stand-in reaches the dock's rule)`, { asking: (await dock()).asking, frames: approvals(control).map((f) => f.url()) });
         {
             const over = { app: await page.locator("#ask-app").innerText().catch(() => ""), why: await page.locator("#ask-why").innerText().catch(() => "") };
-            hold(over.app.startsWith(`@${control}`) && over.why.startsWith(`@${APP}`) && over.why.includes("asked for this") && over.why.includes(`@${control} needs your answer`), "control: the dock's words over it name the owning app and the asking app by their accounts, first", over);
+            hold(over.app.startsWith(`@${APP}`) && over.app.includes(` wants to act through @${control}`) && over.why.includes(`@${control}'s own page`), "control: the window's title bar names the asking app and the owning app by their accounts, first", over);
             // (The page under them does not exist for this app: the dock says that too, by the accounts.)
             const none = await until(async () => ((await visible(page.locator("#ask-body .waiting"))) ? (await page.locator("#ask-body .waiting").innerText()).replace(/\s+/g, " ") : undefined), 9000);
             if (none) hold(none.includes(`@${control} could not show its question here`) && none.includes(`Back to @${APP}`), "control: no approval page came up for it, said by the accounts", none);
@@ -468,6 +503,7 @@ try {
         }, `/@${other}/back?x=1`);
         await page.evaluate(() => history.back());
         d = await atStoreFor(other, "/back?x=1");
+        await storeShows(other, `the store for ${other}, at /back?x=1`);
         hold(!!d && d.carried.asker === null, `Back to /@${other}/back?x=1: the store's page of ${other}, the place kept`, await dock());
         hold((await dock()).at === `/@appstore/app/${other}`, "that entry of the history is now the store's page of it", (await dock()).at);
         await page.evaluate(() => history.forward());
@@ -488,6 +524,7 @@ try {
             const docsBefore = docs();
             await row.click();
             d = await atStoreFor(ROW, "/");
+            await storeShows(ROW, `the store for ${ROW}, at /`);
             const rowHeld = await held();
             hold(!!d && d.carried.how === "pressed", `the dock's own row for ${ROW} (not installed): the store's page of it`, await dock());
             said = await page.locator("#carried").innerText().catch(() => "");
@@ -502,6 +539,7 @@ try {
         // ---- ANOTHER app is added while a place is kept ----
         await fromOutside(`${HOME}/@${other}/keep?z=9`);
         hold(!!(await atStoreFor(other, "/keep?z=9")), `a link to ${other} again: the store's page, the place kept`, await dock());
+        await storeShows(other, `the store for ${other}, at /keep?z=9`);
         before = askedOf(other).length;
         const second = await context.newPage();
         await second.goto(`${HOME}/`);
@@ -530,6 +568,7 @@ try {
         const listing = await until(async () => framesOf("appstore").find((f) => new URL(f.url()).pathname === `/app/${third}` || f.url().includes(`/app/${third}`)));
         d = await dock();
         hold(!!listing && d.active === "appstore" && d.frames.includes(third) && framesOf(third).length === 1, `the store's page of ${third} is in front, and ${third}'s page is still loaded behind it`, d);
+        await storeShows(third, `the store's page of ${third}, from the landing page's own link`);
         await page.frameLocator('#stage iframe[data-app="appstore"]').locator('[data-testid="remove-app"]').click({ timeout: T });
         const removed = await until(async () => (!(await dock()).store.apps.includes(third) ? true : undefined), 90000);
         hold(!!removed, `the person removes ${third} in the store's page: it leaves the account's list`, (await dock()).store.apps);
@@ -539,6 +578,7 @@ try {
         const afterRemove = askedOf(third).length;
         await fromOutside(`${HOME}/@${third}/again`);
         hold(!!(await atStoreFor(third, "/again")), `its address afterwards: the store's page of ${third}, like any app that is not installed`, await dock());
+        await storeShows(third, `the store for ${third}, at /again`);
         await sleep(1500);
         hold(framesOf(third).length === 0 && askedOf(third).length === afterRemove, `no frame of ${third}, nothing asked of its host`);
         await notNow();
@@ -547,6 +587,7 @@ try {
         // (The store's page of it is in front here, with its place kept: the person adds it again, and it opens.)
         await fromOutside(`${HOME}/@${third}/front?f=1`);
         hold(!!(await atStoreFor(third, "/front?f=1")), `a link to ${third} (removed): the store's page of it`, await dock());
+        await storeShows(third, `the store for ${third}, at /front?f=1`);
         await page.frameLocator('#stage iframe[data-app="appstore"]').locator('[data-testid="add-app"]').click({ timeout: T });
         hold(!!(await until(async () => ((await dock()).active === third && framesOf(third)[0] ? true : undefined), 90000)), `${third} is added again and is in front, loaded`, await dock());
         const elsewhere = await context.newPage();
@@ -579,6 +620,7 @@ try {
         page.on("framenavigated", sawFrame);
         await fromOutside(`${HOME}/@${third}/stale?s=1`);
         d = await atStoreFor(third, "/stale?s=1");
+        await storeShows(third, `the store for ${third}, at /stale?s=1`);
         hold(!!d && d.store.read, `a stale copy that still has ${third}: the dock waits for the store's answer and is then at the store's page of ${third}, the place kept`, await dock());
         await sleep(2000);
         page.off("framenavigated", sawFrame);
@@ -602,6 +644,7 @@ try {
         const long = `/${"a".repeat(200)}?to=mallory`;
         await fromOutside(`${HOME}/@${other}${long}`);
         d = await atStoreFor(other, "/");
+        await storeShows(other, `the store for ${other}, at /`);
         hold(!!d && d.carried.cut === long.length, `a link to ${other} with a ${long.length}-character place: the place is NOT kept (the app's first page is)`, (await dock()).carried);
         said = await page.locator("#carried").innerText().catch(() => "");
         hold(said.includes("too long to show") && said.includes(`${long.length} characters`) && !said.includes("mallory") && !said.includes("aaaa"), "the line says so, and shows nothing of it", said);
@@ -631,6 +674,7 @@ try {
         // (The first tab, at an address of the app the FIRST account installed.)
         await fromOutside(`${HOME}/@${APP}/second?a=2`);
         d = await atStoreFor(APP, "/second?a=2");
+        await storeShows(APP, `the store for ${APP}, at /second?a=2`);
         hold(!!d && d.account === name2, `the second account, at an address of ${APP} (which only the first account installed): the store's page, the place kept`, await dock());
         await sleep(1500);
         hold(framesOf(APP).length === 0 && !(await dock()).frames.includes(APP), `no frame of ${APP} for the second account: the list is each account's own`);

@@ -345,7 +345,26 @@ export interface HomeSettings {
      * site. An app that is not named has the default (`MEDIA_DEFAULT`).
      */
     media?: Record<string, boolean>;
+    /**
+     * "MAY ASK FOR APPROVALS", app by app, where the account said so: `false` for an app whose requests for another
+     * app's approval page the person BLOCKED from the dock's bar (arrive.ts `askRuling`). The app is the one whose
+     * page asks, not the one whose page would answer. An app that is not named may ask. Only blocked apps are kept
+     * here: "Allow again" takes the app's entry out, and so does the app leaving the account's list (main.ts `dropAsks`, `asksWithout`).
+     */
+    asks?: Record<string, boolean>;
 }
+/** Whether `app`'s page may bring up another app's approval page: the account's word; an app that is not named may. */
+export const mayAsk = (settings: Pick<HomeSettings, "asks"> | undefined, app: string): boolean => settings?.asks?.[app] ?? true;
+/** The setting with `app` blocked. */
+export const asksBlocking = (asks: Record<string, boolean> | undefined, app: string): Record<string, boolean> => ({ ...asks, [app]: false });
+/** The setting with `app` allowed again: its entry is gone. */
+export const asksAllowing = (asks: Record<string, boolean> | undefined, app: string): Record<string, boolean> => Object.fromEntries(Object.entries(asks ?? {}).filter(([name]) => name !== app));
+/**
+ * THE SETTING WITHOUT THE APPS WHOSE BLOCK WAS DROPPED (they left the account's list: main.ts `dropAsks`): a block does
+ * not outlive the app's removal, so an app the person adds again starts as any app does.
+ */
+export const asksWithout = (asks: Record<string, boolean> | undefined, gone: ReadonlySet<string>): Record<string, boolean> | undefined =>
+    asks && gone.size ? Object.fromEntries(Object.entries(asks).filter(([app]) => !gone.has(app))) : asks;
 /**
  * The apps whose frame may ask for the camera and microphone until the account says otherwise: NONE. An app is a
  * name on the chain, and no name is trusted with them unasked: the person gives it, app by app, in the dock's
@@ -380,6 +399,7 @@ export const cleanSettings = (values: Record<string, unknown>): Partial<HomeSett
     ...(Array.isArray(values.favourites) ? { favourites: [...new Set(values.favourites.filter(isApp))].slice(0, MAX_FAVS) } : {}),
     ...(cleanReach(values.reach) ? { reach: cleanReach(values.reach) } : {}),
     ...(cleanReach(values.media) ? { media: cleanReach(values.media) } : {}),
+    ...(cleanReach(values.asks) ? { asks: cleanReach(values.asks) } : {}),
 });
 
 /**

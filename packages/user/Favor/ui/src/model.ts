@@ -26,6 +26,8 @@ export const PROFILES_AT_ONCE = 50;
 export type Profiles =
     /** Not asked yet, or nothing to ask. */
     | { state: "idle" }
+    /** There are people to show, and Profiles has not been asked on this device: the person may ask ("Show names and pictures"). */
+    | { state: "offer" }
     /** Asked; no answer yet (the person may be deciding). */
     | { state: "asking" }
     | { state: "shown" }
@@ -52,6 +54,17 @@ export type Snapshot = {
     read: number;
 };
 
+/**
+ * WHETHER PROFILES ANSWERED THIS ACCOUNT'S FAVOR ON THIS DEVICE BEFORE. Profiles' plugin puts its own question to
+ * the person the first time another app's plugin asks it for a profile. A QUESTION COMES UP WHEN THE PERSON DOES
+ * SOMETHING THAT NEEDS IT, NOT WHEN A PAGE OPENS: so opening Favor asks Profiles nothing unless it answered here
+ * before (then there is nothing left to ask the person). Until then the people are shown by their account names,
+ * with one line that offers the names and pictures; the press on it is what asks.
+ */
+export type Remembered = { get(user: string): boolean; set(user: string, answered: boolean): void };
+/** Nothing is remembered: every opening waits for the person's press. */
+export const FORGETFUL: Remembered = { get: () => false, set: () => undefined };
+
 const none = <T>(): Listed<T> => ({ rows: [], more: false, end: null, busy: false, failure: "" });
 const endOf = <T>(page: Connection<T>, before: string | null) => page.pageInfo.endCursor ?? page.edges.at(-1)?.cursor ?? before;
 
@@ -68,9 +81,14 @@ export class Model {
     private asked = new Set<string>();
     private waiting: string[] = [];
     private asking = false;
+    /** The person asked for names and pictures on this page ("Show names and pictures", "Ask again"). */
+    private pressed = false;
     private soon: ReturnType<typeof setTimeout> | undefined;
 
-    constructor(private plugin: FavorPlugin) {
+    constructor(
+        private plugin: FavorPlugin,
+        private remembered: Remembered = FORGETFUL,
+    ) {
         this.snapshot = this.blank(this.userOf(plugin.state()));
     }
 
@@ -107,6 +125,7 @@ export class Model {
             this.reading++;
             this.session++;
             this.asking = false;
+            this.pressed = false;
             this.asked.clear();
             this.waiting = [];
             this.tiesEnd = null;
@@ -244,6 +263,18 @@ export class Model {
             this.waiting.push(account);
         }
         if (this.snapshot.profiles.state === "refused") return;
+        // NOTHING IS ASKED OF PROFILES BY A PAGE THAT MERELY OPENED (`Remembered`): the names are offered, not fetched.
+        if (!this.pressed && !(this.snapshot.user && this.remembered.get(this.snapshot.user))) {
+            if (this.waiting.length && this.snapshot.profiles.state === "idle") this.set({ profiles: { state: "offer" } });
+            return;
+        }
+        void this.askProfiles(false);
+    }
+
+    /** The person pressed "Show names and pictures": Profiles is asked now, and may put its question to them. */
+    showProfiles(): void {
+        if (this.snapshot.profiles.state !== "offer") return;
+        this.pressed = true;
         void this.askProfiles(false);
     }
 
@@ -260,6 +291,7 @@ export class Model {
             this.waiting = this.waiting.filter((account) => !batch.includes(account));
             const known = { ...this.snapshot.known };
             for (const person of said) known[person.account] = person;
+            if (this.snapshot.user) this.remembered.set(this.snapshot.user, true);
             this.set({ known, profiles: { state: "shown" } });
             void this.askProfiles(false);
         } catch (error) {
@@ -267,6 +299,8 @@ export class Model {
             this.asking = false;
             // Profiles' no, in its words. The batch stays wanted: "ask again" asks for it.
             const needs = (error as { needs?: { hop?: string } } | null)?.needs;
+            // (Whatever was remembered is over: the next opening asks nothing by itself.)
+            if (this.snapshot.user) this.remembered.set(this.snapshot.user, false);
             this.set({ profiles: { state: "refused", text: why(error), ...(needs?.hop ? { hop: needs.hop } : {}), again } });
         }
     }
@@ -275,6 +309,7 @@ export class Model {
     askProfilesAgain(): void {
         const refused = this.snapshot.profiles;
         if (refused.state !== "refused") return;
+        this.pressed = true;
         // On a page of its own the decision is made at Profiles' own page: the library goes there.
         if (refused.hop && this.plugin.proceed) return this.plugin.proceed({ hop: refused.hop });
         void this.askProfiles(true);

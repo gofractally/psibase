@@ -74,6 +74,52 @@ export const refusedForNotInstalled = (
     now: { asking: boolean; active: string | undefined; loaded: (app: string) => boolean; mayShow: (app: string) => boolean },
 ): boolean => !now.mayShow(asked.app) && mayPutOnTop(asked, { ...now, mayShow: () => true });
 
+/**
+ * AN APP THAT ASKS AGAIN AT ONCE (the owner, 2026-12-13: "approval page should be one at a time, and if a request
+ * comes immediately after the first request (less than 2 seconds) the home can add a small bar... block this app
+ * from making requests, you can re-enable in settings"). The time is a constant of the dock's, not a setting.
+ */
+export const ASK_AGAIN_MS = 2000;
+
+/**
+ * WHAT THE DOCK DOES WITH ONE REQUEST FOR AN APPROVAL (the supervisor's `dock-present`), and whether it offers to
+ * block the app whose page caused it. THE APP IN QUESTION IS ALWAYS THE ASKER (`askerApp`: the app of the page whose
+ * call needs the answer, known from the dock's own frame), never the app whose page would answer it.
+ *
+ *   "blocked"  the account blocked the asker's requests (desk.ts `mayAsk`): answered `undecided`, NOTHING is shown,
+ *              and nothing is offered (the person already said it).
+ *   "show"     the owning app's page goes up in the dock's window (`mayPutOnTop`).
+ *   "busy"     a window is up and this would otherwise have been shown: ONE AT A TIME, so it is neither stacked nor
+ *              kept for later; answered `undecided` at once.
+ *   "no"       refused for any other reason, silently as before (the asker is not in front, or the owner is not installed).
+ *
+ * `offer`: the request was shown or refused as busy, and it came less than `ASK_AGAIN_MS` after the asker's previous
+ * one was put up or ended (decided, closed, or refused as busy). `last`: that time, by the dock's own clock;
+ * undefined: the asker has asked for nothing since this page was loaded.
+ */
+export const askRuling = (
+    asked: { app: string; askerApp: string },
+    now: { asking: boolean; active: string | undefined; loaded: (app: string) => boolean; mayShow: (app: string) => boolean; mayAsk: (app: string) => boolean; last: number | undefined; at: number },
+): { does: "blocked" | "show" | "busy" | "no"; offer: boolean } => {
+    if (!now.mayAsk(asked.askerApp)) return { does: "blocked", offer: false };
+    const does = mayPutOnTop(asked, now) ? "show" : now.asking && mayPutOnTop(asked, { ...now, asking: false }) ? "busy" : "no";
+    return { does, offer: does !== "no" && now.last !== undefined && now.at - now.last < ASK_AGAIN_MS };
+};
+
+/**
+ * THE DOCK'S SMALL BAR that offers to block an app that asked again at once, and the row in Settings that lets it
+ * ask again. The dock's own words, the account first (`namedApp`); nothing the app said is in them.
+ */
+export const blockWords = (asker: { app: string; name: string }, narrow = false): { said: string; then: string; block: string; no: string; row: string; allow: string } => ({
+    // (A phone's bar: the account alone and the short sentence, two lines at most beside the buttons.)
+    said: narrow ? `Block @${asker.app}?` : `Block ${namedApp(asker.app, asker.name)} from making requests?`,
+    then: narrow ? "Re-enable in Settings." : "You can re-enable it in Settings.",
+    block: "Block",
+    no: "Not now",
+    row: "Approval requests: blocked",
+    allow: "Allow again",
+});
+
 /** Where the person was going when the dock took them to the store instead: the dock's own record, never anything a page said. */
 export type Carried = {
     /** The app that is not installed. */
@@ -266,10 +312,17 @@ export const refusedWords = (at: { app: string; name: string; asker: { app: stri
  * every other sentence of the dock's about an app (`namedApp`). The page under them is the owning app's own; a
  * listing's name alone ("Wallet") over it let any listed app that names itself so pass for the wallet.
  */
-export const askingWords = (at: { app: string; name: string; asker: { app: string; name: string } }): { app: string; why: string; title: string; noPage: string; undecided: string; back: string } => ({
-    app: namedApp(at.app, at.name),
-    why: `${namedApp(at.asker.app, at.asker.name)} asked for this. @${at.app} needs your answer.`,
-    title: `${namedApp(at.app, at.name)}: your answer`,
+export const askingWords = (
+    at: { app: string; name: string; asker: { app: string; name: string } },
+): { app: string; why: string; title: string; noPage: string; undecided: string; back: string; close: string } => ({
+    // THE TITLE BAR OF THE WINDOW: A GRANT, WHO WANTS IT AND THROUGH WHOM. The asking app wants to act through the
+    // owning app's plugin, and the owning app's own page, under the bar, is where the person says yes or no. Both
+    // names are the dock's own knowledge (the supervisor's `dock-present` names the owner; the channel it came on
+    // is the asking app's): nothing the framed page says is in the bar.
+    app: `${namedApp(at.asker.app, at.asker.name)} wants to act through ${namedApp(at.app, at.name)}`,
+    why: `What follows is @${at.app}'s own page. Only you can answer it.`,
+    title: `@${at.app}'s own page: what @${at.asker.app} may do through it`,
+    close: "Close: nothing is decided",
     noPage: `@${at.app} could not show its question here.`,
     undecided: `Nothing was decided. @${at.asker.app} goes on without it; you can answer in @${at.app} itself.`,
     back: `Back to @${at.asker.app}`,

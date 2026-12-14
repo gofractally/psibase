@@ -14,7 +14,8 @@ const dock = { framed: true, open: () => undefined, onRoute: () => undefined };
 const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
 
 const drawn = async (plugin: FakePlugin, path = "/", ownTab = false) => {
-    const model = new Model(plugin);
+    // (As on a device where Profiles answered this account's Favor before: the names are read on opening.)
+    const model = new Model(plugin, { get: () => true, set: () => undefined });
     const stop = model.start();
     await settle();
     (globalThis as { window?: unknown }).window = { location: { pathname: path, hash: "", origin: "http://favor.test" } };

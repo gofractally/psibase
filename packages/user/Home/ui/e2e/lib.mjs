@@ -73,8 +73,49 @@ const following = (first) => {
 };
 
 /** One visitor: a browser profile, one page, the passkeys of one device, and everything the page and its frames said. */
+/**
+ * WHAT THE DOCK SAYS TO A FRAME, KEPT IN THE FRAME FOR THE WALK, and what a page must answer, spoken by hand.
+ * In every framed document of a context (`window.__dockSaid`): each `word`, `keys-open` and `refused` its parent
+ * posted to it. A document of an origin the dock did not post for is handed nothing by the browser, and its list
+ * stays empty: that is how a walk holds that a word never arrived.
+ *
+ *   - LIB_WORD_SHIM=1: `keys-open` is answered with `keys-ready` and the same word, as "Account & keys" answers
+ *     it (Home's slot.ts); a supervisor's page from before that does not, and this stands in for it. And every
+ *     framed page also does what the page library is to do (common-lib dock.ts, on its own
+ *     branch): asks for the word as it starts (`ask-word`), and says ONE hello with the first word it is given and
+ *     its own path. WITHOUT IT (the default) an app page built against the library of today brings no word back
+ *     and STAYS COVERED: the walk is then red at the first real app, for want of the library and nothing else.
+ *     With it the walk shows everything else holds. (With the real library in the pages both speak; the dock
+ *     takes the same word twice as once.)
+ *   - `walk.keys.mute` (session storage, set by a walk): no stand-in answers; the walk speaks by hand. And never
+ *     at `/page/mute…`, a test page that says only what its walk tells it to.
+ *
+ * Nothing of this is in the dock or in any package: it is put into the browser's pages by the walk.
+ */
+export const SHIM = process.env.LIB_WORD_SHIM === "1";
+export const dockEars = (context) =>
+    context.addInitScript((shim) => {
+        if (window.top === window) return;
+        window.__dockSaid = [];
+        const muted = () => sessionStorage.getItem("walk.keys.mute") === "1" || window.location.pathname.startsWith("/page/mute");
+        let greeted = false;
+        window.addEventListener("message", (e) => {
+            const m = e.data;
+            if (e.source !== window.parent || !m || m.dock !== 1) return;
+            if (m.type === "word" || m.type === "keys-open" || m.type === "refused") window.__dockSaid.push(m);
+            // (Only a page: what a host answers a refusal with, an error's text, has no library and says nothing.)
+            if (m.type === "word" && shim && !greeted && !muted() && document.contentType === "text/html" && document.scripts.length > 0) {
+                greeted = true;
+                window.parent.postMessage({ dock: 1, type: "hello", word: m.word, path: `${window.location.pathname}${window.location.search}${window.location.hash}` }, e.origin);
+            }
+            if (shim && m.type === "keys-open" && !muted()) window.parent.postMessage({ dock: 1, type: "keys-ready", word: m.word }, e.origin);
+        });
+        if (shim) window.parent.postMessage({ dock: 1, type: "ask-word" }, "*");
+    }, SHIM);
+
 export const person = async (viewport = { width: 1280, height: 900 }) => {
     const context = await browser.newContext({ viewport });
+    await dockEars(context);
     const first = await context.newPage();
     const p = { context, log: [], navigations: [] };
     Object.assign(p, await equip(p, first));

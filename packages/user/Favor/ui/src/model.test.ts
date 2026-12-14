@@ -6,6 +6,17 @@ import { test } from "node:test";
 import { Model } from "./model";
 import { FakePlugin, entry, settle, tie } from "./test/fake-plugin";
 
+/** A device where Profiles answered this account's Favor before, and what it is told to remember since. */
+const answeredBefore = () => {
+    const said: boolean[] = [];
+    return { get: () => true, set: (_user: string, answered: boolean) => void said.push(answered), said };
+};
+/** A device that remembers what it is told, from nothing. */
+const device = () => {
+    const kept = new Map<string, boolean>();
+    return { get: (user: string) => kept.get(user) === true, set: (user: string, answered: boolean) => void kept.set(user, answered), kept };
+};
+
 const invited = () => {
     const plugin = new FakePlugin();
     plugin.ties = [tie("inviter", "PSI", { shown_to_you: "200", they_extend: "200", can_flow_to_them: "200" })];
@@ -33,7 +44,7 @@ test("it opens on every tie in every denomination, with one reading each", async
 test("people are shown before Profiles answers; one batched call fills the names in", async () => {
     const plugin = invited();
     plugin.profilesDoes = "hold";
-    const model = new Model(plugin);
+    const model = new Model(plugin, answeredBefore());
     const stop = model.start();
     await settle();
     // The question is out and nobody has decided: the people are there all the same.
@@ -52,10 +63,65 @@ test("people are shown before Profiles answers; one batched call fills the names
     stop();
 });
 
+test("OPENING ASKS PROFILES NOTHING on a device where it never answered: the names are offered, and the person's press is what asks", async () => {
+    const plugin = invited();
+    const here = device();
+    const model = new Model(plugin, here);
+    const stop = model.start();
+    await settle();
+    // The people are there, by account; nothing went to Profiles (whose plugin would put its question to the person).
+    assert.equal(model.get().ties!.length, 1);
+    assert.equal(plugin.count("profiles"), 0);
+    assert.equal(model.get().profiles.state, "offer");
+    // Readings nobody asked for (events) ask nothing either.
+    for (let i = 0; i < 3; i++) {
+        plugin.emitChanged();
+        await settle();
+    }
+    assert.equal(plugin.count("profiles"), 0);
+    // The press: one call, the names come, and the device remembers.
+    model.showProfiles();
+    await settle();
+    assert.equal(plugin.count("profiles"), 1);
+    assert.equal(model.get().known.inviter.display_name, "Ina Viter");
+    assert.equal(here.kept.get("newcomer"), true);
+    stop();
+    // The next opening on this device reads them at once: there is nothing left to ask the person.
+    const next = new FakePlugin();
+    next.ties = plugin.ties;
+    next.people = plugin.people;
+    const again = new Model(next, here);
+    const stopAgain = again.start();
+    await settle();
+    assert.equal(next.count("profiles"), 1);
+    assert.equal(again.get().profiles.state, "shown");
+    stopAgain();
+});
+
+test("a no forgets what the device remembered: the opening after it asks nothing by itself", async () => {
+    const plugin = invited();
+    plugin.profilesDoes = "refuse";
+    const here = device();
+    here.kept.set("newcomer", true);
+    const model = new Model(plugin, here);
+    const stop = model.start();
+    await settle();
+    assert.equal(model.get().profiles.state, "refused");
+    assert.equal(here.kept.get("newcomer"), false);
+    stop();
+    const next = invited();
+    const again = new Model(next, here);
+    const stopAgain = again.start();
+    await settle();
+    assert.equal(next.count("profiles"), 0);
+    assert.equal(again.get().profiles.state, "offer");
+    stopAgain();
+});
+
 test("where Profiles says no: plain names, one line, nothing asked again by itself", async () => {
     const plugin = invited();
     plugin.profilesDoes = "refuse";
-    const model = new Model(plugin);
+    const model = new Model(plugin, answeredBefore());
     const stop = model.start();
     await settle();
     const refused = model.get().profiles;
@@ -80,7 +146,7 @@ test("where Profiles says no: plain names, one line, nothing asked again by itse
 test("asked again and refused again, the line says so", async () => {
     const plugin = invited();
     plugin.profilesDoes = "refuse";
-    const model = new Model(plugin);
+    const model = new Model(plugin, answeredBefore());
     const stop = model.start();
     await settle();
     model.askProfilesAgain();
@@ -93,7 +159,7 @@ test("asked again and refused again, the line says so", async () => {
 test("more than fifty people are asked about fifty at a time, one call after another", async () => {
     const plugin = new FakePlugin();
     plugin.ties = Array.from({ length: 120 }, (_, i) => tie(`p${String(i).padStart(3, "0")}`, "PSI", { you_extend: "1" }));
-    const model = new Model(plugin);
+    const model = new Model(plugin, answeredBefore());
     const stop = model.start();
     await settle();
     assert.equal(model.get().ties!.length, 120);
