@@ -217,7 +217,7 @@ fn installed(chain: &Chain) -> PackageList {
 }
 
 /// One transaction of these actions, in a block of its own.
-fn send(chain: &Chain, actions: Vec<Action>) {
+pub(super) fn send(chain: &Chain, actions: Vec<Action>) {
     let mut trx = Transaction {
         tapos: Default::default(),
         actions,
@@ -236,13 +236,13 @@ fn send(chain: &Chain, actions: Vec<Action>) {
 }
 
 /// The transactions of an install, as `psibase install` builds them.
-struct Install {
+pub(super) struct Install {
     /// The uploads: chunks (and the staged code), in any order.
-    uploads: Vec<Vec<Action>>,
+    pub(super) uploads: Vec<Vec<Action>>,
     /// The file trees and folders, in order.
-    structure: Vec<Vec<Action>>,
+    pub(super) structure: Vec<Vec<Action>>,
     /// The transactions that install the package.
-    main: Vec<Vec<Action>>,
+    pub(super) main: Vec<Vec<Action>>,
     manifest: PackageManifest,
     chunks_sent: usize,
 }
@@ -252,6 +252,18 @@ fn plan(
     package: &mut PackagedService<Cursor<Vec<u8>>>,
     old: Option<&PackageManifest>,
     id: u64,
+) -> Install {
+    plan_with(chain, package, old, id, SchemaMap::new())
+}
+
+/// `schemas`: those of the services of OTHER packages that this one's
+/// scripts send actions to (`psibase install` asks the chain for them).
+pub(super) fn plan_with(
+    chain: &Chain,
+    package: &mut PackagedService<Cursor<Vec<u8>>>,
+    old: Option<&PackageManifest>,
+    id: u64,
+    mut schemas: SchemaMap,
 ) -> Install {
     const LIMIT: usize = 1024 * 1024;
     let sender = producers::ROOT;
@@ -271,7 +283,6 @@ fn plan(
         package.meta().clone(),
         PackageOrigin::Installed { owner: sender },
     );
-    let mut schemas = SchemaMap::new();
     package.get_all_schemas(&mut schemas);
     let mut uploader = StagedUpload::new(id, sender);
     let groups = psibase::package_actions(

@@ -1,0 +1,200 @@
+//! On a simulated chain: THE STORE OF A CHAIN NOBODY TOUCHED. Each of the
+//! network's apps keeps its store listing in its own package, carried into
+//! its site, and is listed by a package's scripts (`appstore.listIfReady`,
+//! packages/user/AppStore/STORE.md): by the postboot at a boot, which
+//! stores every site after every postinstall; by the postinstall at an
+//! install on a running chain, which names the site first and runs no
+//! postboot. Nothing lists an app by hand.
+//!
+//! These are here, beside the install of a site kept in Files
+//! (`install.rs`), because that is what a listing waits for; the store is
+//! asked through its own query, as a page asks it.
+
+use super::install::{plan_with, send};
+use super::*;
+use psibase::{
+    create_boot_transactions, EssentialServices, PackageRegistry, PackagedService, SchemaMap,
+    SignedTransaction, TimePointSec,
+};
+use std::io::Cursor;
+
+/// What the store lists: each app's account and the name on its card, by
+/// account. Asked of the store's own query, by nobody in particular.
+fn store(chain: &Chain) -> Vec<(String, String)> {
+    let answer: serde_json::Value = chain
+        .graphql(
+            account!("appstore"),
+            "query { apps(first: 48) { edges { node { account name } } hasNextPage } }",
+        )
+        .unwrap();
+    assert!(answer.get("errors").is_none(), "{answer}");
+    assert_eq!(answer["data"]["apps"]["hasNextPage"], false, "{answer}");
+    let mut listed: Vec<(String, String)> = answer["data"]["apps"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| {
+            (
+                edge["node"]["account"].as_str().unwrap().to_string(),
+                edge["node"]["name"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    listed.sort();
+    listed
+}
+
+fn cards(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    let mut cards: Vec<(String, String)> = pairs
+        .iter()
+        .map(|(account, name)| (account.to_string(), name.to_string()))
+        .collect();
+    cards.sort();
+    cards
+}
+
+/// The apps of the production set whose packages carry a listing, each
+/// under the name the dock gives it (rust/psibase_client_plugin/apps.txt:
+/// `ipfs` is "Files", `tokens` is "Wallet"). `tokens`, `ipfs`, `vserver`
+/// and `symbol` are listed by the AppStore package's scripts, sent as
+/// those accounts: their packages cannot name the store (STORE.md).
+/// Not `profiles`: its pages are kept in `sites`, and the store lists an
+/// app with a site in Files.
+const PRODUCTION: [(&str, &str); 9] = [
+    ("appstore", "App Store"),
+    ("cli", "Terminal"),
+    ("contacts", "Contacts"),
+    ("favor", "Favor"),
+    ("invite", "Invite"),
+    ("ipfs", "Files"),
+    ("symbol", "Symbols"),
+    ("tokens", "Wallet"),
+    ("vserver", "Resources"),
+];
+
+/// A chain booted with `set` AS A NODE BOOTS ONE: every package's site
+/// stored after every postinstall, then the postboot scripts
+/// (`create_boot_transactions` with the sites). The chain a test is handed
+/// is not booted so: its own set is booted with almost no site, and what a
+/// test asks for beyond that set is installed, with no postboot.
+///
+/// AuthAny is added to the set: the boot here is the test chain's, with no
+/// key for its producer, whose account is then on `auth-any`; the
+/// production set does not have that package (and a node gives a key).
+fn booted(set: &str) -> Chain {
+    let chain = Chain::new();
+    let essential = EssentialServices::with_key(&None);
+    let names = [set.to_string(), "AuthAny".to_string()];
+    let mut packages = ready(Chain::test_registry().resolve(&names, false, &essential)).unwrap();
+    let (boot, rest) = create_boot_transactions(
+        &None,
+        &None,
+        psibase::tester::PRODUCER_ACCOUNT,
+        true,
+        TimePointSec::from_ticks(120),
+        &mut packages[..],
+        &essential,
+        4,
+    )
+    .unwrap();
+    let push = |transaction: &SignedTransaction| {
+        if let Some(error) = chain.push(transaction).error_text() {
+            panic!("a transaction of the boot failed: {error}");
+        }
+    };
+    boot.iter().for_each(push);
+    chain.start_block();
+    for (_, group, _) in &rest {
+        for transaction in group {
+            push(transaction);
+            chain.start_block();
+        }
+    }
+    chain.start_block();
+    chain
+}
+
+/// What a future that waits for nothing gives (reading packages from a
+/// directory does not wait).
+fn ready<T>(future: impl std::future::Future<Output = T>) -> T {
+    let mut future = std::pin::pin!(future);
+    match future
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+    {
+        std::task::Poll::Ready(value) => value,
+        std::task::Poll::Pending => panic!("reading the packages waited for something"),
+    }
+}
+
+// FAULT: a package that names `listIfReady` in its postinstall only. At a
+// boot every postinstall runs before any site is stored and answers false,
+// so that app is missing here. Also: a package that never lists; a listing
+// under a name the dock does not use; a script that stops the boot.
+#[test]
+fn a_chain_booted_with_the_production_set_has_its_apps_in_the_store() {
+    assert_eq!(store(&booted("ProdDefault")), cards(&PRODUCTION));
+}
+
+#[test]
+fn a_chain_booted_with_the_development_set_has_its_apps_in_the_store() {
+    let mut development = PRODUCTION.to_vec();
+    development.push(("exchange", "Exchange"));
+    assert_eq!(store(&booted("DevDefault")), cards(&development));
+}
+
+/// A package of the build, as its file.
+fn package_file(name: &str) -> PackagedService<Cursor<Vec<u8>>> {
+    let mut dirs: Vec<String> = std::env::var("CARGO_PSIBASE_PACKAGE_PATH")
+        .map(|paths| paths.split(':').map(str::to_string).collect())
+        .unwrap_or_default();
+    if let Ok(data) = std::env::var("PSIBASE_DATADIR") {
+        dirs.push(format!("{data}/packages"));
+    }
+    for dir in dirs {
+        // (The test runner names its packages by their index file.)
+        let dir = match dir.rsplit_once('/') {
+            Some((parent, file)) if file.ends_with(".json") => parent.to_string(),
+            _ => dir,
+        };
+        if let Ok(bytes) = std::fs::read(format!("{dir}/{name}.psi")) {
+            return PackagedService::new(Cursor::new(bytes)).unwrap();
+        }
+    }
+    panic!("{name}.psi is in no package directory");
+}
+
+// FAULT: a package that names `listIfReady` in its postboot only. An
+// install on a running chain runs no postboot, so the app would be
+// installed and never listed. Also: a postinstall that is sent before the
+// site is named, where `listIfReady` answers false.
+//
+// The chain is booted WITHOUT Contacts; the package of the build is then
+// installed with the actions `psibase install` sends.
+#[psibase::test_case(packages("AppStore", "Packages", "SetCode", "AuthDelegate"))]
+fn an_app_installed_on_a_running_chain_is_listed_by_its_postinstall(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    // Nothing is listed: on a test chain the apps of its own set have no
+    // site stored, and the store's package was installed with its scripts
+    // sent before its site was named (not as `psibase install` does it).
+    assert_eq!(store(&chain), cards(&[]));
+
+    let mut contacts = package_file("Contacts");
+    // (`psibase install` asks the chain for the schema of a service of
+    // another package that a script sends to: here, the store's.)
+    let mut schemas = SchemaMap::new();
+    package_file("AppStore").get_all_schemas(&mut schemas);
+    let install = plan_with(&chain, &mut contacts, None, 1, schemas);
+    for actions in install
+        .uploads
+        .into_iter()
+        .chain(install.structure)
+        .chain(install.main)
+    {
+        send(&chain, actions);
+    }
+
+    assert_eq!(store(&chain), cards(&[("contacts", "Contacts")]));
+    Ok(())
+}
