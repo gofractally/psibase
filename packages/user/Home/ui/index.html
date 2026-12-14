@@ -40,6 +40,12 @@
             </div>
             <span class="slash" aria-hidden="true">/</span>
             <div id="here"></div>
+            <!--
+                THE LEVEL'S ONE OFFER (src/pwa.ts; README, decisions 38 and 39): in a tab of a browser only, at the
+                bar's centre on a wide window. It is the dock's own knowledge (how this device reaches the network),
+                and no app's. It opens the dock's sheet "Improve your experience".
+            -->
+            <button id="up" class="btn" type="button" data-pwa="improve" aria-haspopup="dialog" aria-label="Improve your experience" title="Improve your experience" hidden></button>
             <span class="grow"></span>
             <div class="r">
                 <!-- While a window of another network is open for an app: said here, never over an app's page. -->
@@ -68,8 +74,6 @@
             <section id="desktop" hidden>
                 <h1 id="hello"></h1>
                 <p id="lead"></p>
-                <!-- THE INVITATION TO INSTALL (pwa.ts): only where the browser can, never in the installed app. -->
-                <section id="pwa-card" aria-labelledby="pwa-card-head" hidden></section>
                 <label id="find-row" hidden>
                     <span aria-hidden="true">⌕</span>
                     <input id="find" type="search" placeholder="Search apps" aria-label="Search apps" autocomplete="off" spellcheck="false" />

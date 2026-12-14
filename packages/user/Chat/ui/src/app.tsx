@@ -58,6 +58,29 @@ const behindOf = (state: ClientPluginState): string =>
           ? `What is shown is not being kept current: ${state.reason}.`
           : "";
 
+/**
+ * WHO KNOCKED, for an account that has no chat key yet: "X wants to write to you" and nothing else, because that
+ * is all a knock says (nothing can be sealed to an account without a key, so nothing was sent but this).
+ */
+const Knocks = ({ plugin }: { plugin: ChatPlugin }) => {
+    const [from, setFrom] = useState<string[]>([]);
+    useEffect(() => {
+        const read = () => void plugin.call("knocks", {}).then(setFrom, () => undefined);
+        read();
+        return plugin.on("knock", read);
+    }, [plugin]);
+    if (from.length === 0) return null;
+    return (
+        <aside className="knocks" role="status" data-knocks={from.join(" ")}>
+            {from.map((account) => (
+                <p key={account}>
+                    <strong>{account}</strong> wants to write to you. Set up Chat on this device to read it.
+                </p>
+            ))}
+        </aside>
+    );
+};
+
 export const App = ({ plugin, rtc, router, seeds, ownTab, onSignIn, onProceed }: AppProps) => {
     const [state, setState] = useState<ClientPluginState>(() => plugin.state());
     useEffect(() => plugin.onState(setState), [plugin]);
@@ -113,6 +136,9 @@ export const App = ({ plugin, rtc, router, seeds, ownTab, onSignIn, onProceed }:
     if (user === undefined || !found) return <Starting />;
     if (found.kind !== "ready")
         return (
+            <>
+                {/* (Nobody signed in: the plugin is asked nothing.) */}
+                {found.kind !== "signed-out" && <Knocks plugin={plugin} />}
             <Gate
                 identity={found}
                 user={user}
@@ -138,6 +164,7 @@ export const App = ({ plugin, rtc, router, seeds, ownTab, onSignIn, onProceed }:
                     });
                 }}
             />
+            </>
         );
     return (
         // (Everything below is drawn again from nothing for another account or session: what was read is void.)

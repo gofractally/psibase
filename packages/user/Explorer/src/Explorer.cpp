@@ -3,6 +3,7 @@
 #include <psibase/dispatch.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psibase/serveGraphQL.hpp>
+#include <psibase/serveSite.hpp>
 #include <psio/to_hex.hpp>
 #include <services/system/HttpServer.hpp>
 #include <services/system/Db.hpp>
@@ -531,7 +532,10 @@ namespace SystemService
       psibase::check(psibase::getSender() == HttpServer::service, "Wrong sender");
       if (auto result = psibase::serveGraphQL(request, Query{}, queryLimits))
          return result;
-      return std::nullopt;
+      // The pages: the folder `site` of this account's files in the file
+      // store. Served here, and not left to the http service, because the
+      // page is single-page (`_spa`): its routes are this app's.
+      return psibase::serveSite(request, "site");
    }
 }  // namespace SystemService
 

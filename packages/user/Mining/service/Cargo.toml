@@ -9,11 +9,25 @@ publish.workspace = true
 [package.metadata.psibase]
 server = "r-mining"
 # The site: the page (../ui/dist), and the client plugin with the page's
-# miner (`/client-plugin.wasm`, `/miner.wasm`), which the build puts in
-# ../client-plugin/dist.
+# miner (`/client/client-plugin.wasm`, `/miner.wasm`), which the build puts
+# in ../client-plugin/dist. It is kept in Files: the folder `site` of this
+# account's files in `ipfs`, which the query service serves (`serve_site`).
+# An app whose site is in Sites cannot be listed in the app store, and the
+# store's list is what puts an app in the dock (Home's README, decision
+# 36): on a chain made from head Mining had no row there
+# (gofractally/psibase#2514).
+site-store = "files"
 data = [
     { src = "../ui/dist", dst = "/" },
     { src = "../client-plugin/dist", dst = "/" },
+    # The site's content policy, a file of the folder (Ipfs/SITES.md):
+    # `_csp`. The page's background threads load `/miner.wasm`:
+    # `script-src` allows compiling WebAssembly ('wasm-unsafe-eval'), and
+    # `worker-src` this site's own worker file. The pages may hold the key
+    # vault's frame and be held by the home dock, as the other apps' pages.
+    # Every other line is the default policy, word for word: a policy is
+    # set whole.
+    { src = "../site-settings", dst = "/" },
 ]
 postinstall = [
     # THE QUERIES ARE ANSWERED WITH NO SESSION: the pool-facing program
@@ -21,12 +35,6 @@ postinstall = [
     # they answer is in the service's public actions and events. So this
     # account's host is public (as relay's).
     { sender = "mining", service = "http", method = "setPublic", data = { isPublic = true } },
-    # The page's background threads load `/miner.wasm`: `script-src` allows
-    # compiling WebAssembly ('wasm-unsafe-eval'), and `worker-src` this
-    # site's own worker file. The pages may hold the key vault's frame and
-    # be held by the home dock, as the other apps' pages. Every other line
-    # is the default policy (Sites), word for word: a policy is set whole.
-    { sender = "mining", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self' 'wasm-unsafe-eval';worker-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ tokens.{{root}}/icon/ branding.{{root}};font-src 'self';connect-src 'self' profiles.{{root}} tokens.{{root}};frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'self';object-src 'none';" } },
 ]
 
 [dependencies]

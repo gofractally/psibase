@@ -7,7 +7,8 @@
 import { CornerUpLeft, Paperclip, SendHorizontal, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { useChat } from "@/hooks/use-chat";
+import { MessageField } from "@/components/fields";
+import { useChat, useEvent } from "@/hooks/use-chat";
 import { CAP_WORDS, OFFLINE_CAP, type Picked, TEXT_CAP, refusal } from "@/lib/attachments";
 import { sizeOf } from "@/lib/format";
 import { type Hex, type MessageLine, toHex, why } from "@/plugin";
@@ -43,10 +44,16 @@ export const Composer = ({
 
     // THE DRAFT: given to the plugin once after a burst of keys, and at once when the conversation is left.
     const unsaved = useRef<{ text: string; timer: ReturnType<typeof setTimeout> } | null>(null);
+    /** The draft as the plugin has it, as far as this composer knows: what it last gave, or was last given. */
+    const had = useRef(draft);
+    /** Counts every key and every draft given: an answer to a question asked before one of them is out of date. */
+    const edits = useRef(0);
     const saveDraft = useCallback(
         (now: string) => {
             if (unsaved.current) clearTimeout(unsaved.current.timer);
             unsaved.current = null;
+            edits.current++;
+            had.current = now;
             void plugin.call("set_draft", { conv, text: now }).catch(() => undefined);
         },
         [plugin, conv],
@@ -67,7 +74,26 @@ export const Composer = ({
         [saveDraft, stopTyping],
     );
 
+    // THE DRAFT ANOTHER DEVICE OF THE ACCOUNT WROTE: when the plugin says the conversation changed, its draft is
+    // read, and taken where it is another one than this composer last gave or was given, UNLESS something was
+    // typed here meanwhile (a key since the question was asked, or text the plugin has not got): what is being
+    // written is never replaced.
+    useEvent(plugin, "changed", (said) => {
+        if (said.conv !== conv || unsaved.current) return;
+        const asked = edits.current;
+        void plugin
+            .call("conversation", { conv })
+            .then((info) => {
+                if (edits.current !== asked || unsaved.current || info.draft === had.current) return;
+                const mine = had.current;
+                had.current = info.draft;
+                setText((now) => (now === mine ? info.draft : now));
+            })
+            .catch(() => undefined);
+    });
+
     const typed = (now: string) => {
+        edits.current++;
         setText(now);
         if (unsaved.current) clearTimeout(unsaved.current.timer);
         unsaved.current = { text: now, timer: setTimeout(() => saveDraft(now), DRAFT_MS) };
@@ -157,11 +183,10 @@ export const Composer = ({
                 <button type="button" className="icon-btn" aria-label="Attach a picture or a file" title={CAP_WORDS} onClick={() => files.current?.click()}>
                     <Paperclip aria-hidden />
                 </button>
-                <textarea
+                <MessageField
                     ref={input}
                     data-testid="composer-text"
-                    aria-label="Message"
-                    placeholder="Message"
+                    words="Message"
                     rows={1}
                     maxLength={TEXT_CAP}
                     value={text}

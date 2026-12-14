@@ -1,14 +1,17 @@
 // THE DOCK AS AN INSTALLED APP (README, "Installed as an app"). The dock is
 // the one thing of a network a person installs: `home.<network>` is one
 // origin, and it frames every app. This file is everything the dock does
-// for that, and main.ts calls it in four places (`pwa.seen`, `pwa.rows`
+// for that, and main.ts calls it in three places (`pwa.seen`, `pwa.rows`
 // twice, `pwa.onChange`).
 //
 //   - the service worker (sw.ts): registered here, and WHEN A NEW BUILD
 //     TAKES OVER is decided here ("a new build", below);
-//   - the install: the browser's own question where it has one, the steps
-//     where it has none (an iPhone, Safari on a Mac), a row in Settings, and
-//     THE INVITATION on the landing page (README, decision 38);
+//   - THE LEVEL and its one offer (README, decisions 38 and 39): in a tab
+//     of a browser, a quiet item at the top centre of the bar (a wide
+//     window) or the first row of the network's panel (a narrow one), which
+//     opens THE SHEET "Improve your experience": the installed app with how
+//     to install it on this browser and device (how.ts), and the desktop
+//     app with its modes; and a row in Settings that shows the same how-to;
 //   - no network: the shell opens from what the worker kept and SAYS SO;
 //   - the look of an app: the colour around the window follows the scheme,
 //     the installed app starts where it was put away, nothing is pulled to
@@ -16,15 +19,17 @@
 //   - `keepStorage()`: THE ONE PLACE that asks the browser to keep what
 //     this origin stores (`navigator.storage.persist()`).
 //
-// NOTHING HERE IS AN ACCOUNT'S. What is kept is the device's: when "Not now"
-// was pressed on the invitation, the network's name, and the dock's own address when the app
-// was put away (forgotten when the account signs out).
+// NOTHING HERE IS AN ACCOUNT'S. What is kept is the device's: the network's
+// name, and the dock's own address when the app was put away (forgotten
+// when the account signs out).
 import { account, preferences } from "@psibase/common-lib/account";
 
-import { type Glyph, type Kept, type Level, type Way, LAST_KEY, PWA_KEY, SESSION_KEY, WAYS_PAGE, cardDue, lastOf, levelOf, levelRow, pitchOf, readKept, resumeAt, stepsOf, takesOverNow, wayOf } from "./pwa-core";
+import { brand } from "./brand";
+import { downloadBlock, downloads } from "./downloads";
+import { deviceNow, howTo, installing, shellKept, standalone } from "./how";
+import { type Level, IMPROVE, LAST_KEY, PWA_NOTE, SESSION_KEY, WAYS_BUILD, canInstall, fitBar, improveAt, installTitle, installedGains, keepsOf, lastOf, levelOf, onComputer, resumeAt, sheetStays, takesOverNow } from "./pwa-core";
 import "./pwa.css";
-
-type InstallQuestion = Event & { prompt(): Promise<unknown>; userChoice: Promise<{ outcome: "accepted" | "dismissed" }> };
+import { APP, MODES, NOT_BUILT, hereOf, networkOf, say } from "./ways-core";
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, ...kids: (Node | string)[]) => {
     const made = document.createElement(tag);
@@ -51,9 +56,6 @@ const store = {
 };
 
 const startedAt = Date.now();
-const media = (query: string) => (typeof matchMedia === "function" ? matchMedia(query) : undefined);
-/** Whether this is the installed app: a window of its own (Chromium, Safari's "Add to Dock"), or an iPhone's Home Screen app. */
-const standalone = () => !!media("(display-mode: standalone)")?.matches || !!media("(display-mode: window-controls-overlay)")?.matches || (navigator as { standalone?: boolean }).standalone === true;
 
 // ---------------------------------------------------------------------
 // THE INSTALLED APP STARTS WHERE IT WAS PUT AWAY. Done before the dock reads
@@ -79,12 +81,12 @@ window.addEventListener("pagehide", putAway);
 let at: { who: string | null; active: string | undefined; network: string } = { who: null, active: undefined, network: location.hostname.slice(location.hostname.indexOf(".") + 1) };
 const listeners = new Set<() => void>();
 const changed = () => {
-    drawCard();
+    drawOffer();
     drawOffline();
     for (const fn of listeners) fn();
 };
 /** Something of the dock's own is open or asked: nothing of this file's comes up over it. */
-const busy = () => !!document.body.dataset.panel || document.getElementById("ask")?.hidden === false || document.body.dataset.device === "apart";
+const busy = () => !!document.body.dataset.panel || document.getElementById("ask")?.hidden === false || document.body.dataset.device === "apart" || !!sheet?.open;
 
 // ---------------------------------------------------------------------
 // KEEPING WHAT IS STORED. One call, here, for the dock's origin: after
@@ -119,32 +121,34 @@ void navigator.storage?.persisted?.().then(
 );
 
 // ---------------------------------------------------------------------
-// INSTALLING.
+// THE LEVEL, AND THE ONE OFFER OF A BETTER WAY (README, decisions 38, 39).
+//
+// The level is how this device reaches the network: web (a tab), installed
+// (the PWA), or the desktop app in a mode. The dock knows it by itself, so
+// what it says of it may stand in the bar. AT THE LEVEL `web` ONLY, for
+// somebody signed in, there is one offer (pwa-core.ts `improveAt`):
+//   - a wide window: `#up`, a quiet item at the top centre of the bar, a
+//     small triangle and "Improve your experience"; it never touches what
+//     the bar holds (`fitBar`: with too little room the words go and the
+//     glyph stays, under the same name);
+//   - a narrow one: the first row of the network's panel, an ordinary row.
+// Either opens THE SHEET, which drops from under the bar: the network (its
+// name and logo), where the person is, then two cards OF ONE HEIGHT with
+// their presses at the foot. "Install to Home Screen" (the device's own
+// name for it, pwa-core.ts `installTitle`; "progressive web app" small
+// beside it), the next step: what is gained (ways-core.ts) and HOW, shown
+// for this browser and device (how.ts), with the browser's own question on
+// a button where it has one, and why it has not offered where it has not.
+// "Desktop app": one program, its three modes, the one that is not built
+// marked so; on a computer the download for this platform from the
+// network's Files (downloads.ts) and a press to how it is built, elsewhere
+// a line to read. Wherever "provider" is said, who that is is said with it
+// (ways-core.ts `say`).
+// Nothing is kept about any of it: there is nothing to dismiss.
 
-let question: InstallQuestion | undefined;
-let installedNow = false;
-/** The steps are shown in Settings (a browser with no question of its own). */
-let how = false;
-const way = (): Way => (installedNow ? "installed" : wayOf({ userAgent: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints ?? 0, standalone: standalone(), canPrompt: !!question }));
-
-window.addEventListener("beforeinstallprompt", (event) => {
-    // (The browser's own small banner is not shown: the dock offers it, in its own place, once.)
-    event.preventDefault();
-    question = event as InstallQuestion;
-    changed();
-});
-window.addEventListener("appinstalled", () => {
-    question = undefined;
-    installedNow = true;
-    void keepStorage();
-    changed();
-});
-for (const query of ["(display-mode: standalone)", "(display-mode: window-controls-overlay)"]) media(query)?.addEventListener?.("change", () => changed());
-
-// THE LEVEL (README, decision 39): web, installed, the program in light mode, the program in full mode. The program's
-// light mode marks every reply (`Psibase-Light`): asked once, of a file the worker never answers.
+// The program's light mode marks every reply (`Psibase-Light`): asked once, of a file the worker never answers.
 let lightSaid: string | null = null;
-const level = (): Level => levelOf({ userAgent: navigator.userAgent, standalone: installedNow || standalone(), light: lightSaid });
+const level = (): Level => levelOf({ userAgent: navigator.userAgent, standalone: installing.installed(), light: lightSaid });
 void fetch("/sw.js", { method: "HEAD", cache: "no-store" }).then(
     (reply) => {
         lightSaid = reply.headers.get("Psibase-Light");
@@ -152,87 +156,158 @@ void fetch("/sw.js", { method: "HEAD", cache: "no-store" }).then(
     },
     () => undefined,
 );
+installing.onAccepted(() => void keepStorage());
+installing.onChange(() => changed());
+downloads.onChange(() => drawSheet());
+/** The steps are shown in Settings. */
+let how = false;
 
-const install = async () => {
-    const ask = question;
-    if (!ask) return;
-    question = undefined;
-    try {
-        await ask.prompt();
-        if ((await ask.userChoice).outcome === "accepted") void keepStorage();
-    } catch {
-        // The browser did not ask.
-    }
-    changed();
-};
+const widthNow = () => (document.body.dataset.width === "narrow" ? "narrow" : "wide");
+const offer = () => improveAt({ level: level(), width: widthNow(), who: at.who });
 
-// THE INVITATION (README, decision 38): a card near the top of the landing page (`#pwa-card`, index.html), for
-// somebody signed in whose browser can install and who is not in the installed app (pwa-core.ts `cardDue`). It says
-// what is gained (`pitchOf`: only lines that are true of this browser and this build), has ONE button that asks the
-// browser's own question, or the steps where the browser has none, and "Not now", which takes it away for 14 days on
-// this device. The landing page a new account's welcome ends at shows it once whatever was pressed before
-// (`pwa.welcomed`). The way to install stays in Settings throughout.
-let kept: Kept = readKept(store.get(PWA_KEY));
-/** A welcome ended at the landing page in this launch, and the invitation has not been answered since. */
-let welcomed = false;
-/** This build's worker keeps the shell on the device (it controls this page): what "starts at once" and "keeps itself up to date" rest on. */
-const shellKept = () => !!navigator.serviceWorker?.controller;
 const SVG = "http://www.w3.org/2000/svg";
-const GLYPHS: Record<Glyph, string> = {
-    window: "M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v11a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5zM4 9h16",
-    bolt: "M13 3 5 13.5h6L10 21l9-11.5h-6z",
-    key: "M14.5 10a4.5 4.5 0 1 0-4.2 4.5L12 16h2v2h2v2h3v-3l-5-5a4.5 4.5 0 0 0 .5-2zM9 9h.01",
-    renew: "M19 12a7 7 0 0 1-12.5 4.3M5 12a7 7 0 0 1 12.5-4.3M17.5 4v4h-4M6.5 20v-4h4",
-};
-const tick = () => {
+/** The offer's glyph: a small triangle with a mark in it, drawn in lines (no fill). */
+const triangle = () => {
     const svg = document.createElementNS(SVG, "svg");
     svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("class", "tri");
     svg.setAttribute("aria-hidden", "true");
     const path = document.createElementNS(SVG, "path");
-    path.setAttribute("d", "M5 12.5l4.5 4.5L19 7.500");
+    path.setAttribute("d", "M12 4.5 21.5 20h-19zM12 10.5v4.5M12 17.6v.1");
     svg.append(path);
     return svg;
 };
-const glyph = (name: Glyph) => {
-    const svg = document.createElementNS(SVG, "svg");
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("aria-hidden", "true");
-    const path = document.createElementNS(SVG, "path");
-    path.setAttribute("d", GLYPHS[name]);
-    svg.append(path);
-    return svg;
+
+/** The glyph alone, as the bar's item: a `.btn`'s padding and the glyph. */
+const UP_GLYPH = 32;
+/** Puts the bar's item where it touches nothing (pwa-core.ts `fitBar`), or takes it away. */
+const fitUp = () => {
+    const up = document.getElementById("up");
+    const top = document.getElementById("top");
+    if (!up || !top) return;
+    if (offer() !== "bar" || askShown()) return void (up.hidden = true);
+    if (!up.firstChild) up.append(triangle(), el("span", {}, IMPROVE));
+    up.hidden = false;
+    // (Measured with its words, whatever it shows now.)
+    up.dataset.mode = "full";
+    const bar = top.getBoundingClientRect();
+    const ends = [...top.querySelectorAll<HTMLElement>(".l, .slash, #here")].filter((part) => part.offsetParent !== null).map((part) => part.getBoundingClientRect().right);
+    const right = top.querySelector<HTMLElement>(".r")?.getBoundingClientRect().left ?? bar.right;
+    const fit = fitBar({ width: bar.width, leftEnd: Math.max(0, ...ends) - bar.left, rightStart: right - bar.left }, { full: up.offsetWidth, glyph: UP_GLYPH });
+    if (!fit) return void (up.hidden = true);
+    up.dataset.mode = fit.mode;
+    up.style.left = `${fit.left}px`;
 };
-let cardSaid = "";
-const drawCard = () => {
-    const card = document.getElementById("pwa-card");
-    if (!card) return;
-    const by = way();
-    const due = cardDue({ who: at.who, active: at.active, offline: offline !== "no", welcomed }, by, kept, Date.now());
-    if (!due) {
-        cardSaid = "";
-        card.hidden = true;
-        return card.replaceChildren();
-    }
-    const pitch = pitchOf(by, at.network, { kept: shellKept() });
-    // (Drawn again only when it would read differently: a press in it is never lost to a redraw.)
-    const says = JSON.stringify(pitch);
-    if (says === cardSaid && !card.hidden) return;
-    cardSaid = says;
-    card.replaceChildren(
-        el("h2", { id: "pwa-card-head" }, pitch.headline),
-        el("ul", { class: "pwa-why" }, ...pitch.benefits.map((line) => el("li", {}, glyph(line.glyph), el("div", {}, el("b", {}, line.title), el("span", {}, line.text))))),
-        ...(pitch.steps.length ? [el("p", { class: "pwa-how" }, "How:"), el("ol", { class: "pwa-steps" }, ...pitch.steps.map((step) => el("li", {}, step)))] : []),
-        el("div", { class: "row" }, ...(pitch.install ? [el("button", { class: "press", type: "button", "data-pwa": "install" }, pitch.install)] : []), el("button", { class: "press quiet", type: "button", "data-pwa": "later" }, "Not now")),
-        // (Where it is found afterwards: the network's panel, `rows("net")`. And the page that says every way in.)
-        el("p", { class: "pwa-after" }, pitch.after, " ", el("a", { class: "link", href: WAYS_PAGE }, "Other ways to use it")),
+// (The bar's own parts change size when the dock draws them: a longer name, a note of a window. Fitted again then.)
+if (typeof ResizeObserver === "function") {
+    const watch = new ResizeObserver(() => fitUp());
+    for (const part of document.querySelectorAll("#top, #top .l, #here, #top .r")) watch.observe(part);
+}
+
+let sheet: HTMLDialogElement | undefined;
+/** What opened the sheet: the keyboard goes back there. */
+let opener: HTMLElement | undefined;
+let sheetSaid = "";
+const drawSheet = () => {
+    if (!sheet?.open) return;
+    const now = level();
+    const computer = onComputer({ width: widthNow(), userAgent: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints ?? 0 });
+    const example = installing.example(at.network);
+    const device = deviceNow();
+    const keeps = keepsOf(device);
+    // (What only the worker gives, opening with no network, is said only where it holds the shell.)
+    const gains = installedGains(shellKept());
+    /** Who the provider is: the network's root host, as the dock knows it. */
+    const host = networkOf(location.hostname);
+    // (Drawn again only when it would read differently: the example goes on from where it is.)
+    const says = JSON.stringify([now, computer, gains, example, installing.why(at.network) ?? null, downloads.said(), at.network, brand.logo ?? null]);
+    if (says === sheetSaid) return;
+    sheetSaid = says;
+    const logo = brand.logo ? [el("img", { class: "up-logo", src: brand.logo, alt: "" })] : [];
+    // (THE KEYBOARD STAYS WHERE IT IS when the sheet is drawn again under it: on the same thing by its id, else on Done.)
+    const held = sheet.contains(document.activeElement) ? (document.activeElement as HTMLElement) : undefined;
+    queueMicrotask(() => {
+        if (!held || !sheet?.open || sheet.contains(document.activeElement)) return;
+        ((held.id ? sheet.querySelector<HTMLElement>(`#${CSS.escape(held.id)}`) : null) ?? sheet.querySelector<HTMLElement>(".up-done"))?.focus({ preventScroll: true });
+    });
+    sheet.querySelector(".up")?.replaceChildren(
+        el("div", { class: "up-top" }, el("h2", { id: "improve-head" }, IMPROVE), el("button", { class: "up-done", type: "button", "data-pwa": "improve-close" }, "Done")),
+        el("p", { class: "up-net", id: "improve-net" }, ...logo, el("b", {}, at.network)),
+        el("p", { class: "up-here", id: "improve-here" }, say(hereOf(now, device), host)),
+        el(
+            "div",
+            { class: "up-cards" },
+            el(
+                "section",
+                { class: "up-card first", id: "improve-installed", "aria-labelledby": "improve-installed-head" },
+                ...(now === "web" ? [el("span", { class: "up-tag" }, "Next step")] : []),
+                // (The title is the device's own name for it; the technical name is a quiet note beside it, never in it.)
+                el("div", { class: "up-title" }, el("h3", { id: "improve-installed-head" }, installTitle(device)), el("small", { class: "up-note" }, PWA_NOTE)),
+                // (THE FIRST REASON FIRST, said for this browser: what a tab forgets and the installed app keeps.)
+                el("ul", { id: "improve-gains" }, el("li", { class: "up-lead" }, el("b", {}, keeps.title), " ", keeps.text), ...gains.map((gain) => el("li", gain.lesser ? { class: "up-lesser" } : {}, gain.text))),
+                howTo(at.network, "h4"),
+            ),
+            el(
+                "section",
+                { class: "up-card", id: "improve-app", "aria-labelledby": "improve-app-head" },
+                el("h3", { id: "improve-app-head" }, APP.title),
+                el("p", {}, say(APP.brief, host)),
+                ...MODES.map((mode) => el("div", { class: "up-mode", "data-mode": mode.id }, el("b", {}, mode.title), el("span", {}, say(mode.brief, host)), ...(mode.built ? [] : [el("i", {}, NOT_BUILT)]))),
+                ...(computer ? [downloadBlock({ id: "improve", build: { href: WAYS_BUILD, words: APP.how } })] : [el("p", { id: "improve-elsewhere" }, el("b", {}, APP.elsewhere.lead), " ", APP.elsewhere.rest(at.network))]),
+            ),
+        ),
     );
-    card.hidden = false;
 };
-const later = () => {
-    welcomed = false;
-    kept = { later: Date.now() };
-    store.set(PWA_KEY, JSON.stringify(kept));
-    changed();
+// THE SHEET YIELDS TO THE DOCK'S OWN QUESTIONS. It is a modal dialog: everything under it takes no press. An
+// approval page the dock raises (`#ask`) would sit under it, unpressable, with its minute running; so the sheet
+// closes when one is raised, is not opened while one is up (the bar's item goes for that time), and closes when the
+// account signs out under it (in another tab).
+const askShown = () => {
+    const ask = document.getElementById("ask");
+    return !!ask && !ask.hidden;
+};
+const yieldSheet = () => {
+    if (sheet?.open && !sheetStays({ who: at.who, asking: askShown() })) sheet.close();
+};
+{
+    const ask = document.getElementById("ask");
+    if (ask && typeof MutationObserver === "function")
+        new MutationObserver(() => {
+            yieldSheet();
+            fitUp();
+        }).observe(ask, { attributes: true, attributeFilter: ["hidden"] });
+}
+const openSheet = (from: HTMLElement | undefined) => {
+    if (sheet?.open || !sheetStays({ who: at.who, asking: askShown() })) return;
+    if (!sheet) {
+        sheet = el("dialog", { id: "improve", "aria-labelledby": "improve-head" }, el("div", { class: "up-room" }, el("div", { class: "up" })));
+        document.body.append(sheet);
+        // (A press beside the sheet closes it, as beside a panel of the bar's.)
+        sheet.addEventListener("click", (event) => {
+            if (event.target === sheet || (event.target as Element).classList.contains("up-room")) sheet?.close();
+        });
+        sheet.addEventListener("close", () => {
+            sheetSaid = "";
+            sheet?.querySelector(".up")?.replaceChildren();
+            const back = opener?.isConnected && opener.offsetParent !== null ? opener : document.getElementById("net");
+            opener = undefined;
+            back?.focus({ preventScroll: true });
+        });
+    }
+    // (Opened from the row of the network's panel: the panel goes, the sheet takes its place.)
+    const inPanel = !!from?.closest(".panel");
+    if (inPanel) document.getElementById("scrim")?.click();
+    opener = inPanel ? undefined : from;
+    // (Escape, and Android's Back, close it: the browser's own, for a dialog it shows over the page. The keyboard stays inside it.)
+    sheet.showModal();
+    drawSheet();
+    sheet.querySelector<HTMLElement>(".up-done")?.focus({ preventScroll: true });
+};
+
+/** The offer as it is now: the bar's item fitted, the sheet (if it is open) as it would now read. */
+const drawOffer = () => {
+    fitUp();
+    drawSheet();
 };
 
 // ---------------------------------------------------------------------
@@ -262,7 +337,9 @@ const lost = async (when: "boot" | "later") => {
 };
 const again = () => {
     clearTimeout(probing);
-    if (offline === "no") return;
+    // (Not while the dock itself is not shown: nobody is waiting, and the dock asks at once when it is shown again, below.
+    // The dock is the top of its tab: here the document's own word is the answer.)
+    if (offline === "no" || document.visibilityState !== "visible") return;
     probing = setTimeout(() => void back(), Math.min(30_000, 3000 * 2 ** Math.min(probes++, 4)));
 };
 const back = async () => {
@@ -501,10 +578,10 @@ account.on("change", (who) => {
 document.addEventListener("click", (event) => {
     const pressed = (event.target as Element).closest<HTMLElement>("[data-pwa]");
     switch (pressed?.dataset.pwa) {
-        case "install":
-            return void install();
-        case "later":
-            return later();
+        case "improve":
+            return openSheet(pressed);
+        case "improve-close":
+            return sheet?.close();
         case "how":
             how = !how;
             return changed();
@@ -525,51 +602,32 @@ export const pwa = {
     /** The dock drew itself: who is signed in, which app is in front, the network's name as the bar has it. */
     seen(now: { who: string | null; active: string | undefined; network: string }) {
         at = now;
+        yieldSheet();
         document.body.dataset.display = standalone() ? "standalone" : "browser";
-        drawCard();
+        drawOffer();
         syncLook();
     },
-    /** A new account's welcome ended at the landing page: the invitation to install is shown there once, whatever was pressed on this device before. */
-    welcomed() {
-        welcomed = true;
-        drawCard();
-    },
     /**
-     * The dock's rows of this file's, for a panel the bar opens. `net` (the network's panel): "Update", only while a
-     * new build waits. `settings` (the account's Settings): how to install on this device where it is not installed;
-     * in the installed app, "Reload" (it has no browser button for it).
+     * The dock's rows of this file's, for a panel the bar opens. `net` (the network's panel): on a narrow window in a
+     * tab of a browser, "Improve your experience", its first row; "Update", only while a new build waits. `settings`
+     * (the account's Settings): "Install to Home Screen" (the device's name for it) where this browser can, which shows how (how.ts: the same example
+     * as the sheet's); in the installed app, "Reload" (it has no browser button for it).
      */
     rows(where: "net" | "settings"): Node[] {
-        if (where === "net") {
-            // THE LEVEL, always there: where installing is found after "Not now", and the next step up from wherever this is.
-            const now = levelRow(level(), at.network, way(), { kept: shellKept() });
-            const said = el(
-                "section",
-                { id: "pwa-level", "data-level": now.level, "aria-label": "How you are using this network" },
-                el("b", {}, ...(now.mark ? [tick()] : []), now.title),
-                ...(now.line ? [el("small", {}, now.line)] : []),
-                ...(now.install || now.link
-                    ? [
-                          el(
-                              "div",
-                              { class: "row" },
-                              ...(now.install ? [el("button", { class: "press", type: "button", id: "pwa-level-install", "data-pwa": now.install.act, ...(now.install.act === "how" ? { "aria-expanded": String(how) } : {}) }, now.install.label)] : []),
-                              ...(now.link ? [el("a", { class: now.level === "web" ? "press quiet" : "link", id: "pwa-level-more", href: now.link.href }, now.link.label)] : []),
-                          ),
-                      ]
+        if (where === "net")
+            return [
+                ...(offer() === "row"
+                    ? [el("button", { class: "item", type: "button", id: "pwa-improve", "data-pwa": "improve", "aria-haspopup": "dialog" }, el("span", { class: "tri-box" }, triangle()), el("span", { class: "name" }, IMPROVE), el("span", { class: "grow" }), el("span", { class: "dim", "aria-hidden": "true" }, "›"))]
                     : []),
-                ...(how && now.steps.length ? [el("ol", { class: "pwa-steps" }, ...now.steps.map((step) => el("li", {}, step)))] : []),
-            );
-            return [...(update ? [row("update", `Update ${at.network}`, "A new version is ready. This page is loaded again.", { id: "pwa-update" })] : []), said, el("div", { class: "rule" })];
-        }
-        const how_ = way();
+                ...(update ? [row("update", `Update ${at.network}`, "A new version is ready. This page is loaded again.", { id: "pwa-update" }), el("div", { class: "rule" })] : []),
+            ];
+        const by = installing.way();
         const rows: Node[] = [];
-        if (how_ === "prompt") rows.push(row("install", `Install ${at.network}`, "As an app of its own on this device", { id: "pwa-install" }));
-        if (how_ === "ios" || how_ === "mac-safari") {
-            rows.push(row("how", how_ === "ios" ? "Add to Home Screen" : "Add to Dock", `How to install ${at.network} on this device`, { id: "pwa-install", "aria-expanded": String(how) }));
-            if (how) rows.push(el("ol", { class: "pwa-steps" }, ...stepsOf(how_, at.network).map((step) => el("li", {}, step))));
+        if (canInstall(by)) {
+            rows.push(row("how", installTitle(deviceNow()), `${at.network} as an app of its own, a ${PWA_NOTE}: how`, { id: "pwa-install", "aria-expanded": String(how) }));
+            if (how) rows.push(howTo(at.network, "h4"));
         }
-        if (how_ === "installed") rows.push(row("reload", "Reload", `Loads ${at.network} and every open app again`, { id: "pwa-reload" }));
+        if (by === "installed") rows.push(row("reload", "Reload", `Loads ${at.network} and every open app again`, { id: "pwa-reload" }));
         if (firefox && persisted === false) rows.push(row("persist", "Keep what is stored here", "Asks the browser not to clear this device's copy by itself", { id: "pwa-persist" }));
         return rows.length ? [...rows, el("div", { class: "rule" })] : [];
     },
@@ -583,7 +641,7 @@ export const pwa = {
 // For a test, and for anybody looking.
 (window as unknown as { __home_pwa: object }).__home_pwa = {
     get way() {
-        return way();
+        return installing.way();
     },
     get standalone() {
         return standalone();
@@ -592,13 +650,13 @@ export const pwa = {
     get level() {
         return level();
     },
-    /** When "Not now" was pressed on the invitation (ms), or null. */
-    get later() {
-        return kept.later ?? null;
+    /** Where the offer of a better way is now: "bar", "row", or null. */
+    get improve() {
+        return offer() ?? null;
     },
-    /** Whether the invitation is on the landing page now. */
-    get card() {
-        return document.getElementById("pwa-card")?.hidden === false;
+    /** Whether the sheet "Improve your experience" is open. */
+    get sheet() {
+        return !!sheet?.open;
     },
     get offline() {
         return offline;

@@ -863,7 +863,7 @@ def p8_the_link_at_once(bob, broker, transcripts):
         # The account is said first (the code is of the account too); nothing else is typed before the link.
         terminal.until(lambda s: 'Which account is this terminal to act as?' in s.text(), 'the terminal asks which account')
         terminal.send(b'bob\r')
-        text = terminal.until(lambda s: '/cli-login.html#v=2&k=' in s.text() and 'Type it there:' in s.text() and 'in a file only you can read' in s.text()
+        text = terminal.until(lambda s: '/cli-login.html#v=3&k=' in s.text() and 'Type it there:' in s.text() and 'in a file only you can read' in s.text()
                               and 'Waiting for your browser' in s.text(), 'the link, the code and the countdown, at once')
         check('A passphrase to keep it under' not in text and 'If a website, a message or a person gave you a link or a code, stop' in text,
               'after the account is said the link is shown at once: no passphrase is asked for; the warning about links and codes is on the screen')
@@ -964,7 +964,7 @@ def p10_a_browser_is_each_terminals_own(bob, broker, transcripts):
         check(wait_exit(before, WAIT), 'the broker process of the phase before is ended')
     started = broker.started()
     at_menu = lambda s: 'I have a key file' in s.text() and '▸ Sign in with your browser' in s.text()
-    at_link = lambda s: '/cli-login.html#v=2&k=' in s.text() and 'Waiting for your browser' in s.text()
+    at_link = lambda s: '/cli-login.html#v=3&k=' in s.text() and 'Waiting for your browser' in s.text()
     at_account = lambda s: 'Which account is this terminal to act as?' in s.text()
     key_of = lambda link: link.split('k=', 1)[1][:16]
     quiet = Terminal(bob)
@@ -994,7 +994,7 @@ def p10_a_browser_is_each_terminals_own(bob, broker, transcripts):
     while said() == [] and time.time() < end:
         time.sleep(0.2)
     links = said()
-    check(len(links) == 1 and '/cli-login.html#v=2&k=' in links[0] and key_of(links[0]) in text and key_of(links[0]) not in quiet.screen.text(),
+    check(len(links) == 1 and '/cli-login.html#v=3&k=' in links[0] and key_of(links[0]) in text and key_of(links[0]) not in quiet.screen.text(),
           'the terminal without it, attached to the SAME process: its own link is handed to the opener, once (%d), and it is not the other terminal\'s link' % len(links))
     # The first again, after the second: its own word still holds.
     quiet.send(b'\x1b')

@@ -70,6 +70,15 @@ namespace
       return out;
    }
 
+   // An instance id: 64 random bits, never 0.
+   std::uint64_t randomInstance()
+   {
+      std::uint64_t id = 0;
+      while (id == 0)
+         raw::getRandom(reinterpret_cast<char*>(&id), sizeof(id));
+      return id;
+   }
+
    struct TicketQuery
    {
       std::string ticket;
@@ -178,12 +187,13 @@ auto XIntro::serveSys(const HttpRequest& request, std::optional<std::int32_t> so
       return text(HttpStatus::tooManyRequests, "Too many connections of this account");
 
    to<XHttp>().accept(*socket, *reply);
+   auto instance = randomInstance();
    PSIBASE_SUBJECTIVE_TX
    {
-      sockets.put({.socket = *socket, .account = *account, .apps = {}});
+      sockets.put({.socket = *socket, .account = *account, .apps = {}, .instance = instance});
       to<XHttp>().setCallback(*socket, MethodNumber{"recv"}, MethodNumber{"close"});
    }
-   say(*socket, IntroMessage{.hello = IntroHello{*account}});
+   say(*socket, IntroMessage{.hello = IntroHello{*account, instance}});
    return {};
 }
 
@@ -241,7 +251,7 @@ void XIntro::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data, 
             present.erase(std::tuple(row->account, app, socket));
          for (auto app : apps)
             present.put({row->account, app, socket});
-         sockets.put({socket, row->account, apps});
+         sockets.put({socket, row->account, apps, row->instance});
       }
       row->apps = apps;
    }
@@ -260,13 +270,26 @@ void XIntro::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data, 
       {
          targets.clear();
          for (auto to : present.getIndex<0>().subindex(std::tuple(send.to, send.app)))
-            if (to.socket != socket)
-               targets.push_back(to.socket);
+         {
+            if (to.socket == socket)
+               continue;
+            if (send.instance)
+            {
+               // Only the one connection it names.
+               auto named = sockets.get(to.socket);
+               if (!named || named->instance != *send.instance)
+                  continue;
+            }
+            targets.push_back(to.socket);
+         }
       }
+      if (send.instance && targets.empty())
+         return answer(socket, id, IntroStatus::noInstance);
       if (!targets.empty())
       {
          auto message = psio::to_pssz(IntroMessage{
-             .delivery = IntroDelivery{row->account, send.app, send.kind, std::move(send.data)}});
+             .delivery = IntroDelivery{row->account, send.app, send.kind, std::move(send.data),
+                                       row->instance}});
          // Passed on and forgotten. A socket that is closing takes nothing:
          // the sender is told the same either way.
          for (auto target : targets)

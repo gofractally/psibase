@@ -167,6 +167,12 @@ struct BootArgs {
     #[clap(short = 'k', long, value_name = "KEY")]
     account_key: Option<AnyPublicKey>,
 
+    /// A key a node holds for the producer account until the person takes
+    /// the account over with a key of their own: the account is left
+    /// delegated to the account `fndrkey`, which has this key. KEY as for -k.
+    #[clap(long, value_name = "KEY", conflicts_with = "account_key")]
+    producer_account_key: Option<AnyPublicKey>,
+
     /// Sets the producer's block signing key: the public key of a key that
     /// the node holds, in any form that -k takes
     #[clap(long, value_name = "BLOCK_KEY")]
@@ -1377,9 +1383,13 @@ async fn boot(args: &BootArgs) -> Result<(), anyhow::Error> {
     let mut packages = package_registry
         .resolve(&package_names, false, &essential)
         .await?;
-    let (boot_transactions, groups) = create_boot_transactions(
+    let producer_account = match &args.producer_account_key {
+        Some(key) => psibase::ProducerAccount::HeldByNode(key),
+        None => psibase::ProducerAccount::of_key(&args.account_key),
+    };
+    let (boot_transactions, groups) = psibase::create_boot_transactions_as(
         &args.block_key,
-        &args.account_key,
+        producer_account,
         args.producer.into(),
         true,
         expiration,
@@ -2553,15 +2563,48 @@ async fn ask_stored<T: Read + Seek>(
     client: &mut reqwest::Client,
     package: &mut PackagedService<T>,
     files_installed: bool,
+    files_serve_apps: bool,
+    sites_installed: bool,
+    old: Option<&psibase::PackageManifest>,
 ) -> Result<(), anyhow::Error> {
     if !package.has_site() {
         return Ok(());
+    }
+    // THE ORDER OF AN UPGRADE, refused here rather than written in a note.
+    // A site in Files is served for an account that has a server of its
+    // own (every plugin, the shared library under /common/) only by the
+    // http service and file store that know that rule: the file store's
+    // query service then has the action `serveSiteFiles`. Installing such
+    // a package on a chain that lacks it takes the files out of `sites`
+    // and leaves them unserved: /common/* would answer 404 on every host.
+    // The http service and the file store are never refused themselves.
+    if files_installed && !files_serve_apps && !["Ipfs", "HttpServer"].contains(&package.name()) {
+        return Err(anyhow!(
+            "The package {} keeps its site in Files, and the file store on this chain is older than that: it does not serve an account's site files beside the account's own server (its query service has no action serveSiteFiles). Nothing was changed. First install the http service and the file store, BOTH, in a run of their own (never the file store alone: the http service is the one that asks it), then run this again:\n    psibase install --reinstall HttpServer Ipfs",
+            package.name()
+        ));
     }
     if !files_installed {
         return Err(anyhow!(
             "The package {} keeps its site in Files (site-store = \"files\"), and Files is not installed on this chain. Install it first: psibase install Ipfs",
             package.name()
         ));
+    }
+    // One store per account, asked of the chain: what `sites` still has
+    // for an account of this site after this install wins over Files.
+    if sites_installed {
+        let mut accounts: Vec<AccountNumber> = package
+            .manifest()
+            .files
+            .unwrap_or_default()
+            .iter()
+            .map(|file| file.account)
+            .collect();
+        accounts.sort();
+        accounts.dedup();
+        for account in accounts {
+            psibase::refuse_site_in_both(base_url, client, package.name(), account, old).await?;
+        }
     }
     let plans = package.site_plans()?;
     let handles: Vec<_> = plans.iter().flat_map(|plan| plan.handles()).collect();
@@ -2619,6 +2662,45 @@ async fn apply_packages<
     // A site kept in Files is uploaded before the transaction that
     // installs its package, so the file store must be on the chain now.
     let files_installed = existing.contains_package("Ipfs");
+    // Whether the file store ON THE CHAIN NOW serves an account's site
+    // files beside the account's own server (ask_stored). Asked before
+    // anything of this run is sent: a run that also replaces the file
+    // store does not count.
+    //
+    // WHAT IS ASKED, AND ITS LIMIT. The file store's query service has
+    // the action `serveSiteFiles` exactly from the release that serves
+    // such sites: a real action, found in the schema the chain keeps.
+    // The other half of the rule is in the http service, which makes
+    // that call, and nothing on the chain says which http service is
+    // installed: packages carry the tree's one version, and the http
+    // service has no action that came with the rule. So a chain with the
+    // new file store under an OLD http service passes here, and sites
+    // moved onto it are not served until the http service is installed.
+    // THE RULE that keeps a chain out of that state is the order of the
+    // two runs, and it is said in the refusal: the http service and the
+    // file store are installed TOGETHER, in a run of their own
+    // (`psibase install --reinstall HttpServer Ipfs`; the http service
+    // goes first in it, the file store depends on it), and never the file
+    // store alone.
+    //
+    // A question that FAILS is reported as that, not as an old chain: the
+    // advice for an old chain would not help.
+    let files_serve_apps = if files_installed {
+        HttpSchemaFetcher { client, base_url }
+            .fetch_schema(psibase::services::r_ipfs::SERVICE)
+            .await
+            .with_context(|| {
+                format!(
+                    "Cannot ask the chain for the schema of the file store's query service ({}), which says whether a site kept in Files is served beside an account's own server. Nothing was changed",
+                    psibase::services::r_ipfs::SERVICE
+                )
+            })?
+            .actions
+            .contains_key("serveSiteFiles")
+    } else {
+        false
+    };
+    let sites_installed = existing.contains_package("Sites");
     let updated_packages = existing.into_updated(&ops, sender);
     for op in ops {
         match op {
@@ -2633,7 +2715,16 @@ async fn apply_packages<
                     package.name(),
                     package.version()
                 ));
-                ask_stored(base_url, client, &mut package, files_installed).await?;
+                ask_stored(
+                    base_url,
+                    client,
+                    &mut package,
+                    files_installed,
+                    files_serve_apps,
+                    sites_installed,
+                    None,
+                )
+                .await?;
                 out.push_all(psibase::package_actions(
                     &mut package,
                     None,
@@ -2662,10 +2753,28 @@ async fn apply_packages<
                 ));
                 let old_manifest =
                     get_installed_manifest(base_url, client, &meta.name, sender).await?;
-                ask_stored(base_url, client, &mut package, files_installed).await?;
+                ask_stored(
+                    base_url,
+                    client,
+                    &mut package,
+                    files_installed,
+                    files_serve_apps,
+                    sites_installed,
+                    Some(&old_manifest),
+                )
+                .await?;
+                // A site that leaves `sites` with this upgrade leaves no
+                // setting behind there (psibase::sites_settings_cleanup).
+                let cleanup = psibase::sites_settings_cleanup(
+                    base_url,
+                    client,
+                    &old_manifest,
+                    &package.manifest(),
+                )
+                .await?;
                 // What the old package had and the new one has not is
                 // removed, and the new package installed
-                out.push_all(psibase::package_actions(
+                let mut groups = psibase::package_actions(
                     &mut package,
                     Some((&old_manifest, &meta.name)),
                     Some(&mut uploader),
@@ -2673,7 +2782,13 @@ async fn apply_packages<
                     compression_level,
                     &schemas,
                     &updated_packages,
-                )?)?;
+                )?;
+                // In the transaction that removes the old files: the first.
+                match groups.first_mut() {
+                    Some(first) => first.splice(0..0, cleanup).for_each(drop),
+                    None => groups.push(cleanup),
+                }
+                out.push_all(groups)?;
                 files.push_all(std::mem::take(&mut uploader.actions))?;
                 structure.push_all(std::mem::take(&mut uploader.structure))?;
             }

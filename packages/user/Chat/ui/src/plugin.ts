@@ -7,8 +7,8 @@
 // of the plugin's own `../../client-plugin/api/src/lib.rs` (and of
 // ../../DESIGN.md, "The client plugin's API", which that file follows). A
 // changed method, record or event is a change here, and where the compiler
-// then points. The carriers' half of the API (`rtc_*`, `intro_*`,
-// `call_sdp`) is in ./rtc/types.ts: the components never call it.
+// then points. The carriers' half of the API (`rtc_*`, `intro_state`,
+// `presence`, `call_sdp`) is in ./rtc/types.ts: the components never call it.
 //
 // How a value is spelled in JSON: a record's members as the Rust names them
 // (snake case), a connection's own members in camel case (`pageInfo`),
@@ -88,6 +88,8 @@ export type ConvLine = {
     online: boolean;
     /** Something of mine is "waiting": for the other account's first chat key (it never opened Chat), or for a direct channel. */
     waiting: boolean;
+    /** A group's picture, where it has one and its bytes are on this device: their SHA-256 (64 hex digits; `group_picture` gives the bytes). null: the generated one is drawn. Always null for a request. */
+    picture: string | null;
 };
 
 export type Member = {
@@ -112,6 +114,28 @@ export type ConvInfo = {
     draft: string;
     /** A group the user is no longer a member of: nothing can be sent. */
     left: boolean;
+    /** As `ConvLine.picture`. */
+    picture: string | null;
+    /** EVERY other member has a verified direct channel to this device now: what is written goes over it, with no transaction. */
+    direct: boolean;
+};
+
+/** A connection to another device, for a view that tells of them. */
+export type Channel = {
+    /** 16 hex digits. */
+    cid: string;
+    account: string;
+    device: Hex;
+    /** Another device of my own account. */
+    own: boolean;
+    /** The far side proved it is that account's device, on this very connection. */
+    verified: boolean;
+    via: "provider" | "chain";
+    /** Bytes of introductions this device sent and received for it. */
+    intro_out: number;
+    intro_in: number;
+    /** When it was verified; 0: not yet. */
+    verified_ms: Ms;
 };
 
 export type MessageKind = "text" | "missed" | "group" | "safety";
@@ -134,8 +158,9 @@ export type MessageLine = {
     state: MessageState;
     /**
      * A word about the line (the plugin's api, `kind`, `group_note`, `state`):
-     *   kind "group":  what was done: "created" | "added" | "removed" | "left" | "renamed"; `from` did it, and `text`
-     *                  is what it was done to (the group's name, or the accounts, separated by spaces);
+     *   kind "group":  what was done: "created" | "added" | "removed" | "left" | "renamed" | "picture"; `from` did it,
+     *                  and `text` is what it was done to (the group's name, or the accounts, separated by spaces; for
+     *                  "picture" the new picture's hash, or "" where the picture was taken away);
      *   kind "missed": "video" or "voice";
      *   kind "safety": the keys of `from` changed;
      *   state "failed" or "waiting": why, in the plugin's (or the host's) words. "waiting": the recipient has no chat
@@ -167,6 +192,10 @@ export type Person = {
 };
 
 export type OutAttachment = { name: string; mime: string; bytes: Hex };
+/** A group's picture as the page gives it: made small first (lib/group-picture.ts). */
+export type OutPicture = { mime: string; bytes: Hex };
+/** A group's picture as the plugin has it: `hash` is the SHA-256 of `bytes`, which it checked against the group's signed log. */
+export type GroupPicture = { hash: string; mime: string; bytes: Hex };
 
 export type CallState = "ringing-out" | "ringing-in" | "connecting" | "active" | "ended";
 export type CallLine = {
@@ -219,17 +248,27 @@ export type Methods = {
     react: In<OnConv & { target: Hex; emoji: string; on: boolean }, null>;
     delete_for_me: In<OnConv & { id: Hex }, null>;
     mark_read: In<OnConv, null>;
+    /** When that message was first read on any of my devices; 0: not read. */
+    seen_at: In<OnConv & { id: Hex }, Ms>;
+    /** The connections to other devices as they are now. */
+    channels: In<Record<string, never>, Channel[]>;
     set_draft: In<OnConv & { text: string }, null>;
     typing: In<OnConv & { on: boolean }, null>;
 
     /** Any account that exists (one with no chat key yet: what is written waits), and my own (Notes to self). Refused for a name that is no account. */
     open_dm: In<{ account: string }, Hex>;
     /** `members`: the others, NONE to 31. With none the group is me alone (no transaction) and people are added later. Each must have a chat key. */
-    create_group: In<{ name: string; members: string[] }, Hex>;
+    create_group: In<{ name: string; members: string[]; picture: OutPicture | null }, Hex>;
     /** The added get the group's log and what is written from then on, nothing from before. Each must have a chat key. */
     add_members: In<OnConv & { members: string[] }, null>;
     remove_members: In<OnConv & { members: string[] }, null>;
     rename_group: In<OnConv & { name: string }, null>;
+    /** Any member, as with the name: at most 8192 bytes of image/webp, image/jpeg or image/png. Recorded in the group's signed log; the bytes go sealed to the members. */
+    set_group_picture: In<OnConv & { bytes: Hex; mime: string }, null>;
+    /** Any member: the group has its generated picture again. */
+    remove_group_picture: In<OnConv, null>;
+    /** The picture `ConvLine.picture` names. Refused for a request, and where there is none here. */
+    group_picture: In<OnConv, GroupPicture>;
     leave_group: In<OnConv, null>;
 
     accept_request: In<OnConv, null>;
@@ -246,8 +285,22 @@ export type Methods = {
      * answer; it fails with Contacts' refusal ("declined: …", or "needs-user: …" where the question was put off).
      */
     people_in_contacts: In<{ filter: string }, Person[]>;
+    /**
+     * THE PEER INTRODUCER (`dock.peer`, which only the page reaches; ./peer.ts): what arrived there for Chat, from
+     * `instance` of `from` (the dock's words). An envelope of Chat's message schema, or it is dropped.
+     */
+    peer_in: In<{ from: string; instance: string; bytes: Hex }, null>;
+    /** The accounts that knocked: "X wants to write to you", and nothing else (a knock has no content). */
+    knocks: In<Record<string, never>, string[]>;
+    /** The knocks to send now: one for each account a message waits for because it has no chat key, once. */
+    knocks_out: In<Record<string, never>, PeerOut[]>;
+    /** The node took the knock for `to`: it is not sent again. */
+    knock_sent: In<{ to: string }, null>;
 } & CallMethods &
     RtcMethods;
+
+/** Something for the page to send through `dock.peer`: `instance` "" is every instance of `to`. */
+export type PeerOut = { to: string; instance: string; bytes: Hex };
 
 export type Events = {
     /** Read that conversation's line and its thread again. An empty `conv`: the list of conversations. */
@@ -258,6 +311,12 @@ export type Events = {
     /** What `status()` answers changed: ask again. */
     status: Record<string, never>;
     call: CallLine;
+    /** Send this through `dock.peer`. */
+    peer_send: PeerOut;
+    /** What `knocks()` answers changed. */
+    knock: { from: string };
+    /** What `knocks_out()` answers changed. */
+    knock_wanted: Record<string, never>;
 } & RtcEvents;
 
 export type EventName = keyof Events;

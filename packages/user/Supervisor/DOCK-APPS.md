@@ -15,8 +15,29 @@ Every page of the app, the approval page included, is served with
 frame-ancestors 'self' home.{{root}}
 ```
 
-in the app's own content policy. Nothing else may frame it. Without it the
-dock shows an empty box.
+in the app's own content policy. Nothing else may frame it.
+
+**THE APP STATES THIS ITSELF. NOTHING ADDS IT FOR YOU.** A site that sets no
+policy gets the default, and the default is `frame-ancestors 'self'`: in the
+file store (`Ipfs/query-service/src/site.rs`, `DEFAULT_CSP`) and in the old
+store (`Sites/src/Sites.cpp`, `DEFAULT_CSP_HEADER`), the same words. Neither
+names the dock, and neither HttpServer nor the dock puts it in on the way:
+what HttpServer does for the dock is about the SESSION (it serves the
+document of a frame the dock asks for without one, section 2), never about
+who may frame the page. So:
+
+- an app whose site is in Files writes its whole policy in
+  `site-settings/_csp` of its package (Forum's is the example), an app
+  folder in its `site/_csp`; an app still in the old store sets it with
+  `sites.setCsp` in its `postinstall.json`;
+- that policy names `home.{{root}}` in `frame-ancestors`
+  (`{{root}}` is filled in by the node with the network's own host);
+- **an app with no policy of its own cannot open in the dock.** The browser
+  refuses to draw it there, its page never says hello, and after a moment
+  the dock says "<App> cannot open inside this page" and offers a tab of
+  its own (Home `desk.ts` `whyNotShown`). Escrow was found exactly so
+  (gofractally/psibase#2514: it had the default), and the Bitcoin wallet
+  with a policy of its own that forbade every frame.
 
 ## 2. Reach your plugin only through `clientPlugin()` — there
 
@@ -227,6 +248,7 @@ All of it is automatic once the page loads the library:
 | its route and title (the address bar follows) | a route to go to (Back, a link from another app) |
 | its height | who the dock is signed in as: the page's account |
 | a page of its own the tab should go to (`dock.leave`) | the user's preferences, in its hello and whenever they change (section 10) |
+| | whether it is shown to the person, in its hello and whenever that changes (section 13) |
 
 `dock.onRoute(handler)` lets a page that moves within itself take a route
 without a reload.
@@ -323,6 +345,13 @@ before the first picture): the page's first frame is then already in the
 person's scheme at its own address too. In the dock a frame is not shown
 until its page has said hello, by which time the library has run. Declare
 `<meta name="color-scheme" content="dark light">`, never one scheme.
+A page that leaves the script out and has the library only as a module is
+drawn once with no scheme said whenever the module is not in the browser's
+cache (the network's front page was, until 2026-12-12). Your style sheet
+may be inline or a file: one that is a file is answered in the first frame
+it counts in, before that frame's styles, not one frame late. What the
+library cannot answer in time is a sheet it cannot read (another origin's)
+and colours a script asks the device for.
 
 *Whose, and where from.* The preferences of the account in front on this
 device; signed out, nobody's: Auto. The dock keeps them for every page of
@@ -417,6 +446,19 @@ const settings = openSettings({
    ANYTHING: a locked vault is the code `locked`, and the helper keeps the
    device's copy and tries again at the next load. Changed bytes, or bytes
    sealed for another app, account or name: `refused`.
+   IN THE TERMINAL (`clpsi`) the same two calls are the host calls
+   `app_seal(name, bytes)` / `app_open(name, sealed)` of a view or a
+   plugin. They are made to clpsi, THE CLI SUPERVISOR; its broker stamps
+   the app of the module that asked (no argument names one; a request
+   whose chain of calls is not that app's own is refused), and the cli
+   supervisor asks the terminal's vault process, which seals and opens
+   with the same key, bound text and wrapping as the browser's vault
+   (`rust/psibase_vault/src/sealing.rs`). No key goes into a module.
+   WHO MAY ASK `as` ANOTHER APP, everywhere: only the dock, and only as
+   `home`. On the web the dock's frame asks as `home`; in the terminal
+   clpsi's own shell (its Settings) is the dock, and
+   `AppSealCall::of_the_shell` gives it `home` and refuses every other app
+   (`rust/psibase_broker/src/broker.rs`, held by a test).
 3. THE FILE. An app reaches its folder `@<user>/apps/<app>/…` through the
    Files app's client plugin (`ipfs.apps`: `app_read`, `app_write`,
    `app_list`, `app_remove`, `app_usage`, `app_request`), called by the
@@ -469,7 +511,7 @@ the platform).
 
 ## 12. Reaching another account that is online, with no transaction — there only
 
-`dock.peer` (common-lib `dock.ts`) passes a small sealed blob between YOUR app's page under one account's dock and
+`dock.peer` (common-lib `dock.ts`) passes a small message between YOUR app's page under one account's dock and
 YOUR app's page under another's, while both are online: the offer and the answer of a direct connection, say. No
 action, no block, nothing stored. It exists only in the dock: at your app's own address every call rejects with
 `PeerError` code `not-in-dock`.
@@ -477,28 +519,126 @@ action, no block, nothing stored. It exists only in the dock: at your app's own 
 ```ts
 import { dock, PeerError, PEER_MAX_BYTES } from "@psibase/common-lib/account";
 
-const stop = dock.peer.onMessage(({ from, data }) => { /* `from`: the node's word for the account; `data`: Uint8Array */ });
-await dock.peer.present();                     // this page takes blobs for (account, this app) from now
-if (await dock.peer.isPresent("bob")) await dock.peer.send("bob", bytes);   // bytes.length <= PEER_MAX_BYTES (4096)
+const stop = dock.peer.onMessage(({ from, instance, data }) => { /* the node's word for the account and its instance */ });
+await dock.peer.present();                     // this page takes messages for (account, this app) from now
+if (await dock.peer.isPresent("bob")) await dock.peer.send("bob", envelope);   // every instance of bob; <= PEER_MAX_BYTES (4096)
+await dock.peer.send("bob", envelope, instance);                               // that one instance only
+const call = dock.peer.call("bob", request, { onReply: ({ from, instance, data }) => {} });
+const all = await call.replies;                // 0..N, when its 15 s are up or after call.close()
+const mine = await dock.peer.instance();       // this dock's own instance id
 const { stun, turn } = await dock.peer.iceServers();   // empty lists today
 ```
 
-- **The address is (account, app), and you never say the app.** The dock knows it by the frame it made for you and
-  says it to the node; what you send reaches the same app's page of the other account and no other app's.
-- **`send` resolves when the node took the blob**, never when (or whether) somebody received it: nobody is told
+- **What you send is an envelope of YOUR APP'S PUBLISHED MESSAGE SCHEMA**, and nothing else passes. Your app
+  declares its message types once (Rust: `psibase_client_plugin::messages!`; each a name, a pssz type, `clear` or
+  `sealed`), serves the packed schema as the file `/message-schema` of its site, and packs every message in the one
+  envelope `{ app, type, version, sealed, body, id? }` (`Messages::pack`). The dock reads the envelope's HEADER,
+  on the way out and again on the way in, and checks: `app` is your app (the dock is the witness: the frame it
+  made), `type` is in your schema at that version, `sealed` is set exactly where your schema says sealed. It never
+  reads a body. Refusals: `bad-envelope`, `unknown-type`, `no-schema` (your app publishes none: it sends
+  nothing). An envelope that fails on the way in is dropped. The whole design, with Chat as the first user:
+  `packages/user/Chat/MESSAGE-SCHEMA.md`. (Strict is one constant, `PEER_SCHEMA_STRICT` in Home
+  `ui/src/peer-schema.ts`; whether it stays strict or becomes warn-and-pass AWAITS THE OWNER.)
+- **The address is (account, app, instance), and you never say the app or your own instance.** The dock knows the
+  app by the frame it made for you and says it to the node; what you send reaches the same app's page of the other
+  account and no other app's. An INSTANCE is one dock's connection to the node (a browser profile, an installed
+  app, a terminal): the node gives it an id when it connects. Sent with no instance, a message goes to every
+  instance of the account; what arrives says which instance sent it, and you may address that one (`no-instance`
+  if it is gone). An instance id is a routing label, not a key: nothing on chain, no per-device secret; it is
+  authentic only in that its connection proved the account to the node. VISIBILITY (a working default, NOT YET
+  RULED BY THE OWNER): the id is fresh for each connection, so another account cannot tell two sessions of one
+  device apart from two devices, nor follow a device across reconnects. A stable id and a name for the account's
+  OWN instances (kept sealed in its settings in Files) is designed and not built.
+- **Calls.** Your schema may pair two types as a call: `{ name, request, reply }`. It only documents what a peer
+  answers with. A request carries an `id` in its envelope (`Messages::pack_call`) and may reach several instances,
+  so there are 0..N replies; each is handed to you with the replier's full address and THE DOCK NEVER PICKS among
+  them. The dock passes a reply only for a request that waits for it (15 s), from where the request was sent, once
+  from each instance, and lets a reply out only to the instance that asked: otherwise `unsolicited-reply`. A call
+  is live only: never put one in a mailbox. (Types alone, or types and calls: AWAITS THE OWNER; the pairing is a
+  module of its own on both sides.)
+- **`send` resolves when the node took the message**, never when (or whether) somebody received it: nobody is told
   that. An answer, if one comes, comes to `onMessage`. Rejections: `too-large`, `rate` (20 at once, then 2 a
   second, for the whole account), `unreachable` (the other account's provider is another node: not built yet),
-  `unavailable`, `signed-out`, `bad-arguments`.
+  `unavailable`, `signed-out`, `bad-arguments`, and those above.
 - **Who is let through is the receiving account's dock's decision**: its contacts, and answers to what its own
-  page of your app just sent that account; from anybody else three blobs an hour (a "request") and no more.
+  page of your app just sent that account; from anybody else three messages an hour (a "request") and no more.
   `isPresent` is `true` only from the dock of an account that has the asker in ITS contacts; otherwise `false`
   after a few seconds, the same as for an account that is away.
-- **Seal the blob yourself** for the account it is for: the node passes the bytes on and could read them.
-- **While your page is closed** the dock takes blobs for your app only if the account's Settings say your app may
-  reach it then ("May reach you when closed": on for `chat`, off for every other app until the account turns it
-  on). It then holds them for a minute, says in its own bar who is trying to reach the account in which app, and
-  loads your page in the background; they are handed to your page when it calls `present()`. So: call
+- **Seal the body yourself** for the account it is for, and declare the type `sealed`: the node passes the bytes
+  on and could read them. A `clear` type is for what must be readable by somebody who has no key yet, and should
+  be signed and carry no content.
+- **While your page is closed** the dock takes messages for your app only if the account's Settings say your app
+  may reach it then ("May reach you when closed": on for `chat`, off for every other app until the account turns
+  it on). It then holds them for a minute, says in its own bar who is trying to reach the account in which app,
+  and loads your page in the background; they are handed to your page when it calls `present()`. So: call
   `onMessage` and then `present()` as your page starts, on every page of yours that should take them.
+
+## 13. Shown or not: no periodic work in the back — there
+
+THE RULE: **an app does no periodic work while its page is not shown to the
+person, and reads once when it is shown again.** No timer that reads the
+chain, no poll, no clock drawn every second, no hashing, no animation loop.
+News the host delivers (your plugin's events) may still arrive; what it
+calls for is read when the page is shown, once, not as each event comes.
+
+WHY YOU CANNOT TELL BY YOURSELF. The dock keeps the page of every app a
+person opened and draws only the one in front. The browser's own word,
+`document.visibilityState` (and `document.hidden`, and the
+`visibilitychange` event), is about the TAB: in a frame that is not drawn it
+still says "visible", nothing fires when another app comes to the front, and
+timers run at full rate. A page that went by the document hashed, polled
+and drew behind another app (found in Mining, 2026-12-12). The dock knows
+which app is in front and tells every page (Home's README, decision 40).
+
+HOW TO ASK. One helper, in the dock and at your own address alike:
+
+```ts
+import { dock } from "@psibase/common-lib"; // or "/common/common-lib.js", or "…/account"
+
+dock.visible();                       // is this page shown to the person now?
+const stop = dock.onVisibility((visible) => {
+    if (!visible) pause();            // stop what repeats
+    else refresh();                   // read once, and go on
+});
+const end = dock.every(30_000, refresh);  // in place of setInterval: runs only while shown,
+                                          // and once at once when the page is shown again
+```
+
+- SHOWN means: your app is the one in front in the dock (for an approval
+  page: the app it was put on top of is) AND the dock's own tab is visible.
+  Another app brought forward, the dock's landing page, the tab hidden, the
+  installed app put away: all one thing to you, `false`.
+- AT YOUR OWN ADDRESS there is no dock, and the same calls answer by the
+  document's own visibility. Write the one code path.
+- DO NOT read `document.visibilityState`, `document.hidden` or listen for
+  `visibilitychange` yourself, and do not call `setInterval` for work that
+  is for the person's eyes.
+- A page loaded in the back is told so in the dock's hello, before
+  `dock.ready` resolves; until the dock has said anything the document's
+  word stands.
+- `dock.every` keeps ONE RUN AT A TIME: where your work returns a promise
+  (an `async` read), a turn that comes before it has settled is skipped, a
+  tick's and the one on return alike. Write no guard of your own for that.
+  Work that throws, or a promise that is rejected, does not stop the
+  period: the fault is said and the next tick comes.
+  A promise that NEVER settles is given up after five periods (said once
+  in the console) and the work is run again: it is not held for good.
+- With React Query, hand it the same word once, in the page's entry:
+  `focusManager.setEventListener((set) => dock.onVisibility(set))`; then
+  `refetchInterval` stops in the back and a stale query is read again on
+  return. (No app that opens in the dock today uses `refetchInterval`:
+  this line is the library's documented way, not something a test here
+  runs. The Bitcoin wallet's folder app does,
+  `apps/btc-wallet/site/src/hooks/use-wallet.tsx`, and needs this line
+  when it is put under the bar.)
+- What must go on while nobody looks (waiting for a window you opened to
+  close, a transaction already sent) is not "periodic work for the page":
+  let it finish.
+
+The dock does not stop anything for you: it cannot reach into your frame.
+Examples: Favor (`ui/src/app.tsx`, its 30 second read), Exchange
+(`ui/src/app.js`, `whenShown`: its reads on news of the chain, and its
+footer's clock), the Wallet's approval page (`Tokens/ui/src/approve/main.ts`).
 
 ## Rules that do not change
 

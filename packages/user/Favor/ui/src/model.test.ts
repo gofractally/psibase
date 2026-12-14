@@ -188,6 +188,38 @@ test("after a command the figures are the chain's, read again; and `changed` rea
     stop();
 });
 
+test("while the page is not shown, `changed` reads nothing, however many come; shown again, it reads as before", async () => {
+    const plugin = invited();
+    let shown = true;
+    const model = new Model(plugin, undefined, () => shown);
+    const stop = model.start();
+    await settle();
+    shown = false;
+    const calls = plugin.calls.length;
+    plugin.ties[0] = { ...plugin.ties[0], they_extend: "300" };
+    for (let i = 0; i < 5; i++) plugin.emitChanged();
+    await settle();
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(plugin.calls.length, calls, "no call of the plugin in the back");
+    assert.equal(model.get().ties![0].they_extend, "200");
+    // An event that came while shown is not read either once the page went to the back before its reading began.
+    shown = true;
+    plugin.emitChanged();
+    shown = false;
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(plugin.calls.length, calls);
+    // Shown again: the page's one read on return (app.tsx, `dock.every`) is `refresh`, and news is read again as it comes.
+    shown = true;
+    await model.refresh(true);
+    assert.equal(model.get().ties![0].they_extend, "300");
+    const then = plugin.count("people");
+    plugin.emitChanged();
+    await settle();
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.ok(plugin.count("people") > then);
+    stop();
+});
+
 test("history is read a page at a time, older entries kept when the newest are read again", async () => {
     const plugin = invited();
     plugin.entries = Array.from({ length: 120 }, (_, i) => entry(120 - i, i % 2 ? "SHOWN_TO_YOU" : "SHOWN_BY_YOU", i % 3 ? "bob" : "inviter"));

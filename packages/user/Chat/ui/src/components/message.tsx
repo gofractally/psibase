@@ -99,6 +99,7 @@ const SystemLine = ({ line }: { line: MessageLine }) => {
     else if (line.note === "added") said = <>{who} added <Accounts names={namesIn(line.text)} /></>;
     else if (line.note === "removed") said = <>{who} removed <Accounts names={namesIn(line.text)} /></>;
     else if (line.note === "left") said = <>{who} left the group</>;
+    else if (line.note === "picture") said = line.text ? <>{who} changed the group’s picture</> : <>{who} removed the group’s picture</>;
     else said = line.text;
     return (
         <li className="system" data-testid="system-line" data-mid={line.id} data-kind={line.kind}>

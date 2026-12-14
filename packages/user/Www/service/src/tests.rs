@@ -77,7 +77,8 @@ mod tests {
     // (The file store is on every chain that has www: a package www
     // depends on brings the wallet, which keeps its site in Files,
     // gofractally/psibase#2443. A test chain installs no app's pages, so
-    // the wallet has no front page here; the file store's own is in `sites`.)
+    // neither the wallet nor the file store, whose own page is a folder of
+    // its own files too, has a front page here.)
     #[psibase::test_case(packages("Www"))]
     fn an_app_whose_site_is_kept_in_files_is_installed(
         chain: psibase::Chain,
@@ -86,7 +87,7 @@ mod tests {
         chain.new_account(app)?;
         assert_eq!(
             installed(&chain, &["fileapp", "ipfs"]),
-            json!({ "data": { "a0": false, "a1": true } })
+            json!({ "data": { "a0": false, "a1": false } })
         );
 
         // Its front page is `site/index.html` of its files; `sites` has nothing of it.
@@ -100,6 +101,53 @@ mod tests {
         assert_eq!(
             installed(&chain, &["fileapp", "accounts"]),
             json!({ "data": { "a0": true, "a1": false } })
+        );
+        Ok(())
+    }
+
+    // The front page as a package carries it: compressed, named
+    // `index.html.br`. The file store sends it only to a request that
+    // takes Brotli (406 otherwise), so the question must take it.
+    #[psibase::test_case(packages("Www"))]
+    fn an_app_whose_front_page_is_stored_compressed_is_installed(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let app = account!("brapp");
+        chain.new_account(app)?;
+        publish(&chain, app, "/site", "about.txt", b"an app");
+        assert_eq!(
+            installed(&chain, &["brapp"]),
+            json!({ "data": { "a0": false } })
+        );
+        let page = "<!doctype html><p>an app, an app, an app</p>".repeat(40);
+        let stored = ipfs_core::compress::compress(page.as_bytes(), 5);
+        assert!(ipfs_core::compress::worth(
+            page.len() as u64,
+            stored.len() as u64
+        ));
+        let hash = ipfs_core::sha256(&stored);
+        ipfs::Wrapper::push_from(&chain, app)
+            .putChunks(
+                vec![ipfs::ChunkIn {
+                    hash: hash.into(),
+                    data: stored.clone(),
+                }],
+                ipfs_core::OBJECTIVE,
+            )
+            .get()?;
+        let (file, _) = ipfs_core::build_tree(&[(hash, stored.len() as u32)]);
+        ipfs::Wrapper::push_from(&chain, app)
+            .setPath("/site/index.html.br".into(), file.to_string())
+            .get()?;
+        chain.finish_block();
+        assert_eq!(
+            asked(&chain, "brapp.psibase.io", "GET", "/index.html").status,
+            406,
+            "the page is stored compressed"
+        );
+        assert_eq!(
+            installed(&chain, &["brapp"]),
+            json!({ "data": { "a0": true } })
         );
         Ok(())
     }

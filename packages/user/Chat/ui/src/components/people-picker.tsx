@@ -25,11 +25,20 @@
 // is offered again in this session (Contacts keeps that answer until it
 // starts again, and would only refuse); a question that was closed without
 // an answer can be asked again, by a button that says so.
-import { Check, Search } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+//
+// THE FIELD is a search field and a combobox over the results (components/fields.tsx says why it must not look
+// like a sign-in's first field): the arrow keys move over the results that can be pressed, Enter presses the one
+// the keys are on, Escape empties the field. What a person needs to be told at length is the helper line under
+// the field, never the field's own words.
+//
+// IN A PICKER OF SEVERAL (a group's) the people chosen are chips above the results, each with its way out, and
+// who is in the group already is shown as that: a row that cannot be pressed.
+import { Check, Search, X } from "lucide-react";
+import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 
 import { Account } from "@/components/account";
 import { Face } from "@/components/face";
+import { SearchField } from "@/components/fields";
 import { useChat } from "@/hooks/use-chat";
 import { grantOf } from "@/identity";
 import { type Person, why } from "@/plugin";
@@ -37,18 +46,22 @@ import { type Person, why } from "@/plugin";
 export const PeoplePicker = ({
     chosen,
     onPick,
+    onDrop,
     exclude = [],
     full = false,
-    label,
+    hint = "Type a nickname from your contacts, or somebody’s exact @account.",
 }: {
     /** The accounts ticked (a picker of several); undefined: a press picks one and that is all. */
     chosen?: string[];
     onPick: (person: Person) => void;
-    /** Accounts not offered (the members a group already has, oneself). */
+    /** With it, the chosen are chips above the results, and this takes one out. */
+    onDrop?: (account: string) => void;
+    /** Accounts that are in already (the members a group has): shown as that, and not to be pressed. */
     exclude?: string[];
     /** No more may be ticked. */
     full?: boolean;
-    label: string;
+    /** The helper line under the field. */
+    hint?: string;
 }) => {
     const { plugin, user, lookup, setLookup, proceed } = useChat();
     const [filter, setFilter] = useState("");
@@ -99,27 +112,66 @@ export const PeoplePicker = ({
     }, [plugin, filter]);
     // (A picker of several is a group's: the account itself is in it already, so it is not offered there.)
     const several = chosen !== undefined;
-    const hidden = new Set(several ? [user, ...exclude] : exclude);
-    const rows = (people ?? []).filter((p) => p.state !== "no-account" && !hidden.has(p.account));
+    const inside = new Set(exclude);
+    const rows = (people ?? []).filter((p) => p.state !== "no-account" && !(several && p.account === user));
+    /** Whether a row cannot be pressed: in already; nobody is put in a group before they have a chat key; no room. */
+    const offOf = (p: Person) => inside.has(p.account) || (several && p.state === "no-key") || (full && !(chosen?.includes(p.account) ?? false));
+    const list = useId();
+    const optionId = (account: string) => `${list}-${account}`;
+    /** The result the keys are on (an account); it holds only while that result is there and can be pressed. */
+    const [onKeys, setOnKeys] = useState("");
+    const reachable = rows.filter((p) => !offOf(p));
+    const active = reachable.find((p) => p.account === onKeys);
+    const keys = (e: KeyboardEvent<HTMLInputElement>) => {
+        if (e.nativeEvent.isComposing) return;
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            if (!reachable.length) return;
+            e.preventDefault();
+            const at = active ? reachable.indexOf(active) : -1;
+            const next = e.key === "ArrowDown" ? (at + 1) % reachable.length : (at <= 0 ? reachable.length : at) - 1;
+            setOnKeys(reachable[next].account);
+        } else if (e.key === "Enter" && active) {
+            e.preventDefault();
+            onPick(active);
+        } else if (e.key === "Escape" && (filter || onKeys)) {
+            e.preventDefault();
+            setFilter("");
+            setOnKeys("");
+        }
+    };
     const gone = (people ?? []).find((p) => p.state === "no-account");
     const typed = filter.trim();
     return (
         <div className="picker">
-            <label className="search">
+            {onDrop && chosen && chosen.length > 0 && (
+                <ul className="chips" data-testid="people-chosen" aria-label="Chosen">
+                    {chosen.map((account) => (
+                        <li key={account} className="person-chip" data-testid="person-chip" data-person={account}>
+                            <Account name={account} />
+                            <button type="button" className="chip-x" aria-label={`Take out @${account}`} onClick={() => onDrop(account)}>
+                                <X aria-hidden />
+                            </button>
+                        </li>
+                    ))}
+                </ul>
+            )}
+            <div className="search-row" data-search-row>
                 <Search aria-hidden />
-                <input
-                    type="search"
+                <SearchField
                     data-testid="people-filter"
-                    aria-label={label}
-                    placeholder="A name, or an exact account name"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
+                    words="Search people"
+                    controls={list}
+                    expanded={rows.length > 0}
+                    active={active ? optionId(active.account) : undefined}
                     maxLength={64}
                     value={filter}
                     onChange={(e) => setFilter(e.target.value)}
+                    onKeyDown={keys}
                 />
-            </label>
+            </div>
+            <p className="helper" data-testid="people-hint">
+                {hint}
+            </p>
             {error && (
                 <p role="alert" className="error">
                     {error}
@@ -134,7 +186,7 @@ export const PeoplePicker = ({
                 </div>
             )}
             {lookup.kind === "declined" && (
-                <p className="muted small pad" data-testid="contacts-refused">
+                <p className="helper" data-testid="contacts-refused">
                     Names are not looked up in your contacts: you answered “Not now” in Contacts. Type the exact account name of the person.
                 </p>
             )}
@@ -154,55 +206,53 @@ export const PeoplePicker = ({
                     )}
                 </div>
             )}
-            <ul className="people" data-testid="people">
+            <ul className="people results" data-testid="people" role="listbox" id={list} aria-label="People" aria-multiselectable={several || undefined}>
                 {rows.map((person) => {
                     const ticked = chosen?.includes(person.account) ?? false;
                     const unopened = person.state === "no-key";
-                    // Nobody is put in a group before they have a chat key; a message to them can be written now.
-                    const off = (several && unopened) || (full && !ticked);
+                    const already = inside.has(person.account);
+                    const off = offOf(person);
                     const words = person.me ? "Notes to self" : person.nickname || person.name;
                     return (
-                        <li key={person.account}>
-                            <button
-                                type="button"
-                                className="person"
-                                data-testid="person"
-                                data-person={person.account}
-                                data-state={person.me ? "me" : person.state}
-                                disabled={off}
-                                aria-pressed={several ? ticked : undefined}
-                                onClick={() => onPick(person)}
-                            >
-                                <Face account={person.account} avatar={person.avatar} size={40} />
-                                <span className="person-names">
-                                    {words && <span className="person-name">{words}</span>}
-                                    <Account name={person.account} />
-                                    {person.me && <small className="muted">For you alone, kept on this device</small>}
-                                    {unopened && <small className="muted">{several ? "has not opened Chat yet: can be added after they open Chat" : "has not opened Chat yet"}</small>}
-                                </span>
-                                {ticked && <Check aria-hidden className="tick" />}
-                            </button>
-                            {unopened && !several && (
-                                <p className="muted small person-note" data-testid="person-waits">
-                                    <Account name={person.account} /> has not opened Chat yet, so there is no key to seal a message to. You can write now: the message waits on this device and is sent the first time they open Chat.
-                                </p>
-                            )}
+                        <li
+                            key={person.account}
+                            id={optionId(person.account)}
+                            role="option"
+                            className="person option"
+                            data-testid="person"
+                            data-person={person.account}
+                            data-state={person.me ? "me" : already ? "in" : person.state}
+                            data-on-keys={active?.account === person.account ? "1" : undefined}
+                            aria-selected={several ? ticked : active?.account === person.account}
+                            aria-disabled={off || undefined}
+                            onClick={() => !off && onPick(person)}
+                        >
+                            <Face account={person.account} avatar={person.avatar} size={40} />
+                            <span className="person-names">
+                                {words && <span className="person-name">{words}</span>}
+                                <Account name={person.account} />
+                                {person.me && <small className="muted">For you alone, kept on this device</small>}
+                                {already && <small className="muted">Already in this group</small>}
+                                {unopened && !already && several && <small className="muted">Has not opened Chat yet: can be added after they do</small>}
+                                {unopened && !several && (
+                                    <small className="muted person-note" data-testid="person-waits">
+                                        <Account name={person.account} /> has not opened Chat yet, so there is no key to seal a message to. You can write now: the message waits on this device and is sent the first time they open Chat.
+                                    </small>
+                                )}
+                            </span>
+                            {ticked && <Check aria-hidden className="tick" />}
                         </li>
                     );
                 })}
             </ul>
             {gone && (
-                <p className="muted pad" data-testid="person-gone">
+                <p className="helper" data-testid="person-gone">
                     No such account: nobody on this network has the account name “{gone.account}”. Check the spelling; an account name is typed exactly.
                 </p>
             )}
-            {people !== null && rows.length === 0 && !gone && (
-                <p className="muted pad" data-testid="people-none">
-                    {!typed
-                        ? "Nobody yet. Type the exact account name of the person, or a nickname from your contacts."
-                        : lookup.kind === "allowed"
-                          ? `Nobody in your contacts matches "${typed}", and "${typed}" cannot be an account name.`
-                          : `"${typed}" cannot be an account name, and nobody you talk to matches it.`}
+            {people !== null && rows.length === 0 && !gone && typed && (
+                <p className="helper" data-testid="people-none">
+                    {lookup.kind === "allowed" ? `Nobody in your contacts matches "${typed}", and "${typed}" cannot be an account name.` : `"${typed}" cannot be an account name, and nobody you talk to matches it.`}
                 </p>
             )}
         </div>

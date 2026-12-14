@@ -10,7 +10,7 @@ import { Model } from "./model";
 import { FakePlugin, entry, settle, tie } from "./test/fake-plugin";
 
 const UNWANTED = /\b(debt|owe[sd]?|iou|collect\w*|repay\w*|line of credit|credit\w*)\b/i;
-const dock = { framed: true, open: () => undefined, onRoute: () => undefined };
+const dock = { framed: true, open: () => undefined, onRoute: () => undefined, visible: () => true, every: () => () => undefined };
 const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
 
 const drawn = async (plugin: FakePlugin, path = "/", ownTab = false) => {

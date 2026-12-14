@@ -438,10 +438,12 @@ mod service {
         /// app, removed one, hid a pre-added one or took it back), or
         /// because the apps everybody has were set anew (`setPreAdded`),
         /// whichever is later. 0: neither ever happened (or the node keeps
-        /// no events that far back). PUBLIC, of any account, with or
-        /// without a session: a page that kept an account's list asks this
-        /// one number to know whether what it kept is still so
-        /// (gofractally/psibase#2315).
+        /// no events that far back). Of any account, TO ANYBODY WHO IS
+        /// SIGNED IN: a page that kept an account's list asks this one
+        /// number to know whether what it kept is still so
+        /// (gofractally/psibase#2315). NOBODY IS REFUSED: the store is a
+        /// public app, and when a named account changed its apps is not
+        /// for somebody who is no account.
         ///
         /// A BLOCK NUMBER AND NOT A HASH OF THE LIST: the list is the
         /// account's own, and a hash of a small set lets anybody test a
@@ -451,6 +453,9 @@ mod service {
         /// emit already (`added` and `shown`, by the index over their
         /// account; `preAddedSet`, the newest).
         fn myAppsStamp(&self, account: String) -> Answer<u32> {
+            if self.user.is_none() {
+                return Err("sign in to ask when an account's apps changed".to_string());
+            }
             let account = AccountNumber::from_exact(&account)
                 .map_err(|_| "that is not an account".to_string())?;
             Ok(last_block_of("added", Some(account))

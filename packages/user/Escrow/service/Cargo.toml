@@ -9,16 +9,27 @@ publish.workspace = true
 [package.metadata.psibase]
 server = "r-escrow"
 plugins = ["escrow-plugin"]
-# The site: the web UI.
-data = [{ src = "../ui/dist", dst = "/" }]
+# The site (the page, ../ui, and the plugin, `/plugin.wasm`: `plugins` above)
+# is kept in Files: the folder `site` of this account's files in
+# `ipfs`, as Forum's and the wallet's are (`sites` takes nothing new). An
+# app whose site is in Sites cannot be listed in the app store, and the
+# store's list is what puts an app in the dock (Home's README, decision 36):
+# on a chain made from head the Escrow could not be opened in the dock at
+# all (gofractally/psibase#2514).
+site-store = "files"
+data = [
+    { src = "../ui/dist", dst = "/" },
+    # The site's settings, which are files of the folder (Ipfs/SITES.md):
+    # `_spa` (one document for every address) and `_csp`. The policy is the
+    # default one with two changes: `frame-src` also names `vault.{{root}}`
+    # (a round of signing in begun from the account menu: common-lib,
+    # account.ts), and `frame-ancestors` names the dock, `home.{{root}}`,
+    # the one page besides the app's own that may show these pages in a
+    # frame (Supervisor/DOCK-APPS.md, section 1). With the default `'self'`
+    # the dock's frame stayed an empty box.
+    { src = "../site-settings", dst = "/" },
+]
 postinstall = [
-    { sender = "escrow", service = "sites", method = "enablespa", data = { enable = true } },
-    # The pages may hold the key vault's frame (`frame-src`: the supervisor,
-    # as every app, and `vault.{{root}}`), which gives a round of signing in
-    # begun from the account menu the request it needs before the visitor
-    # leaves (common-lib, account.ts). Every other line is the default
-    # policy (Sites), word for word: a policy is set whole.
-    { sender = "escrow", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ tokens.{{root}}/icon/ branding.{{root}};font-src 'self';connect-src 'self' profiles.{{root}} tokens.{{root}};frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self';base-uri 'none';form-action 'self';object-src 'none';" } },
     # A ticket's history is read by its id (the query service's
     # `history`): the stored `stepped` event's first column. (`db = 0` is
     # the history events.)

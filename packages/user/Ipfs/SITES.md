@@ -16,12 +16,26 @@ answered otherwise now.
 2. **The `sites` service**: where there is no registered server, or the
    registered server has no answer. As before. `sites` stays functional
    until apps have moved.
-3. **The folder `site` of the account's files in `ipfs`**: only where the
-   account has NO registered server and `sites` has nothing at that path
-   for it (no answer, or its 404).
+3. **The folder `site` of the account's files in `ipfs`**, where `sites`
+   has nothing at that path for the account (no answer, or its 404):
+   - an account with NO registered server: the folder as a site
+     (`serveSite`: its files, its index pages, and with `_spa` its
+     `index.html` for a path that names no file);
+   - an account WITH a registered server that had no answer: the folder's
+     FILES ONLY (`serveSiteFiles`). A path that names a file, or a
+     folder's index, is that file, with the folder's own headers (`_csp`,
+     `_csp-paths`, caching). A path that names nothing is 404 and never
+     the document: a mistyped `/graphql` or a missing JSON answer is never
+     an HTML 200. `/common/...` is not answered on this path either.
 4. **Not found**, as before: for a page load, the "Nothing here yet" page
    (which now says to put an `index.html` in the site folder, and links to
    `https://ipfs.<network>/@<account>/site/`); otherwise a plain 404.
+   The page is a file of the shared library's site, stored compressed and
+   sent as stored, so a page load from a client that does not take Brotli
+   gets the plain 404 too, not the page. No line of code says so: the
+   page is asked of the file store with the client's own headers
+   (`notFoundPage` in `HttpServer.cpp`), the answer without Brotli is 406,
+   and a 406 is no page.
 
 The rule is `siteFallbackApplies` in
 `packages/system/HttpServer/src/HttpServer.cpp`, for a request (`serve`)
@@ -35,11 +49,28 @@ A path decides for itself: with `/index.html` in `sites` and
 `/css/site.css` only in `site`, the first is `sites`' and the second the
 folder's.
 
+**What that means for a site a light client proves.** The proof is of the
+folder: its id is in the deploy event, and a light client makes every
+reply from it. A row in `sites` is not under that id, and a browser asking
+the node is sent the row first. So an account whose site is in Files must
+have NO row in `sites`, or a browser and a light client are shown
+different pages. Only the account itself can write such rows; a package
+that keeps its site in Files (`SITE` in CMake, `site-store = "files"` in
+cargo-psibase) writes none, and must not also carry `data/` for the same
+account or call `sites.setcsp`. Checked on a booted chain by
+`rust/node/psibrowser/dev/site-replay.py` (the rows `sites` holds for
+vault and home: none) and by every reply carrying `Psibase-Site-Version`,
+which only this rule sends. A chain that had the site in `sites` before
+must remove those rows in the step that moves it.
+
 ### An app with a server of its own names its folder
 
-An account with a registered server gets NO `site` folder behind its back.
-Its server serves its pages from the folder of its files that IT names, by
-one call:
+An account's registered server answers first, with its own headers. Where
+it has no answer, the FILES of the folder `site` are served (3 above): that
+is enough for an app whose site is files at fixed addresses (a plugin, a
+page, its scripts). A server that wants single-page routing (`_spa`), or
+its pages from another folder, serves them itself from the folder of its
+files that IT names, by one call:
 
     Rust   psibase::serve_site(&request, "site")          -> Option<HttpReply>
     C++    psibase::serveSite(request, "site")            -> std::optional<HttpReply>
@@ -73,6 +104,16 @@ holds":
 
 ### A package's site
 
+Where the two rules of a package's site are checked. That the package
+names `Ipfs`: when it is built (`cargo psibase package` stops) and when a
+chain is booted (`validate_dependencies`, called from
+`rust/psibase/src/boot.rs` only). `psibase install` does not check that
+line: it asks that the chain has the file store. That one account has
+files for one store only (`data/` or `site/`, never both in a package):
+at boot, and by `psibase install` where it orders the packages of the run.
+Rows an account already has in `sites` from elsewhere are the installer's
+other check (it refuses the move where it cannot ask).
+
 A package's service says `site-store = "files"` in its
 `[package.metadata.psibase]` and depends on `Ipfs`; its `data` is then the
 folder `site` of the service account's files, and its server ends with
@@ -83,7 +124,9 @@ folder `site` of the service account's files, and its server ends with
 0. (where the package is BUILT: `cargo psibase package` compresses each
    file of the site with Brotli at quality 11 and carries it as
    `site/<account>/<path>.br`, where that saves 5% and the file is not
-   compressed already: FORMAT.md, "Compressed files". The wallet's site
+   compressed already: FORMAT.md, "Compressed files". A package put
+   together by CMake (`psibase_package … SITE`) is compressed by the same
+   program and rule, `cargo-psibase compress-site`. The wallet's site
    is 5.3 MB of files and is carried, stored and sent as about a quarter
    of that);
 1. compute the site's chunks, file trees and folders, and so its id, where
@@ -137,7 +180,7 @@ somebody's file on the Files app's origin. That is unchanged.)
 | `X-Content-Type-Options` | `nosniff` |
 | `ETag` | `"<the file's content id>"`: of the bytes as stored (of a compressed file: the compressed bytes) |
 | `Cache-Control` | `no-cache`: the browser keeps the file and asks each time whether it is still that one. A request whose `If-None-Match` names the id gets `304` and no body (the bytes are not read) |
-| `Content-Security-Policy` | the policy `sites` gives a site by default, word for word (`{{root}}` replaced by the network's host and port); or the site's own (`_csp`, below) |
+| `Content-Security-Policy` | the policy `sites` gives a site by default, word for word (`{{root}}` replaced by the network's host and port); or the site's own (`_csp`, below); or the path's own (`_csp-paths`, below) |
 | `Psibase-Site-Version` | the id of the site folder: the hash of everything in it. On every reply from a site folder (200, 304, 302, 404). All replies of one block name one version; a page already open can learn from it that the site changed under it. Nothing detects that yet |
 | `Access-Control-Allow-Origin: *` and the two beside it, `Access-Control-Expose-Headers: ETag, Psibase-Site-Version` | as `sites` sends for a site's file |
 
@@ -157,10 +200,17 @@ the one write that changes it, and is part of the version.
 | File | Meaning |
 |---|---|
 | `_spa` (any content, may be empty) | single-page mode: a path with no extension in its last name that names nothing is answered with the folder's `index.html` (200). A file's name that names nothing is still 404 |
-| `_csp` | the Content-Security-Policy of every reply of the site, in place of the default. One line of printable text, at most 4096 bytes, one chunk; `{{root}}` as in `sites`. A file that is not that is not used (the default applies) |
+| `_csp` | the Content-Security-Policy of every reply of the site, in place of the default. One line of printable text, at most 4096 bytes, one chunk; `{{root}}` as in `sites`. **A `_csp` that is there and is not that closes the site**: every reply gets `default-src 'none';frame-ancestors 'none';base-uri 'none';form-action 'none';`, as for an unreadable `_csp-paths`. The default applies only where there is no `_csp` |
+| `_csp-paths` | the policies of SINGLE PATHS, where they differ from the site's: a JSON object, path to policy (`{ "/frame.html": "default-src 'none';frame-ancestors {{root}} *.{{root}};" }`). What `sites` calls `setCsp(path, csp)`, as `_csp` is its `setCsp("*", csp)`. A key that ends in `/` is every path under it; any other is that one path. The path is that of the FILE SENT: `/` is `/index.html`, a folder's address its `index.html`, and the page a single-page site sends for a route is `/index.html`. Which applies: the path's own entry, else the longest `…/` entry it is under, else `_csp`, else the default. At most 65,536 bytes, one chunk, stored as it is. **A `_csp-paths` that cannot be read closes the site**: every reply gets `default-src 'none';frame-ancestors 'none';base-uri 'none';form-action 'none';`, rather than a page getting a policy its developer did not choose for it |
 | `_immutable.txt` | the files the site's build named by their content: one path a line, from the site's top, no leading `/` (`assets/index-B7hKq2Lx.js`). A file on the list whose name also has a bundler's shape (under `assets`; before the extension `-` or `.` and eight base64url characters with a digit or a capital) is answered `Cache-Control: max-age=31536000, immutable`: a browser keeps it and does not ask again. Anything else of the site is `no-cache` (kept, asked about each time, 304), except at `?v=<its id>`. One chunk, stored as it is, at most 64 KiB; a list that is not that lists nothing. The shape alone is not taken at its word: a name given by hand can have it (`assets/photo-20240101.jpg`). `packages/vite.shared.ts` writes the list for every page built with it |
 
 None is served as a page of the site.
+
+The rule that picks a reply's policy is written once, `ipfs-core`'s
+`site_policy`, and called by `ipfs+1` and by a light client
+(`rust/node/psibrowser/light`), which reads the same files from the folder
+it proved: the policy it sends is the one under the site's root, never a
+provider's.
 
 Why files and not fields of the account's row: they are found in the row
 of the site folder, which every request reads anyway. `_spa` costs no read;
@@ -170,8 +220,8 @@ read either, but would not switch with the folder (an app that names
 another folder would keep the old settings), and would add to the one row
 kept per account.
 
-What `sites` offered and this does not: a policy for one path (here: one
-for the site); switching caching off; a proxy to another account's site.
+What `sites` offered and this does not: switching caching off; a proxy to
+another account's site.
 
 ## Reads for one request
 
@@ -185,6 +235,7 @@ Rows read from the database by `serveSite`, the site one name deep:
 | each further folder of the path | 1 each |
 | the file: its chunk row (which says where its bytes are), its bytes | 2 |
 | `_csp`, where the site has one | 2 |
+| `_csp-paths`, where the site has one | 2 |
 
 | Request | `site` in ipfs | the same in `sites` today |
 |---|---|---|
@@ -221,10 +272,36 @@ An app's own server calling `serve_site` pays only the first table.
   before the file's tree is read. A file of more than 65,536 chunks
   (64 GiB) is not answered as one reply.
 - A file stored compressed is sent only as Brotli: a client that does not
-  say `Accept-Encoding: br` gets `406`. Browsers say it over https; most
-  do not over plain http. `_csp` and `_spa` are stored as they are (the
-  uploaders never compress them; a `_csp` that was stored compressed is
-  not used).
+  say `Accept-Encoding: br` gets `406` (to `GET` and to `HEAD` alike).
+  Browsers say it over https; most do not over plain http. Nothing is
+  decompressed by the service. THE STORED ENTRY IS SENT AS STORED, with
+  `Content-Encoding: br`, to every request that says
+  `Accept-Encoding: br`, whoever makes it, also where the stored bytes are
+  no Brotli stream at all (any bytes can be stored under a `.br` name; the
+  client's own decoder says so): a service that reads a file through
+  `serveSite` and passes the header gets the stored bytes and that header
+  back, and relies on it (Profiles' avatars do). `_csp`, `_csp-paths`,
+  `_spa` and `_immutable.txt` are stored as they are (the uploaders never
+  compress them; either policy file stored compressed closes the site).
+- THE PATH OF A FILE IS OF ITS NAMES. `//frame.html`, `/frame.html/` and
+  `/%2Fframe.html` all send the file `frame.html`; its policy, its
+  caching and a folder's redirect are those of `/frame.html` (`/` and
+  the names, each once), never of the path as it was written. A redirect
+  to a folder's address is to that path (`//docs` goes to `/docs/`, not
+  to `//docs/`, which a browser reads as a host).
+- A site answers for EVERY path of its host: one that is no path of a
+  site at all (more than 16 names, a name over 255 bytes, a control
+  character) gets the site's own 404 under the site's policy, not
+  another service's page.
+- `?v=<id>` keeps a file for a year, EXCEPT A DOCUMENT (`text/html`):
+  the id is public, and a page framed as `frame.html?v=<id>` would stay
+  in its visitors' browsers after it was replaced. (`sites` has the same
+  `?v=` rule without the exception.) A SCRIPT is still kept by `?v=`,
+  a service worker's included: `/sw.js?v=<id>` would not be asked about
+  again. That is accepted because nothing uses that address: a worker is
+  registered by its plain path, the plain `/sw.js` is `no-cache`, and a
+  browser's update check asks the registered address. A site must not
+  register its worker with a query.
 - A type its name does not say is `application/octet-stream`.
 - The site's own 404 is plain text; there is no `404.html` yet.
 
@@ -248,3 +325,125 @@ a chain booted from the older packages with `live/upgrade-check.mjs`: one
 signed-in browser session across the upgrade sees the same files, served
 as before, by the Files app; after it the account's address shows the page
 with its picture.
+
+## Moving a site out of `sites` on a running chain
+
+A package whose site was in `sites` and is now kept here is upgraded from the command line, in two runs:
+
+    psibase install --reinstall HttpServer Ipfs
+    psibase install --reinstall <the packages>
+
+The first run installs the http service and the file store TOGETHER (the http service first; the file store
+depends on it). Only then is a site served for an account that has a server of its own (every plugin's files,
+the shared library under `/common/`): the http service asks the file store for the account's site files where
+the account's server gives no reply. Never the file store alone.
+
+What `psibase install` checks before it sends anything, and refuses with words that say nothing was changed:
+
+- the file store on the chain has the action `serveSiteFiles` (read from its stored schema). LIMIT: nothing on
+  the chain says which http service is installed (packages carry the tree's one version and the http service
+  gained no action with the rule), so the new file store under an old http service is NOT detected: that is
+  what the first run's "together" is for.
+- the account has nothing left in `sites` that the package being replaced does not list (a hand upload, a
+  postinstall's `storeSys`), and no proxy there: `sites` answers before the file store, so such a file would
+  go on being served over the site here. The account removes it first.
+- a package does not carry both `data/<account>` and `site/<account>`.
+
+KNOWN GAP: `psibase install` does not check that a package with a site in Files names `Ipfs` among its
+dependencies (`cargo psibase package` and the boot check do). A package built without that line installs and
+works on a chain that has the file store, with a dependency it does not declare, and can be ordered before
+`Ipfs` in a run that installs both.
+
+The account's settings in `sites` (single-page mode, a policy for every path, caching off) are put back to
+their defaults in the same transaction. The Packages app does not move a site: it refuses such an upgrade and
+names these commands. `tools/sites-in-both.py <node url> <package directory>` lists, for a running chain, every
+account that has files (or a proxy) in `sites` and a site here; it exits 1 if there is one.
+
+## What still uses sites
+
+Stated here so that the two stores are not a hidden dual path: `sites` is
+deprecated and is STILL INSTALLED (it is in every default set), because the
+things below use it. Each needs a design before it moves; none has a
+fallback added for it, and nothing new may be built on `sites`.
+
+**User data kept in `sites` by a service.**
+
+- Avatars. `packages/user/Profiles/service/src/lib.rs` stores and removes
+  an account's avatar in `sites` under the account `profiles` (`storeSys`,
+  `remove`); `packages/user/Profiles/query-service/src/lib.rs` reads it
+  (`getProps`) to answer `profiles.<network>/avatar/<account>`.
+- Token icons. `packages/user/Tokens/service/src/chain.rs` (`hardlink`,
+  `getSize`, `remove`), and `packages/user/Tokens/terms/src/lib.rs`, which
+  reads a file from `sites` (`getProps`, `getData`).
+- The network logo. `packages/user/Branding/service/src/lib.rs` reads
+  `/network_logo` from `sites` (`getProps`); the Branding plugin uploads
+  it through `sites:plugin`.
+
+**Plugins that import `sites:plugin`** (uploads and settings of a site in
+`sites`, or its queries): Workshop (`upload`, `upload_tree`, `enable_spa`,
+`set_csp`, `set_cache_mode`, `delete_csp`, `remove`), Config and Explorer
+(`authorized::graphql`), Packages (the upload of a package's `data/`),
+Tokens and Branding (the icon and the logo above).
+
+**Packages whose own files are still installed into `sites`** (`data/` in
+the package, or a `sites` action in its postinstall):
+
+- Profiles: its page and client plugin, and its policy (`setcsp`). Left
+  whole until its avatars move: no account in two stores.
+- Branding: its plugin file (`plugins = ["branding-plugin"]`, no
+  `site-store`).
+- Host: its nine plugin files (`DATA` in CMakeLists.txt). Parked.
+- HostLoginPrompt: its page and plugin under the account `host`, and its
+  policy (`setcsp` in `packages/user/Host/LoginPrompt/postinstall.json`).
+  Parked.
+- Sites itself: its plugin and client plugin.
+- Genesis (`packages/user/Genesis/service/Cargo.toml`, `data`), the test
+  issuers of Tokens (`packages/user/Tokens/test-issuers/*/Cargo.toml`) and
+  `rust/test_package`.
+- The vault's demo app, `vaultdemo` (`tools/vault-demo/install.sh`, in no
+  package set): its policy is set in `sites`
+  (`packages/user/Vault/demo-postinstall.json`, `setcsp`).
+- Everything under `packages/deprecated` (in no package set): the Rust
+  services there carry `data` and `plugins` with no `site-store`, several
+  with `sites` actions in their postinstall (`setcsp`, `enablespa`), and
+  Homepage sets its policy in `sites` (`postinstall.json`).
+- The Ipfs test app (`packages/user/Ipfs/test-site`, IpfsSiteTest, in no
+  package set) names Sites as a dependency.
+- Node-local packages (XAdmin, XCommonApi, XProxy, XUsage) carry `data/`
+  too; it goes to the node's own `x-sites`, which is not this service.
+
+**Services and clients that ask `sites` about an account.**
+
+- `packages/system/HttpServer/src/HttpServer.cpp`: where an account's
+  registered server has no answer, and for an account with none, `sites`
+  is asked before the folder `site` (the order at the top of this file);
+  the "Nothing here yet" page asks `sites` whether the account has an
+  index page or a proxy (`notFoundPage`). The entering-page check (is
+  the vault's `/enter.html` there, for a signed-out visitor) asks `sites`
+  first and then the vault's folder `site`, in the same order.
+- `packages/user/Www/service/src/lib.rs`, `installed()`: an app is listed
+  on the network's home if its account has `/index.html` in `sites`
+  (`getProps`), asked first, or a front page in its folder `site`.
+- The supervisor: `packages/user/Supervisor/ui/src/plugin/file-cache.ts`
+  asks `sites.<network>/plugin-hashes` for the plugin files still kept in
+  `sites`, and `ui/src/warm.ts` asks its `/graphql` for the version of
+  each app's `/warm.json`. NOT YET MENDED: `warm.ts` asks `sites` only,
+  so for an app whose site is in Files it is told of no list and fetches
+  nothing ahead, without an error. Supervisor, Vault and Escrow, which
+  write a `warm.json` and whose sites moved with this list, lost their
+  fetch-ahead that way (as Tokens and Www had before them). The pages
+  load as any page does; only the fetching ahead is gone until `warm.ts`
+  asks the file store.
+
+**Installers.** `rust/psibase/src/package.rs`, `rust/psibase/src/main.rs`
+(`psibase install`, `psibase upload`) and
+`libraries/psibase/common/src/package.cpp` install a package's `data/`
+into `sites` and its `site/` into Files; `rust/cargo-psibase` and
+`libraries/psibase/sdk/pack_service.cmake` build both kinds. When a
+package is removed, or an upgrade drops a service's server, the installer
+registers `sites` as that account's server (`reg_server(…,
+sites::SERVICE)` in `rust/psibase/src/package.rs`).
+
+Moved in the same change that wrote this list, and no longer in it: the
+file store's own page (`ipfs`: the folder `site` of its own account, served
+by its query service) and the web terminal (`cli`).

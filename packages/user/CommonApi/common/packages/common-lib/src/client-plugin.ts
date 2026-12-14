@@ -659,7 +659,8 @@ const connect = (): ClientPlugin => {
     const dockTarget = async (): Promise<Target | undefined> => {
         const hello = await dock.ready;
         // (`carries`: what else this dock carries to its frame for a page, said in its hello: `seal`. An older dock says none.)
-        return hello?.supervisor ? { frame: window.parent, origin: dockOrigin(), answers: ["session", "accounts", "network-name", ...(hello.carries ?? []).filter((a) => a === "seal")] } : undefined;
+        const origin = dockOrigin();
+        return hello?.supervisor && origin ? { frame: window.parent, origin, answers: ["session", "accounts", "network-name", ...(hello.carries ?? []).filter((a) => a === "seal")] } : undefined;
     };
     /** The host-only frame; for a page inside another (and only then: a page of its own waits for nothing), the dock's first. */
     const ownFrame = (): Promise<Target | undefined> => (window.parent === window ? hostOnlyFrame() : dockTarget().then((found) => found ?? hostOnlyFrame()));

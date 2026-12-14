@@ -19,7 +19,7 @@ It prints the code the page works out from the link and the account (the page
 itself never shows it: the person types the terminal's), then the answer of
 the terminal's listener (status and page), or the sealed record.
 
-As a module: parse_link, code_of, seal_record, post, ROOTS.
+As a module: parse_link, code_of, seal_record, post, SECRET.
 """
 import base64
 import hashlib
@@ -298,7 +298,7 @@ def rfc_9180_a_3_1():
 def parse_link(link):
     """The one-time public key (65 bytes), the port, the nonce (bytes) and the machine's name of a link's fragment."""
     fragment = dict(pair.split('=', 1) for pair in link.split('#', 1)[1].split('&'))
-    if fragment.get('v') != '2':
+    if fragment.get('v') != '3':
         raise ValueError('a link of another version')
     if sorted(fragment) != ['k', 'm', 'n', 'p', 'v']:
         raise ValueError('not a link a terminal writes')
@@ -323,16 +323,16 @@ def code_of(public, nonce, port, machine, account):
     return text[:4] + '-' + text[4:8] + '-' + text[8:]
 
 
-# Key roots for a stand-in account: two private keys of the curve with a chain code each, and a master.
-# (No passkey made them; a terminal takes them as it takes the page's.)
-ROOTS = {'enc': '01' * 32 + 'a1' * 32, 'sig': '02' * 32 + 'a2' * 32, 'master': '03' * 32}
+# The vault secret of a stand-in account: 32 bytes. (No passkey made it; a terminal takes it as it takes the
+# page's, and its vault makes the account's key roots and sealing keys from it.)
+SECRET = '04' * 32
 
 
-def seal_record(public, nonce, chain, account, key_type, private_key, expires, ephemeral=None, roots=ROOTS, v=2):
+def seal_record(public, nonce, chain, account, key_type, private_key, expires, ephemeral=None, secret=SECRET, v=3):
     """The sealed record, base64url: what is posted as `b`, or pasted."""
     record = {'v': v, 'chain': chain, 'account': account, 'keyType': key_type, 'privateKey': private_key, 'expires': expires}
-    if roots is not None:
-        record['roots'] = roots
+    if secret is not None:
+        record['secret'] = secret
     plaintext = json.dumps(record, separators=(',', ':')).encode()
     return b64(hpke_seal(public, LABEL + nonce, plaintext, ephemeral))
 
@@ -354,9 +354,9 @@ def vector():
     """The test vector of the specification, as the lines of cli-login-vector.txt."""
     recipient, ephemeral = int('11' * 32, 16), int('22' * 32, 16)
     public, nonce, port, machine, account = encode(mul(recipient, G)), bytes(range(16)), 49152, 'laptop.local', 'alice'
-    plaintext = ('{"v":2,"chain":"c0ffee","account":"alice","keyType":"secp256k1",'
+    plaintext = ('{"v":3,"chain":"c0ffee","account":"alice","keyType":"secp256k1",'
                  '"privateKey":"KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn","expires":2000000000,'
-                 '"roots":{"enc":"%s","sig":"%s","master":"%s"}}' % ('aa' * 64, 'bb' * 64, 'cc' * 32)).encode()
+                 '"secret":"%s"}' % ('dd' * 32)).encode()
     sealed = hpke_seal(public, LABEL + nonce, plaintext, ephemeral)
     assert hpke_open(recipient, LABEL + nonce, sealed) == plaintext
     return [

@@ -488,7 +488,7 @@ if(DEFINED WASI_SDK_PREFIX)
         Transact VerifyBls VerifyBr1 VerifyK1 VerifyR1 XAdmin XBasic XDb XHttp XKeys XRun XSites XTimer XTransact
         PSubjectiveService CounterService AsyncQueryService
         SubjectiveCounterService KeepSocketService Loop
-        XPackages XPeers XProxy XSignup XUsage XIpfs XEvents XIntro XIndex XSocketListService WSEcho XDelay XVaultAsk ServerId
+        XPackages XPeers XProxy XSignup XUsage XIpfs XEvents XIntro XIndex XSocketListService WSEcho XDelay XVaultAsk XSendFiles ServerId
         UiEmitter VerifyMirror Nest Calls GraphqlProxy)
     set(WASM_BYPRODUCTS)
     foreach(s ${SERVICES})
@@ -653,7 +653,7 @@ ExternalProject_Add(SupervisorWasm
 # Each app's `/client/client-plugin.wasm`: built for wasm32-wasip1 (the `psibase`
 # crate needs it) and put where the app's package takes its site's files
 # from, `<App>/client-plugin/dist/client/client-plugin.wasm`.
-set(CLIENT_PLUGIN_APPS Tokens:tokens Symbol:symbol Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Contacts:contacts Relay:relay Bridge:bridge Forum:forum Invite:invite Favor:favor Home:home Mining:mining Chat:chat KeyRoots:key-roots KeyNotes/notes-x:notes-x KeyNotes/notes-y:notes-y)
+set(CLIENT_PLUGIN_APPS Tokens:tokens Symbol:symbol Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Contacts:contacts Relay:relay Bridge:bridge Forum:forum Invite:invite Favor:favor Home:home Mining:mining Hosts:hosts Mailbox:mailbox Chat:chat KeyRoots:key-roots KeyNotes/notes-x:notes-x KeyNotes/notes-y:notes-y)
 set(CLIENT_PLUGIN_BUILD cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLIENT_PLUGIN_COPIES "")
 set(CLIENT_PLUGIN_FILES "")
@@ -691,7 +691,7 @@ set(IPFS_CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Ipfs/client-plu
 # each app's site, and what the web terminal (`cli`, below) runs, the same
 # file. Each goes beside its app's client plugin
 # (gofractally/psibase#2439).
-set(CLI_VIEW_APPS Tokens:tokens Symbol:symbol Profiles:profiles Bridge:bridge Forum:forum Invite:invite Favor:favor Chat:chat)
+set(CLI_VIEW_APPS Tokens:tokens Symbol:symbol Profiles:profiles Bridge:bridge Forum:forum Invite:invite Favor:favor Hosts:hosts Mailbox:mailbox Chat:chat)
 set(CLI_VIEW_BUILD cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLI_VIEW_COPIES "")
 set(CLI_VIEW_FILES "")
@@ -859,10 +859,10 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "All transactions enter the chain through this service"
     SERVICE transact
-        DATA ${Plugins_OUTPUT_FILE_transact} /plugin.wasm
-        DATA ${Plugins_OUTPUT_FILE_transact_admin} /admin.wasm
+        SITE ${Plugins_OUTPUT_FILE_transact} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_transact_admin} /admin.wasm
     DEPENDS ${Plugins_DEP}
-    PACKAGE_DEPENDS "TransactService(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "ClientData(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "TransactService(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "ClientData(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
 )
 
 psibase_package(
@@ -890,10 +890,10 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "This service facilitates the creation of new accounts"
     SERVICE accounts
-        DATA ${Plugins_OUTPUT_FILE_accounts} /plugin.wasm
-        DATA ${Plugins_OUTPUT_FILE_accounts_query} /query.wasm
+        SITE ${Plugins_OUTPUT_FILE_accounts} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_accounts_query} /query.wasm
     DEPENDS ${Plugins_DEP}
-    PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
 )
 
 psibase_package(
@@ -901,9 +901,9 @@ psibase_package(
     NAME Base64
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Base64 encoding and decoding"
-    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
     SERVICE base64
-        DATA ${Plugins_OUTPUT_FILE_base64} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_base64} /plugin.wasm
     DEPENDS ${Plugins_DEP}
 )
 
@@ -912,9 +912,9 @@ psibase_package(
     NAME BrotliCodec
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Brotli compression/decompression plugin"
-    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
     SERVICE brotli
-        DATA ${Plugins_OUTPUT_FILE_brotli_codec} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_brotli_codec} /plugin.wasm
     DEPENDS ${Plugins_DEP}
 )
 
@@ -923,9 +923,9 @@ psibase_package(
     NAME Kdf
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Key Derivation Function"
-    PACKAGE_DEPENDS "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
     SERVICE kdf
-        DATA ${Plugins_OUTPUT_FILE_kdf} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_kdf} /plugin.wasm
     DEPENDS ${Plugins_DEP}
 )
 
@@ -934,9 +934,9 @@ psibase_package(
     NAME Kvtests
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "KvStore tests"
-    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "SetCode(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "SetCode(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
     SERVICE kvtests
-        DATA ${Plugins_OUTPUT_FILE_kvtests} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_kvtests} /plugin.wasm
     DEPENDS ${Plugins_DEP}
 )
 
@@ -945,9 +945,9 @@ psibase_package(
     NAME Aes
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "AES encryption"
-    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Kdf(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Kdf(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
     SERVICE aes
-        DATA ${Plugins_OUTPUT_FILE_aes} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_aes} /plugin.wasm
     DEPENDS ${Plugins_DEP}
 )
 
@@ -956,9 +956,9 @@ psibase_package(
     NAME ClientData
     DESCRIPTION "Plugin for enabling simpler interactions with client-side data storage"
     VERSION ${PSIBASE_VERSION}.0
-    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)"
     SERVICE clientdata
-        DATA ${Plugins_OUTPUT_FILE_clientdata} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_clientdata} /plugin.wasm
     DEPENDS ${Plugins_DEP}
 )
 
@@ -968,9 +968,9 @@ psibase_package(
     DESCRIPTION "Plugin that provides a shim for browser's SubtleCrypto api"
     VERSION ${PSIBASE_VERSION}.0
     SERVICE webcrypto
-        DATA ${Plugins_OUTPUT_FILE_web_crypto} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_web_crypto} /plugin.wasm
     DEPENDS ${Plugins_DEP}
-    PACKAGE_DEPENDS "ClientData(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "ClientData(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
 )
 psibase_package(
     OUTPUT ${SERVICE_DIR}/Host.psi
@@ -1064,9 +1064,29 @@ cargo_psibase_package(
     DEPENDS ${Contacts_js_DEP} ClientPlugins
 )
 
+# (Its site, kept in Files, is its client plugin and terminal view: they are built first.)
 cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Provider.psi
-    PATH packages/user/Provider
+    OUTPUT ${SERVICE_DIR}/Hosts.psi
+    PATH packages/user/Hosts
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ClientPlugins
+)
+
+# The chain's inbox and outbox. In no default set of packages yet. (Its
+# site, kept in Files, is its client plugin and terminal view.)
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/Mailbox.psi
+    PATH packages/user/Mailbox
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ClientPlugins
+)
+
+# The node-local service a host's node keeps people's sealed files with.
+# Not one of a node's default services: a node's owner who registers as a
+# host installs it (`psibase install --local XFiles`).
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/XFiles.psi
+    PATH packages/local/XFiles/service
     TARGET_DIR ${USER_WORKSPACE_TARGET}
 )
 
@@ -1377,13 +1397,13 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Auth service using Botan to verify signatures"
     SERVICE auth-sig
-        DATA ${Plugins_OUTPUT_FILE_auth_sig} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_auth_sig} /plugin.wasm
     DEPENDS ${Plugins_DEP}
     # VirtualServer: auth-sig's plugin imports virtual-server:plugin (the
     # creator fuels an account it creates), and a plugin's imports are
     # resolved to service accounts through the exports of the packages its
     # own package depends on (PackagedService::link).
-    PACKAGE_DEPENDS "AuthSigService(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "AuthSigService(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
 )
 
 set(COMMON_API ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/CommonApi)
@@ -1402,22 +1422,25 @@ psibase_package(
         WASM ${CMAKE_CURRENT_BINARY_DIR}/CommonApi.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/CommonApi-schema.json
         SERVER common-api
-        DATA      ${COMMON_API}/common/packages/common-lib/dist/common-lib.js common/common-lib.js
-        DATA      ${COMMON_API}/common/packages/common-lib/dist/account.js    common/account.js
-        DATA      ${COMMON_API}/common/packages/common-lib/dist/preferences.js common/preferences.js
-        DATA GLOB ${COMMON_API}/common/resources/*.mjs                        common/
-        DATA GLOB ${THIRD_FILES}                                              common
-        DATA      ${COMPONENT_BIN_DIR}/${ComponentParser_OUTPUT_FILE}         /common/${ComponentParser_OUTPUT_FILE}
-        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/CommonApi/common/packages/plugin-tester/ui/dist/* /common/plugin-tester/
-        DATA      ${COMMON_API}/common/default-pages/index.html               /common/default-pages/index.html
-        DATA      ${COMMON_API}/common/default-pages/style.css                /common/default-pages/style.css
-        DATA      ${COMMON_API}/common/default-pages/page.js                  /common/default-pages/page.js
-    POSTINSTALL ${COMMON_API}/postinstall.json
+        SITE      ${COMMON_API}/common/packages/common-lib/dist/common-lib.js common/common-lib.js
+        SITE      ${COMMON_API}/common/packages/common-lib/dist/account.js    common/account.js
+        SITE      ${COMMON_API}/common/packages/common-lib/dist/preferences.js common/preferences.js
+        SITE GLOB ${COMMON_API}/common/resources/*.mjs                        common/
+        SITE GLOB ${THIRD_FILES}                                              common
+        SITE      ${COMPONENT_BIN_DIR}/${ComponentParser_OUTPUT_FILE}         /common/${ComponentParser_OUTPUT_FILE}
+        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/CommonApi/common/packages/plugin-tester/ui/dist/* /common/plugin-tester/
+        SITE      ${COMMON_API}/common/default-pages/index.html               /common/default-pages/index.html
+        SITE      ${COMMON_API}/common/default-pages/style.css                /common/default-pages/style.css
+        SITE      ${COMMON_API}/common/default-pages/page.js                  /common/default-pages/page.js
+        # The shared library is kept in Files: the folder `site` of common-api's files (its `/common/...`), which
+        # the http service asks on every host (packages/user/Ipfs/SITES.md). The policy of the one page that has
+        # its own (the "Nothing here yet" page) is `_csp-paths`, word for word what `sites` was told.
+        SITE      ${COMMON_API}/site-settings/_csp-paths                      /_csp-paths
     DEPENDS CommonApiCommonLib_js
     DEPENDS ${ComponentParser_DEP}
     DEPENDS ${PluginTester_js_DEP}
     DEPENDS wasm
-    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)"
 )
 
 psibase_package(
@@ -1442,10 +1465,10 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Auth service that delegates authorization to another account"
     SERVICE auth-delg
-        DATA ${Plugins_OUTPUT_FILE_auth_delegate} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_auth_delegate} /plugin.wasm
         EXPORT auth-delegate
     DEPENDS ${Plugins_DEP}
-    PACKAGE_DEPENDS "AuthDelegateService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "AuthDelegateService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
 )
 
 psibase_package(
@@ -1456,10 +1479,10 @@ psibase_package(
     SERVICE auth-any
         WASM ${CMAKE_CURRENT_BINARY_DIR}/AuthAny.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/AuthAny-schema.json
-        DATA ${Plugins_OUTPUT_FILE_auth_any} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_auth_any} /plugin.wasm
     DEPENDS wasm
     DEPENDS ${Plugins_DEP}
-    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)"
 )
 
 psibase_package(
@@ -1470,10 +1493,10 @@ psibase_package(
     SERVICE auth-none
         WASM ${CMAKE_CURRENT_BINARY_DIR}/AuthNone.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/AuthNone-schema.json
-        DATA ${Plugins_OUTPUT_FILE_auth_none} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_auth_none} /plugin.wasm
     DEPENDS wasm
     DEPENDS ${Plugins_DEP}
-    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)"
 )
 
 psibase_package(
@@ -1505,10 +1528,12 @@ psibase_package(
     NAME Docs
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Psibase documentation"
-    POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/doc/postinstall.json
     SERVICE docs
-        DATA ${CMAKE_CURRENT_BINARY_DIR}/book/html /
-    PACKAGE_DEPENDS "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
+        # The site is kept in Files (the folder `site` of the account's files; packages/user/Ipfs/SITES.md).
+        # Its settings are files of that folder, word for word what `sites` was told in postinstall.
+        SITE GLOB ${CMAKE_CURRENT_BINARY_DIR}/book/html/* /
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/doc/site-settings/_csp /_csp
+    PACKAGE_DEPENDS "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
     DEPENDS doc ${CMAKE_CURRENT_BINARY_DIR}/book/html/index.html
 )
 
@@ -1553,10 +1578,13 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "The terminal in a page: every app's terminal view, as clpsi shows it"
     SERVICE cli
-        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/ui/dist/*  /
-        DATA ${CLI_HOST_FILE} /cli-host.wasm
+        # The site is kept in Files (the folder `site` of cli's files; packages/user/Ipfs/SITES.md). Its
+        # policy is a file of the folder (site-settings/_csp), word for word what it was in `sites`.
+        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/ui/dist/*  /
+        SITE ${CLI_HOST_FILE} /cli-host.wasm
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/site-settings/_csp /_csp
         POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/postinstall.json
-    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Www(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Www(^${PSIBASE_VERSION}.0)"
     DEPENDS ${Cli_js_DEP} ClientPlugins ${CLI_HOST_FILE}
 )
 
@@ -1571,11 +1599,17 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "The dock: your account and your apps on one page, each app in a frame"
     SERVICE home
-        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/ui/dist/*  /
+        # The site is kept in Files (the folder `site` of home's files; packages/user/Ipfs/SITES.md), so that
+        # what the dock is made of is under a root the chain proves. Its settings are files of that folder:
+        # the policy (`_csp`), the one page that has another (`_csp-paths`: /opener.html), single-page (`_spa`).
+        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/ui/dist/*  /
         # The dock's client plugin: its settings file in the user's own files, through the Files app's plugin.
-        DATA ${ClientPlugin_FILE_home} /client/client-plugin.wasm
+        SITE ${ClientPlugin_FILE_home} /client/client-plugin.wasm
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/site-settings/_csp /_csp
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/site-settings/_csp-paths /_csp-paths
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/site-settings/_spa /_spa
         POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/postinstall.json
-    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Www(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Www(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)"
     DEPENDS ${Home_js_DEP} ClientPlugins
 )
 
@@ -1588,9 +1622,14 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "The key vault: passkey and keys on an origin of their own"
     SERVICE vault
-        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Vault/ui/dist/*  /
+        # The site is kept in Files (packages/user/Ipfs/SITES.md): the vault's pages are under a root the
+        # chain proves. The policy of the site (`_csp`) and of each page that has its own (`_csp-paths`:
+        # passkey, frame, cli-login, enter) are files of the folder, word for word what `sites` was told.
+        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Vault/ui/dist/*  /
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Vault/site-settings/_csp /_csp
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Vault/site-settings/_csp-paths /_csp-paths
         POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Vault/postinstall.json
-    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)"
     DEPENDS ${Vault_js_DEP}
 )
 
@@ -1636,7 +1675,7 @@ psibase_package(
     SERVICE producers
         WASM ${CMAKE_CURRENT_BINARY_DIR}/Producers.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Producers-schema.json
-        DATA ${Plugins_OUTPUT_FILE_producers} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_producers} /plugin.wasm
         FLAGS isPrivileged
         SERVER producers+1
     SERVICE producers+1
@@ -1644,7 +1683,7 @@ psibase_package(
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/RProducers-schema.json
     POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Producers/src/postinstall.json
     DEPENDS wasm
-    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "AccountsService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION})" "Sites(^${PSIBASE_VERSION}.0)" "StagedTx(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "AccountsService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION})" "Ipfs(^${PSIBASE_VERSION}.0)" "StagedTx(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)"
 )
 
 psibase_package(
@@ -1675,7 +1714,7 @@ psibase_package(
     SERVICE setcode
         WASM ${CMAKE_CURRENT_BINARY_DIR}/SetCode.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/SetCode-schema.json
-        DATA ${Plugins_OUTPUT_FILE_setcode} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_setcode} /plugin.wasm
         FLAGS isPrivileged
         SERVER setcode+1
         INIT
@@ -1684,7 +1723,7 @@ psibase_package(
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/RSetCode-schema.json
     DEPENDS wasm
     DEPENDS ${Plugins_DEP}
-    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)"
 )
 
 psibase_package(
@@ -1728,17 +1767,19 @@ psibase_package(
     NAME Explorer
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Block explorer"
-    POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Explorer/postinstall.json
     SERVICE explorer
         WASM ${CMAKE_CURRENT_BINARY_DIR}/Explorer.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Explorer-schema.json
         SERVER explorer
-        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Explorer/ui/dist/* /
-        DATA ${Plugins_OUTPUT_FILE_explorer} /plugin.wasm
+        # The site is kept in Files (the folder `site` of the account's files; packages/user/Ipfs/SITES.md),
+        # which the service serves itself (single-page: `_spa`, what `sites.enablespa` was).
+        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Explorer/ui/dist/* /
+        SITE ${Plugins_OUTPUT_FILE_explorer} /plugin.wasm
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Explorer/site-settings/_spa /_spa
     DEPENDS ${Explorer_js_DEP}
     DEPENDS ${Plugins_DEP}
     DEPENDS wasm
-    PACKAGE_DEPENDS "Accounts(^${PSIBASE_VERSION}.0)" "AuthDelegate(^${PSIBASE_VERSION}.0)" "AuthDyn(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)" "Branding(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Packages(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Producers(^${PSIBASE_VERSION}.0)" "Registry(^${PSIBASE_VERSION}.0)" "SetCode(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "Accounts(^${PSIBASE_VERSION}.0)" "AuthDelegate(^${PSIBASE_VERSION}.0)" "AuthDyn(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)" "Branding(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Packages(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Producers(^${PSIBASE_VERSION}.0)" "Registry(^${PSIBASE_VERSION}.0)" "SetCode(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
 )
 
 # `invite+2`: the invite service's pql queries, and each invite's own address
@@ -1848,11 +1889,14 @@ psibase_package(
     # Vault: every key operation and the passkey sign-in are asked of the
     # vault's frame (ui/src/vault-client.ts, main.ts). Vault names Supervisor
     # in turn; neither's installation calls the other.
-    PACKAGE_DEPENDS "Nft(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "DynLd(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)"
-    POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Supervisor/postinstall.json
+    PACKAGE_DEPENDS "Nft(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "DynLd(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)"
     SERVICE supervisor
-        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Supervisor/ui/dist/* /
-        DATA ${SUPERVISOR_WASM} /supervisor.wasm
+        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Supervisor/ui/dist/* /
+        SITE ${SUPERVISOR_WASM} /supervisor.wasm
+        # The site is kept in Files (packages/user/Ipfs/SITES.md). The policy of the site (`_csp`) and of each
+        # page that has its own (`_csp-paths`) are files of the folder, word for word what `sites` was told.
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Supervisor/site-settings/_csp /_csp
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Supervisor/site-settings/_csp-paths /_csp-paths
     DEPENDS ${Supervisor_js_DEP} SupervisorWasm ${SUPERVISOR_WASM}
 )
 
@@ -1861,11 +1905,13 @@ psibase_package(
     NAME Permissions
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Handler for client-side permissions"
-    PACKAGE_DEPENDS "Sites(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
-    POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Permissions/postinstall.json
+    PACKAGE_DEPENDS "Ipfs(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
     SERVICE perms
-        DATA ${Plugins_OUTPUT_FILE_permissions} /plugin.wasm
-        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Permissions/ui/dist/* /
+        # The site is kept in Files (the folder `site` of the account's files; packages/user/Ipfs/SITES.md).
+        # Its settings are files of that folder, word for word what `sites` was told in postinstall.
+        SITE ${Plugins_OUTPUT_FILE_permissions} /plugin.wasm
+        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Permissions/ui/dist/* /
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Permissions/site-settings/_csp-paths /_csp-paths
         EXPORT permissions
     DEPENDS ${Permissions_js_DEP}
     DEPENDS ${Plugins_DEP}
@@ -1882,7 +1928,7 @@ psibase_package(
         "AuthDelegate(^${PSIBASE_VERSION}.0)"
         "Host(^${PSIBASE_VERSION}.0)"
         "HttpServer(^${PSIBASE_VERSION}.0)" 
-        "Sites(^${PSIBASE_VERSION}.0)" 
+        "Ipfs(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" 
         "Accounts(^${PSIBASE_VERSION}.0)" 
         "CommonApi(^${PSIBASE_VERSION}.0)" 
         "Registry(^${PSIBASE_VERSION}.0)" 
@@ -1892,11 +1938,13 @@ psibase_package(
         "ClientData(^${PSIBASE_VERSION}.0)"
         "Permissions(^${PSIBASE_VERSION}.0)"
     SERVICE workshop
-        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Workshop/ui/dist/* /
-        DATA ${Plugins_OUTPUT_FILE_workshop} /plugin.wasm
+        # The site is kept in Files (the folder `site` of the account's files; packages/user/Ipfs/SITES.md).
+        # Its settings are files of that folder, word for word what `sites` was told in postinstall.
+        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Workshop/ui/dist/* /
+        SITE ${Plugins_OUTPUT_FILE_workshop} /plugin.wasm
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Workshop/site-settings/_spa /_spa
     DEPENDS ${Workshop_js_DEP}
     DEPENDS ${Plugins_DEP}
-    POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Workshop/postinstall.json
 )
 
 psibase_package(
@@ -1908,7 +1956,7 @@ psibase_package(
         "Branding(^${PSIBASE_VERSION})"
         "Host(^${PSIBASE_VERSION})"
         "HttpServer(^${PSIBASE_VERSION})"
-        "Sites(^${PSIBASE_VERSION})" 
+        "Ipfs(^${PSIBASE_VERSION})" "Sites(^${PSIBASE_VERSION})" 
         "Accounts(^${PSIBASE_VERSION})" 
         "CommonApi(^${PSIBASE_VERSION})" 
         "Registry(^${PSIBASE_VERSION})" 
@@ -1923,11 +1971,14 @@ psibase_package(
         "VirtualServer(^${PSIBASE_VERSION})"
         "ClientData(^${PSIBASE_VERSION})"
     SERVICE config
-        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/ui/dist/* /
-        DATA ${Plugins_OUTPUT_FILE_config} /plugin.wasm
+        # The site is kept in Files (the folder `site` of the account's files; packages/user/Ipfs/SITES.md).
+        # Its settings are files of that folder, word for word what `sites` was told in postinstall.
+        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/ui/dist/* /
+        SITE ${Plugins_OUTPUT_FILE_config} /plugin.wasm
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/site-settings/_csp /_csp
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/site-settings/_spa /_spa
     DEPENDS ${Config_js_DEP}
     DEPENDS ${Plugins_DEP}
-    POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/postinstall.json
 )
 
 # The test accounts: what a test boots when it needs accounts that act. A
@@ -1952,12 +2003,12 @@ psibase_package(
         WASM ${CMAKE_CURRENT_BINARY_DIR}/Packages.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Packages-schema.json
         SERVER packages+1
-        DATA ${Plugins_OUTPUT_FILE_packages} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_packages} /plugin.wasm
     SERVICE packages+1
         WASM ${CMAKE_CURRENT_BINARY_DIR}/RPackages.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/RPackages-schema.json
     DEPENDS wasm ${Plugins_DEP}
-    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "SetCode(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "StagedTx(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Nop(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "SetCode(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "StagedTx(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Nop(^${PSIBASE_VERSION}.0)"
 )
 
 psibase_package(
@@ -2332,7 +2383,7 @@ endfunction()
 
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
-    Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Forum Chat KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle Nft Nop Minimal Packages Permissions Producers Profiles Provider Relay RelayTest SingleProd TestDefault HttpServer Registry
+    Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Forum Chat KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle Nft Nop Minimal Packages Permissions Producers Profiles Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry
     Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault Config
     XAdmin XBasic XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
@@ -2402,7 +2453,8 @@ install(
           ${SERVICE_DIR}/KeyRoots.psi
           ${SERVICE_DIR}/KeyNotes.psi
           ${SERVICE_DIR}/Contacts.psi
-          ${SERVICE_DIR}/Provider.psi
+          ${SERVICE_DIR}/Hosts.psi
+          ${SERVICE_DIR}/Mailbox.psi
           ${SERVICE_DIR}/Registry.psi
           ${SERVICE_DIR}/ReservedNames.psi
           ${SERVICE_DIR}/SetCode.psi
@@ -2628,6 +2680,20 @@ psibase_package(
     DEPENDS wasm
 )
 
+# Keeps files and answers with the send-file header a test asks for
+psibase_package(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/test-packages/XSendFiles.psi
+    NAME XSendFiles
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "Sends stretches of its files, for tests"
+    LOCAL
+    SERVICE x-sendfile
+        WASM ${CMAKE_CURRENT_BINARY_DIR}/XSendFiles.wasm
+        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/XSendFiles-schema.json
+        SERVER x-sendfile
+    DEPENDS wasm
+)
+
 psibase_package(
     OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/test-packages/XWithServer.psi
     NAME XWithServer
@@ -2684,7 +2750,7 @@ psibase_package(
     DEPENDS wasm
 )
 
-write_package_index(test-index ${CMAKE_CURRENT_BINARY_DIR}/test-packages 0 PSubjective Counter AsyncQuery SubjectiveCounter KeepSocket Loop XSocketList WSEcho XDelay XVaultAsk XWithServer UiEmitter VerifyMirror Nest Calls)
+write_package_index(test-index ${CMAKE_CURRENT_BINARY_DIR}/test-packages 0 PSubjective Counter AsyncQuery SubjectiveCounter KeepSocket Loop XSocketList WSEcho XDelay XVaultAsk XSendFiles XWithServer UiEmitter VerifyMirror Nest Calls)
 
 ExternalProject_Add(
     reserved-names

@@ -126,10 +126,19 @@ namespace
          if (installUI || s.needsUI())
          {
             s.storeData(actions);
-            s.storeSite(actions);
          }
 
          s.postinstall(actions, service_packages);
+      }
+
+      // The sites kept in Files, after every package's code is set and
+      // every postinstall has run: a site's need for the file store orders
+      // only this step (rust/psibase/src/package.rs, order_services), so a
+      // package the file store itself needs can keep its site there.
+      for (auto& s : service_packages)
+      {
+         if (installUI || s.needsUI())
+            s.storeSite(actions);
       }
 
       auto producer = "firstprod"_a;

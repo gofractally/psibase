@@ -7,13 +7,16 @@
 // What is shown:
 //   0. THE TERMINAL'S VAULT IS LOCKED (KeyRoots/APP-KEYS-DESIGN.md, section 3A): its password is given on standard
 //      input; locked, it takes bob's sign-in in and no more (the terminal does not act as bob, the locked vault does
-//      not name him, a program that is not clpsi is answered nothing), and the unlock names him;
+//      not name him, a program that is not clpsi is answered nothing), and the unlock names him. THE VAULT
+//      PROCESS'S OWN GATE is seen here from outside: clpsi's sign-in screen asks the process for the names of its
+//      keys with no check of clpsi's own before it, and locked it lists nobody (unlocked, it lists bob);
 //   1. bob signs a terminal in through the browser: clpsi's OWN sign-in screen (headless), the Vault's cli-login page
 //      in a browser where bob is signed in, bob's passkey asked anew. The page says what is handed over. The record
-//      (HPKE-sealed to the terminal's one-time key) carries bob's signing key, bob's older key roots and bob's
-//      APP-KEYS MASTER (KeyRoots/APP-KEYS-DESIGN.md, section 3): what every app's own keys come from;
-//   2. the terminal's home holds one file of the account, its signing key: the roots and the master are in the
-//      vault process's memory and in no file; nothing gives them out;
+//      (HPKE-sealed to the terminal's one-time key, version 3) carries bob's signing key and bob's VAULT SECRET
+//      (KeyRoots/APP-KEYS-DESIGN.md, section 3): what the key roots, the app-keys master and every app's sealed
+//      data come from;
+//   2. the terminal's home holds one file of the account, its signing key: the secret and what is made of it are
+//      in the vault process's memory and in no file; nothing gives them out;
 //   3. `clpsi call notes-x inbox` opens the note sealed in the browser to bob's PUBLISHED key (app_decap, answered
 //      by the terminal's vault from the master); the terminal says the same key in notes-x as the browser; notes-y
 //      in the terminal cannot open the note;
@@ -21,6 +24,9 @@
 //      the terminal's notes-y and not in its notes-x;
 //   4. a text signed in the terminal is bob's when alice checks it in the browser's notes-x, and not in notes-y;
 //      and a note sealed in the terminal opens in alice's browser;
+//      and AN APP'S OWN SEALED DATA crosses both ways: what the browser's Vault seals for notes-x (a page's `seal`)
+//      opens in the terminal's notes-x (`app_open`, the terminal's vault), and what the terminal seals (`app_seal`)
+//      opens in the browser; another app, another name and another account open neither;
 //   5. the apps' terminal view (`clpsi open notes-x`) shows the key and the note;
 //   6. with the vault process stopped the roots are gone: the passphrase unlocks the signing key and nothing more,
 //      and the plugin is told `vault-locked`, to sign in through the browser again.
@@ -132,7 +138,7 @@ try {
                 // The page asks for the terminal's code BEFORE the passkey, and seals only to the key whose code it is.
                 await page.fill("#cl-code", code);
                 const what = ((await page.textContent("#cl-what")) ?? "").replace(/\s+/g, " ");
-                if (!what.includes(`act as ${who}`) || !what.includes(`read everything sealed to ${who} on this network, in every app, including apps you have not opened yet`) || !what.includes("There is no way yet to take this back.")) throw new Error(`the page says: ${what}`);
+                if (!what.includes(`act as ${who}`) || !what.includes(`read everything sealed to ${who} on this network, in every app, including apps you have not opened yet`) || !what.includes(`It is handed your passkey's secret for ${who}`) || !what.includes("your wallets could be derived from that secret") || !what.includes("it is gone when that vault stops or you sign the terminal out.") || what.includes("does not get your wallets")) throw new Error(`the page says: ${what}`);
                 // Approved with the passkey (and, for a passkey that carries no secret of its own, the password the
                 // password manager keeps). The page tells the terminal in a new tab: at once where the browser lets
                 // it, else by its button ("One more step").
@@ -181,6 +187,12 @@ try {
                 socket.on("error", () => {});
                 setTimeout(() => socket.destroy(), 4000);
             });
+        /** clpsi's own sign-in screen (nobody at it), as text: where it lists the keys its vault has. */
+        const signInScreen = async () => {
+            const r = await clpsi(["open", "--headless", "--size", "120x30", "--keys", "until:Create_an_account Enter until:Sign_in_with_your_browser dump"]);
+            if (!r.out.includes("Sign in with your browser")) throw new Error(`the sign-in screen: ${(r.out || r.err).slice(-400)}`);
+            return r.out;
+        };
         await step("the terminal's vault is given its password on standard input (clpsi keeps it nowhere) and locked again; LOCKED it names no account and answers a program that is not clpsi nothing", async () => {
             const set = await clpsiWith(VAULT_PASSWORD, ["vault", "unlock", "--password-stdin"]);
             if (set.code !== 0 || !set.err.includes("While unlocked, other programs you run can ask this vault to open sealed data.")) throw new Error(`unlock: ${(set.err || set.out).slice(0, 300)}`);
@@ -204,11 +216,18 @@ try {
             if (!/\nlocked \(1 taken in while locked\)/.test(status) || status.includes(bob)) throw new Error(`status: ${status}`);
             const login = await clpsi(["login", bob]);
             if (login.code === 0 || !(login.err + login.out).includes("the vault is locked")) throw new Error(`login while locked: ${(login.err || login.out).slice(0, 300)}`);
+            // THE PROCESS'S OWN GATE: clpsi's sign-in screen lists the vault's keys by asking the process (`names`),
+            // with no check of its own first. Locked, the process refuses, and the screen lists nobody.
+            const lockedScreen = await signInScreen();
+            if (lockedScreen.includes(bob)) throw new Error(`the sign-in screen of a terminal whose vault is locked names ${bob}: ${lockedScreen.slice(0, 600)}`);
             const wrong = await clpsiWith("not the password", ["vault", "unlock", "--password-stdin"]);
             if (wrong.code === 0 || !wrong.err.includes("that is not the vault's password")) throw new Error(`a wrong password: ${(wrong.err || wrong.out).slice(0, 200)}`);
             const unlocked = await clpsiWith(VAULT_PASSWORD, ["vault", "unlock", "--password-stdin"]);
             if (unlocked.code !== 0 || !unlocked.err.includes(`keys were taken in for the account ${bob}`)) throw new Error(`the unlock says: ${(unlocked.err || unlocked.out).slice(0, 300)}`);
-            return `tab: "${said.slice(0, 44)}…"; terminal: "…${screen.slice(screen.indexOf("does NOT act"), screen.indexOf("does NOT act") + 60)}…"; whoami names nobody; locked status: 1 taken in, no name; unlock: "${unlocked.err.trim().split("\n")[0].slice(7, 110)}…"`;
+            // (And the same screen DOES list him once the vault is unlocked: the check above looked at the right screen.)
+            const openScreen = await signInScreen();
+            if (!openScreen.includes(bob)) throw new Error(`unlocked, the sign-in screen does not list ${bob}: ${openScreen.slice(0, 600)}`);
+            return `tab: "${said.slice(0, 44)}…"; terminal: "…${screen.slice(screen.indexOf("does NOT act"), screen.indexOf("does NOT act") + 60)}…"; whoami names nobody; locked status: 1 taken in, no name; the sign-in screen lists nobody locked and ${bob} unlocked; unlock: "${unlocked.err.trim().split("\n")[0].slice(7, 110)}…"`;
         });
         await step(`${bob} signs a TERMINAL in through the browser, its vault UNLOCKED: clpsi's own sign-in screen, the Vault's page in the browser, the passkey asked anew`, async () => {
             const { what, said } = await throughTheBrowser();
@@ -231,7 +250,7 @@ try {
             walk(home);
             for (const file of all) {
                 const text = fs.readFileSync(file).toString("latin1");
-                if (/\.roots$/.test(file) || text.includes("psibase-key-roots") || text.includes('"enc"') || text.includes('"master"') || text.includes("public_roots")) throw new Error(`${path.relative(home, file)} is of key roots`);
+                if (/\.roots$/.test(file) || text.includes("psibase-key-roots") || text.includes('"enc"') || text.includes('"master"') || text.includes('"secret"') || text.includes("public_roots")) throw new Error(`${path.relative(home, file)} is of key roots`);
             }
             // `clpsi key export` gives a SIGNING key out; there is no way to have the roots out.
             // And that one only with the VAULT's password, given for this export, though the vault is unlocked.
@@ -306,6 +325,43 @@ try {
                 return all.find((line) => line === `${bob}: ${back}`);
             }, 60000, 2000);
             return `${alice}'s notes-x shows "${shown}"`;
+        });
+        await step(`AN APP'S OWN SEALED DATA: what ${bob}'s BROWSER vault seals for notes-x opens in the TERMINAL's notes-x, and what the terminal's vault seals opens in the browser; another app, another name and another account open neither`, async () => {
+            // The browser's side is a page's own call (common-lib `clientPlugin().seal` / `unseal`: the supervisor's
+            // frame decides the app from the page's origin, the browser's Vault seals). The terminal's side is the
+            // app's plugin asking the cli supervisor (`app_seal` / `app_open`), which asks the terminal's vault.
+            const inPage = (frame, action, hex, as) =>
+                frame.evaluate(
+                    async ([action, name, hex, as]) => {
+                        const { clientPlugin } = await import("/common/common-lib.js");
+                        const bytes = Uint8Array.from(hex.match(/../g) ?? [], (b) => parseInt(b, 16));
+                        const out = await clientPlugin()[action](name, bytes, as);
+                        return Array.from(out, (b) => b.toString(16).padStart(2, "0")).join("");
+                    },
+                    [action, "walk-kept", hex, as],
+                );
+            const hexOf = (words) => Buffer.from(words, "utf8").toString("hex");
+            const fromBrowser = `kept in the browser, ${Date.now()}`;
+            const fromTerminal = `kept in the terminal, ${Date.now()}`;
+            const f = await openApp(D, "notes-x", { ready });
+            // 1. Sealed in the browser, opened in the terminal.
+            const sealedB = await inPage(f, "seal", hexOf(fromBrowser), bob);
+            if (sealedB.includes(hexOf(fromBrowser))) throw new Error("the browser's sealed bytes hold the text in clear");
+            const openedT = await call("notes-x", "open_kept", { name: "walk-kept", sealed: sealedB });
+            if (openedT !== fromBrowser) throw new Error(`the terminal opened ${JSON.stringify(openedT)}`);
+            // 2. Sealed in the terminal, opened in the browser.
+            const sealedT = String(await call("notes-x", "keep_sealed", { name: "walk-kept", text: fromTerminal })).toLowerCase();
+            if (sealedT.includes(hexOf(fromTerminal))) throw new Error("the terminal's sealed bytes hold the text in clear");
+            const openedB = Buffer.from(await inPage(f, "unseal", sealedT, bob), "hex").toString("utf8");
+            if (openedB !== fromTerminal) throw new Error(`the browser opened ${JSON.stringify(openedB)}`);
+            // 3. Nobody else's: another app in the terminal, another name there, and ${alice}'s browser.
+            const otherApp = await refused("notes-y", "open_kept", { name: "walk-kept", sealed: sealedB });
+            const otherName = await refused("notes-x", "open_kept", { name: "walk-other", sealed: sealedB });
+            for (const [what, said] of [["notes-y", otherApp], ["another name", otherName]]) if (said.includes(fromBrowser)) throw new Error(`${what} was told the text: ${said.slice(0, 200)}`);
+            const fa = await openApp(A, "notes-x", { ready });
+            const byAlice = await inPage(fa, "unseal", sealedT, alice).then((hex) => `OPENED ${hex}`, (e) => String(e.message ?? e).split("\n")[0]);
+            if (byAlice.startsWith("OPENED")) throw new Error(`${alice}'s browser opened what the terminal sealed for ${bob}`);
+            return `browser -> terminal: "${openedT}"; terminal -> browser: "${openedB}"; notes-y: "${otherApp.slice(0, 70)}…"; another name: "${otherName.slice(0, 50)}…"; ${alice}'s browser: "${byAlice.slice(0, 70)}"`;
         });
         await step("the app's TERMINAL VIEW (clpsi open notes-x) shows the key and the note, opened", async () => {
             const r = await clpsi(["open", "notes-x", "--headless", "--size", "110x24", "--keys", `until:${`${alice}: ${NOTE}`.replace(/ /g, "_")} dump`]);

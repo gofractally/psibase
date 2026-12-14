@@ -254,14 +254,52 @@ namespace psibase
 
    using HttpReplyRef = BasicHttpReply<std::span<const char>>;
 
-   /// A reply whose body is part of a file in the node's file store.
+   /// One stretch of a file in the node's file store.
+   struct HttpFileStretch
+   {
+      std::string   file;
+      std::uint64_t offset = 0;
+      std::uint64_t length = 0;
+      PSIO_REFLECT(HttpFileStretch, attr(file, utf8), offset, length)
+   };
+
+   /// A reply whose body is stretches of files in the node's file store,
+   /// one after the other.
    ///
    /// A node-local service does not build such a body: it answers with a
    /// reply that has no body and the header `sendFileHeader`, whose value is
-   /// "<name>;<offset>;<length>". The HTTP service takes the header off and
-   /// hands the node this record; the node sends the reply's headers and
-   /// then those bytes of the service's file, as fast as the client takes
-   /// them. Used with socketSend and `sendFileFlag`.
+   /// a list of stretches separated by commas, each "<name>;<offset>;<length>":
+   ///
+   ///     X-Psibase-Send-File: <name>;<offset>;<length>,<name>;<offset>;<length>
+   ///
+   /// One stretch is a list of one; there are at most `maxFileStretches`. A
+   /// name holds no comma, no semicolon and no control character, and the
+   /// HTTP service refuses a header that is not exactly of this form: an
+   /// empty list, an empty item, an item of other than three fields, a
+   /// number that is not decimal digits, a stretch too many. Nothing is cut
+   /// down to fit. The HTTP service takes the header off (it never reaches
+   /// a client) and hands the node this record; the node checks every
+   /// stretch against the service's own files before it sends a byte, then
+   /// sends the reply's headers, with the sum as Content-Length, and the
+   /// bytes of the stretches in order, as fast as the client takes them. A
+   /// stretch of no bytes is allowed. The reply's other headers pass as
+   /// they are. Used with socketSend and `sendFilesFlag`.
+   struct HttpFilesReply
+   {
+      HttpReply                    reply;
+      AccountNumber                service;
+      std::vector<HttpFileStretch> stretches;
+      PSIO_REFLECT(HttpFilesReply, reply, service, stretches)
+   };
+   inline constexpr std::string_view sendFileHeader   = "X-Psibase-Send-File";
+   inline constexpr std::uint32_t    sendFilesFlag    = 2;
+   inline constexpr std::size_t      maxFileStretches = 1024;
+
+   /// The record of one stretch that the C++ node and the C++ tester still
+   /// read (`sendFileFlag`). The HTTP service does not send it any more: a
+   /// C++ node sends no file until it reads HttpFilesReply. It is not a
+   /// second form kept beside the list: this record and `sendFileFlag` go
+   /// when the C++ node reads HttpFilesReply.
    struct HttpFileReply
    {
       HttpReply     reply;
@@ -271,8 +309,7 @@ namespace psibase
       std::uint64_t length = 0;
       PSIO_REFLECT(HttpFileReply, reply, service, attr(file, utf8), offset, length)
    };
-   inline constexpr std::string_view sendFileHeader = "X-Psibase-Send-File";
-   inline constexpr std::uint32_t    sendFileFlag   = 1;
+   inline constexpr std::uint32_t sendFileFlag = 1;
 
    /// One row of an HttpRows reply.
    struct HttpRow

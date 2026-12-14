@@ -2677,28 +2677,11 @@ impl Driver {
                     psio::to_pssz(&psibase_client_plugin::host::published::NO_VAULT),
                 );
             }
-            "app_decap" | "app_sign" | "app_pub" | "app_xpub" => {
-                let asked = self
-                    .broker
-                    .app_keys(id)
-                    .map_err(|why| anyhow!("{}", failure(kind::HOST, why)))?;
-                let of_the_vault =
-                    crate::appkeys::asked_of_the_vault(&asked).map_err(|why| anyhow!("{why}"))?;
-                let refused = |error: anyhow::Error| {
-                    crate::appkeys::refusal(&asked.user, &format!("{error:#}"))
-                };
-                let answer = if asked.public {
-                    self.vault
-                        .app_public(&asked.user, &of_the_vault)
-                        .map_err(refused)
-                        .and_then(|said| crate::appkeys::public_answer(&asked, said))
-                } else {
-                    self.vault
-                        .app_keys(&asked.user, asked.sign, &of_the_vault)
-                        .map_err(refused)
-                        .and_then(|said| crate::appkeys::answer(&asked, said))
-                }
-                .map_err(|why| anyhow!("{why}"))?;
+            // AN APP'S OWN DATA OF THE USER, SEALED OR OPENED (`app_seal`, `app_open`): the same way. Bytes go
+            // back to the module; nothing key-like ever enters a view's or a plugin's wasm.
+            method if crate::appkeys::OF_THE_VAULT.contains(&method) => {
+                let answer = crate::appkeys::supervised(&mut self.broker, &self.vault, method, id)
+                    .map_err(|why| anyhow!("{why}"))?;
                 self.broker.host_reply(id, OK, answer);
             }
             // A REQUEST TO A HOST OUTSIDE THE NETWORK ([`crate::outside`];

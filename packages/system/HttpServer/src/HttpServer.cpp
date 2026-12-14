@@ -14,6 +14,7 @@
 #include <services/system/RTransact.hpp>
 #include <services/system/GraphqlProxy.hpp>
 #include <services/system/Transact.hpp>
+#include <services/user/Sites.hpp>
 
 static constexpr bool enable_print = false;
 
@@ -691,38 +692,165 @@ namespace SystemService
          return out;
       }
 
-      // WHO ANSWERS A REQUEST TO `<account>.<host>`, in this order (nothing
-      // that was answered before the file store existed is answered
-      // otherwise now):
+      // WHO ANSWERS A REQUEST TO `<account>.<host>`, in this order:
       //
-      //   1. the server the account registered (registerServer);
+      //   1. the server the account registered (registerServer). Its
+      //      answer is sent with its own headers;
       //   2. the `sites` service: where there is no registered server, or
-      //      the registered server has no answer;
+      //      the registered server has no answer. (Deprecated: it leaves
+      //      this list when the last package's site has left it.)
       //   3. the folder `site` of the account's files in the `ipfs`
-      //      service (gofractally/psibase#2431): only where the account
-      //      has NO registered server and `sites` has nothing at that path
-      //      for it (no answer, or its 404);
+      //      service (gofractally/psibase#2431), where `sites` has nothing
+      //      at that path for the account (no answer, or its 404):
+      //        - an account with NO registered server: the folder as a
+      //          site (`serveSite`: its files, its index pages, and with
+      //          `_spa` its `index.html` for a path that names no file);
+      //        - an account WITH a registered server that had no answer:
+      //          the folder's FILES ONLY (`serveSiteFiles`): a path that
+      //          names a file (or a folder's index) is that file, with the
+      //          folder's own headers (`_csp`, `_csp-paths`, caching); a
+      //          path that names nothing is 404 and NEVER the document, so
+      //          a mistyped `/graphql` or a missing JSON answer is never an
+      //          HTML 200. A server that wants single-page routing, or
+      //          another folder, answers itself with the SDK's
+      //          serveSite(request, folder), which is step 1.
+      //      `/common/...` is never a file of a site: the file store has
+      //      no answer for it on either path.
       //   4. not found: what `sites` said (its "Nothing here yet" page for
       //      a page load), or this service's plain 404.
       //
-      // An account with a registered server names its folder itself: its
-      // server calls the SDK's serveSite(request, folder). An account
-      // without one needs nothing: the rule is here.
+      // "NO ANSWER" OF A REGISTERED SERVER IS NO REPLY AT ALL. A reply
+      // with status 404 is the server's answer and is sent as it is: its
+      // body and headers are the app's (a JSON error with status 404), and
+      // a server that serves another folder (`serveSite(request,
+      // "releases/v7")`) says with its 404 that the path is not in THAT
+      // folder: the folder `site` is not a second place to look. The
+      // callers pass this function only what `sites` said (a 404 of
+      // `sites` does fall through), never a registered server's reply.
       //
       // The file store may not be installed (it is not part of every
       // chain): its query service is asked only if it has code.
-      bool siteFallbackApplies(const std::optional<AccountNumber>& registered,
-                               const std::optional<HttpReply>&     sitesReply,
-                               const HttpRequest&                  req)
+      bool siteFallbackApplies(const std::optional<HttpReply>& sitesReply, const HttpRequest& req)
       {
-         if (registered)
-            return false;
          if (sitesReply && sitesReply->status != HttpStatus::notFound)
             return false;
          if (req.method != "GET" && req.method != "HEAD")
             return false;
          auto code = Native::tables(KvMode::read).open<CodeTable>().get(IpfsSiteInterface::service);
          return code && code->codeHash != Checksum256{};
+      }
+
+      // What the file store is sent of a request: its host, method, target
+      // and headers, NEVER its body. Only GET and HEAD get this far
+      // (siteFallbackApplies, isNavigation); one that carries a body all
+      // the same does not have it copied into another call.
+      HttpRequest withoutBody(const HttpRequest& req)
+      {
+         HttpRequest out;
+         out.host     = req.host;
+         out.method   = req.method;
+         out.target   = req.target;
+         out.headers  = req.headers;
+         return out;
+      }
+
+      // Step 4 for a page load that nothing answered: the "Nothing here
+      // yet" page, with status 404. It is a file of the shared library
+      // (`common-api`'s site). `sites` sent it out of its own rows while
+      // the library was kept there, and decided WHEN (Sites.cpp,
+      // getDefaultPage). The file is asked of the file store now; when it
+      // is shown is what `sites` decided, kept exactly:
+      //   - only for a GET or HEAD whose client weighs text/html ABOVE
+      //     text/plain (a subresource, fetch() or a CLI sends */* or
+      //     nothing and gets the plain 404);
+      //   - never for `/common/...` on any host (those are asked as
+      //     `common-api`), and never on `sites`' own host;
+      //   - never for an account that has an `/index.html` or a proxy in
+      //     `sites` (while `sites` exists): it has a site, and a path of
+      //     it that names nothing is the plain 404;
+      //   - sent with `Vary: Accept, Accept-Encoding` and no ETag: what is
+      //     at this address depends on what the client accepts.
+      // An account with a `site` folder in Files never gets here: the
+      // file store answered (its own 404 for a path that names nothing).
+      std::optional<HttpReply> notFoundPage(auto&&             ipfs,
+                                            auto&&             sites,
+                                            AccountNumber      account,
+                                            const HttpRequest& req)
+      {
+         if (req.method != "GET" && req.method != "HEAD")
+            return std::nullopt;
+         if (acceptWeight(req.headers, "text", "html") <= acceptWeight(req.headers, "text", "plain"))
+            return std::nullopt;
+         if (account == HttpServer::commonApiService || account == SystemService::Sites::service)
+            return std::nullopt;
+         // What `sites` knows of the account is asked of `sites` (its
+         // tables are its own): an index page, its own or its proxy's, by
+         // the action; a proxy by its query (no action tells it).
+         if (sites.isValidPath(account, "/index.html"))
+            return std::nullopt;
+         {
+            std::string query = "{getConfig(account:\"" + account.str() + "\"){proxy}}";
+            HttpRequest configQuery;
+            // `sites` answers its query on its own host.
+            auto own                = account.str() + ".";
+            configQuery.host        = SystemService::Sites::service.str() + "." +
+                                      (req.host.starts_with(own) ? req.host.substr(own.size()) : req.host);
+            configQuery.method      = "POST";
+            configQuery.target      = "/graphql";
+            configQuery.contentType = "application/graphql";
+            configQuery.body        = std::vector<char>(query.begin(), query.end());
+            auto config = sites.serveSys(configQuery, std::optional<std::int32_t>{});
+            // Anything but "no proxy" said plainly: no page.
+            if (!config || config->status != HttpStatus::ok ||
+                std::string_view{config->body.data(), config->body.size()}.find(
+                    "\"proxy\":\"\"") == std::string_view::npos)
+               return std::nullopt;
+         }
+         auto code = Native::tables(KvMode::read).open<CodeTable>().get(IpfsSiteInterface::service);
+         if (!code || code->codeHash == Checksum256{})
+            return std::nullopt;
+         // Asked as the request was (its host and scheme are in the page's
+         // policy, what it accepts decides how the page is sent), but for
+         // that page and always in full.
+         HttpRequest ask = withoutBody(req);
+         ask.target      = "/common/default-pages/index.html";
+         std::erase_if(ask.headers, [](const auto& header)
+                       { return header.matches("if-none-match") || header.matches("range"); });
+         auto page  = ipfs.serveSiteFiles(HttpServer::commonApiService,
+                                          std::string{IpfsSiteInterface::siteFolder}, ask);
+         if (!page || page->status != HttpStatus::ok)
+            return std::nullopt;
+         page->status = HttpStatus::notFound;
+         std::erase_if(page->headers, [](const auto& header)
+                       { return header.matches("etag") || header.matches("vary"); });
+         page->headers.push_back({"Vary", "Accept, Accept-Encoding"});
+         return page;
+      }
+
+      // Step 3 of the list above. `ipfs` is the caller's
+      // recurse().to<IpfsSiteInterface>(IpfsSiteInterface::service).
+      std::optional<HttpReply> siteFolderReply(auto&&                              ipfs,
+                                               AccountNumber                       account,
+                                               const std::optional<AccountNumber>& registered,
+                                               const HttpRequest&                  req)
+      {
+         auto folder = std::string{IpfsSiteInterface::siteFolder};
+         auto ask    = withoutBody(req);
+         // TO DROP THE RULE "where an account's registered server has no
+         // answer, the files of its site folder are served" (option A),
+         // change ONE line: make the next statement
+         //    if (registered) return std::nullopt;
+         // Reverting the commit that brought the rule is no longer the
+         // way: the action serveSiteFiles stays, the not-found page
+         // (notFoundPage) and `/common/*` (common-api has a registered
+         // server) are served through it. Dropping the rule this way also
+         // takes `/common/*` out of Files: common-api's files would then
+         // have to be asked for by name where notFoundPage does.
+         // (An account with `sites` registered has no server of its own:
+         // its folder is its site, as with none registered.)
+         if (registered && *registered != "sites"_a)
+            return ipfs.serveSiteFiles(account, folder, ask);
+         return ipfs.serveSite(account, folder, ask);
       }
    }  // namespace
 
@@ -1224,8 +1352,28 @@ namespace SystemService
                ask.host   = vaultService.str() + "." + root;
                ask.method = "HEAD";
                ask.target = std::string{vaultFrame};
+               // A site's files are stored compressed and are sent as stored:
+               // a request that does not take Brotli is told so (406), which
+               // is no "the page is there". This one takes it, as every
+               // browser that will load the page does. (gzip too: a page
+               // kept in `sites` may be stored so, and `sites` refuses it
+               // to a request that does not take it.)
+               ask.headers.push_back({"Accept-Encoding", "br, gzip"});
+               // Asked as `serve` would answer it (the order stated at
+               // siteFallbackApplies): `sites`, then the vault's `site`
+               // folder in the file store. The vault's pages are kept
+               // there now; asking `sites` alone said "no entering page"
+               // on every chain whose vault is in Files, and sent every
+               // signed-out visitor to the sign-in page as before #2380.
                auto reply = recurse().to<ServerInterface>("sites"_a).serveSys(
                    ask, std::optional<std::int32_t>{}, std::optional<AccountNumber>{});
+               if (siteFallbackApplies(reply, ask))
+               {
+                  if (auto site = recurse()
+                                      .to<IpfsSiteInterface>(IpfsSiteInterface::service)
+                                      .serveSite(vaultService, std::string{IpfsSiteInterface::siteFolder}, ask))
+                     reply = std::move(site);
+               }
                return reply && reply->status == HttpStatus::ok;
             };
             std::string loc;
@@ -1392,6 +1540,13 @@ namespace SystemService
             result = checkServer(*registered);
       }
 
+      // A registered server's OWN answer stands, whatever its status: its
+      // 404 is an answer (siteFallbackApplies). `sites` is not such a
+      // server even where an account has it registered as one (the
+      // installer registers it for a package that dropped its own
+      // server): what `sites` says is step 2, and its 404 falls through.
+      bool serverAnswered = registered && *registered != "sites"_a && result.has_value();
+
       // Otherwise, check the sites service
       if (!registered || (!result && owned.get(sock)))
       {
@@ -1401,10 +1556,10 @@ namespace SystemService
       // Then the account's `site` folder in the file store (the order is
       // stated at siteFallbackApplies). Where that has nothing either,
       // what `sites` said stands.
-      if (owned.get(sock) && siteFallbackApplies(registered, result, req))
+      if (owned.get(sock) && !serverAnswered && siteFallbackApplies(result, req))
       {
-         if (auto site = recurse().to<IpfsSiteInterface>(IpfsSiteInterface::service)
-                             .serveSite(service, std::string{IpfsSiteInterface::siteFolder}, req))
+         if (auto site = siteFolderReply(recurse().to<IpfsSiteInterface>(IpfsSiteInterface::service), service,
+                                         registered, req))
             result = std::move(site);
       }
 
@@ -1452,6 +1607,11 @@ namespace SystemService
                           {.status = HttpStatus::ok,
                            .headers = http_detail::defaultPreflightHeaders()},
                           via());
+         }
+         else if (auto page = notFoundPage(recurse().to<IpfsSiteInterface>(IpfsSiteInterface::service),
+                                           recurse().to<SystemService::Sites>(SystemService::Sites::service), service, req))
+         {
+            sendReplyImpl(server, sock, std::move(*page), via());
          }
          else
          {
@@ -1517,14 +1677,15 @@ namespace SystemService
             result = recurse().to<ServerInterface>(*registered)
                          .serveSys(req, std::optional<std::int32_t>{}, user);
       }
+      bool serverAnswered = registered && *registered != "sites"_a && result.has_value();
       if (!result)
          result = recurse().to<ServerInterface>("sites"_a)
                       .serveSys(req, std::optional<std::int32_t>{}, user);
       // The same order as serve (stated at siteFallbackApplies)
-      if (siteFallbackApplies(registered, result, req))
+      if (!serverAnswered && siteFallbackApplies(result, req))
       {
-         if (auto site = recurse().to<IpfsSiteInterface>(IpfsSiteInterface::service)
-                             .serveSite(service, std::string{IpfsSiteInterface::siteFolder}, req))
+         if (auto site = siteFolderReply(recurse().to<IpfsSiteInterface>(IpfsSiteInterface::service), service,
+                                         registered, req))
             result = std::move(site);
       }
       return result;

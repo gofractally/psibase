@@ -99,6 +99,8 @@ export interface DockHello {
     scheme?: DockScheme;
     /** What this dock carries to the supervisor's frame for a page beside calls (client-plugin.ts): `seal`. A dock from before says none. */
     carries?: string[];
+    /** Whether the dock is showing this page to the person as it answers (`dock.visible`, below). */
+    shown?: boolean;
 }
 
 /** (The name this had while the dock had one look; it is `Scheme` of preferences.ts.) */
@@ -136,13 +138,27 @@ export type DockRound = "sign-in" | "switch" | "manage" | "sign-out";
 
 const here = () => `${window.location.pathname}${window.location.search}${window.location.hash}`;
 
-const originOfApp = (app: string) => {
-    const host = window.location.host;
-    return `${window.location.protocol}//${app}.${host.slice(host.indexOf(".") + 1)}`;
+/**
+ * The network's own host, out of the host of one of its pages (`<app>.<network>`): the host less its first name.
+ * Undefined where the page's host is not an app's: a bare name (`localhost`) or an address (`127.0.0.1`, `[::1]`)
+ * has no network above it, so there is no dock for it and the page goes by its own document. (A NAMED root host,
+ * `net.example`, cannot be told from an app's host by its name. No page of ours is served there: the node sends
+ * the root host on to `www.<network>`.)
+ */
+export const networkHost = (host: string): string | undefined => {
+    const name = host.replace(/:\d+$/, "");
+    if (!name.includes(".") || /^[0-9.]+$/.test(name) || name.includes(":") || name.startsWith(".") || name.endsWith(".")) return undefined;
+    const rest = host.slice(host.indexOf(".") + 1);
+    return rest.replace(/:\d+$/, "") ? rest : undefined;
 };
 
-/** The dock's origin on this network. */
-export const dockOrigin = () => originOfApp(DOCK_APP);
+const originOfApp = (app: string, at: { protocol: string; host: string } = window.location) => {
+    const network = networkHost(at.host);
+    return network ? `${at.protocol}//${app}.${network}` : undefined;
+};
+
+/** The dock's origin on this network. Undefined: this page's host is not an app's host on a network (see `networkHost`), and there is no dock for it. */
+export const dockOrigin = (at: { protocol: string; host: string } = window.location) => originOfApp(DOCK_APP, at);
 
 /**
  * The browser's own word on whether this page is framed by the dock:
@@ -153,8 +169,8 @@ export const framedByDock = (w: Pick<Window, "parent" | "location"> & { self?: u
     if (w.parent === (w as unknown)) return false;
     const above = w.location.ancestorOrigins as DOMStringList | undefined;
     if (!above) return undefined;
-    const host = w.location.host;
-    return above.length === 1 && above[0] === `${w.location.protocol}//${DOCK_APP}.${host.slice(host.indexOf(".") + 1)}`;
+    const dockAt = dockOrigin(w.location);
+    return dockAt !== undefined && above.length === 1 && above[0] === dockAt;
 };
 
 /**
@@ -237,6 +253,136 @@ const outsideOrigin = (href: string): string | undefined => {
 };
 
 /**
+ * SHOWN TO THE PERSON OR NOT: one question, asked in one place (`dock.visible`, `dock.onVisibility`, `dock.every`).
+ *
+ * WHY A PAGE CANNOT ANSWER IT ITSELF. The dock keeps the page of every app a person opened, each in its own frame,
+ * and draws only the one in front (the others are `display: none`). The browser's own word, `document.visibilityState`,
+ * is about the TAB: in a frame that is not drawn it still says "visible", and timers there run at full rate. So a
+ * page that paused itself by the document's word alone went on working behind another app (Mining hashed on).
+ * Only the dock knows which app is in front, and it says so: in its hello (`shown`), and in a `shown` message
+ * whenever that changes (another app comes to the front, this one comes back, the whole dock's tab is hidden or
+ * shown again).
+ *
+ * THE ANSWER: the page's own document is visible AND, in the dock, the dock has not said it is in the back. On a
+ * page of its own there is no dock, and the same question is the document's alone. Before the dock has said
+ * anything the document's word stands (the dock makes a frame for the app it is bringing to the front).
+ *
+ * Made with the document it listens to so that it is tested without a browser.
+ */
+export interface Visibility {
+    /** Whether the page is shown to the person now. */
+    visible(): boolean;
+    /** Tells `handler` of every change, with the new answer. Returns how to stop. */
+    on(handler: (visible: boolean) => void): () => void;
+    /** The dock's word: this page is in front and the dock's own tab is shown (true), or not (false). */
+    dockSaid(shown: boolean): void;
+}
+export const makeVisibility = (doc: { visibilityState: string; addEventListener(type: "visibilitychange", listener: () => void): void }): Visibility => {
+    let dockShown: boolean | undefined;
+    const handlers = new Set<(visible: boolean) => void>();
+    const now = () => doc.visibilityState === "visible" && dockShown !== false;
+    let last = now();
+    const changed = () => {
+        const next = now();
+        if (next === last) return;
+        last = next;
+        for (const handler of [...handlers]) {
+            try {
+                handler(next);
+            } catch (error) {
+                // One listener's fault is not the others'.
+                console.error(error);
+            }
+        }
+    };
+    doc.addEventListener("visibilitychange", changed);
+    return {
+        visible: now,
+        on: (handler) => (handlers.add(handler), () => void handlers.delete(handler)),
+        dockSaid: (shown) => {
+            dockShown = shown;
+            changed();
+        },
+    };
+};
+
+/**
+ * PERIODIC WORK THAT STOPS WHILE THE PAGE IS NOT SHOWN (`dock.every`): `work` runs every `ms` while the page is
+ * shown to the person; while it is not, nothing runs and no timer is kept; when the page is shown again `work` runs
+ * once at once (what was missed is caught up in one go) and the period starts again. Returns how to stop.
+ *
+ * ONE RUN AT A TIME, kept here so that no caller writes it again: where `work` returns a promise (a read of the
+ * chain), a turn that comes while the last one has not settled is skipped, a tick's and the one on return alike
+ * (the read under way is the answer; the next tick asks again). Work that returns nothing is never held.
+ *
+ * A RUN THAT NEVER ENDS DOES NOT HOLD THE WORK FOR GOOD: a promise that has not settled after `HELD_TURNS` turns
+ * were skipped for it (so for that many periods) is given up, which is said once in the console, and the next turn
+ * runs the work again. (Its answer, if it ever comes, frees nothing and holds nothing: each run is its own.)
+ *
+ * WORK THAT THROWS does not stop the period: the fault is said (thrown on from a tick; logged from the turn on
+ * return and for a promise that is rejected), and the next tick still comes, on return as on any tick.
+ */
+/** How many turns are skipped for a run that has not ended, before it is given up. */
+export const HELD_TURNS = 5;
+export const everyWhileVisible = (
+    page: Pick<Visibility, "visible" | "on">,
+    ms: number,
+    work: () => unknown,
+    clock: { set(run: () => void, ms: number): unknown; clear(timer: unknown): void } = { set: (run, every) => setInterval(run, every), clear: (timer) => clearInterval(timer as ReturnType<typeof setInterval>) },
+): (() => void) => {
+    let timer: unknown;
+    /** The run under way (each has a number of its own), and the turns skipped for it. */
+    let under: number | undefined;
+    let runs = 0;
+    let skipped = 0;
+    const turn = () => {
+        if (under !== undefined) {
+            if (++skipped <= HELD_TURNS) return;
+            console.error(new Error(`dock.every: the work has not ended after ${HELD_TURNS} periods of ${ms} ms; it is run again`));
+        }
+        under = undefined;
+        skipped = 0;
+        const made = work() as { then?: unknown } | null | undefined;
+        if (!made || typeof made.then !== "function") return;
+        const mine = ++runs;
+        under = mine;
+        // (Only its own end frees the turn: a run that was given up and ends later does not free the one after it.)
+        const over = () => {
+            if (under !== mine) return;
+            under = undefined;
+            skipped = 0;
+        };
+        // (A read that failed is said, as a listener's fault is above: taking its end here would otherwise hide it.)
+        (made as PromiseLike<unknown>).then(over, (error) => {
+            over();
+            console.error(error);
+        });
+    };
+    const run = () => {
+        clock.clear(timer);
+        timer = clock.set(turn, ms);
+    };
+    const pause = () => {
+        clock.clear(timer);
+        timer = undefined;
+    };
+    if (page.visible()) run();
+    const stop = page.on((visible) => {
+        if (!visible) return pause();
+        // (The period starts again whatever the catch-up does: a throw here must not leave the page with no timer.)
+        try {
+            turn();
+        } finally {
+            run();
+        }
+    });
+    return () => {
+        stop();
+        pause();
+    };
+};
+
+/**
  * What this page knows of the dock. ONE for the page, on its window: the library and the account module each carry
  * a copy of this file, and both must see one answer and tell the dock once.
  */
@@ -261,6 +407,10 @@ interface Known {
     goAfterHello?: string[];
     /** Who the page has shown a refusal to, in place of this library's own line. */
     refusedHandler?: (refusal: DockRefused) => void;
+    /** Shown to the person or not (`makeVisibility`): made when first asked, by whichever copy of this file is asked. */
+    visibility?: Visibility;
+    /** What this page asked the dock about hosts outside the network, by this page's own number for each (`dock.hosts`). */
+    hosts?: HostsState;
 }
 const known = (): Known => {
     const held = window as Window & { __psibaseDock?: Known };
@@ -273,11 +423,21 @@ const HELLO_WAIT_MS = 3000;
 /** How long the dock may take to load what it was asked (`go`) or to refuse, before the page says it was not opened. */
 const GO_WAIT_MS = 5000;
 const MAX_WORD = 128;
+const visibility = (): Visibility => (known().visibility ??= makeVisibility(document));
+/** For a page that is not in a browser (a test, a server's render): shown, and never told otherwise. */
+const NO_PAGE: Pick<Visibility, "visible" | "on"> = { visible: () => true, on: () => () => undefined };
+/** The page's answer, with the dock's part started (its `shown` word is heard from then on). */
+const shownOrNot = (): Pick<Visibility, "visible" | "on"> => {
+    if (typeof window === "undefined") return NO_PAGE;
+    void start();
+    return visibility();
+};
 
 const post = (message: object) => {
     try {
         // To the dock's origin only: the browser hands it to no other page.
-        window.parent.postMessage({ dock: DOCK_PROTOCOL, ...message }, dockOrigin());
+        const to = dockOrigin();
+        if (to) window.parent.postMessage({ dock: DOCK_PROTOCOL, ...message }, to);
     } catch {
         // No parent to tell.
     }
@@ -481,6 +641,8 @@ const start = (): Promise<DockHello | null> => {
         const framed = framedByDock();
         if (framed === false) return resolve(null);
         const origin = dockOrigin();
+        // (A host that is not an app's on a network: no dock, whatever frames it.)
+        if (!origin) return resolve(null);
         let over = false;
         let timer: ReturnType<typeof setTimeout> | undefined;
         const end = (said: DockHello | null) => {
@@ -493,10 +655,12 @@ const start = (): Promise<DockHello | null> => {
         window.addEventListener("message", (event: MessageEvent) => {
             // The dock's window and the dock's origin, both as the browser reports them. Nothing else is heard.
             if (event.source !== window.parent || event.origin !== origin) return;
-            const said = event.data as { dock?: unknown; type?: unknown; account?: unknown; path?: unknown; supervisor?: unknown; scheme?: unknown; preferences?: unknown; carries?: unknown; id?: unknown; why?: unknown; data?: unknown } | null;
+            const said = event.data as { dock?: unknown; type?: unknown; account?: unknown; path?: unknown; supervisor?: unknown; scheme?: unknown; preferences?: unknown; carries?: unknown; shown?: unknown; id?: unknown; why?: unknown; data?: unknown } | null;
             if (!said || said.dock !== DOCK_PROTOCOL) return;
             // The introducer's, through the dock: the answer to something this page asked, or a blob for this app.
             if (typeof said.type === "string" && said.type.startsWith("peer-")) return void (state.inDock && peerHeard(peerState(), said));
+            // A host outside the network: the dock's answer to something this page asked (`dock.hosts`).
+            if (typeof said.type === "string" && said.type.startsWith("host-")) return void (state.inDock && hostsHeard(hostsState(), said));
             // A page of another network this page asked for: the dock's word on what became of it, and its messages.
             if (typeof said.type === "string" && said.type.startsWith("window-") && typeof said.id === "number") {
                 const asked = state.windows.get(said.id);
@@ -534,9 +698,15 @@ const start = (): Promise<DockHello | null> => {
                 const chosen = said.preferences && typeof said.preferences === "object" ? readPreferences(said.preferences) : said.scheme === "dark" || said.scheme === "light" ? readPreferences({ appearance: said.scheme }) : undefined;
                 if (chosen) dockSaidPreferences(chosen);
                 const carries = Array.isArray(said.carries) ? said.carries.filter((a): a is string => typeof a === "string").slice(0, 16) : undefined;
-                const told: DockHello = { account, supervisor: said.supervisor === true, ...(chosen ? { preferences: chosen, scheme: preferences.scheme } : {}), ...(carries ? { carries } : {}) };
+                // WHETHER THE DOCK IS SHOWING THIS PAGE (a page loaded in the back is told so here, before it starts anything).
+                const shown = typeof said.shown === "boolean" ? said.shown : undefined;
+                if (shown !== undefined) visibility().dockSaid(shown);
+                const told: DockHello = { account, supervisor: said.supervisor === true, ...(chosen ? { preferences: chosen, scheme: preferences.scheme } : {}), ...(carries ? { carries } : {}), ...(shown !== undefined ? { shown } : {}) };
                 if (over) state.hello = told;
                 end(told);
+            } else if (said.type === "shown" && state.inDock && typeof said.shown === "boolean") {
+                // The dock brought another app to the front, or this one back, or its own tab was hidden or shown.
+                visibility().dockSaid(said.shown);
             } else if (said.type === "preferences" && state.inDock && said.preferences && typeof said.preferences === "object") {
                 // The person chose in the dock's Settings: this page takes it now (preferences.ts tells its listeners).
                 dockSaidPreferences(said.preferences);
@@ -634,9 +804,22 @@ export const takeDockPreferences = (said: unknown) => {
 // node-local service `x-intro`), and a small sealed blob (an offer and an answer of a direct connection, say) is
 // passed from the one's dock to the other's. Nothing is stored and no block is touched.
 //
-// AN ADDRESS IS (account, app). What this app's page sends reaches the SAME app's page of the other account and
-// no other app's: the dock says which app a blob is from, by the frame it made for it (never by anything a page
-// said), and hands a blob for an app to that app's frame only. A page cannot send as another app.
+// AN ADDRESS IS (account, app, instance). What this app's page sends reaches the SAME app's page of the other
+// account and no other app's: the dock says which app a blob is from, by the frame it made for it (never by
+// anything a page said), and hands a blob for an app to that app's frame only. A page cannot send as another app.
+// AN INSTANCE is one dock's connection (a browser profile, an installed app, a terminal): the node gives it an id
+// when it connects, new each time. A blob sent with no instance goes to EVERY instance of the account; what
+// arrives says which instance sent it (`PeerMessage.instance`, the node's word), so that an answer or a follow-up
+// can go to that one. A page never says its own instance. It is a routing label, not a key.
+//
+// WHAT A BLOB IS: a message envelope of THIS APP'S PUBLISHED MESSAGE SCHEMA (the file `/message-schema` of the
+// app's site; rust/psibase_client_plugin `message`). The dock reads the envelope's header and passes only a type
+// the schema names, sealed where the schema says sealed; it never reads the body. Anything else is refused:
+// `bad-envelope`, `unknown-type`, `no-schema`.
+//
+// A CALL is a request whose type the schema pairs with a reply type. A request may reach several instances, so
+// `call` hears 0..N replies, each with who sent it; the dock never picks among them. A reply is passed only for a
+// request that waits for it (`unsolicited-reply`), to the instance that asked.
 //
 // ONLY IN THE DOCK. A page at its own address has no introducer: every call rejects with a `PeerError` whose code
 // is "not-in-dock". There is no second way.
@@ -677,7 +860,17 @@ export type PeerErrorCode =
     /** Too many, too fast: try again in a moment. */
     | "rate"
     /** That account's provider is another node, which this dock cannot reach yet. */
-    | "unreachable";
+    | "unreachable"
+    /** Not a message envelope, or one that names another app than this page's. */
+    | "bad-envelope"
+    /** This app's published message schema has no such type (at that version), or the type is sealed and was sent clear, or clear and says sealed. */
+    | "unknown-type"
+    /** This app publishes no message schema (`/message-schema` of its site): it sends nothing. */
+    | "no-schema"
+    /** A call's reply that no request waits for (none came, it is answered already, its time is over), or one with no instance named. */
+    | "unsolicited-reply"
+    /** The instance named is no connection of that account here now. */
+    | "no-instance";
 
 export class PeerError extends Error {
     readonly code: PeerErrorCode;
@@ -691,7 +884,17 @@ export class PeerError extends Error {
 /** A blob from `from` (the node's word for the account, never the blob's), for this app. */
 export interface PeerMessage {
     from: string;
+    /** Which instance of `from` sent it (the node's word): what `send(…, instance)` answers that one connection with. */
+    instance: string;
     data: Uint8Array;
+}
+
+/** A call that was made: its replies as they come, and all of them when it is over (its time is up, or `close`). */
+export interface PeerCall {
+    /** Every reply that came, each with who sent it. The dock picks none: the app does. */
+    replies: Promise<PeerMessage[]>;
+    /** Over now: `replies` resolves with what came. */
+    close(): void;
 }
 
 export interface Peer {
@@ -714,32 +917,55 @@ export interface Peer {
      * node took it: NOT when, or whether, anybody received it (that is not said, to anyone). An answer comes, if
      * one does, to `onMessage`. Makes this page present first if it is not.
      */
-    send(account: string, bytes: Uint8Array): Promise<void>;
+    send(account: string, bytes: Uint8Array, instance?: string): Promise<void>;
+    /**
+     * Sends a call's request (an envelope with a call's id, of a type this app's schema declares as a request) to
+     * every instance of `account`, or to the one named, and hears the replies: `onReply` for each as it comes,
+     * `replies` for all of them when the call is over. Zero replies is not an error.
+     */
+    call(account: string, bytes: Uint8Array, options?: { instance?: string; onReply?(reply: PeerMessage): void }): PeerCall;
+    /** This page's own instance id, as the node gave it to the dock's connection (it changes when the dock connects again). */
+    instance(): Promise<string>;
     /** Hears the blobs for this app. Returns how to stop hearing. Say `present()` to be sent any. */
     onMessage(handler: (message: PeerMessage) => void): () => void;
     /** The STUN and TURN servers a direct connection may try: see `ICE_SERVERS_PATH`. Today: empty lists. */
     iceServers(): Promise<IceServers>;
 }
 
-type PeerWaits = { resolve(value: unknown): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> };
+type PeerWaits = { resolve(value: unknown): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout>; onReply?(reply: PeerMessage): void };
 export interface PeerState {
     waiting: Map<number, PeerWaits>;
     nextId: number;
     handlers: Set<(message: PeerMessage) => void>;
     presented?: Promise<void>;
+    /** The dock's word for this page's instance, and who waits for the first. */
+    instance?: string;
+    instanceWaits?: ((instance: string) => void)[];
 }
 const peerState = (): PeerState => (known().peer ??= { waiting: new Map(), nextId: 1, handlers: new Set() });
 
 /** How long an answer of the dock's is waited for. */
 export const PEER_WAIT_MS = 15_000;
-const PEER_CODES: ReadonlySet<string> = new Set(["unavailable", "signed-out", "bad-arguments", "too-large", "rate", "unreachable"]);
+const PEER_CODES: ReadonlySet<string> = new Set(["unavailable", "signed-out", "bad-arguments", "too-large", "rate", "unreachable", "bad-envelope", "unknown-type", "no-schema", "unsolicited-reply", "no-instance"]);
+/** How long a call is waited for: the dock's own time for one (Home ui/src/peer-calls.ts `CALL_MS`) and a little. */
+export const PEER_CALL_WAIT_MS = 20_000;
+const INSTANCE_ID = /^[0-9a-f]{16}$/;
+const instanceSaid = (state: PeerState, instance: unknown) => {
+    if (typeof instance !== "string" || !INSTANCE_ID.test(instance)) return;
+    state.instance = instance;
+    for (const waits of state.instanceWaits?.splice(0) ?? []) waits(instance);
+};
 const ACCOUNT_NAME = /^[a-z][a-z0-9-]{0,9}$/;
 
 /** What the dock said to this page about the introducer (already known to be the dock's word). */
-export const peerHeard = (state: PeerState, said: { type?: unknown; id?: unknown; ok?: unknown; value?: unknown; code?: unknown; message?: unknown; from?: unknown; data?: unknown }) => {
-    if (said.type === "peer-message") {
-        if (typeof said.from !== "string" || !(said.data instanceof Uint8Array)) return;
-        for (const handler of [...state.handlers]) handler({ from: said.from, data: said.data });
+export const peerHeard = (state: PeerState, said: { type?: unknown; id?: unknown; ok?: unknown; value?: unknown; code?: unknown; message?: unknown; from?: unknown; data?: unknown; instance?: unknown }) => {
+    if (said.type === "peer-instance") return instanceSaid(state, said.instance);
+    if (said.type === "peer-message" || said.type === "peer-call-reply") {
+        if (typeof said.from !== "string" || !(said.data instanceof Uint8Array) || typeof said.instance !== "string" || !INSTANCE_ID.test(said.instance)) return;
+        const message = { from: said.from, instance: said.instance, data: said.data };
+        // (A reply to a call this page made goes to the call, and to nobody else.)
+        if (said.type === "peer-call-reply") return void (typeof said.id === "number" && state.waiting.get(said.id)?.onReply?.(message));
+        for (const handler of [...state.handlers]) handler(message);
         return;
     }
     if (said.type !== "peer-reply" || typeof said.id !== "number") return;
@@ -762,28 +988,36 @@ export const peerOf = (deps: { hello(): Promise<DockHello | null>; post(message:
         if (!hello.carries?.includes("peer")) throw new PeerError("unavailable", "this dock has no introducer");
         if (!hello.account) throw new PeerError("signed-out", "nobody is signed in");
     };
-    const ask = <T>(op: string, more: object = {}): Promise<T> =>
+    const ask = <T>(op: string, more: object = {}, call?: { onReply(reply: PeerMessage): void; made(id: number): void }): Promise<T> =>
         ready().then(
             () =>
                 new Promise<T>((resolve, reject) => {
                     const state = deps.state();
                     const id = state.nextId++;
-                    const timer = setTimeout(() => {
-                        state.waiting.delete(id);
-                        reject(new PeerError("unavailable", "the dock did not answer"));
-                    }, PEER_WAIT_MS);
-                    state.waiting.set(id, { resolve: resolve as (value: unknown) => void, reject, timer });
+                    const timer = setTimeout(
+                        () => {
+                            state.waiting.delete(id);
+                            reject(new PeerError("unavailable", "the dock did not answer"));
+                        },
+                        call ? PEER_CALL_WAIT_MS : PEER_WAIT_MS,
+                    );
+                    state.waiting.set(id, { resolve: resolve as (value: unknown) => void, reject, timer, onReply: call?.onReply });
+                    call?.made(id);
                     deps.post({ type: "peer", op, id, ...more });
                 }),
         );
+    const instanceNamed = (instance: string | undefined) => {
+        if (instance !== undefined && (typeof instance !== "string" || !INSTANCE_ID.test(instance))) throw new PeerError("bad-arguments", "not an instance's id");
+        return instance === undefined ? {} : { instance };
+    };
     const named = (account: string) => {
         if (typeof account !== "string" || !ACCOUNT_NAME.test(account) || account.endsWith("-")) throw new PeerError("bad-arguments", "not an account's name");
     };
     const peer: Peer = {
         present() {
             const state = deps.state();
-            return (state.presented ??= ask<void>("present").then(
-                () => undefined,
+            return (state.presented ??= ask<unknown>("present").then(
+                (instance) => instanceSaid(state, instance),
                 (why) => {
                     state.presented = undefined;
                     throw why;
@@ -800,13 +1034,52 @@ export const peerOf = (deps: { hello(): Promise<DockHello | null>; post(message:
             named(account);
             return (await ask<unknown>("is-present", { account })) === true;
         },
-        async send(account, bytes) {
+        async send(account, bytes, instance) {
             named(account);
             if (!(bytes instanceof Uint8Array)) throw new PeerError("bad-arguments", "not bytes");
             if (bytes.length > PEER_MAX_BYTES) throw new PeerError("too-large", `more than ${PEER_MAX_BYTES} bytes are not passed on`);
+            const to = instanceNamed(instance);
             await peer.present();
             // (A copy: what the page holds is its own to change after.)
-            await ask<void>("send", { account, data: bytes.slice() });
+            await ask<void>("send", { account, data: bytes.slice(), ...to });
+        },
+        call(account, bytes, options = {}) {
+            const heard: PeerMessage[] = [];
+            let made: number | undefined;
+            let closed = false;
+            const close = () => {
+                closed = true;
+                if (made !== undefined) deps.post({ type: "peer", op: "call-close", id: deps.state().nextId++, account, call: made });
+            };
+            const replies = (async () => {
+                named(account);
+                if (!(bytes instanceof Uint8Array)) throw new PeerError("bad-arguments", "not bytes");
+                if (bytes.length > PEER_MAX_BYTES) throw new PeerError("too-large", `more than ${PEER_MAX_BYTES} bytes are not passed on`);
+                const to = instanceNamed(options.instance);
+                await peer.present();
+                await ask<unknown>(
+                    "call",
+                    { account, data: bytes.slice(), ...to },
+                    {
+                        onReply: (reply) => {
+                            heard.push(reply);
+                            options.onReply?.(reply);
+                        },
+                        made: (id) => {
+                            made = id;
+                            if (closed) close();
+                        },
+                    },
+                );
+                return heard;
+            })();
+            return { replies, close };
+        },
+        async instance() {
+            await peer.present();
+            const state = deps.state();
+            if (state.instance) return state.instance;
+            return new Promise<string>((resolve) => (state.instanceWaits ??= []).push(resolve));
         },
         onMessage(handler) {
             const state = deps.state();
@@ -843,6 +1116,65 @@ const nodeIce = async (): Promise<IceServers> => {
     }
 };
 
+/**
+ * A HOST OUTSIDE THE NETWORK (`dock.hosts`): THE PERSON'S APPROVAL, asked by the dock in its own bar, for this app
+ * and one domain; an app cannot approve a domain for itself. THE DOCK MAKES NO REQUEST TO A HOST: a request is made
+ * by the app's plugin (`host::outside`), through the supervisor, for a host on the person's list there
+ * (packages/local/XFiles/XFILES.md, "Reaching a host: one path").
+ */
+/** Why the dock gave no answer: `not-approved` (the person has not said yes, or took it back), `refused` (not something the dock does), `failed` (no answer came), `no-dock` (this page is not in the dock). */
+export type HostRefusal = "not-approved" | "refused" | "failed" | "no-dock";
+export class HostRefused extends Error {
+    readonly reason: HostRefusal;
+    constructor(reason: HostRefusal, message: string) {
+        super(message);
+        this.name = "HostRefused";
+        this.reason = reason;
+    }
+}
+export interface HostsState {
+    next: number;
+    waiting: Map<number, { allowed?: (yes: boolean) => void; refused: (error: HostRefused) => void; timer?: ReturnType<typeof setTimeout> }>;
+}
+const hostsState = (): HostsState => (known().hosts ??= { next: 1, waiting: new Map() });
+const REFUSALS: readonly string[] = ["not-approved", "refused", "failed"];
+/** What the dock said about a host (`host-allowed`, `host-refused`), for the question with that number. Exported for its test. */
+export const hostsHeard = (state: HostsState, said: { type?: unknown; id?: unknown; allowed?: unknown; status?: unknown; state?: unknown; body?: unknown; size?: unknown; reason?: unknown; why?: unknown }) => {
+    if (typeof said.id !== "number") return;
+    const asked = state.waiting.get(said.id);
+    if (!asked) return;
+    state.waiting.delete(said.id);
+    clearTimeout(asked.timer);
+    if (said.type === "host-allowed" && asked.allowed) return asked.allowed(said.allowed === true);
+    asked.refused(new HostRefused(REFUSALS.includes(said.reason as string) ? (said.reason as HostRefusal) : "refused", typeof said.why === "string" ? said.why : "the dock did not answer that"));
+};
+/** `dock.hosts`, over what it needs of the page (so that it is tested without one). */
+export const hostsOf = (deps: { hello: () => Promise<unknown>; inDock: () => boolean; post: (message: object) => void; state: () => HostsState }) => {
+    const ask = async <T>(message: object, take: (waiting: HostsState["waiting"] extends Map<number, infer W> ? W : never, resolve: (value: T) => void) => void, waitMs?: number): Promise<T> => {
+        if (!(await deps.hello()) || !deps.inDock()) throw new HostRefused("no-dock", "a host outside this network is reached through Home: open this app in Home");
+        const state = deps.state();
+        const id = state.next++;
+        return new Promise<T>((resolve, reject) => {
+            const waiting: Parameters<typeof take>[0] = { refused: reject };
+            take(waiting, resolve);
+            if (waitMs)
+                waiting.timer = setTimeout(() => {
+                    if (state.waiting.delete(id)) reject(new HostRefused("failed", "no answer from Home"));
+                }, waitMs);
+            state.waiting.set(id, waiting);
+            deps.post({ type: "host", id, ...message });
+        });
+    };
+    return {
+        /**
+         * WHETHER THIS APP MAY CONTACT `domain` THROUGH THE DOCK. `ask: true` (inside the person's press on "add
+         * this host"): where the account has not approved it, the dock asks the person in its own bar, and this
+         * resolves with their answer. `ask: false`: what the account's settings say now; nothing is shown.
+         */
+        allow: (domain: string, options: { ask?: boolean } = {}): Promise<boolean> => ask<boolean>({ op: "allow", domain, ask: options.ask === true }, (waiting, resolve) => (waiting.allowed = resolve)),
+    };
+};
+
 export const dock = {
     /** The dock's account name. */
     app: DOCK_APP,
@@ -862,6 +1194,29 @@ export const dock = {
     /** Who the dock is signed in as, as it last said. */
     get account(): string | null {
         return typeof window === "undefined" ? null : (known().hello?.account ?? null);
+    },
+    /**
+     * WHETHER THIS PAGE IS SHOWN TO THE PERSON NOW. Ask this, never `document.visibilityState` or `document.hidden`:
+     * in the dock a page behind another app is not drawn and the document still says "visible" (see `Visibility`).
+     * On a page of its own it is the document's own answer. AN APP DOES NO PERIODIC WORK WHILE THIS IS FALSE
+     * (DOCK-APPS.md, "Shown or not").
+     */
+    visible(): boolean {
+        return shownOrNot().visible();
+    },
+    /** Tells `handler` whenever that changes: `false` to stop what repeats, `true` to read once and go on. Returns how to stop hearing. */
+    onVisibility(handler: (visible: boolean) => void): () => void {
+        return shownOrNot().on(handler);
+    },
+    /**
+     * `work` every `ms` WHILE THE PAGE IS SHOWN: nothing runs while it is not, and when it is shown again `work`
+     * runs once at once and the period starts again. In place of `setInterval` for anything a page repeats (a
+     * refresh, a clock it draws). One run at a time: where `work` returns a promise, a turn that comes before it
+     * has settled is skipped (no guard of the caller's own is needed). Work that throws does not stop the period.
+     * Returns how to stop.
+     */
+    every(ms: number, work: () => unknown): () => void {
+        return everyWhileVisible(shownOrNot(), ms, work);
     },
     /** For a page that moves within itself: how it goes to a route the dock names (Back, a link from another app). */
     onRoute(handler: RouteHandler) {
@@ -950,6 +1305,8 @@ export const dock = {
      * pass each other a small sealed blob through their docks, with no transaction. Only in the dock.
      */
     peer: peerOf({ hello: () => start(), post: (message) => post(message), state: () => peerState(), ice: nodeIce }),
+    /** A HOST OUTSIDE THE NETWORK: the person's approval for this app, asked by the dock. Only in the dock. */
+    hosts: hostsOf({ hello: () => start(), inDock: () => known().inDock, post: (message) => post(message), state: () => hostsState() }),
     /**
      * NOTHING, since 2026-12-10. It told the dock who this app's own host says is signed in, and the dock asked for
      * one round per app ("Open <App> as <you>") when that was not its account. The dock's account now serves every

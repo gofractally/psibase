@@ -21,11 +21,20 @@ type Conv = {
     waiting: boolean;
     left: boolean;
     draft: string;
+    /** A group's picture: what was set, by its (played) hash. */
+    picture: { hash: string; mime: string; bytes: Hex } | null;
     read_to: number;
     messages: (MessageLine & { bytes?: Hex[] })[];
 };
 
 export const hex16 = (n: number): Hex => n.toString(16).padStart(32, "0");
+
+/** What stands for the SHA-256 of a picture's bytes here: 64 hex digits that differ where the bytes do. */
+export const pictureHash = (bytes: Hex): string => {
+    let h = 2166136261;
+    for (const c of bytes) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+    return (h >>> 0).toString(16).padStart(8, "0").repeat(8);
+};
 
 /** 12:00 UTC of 10 December 2026: the middle of that day in every time zone a test is run in. */
 export const NOON = Date.UTC(2026, 11, 10, 12);
@@ -38,6 +47,8 @@ export class FakePlugin implements ChatPlugin {
     contacts: Person[] = [];
     accounts = new Map<string, { name: string; avatar: string; state: PersonState }>();
     online = new Set<string>();
+    /** The accounts a verified direct channel is open to. */
+    direct = new Set<string>();
     /** Contacts' own: nicknames (lower case) only Contacts knows -> the account. */
     book = new Map<string, string>();
     /** Whether Contacts lets Chat look names up; "ask": it would ask the person first. */
@@ -99,12 +110,12 @@ export class FakePlugin implements ChatPlugin {
     }
     dm(n: number, peer: string, more: Partial<Conv> = {}) {
         if (!this.accounts.has(peer)) this.account(peer);
-        this.convs.push({ conv: hex16(n), group: false, title: this.shown(peer), admin: null, members: [this.user, peer], request: false, safety_changed: false, waiting: false, left: false, draft: "", read_to: 0, messages: [], ...more });
+        this.convs.push({ conv: hex16(n), group: false, title: this.shown(peer), admin: null, members: [this.user, peer], request: false, safety_changed: false, waiting: false, left: false, draft: "", picture: null, read_to: 0, messages: [], ...more });
         return this;
     }
     group(n: number, title: string, members: string[], admin = this.user, more: Partial<Conv> = {}) {
         members.forEach((m) => this.accounts.has(m) || this.account(m));
-        this.convs.push({ conv: hex16(n), group: true, title, admin, members, request: false, safety_changed: false, waiting: false, left: false, draft: "", read_to: 0, messages: [], ...more });
+        this.convs.push({ conv: hex16(n), group: true, title, admin, members, request: false, safety_changed: false, waiting: false, left: false, draft: "", picture: null, read_to: 0, messages: [], ...more });
         return this;
     }
     /** A line of conversation `n`. `at`: ms; a text of somebody else's counts as unread until `mark_read`. */
@@ -114,6 +125,8 @@ export class FakePlugin implements ChatPlugin {
         conv.messages.push(line);
         return line;
     }
+    /** Who knocked ("X wants to write to you"). */
+    knocked: string[] = [];
     made(method: keyof Methods) {
         return this.calls.filter((call) => call.method === method).map((call) => call.args);
     }
@@ -177,6 +190,7 @@ export class FakePlugin implements ChatPlugin {
             safety_changed: c.safety_changed,
             online: !!peer && peer !== this.user && this.online.has(peer),
             waiting: c.waiting,
+            picture: c.group && !c.request ? (c.picture?.hash ?? null) : null,
         };
     }
     private memberOf(account: string): Member {
@@ -245,7 +259,7 @@ export class FakePlugin implements ChatPlugin {
                     );
                 case "conversation": {
                     const c = this.conv(a.conv);
-                    return { conv: c.conv, group: c.group, title: c.title, admin: c.admin, members: c.members.map((m) => this.memberOf(m)), request: c.request, safety_changed: c.safety_changed, draft: c.draft, left: c.left } satisfies ConvInfo;
+                    return { conv: c.conv, group: c.group, title: c.title, admin: c.admin, members: c.members.map((m) => this.memberOf(m)), request: c.request, safety_changed: c.safety_changed, draft: c.draft, left: c.left, picture: c.group && !c.request ? (c.picture?.hash ?? null) : null, direct: c.members.some((m) => m !== this.user) && c.members.every((m) => m === this.user || this.direct.has(m)) } satisfies ConvInfo;
                 }
                 case "messages": {
                     const c = this.conv(a.conv);
@@ -311,6 +325,13 @@ export class FakePlugin implements ChatPlugin {
                 case "set_draft":
                     this.conv(a.conv).draft = a.text;
                     return null;
+                case "knocks":
+                    return this.knocked;
+                case "knocks_out":
+                    return [];
+                case "peer_in":
+                case "knock_sent":
+                    return null;
                 case "typing":
                     if (!this.built) throw new Error("not built yet");
                     return null;
@@ -333,6 +354,11 @@ export class FakePlugin implements ChatPlugin {
                     const n = this.nextId++;
                     this.group(n, g.name, [this.user, ...g.members]);
                     this.say(n, this.user, g.name, (this.now += 1000), { kind: "group", note: "created" });
+                    if (g.picture) {
+                        if (g.picture.bytes.length / 2 > 8192) throw new Error("a group's picture is 1 to 8192 bytes: the view makes it small before it is set");
+                        this.conv(hex16(n)).picture = { hash: pictureHash(g.picture.bytes), ...g.picture };
+                        this.say(n, this.user, pictureHash(g.picture.bytes), (this.now += 1000), { kind: "group", note: "picture" });
+                    }
                     this.emit("changed", { conv: hex16(n) });
                     return hex16(n);
                 }
@@ -360,6 +386,31 @@ export class FakePlugin implements ChatPlugin {
                     this.say(Number.parseInt(a.conv, 16), this.user, a.name, (this.now += 1000), { kind: "group", note: "renamed" });
                     this.emit("changed", { conv: c.conv });
                     return null;
+                }
+                case "set_group_picture": {
+                    const g = args as Methods["set_group_picture"]["args"];
+                    const c = this.conv(g.conv);
+                    if (!c.members.includes(this.user)) throw new Error("you are not a member of this group any more");
+                    if (g.bytes.length / 2 > 8192) throw new Error("a group's picture is 1 to 8192 bytes: the view makes it small before it is set");
+                    c.picture = { hash: pictureHash(g.bytes), mime: g.mime, bytes: g.bytes };
+                    this.say(Number.parseInt(g.conv, 16), this.user, c.picture.hash, (this.now += 1000), { kind: "group", note: "picture" });
+                    this.emit("changed", { conv: c.conv });
+                    return null;
+                }
+                case "remove_group_picture": {
+                    const c = this.conv(a.conv);
+                    if (c.picture) {
+                        c.picture = null;
+                        this.say(Number.parseInt(a.conv, 16), this.user, "", (this.now += 1000), { kind: "group", note: "picture" });
+                        this.emit("changed", { conv: c.conv });
+                    }
+                    return null;
+                }
+                case "group_picture": {
+                    const c = this.conv(a.conv);
+                    if (c.request) throw new Error("accept the request to see its picture");
+                    if (!c.picture) throw new Error("this group has no picture on this device");
+                    return c.picture;
                 }
                 case "leave_group":
                     this.convs = this.convs.filter((c) => c.conv !== a.conv);

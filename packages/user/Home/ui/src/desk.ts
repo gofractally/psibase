@@ -11,6 +11,8 @@
 // is in the middle of. An account never sees another's.
 
 /** An account's name, and so a label of a host name: nothing else is made into an address. */
+import { type Approved, cleanApproved } from "./hosts-core";
+
 const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
 export const isApp = (name: unknown): name is string => typeof name === "string" && ACCOUNT.test(name) && !name.endsWith("-");
 
@@ -352,6 +354,12 @@ export interface HomeSettings {
      * here: "Allow again" takes the app's entry out, and so does the app leaving the account's list (main.ts `dropAsks`, `asksWithout`).
      */
     asks?: Record<string, boolean>;
+    /**
+     * "ASKED AND NOT ALLOWED", app by app: the domains the person pressed "Don't allow" for (hosts-core.ts). The dock
+     * does not ask about such a domain again for that app until the person takes the refusal back in Settings.
+     * (What the person ALLOWED is not here: it is a line of the supervisor's list, on this device.)
+     */
+    hostsRefused?: Approved;
 }
 /** Whether `app`'s page may bring up another app's approval page: the account's word; an app that is not named may. */
 export const mayAsk = (settings: Pick<HomeSettings, "asks"> | undefined, app: string): boolean => settings?.asks?.[app] ?? true;
@@ -400,6 +408,7 @@ export const cleanSettings = (values: Record<string, unknown>): Partial<HomeSett
     ...(cleanReach(values.reach) ? { reach: cleanReach(values.reach) } : {}),
     ...(cleanReach(values.media) ? { media: cleanReach(values.media) } : {}),
     ...(cleanReach(values.asks) ? { asks: cleanReach(values.asks) } : {}),
+    ...(cleanApproved(values.hostsRefused, isApp) ? { hostsRefused: cleanApproved(values.hostsRefused, isApp) } : {}),
 });
 
 /**
@@ -462,4 +471,43 @@ export const keysMayGo = (href: unknown, where: { protocol: string; host: string
     if (to.origin === originOf(KEYS_APP, where)) return to.pathname === "/sign-in.html";
     if (to.origin === originOf("vault", where)) return to.pathname === "/passkey.html";
     return to.origin === originOf("home", where);
+};
+
+/**
+ * WHICH FRAMES ARE SHOWN TO THE PERSON, AND TELLING EACH PAGE SO (README, decision 40). The dock keeps the frame of
+ * every app the account opened and draws one: the others are `display: none`, where a browser still tells the page
+ * that its document is visible and runs its timers at full rate. Only the dock knows which is in front, so it says:
+ * `shown` in its hello to a page, and a `shown` message when that changes.
+ *
+ * A PAGE IS SHOWN when the dock's own tab is (`visible`: the top document's `visibilityState`; false while the tab
+ * is hidden or the installed app is put away) AND its place on the stage is the one in front: an app's page when
+ * that app is `active`; an app's approval page, which is put on top of the app that asked, when THAT app is.
+ */
+export const isShown = (page: { app: string; asked?: { askerApp: string } }, at: { active: string | undefined; visible: boolean }): boolean =>
+    at.visible && (page.asked ? page.asked.askerApp : page.app) === at.active;
+
+/**
+ * What each page was last told, and so who is told what now: a page hears only a CHANGE (its hello said how it
+ * started: `greeted`). `pages`: every frame the dock holds, with whether it is shown now. Returns the pages to tell,
+ * each with its new word; a page that has not said hello is told nothing (its hello will say), and one that is gone
+ * is forgotten.
+ */
+export const makeFront = <Id>() => {
+    const told = new Map<Id, boolean>();
+    return {
+        /** The page said hello and was answered with `shown`. */
+        greeted: (id: Id, shown: boolean) => void told.set(id, shown),
+        changes: (pages: Iterable<readonly [Id, boolean]>): [Id, boolean][] => {
+            const out: [Id, boolean][] = [];
+            const here = new Set<Id>();
+            for (const [id, shown] of pages) {
+                here.add(id);
+                if (!told.has(id) || told.get(id) === shown) continue;
+                told.set(id, shown);
+                out.push([id, shown]);
+            }
+            for (const id of [...told.keys()]) if (!here.has(id)) told.delete(id);
+            return out;
+        },
+    };
 };

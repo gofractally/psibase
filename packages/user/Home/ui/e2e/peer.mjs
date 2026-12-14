@@ -1,6 +1,14 @@
 // THE PEER INTRODUCER, END TO END, on a running chain: two accounts in two browser contexts, each in its own dock,
-// an app's page in each (Profiles: any page of the network has the page library, `/common/common-lib.js`), and a
-// blob from the one to the other and back WITH NO TRANSACTION.
+// an app's page in each, and a message from the one to the other and back WITH NO TRANSACTION.
+//
+// THE APP IS CHAT: only an app that PUBLISHES A MESSAGE SCHEMA (`/message-schema` of its site) sends anything
+// through the dock, and Chat is the first. What is sent here is an envelope of Chat's schema (type `knock`, a
+// clear type) whose BODY IS THE WALK'S OWN TEXT: the dock checks the envelope's header and never reads a body, so
+// it passes; Chat's own page, which is also listening, hands it to its plugin, which drops it (it is no knock).
+// The envelopes are packed by the dock's own records (`window.__home.envelope`). Then: what the dock refuses
+// (not an envelope, another app's label, an unknown type, a sealed type sent clear, an app with no schema), and
+// INSTANCES (a second browser context signed in as B): a call reaches both, both replies come back labelled, a
+// follow-up reaches one, and a reply from an instance that was never asked is refused.
 //
 //   CHAT_LIB=<…/notes/e2e/chat-lib.mjs> node packages/user/Home/ui/e2e/peer.mjs [out-dir]
 //
@@ -8,13 +16,20 @@
 // and Profiles. What it asserts is printed as it goes; it exits 1 at the first thing that does not hold.
 const libPath = process.env.CHAT_LIB;
 if (!libPath) throw new Error("CHAT_LIB: the path of the scratch chain's e2e library (chat-lib.mjs)");
-const { launch, newDevice, signUp, openApp, appFrame, originOf, testName, sleep, until } = await import(libPath);
+const { launch, newDevice, signUp, signIn, openApp, appFrame, originOf, testName, sleep, until } = await import(libPath);
 const { mkdirSync, writeFileSync } = await import("node:fs");
 const out = process.argv[2];
 if (out) mkdirSync(out, { recursive: true });
 
-const APP = "profiles";
+const APP = "chat";
 const OTHER = "contacts";
+/** An app with a page and no message schema. */
+const MUTE = "profiles";
+/** The type the walk's own text rides in: a clear type of Chat's schema. */
+const TYPE = "knock";
+/** An envelope of `app`'s, as bytes (an array): packed by the dock's own records. */
+const envelope = (device, type, text, more = {}) => device.page.evaluate(([app, type, more]) => window.__home.envelope(app, type, more), [more.app ?? APP, type, { ...more, text }]);
+/** The text of an envelope's body, as the page that got it reads it (the body is the last of the record: after the two names). */
 const ok = (what, more = "") => console.log(`ok   ${what}${more ? `  (${more})` : ""}`);
 const must = (cond, what, more = "") => {
     if (!cond) {
@@ -45,19 +60,23 @@ const listen = (frame) =>
         window.addEventListener("message", (event) => {
             if (event.data && event.data.dock === 1 && typeof event.data.type === "string" && event.data.type.startsWith("peer-message")) window.__raw.push(event.data.from);
         });
-        window.__peer.onMessage((m) => window.__got.push({ from: m.from, text: new TextDecoder().decode(m.data), at: performance.timeOrigin + performance.now() }));
+        // (The envelope's bytes as text: the walk's own text is at the end of it, after the header.)
+        window.__peer.onMessage((m) => window.__got.push({ from: m.from, instance: m.instance, text: new TextDecoder().decode(m.data), at: performance.timeOrigin + performance.now() }));
     });
 const present = (frame) => frame.evaluate(() => window.__peer.present().then(() => true, (e) => `${e.code}: ${e.message}`));
-const send = (frame, to, text) =>
-    frame.evaluate(async ([to, text]) => {
+/** Sends bytes (an array) as they are. */
+const sendBytes = (frame, to, bytes, instance) =>
+    frame.evaluate(async ([to, bytes, instance]) => {
         const at = performance.timeOrigin + performance.now();
         try {
-            await window.__peer.send(to, new TextEncoder().encode(text));
+            await window.__peer.send(to, new Uint8Array(bytes), instance ?? undefined);
             return { at, took: performance.timeOrigin + performance.now() - at };
         } catch (e) {
-            return { at, error: `${e.code}: ${e.message}` };
+            return { at, error: `${e.code}: ${e.message}`, code: e.code };
         }
-    }, [to, text]);
+    }, [to, bytes, instance ?? null]);
+/** Sends the walk's text in an envelope of the app's schema, from the page in `device`'s dock. */
+const send = async (device, frame, to, text, more = {}) => sendBytes(frame, to, await envelope(device, more.type ?? TYPE, text, more), more.instance);
 const isPresent = (frame, account) =>
     frame.evaluate(async (account) => {
         const at = performance.now();
@@ -128,22 +147,24 @@ try {
     const ice = await fa.evaluate(() => window.__peer.iceServers());
     must(JSON.stringify(ice) === '{"stun":[],"turn":[]}', "iceServers: empty lists, and no request", JSON.stringify(ice));
 
-    // (Everything before this made its transactions, if any: they are in blocks by now.)
-    await sleep(4000);
+    // (Everything before this made its transactions, if any. The app's own page works on after it opens - Chat
+    // publishes keys and keeps its settings - so the measure starts only when the chain has been quiet: six
+    // blocks in a row with nothing in them.)
+    await until("six empty blocks in a row", async () => (await blocks(6)).every((x) => x.body <= EMPTY_BODY), 90000, 1000);
     const head0 = (await blocks(1))[0].num;
     const fuel0 = [await fuel(a), await fuel(b)];
     const cost0 = [await peerOfDock(a), await peerOfDock(b)];
 
     const seen = await isPresent(fa, B);
     must(seen.here === true, `${A} asks whether ${B} is here for ${APP}: yes (${B} has ${A} in its contacts)`, `${seen.took.toFixed(0)} ms`);
-    const offer = await send(fa, B, "offer: " + "x".repeat(1200));
+    const offer = await send(a, fa, B, "offer: " + "x".repeat(1200));
     must(!offer.error, `${A} sends a blob of 1207 bytes to ${B}`, offer.error ?? `the node took it in ${offer.took.toFixed(0)} ms`);
     const atB = await until("the blob at B", async () => (await got(fb))[0], 10000, 20);
-    must(atB.from === A && atB.text.startsWith("offer: "), `${B}'s ${APP} page has it, from ${A}`, `${(atB.at - offer.at).toFixed(0)} ms after the send was called`);
-    const answer = await send(fb, A, "answer");
+    must(atB.from === A && atB.text.includes("offer: xxxx") && /^[0-9a-f]{16}$/.test(atB.instance), `${B}'s ${APP} page has it, from ${A} and the instance of ${A} that sent it`, `${(atB.at - offer.at).toFixed(0)} ms after the send was called`);
+    const answer = await send(b, fb, A, "answer");
     must(!answer.error, `${B} answers`, answer.error ?? `${answer.took.toFixed(0)} ms`);
     const atA = await until("the answer at A", async () => (await got(fa))[0], 10000, 20);
-    must(atA.from === B && atA.text === "answer", `${A}'s ${APP} page has the answer, from ${B}`, `${(atA.at - answer.at).toFixed(0)} ms after; ${(atA.at - offer.at).toFixed(0)} ms from A's send to A holding the answer`);
+    must(atA.from === B && atA.text.endsWith("answer"), `${A}'s ${APP} page has the answer, from ${B}`, `${(atA.at - answer.at).toFixed(0)} ms after; ${(atA.at - offer.at).toFixed(0)} ms from A's send to A holding the answer`);
     await sleep(500);
     const other = await fo.evaluate(() => ({ got: window.__got, raw: window.__raw }));
     must(other.got.length === 0 && other.raw.length === 0, `${B}'s ${OTHER} page was handed nothing: no blob for ${APP} reaches another app's frame`);
@@ -161,7 +182,89 @@ try {
     must(JSON.stringify(fuel0) === JSON.stringify(fuel1), "both accounts' fuel is what it was", JSON.stringify(fuel1.map((f) => f && f.balance)));
     const cost1 = [await peerOfDock(a), await peerOfDock(b)];
     const spent = (i) => Object.fromEntries(Object.keys(cost1[i].cost).map((k) => [k, cost1[i].cost[k] - cost0[i].cost[k]]));
-    console.log(`cost on the sockets for: 2 presence questions and their answers, 1 blob of 1207 bytes, 1 answer of 6 bytes\n     ${A}: ${JSON.stringify(spent(0))}\n     ${B}: ${JSON.stringify(spent(1))}`);
+    console.log(`cost on the sockets for: 2 presence questions and their answers, 1 envelope with a body of 1207 bytes, 1 with a body of 6 bytes\n     ${A}: ${JSON.stringify(spent(0))}\n     ${B}: ${JSON.stringify(spent(1))}`);
+
+    // ---- THE ENVELOPE: what the app's published schema does not name does not pass.
+    {
+        const tried = [
+            ["bytes that are no envelope", Array.from(new TextEncoder().encode("raw bytes")), "bad-envelope"],
+            [`an envelope that says it is ${MUTE}'s, from ${APP}'s page`, await envelope(a, TYPE, "x", { app: MUTE }), "bad-envelope"],
+            ["a type the schema does not have", await envelope(a, "letter", "x"), "unknown-type"],
+            ["a sealed type (mail) sent clear", await envelope(a, "mail", "x", { sealed: false }), "unknown-type"],
+            ["a clear type that claims to be sealed", await envelope(a, TYPE, "x", { sealed: true }), "unknown-type"],
+            ["a type that is only ever inside a sealed one", await envelope(a, "message", "x"), "unknown-type"],
+            ["a version of the schema that is not published", await envelope(a, TYPE, "x", { version: 99 }), "unknown-type"],
+        ];
+        const before = (await got(fb)).length;
+        for (const [what, bytes, code] of tried) {
+            const said = await sendBytes(fa, B, bytes);
+            must(said.code === code, `refused by ${A}'s dock: ${what}`, said.error ?? "it was sent");
+        }
+        const sealed = await send(a, fa, B, "what only the two ends read", { type: "mail", sealed: true });
+        must(!sealed.error, "a sealed type sent sealed passes, its body never read", sealed.error ?? "");
+        await until("the sealed one at B", async () => ((await got(fb)).length === before + 1 ? true : undefined), 10000, 20);
+        // An app that publishes no schema sends nothing.
+        const fm = await alsoOpen(a, MUTE);
+        await listen(fm);
+        must((await present(fm)) === true, `${A}'s ${MUTE} page is present`);
+        const mute = await sendBytes(fm, B, await envelope(a, TYPE, "x", { app: MUTE }));
+        must(mute.code === "no-schema", `${MUTE} publishes no message schema: its page sends nothing`, mute.error ?? "it was sent");
+    }
+
+    // ---- INSTANCES: B signs in in a second browser context. One account, two docks, two connections.
+    {
+        const b2 = await newDevice(browser, { width: 1280, height: 800, label: "B2" });
+        await signIn(b2, B);
+        const fb2 = await openApp(b2, APP);
+        await listen(fb2);
+        must((await present(fb2)) === true, `${B}'s second instance is present for ${APP}`);
+        const instance = (frame) => frame.evaluate(() => window.__peer.instance());
+        const [ia, ib, ib2] = [await instance(fa), await instance(fb), await instance(fb2)];
+        must(new Set([ia, ib, ib2]).size === 3 && [ia, ib, ib2].every((i) => /^[0-9a-f]{16}$/.test(i)), "each dock's connection has its own instance id, the node's word", `${ia} ${ib} ${ib2}`);
+        const count = async (frame) => (await got(frame)).length;
+        const [nb, nb2] = [await count(fb), await count(fb2)];
+        // A CALL to the account: the request reaches BOTH instances.
+        const request = await envelope(a, "knock", "who is there", { id: 7 });
+        const calling = fa.evaluate(async ([to, bytes]) => {
+            const heard = [];
+            const call = window.__peer.call(to, new Uint8Array(bytes), { onReply: (r) => heard.push(r.instance) });
+            window.__call = call;
+            const all = await call.replies.then((r) => r.map((m) => ({ from: m.from, instance: m.instance, text: new TextDecoder().decode(m.data) })), (e) => `${e.code}: ${e.message}`);
+            return { heard, all };
+        }, [B, request]);
+        await until("the request at both instances of B", async () => ((await count(fb)) === nb + 1 && (await count(fb2)) === nb2 + 1 ? true : undefined), 10000, 20);
+        const asked = [(await got(fb)).at(-1), (await got(fb2)).at(-1)];
+        must(asked.every((m) => m.from === A && m.instance === ia), `a broadcast reaches both instances of ${B}, each told it is from ${A}'s instance`, JSON.stringify(asked.map((m) => m.instance)));
+        // BOTH answer, to the instance that asked.
+        const r1 = await send(b, fb, A, "from the phone", { type: "welcome", id: 7, instance: ia });
+        const r2 = await send(b2, fb2, A, "from the laptop", { type: "welcome", id: 7, instance: ia });
+        must(!r1.error && !r2.error, "both instances answer the call", `${r1.error ?? ""} ${r2.error ?? ""}`);
+        await sleep(600);
+        await fa.evaluate(() => window.__call.close());
+        const done = await calling;
+        must(Array.isArray(done.all) && done.all.length === 2 && done.all.every((m) => m.from === B), "BOTH replies are delivered: the dock picked neither", JSON.stringify(done));
+        must(new Set(done.all.map((m) => m.instance)).size === 2 && done.all.find((m) => m.text.includes("from the phone")).instance === ib && done.all.find((m) => m.text.includes("from the laptop")).instance === ib2, "each labelled with the instance that sent it");
+        // The same instance answering again: its own dock refuses (the request is answered).
+        const twice = await send(b, fb, A, "again", { type: "welcome", id: 7, instance: ia });
+        must(twice.code === "unsolicited-reply", "a second reply of the same instance is refused: unsolicited-reply", twice.error ?? "it was sent");
+        // A FOLLOW-UP TO ONE INSTANCE reaches that one only.
+        const [mb, mb2] = [await count(fb), await count(fb2)];
+        const only = await send(a, fa, B, "only the laptop", { instance: ib2 });
+        must(!only.error, `${A} writes to one instance of ${B}`, only.error ?? "");
+        await until("the follow-up at the laptop", async () => ((await count(fb2)) === mb2 + 1 ? true : undefined), 10000, 20);
+        await sleep(500);
+        must((await count(fb)) === mb, "the other instance was handed nothing");
+        // A REPLY FROM AN INSTANCE THAT WAS NEVER SENT THE REQUEST is refused.
+        const one = await send(a, fa, B, "you alone", { type: "knock", id: 8, instance: ib });
+        must(!one.error, `a request to one instance of ${B}`, one.error ?? "");
+        await until("the request at the phone", async () => ((await count(fb)) === mb + 1 ? true : undefined), 10000, 20);
+        const stray = await send(b2, fb2, A, "me too", { type: "welcome", id: 8, instance: ia });
+        must(stray.code === "unsolicited-reply", "the instance that was not asked cannot answer: unsolicited-reply", stray.error ?? "it was sent");
+        // An instance that is not there.
+        const nobody = await send(a, fa, B, "x", { instance: "00000000000000aa" });
+        must(nobody.code === "no-instance", "an instance that is no connection of the account: no-instance", nobody.error ?? "it was sent");
+        await b2.context.close();
+    }
 
     // ---- Presence says nothing of another app: A's page of the OTHER app asks about B, who is present for it; then B leaves it.
     {
@@ -176,49 +279,37 @@ try {
         must((await isPresent(fa, B)).here === true, `while ${A}'s ${APP} page is still told yes: one app's presence says nothing of another's`);
     }
 
-    // ---- An app that is not open. First without the setting (Profiles is not `chat`: off until the account says so).
-    await b.page.goto(`${originOf("home")}/`);
-    await until("B's dock at its desktop", async () => (await b.page.evaluate(() => window.__home?.account ?? null)) === B && !(await b.page.evaluate(() => window.__home.active)));
-    await sleep(1500);
-    must(!(await peerOfDock(b)).reach.includes(APP), `${B}'s dock, with no app open: ${APP} may not reach it while closed (the default for every app but chat)`, JSON.stringify((await peerOfDock(b)).reach));
-    must((await isPresent(fa, B)).here === false, `${A} asks whether ${B} is here for ${APP}: no`);
-    const lost = await send(fa, B, "nobody home");
-    must(!lost.error, `${A} sends anyway: the node says the same as ever`, `${lost.took.toFixed(0)} ms`);
-    await sleep(800);
-    must((await peerOfDock(b)).held.length === 0 && !appFrame(b, APP), `nothing is held at ${B} and no page was loaded`);
-
-    // ---- With the setting: the account says Profiles may reach it while closed (its page has asked to be present here before, so Settings lists it).
-    {
-        const f = await openApp(b, APP);
-        await listen(f);
-        await present(f);
-        await b.page.click("#me");
-        await b.page.click('#panel-me [data-do="me-settings"]');
-        const row = b.page.locator(`#panel-me [data-do="reach"][data-app="${APP}"]`);
-        must((await row.getAttribute("aria-checked")) === "false", `${B}'s Settings list "May reach you when closed": ${APP}, off`);
-        const box = await row.boundingBox();
-        must(box.height >= 44, "the row is a touch target at phone width", `${box.height.toFixed(0)} px high at 393 wide`);
-        if (out) await b.page.screenshot({ path: `${out}/settings-reach-phone.png` });
-        await row.click();
-        must((await b.page.locator(`#panel-me [data-do="reach"][data-app="${APP}"]`).getAttribute("aria-checked")) === "true", "pressed: on");
-        if (out) await b.page.screenshot({ path: `${out}/settings-reach-on-phone.png` });
-        // (The setting is the account's: written to its file, sealed, when the vault can. Either way it holds on this device.)
-        await sleep(4000);
-    }
+    // ---- An app that is not open. Chat may reach the account while closed BY DEFAULT (every other app: off until
+    // the account says so, and no other app publishes a message schema yet): the dock is present for it, holds
+    // what comes, says so in its bar and loads the page behind. Then the account turns it off in Settings.
     await b.page.goto(`${originOf("home")}/`);
     await until("B's dock at its desktop again", async () => (await b.page.evaluate(() => window.__home?.account ?? null)) === B && (await peerOfDock(b)).reach.includes(APP));
     await sleep(1500);
     must(!appFrame(b, APP), `${B} has no app open`);
     must((await isPresent(fa, B)).here === true, `${A} asks whether ${B} is here for ${APP}: yes (reachable while closed)`);
-    const ring = await send(fa, B, "ring");
+    // (Chat's own page takes what is held the moment it has loaded, sooner than a walk can look: its document is
+    // kept waiting here until the bar and the panel have been seen.)
+    let letIn;
+    const gate = new Promise((go) => (letIn = go));
+    const waits = async (route) => {
+        if (route.request().resourceType() === "document") await gate;
+        await route.continue().catch(() => {});
+    };
+    await b.context.route(`${originOf(APP)}/**`, waits);
+    await b.context.addInitScript(() => {
+        window.__told = [];
+        window.addEventListener("message", (event) => {
+            const said = event.data;
+            if (said && said.dock === 1 && said.type === "peer-message") window.__told.push({ from: said.from, text: new TextDecoder().decode(said.data) });
+        });
+    });
+    const ring = await send(a, fa, B, "ring");
     must(!ring.error, `${A} sends to ${B}, whose ${APP} page is closed`);
     const held = await until("held at B", async () => ((await peerOfDock(b)).held.length ? (await peerOfDock(b)).held : undefined), 10000, 50);
     must(held.length === 1 && held[0].app === APP && held[0].from === A && held[0].count === 1, `${B}'s dock holds it`, JSON.stringify(held));
     const badge = b.page.locator("#intro");
     must(await badge.isVisible(), "the dock's bar says so", `"${await badge.getAttribute("aria-label")}"`);
     must(!(await b.page.evaluate(() => window.__home.active)), "nothing was brought to the front: the desktop is still what is shown");
-    const woken = await until("the app's page loaded behind", async () => appFrame(b, APP), 15000, 100);
-    ok(`${APP}'s page was loaded in the background`);
     if (out) await b.page.screenshot({ path: `${out}/held-bar-phone.png` });
     await badge.click();
     await sleep(400);
@@ -226,12 +317,44 @@ try {
     must(rowBox && rowBox.height >= 44, "its panel drops from under the bar: who, and which app", (await b.page.locator("#panel-intro").innerText()).replace(/\s+/g, " "));
     if (out) await b.page.screenshot({ path: `${out}/held-panel-phone.png` });
     await b.page.keyboard.press("Escape");
-    await until("the woken page's library", async () => woken.evaluate(() => !!document.body).catch(() => false));
-    await listen(woken);
-    must((await present(woken)) === true, `the page says it is present`);
-    const late = await until("the held blob at the page", async () => (await got(woken))[0], 5000, 20);
-    must(late.from === A && late.text === "ring", `and is handed what was held, from ${A}`);
+    letIn();
+    await sleep(300);
+    await b.context.unroute(`${originOf(APP)}/**`, waits);
+    const woken = await until("the app's page loaded behind", async () => appFrame(b, APP), 15000, 100);
+    ok(`${APP}'s page was loaded in the background`);
+    // (Chat's page says it is present by itself and is handed what was held at once: what the dock told the
+    // frame is read from the record the walk put in every document of this context before the page ran.)
+    const late = await until("the held blob at the page", async () => woken.evaluate(() => (window.__told ?? [])[0]).catch(() => undefined), 15000, 50);
+    must(late.from === A && late.text.endsWith("ring"), `and is handed what was held, from ${A}`);
     must((await peerOfDock(b)).held.length === 0 && !(await badge.isVisible()), "the dock's bar is clear again");
+
+    // ---- The account turns it off: Settings list Chat under "May reach you when closed", on.
+    {
+        await b.page.click("#me");
+        await b.page.click('#panel-me [data-do="me-settings"]');
+        const row = b.page.locator(`#panel-me [data-do="reach"][data-app="${APP}"]`);
+        must((await row.getAttribute("aria-checked")) === "true", `${B}'s Settings list "May reach you when closed": ${APP}, on`);
+        const box = await row.boundingBox();
+        must(box.height >= 44, "the row is a touch target at phone width", `${box.height.toFixed(0)} px high at 393 wide`);
+        if (out) await b.page.screenshot({ path: `${out}/settings-reach-phone.png` });
+        await row.click();
+        must((await b.page.locator(`#panel-me [data-do="reach"][data-app="${APP}"]`).getAttribute("aria-checked")) === "false", "pressed: off");
+        await sleep(4000);
+        await b.page.goto(`${originOf("home")}/`);
+        await until("B's dock at its desktop, chat not reachable while closed", async () => (await b.page.evaluate(() => window.__home?.account ?? null)) === B && !(await b.page.evaluate(() => window.__home.active)) && !(await peerOfDock(b)).reach.includes(APP));
+        await sleep(1500);
+        must((await isPresent(fa, B)).here === false, `${A} asks whether ${B} is here for ${APP}: no`);
+        const lost = await send(a, fa, B, "nobody home");
+        must(!lost.error, `${A} sends anyway: the node says the same as ever`, `${lost.took.toFixed(0)} ms`);
+        await sleep(800);
+        must((await peerOfDock(b)).held.length === 0 && !appFrame(b, APP), `nothing is held at ${B} and no page was loaded`);
+        // (On again, for what follows.)
+        await b.page.click("#me");
+        await b.page.click('#panel-me [data-do="me-settings"]');
+        await b.page.locator(`#panel-me [data-do="reach"][data-app="${APP}"]`).click();
+        await sleep(2000);
+        await openApp(b, APP);
+    }
 
     // ---- Who may reach the account: B takes A out of its contacts.
     {

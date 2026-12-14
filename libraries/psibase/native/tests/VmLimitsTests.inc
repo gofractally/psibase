@@ -524,12 +524,13 @@ namespace
           {"max_type_size", &VMOptions::max_type_size,
            [](std::uint32_t size)
            {
-              // 1, start 3 and called 4; then exports of a function with
-              // 998 parameters (1,000 each), one with what is left over,
-              // and the memory (1 each).
+              // 1, start 3 and called 7 (an entry point counts 2 and its
+              // parameters: types 0 and 1 above); then exports of a function
+              // with 998 parameters (1,000 each), one with what is left
+              // over, and the memory (1 each).
               ServiceModule m;
               m.memories       = {1};
-              auto          rest  = size - 8;
+              auto          rest  = size - 11;
               auto          large = m.addFunction(m.addType(Bytes(998, 0x7f), {}), {0, 0x0b});
               std::uint32_t names = 0;
               for (; rest >= 1000; rest -= 1000)

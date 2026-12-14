@@ -1,0 +1,11 @@
+[package]
+name = "mailbox-client-api"
+description = "The interface of Mailbox's client plugin: the coordinator's reads and actions of the chain's inbox and outbox"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }

@@ -36,7 +36,11 @@ pub mod service {
             // A site kept in Files (a package with `site-store = "files"`:
             // the wallet, the exchange, the resource service): the folder
             // `site` of the account's files, asked of `r-ipfs` where that
-            // is installed, as the app's own server asks it.
+            // is installed, as the app's own server asks it. A site's
+            // files are stored compressed and sent as stored: the question
+            // takes Brotli, as the browser that will open the page does
+            // (without it the answer is 406, which is no front page), and
+            // only the page itself (200) counts.
             psibase::services::accounts::Wrapper::call().exists(psibase::services::r_ipfs::SERVICE)
                 && psibase::services::r_ipfs::Wrapper::call()
                     .serveSite(
@@ -47,11 +51,14 @@ pub mod service {
                             method: "GET".to_string(),
                             target: psio::pssz::RawString(b"/index.html".to_vec()),
                             contentType: String::new(),
-                            headers: Vec::new(),
+                            headers: vec![psibase::HttpHeader {
+                                name: "Accept-Encoding".to_string(),
+                                value: "br".to_string().into(),
+                            }],
                             body: Vec::new(),
                         },
                     )
-                    .is_some()
+                    .is_some_and(|reply| reply.status == 200)
         }
     }
 
