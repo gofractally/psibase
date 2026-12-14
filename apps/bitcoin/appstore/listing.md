@@ -31,7 +31,8 @@ recovery phrase, the bitcoin is lost.
 - **Move bitcoin out** to your wallet or to any Bitcoin address, with the
   most you will pay in network fees. Payments go out in batches.
 - **In progress** shows each deposit's confirmations and each withdrawal's
-  batch and signatures.
+  batch and signatures. A withdrawal that is in no batch yet can be
+  cancelled there.
 
 A Bitcoin wallet that needs **two of three providers'** signatures holds the
 bridge's bitcoin. Neither this app, nor the network's operators, nor any

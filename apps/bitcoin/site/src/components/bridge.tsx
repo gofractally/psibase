@@ -1,4 +1,5 @@
 import { ArrowDownToLine, ArrowUpFromLine } from "lucide-react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
 
 import { useBridge } from "@/hooks/use-bridge";
@@ -11,6 +12,7 @@ import {
     relayText,
     withdrawalProgressText,
 } from "@/lib/bridge";
+import { bridgePlugin } from "@/lib/bridge-plugin";
 import { relativeTime } from "@/lib/words";
 
 import { Button } from "@shared/shadcn/ui/button";
@@ -25,10 +27,27 @@ const headingClass = "text-muted-foreground text-xs font-semibold uppercase trac
  * move bitcoin, what is on its way, and how current its view of Bitcoin is.
  */
 export const BridgeSection = () => {
-    const { network, setNetwork } = useWallet();
+    const { status, network, setNetwork } = useWallet();
     const bridge = useBridge();
     const { overview } = bridge;
     const state = overview?.bridge;
+    const [cancelling, setCancelling] = useState<string>();
+    const [cancelError, setCancelError] = useState<string>();
+
+    // A withdrawal that is in no batch yet is taken back: one transaction,
+    // and what was set aside for it is held for the account again.
+    const cancel = async (request: string) => {
+        setCancelError(undefined);
+        setCancelling(request);
+        try {
+            await bridgePlugin().callAs(status?.account ?? null, "cancel", { request });
+            bridge.refresh();
+        } catch (e) {
+            setCancelError(e instanceof Error ? e.message : String(e));
+        } finally {
+            setCancelling(undefined);
+        }
+    };
 
     return (
         <section aria-labelledby="bridge-heading" id="bridge" data-testid="bridge" className="border-t px-5 pb-12 pt-6 lg:px-8">
@@ -119,9 +138,27 @@ export const BridgeSection = () => {
                                     <span className="w-20 font-medium">Withdraw</span>
                                     <span className="figures w-28">{formatBtc(BigInt(w.amount))}</span>
                                     <span className="text-muted-foreground">{withdrawalProgressText(w)}</span>
+                                    {w.can_cancel && (
+                                        <Button
+                                            variant="outline"
+                                            size="sm"
+                                            className="ml-auto h-7 rounded-lg"
+                                            disabled={cancelling !== undefined}
+                                            onClick={() => void cancel(w.id)}
+                                            data-testid="cancel-withdrawal"
+                                        >
+                                            {cancelling === w.id ? "Cancelling…" : "Cancel"}
+                                        </Button>
+                                    )}
                                 </li>
                             ))}
                         </ul>
+                    )}
+
+                    {cancelError && (
+                        <Notice tone="error" title="It was not cancelled" className="mt-3 max-w-xl">
+                            {cancelError}
+                        </Notice>
                     )}
 
                     <p className="text-muted-foreground mt-6 text-sm" data-testid="relay">

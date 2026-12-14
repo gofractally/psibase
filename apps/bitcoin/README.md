@@ -90,7 +90,7 @@ What the drawing left open, and what was chosen (each is small to change):
   one of the account's deposit addresses that the bridge has not credited;
   its confirmations are Bitcoin's as the wallet reads them, "of" what the
   relay requires. A withdrawal is the account's request until it is
-  settled.
+  paid; while it is in no batch yet its line has Cancel.
 - **Which Bitcoin network.** A bridge holds its bitcoin on ONE network,
   the relay's. Where the wallet is looking at another, the Bridge part
   still shows what is held and says so, with one button that switches the

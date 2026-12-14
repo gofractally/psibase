@@ -256,7 +256,8 @@ const relay = () => text(app().getByTestId("relay"));
 const inProgress = async () => {
     const f = app();
     if (await f.getByTestId("nothing-in-progress").isVisible().catch(() => false)) return [];
-    return f.locator('[data-testid="in-progress"] li').evaluateAll((rows) => rows.map((li) => li.innerText.replace(/\s+/g, " ").trim()));
+    // (Each row as its three parts say it: what, how much, how far. A row's own button is not part of that.)
+    return f.locator('[data-testid="in-progress"] li').evaluateAll((rows) => rows.map((li) => [...li.querySelectorAll(":scope > span")].map((part) => part.innerText.replace(/\s+/g, " ").trim()).join(" ")));
 };
 /** Refreshes until the "In progress" list is exactly `want`. */
 const progressIs = async (what, want) => {
@@ -450,6 +451,25 @@ await step(a, "once anyone proves the payment, the bridge holds it for this acco
     return `${btcText(credited)} BTC held`;
 });
 
+await step(a, "a withdrawal that is in no batch yet can be taken back: Cancel is on its line, and what was set aside is held for the account again", async () => {
+    const f = app();
+    await f.getByTestId("move-out").click();
+    await f.getByTestId("move-out-amount").fill("0.002");
+    await f.getByTestId("move-out-ask").click();
+    await f.getByTestId("move-out-done").waitFor({ timeout: 90000 });
+    await progressIs("asked for", ["Withdraw 0.002 waiting for the next batch"]);
+    await shows("what the bridge still holds", held, `${btcText(credited - 210100n)} BTC`);
+    // FAULT CAUGHT: Cancel sends another request's number, or the page does not read the bridge again: the line
+    // stays, or what is held stays short.
+    await app().getByTestId("cancel-withdrawal").click();
+    await shows("what the bridge holds again", async () => {
+        await refresh();
+        await page.waitForTimeout(1000);
+        return held();
+    }, `${btcText(credited)} BTC`, 90000);
+    await progressIs("cancelled", []);
+});
+
 let payout;
 await step(a, "Move bitcoin out pays the wallet's own next address unless another is written; what is set aside is the amount, the fee limit and the service fee; one transaction, and it is in progress", async () => {
     const f = app();
@@ -479,6 +499,8 @@ await step(a, 'the withdrawal in progress names its batch and its signatures: "b
     // FAULT CAUGHT: the batch or the count of signatures is not read from the chain (a fixed text, or the count of
     // signing REQUESTS, which is 2 as soon as they are asked for).
     await progressIs("in a batch", [`Withdraw 0.005 batch ${batch}, signed 0 of 3`]);
+    // FAULT CAUGHT: Cancel is still offered for a withdrawal the bridge has committed to (the chain would refuse it).
+    check((await app().getByTestId("cancel-withdrawal").count()) === 0, "Cancel is offered for a withdrawal that is in a batch");
     payout.raw = side("gather").raw;
     await progressIs("signed", [`Withdraw 0.005 batch ${batch}, signed 2 of 3`]);
     await shot("08-withdraw-signed");
