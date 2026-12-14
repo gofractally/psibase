@@ -1784,20 +1784,80 @@ await step("3g.1", "a visitor who is not signed in is given no private data", nu
     return `page is ${where.host}${where.pathname}; wallet query -> ${w.status} ${w.body.slice(0, 90)}; history query -> ${h.status}`;
 });
 
-await step("3g.2", "B signs out from the account menu; nothing of B's is left on the page", b, async (page) => {
-    await page.getByRole("button", { name: "Account menu" }).click();
-    await snap(b, "account-menu");
-    await page.getByRole("menuitem", { name: /log ?out|sign ?out/i }).first().click();
-    await page.waitForLoadState("networkidle").catch(() => {});
-    await page.waitForTimeout(2500);
+// What the wallet draws only for somebody who is signed in: a token's row, an amount, a token's groups.
+const WALLET_OF_SOMEBODY = '[data-testid="token-row"], [data-testid="token-amount"], [data-testid="token-balance"], [data-testid="balance-groups"], [data-testid="your-tokens"]';
+/**
+ * What `page` shows of `who`, as a person reads it: "" when it shows nobody signed in and nothing of theirs. Nobody
+ * signed in is one of two pages: the wallet with "Log in" on it, or the supervisor's sign-in page (where a chain sends
+ * a visitor without a session; it lists the accounts this browser knows, so the name alone is no finding THERE).
+ * `secrets`: figures and memos of `who` that no signed-out page shows.
+ */
+const stillShown = async (page, who, secrets) => {
+    const at = new URL(page.url());
     const text = await page.locator("body").innerText();
-    for (const secret of ["lunch on friday", "Your tokens", "Waiting for you"])
-        if (text.includes(secret)) throw new Error(`after signing out the page shows "${secret}"`);
-    const r = await askService(`{ mine(user: "${B}") { edges { node { tokenId amount } } } }`, await b.context.cookies(`${APP}/`));
-    if (/"amount"/.test(r.body)) throw new Error("the wallet query is still answered: " + r.body);
-    if (!/permission denied/.test(r.body)) throw new Error("the wallet query was not refused as private: " + r.body.slice(0, 200));
-    const where = new URL(page.url());
-    return `page is ${where.host}${where.pathname}; wallet query with what cookies are left -> ${r.status} ${r.body.slice(0, 80)}; ${await snap(b, "signed-out")}`;
+    const drawn = await page.locator(WALLET_OF_SOMEBODY).filter({ visible: true }).count();
+    if (drawn) return `${drawn} part(s) of a signed-in wallet (${text.replace(/\s+/g, " ").slice(0, 120)})`;
+    // (As rendered: the wallet's headings are drawn in capitals, so the comparison ignores case.)
+    const heading = /your tokens|waiting for you/i.exec(text);
+    if (heading) return `the heading "${heading[0]}"`;
+    const secret = secrets.find((x) => text.includes(x));
+    if (secret) return `"${secret}"`;
+    if (at.host === `supervisor.${root}` && at.pathname === "/sign-in.html") return "";
+    if (at.host !== `tokens.${root}`) return `a page of ${at.host}${at.pathname}, which is neither the wallet nor the sign-in page`;
+    if (text.includes(who)) return `the account's name, ${who}`;
+    if (!(await page.getByRole("button", { name: "Log in", exact: true }).first().isVisible())) return 'no "Log in" (the wallet of nobody has one)';
+    return "";
+};
+/** Waits until the page shows nobody signed in and nothing of `who`'s; says what it still shows if it does not get there. */
+const showsSignedOut = async (page, who, secrets, wait = T) => {
+    const until = Date.now() + wait;
+    let shown;
+    do {
+        // (A page that is on its way somewhere cannot be read: looked at again.)
+        shown = await stillShown(page, who, secrets).catch((e) => `a page that could not be read (${e.message.split("\n")[0].slice(0, 80)})`);
+        if (!shown) return;
+        await page.waitForTimeout(250);
+    } while (Date.now() < until);
+    const at = new URL(page.url());
+    throw new Error(`the page (${at.host}${at.pathname}) is not signed out: it shows ${shown}`);
+};
+/**
+ * `p` presses "Log out" in the account menu of the wallet as it is, and is signed out:
+ *   (a) the page shows nobody signed in and nothing of theirs;
+ *   (b) the wallet query, sent with every cookie the browser has left for the wallet's host, is refused;
+ *   (c) the wallet loaded again still shows nobody signed in.
+ */
+const logOut = async (p, who) => {
+    const page = p.page;
+    // What is theirs on the page now, which must be gone: the figures as they are drawn.
+    await main(page).locator('[data-testid="token-amount"]').first().waitFor({ timeout: T });
+    const figures = [...new Set((await page.locator('[data-testid="token-amount"]').allInnerTexts()).map((x) => x.trim()).filter((x) => /[1-9]/.test(x)))];
+    if (!figures.length) throw new Error(`before logging out the wallet shows no amount of ${who}'s`);
+    const secrets = [...figures, "lunch on friday", "after sign-out"];
+    await page.getByRole("button", { name: "Account menu" }).click();
+    await page.getByRole("menuitem", { name: "Log out", exact: true }).click();
+    await showsSignedOut(page, who, secrets);
+    const first = new URL(page.url());
+    const r = await askService(`{ mine(user: "${who}") { edges { node { tokenId amount } } } }`, await p.context.cookies(`${APP}/`));
+    if (/"amount"/.test(r.body)) throw new Error(`the page shows nobody signed in, but the wallet query with the cookies the browser has left is still answered: ${r.body}`);
+    if (!/sign-in required|permission denied/.test(r.body)) throw new Error("the wallet query was not refused as private: " + r.body.slice(0, 200));
+    await page.goto(`${APP}/`);
+    await showsSignedOut(page, who, secrets);
+    // (Not for a moment only: a page that enters by itself does so within this.)
+    await page.waitForTimeout(2500);
+    await showsSignedOut(page, who, secrets, 0);
+    const again = new URL(page.url());
+    return `page is ${first.host}${first.pathname}; wallet query with what cookies are left -> ${r.status} ${r.body.slice(0, 80)}; loaded again: ${again.host}${again.pathname}`;
+};
+
+// A COLD TAB: the wallet's document is loaded afresh and nothing is sent from it before the press. (The supervisor's
+// frame under such a page has loaded none of what its sign-out needs; under a page that has just sent a transaction
+// it has, which is step 3g.4's case.)
+await step("3g.2", "B loads the wallet afresh and, having done nothing else there, logs out from the account menu: the page shows nobody signed in and nothing of B's, the wallet query with the cookies the browser has left is refused, and the wallet loaded again still shows nobody", b, async (page) => {
+    await page.goto(`${APP}/`);
+    await page.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: T });
+    await snap(b, "before-log-out");
+    return `${await logOut(b, B)}; ${await snap(b, "signed-out")}`;
 });
 
 const signedOutAt = Date.now();
@@ -1813,10 +1873,8 @@ await step("3g.3", "after B signed out, A's page still follows the chain with no
     // B's tab: it opened no socket since, and it shows nothing of B's.)
     const opened = b.opened.filter((o) => o.t > signedOutAt && o.url.includes("x-events."));
     if (opened.length) throw new Error(`${opened.length} socket(s) to x-events were opened in B's tab after B signed out`);
-    const text = await b.page.locator("body").innerText();
-    // (Not B's name: a chain that sends a signed-out visitor to the
-    // sign-in page shows the accounts this browser knows there.)
-    for (const secret of ["after sign-out", "lunch on friday"]) if (text.includes(secret)) throw new Error(`B's signed-out page shows "${secret}"`);
+    // (As a person reads B's tab: nobody signed in, no part of a wallet, none of B's figures or memos.)
+    await showsSignedOut(b.page, B, [amount(bal.b), "after sign-out", "lunch on friday"], 0);
     return "A's page followed the transfer with no reload; B's tab opened no socket and shows nothing of B's";
 });
 
@@ -1858,6 +1916,13 @@ await step("4.1", "loading the wallet again asks for no legacy plugin file and n
     if (wasm.length) throw new Error(`${wasm.length} legacy plugin file(s) were asked for: ${wasm[0]}`);
     if (versions.length) throw new Error(`sites was asked ${versions.length} time(s) for plugin versions`);
     return "0 legacy plugin files, 0 questions to sites";
+});
+
+// A WARM TAB: the same press in a page that has just sent a transaction (3g.2 is the cold one).
+await step("3g.4", "A, who has just sent from this page, logs out from the account menu: the page shows nobody signed in and nothing of A's, the wallet query with the cookies the browser has left is refused, and the wallet loaded again still shows nobody", a, async (page) => {
+    await send(a, B, "1", "before A leaves");
+    await nav(page, "Wallet");
+    return `${await logOut(a, A)}; ${await snap(a, "signed-out")}`;
 });
 
 console.log("\n== Sockets ==");
