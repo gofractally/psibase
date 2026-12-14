@@ -602,6 +602,8 @@ export const pwa = {
     /** The dock drew itself: who is signed in, which app is in front, the network's name as the bar has it. */
     seen(now: { who: string | null; active: string | undefined; network: string }) {
         at = now;
+        // (The downloads are listed for the account that is signed in, and asked for by nobody else: downloads.ts.)
+        downloads.openAs(now.who);
         yieldSheet();
         document.body.dataset.display = standalone() ? "standalone" : "browser";
         drawOffer();

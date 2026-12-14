@@ -1107,7 +1107,11 @@ Each with the alternative that was not taken.
     account is made; the cost is that the account `home` must hold fuel
     for the upload on a network that bills. THE PAGE reads the list
     through its own host (`/proxy/ipfs/@home/downloads/downloads.pjson`:
-    the dock's `connect-src` is `'self'`) and THE BUTTON IS A LINK to the
+    the dock's `connect-src` is `'self'`), FOR AN ACCOUNT THAT IS SIGNED
+    IN: a visitor's Home asks nothing of other apps (below, "Somebody who
+    is not signed in"), so for a visitor the list is not asked for and
+    the download's part is not shown, in the sheet and on the page of
+    ways (which asks its own host who it is open as). THE BUTTON IS A LINK to the
     file's own address in Files, where the browser downloads it (Files
     serves it as `application/octet-stream`). WHICH PLATFORM
     (`downloads-core.ts` `platformOf`): `navigator.userAgentData` with its
@@ -1754,8 +1758,14 @@ down becomes the call to signup/signin".
 - **The welcome has a way to the apps** ("Browse the apps"): the store's
   page, by the one name Home has for the store (`store.ts` `STORE_APP`),
   framed as above. The store's page draws its own cards.
-- **Home asks nothing through its own host for a visitor.** `/proxy/<app>/…`
-  answers only somebody, so the path a slot is started at is NOT asked of the
+- **A visitor's Home asks nothing of other apps.** Every address Home asks
+  at for something of another app is made in one place (`asks.ts`
+  `throughHome`), which has none for a visitor or before it is known who is
+  signed in: the store's list and its pictures, the network's profile, the
+  list of downloads, a slot's path. A test reads Home's sources and fails
+  if such an address is written anywhere else (`asks.test.ts`). What a
+  visitor sees of an app is that app's own page, framed, asking its own
+  host. So the path a slot is started at is NOT asked of the
   node first (`frameFor`): it is started as written. A folder of an app's
   site named without its last slash is therefore answered with the node's
   redirect, the page there says another path than the dock started, and the
@@ -1781,9 +1791,13 @@ account that makes its host public is framed under the dock's bar at
 nothing and can reach nothing of the dock's; what it gains is the look of
 standing inside the network's own page.
 
-Tested: `arrive.test.ts` ("nobody is signed in"); `ui/e2e/visitor.mjs`, a
-browser with no cookie against a node with the gate on and the store public
-(its top comment lists the steps and the chain it needs).
+Tested: `arrive.test.ts` ("nobody is signed in"); `asks.test.ts` (the rule
+above); `ui/e2e/visitor.mjs`, a browser with no cookie against a node with
+the gate on and the store public (its top comment lists the steps and the
+chain it needs). The walk looks first whether the gate is on and runs
+nothing where it is off; at every step where nobody is signed in it holds
+that Home's host was asked to pass nothing on to an app and that the node
+refused the browser nothing.
 
 ## Not done
 

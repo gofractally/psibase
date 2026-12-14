@@ -1,8 +1,8 @@
 // THE NETWORK'S NAME AND LOGO IN THE DOCK (README, decision 42): read from the network's own profile document, the
 // way Branding's PROFILE.md says a page reads it, and kept on the device for the first picture of the next load.
 //
-//   1. `branding`'s query says which document is the network's (`networkProfile`: a content id). Public: it is
-//      asked signed out too, through the dock's own host.
+//   1. `branding`'s query says which document is the network's (`networkProfile`: a content id). Asked through
+//      the dock's own host for the account that is signed in, and not for a visitor (asks.ts).
 //   2. The document comes from the network's Files by that id, and IS CHECKED: at most 16 KiB, and its SHA-256 is
 //      the one the id names. It is pjson (pjson.ts: psio's decoder).
 //   3. Its `icon` is the id of the logo, fetched and checked the same way (at most 32 KiB; a PNG, JPEG or WebP),
@@ -11,6 +11,7 @@
 // A network with no profile has no name of this kind and no logo: the bar shows what it showed before (the proven
 // name, or the host, and a letter). Nothing here is an account's.
 import { type Brand, BRAND_KEY, MAX_LOGO, MAX_PROFILE, byId, imageType, keptBrand, names, readProfile } from "./brand-core";
+import { type Who, throughHome } from "./asks";
 import { readPjson } from "./pjson";
 
 const kept = (): Brand | undefined => {
@@ -33,8 +34,10 @@ let now: Brand | undefined = kept();
 const listeners = new Set<() => void>();
 
 /** The bytes an id names, checked; undefined: they did not come, are too many, or are not the id's. */
-const checked = async (id: string, most: number): Promise<Uint8Array | undefined> => {
-    const reply = await fetch(byId(id));
+const checked = async (who: Who, id: string, most: number): Promise<Uint8Array | undefined> => {
+    const address = byId(who, id);
+    if (!address) return undefined;
+    const reply = await fetch(address);
     if (!reply.ok) return undefined;
     const bytes = new Uint8Array(await reply.arrayBuffer());
     if (!bytes.length || bytes.length > most) return undefined;
@@ -46,8 +49,11 @@ const dataAddress = (type: string, bytes: Uint8Array) => {
     return `data:${type};base64,${btoa(binary)}`;
 };
 
-const read = async () => {
-    const reply = await fetch("/proxy/branding/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: "{ networkProfile }" });
+const read = async (who: Who) => {
+    // (FOR WHO IS SIGNED IN, and for nobody else: asks.ts has no address for a visitor.)
+    const address = throughHome(who, "branding", "/graphql");
+    if (!address) return;
+    const reply = await fetch(address, { method: "POST", headers: { "Content-Type": "application/graphql" }, body: "{ networkProfile }" });
     if (!reply.ok) return;
     const answer = (await reply.json()) as { data?: { networkProfile?: unknown } | null };
     // (A branding service that does not have the field says so in an error: nothing is concluded.)
@@ -56,11 +62,11 @@ const read = async () => {
     let next: Brand | undefined;
     if (typeof id === "string") {
         if (now?.profile === id) return;
-        const document = await checked(id, MAX_PROFILE);
+        const document = await checked(who, id, MAX_PROFILE);
         if (!document) return;
         const said = readProfile(readPjson(document));
         next = { profile: id, ...(said.name ? { name: said.name } : {}) };
-        const image = said.icon ? await checked(said.icon, MAX_LOGO) : undefined;
+        const image = said.icon ? await checked(who, said.icon, MAX_LOGO) : undefined;
         const type = image && imageType(image);
         if (image && type) next.logo = dataAddress(type, image);
     }
@@ -76,7 +82,7 @@ export const brand = {
      * node answers nobody through the dock's own host, so a visitor's dock asks nothing there and shows what this
      * device kept of the last reading.
      */
-    read: () => void read().catch(() => undefined),
+    read: (who: Who) => void read(who).catch(() => undefined),
     /** The network's name as people read it, where its profile says one. */
     get name(): string | undefined {
         return now?.name;

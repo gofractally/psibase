@@ -20,6 +20,8 @@
 // ask their own plugin, `made_by_invite`.)
 
 /** What the invite gave the account, as the service writes the amounts, with the token's name. */
+import { throughHome } from "./asks";
+
 export type Invited = { inviter: string; fuel: string; gift: string; favor: string };
 
 type Record = { state: string; inviter: string; fuel: string; gift: string; favor: string; favorSymbol: string; label: string };
@@ -40,8 +42,11 @@ export const invitedBy = async (inviter: string | null | undefined, id: string |
     if (!inviter || !id || !account || !ACCOUNT.test(inviter) || !ACCOUNT.test(account) || !/^[0-9a-z]{1,7}$/.test(id)) return undefined;
     try {
         const number = parseInt(id, 36);
+        // (Asked for the account that is signed in: asks.ts has no address for anybody else.)
+        const address = throughHome(account, "invite", "/graphql");
+        if (!address) return undefined;
         const [reply, mine] = await Promise.all([
-            fetch("/proxy/invite/graphql", {
+            fetch(address, {
                 method: "POST",
                 headers: { "Content-Type": "application/graphql" },
                 body: `{ giftInvite(id: ${number}) { state inviter fuel gift favor favorSymbol label } }`,

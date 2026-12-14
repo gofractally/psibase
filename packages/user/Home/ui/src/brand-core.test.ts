@@ -33,7 +33,9 @@ describe("the network's name and logo, from its profile document", () => {
             expect(digestOf(not), not).toBeUndefined();
             expect(names(not, sha(PNG)), not).toBe(false);
         }
-        expect(byId(idOf(PNG))).toBe(`/proxy/ipfs/ipfs/${idOf(PNG)}`);
+        expect(byId("alice", idOf(PNG))).toBe(`/proxy/ipfs/ipfs/${idOf(PNG)}`);
+        // (Read for an account, never for a visitor: there is no address to read it at.)
+        expect(byId(null, idOf(PNG))).toBeUndefined();
     });
     it("reads the document as psio wrote it: the name as people read it, and the logo's id", () => {
         const document = pjsonEncode(new PjsonObject([["name", "Psinet"], ["description", "The network of psibase apps."], ["icon", idOf(PNG)]]));
