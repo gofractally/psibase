@@ -1,0 +1,329 @@
+// roles.mjs <port> : ACTING AS A SHARED ACCOUNT, in real Home on a scratch chain, one person from sign-up to the end.
+//
+//   person > team (auth-multi, 1 of 2 with alice) > union (union-vote, the team holds 20 of 25 votes)
+//   hold: an auth-multi account whose member is the TEAM (the same auth service on two rungs)
+//   other: an auth-multi account the person has NO role in
+//
+// WHAT IT HOLDS, each on a line of its own ("ok" / "FAIL"), with a picture of each stage in SHOTS:
+//   a  as the person, one Save on the Profile page is ONE transaction of both actions
+//   b  as the person, an auth service that is in no list of theirs is NOT framed
+//   c  in the team: a fresh load at the team's own auth service tells its page THE PERSON; an ordinary app THE TEAM
+//   d  in the team: one Save is ONE ask and ONE proposal; the page says "Proposed for … — waiting for approval" calmly
+//      and keeps the form; the console has no error line for it
+//   e  two deep: the auth service of the rung BELOW (in no list) is framed and told the person
+//   f  two deep: a Save unwinds union-vote's ask, then auth-multi's ask, then ONE proposal by the person
+//   g  two deep: a LEGACY call from the union's own page is told the team, never the person; a legacy vote unwinds
+//      from the team downward (auth-multi's ask only) into one proposal
+//   h  a rung that cannot be entered (hold, through the team) leaves the person IN THE TEAM, in plain words
+//   i  a role the frame does not confirm at all is left with a BLOCKING notice; until OK no app is framed; on OK the
+//      app in front is loaded afresh as the person
+//
+// HOW IT IS RUN (a scratch chain with Home, Supervisor, CommonApi, Profiles, AuthMulti and union-vote installed and an
+// account `alice`; never somebody's demo). Like the other walks here, from a folder where `playwright-core` resolves,
+// beside lib.mjs:
+//   PSIBASE=<the psibase binary> PSIBASE_HOST=<root host> PSIBASE_SCHEME=https PLAYWRIGHT_CORE=<dir with playwright-core>
+//   NODE_EXTRA_CA_CERTS=<the scratch CA> SHOTS=<folder for the pictures> ROLES_SOCKET=<the node's unix socket>
+//   ROLES_BUILD=<tool set dir> ROLES_CHAIN=<chain dir> [ROLES_FUEL=<this tree>/tools/apps-demo/fuel.sh]
+//   node roles.mjs <port>
+// It ends "all held" or "<n> failed".
+//
+// FAULTS IT IS KNOWN TO CATCH, each planted in the packages INSTALLED ON THE CHAIN and the walk run against them
+// (2026-12-14; the line that failed is named):
+//   Home, `roleWordFor` answers every app as ordinary (the team's own service told the team)   -> c
+//   Home, `mayFrame` without the stack's auth services                                          -> e
+//   Home, `sendHold`/`leftRole` not holding (the role left with a passing note, frames kept)    -> i
+//   Home, `confirmDown` dropping the whole role                                                 -> h
+//   Supervisor, `legacySaid` letting get-current-user run                                       -> g
+//   Supervisor, `callAnswer` answering a proposal as done                                       -> d
+// (The exports an app may call in a role are walked apart: roles-x.mjs.)
+import { execFileSync } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { HOME, person, signUpAtWww, rand, shots, T, browser, frameOf, root } from "./lib.mjs";
+const need = (name) => process.env[name] || (console.error(`roles: ${name} is not set (see the top of this file)`), process.exit(2));
+const A = ["-a", `http://${process.env.PSIBASE_HOST}/`, "--proxy", `unix:${need("ROLES_SOCKET")}`];
+const FUEL = process.env.ROLES_FUEL || fileURLToPath(new URL("../../../../../tools/apps-demo/fuel.sh", import.meta.url));
+const cli = (args, input) => execFileSync(process.env.PSIBASE, [...args, ...A], { input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
+const push = (actions) => cli(["push", "-"], JSON.stringify(actions));
+const name = "rp" + rand();
+const team = "team" + rand();
+const union = "uni" + rand();
+const hold = "hold" + rand();
+const other = "oth" + rand();
+const p = await person();
+await signUpAtWww(p, name);
+for (const account of [team, union, hold, other]) {
+    cli(["create", "-i", account]);
+    execFileSync("bash", [FUEL, need("ROLES_BUILD"), need("ROLES_CHAIN"), account], { env: { ...process.env }, encoding: "utf8" });
+}
+const m = (a) => ({ account: a, key: null, level: 3, label: "" });
+const record = (account, members) => [
+    { sender: account, service: "auth-multi", method: "setRecord", data: { account, members: members.map(m), needed: 1, control: 1, public: false, lifetime: 604800 } },
+    { sender: account, service: "accounts", method: "setAuthServ", data: { authService: "auth-multi" } },
+];
+// (The union, told to the registry while the team is still its own; and a motion that stays open, moved without the team's vote.)
+push([
+    { sender: union, service: "union-vote", method: "setUnion", data: { account: union, members: [{ account: team, votes: 20 }, { account: "alice", votes: 5 }], period: 259200 } },
+    { sender: union, service: "accounts", method: "setAuthServ", data: { authService: "union-vote" } },
+]);
+push([{ sender: team, service: "union-vote", method: "refresh", data: { account: union } }]);
+push([{ sender: team, service: "union-vote", method: "propose", data: { account: union, title: "The walk's open motion", actions: [{ sender: union, service: "profiles", method: "setProfile", rawData: "" }], voteYes: false } }]);
+push([...record(team, [name, "alice"]), ...record(hold, [team, "alice"]), ...record(other, ["alice"])]);
+push([team, hold, other].map((account) => ({ sender: "prod", service: "auth-multi", method: "refresh", data: { account } })));
+console.log("signed up", name, "| team", team, "| union", union, "| hold", hold, "| other", other);
+
+const { page } = p;
+let failed = 0;
+const say = (ok, words) => (ok || failed++, console.log(ok ? "ok  " : "FAIL", words));
+const shot = (step) => page.screenshot({ path: path.join(shots, `roles-${step}.png`) });
+const rolePath = () => page.evaluate(() => window.__home.role?.path ?? null);
+const within = (promise, ms, otherwise) => Promise.race([promise, new Promise((r) => setTimeout(() => r(otherwise), ms))]);
+/** Who the page of `frame` is told is signed in (common-lib's own answer). */
+const toldTo = (frame) => (frame ? within(frame.evaluate(async () => (await import("/common/common-lib.js")).account.ready), 30000, "(no answer in 30 s)") : "(no frame)");
+/** A fresh load of Home at `app`, and its frame where the dock made one. */
+const loadAt = async (app, wait = 60) => {
+    await page.goto(`${HOME}/@${app}/`);
+    await page.waitForFunction(() => window.__home?.account, null, { timeout: T });
+    let frame;
+    for (let i = 0; i < wait && !(frame = frameOf(page, app)); i++) await page.waitForTimeout(500);
+    return frame;
+};
+/** The transactions the supervisor's frame published since log line `from`: each one's actions as "service::method". */
+const published = (from) => {
+    const out = [];
+    const seen = new Set();
+    p.log.forEach((l, i) => {
+        if (i < from || !/Publishing transaction/.test(l)) return;
+        // (A line may be heard twice by the walk; a transaction is one sequence number.)
+        const sequence = /sequence (\d+) of/.exec(l)?.[1] ?? `line ${i}`;
+        if (seen.has(sequence)) return;
+        seen.add(sequence);
+        const text = p.log.slice(i, i + 60).join(" ");
+        const end = text.indexOf("Transaction applied");
+        const part = end < 0 ? text : text.slice(0, end);
+        const actions = part.slice(0, part.indexOf('"claims"') < 0 ? undefined : part.indexOf('"claims"'));
+        out.push([...actions.matchAll(/"service": "([^"]+)",?\s*(?:\[console\.log\])?\s*"method": "([^"]+)"/g)].map((x) => `${x[1]}::${x[2]}`));
+    });
+    return out;
+};
+/** The Profile page's form, ready to type in (a new account's welcome page is left by its "Not now"). */
+const profileForm = async () => {
+    let f = await loadAt("profiles", 120);
+    const ready = async () => {
+        for (let i = 0; i < 120; i++) {
+            f = frameOf(page, "profiles");
+            if (f && (/welcome/.test(f.url()) || (await f.locator("#display-name:not([disabled])").count().catch(() => 0)))) return;
+            await page.waitForTimeout(500);
+        }
+    };
+    await ready();
+    if (f && /welcome/.test(f.url())) {
+        await f.getByText("Not now").click();
+        await page.waitForTimeout(3000);
+        f = await loadAt("profiles", 120);
+        await ready();
+    }
+    return f;
+};
+/** The account menu, by the caret at the button's right edge (its middle is a crumb of the path once a role is in use). */
+const menu = async () => {
+    const box = await page.locator("#me").boundingBox();
+    await page.locator("#me").click({ position: { x: box.width - 8, y: box.height / 2 } });
+};
+const enter = async (account, depth) => {
+    await menu();
+    await page.locator(`[data-role-enter="${account}"]`).click({ timeout: 20000 });
+    await page.waitForFunction((d) => window.__home.role?.path?.length === d, depth, { timeout: T });
+};
+const strip = () => page.evaluate(() => [...document.querySelectorAll("#ask-strip li")].map((li) => `${li.textContent}:${li.dataset.state}`).join(" > "));
+/** The ask page of `service` in the dock's window. */
+const layer = async (service) => {
+    let lf;
+    for (let i = 0; i < 120 && !(lf = page.frames().find((x) => x.url().startsWith(`https://${service}.${root}/`) && x.parentFrame() === page.mainFrame() && /ask\.html/.test(x.url()))); i++) await page.waitForTimeout(500);
+    if (!lf) throw new Error(`no ask page of ${service} came up; strip: ${await strip()}`);
+    return lf;
+};
+/** The window is over: closed, or it says the send was not sent. What it says where it was not. */
+const asked = async () => {
+    await page.waitForFunction(() => !document.getElementById("ask-strip") || document.getElementById("ask-role")?.dataset.outcome === "refused", null, { timeout: 90000 });
+    return page.evaluate(() => (document.getElementById("ask-role")?.dataset.outcome === "refused" ? document.getElementById("ask-app")?.textContent : null));
+};
+const errorsAboutProposed = () => p.log.filter((l) => /console\.error.*(Call to .* failed|proposed: )/.test(l)).length;
+
+try {
+    // a. AS THE PERSON: one Save is one transaction of both actions (the provider box offers this node).
+    let f = await profileForm();
+    let from = p.log.length;
+    await f.fill("#display-name", "Person " + name);
+    await f.click("#save");
+    await f.locator("#save-status", { hasText: /Saved|Not saved/ }).waitFor({ timeout: 60000 });
+    await page.waitForTimeout(3000);
+    const mine = published(from).filter((t) => t.some((a) => a.startsWith("profiles::")));
+    say(mine.length === 1 && mine[0].slice(0, 2).join() === "profiles::setprofile,profiles::setprovider", `a. AS THE PERSON, ONE SAVE IS ONE TRANSACTION OF BOTH ACTIONS: ${JSON.stringify(mine)}; the page: ${await f.locator("#save-status").innerText()}`);
+    await shot("a-person-saved");
+
+    // b. AS THE PERSON: auth-multi is not their auth service and they have not added it.
+    await loadAt("auth-multi", 12);
+    let at = await page.evaluate(() => ({ active: window.__home.active ?? null, frames: window.__home.frames }));
+    say(!at.frames.includes("auth-multi") && !frameOf(page, "auth-multi"), `b. AS THE PERSON, AN AUTH SERVICE IN NO LIST OF THEIRS IS NOT FRAMED: ${JSON.stringify(at)}`);
+
+    // c. IN THE TEAM, fresh loads.
+    await page.goto(`${HOME}/`);
+    await page.waitForFunction(() => window.__home?.account, null, { timeout: T });
+    await enter(team, 2);
+    await shot("c-entered-team");
+    const ownTold = await toldTo(await loadAt("auth-multi"));
+    say(ownTold === name, `c. IN THE TEAM, A FRESH LOAD AT ITS OWN AUTH SERVICE tells the page ${ownTold} (the person, ${name}); role: ${JSON.stringify(await rolePath())}`);
+    const appTold = await toldTo(await loadAt("profiles"));
+    say(appTold === team, `c. IN THE TEAM, A FRESH LOAD AT AN ORDINARY APP tells the page ${appTold} (the team, ${team})`);
+
+    // d. IN THE TEAM: one Save, one ask, one proposal, said calmly.
+    f = await profileForm();
+    await page.waitForTimeout(3000);
+    from = p.log.length;
+    const applied = () => p.log.filter((l) => /Transaction applied/.test(l)).length;
+    let before = applied();
+    await f.fill("#display-name", "Team " + team);
+    await f.click("#save");
+    await page.waitForSelector("#ask-strip", { timeout: 30000 });
+    say(applied() === before, "d. NOTHING WENT OUT before the question");
+    let lf = await layer("auth-multi");
+    await lf.waitForSelector('[data-do="continue"]', { timeout: 30000 });
+    const text = (await lf.locator("body").innerText()).replace(/\s+/g, " ");
+    await shot("d-team-ask");
+    await lf.fill("#reason", "One save").catch(() => undefined);
+    await lf.click('[data-do="continue"]');
+    let refused = await asked();
+    await page.waitForTimeout(8000);
+    let sent = published(from);
+    say(!refused && (await page.locator("#ask-strip").count()) === 0 && sent.length === 1 && sent[0].join() === "auth-multi::propose" && /setProfile/i.test(text) && /setProvider/i.test(text), `d. IN THE TEAM, ONE SAVE IS ONE ASK (showing both actions) AND ONE PROPOSAL: not sent: ${refused}; published ${JSON.stringify(sent)}`);
+    let status = await f.locator("#save-status").innerText().catch(() => "?");
+    let calm = !((await f.locator("#save-status").getAttribute("class").catch(() => "bad")) ?? "").includes("bad");
+    say(status === `Proposed for ${team} — waiting for approval` && calm && (await f.inputValue("#display-name")) === "Team " + team, `d. THE PAGE SAYS IT CALMLY AND KEEPS THE FORM: "${status}" (calm: ${calm}); as typed: ${await f.inputValue("#display-name")}`);
+    say(errorsAboutProposed() === 0, `d. THE CONSOLE HAS NO ERROR LINE FOR THE PROPOSAL: ${errorsAboutProposed()}`);
+    await shot("d-team-proposed");
+    await page.locator('[data-do="role-note-close"]').click({ timeout: 2000 }).catch(() => undefined);
+
+    // e. TWO DEEP: the union in use (its service: union-vote); auth-multi is the service of the rung below.
+    await enter(union, 3);
+    await shot("e-entered-union");
+    const below = await loadAt("auth-multi");
+    at = await page.evaluate(() => ({ active: window.__home.active ?? null, frames: window.__home.frames, role: window.__home.role?.path ?? null }));
+    const belowTold = await toldTo(below);
+    say(!!below && at.active === "auth-multi" && at.role?.length === 3 && belowTold === name, `e. TWO DEEP, THE AUTH SERVICE OF THE RUNG BELOW (in no list) IS FRAMED and told ${belowTold} (the person): ${JSON.stringify(at)}`);
+
+    // f. TWO DEEP: a Save unwinds through both services.
+    f = await profileForm();
+    await page.waitForTimeout(3000);
+    from = p.log.length;
+    before = applied();
+    await f.fill("#display-name", "Union " + union);
+    await f.click("#save");
+    await page.waitForSelector("#ask-strip", { timeout: 30000 });
+    const uf = await layer("union-vote");
+    await uf.waitForSelector('[data-act="continue"]', { timeout: 30000 });
+    const strip1 = await strip();
+    await shot("f-union-ask");
+    // (Moved without the team's yes: the motion stays open.)
+    const yes = uf.locator("label.uv-check input");
+    if (await yes.isChecked().catch(() => false)) await yes.uncheck();
+    await uf.click('[data-act="continue"]');
+    lf = await layer("auth-multi");
+    await lf.waitForSelector('[data-do="continue"]', { timeout: 30000 });
+    const strip2 = await strip();
+    await shot("f-team-ask");
+    await lf.fill("#reason", "The union's profile").catch(() => undefined);
+    await lf.click('[data-do="continue"]');
+    refused = await asked();
+    await page.waitForTimeout(8000);
+    sent = published(from);
+    say(!refused && sent.length === 1 && sent[0].join() === "auth-multi::propose" && (await rolePath())?.length === 3, `f. TWO DEEP, A SAVE UNWINDS union-vote THEN auth-multi INTO ONE PROPOSAL: strips "${strip1}" then "${strip2}"; not sent: ${refused}; published ${JSON.stringify(sent)}`);
+    status = await f.locator("#save-status").innerText().catch(() => "?");
+    say(status === `Proposed for ${union} — waiting for approval`, `f. the page: "${status}"`);
+    await shot("f-union-proposed");
+    await page.locator('[data-do="role-note-close"]').click({ timeout: 2000 }).catch(() => undefined);
+
+    // g. TWO DEEP: the union's own page, a legacy page. It is the union's own service: told the rung below, the team.
+    let af = await loadAt("union-vote");
+    await page.waitForTimeout(8000);
+    af = frameOf(page, "union-vote");
+    const legacyUser = await within(af.evaluate(async () => { try { return await (await import("/common/common-lib.js")).getSupervisor().functionCall({ service: "host", plugin: "accounts", intf: "api", method: "getCurrentUser", params: [] }); } catch (e) { return "FAILED: " + (e?.message ?? e); } }), 40000, "(no answer in 40 s)");
+    say(legacyUser === team, `g. A LEGACY CALL from the union's own page is told ${JSON.stringify(legacyUser)} is signed in (the team, ${team}; never ${name})`);
+    const motion = await af.locator('a.uv-item[data-state="open"]').first().getAttribute("data-motion");
+    await af.locator(`a.uv-item[data-motion="${motion}"]`).first().click({ timeout: 15000 });
+    await page.waitForTimeout(6000);
+    af = frameOf(page, "union-vote");
+    from = p.log.length;
+    before = applied();
+    await af.locator('[data-act="vote-yes"]').click({ timeout: 15000 });
+    await page.waitForSelector("#ask-strip", { timeout: 30000 });
+    const early = applied() - before;
+    const vf = await layer("auth-multi");
+    await vf.waitForSelector('[data-do="continue"]', { timeout: 30000 });
+    const unionAsk = page.frames().some((x) => x.url().startsWith(`https://union-vote.${root}/ask.html`));
+    await shot("g-vote-ask");
+    await vf.fill("#reason", "The team votes yes").catch(() => undefined);
+    await vf.click('[data-do="continue"]');
+    refused = await asked();
+    await page.waitForTimeout(8000);
+    sent = published(from);
+    // (The legacy plugin logs the vote's own transaction as it builds it; the frame stops it before it is signed or
+    // pushed. What counts is what was APPLIED: one transaction, the person's proposal.)
+    const went = applied() - before;
+    say(early === 0 && !unionAsk && !refused && went === 1 && sent.length > 0 && sent[sent.length - 1].join() === "auth-multi::propose", `g. A LEGACY VOTE UNWINDS FROM THE TEAM DOWNWARD into one proposal: out before the question: ${early}; the union's own ask up: ${unionAsk}; not sent: ${refused}; applied since the press: ${went}; built ${JSON.stringify(sent)}`);
+    say(errorsAboutProposed() === 0, `g. the console has no error line for the proposals: ${errorsAboutProposed()}`);
+    await shot("g-vote-proposed");
+    await page.locator('[data-do="role-note-close"]').click({ timeout: 2000 }).catch(() => undefined);
+
+    // h. A RUNG THAT CANNOT BE ENTERED: hold, through the team (its service answers only its direct members, and
+    // the question bears the person). The person stays in the team, and is told in plain words.
+    await page.goto(`${HOME}/`);
+    await page.waitForFunction(() => window.__home?.account && window.__home.role?.path?.length === 3, null, { timeout: T });
+    await menu();
+    await page.locator(`[data-role-return="${team}"]`).first().click({ timeout: 20000 });
+    await page.waitForFunction(() => window.__home.role?.path?.length === 2, null, { timeout: T });
+    await page.waitForTimeout(3000);
+    await menu();
+    const offered = await page.locator(`[data-role-enter="${hold}"]`).count();
+    if (!offered) say(false, `h. the team's menu does not offer ${hold}: ${(await page.locator("#panel-me, .panel.open").first().innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 300)}`);
+    else {
+        await page.locator(`[data-role-enter="${hold}"]`).click({ timeout: 20000 });
+        await page.waitForFunction(() => document.getElementById("role-note") || document.getElementById("role-left") || window.__home.role?.path?.length === 3, null, { timeout: T });
+        await page.waitForTimeout(4000);
+        const now = await rolePath();
+        const note = (await page.locator("#role-note span").first().innerText().catch(() => "")).trim();
+        const blocked = await page.locator("#role-left").count();
+        await shot("h-not-entered");
+        if (now?.length === 3) say(now[2] === hold, `h. ${hold} WAS ENTERED through the team on this chain: ${JSON.stringify(now)} (the node confirms it; nothing to say)`);
+        else say(now?.length === 2 && now[1] === team && blocked === 0 && /^.+ could not be entered through .+ yet$/.test(note) && note.includes(hold), `h. A RUNG THAT CANNOT BE ENTERED LEAVES THE PERSON IN THE TEAM, IN PLAIN WORDS: role ${JSON.stringify(now)}; the note: "${note}"; the blocking notice up: ${blocked}`);
+        await page.locator('[data-do="role-note-close"]').click({ timeout: 2000 }).catch(() => undefined);
+    }
+
+    // i. A ROLE THE FRAME DOES NOT CONFIRM AT ALL. The stack kept for this tab is made one of an account the person
+    // has no role in (the same way through the dock as a role lost while the tab was away).
+    await page.evaluate(([who, account]) => sessionStorage.setItem(`psibase-home-role:${who}`, JSON.stringify([{ account, name: account, level: "approve" }])), [name, other]);
+    await page.goto(`${HOME}/@profiles/`);
+    const up = await page.waitForSelector("#role-left", { timeout: 40000 }).then(() => true, () => false);
+    await page.waitForTimeout(6000);
+    const words = up ? (await page.locator("#role-left-words").innerText()).trim() : "(no blocking notice came up)";
+    at = await page.evaluate(() => ({ frames: window.__home.frames, role: window.__home.role?.path ?? null }));
+    const appFrames = page.frames().filter((x) => x.parentFrame() === page.mainFrame() && /^https:\/\/profiles\./.test(x.url())).length;
+    const pressed = await page.locator("#me").click({ timeout: 2000 }).then(() => true, () => false);
+    await shot("i-left-notice");
+    say(/^You are no longer acting as .+\. You are now yourself, .+\.$/.test(words) && words.includes(other) && at.role === null && at.frames.length === 0 && appFrames === 0 && !pressed, `i. A ROLE THAT IS NOT CONFIRMED IS LEFT WITH A BLOCKING NOTICE, AND NO APP IS FRAMED UNTIL OK: "${words}"; ${JSON.stringify(at)}; frames of the app: ${appFrames}; the dock behind took a press: ${pressed}`);
+    from = p.log.length;
+    await page.locator("#role-left-ok").click({ timeout: 5000 }).catch(() => undefined);
+    let pf;
+    for (let i = 0; i < 60 && !(pf = frameOf(page, "profiles")); i++) await page.waitForTimeout(500);
+    const after = await toldTo(pf);
+    say((await page.locator("#role-left").count()) === 0 && after === name && (await rolePath()) === null && published(from).length === 0, `i. ON OK THE APP IN FRONT IS LOADED AFRESH AND TOLD ${after} (the person, ${name}); published by the OK: ${published(from).length}`);
+    await shot("i-after-ok");
+} catch (e) {
+    failed++;
+    console.log("FAILED AT", String(e).slice(0, 500));
+    console.log("role:", JSON.stringify(await rolePath().catch(() => "?")), "| ask:", await strip().catch(() => "?"), "| the console's last lines:\n" + p.log.slice(-25).join("\n").slice(0, 3500));
+    await shot("failed").catch(() => undefined);
+}
+console.log(failed ? `${failed} failed` : "all held");
+await browser.close();
+process.exit(failed ? 1 : 0);
