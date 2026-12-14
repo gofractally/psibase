@@ -75,6 +75,17 @@ struct NodeArgs {
     /// HTTP proxy
     #[clap(long, value_name = "URL")]
     proxy: Option<Url>,
+
+    /// Who is asking, as `psibase login` printed it (`Bearer <token>`, or
+    /// the token alone). A node that serves only its own users refuses
+    /// queries that come without one.
+    #[clap(
+        long,
+        value_name = "TOKEN",
+        env = "PSIBASE_TOKEN",
+        hide_env_values = true
+    )]
+    token: Option<String>,
 }
 
 /// transaction-related Args
@@ -885,7 +896,7 @@ fn finish_progress(sig_args: &SigArgs, progress: ProgressBar, num_transactions: 
 }
 
 async fn push(mut args: PushArgs) -> Result<(), anyhow::Error> {
-    let client = build_client(&args.node_args.proxy).await?;
+    let client = build_client(&args.node_args).await?;
     let mut actions: Vec<PrettyAction> = Vec::new();
 
     if args.actions.is_empty() {
@@ -990,7 +1001,7 @@ impl AccountArgs {
 }
 
 async fn create(args: &CreateArgs) -> Result<(), anyhow::Error> {
-    let client = build_client(&args.node_args.proxy).await?;
+    let client = build_client(&args.node_args).await?;
     let mut actions: Vec<Action> = Vec::new();
 
     args.account_args
@@ -1025,7 +1036,7 @@ async fn create(args: &CreateArgs) -> Result<(), anyhow::Error> {
 }
 
 async fn modify(args: &ModifyArgs) -> Result<(), anyhow::Error> {
-    let client = build_client(&args.node_args.proxy).await?;
+    let client = build_client(&args.node_args).await?;
     let mut actions: Vec<Action> = Vec::new();
 
     if args.create {
@@ -1085,7 +1096,7 @@ async fn modify(args: &ModifyArgs) -> Result<(), anyhow::Error> {
 
 #[allow(clippy::too_many_arguments)]
 async fn deploy(args: &DeployArgs) -> Result<(), anyhow::Error> {
-    let client = build_client(&args.node_args.proxy).await?;
+    let client = build_client(&args.node_args).await?;
     let wasm = std::fs::read(args.filename.clone())
         .with_context(|| format!("Can not read {}", args.filename))?;
     let schema: psibase::ServiceSchema = psio::from_ijson(
@@ -1139,7 +1150,7 @@ async fn deploy(args: &DeployArgs) -> Result<(), anyhow::Error> {
 }
 
 async fn upload(args: &UploadArgs) -> Result<(), anyhow::Error> {
-    let client = build_client(&args.node_args.proxy).await?;
+    let client = build_client(&args.node_args).await?;
     let deduced_content_type = match &args.content_type {
         Some(t) => t.clone(),
         None => {
@@ -1376,7 +1387,7 @@ async fn boot(args: &BootArgs) -> Result<(), anyhow::Error> {
             }
         );
     }
-    let client = build_client(&args.node_args.proxy).await?;
+    let client = build_client(&args.node_args).await?;
     let now_plus_120secs = Utc::now() + Duration::seconds(120);
     let expiration = TimePointSec::from_chrono_floor(now_plus_120secs).unwrap();
     let mut package_registry = JointRegistry::new();
@@ -1496,7 +1507,7 @@ fn normalize_upload_path(path: &Option<String>) -> String {
 }
 
 async fn upload_tree(args: &UploadArgs) -> Result<(), anyhow::Error> {
-    let client = build_client(&args.node_args.proxy).await?;
+    let client = build_client(&args.node_args).await?;
     let normalized_dest = normalize_upload_path(&args.dest);
 
     let mut actions = Vec::new();
@@ -1883,7 +1894,7 @@ async fn files_upload(args: &FilesArgs) -> Result<(), anyhow::Error> {
             "--stored is for deploy: an upload is of a directory of this computer"
         ));
     }
-    let mut client = build_client(&args.node_args.proxy).await?;
+    let mut client = build_client(&args.node_args).await?;
     let api = &args.node_args.api;
     let folder = local_folder(args)?;
     let plan = &folder.plan;
@@ -2221,7 +2232,7 @@ async fn local_app_folder(
 
 async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
     use psibase::app_folder::{code_account, deploy_actions, CodeState, APP_MANIFEST};
-    let mut client = build_client(&args.node_args.proxy).await?;
+    let mut client = build_client(&args.node_args).await?;
     let api = &args.node_args.api;
     let account = args.sender;
     let folder = match &args.stored {
@@ -2301,7 +2312,7 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
 async fn files_list(args: &FilesArgs) -> Result<(), anyhow::Error> {
     use psibase::app_profile::{AppProfile, APP_PROFILE};
     use psibase::services::appstore;
-    let mut client = build_client(&args.node_args.proxy).await?;
+    let mut client = build_client(&args.node_args).await?;
     let api = &args.node_args.api;
     let folder = local_folder(args)?;
     let account = args.sender;
@@ -2375,7 +2386,7 @@ async fn files_ls(args: &FilesLsArgs) -> Result<(), anyhow::Error> {
     struct Answer {
         folder: Option<Page>,
     }
-    let mut client = build_client(&args.node_args.proxy).await?;
+    let mut client = build_client(&args.node_args).await?;
     let api = &args.node_args.api;
     let account = args.sender;
     let path = format!("/{}", args.path.as_deref().unwrap_or("").trim_matches('/'));
@@ -2446,7 +2457,7 @@ async fn files_ls(args: &FilesLsArgs) -> Result<(), anyhow::Error> {
 }
 
 async fn publish(args: &PublishArgs) -> Result<(), anyhow::Error> {
-    let mut client = build_client(&args.node_args.proxy).await?;
+    let mut client = build_client(&args.node_args).await?;
 
     // Read package metadata and determine which packages are already published
     let mut query_existing = "query {".to_string();
@@ -3031,7 +3042,7 @@ fn confirm_install(yes: bool, to_install: &[PackageOp]) -> Result<bool, anyhow::
 }
 
 async fn install(args: &InstallArgs) -> Result<(), anyhow::Error> {
-    let mut client = build_client(&args.node_args.proxy).await?;
+    let mut client = build_client(&args.node_args).await?;
     let installed = if args.local {
         PackageList::local_installed(&args.node_args.api, &mut client).await?
     } else {
@@ -3278,7 +3289,7 @@ async fn do_install_local<T: Read + Seek>(
 }
 
 async fn upgrade(args: &UpgradeArgs) -> Result<(), anyhow::Error> {
-    let mut client = build_client(&args.node_args.proxy).await?;
+    let mut client = build_client(&args.node_args).await?;
     let installed = if args.local {
         PackageList::local_installed(&args.node_args.api, &mut client).await?
     } else {
@@ -3341,7 +3352,7 @@ async fn upgrade(args: &UpgradeArgs) -> Result<(), anyhow::Error> {
 }
 
 async fn list(mut args: ListArgs) -> Result<(), anyhow::Error> {
-    let mut client = build_client(&args.node_args.proxy).await?;
+    let mut client = build_client(&args.node_args).await?;
     // Resolve selection shortcuts
     if args.all || (!args.installed && !args.available && !args.updates) {
         args.installed = true;
@@ -3396,7 +3407,7 @@ async fn list(mut args: ListArgs) -> Result<(), anyhow::Error> {
 }
 
 async fn search(args: &SearchArgs) -> Result<(), anyhow::Error> {
-    let mut client = build_client(&args.node_args.proxy).await?;
+    let mut client = build_client(&args.node_args).await?;
     let mut compiled = vec![];
     for pattern in &args.patterns {
         compiled.push(Regex::new(&("(?i)".to_string() + pattern))?);
@@ -3582,7 +3593,7 @@ fn handle_unbooted<T: Default>(list: Result<T, anyhow::Error>) -> Result<T, anyh
 }
 
 async fn package_info(args: &InfoArgs) -> Result<(), anyhow::Error> {
-    let mut client = build_client(&args.node_args.proxy).await?;
+    let mut client = build_client(&args.node_args).await?;
     let mut installed =
         handle_unbooted(PackageList::installed(&args.node_args.api, &mut client).await)?;
     if let Ok(local) = PackageList::local_installed(&args.node_args.api, &mut client).await {
@@ -3647,7 +3658,7 @@ struct LoginReply {
 }
 
 async fn prove_key(args: &ProveKeyArgs) -> Result<(), anyhow::Error> {
-    let client = build_client(&args.node_args.proxy).await?;
+    let client = build_client(&args.node_args).await?;
     let key = match args.claim_service {
         Some(service) => args.key.clone().with_verifier(service)?,
         None => args.key.clone(),
@@ -3676,7 +3687,7 @@ async fn prove_key(args: &ProveKeyArgs) -> Result<(), anyhow::Error> {
 }
 
 async fn handle_login(args: &LoginArgs) -> Result<(), anyhow::Error> {
-    let client = build_client(&args.node_args.proxy).await?;
+    let client = build_client(&args.node_args).await?;
 
     let root_host = args
         .node_args
@@ -3860,8 +3871,30 @@ impl reqwest::dns::Resolve for LocalhostResolver {
     }
 }
 
-async fn build_client(proxy: &Option<Url>) -> Result<reqwest::Client, anyhow::Error> {
-    let builder = apply_proxy(reqwest::Client::builder(), proxy)?;
+/// The `Authorization` header for a token as `psibase login` printed it
+/// (`Bearer <token>`) or the token alone.
+fn authorization_of(token: &str) -> Result<reqwest::header::HeaderValue, anyhow::Error> {
+    let token = token.trim();
+    let token = match token.split_once(char::is_whitespace) {
+        Some((kind, rest)) if kind.eq_ignore_ascii_case("bearer") => rest.trim(),
+        _ => token,
+    };
+    if token.is_empty()
+        || token.eq_ignore_ascii_case("bearer")
+        || token.contains(char::is_whitespace)
+    {
+        return Err(anyhow!(
+            "--token takes what `psibase login` printed: `Bearer <token>`, or the token alone"
+        ));
+    }
+    let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+        .map_err(|_| anyhow!("--token holds a character no token has"))?;
+    value.set_sensitive(true);
+    Ok(value)
+}
+
+async fn build_client(node_args: &NodeArgs) -> Result<reqwest::Client, anyhow::Error> {
+    let builder = apply_proxy(reqwest::Client::builder(), &node_args.proxy)?;
     // A node that requires a session before serving app queries lets a
     // local connection through when it carries this header. A node ignores
     // it on any other connection, so it is safe to send always.
@@ -3870,11 +3903,39 @@ async fn build_client(proxy: &Option<Url>) -> Result<reqwest::Client, anyhow::Er
         "x-psibase-local",
         reqwest::header::HeaderValue::from_static("1"),
     );
+    if let Some(token) = &node_args.token {
+        headers.insert(reqwest::header::AUTHORIZATION, authorization_of(token)?);
+    }
     Ok(builder
         .default_headers(headers)
         .gzip(true)
         .dns_resolver(Arc::new(LocalhostResolver::new()))
         .build()?)
+}
+
+#[cfg(test)]
+mod token_tests {
+    use super::authorization_of;
+
+    #[test]
+    fn takes_what_login_printed_or_the_token_alone() {
+        assert_eq!(
+            authorization_of("Bearer abc.def").unwrap(),
+            "Bearer abc.def"
+        );
+        assert_eq!(
+            authorization_of("bearer  abc.def\n").unwrap(),
+            "Bearer abc.def"
+        );
+        assert_eq!(authorization_of(" abc.def ").unwrap(), "Bearer abc.def");
+    }
+
+    #[test]
+    fn refuses_what_is_no_token() {
+        assert!(authorization_of("").is_err());
+        assert!(authorization_of("Bearer ").is_err());
+        assert!(authorization_of("Basic abc def").is_err());
+    }
 }
 
 pub fn parse_api_endpoint(api_str: &str) -> Result<Url, anyhow::Error> {
