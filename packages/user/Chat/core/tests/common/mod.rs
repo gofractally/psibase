@@ -90,3 +90,16 @@ impl Lookup for World {
         self.seen.borrow().contains(&(from, *id))
     }
 }
+
+/// A frame of a verified direct channel: an envelope of Chat's schema.
+pub use chat_core::schema::ChatWire as Frame;
+
+/// Opens what a verified direct channel carried.
+pub fn open_frame(bytes: &[u8]) -> Result<Frame, chat_core::wire::WireError> {
+    use chat_core::schema::{open, Carrier, Refused};
+    match open(Carrier::Channel, bytes) {
+        Ok((frame, _)) => Ok(frame),
+        Err(Refused::TooLarge) => Err(chat_core::wire::WireError::TooLarge),
+        Err(_) => Err(chat_core::wire::WireError::Malformed),
+    }
+}

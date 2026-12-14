@@ -1,0 +1,20 @@
+[package]
+name = "xfiles-wire"
+description = "What x-files and its clients say to each other: the records, what is signed, and the checks both ends make"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+workspace = "../../../user"
+
+[dependencies]
+psio.workspace = true
+psibase_app_keys = { path = "../../../../rust/psibase_app_keys" }
+psibase_names = { path = "../../../../rust/psibase_names" }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "arithmetic", "alloc"] }
+sha2 = { version = "0.10", default-features = false }
+
+# The relay credential (the TURN servers' shared-secret scheme: HMAC-SHA1, base64).
+hmac = "0.12.1"
+sha1 = "0.10.6"
+base64 = "0.22.1"

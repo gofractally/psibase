@@ -466,17 +466,23 @@ fn pack_refuses_a_field_over_its_bound_too() {
         count: 1,
         bytes: vec![0; MAX_PART_BYTES + 1],
     };
-    assert_eq!(wire::pack(&Frame::Part(part)), Err(WireError::Malformed));
+    assert_eq!(
+        chat_core::schema::pack(&Frame::Part(part)),
+        Err(WireError::Malformed)
+    );
     let ack = Ack {
         ids: ids(MAX_RECEIPT_IDS + 1),
     };
-    assert_eq!(wire::pack(&Frame::Ack(ack)), Err(WireError::Malformed));
+    assert_eq!(
+        chat_core::schema::pack(&Frame::Ack(ack)),
+        Err(WireError::Malformed)
+    );
 }
 
 #[test]
 fn unpack_refuses_too_many_bytes_before_reading_and_garbage_after() {
     assert_eq!(
-        wire::unpack::<Frame>(&vec![0u8; MAX_FRAME + 1]),
+        open_frame(&vec![0u8; MAX_FRAME + 1]),
         Err(WireError::TooLarge)
     );
     assert_eq!(
@@ -487,9 +493,9 @@ fn unpack_refuses_too_many_bytes_before_reading_and_garbage_after() {
         wire::unpack::<SignedOp>(&vec![0u8; 2000]),
         Err(WireError::TooLarge)
     );
-    assert_eq!(wire::unpack::<Frame>(&[]), Err(WireError::Malformed));
+    assert_eq!(open_frame(&[]), Err(WireError::Malformed));
     assert_eq!(
-        wire::unpack::<Frame>(&[200, 1, 2, 3]),
+        open_frame(&[200, 1, 2, 3]),
         Err(WireError::Malformed),
         "no such alternative"
     );
@@ -512,8 +518,8 @@ fn unpack_refuses_too_many_bytes_before_reading_and_garbage_after() {
         &rnd(1),
     )
     .unwrap();
-    let frame = wire::pack(&Frame::Mail(sealed.clone())).unwrap();
-    let opens = |bytes: &[u8]| match wire::unpack::<Frame>(bytes) {
+    let frame = chat_core::schema::pack(&Frame::Mail(sealed.clone())).unwrap();
+    let opens = |bytes: &[u8]| match open_frame(bytes) {
         Ok(Frame::Mail(s)) if s == sealed => true,
         Ok(Frame::Mail(s)) => {
             assert!(chat_core::seal::open(&alice.id, alice.account, 1, &s, &alice.pin()).is_err());
@@ -526,7 +532,9 @@ fn unpack_refuses_too_many_bytes_before_reading_and_garbage_after() {
         assert!(!opens(&frame[..n]), "cut at {n}");
         let mut bad = frame.clone();
         bad[n] = 0xFF;
-        if bad != frame {
+        // (Bytes 12 to 15 are the envelope's schema version: a mail of a
+        // LATER version is read by this build, as the schema's rule says.)
+        if bad != frame && !(12..16).contains(&n) {
             assert!(!opens(&bad), "byte {n}");
         }
     }
@@ -542,7 +550,10 @@ fn unpack_refuses_too_many_bytes_before_reading_and_garbage_after() {
         sig: [0; 64],
     };
     assert!(!wire::fits_frame(wire::pack(&big).unwrap().len()));
-    assert_eq!(wire::pack(&Frame::Mail(big)), Err(WireError::TooLarge));
+    assert_eq!(
+        open_frame(&chat_core::schema::pack(&Frame::Mail(big)).unwrap()),
+        Err(WireError::TooLarge)
+    );
 }
 
 #[test]
@@ -644,14 +655,6 @@ fn every_frame_and_body_round_trips() {
         conv: [0; 16],
     };
     let whats = vec![
-        CallWhat::Offer(CallSdp {
-            video: true,
-            sdp: "v=0".into(),
-        }),
-        CallWhat::Answer(CallSdp {
-            video: false,
-            sdp: "v=0".into(),
-        }),
         CallWhat::Ring(Ring {
             conv: id,
             video: true,
@@ -696,6 +699,26 @@ fn every_frame_and_body_round_trips() {
         Frame::State(StateEntries {
             entries: vec![entry],
         }),
+        Frame::CallOffer(chat_core::wire::CallOffer {
+            call: id,
+            conv: id,
+            offer: CallSdp {
+                video: true,
+                sdp: "v=0".into(),
+            },
+        }),
+        Frame::CallAnswer(chat_core::wire::CallAnswer {
+            call: id,
+            answer: CallSdp {
+                video: false,
+                sdp: "v=0".into(),
+            },
+        }),
+        Frame::Fetched(chat_core::wire::Fetched {
+            space,
+            sent: 2,
+            missing: 1,
+        }),
     ];
     frames.extend(
         whats
@@ -703,8 +726,8 @@ fn every_frame_and_body_round_trips() {
             .map(|what| Frame::Call(Call { call: id, what })),
     );
     for f in frames {
-        let bytes = wire::pack(&f).unwrap();
-        assert_eq!(wire::unpack::<Frame>(&bytes), Ok(f));
+        let bytes = chat_core::schema::pack(&f).unwrap();
+        assert_eq!(open_frame(&bytes), Ok(f));
     }
 }
 
@@ -788,7 +811,7 @@ fn sizes_of_what_travels_fit_their_carriers() {
     let group = text([9; 16], 1, &hundred);
     let all =
         wire::pack(&seal(&alice.id, alice.account, 1, &pins, &group, &rnd(1)).unwrap()).unwrap();
-    let hello = wire::pack(&Frame::Hello(make_hello(
+    let hello = chat_core::schema::pack(&Frame::Hello(make_hello(
         &alice.id,
         alice.account,
         1,
@@ -814,8 +837,10 @@ fn sizes_of_what_travels_fit_their_carriers() {
     let intro_sealed =
         wire::pack(&seal(&alice.id, alice.account, 1, &[bob.pin()], &intro, &rnd(1)).unwrap())
             .unwrap();
-    let intro_frame =
-        wire::pack(&Frame::Mail(wire::unpack::<Sealed>(&intro_sealed).unwrap())).unwrap();
+    let intro_frame = chat_core::schema::pack(&Frame::Intro(
+        wire::unpack::<Sealed>(&intro_sealed).unwrap(),
+    ))
+    .unwrap();
     let presence = Message {
         body: Body::Intro(Intro {
             from_device: [1; 16],
@@ -856,15 +881,28 @@ fn sizes_of_what_travels_fit_their_carriers() {
     println!("SIZE sealed {MAX_TEXT}-byte text, 32 slots: {}", full.len());
 
     assert!(one.len() <= 600);
-    assert!(all.len() <= MAX_SIGNAL + 600 && all.len() <= MAX_MAILBOX);
+    let enveloped = |sealed: &[u8]| {
+        chat_core::schema::pack(&Frame::Mail(wire::unpack::<Sealed>(sealed).unwrap()))
+            .unwrap()
+            .len()
+    };
+    assert_eq!(
+        enveloped(&one),
+        one.len() + chat_core::schema::mail_overhead()
+    );
+    println!(
+        "SIZE the envelope around a mail: {} bytes",
+        chat_core::schema::mail_overhead()
+    );
+    assert!(all.len() <= MAX_SIGNAL + 600 && enveloped(&all) <= MAX_MAILBOX);
     assert!(hello.len() <= 256);
     assert!(
         intro_frame.len() <= MAX_SIGNAL,
         "an offer with a 700-byte SDP fits one signalling event"
     );
     assert!(
-        full.len() <= MAX_MAILBOX,
-        "the longest text to a full group fits the mailbox"
+        enveloped(&full) <= MAX_MAILBOX,
+        "the longest text to a full group fits the mailbox, in its envelope"
     );
-    assert!(wire::fits_frame(full.len()));
+    assert!(wire::fits_frame(enveloped(&full)));
 }

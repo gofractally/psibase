@@ -78,6 +78,9 @@ fn everything_is_there_after_a_restart_with_the_seed_and_the_rows_are_ciphertext
     let alice = world.restart(alice);
     assert_eq!(alice.info(&conv).draft, "");
     // And it goes on: the receipts and the replay set were kept too.
+    // (A line stands at the time its sender's clock says: the two clocks agree, as real ones do.)
+    alice.level_with(&bob);
+    bob.level_with(&alice);
     let again = bob.send(&conv, "done");
     world.settle(&[&bob, &alice]);
     assert_eq!(
@@ -209,6 +212,9 @@ fn a_key_that_changes_is_said_in_the_conversation_until_acknowledged_and_a_lower
 
     // What the new key signs is read; what the old one signs is not any more.
     bob2.open_dm("alice");
+    // (A line stands at the time its sender's clock says: the new device's agrees with hers, as real ones do.)
+    bob2.level_with(&alice);
+    alice.level_with(&bob2);
     bob2.send(&conv, "new phone");
     world.settle(&[&alice, &bob2]);
     assert_eq!(alice.texts(&conv), ["hello", "new phone"]);

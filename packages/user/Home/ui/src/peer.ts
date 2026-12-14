@@ -26,10 +26,27 @@
 // which app: nothing of the blob) and loads the app's page in the background; the page gets what was held when
 // it says `present`. Without the setting a blob for an app with no page is dropped.
 //
+// WHAT A BLOB IS. A message envelope of the app's published message schema (./peer-schema.ts): the dock reads its
+// header, on the way out and on the way in, and passes only what the app's own schema names, sealed where the
+// schema says sealed. It never reads a body. A blob that fails: the sending page gets a typed error
+// (`bad-envelope`, `unknown-type`, `no-schema`); an arriving one is dropped and nobody is told.
+//
+// CALLS (./peer-calls.ts) are the optional pairing over that: an envelope with a call's id is a request or a
+// reply to one, and a reply passes only for the request that waits for it (`unsolicited-reply`). The dock never
+// picks among replies.
+//
+// THE FULL ADDRESS OF AN END IS (account, app, instance). An instance is one connection to the introducer (this
+// dock's, in this browser profile; the same account's dock elsewhere is another), named by an id the NODE makes
+// when the socket opens. A page never says its own instance, as it never says its app: the node says which
+// instance a blob is from, and the dock hands that to the page with it. A page may name the instance a blob is
+// FOR (one it was told a blob came from); none: every instance of that account. A label, not a key.
+//
 // Nothing here touches the document, the network or a clock of its own: tested without a browser.
 import type { PageId } from "./carry";
 import type { Delivery, Link } from "./intro-link";
-import { KIND, MAX_BLOB, MAX_LABELS } from "./intro-wire";
+import { KIND, MAX_BLOB, MAX_LABELS, isInstance } from "./intro-wire";
+import { peerCalls } from "./peer-calls";
+import type { SchemaCheck } from "./peer-schema";
 
 /** An account's name. */
 const ACCOUNT = /^[a-z][a-z0-9-]{0,9}$/;
@@ -91,8 +108,10 @@ export const peerRouter = (deps: {
     isContact(account: string): Promise<boolean>;
     /** The origin of the node `account`'s profile names; undefined: none, or this node. */
     providerOf(account: string): Promise<string | undefined>;
-    /** A connection of this account's to a provider's introducer (undefined: this node's). */
-    link(provider: string | undefined, delivery: (delivery: Delivery) => void): Link;
+    /** A connection of this account's to a provider's introducer (undefined: this node's). `opened`: the node gave it this instance id. */
+    link(provider: string | undefined, delivery: (delivery: Delivery) => void, opened: (instance: string) => void): Link;
+    /** The check of a blob's envelope against the schema its app publishes (./peer-schema.ts). */
+    schema: SchemaCheck;
     /** The app's page is loaded in the background, where it is not open. */
     wake(app: string): void;
     /** What `held()` says changed. */
@@ -105,7 +124,9 @@ export const peerRouter = (deps: {
     const presented = new Map<PageId, string>();
     const seen = new Set<string>();
     const links = new Map<string, { link: Link; apps: Set<string> }>();
-    const holding = new Map<string, { from: string; data: Uint8Array; stop(): void }[]>();
+    const holding = new Map<string, { from: string; instance: string; data: Uint8Array; stop(): void }[]>();
+    /** This dock's instance id at its own node, once the node said it. */
+    let instance: string | undefined;
     const spoke = new Map<string, number>();
     const asking = new Map<string, (here: boolean) => void>();
     const answered = new Map<string, number[]>();
@@ -114,6 +135,7 @@ export const peerRouter = (deps: {
     const providers = new Map<string, { of: Promise<string | undefined>; at: number }>();
     /** Each account's things are its own: what was begun for the last one is dropped when it comes back. */
     let era = 0;
+    const calls = peerCalls({ later: deps.later });
 
     const pagesOf = (app: string) => [...presented].filter(([, of]) => of === app).map(([page]) => page);
     const reachable = (app: string) => deps.serves(app) && (pagesOf(app).length > 0 || deps.reachClosed().includes(app));
@@ -121,7 +143,19 @@ export const peerRouter = (deps: {
     const linkTo = (provider: string | undefined) => {
         const key = provider ?? "";
         let had = links.get(key);
-        if (!had) links.set(key, (had = { link: deps.link(provider, arrived), apps: new Set() }));
+        if (!had)
+            links.set(
+                key,
+                (had = {
+                    link: deps.link(provider, arrived, (id) => {
+                        // (This node's word for this dock's connection: said to the pages that are present.)
+                        if (provider !== undefined || links.get(key) !== had) return;
+                        instance = id;
+                        for (const page of presented.keys()) deps.tell(page, { dock: 1, type: "peer-instance", instance: id });
+                    }),
+                    apps: new Set(),
+                }),
+            );
         return had;
     };
     const sync = () => {
@@ -148,15 +182,20 @@ export const peerRouter = (deps: {
         return of;
     };
 
-    const hand = (app: string, from: string, data: Uint8Array, to: PageId[]) => {
-        for (const page of to) deps.tell(page, { dock: 1, type: "peer-message", from, data });
+    const hand = (app: string, from: string, sender: string, data: Uint8Array, to: PageId[]) => {
+        for (const page of to) deps.tell(page, { dock: 1, type: "peer-message", from, instance: sender, data });
     };
-    const hold = (app: string, from: string, data: Uint8Array) => {
+    /** Requests this dock's pages made with `call`: where each reply goes. */
+    const calling = new Map<string, (from: string, sender: string, data: Uint8Array) => void>();
+    /** The same, by the page and the number it gave its `call` message: what `call-close` names. */
+    const opened = new Map<string, { to: string; id: bigint }>();
+    const hold = (app: string, from: string, sender: string, data: Uint8Array) => {
         let of = holding.get(app);
         if (!of) holding.set(app, (of = []));
         if (of.length >= HOLD_MAX) return;
         const kept = {
             from,
+            instance: sender,
             data,
             stop: deps.later(() => {
                 const now = holding.get(app);
@@ -181,7 +220,7 @@ export const peerRouter = (deps: {
     };
     const arrived = (delivery: Delivery) => {
         const me = deps.who();
-        const { from, app, kind, data } = delivery;
+        const { from, app, kind, data, instance: sender } = delivery;
         if (!me || !isAccount(from) || !isAccount(app)) return;
         const then = era;
         if (kind === KIND.here) {
@@ -204,12 +243,24 @@ export const peerRouter = (deps: {
         }
         if (kind !== KIND.blob || data.length > MAX_BLOB || !reachable(app)) return;
         const answer = (spoke.get(`${from}|${app}`) ?? -Infinity) > deps.now() - ANSWER_MS;
-        void (answer || from === me ? Promise.resolve(true) : contact(from)).then((known) => {
+        // THE ENVELOPE FIRST: what the app's schema does not name is dropped before it counts as anybody's request.
+        void deps.schema.check(app, data).then(async (verdict) => {
+            if (then !== era || !verdict.ok) return;
+            const call = verdict.call;
+            if (call?.half === "reply") {
+                // A reply passes only for a request that waits for it from there. EVERY one that fits is handed
+                // on, with who sent it: the dock does not pick.
+                if (!calls.replied(app, from, sender, call.id, verdict.header?.type ?? "")) return;
+                const to = calling.get(`${app}|${from}|${call.id}`);
+                if (to) return to(from, sender, data);
+            }
+            const known = answer || from === me || (await contact(from));
             if (then !== era || !(known || request(from))) return;
+            if (call?.half === "request" && !calls.owed(app, from, sender, call.id, call.reply)) return;
             const to = pagesOf(app);
-            if (to.length) hand(app, from, data, to);
-            else if (deps.serves(app) && deps.reachClosed().includes(app)) hold(app, from, data);
-        });
+            if (to.length) hand(app, from, sender, data, to);
+            else if (deps.serves(app) && deps.reachClosed().includes(app)) hold(app, from, sender, data);
+        }, () => undefined);
     };
 
     const reset = () => {
@@ -226,6 +277,11 @@ export const peerRouter = (deps: {
         asking.clear();
         answered.clear();
         requests = [];
+        calls.reset();
+        calling.clear();
+        opened.clear();
+        instance = undefined;
+        deps.schema.reset();
         contacts.clear();
         providers.clear();
         if (had) deps.changed();
@@ -266,22 +322,32 @@ export const peerRouter = (deps: {
                 presented.set(page, app);
                 seen.add(app);
                 sync();
-                reply({ ok: true });
+                // (The instance id, if the node has said it: said again, as `peer-instance`, whenever it changes.)
+                reply({ ok: true, value: instance });
                 // What was held for the app while it had no page: this page's now, in the order it came.
                 const of = holding.get(app);
                 if (of) {
                     holding.delete(app);
                     for (const kept of of) {
                         kept.stop();
-                        hand(app, kept.from, kept.data, [page]);
+                        hand(app, kept.from, kept.instance, kept.data, [page]);
                     }
                     deps.changed();
                 }
                 return true;
             }
-            if (m.op !== "send" && m.op !== "is-present") return true;
+            if (m.op !== "send" && m.op !== "call" && m.op !== "call-close" && m.op !== "is-present") return true;
             if (!isAccount(m.account)) return no("bad-arguments", "not an account's name"), true;
             const to = m.account;
+            // (The instance a blob is FOR. Never the page's own: that is the node's word.)
+            const only = (m as { instance?: unknown }).instance;
+            if (only !== undefined && !isInstance(only)) return no("bad-arguments", "not an instance's id"), true;
+            if (m.op === "call-close") {
+                // (`call`: the number the page gave its `call` message. The call is then answered, with how many came.)
+                const open = opened.get(`${page}|${String((m as { call?: unknown }).call)}`);
+                if (open) calls.close(app, open.to, open.id);
+                return reply({ ok: true }), true;
+            }
             if (presented.get(page) !== app) return no("unavailable", "this page has not said it is present"), true;
             const then = era;
             const through = async () => {
@@ -301,22 +367,62 @@ export const peerRouter = (deps: {
                 links.delete(at);
                 return true;
             };
-            if (m.op === "send") {
+            if (m.op === "send" || m.op === "call") {
                 if (!(m.data instanceof Uint8Array)) return no("bad-arguments", "not bytes"), true;
                 if (m.data.length > MAX_BLOB) return no("too-large", `more than ${MAX_BLOB} bytes are not passed on`), true;
                 const bytes = m.data;
-                spoke.set(`${to}|${app}`, deps.now());
-                void through().then(
-                    ({ of, at }) =>
-                        of.link.send(to, app, KIND.blob, bytes).then(
-                            (status) => {
-                                if (status === "accepted") reply({ ok: true });
-                                else if (status === "too-large") no("too-large", "the node takes no blob that large");
-                                else if (status === "rate") no("rate", "too many, too fast: try again in a moment");
-                                else no("unavailable", "the node did not take it");
-                            },
-                            (why: Error) => (unreachable(at) ? no("unreachable", "that account's provider is another node, which this dock cannot reach yet") : no("unavailable", why.message)),
-                        ),
+                // `call`: the replies come to this page as `peer-call-reply` with this message's id, each with who
+                // sent it, and the message is answered (with how many came) when the call is over.
+                const waits = m.op === "call";
+                void deps.schema.check(app, bytes).then(
+                    (verdict) => {
+                        if (then !== era) return no("unavailable", "the account changed");
+                        if (!verdict.ok) return no(verdict.code, verdict.message);
+                        const call = verdict.call;
+                        const asks = call?.half === "request" ? call : undefined;
+                        if (waits && !asks) return no("bad-arguments", "not the request of a call of this app's message schema");
+                        // A reply goes to the ONE instance that asked, and only while its request waits.
+                        if (call?.half === "reply" && !(only !== undefined && calls.answering(app, to, only, call.id, verdict.header?.type ?? "")))
+                            return no("unsolicited-reply", only === undefined ? "a reply is for the instance that asked: name it" : `no request of that instance of ${to} waits for that reply`);
+                        const at = asks && `${app}|${to}|${asks.id}`;
+                        let heard = 0;
+                        let refused = false;
+                        const over = () => {
+                            if (!at || !waits) return;
+                            calling.delete(at);
+                            opened.delete(`${page}|${m.id}`);
+                            if (!refused) reply({ ok: true, value: heard });
+                        };
+                        if (asks && !calls.asked(app, to, asks.id, asks.reply, only, over)) return no("rate", "a call with that id waits already, or too many calls wait");
+                        if (asks && waits) opened.set(`${page}|${m.id}`, { to, id: asks.id });
+                        if (at && waits)
+                            calling.set(at, (from, sender, data) => {
+                                heard++;
+                                deps.tell(page, { dock: 1, type: "peer-call-reply", id: m.id, from, instance: sender, data });
+                            });
+                        /** Not sent after all: the call is over, and the page is told why. */
+                        const failed = (code: string, message: string) => {
+                            refused = true;
+                            if (asks) calls.close(app, to, asks.id);
+                            no(code, message);
+                        };
+                        spoke.set(`${to}|${app}`, deps.now());
+                        void through().then(
+                            ({ of, at }) =>
+                                of.link.send(to, app, KIND.blob, bytes, only).then(
+                                    (status) => {
+                                        if (status === "accepted") {
+                                            if (!waits) reply({ ok: true });
+                                        } else if (status === "no-instance") failed("no-instance", `${to} has no such instance here now`);
+                                        else if (status === "too-large") failed("too-large", "the node takes no blob that large");
+                                        else if (status === "rate") failed("rate", "too many, too fast: try again in a moment");
+                                        else failed("unavailable", "the node did not take it");
+                                    },
+                                    (why: Error) => (unreachable(at) ? failed("unreachable", "that account's provider is another node, which this dock cannot reach yet") : failed("unavailable", why.message)),
+                                ),
+                            () => failed("unavailable", "not sent"),
+                        );
+                    },
                     () => no("unavailable", "not sent"),
                 );
                 return true;

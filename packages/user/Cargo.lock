@@ -822,6 +822,7 @@ dependencies = [
  "aes-gcm",
  "hkdf",
  "p256",
+ "psibase_client_plugin",
  "psio",
  "sha2",
  "zeroize",
@@ -2154,6 +2155,62 @@ dependencies = [
 ]
 
 [[package]]
+name = "hosts"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "hosts-pkg",
+ "p256",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "hosts-cli-view"
+version = "0.29.0"
+dependencies = [
+ "hosts-client-api",
+ "psibase_client_plugin",
+ "psio",
+ "ratatui",
+]
+
+[[package]]
+name = "hosts-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "hosts-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "hosts",
+ "hosts-client-api",
+ "psibase",
+ "psibase_client_plugin",
+ "psibase_names",
+ "psio",
+ "serde_json",
+]
+
+[[package]]
+name = "hosts-pkg"
+version = "0.29.0"
+dependencies = [
+ "hosts",
+ "psibase-user-workspace-hack",
+ "r-hosts",
+]
+
+[[package]]
 name = "http"
 version = "1.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2589,20 +2646,25 @@ version = "0.29.0"
 dependencies = [
  "psibase_client_plugin",
  "psio",
+ "xfiles-client-api",
 ]
 
 [[package]]
 name = "ipfs-client-plugin"
 version = "0.29.0"
 dependencies = [
+ "hosts-client-api",
  "ipfs",
  "ipfs-client-api",
  "ipfs-core",
+ "key-roots-client-api",
  "psibase",
  "psibase_client_plugin",
  "psio",
  "serde",
  "serde_json",
+ "xfiles-client",
+ "xfiles-wire",
 ]
 
 [[package]]
@@ -2959,6 +3021,61 @@ name = "lru-slab"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "112b39cec0b298b6c1999fee3e31427f74f676e4cb9879ed1a121b43661a4154"
+
+[[package]]
+name = "mailbox"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "mailbox-pkg",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "mailbox-cli-view"
+version = "0.29.0"
+dependencies = [
+ "mailbox-client-api",
+ "psibase_client_plugin",
+ "psio",
+ "ratatui",
+]
+
+[[package]]
+name = "mailbox-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "mailbox-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "mailbox",
+ "mailbox-client-api",
+ "psibase",
+ "psibase_client_plugin",
+ "psibase_names",
+ "psio",
+ "serde_json",
+]
+
+[[package]]
+name = "mailbox-pkg"
+version = "0.29.0"
+dependencies = [
+ "mailbox",
+ "psibase-user-workspace-hack",
+ "r-mailbox",
+]
 
 [[package]]
 name = "memchr"
@@ -3658,30 +3775,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "provider"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "provider-pkg",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_macros",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "provider-pkg"
-version = "0.29.0"
-dependencies = [
- "provider",
- "psibase-user-workspace-hack",
- "r-provider",
-]
-
-[[package]]
 name = "psibase"
 version = "0.29.0"
 dependencies = [
@@ -4086,6 +4179,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "r-hosts"
+version = "0.29.0"
+dependencies = [
+ "hosts",
+ "profiles",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "r-invite-pql"
 version = "0.29.0"
 dependencies = [
@@ -4117,6 +4224,19 @@ name = "r-key-roots"
 version = "0.29.0"
 dependencies = [
  "key-roots",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "r-mailbox"
+version = "0.29.0"
+dependencies = [
+ "mailbox",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_service",
@@ -4201,20 +4321,6 @@ name = "r-profiles"
 version = "0.29.0"
 dependencies = [
  "profiles",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "r-provider"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "provider",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_service",
@@ -4960,6 +5066,17 @@ dependencies = [
  "itoa 1.0.15",
  "ryu",
  "serde",
+]
+
+[[package]]
+name = "sha1"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3bf829a2d51ab4a5ddf1352d8470c140cadc8301b2ae1789db023f01cedd6ba"
+dependencies = [
+ "cfg-if",
+ "cpufeatures",
+ "digest 0.10.7",
 ]
 
 [[package]]
@@ -6692,6 +6809,61 @@ version = "0.29.0"
 dependencies = [
  "psibase-user-workspace-hack",
  "www",
+]
+
+[[package]]
+name = "x-files"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "hosts",
+ "key-roots",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_app_keys",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+ "xfiles-wire",
+]
+
+[[package]]
+name = "xfiles-client"
+version = "0.29.0"
+dependencies = [
+ "aes-gcm",
+ "hosts-client-api",
+ "ipfs-core",
+ "key-roots-client-api",
+ "psibase_client_plugin",
+ "psio",
+ "serde_json",
+ "xfiles-client-api",
+ "xfiles-wire",
+]
+
+[[package]]
+name = "xfiles-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "xfiles-wire"
+version = "0.29.0"
+dependencies = [
+ "base64 0.22.1",
+ "hmac",
+ "p256",
+ "psibase_app_keys",
+ "psibase_names",
+ "psio",
+ "sha1",
+ "sha2",
 ]
 
 [[package]]

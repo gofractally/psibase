@@ -1,8 +1,9 @@
 <!doctype html>
 <!--
-    "Ways to use <network>" (src/ways.ts): the web, the installed web app, and the app in its two modes, with what
-    each gives and whose word each takes. A document of the dock's own host, beside the dock's page: it has no bar,
-    asks the network nothing and is the same for everybody.
+    "Ways to use <network>" (src/ways.ts): the web, the installed app, and the desktop app in its modes, with what
+    each gives and whose word each takes. A document of the dock's own host, beside the dock's page: it has no bar and
+    holds no session. It reads two public things of the network: its name and logo (src/brand.ts) and the list of
+    the desktop app's downloads in its Files (src/downloads.ts). Its words differ only by browser and device.
 -->
 <!-- (The class: every rule of this page's is under it, since the build gives the dock's host one style sheet: src/ways.css.) -->
 <html lang="en" class="ways">
@@ -12,6 +13,8 @@
         <meta name="color-scheme" content="dark light" />
         <!-- THE PERSON'S SCHEME BEFORE THE FIRST PICTURE (common-lib `preferences.ts`), as on the dock's page. -->
         <script src="/common/preferences.js"></script>
+        <!-- (The dock's manifest: this page shows how the dock is installed, and a browser offers its install question only to a page that names one. src/how.ts.) -->
+        <link rel="manifest" href="/manifest.webmanifest" />
         <title>Ways to use this network</title>
     </head>
     <body>

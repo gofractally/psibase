@@ -20,6 +20,7 @@
 pub use ipfs_client_api as api;
 
 pub mod apps;
+pub mod hosts;
 mod local;
 mod node;
 
@@ -1118,14 +1119,18 @@ impl ApiHandler for Files {
 }
 
 psibase_client_plugin::export! {
-    interfaces: [api::api::Tag, api::events::api::Tag, api::local::api::Tag, api::local::events::api::Tag, api::apps::api::Tag, api::apps::events::api::Tag],
-    tables: [EntryRow, UploadRow, UploadChunks, apps::GrantAsked, apps::GrantDeclined],
+    interfaces: [api::api::Tag, api::events::api::Tag, api::local::api::Tag, api::local::events::api::Tag, api::apps::api::Tag, api::apps::events::api::Tag, api::hosts::api::Tag],
+    tables: [EntryRow, UploadRow, UploadChunks, apps::GrantAsked, apps::GrantDeclined, xfiles_client::RootSeen],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         match api::api_dispatch(&Files, &m.method, &m.body).await {
             // The files of the device, through the host; the commands.
             Err(error) if error.is_unknown_method() => match api::local::api_dispatch(&local::Local, &m.method, &m.body).await {
                 // An app's folder: what another app's plugin asks, and the Apps list.
-                Err(error) if error.is_unknown_method() => api::apps::api_dispatch(&apps::Apps, &m.method, &m.body).await,
+                Err(error) if error.is_unknown_method() => match api::apps::api_dispatch(&apps::Apps, &m.method, &m.body).await {
+                    // Files at a host: the Files app's own page only.
+                    Err(error) if error.is_unknown_method() => api::hosts::api_dispatch(&hosts::Hosts, &m.method, &m.body).await,
+                    answer => answer,
+                },
                 answer => answer,
             },
             answer => answer,

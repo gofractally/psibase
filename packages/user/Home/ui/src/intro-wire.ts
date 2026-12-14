@@ -8,7 +8,7 @@ export const MAX_BLOB = 4096;
 export const MAX_LABELS = 16;
 
 /** `LocalService::IntroStatus`, by its number. */
-export const STATUS = ["accepted", "not-present", "too-large", "rate", "invalid"] as const;
+export const STATUS = ["accepted", "not-present", "too-large", "rate", "invalid", "no-instance"] as const;
 export type Status = (typeof STATUS)[number] | "unknown";
 
 /**
@@ -21,13 +21,22 @@ export const KIND = { blob: 0, ask: 1, here: 2 } as const;
 export type Request = {
     /** The whole set of app labels this socket is present for, from now. */
     present?: string[];
-    send?: { id: number; to: string; app: string; kind: number; data: Uint8Array };
+    /** `instance`: the one connection of (`to`, `app`) it is for; none: all of them. */
+    send?: { id: number; to: string; app: string; kind: number; data: Uint8Array; instance?: string };
 };
 
+/**
+ * AN INSTANCE is one connection to the introducer (a browser profile's dock, an installed app, a terminal): the
+ * node gives it an id when the socket opens (`IntroHello::instance`), new each time, and says with every delivery
+ * which instance sent it. Here: its 64 bits as 16 hex digits. A routing label, not a key.
+ */
+export const INSTANCE = /^[0-9a-f]{16}$/;
+export const isInstance = (id: unknown): id is string => typeof id === "string" && INSTANCE.test(id) && id !== "0000000000000000";
+
 export type Message =
-    | { type: "hello"; account: string }
+    | { type: "hello"; account: string; instance: string }
     | { type: "result"; id: number; status: Status }
-    | { type: "delivery"; from: string; app: string; kind: number; data: Uint8Array };
+    | { type: "delivery"; from: string; app: string; kind: number; data: Uint8Array; /** The sender's, by the node's word. */ instance: string };
 
 /** The packed records (./intro-codec.ts). */
 export interface IntroCodec {

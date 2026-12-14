@@ -11,6 +11,8 @@ crate-type = ["rlib"]
 
 [dependencies]
 psio.workspace = true
+# The app's message schema: the declaration macro, the envelope, the published document.
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
 p256 = { version = "0.13", default-features = false, features = ["ecdh", "ecdsa"] }
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 hkdf = "0.12"

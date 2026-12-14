@@ -318,7 +318,6 @@ body[data-width="narrow"] .switch { width: 51px; height: 31px; border-radius: 16
 body[data-width="narrow"] .switch::after { width: 27px; height: 27px; }
 body[data-width="narrow"] .switch.on::after { transform: translateX(20px); }
 @media (prefers-reduced-motion: reduce) { .switch, .switch::after { transition: none; } }
-
 /* ---- "you were going to an app that is not installed": the dock's own line under the bar, over the store's page
    of that app (main.ts `drawCarried`; README, decision 45). The stage starts under it, whatever its height. ---- */
 #carried { position: fixed; z-index: 21; top: var(--top); left: 0; right: 0; display: flex; align-items: center; gap: 10px; padding: 8px calc(14px + env(safe-area-inset-right, 0px)) 8px calc(14px + env(safe-area-inset-left, 0px));

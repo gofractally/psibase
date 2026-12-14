@@ -52,6 +52,9 @@ pub mod local;
 /// An app's folder in a user's files: what another app's plugin asks, and the file manager's Apps list.
 pub mod apps;
 
+/// Files at a host (`x-files`): verifying the host, the signed statements, the content keys. The Files app's own page only.
+pub mod hosts;
+
 /// An entry of the open folder.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Entry {

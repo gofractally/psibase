@@ -9,3 +9,4 @@ publish.workspace = true
 [dependencies]
 psio.workspace = true
 psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }
+xfiles-client-api = { path = "../../../../local/XFiles/client/api", version = "0.29.0" }

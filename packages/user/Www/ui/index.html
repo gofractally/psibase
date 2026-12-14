@@ -68,6 +68,19 @@
                 }
             })();
         </script>
+        <!--
+            THE PERSON'S SCHEME BEFORE THE FIRST PICTURE (common-lib
+            `preferences.ts`; DOCK-APPS.md section 10), as on every page of
+            the network: a script here is read before the page is drawn.
+            Until 2026-12-12 this page took the scheme only from its module
+            (main.ts imports the library), which runs after the first
+            picture whenever the module is not in the browser's cache: the
+            first visit was drawn once with no scheme said. It is after the
+            script above so that the question of whose session this is has
+            already been sent; it is the one file the first picture waits
+            for.
+        -->
+        <script src="/common/preferences.js"></script>
         <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%233b5bdb'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%23fff'/%3E%3C/svg%3E" />
         <meta name="description" content="Publish the whole app on Psinet. Participating nodes can serve the same experience, while users help cover the cost of the apps they love." />
         <title>Psinet — The whole app. On every node.</title>

@@ -30,11 +30,11 @@ describe("the approval page's address", () => {
 
 describe("what the approval page says", () => {
     it("asks for the app, by name", () => {
-        expect(asksWords(request())).toEqual(["May ", { account: "shop" }, " keep files for you?"]);
+        expect(asksWords(request())).toEqual([{ account: "shop" }, " wants to keep files in your files."]);
     });
     it("says how much is asked for, where, and who pays", () => {
         expect(`${said(asksWords(request()))} ${meaningWords(request())}`).toBe(
-            "May @shop keep files for you? It asks for up to 64.0 KB of your files. It can read and write only its own folder, apps/shop, within that amount; you pay for what it stores as for your own files. You can change or stop this in Files at any time.",
+            "@shop wants to keep files in your files. It asks for up to 64.0 KB of your files. It can read and write only its own folder, apps/shop, within that amount; you pay for what it stores as for your own files. You can change or stop this in Files at any time.",
         );
         expect(meaningWords(request({ app: "notes", bytes: "5242880" }))).toContain("up to 5.0 MB of your files");
         expect(meaningWords(request({ app: "notes" }))).toContain("apps/notes,");

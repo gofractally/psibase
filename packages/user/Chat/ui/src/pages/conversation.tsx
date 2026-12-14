@@ -59,6 +59,24 @@ const Typing = ({ conv }: { conv: Hex }) => {
     );
 };
 
+/**
+ * HOW WHAT IS WRITTEN HERE TRAVELS, where it is not by the chain: "Direct" while every other member has a verified
+ * channel to this device (the plugin's word), "Relayed" where a server carries one of them (the connection's own
+ * statistics). Nothing is said otherwise.
+ */
+const Route = ({ info, user }: { info: ConvInfo; user: string }) => {
+    const { rtc } = useChat();
+    const [, redraw] = useState(0);
+    useEffect(() => rtc.subscribe(() => redraw((n) => n + 1)), [rtc]);
+    if (!info.direct) return null;
+    const relayed = info.members.some((m) => m.account !== user && rtc.route(m.account) === "relayed");
+    return (
+        <span className="route" data-testid="route" data-route={relayed ? "relayed" : "direct"} title={relayed ? "Sent through a relay, sealed: no transaction" : "Sent straight to their device: no transaction"}>
+            {relayed ? "Relayed" : "Direct"}
+        </span>
+    );
+};
+
 const Conversation = ({ conv }: { conv: Hex }) => {
     const { plugin, user, rtc, narrow } = useChat();
     const navigate = useNavigate();
@@ -170,7 +188,7 @@ const Conversation = ({ conv }: { conv: Hex }) => {
                     </Link>
                 )}
                 {info &&
-                    (info.group ? <GroupFace id={conv} title={info.title} size={38} /> : peer && <Face account={peer.account} avatar={peer.avatar} size={38} online={peer.online} />)}
+                    (info.group ? <GroupFace id={conv} title={info.title} size={38} picture={info.picture} /> : peer && <Face account={peer.account} avatar={peer.avatar} size={38} online={peer.online} />)}
                 <div className="conv-who">
                     {info && (
                         <span className="conv-title" data-testid="conv-title">
@@ -179,7 +197,7 @@ const Conversation = ({ conv }: { conv: Hex }) => {
                     )}
                     {info && (
                         <small className="muted">
-                            {info.group ? `${info.members.length} ${info.members.length === 1 ? "member" : "members"}` : peer && <>{info.title && info.title !== peer.account && <Account name={peer.account} />} {peer.online ? "online" : ""}</>}
+                            {info.group ? `${info.members.length} ${info.members.length === 1 ? "member" : "members"}` : peer && <>{info.title && info.title !== peer.account && <Account name={peer.account} />} {peer.online ? "online" : ""}</>} <Route info={info} user={user} />
                         </small>
                     )}
                 </div>

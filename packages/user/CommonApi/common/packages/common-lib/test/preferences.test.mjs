@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-const { DEFAULT_PREFERENCES, MAX_KEPT, PREFERENCES_COOKIE, keptCookie, mediaInScheme, parseKept, preferences, preferencesOf, readPreferences, resolveScheme, withLearned, withPreferences } = await import("../src/preferences.ts");
+const { DEFAULT_PREFERENCES, MAX_KEPT, PREFERENCES_COOKIE, keptCookie, makeSheetWatch, mediaInScheme, parseKept, preferences, preferencesOf, readPreferences, resolveScheme, withLearned, withPreferences } = await import("../src/preferences.ts");
 
 const cookieOf = (kept) => keptCookie(kept, "net.example", true).split(";")[0];
 
@@ -117,4 +117,143 @@ test("a device LEARNS what an account keeps only where it has nothing of that ac
     assert.equal(withLearned(bob, "bob", { appearance: "light" }), undefined);
     assert.equal(withLearned(none, "alice", undefined), undefined);
     assert.equal(withLearned(none, "Not An Account", { appearance: "light" }), undefined);
+});
+
+// ---- A sheet that is a file is answered in the frame it first counts in (`makeSheetWatch`).
+/** A page whose frames are run by hand: `frame()` runs what was asked for before the next frame's styles. */
+const framed = ({ forced = true, patience, tail } = {}) => {
+    const page = { forced, asked: [], answered: [], clock: 0 };
+    const watch = makeSheetWatch({
+        forced: () => page.forced,
+        answer: (link) => {
+            if (link.unreadable) throw new Error("another origin's");
+            if (!link.arrived) return undefined;
+            page.answered.push(link.name);
+            return link.imports ? "imports" : "whole";
+        },
+        frame: (run) => page.asked.push(run),
+        now: () => page.clock,
+        ...(patience ? { patience } : {}),
+        ...(tail ? { tail } : {}),
+    });
+    page.frame = () => {
+        const run = page.asked.splice(0);
+        for (const one of run) one();
+        return run.length;
+    };
+    return { page, watch };
+};
+
+test("a sheet on its way is looked for at every frame, and answered in the first frame after it arrived: before its load event", () => {
+    const { page, watch } = framed();
+    const link = { name: "style.css", arrived: false };
+    watch.await(link);
+    assert.equal(page.asked.length, 1, "the next frame is asked for as soon as a sheet is awaited");
+    page.frame();
+    page.frame();
+    assert.deepEqual(page.answered, [], "nothing to answer while the file has not arrived");
+    // THE FILE ARRIVES: the browser applies it now, and says `load` in a later task. The next frame comes first.
+    link.arrived = true;
+    page.frame();
+    assert.deepEqual(page.answered, ["style.css"], "answered in that frame's own callbacks, before its styles");
+    // IT WAS READ WHOLE: it is let go in that frame, whether or not it ever says `load`.
+    assert.equal(watch.size, 0);
+    assert.equal(page.frame(), 0, "and nothing runs per frame after it");
+    watch.settled(link);
+    assert.deepEqual(page.answered, ["style.css"]);
+});
+
+test("a sheet that imports others is answered on for a short while (they may arrive after it), then let go: never for the whole patience", () => {
+    const { page, watch } = framed({ tail: 2000 });
+    const link = { name: "style.css", arrived: true, imports: true };
+    watch.await(link);
+    page.frame();
+    page.clock = 1000;
+    page.frame();
+    assert.deepEqual(page.answered, ["style.css", "style.css"], "answered again while its imports may be arriving");
+    page.clock = 2001;
+    page.frame();
+    assert.equal(watch.size, 0, "let go after the tail, with no load event");
+    assert.equal(page.frame(), 0);
+    assert.deepEqual(page.answered, ["style.css", "style.css"]);
+    // (Its `load`, when it has one, lets it go at once.)
+    const other = { name: "b.css", arrived: true, imports: true };
+    watch.await(other);
+    page.frame();
+    watch.settled(other);
+    page.frame();
+    assert.equal(page.frame(), 0);
+});
+
+test("AN IDLE PAGE ASKS FOR NO FRAME: a link that is enabled again (its sheet is there, and it will say no load) is answered once", () => {
+    const { page, watch } = framed();
+    const link = { name: "theme.css", arrived: true };
+    // (The theme switch of an app: disabled, enabled, sixty times.)
+    let frames = 0;
+    for (let i = 0; i < 60; i++) {
+        watch.await(link);
+        frames += page.frame();
+        frames += page.frame();
+        page.clock += 16;
+    }
+    assert.equal(page.answered.length, 60, "once for each time it was enabled, not once a frame");
+    assert.equal(frames, 60);
+    assert.equal(watch.size, 0);
+    assert.equal(page.asked.length, 0, "and between them the page asks for no frame");
+});
+
+test("one frame is asked for at a time however many sheets are awaited, and a sheet awaited twice is one", () => {
+    const { page, watch } = framed();
+    const a = { name: "a.css", arrived: true };
+    const b = { name: "b.css", arrived: false };
+    watch.await(a);
+    watch.await(b);
+    watch.await(a);
+    watch.arm();
+    assert.equal(watch.size, 2);
+    assert.equal(page.asked.length, 1);
+    page.frame();
+    assert.deepEqual(page.answered, ["a.css"]);
+    assert.equal(watch.size, 1, "the one that was answered is let go; the other is still awaited");
+    assert.equal(page.asked.length, 1);
+});
+
+test("under Auto nothing is answered and no frame is asked for; when the person then chooses, the awaited sheets' frames are watched from that moment", () => {
+    const { page, watch } = framed({ forced: false });
+    const link = { name: "style.css", arrived: false };
+    watch.await(link);
+    assert.equal(page.asked.length, 0);
+    // (The dock's hello says Dark while the sheet is still on its way: `hold` arms the watch.)
+    page.forced = true;
+    watch.arm();
+    assert.equal(page.asked.length, 1);
+    link.arrived = true;
+    page.frame();
+    assert.deepEqual(page.answered, ["style.css"]);
+    // And back to Auto while awaited: the frame that was asked for does nothing and asks for no other.
+    page.forced = false;
+    page.frame();
+    assert.deepEqual(page.answered, ["style.css"]);
+    assert.equal(page.asked.length, 0);
+});
+
+test("a sheet that cannot be read does not stop the others, and a link that never says load or error is not watched for ever", () => {
+    const { page, watch } = framed({ patience: 1000 });
+    const other = { name: "other-origin.css", arrived: true, unreadable: true };
+    const mine = { name: "mine.css", arrived: true };
+    const never = { name: "never.css", arrived: false };
+    watch.await(other);
+    watch.await(mine);
+    watch.await(never);
+    page.frame();
+    assert.deepEqual(page.answered, ["mine.css"]);
+    watch.settled(other);
+    watch.settled(mine);
+    page.clock = 999;
+    page.frame();
+    assert.equal(watch.size, 1);
+    page.clock = 1001;
+    page.frame();
+    assert.equal(watch.size, 0, "left to its own event after a while");
+    assert.equal(page.frame(), 0);
 });

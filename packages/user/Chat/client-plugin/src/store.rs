@@ -226,6 +226,12 @@ pub mod code {
     /// A held message whose 30 days ran out, or that could not be sealed:
     /// still the packed `Message`. Its line is `FAILED`; `retry` holds it again.
     pub const HELD_FAILED: u8 = 7;
+    /// ON ITS WAY OVER DIRECT CHANNELS: its frames were handed to the
+    /// verified channels of every account in `to`, and each account's
+    /// `Ack` takes that account out of `to`. Whoever is left after ten
+    /// seconds, or when the channel closes, gets it by the mailbox
+    /// (`SENDING`). Its line is `SENDING` meanwhile.
+    pub const DIRECT: u8 = 8;
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
@@ -304,12 +310,13 @@ pub struct HeldRow {
 pub struct OutRow {
     pub id: Id,
     pub conv: Id,
-    /// The accounts it goes to (the user aside).
+    /// The accounts it goes to (the user aside) that have not said they
+    /// have it (a direct channel's `Ack` takes an account out).
     pub to: Vec<Account>,
     /// The packed `Sealed`; of a row that is `HELD` or `HELD_FAILED`, the
     /// packed `Message` that is not sealed yet (NEVER handed to a carrier).
     pub bytes: Vec<u8>,
-    /// `code::SENDING`, `WAITING`, `FAILED`, `HELD` or `HELD_FAILED`.
+    /// `code::SENDING`, `WAITING`, `FAILED`, `HELD`, `HELD_FAILED` or `DIRECT`.
     pub state: u8,
     /// It is a line of the conversation (a text): its state is shown there.
     pub shown: bool,

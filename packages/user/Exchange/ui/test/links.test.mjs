@@ -140,3 +140,17 @@ test('a first visit: the funds ticket never asks about "token 0", and an exchang
   assert.deepEqual(app.match(/Supply liquidity to create the first market|native tokens|No active market/g),null);
   for(const said of ['No market yet','deposit the two tokens you want traded against each other'])assert.ok(app.includes(said),said);
 });
+
+test('nothing repeats and nothing is read while the page is not shown: the dock is asked, never a bare timer or the document', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const app = await readFile(new URL('../src/app.js', import.meta.url), 'utf8');
+  // No timer of the page's own, and no word of the document's on visibility (it says "visible" behind another app of the dock).
+  assert.doesNotMatch(app, /setInterval\(/);
+  assert.doesNotMatch(app, /visibilityState|document\.hidden/);
+  assert.match(app, /lib\.dock\.every\(1000, drawLiveness\)/);
+  // Every read that news of the chain calls for goes through `whenShown`; what arrived meanwhile is read once on return.
+  const handlers = [...app.matchAll(/exchange\.on\('(\w+)', ([^\n]+)\);/g)].filter(([, name]) => name !== 'history_added');
+  assert.equal(handlers.length, 7);
+  for (const [, name, body] of handlers) assert.match(body, /whenShown\(read\w+\)/, name);
+  assert.match(app, /lib\.dock\.onVisibility\(visible => \{ if \(visible\) readMissed\(\); \}\)/);
+});

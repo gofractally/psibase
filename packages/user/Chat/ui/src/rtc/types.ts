@@ -10,14 +10,22 @@
 //   - `RtcEvents` / `RtcMethods`: the plugin's events the rtc module hears
 //     and the methods it calls, with the shapes of DESIGN.md;
 //   - `Rtc`: what the page's components have of the module. They call no
-//     `rtc_*`, `intro_*` or `call_sdp` themselves and make no
-//     RTCPeerConnection: they press these callbacks and draw `CallMedia`.
+//     `rtc_*`, `intro_state`, `presence` or `call_sdp` themselves and make
+//     no RTCPeerConnection: they press these callbacks and draw
+//     `CallMedia` and `route`.
 //
-// ONE implementation is wired, at one place (`main.tsx`). `./none.ts` is
-// the one that has no carrier: calls are asked of the plugin and answered
-// by it, no connection and no media are made. The real one replaces it
-// there and touches no component.
-import type { Hex } from "@/plugin";
+// ONE implementation is wired, at one place (`main.tsx`): `./live.ts`, the
+// data channels. `./none.ts` is the one that has no carrier (a browser
+// with no RTCPeerConnection): no connection is made. A CALL'S MEDIA is not
+// built in either: the call buttons are passed to the plugin (`./none.ts`,
+// `callsOnly`).
+//
+// THE INTRODUCTIONS themselves (a sealed hello, offer or answer) are
+// envelopes of Chat's message schema that the plugin packs and opens, and
+// they travel as everything else does through the dock's introducer: the
+// plugin's `peer_send` and `peer_in` (../peer.ts). This module never sees
+// one.
+import type { Connection, ConvLine, Hex, Page } from "@/plugin";
 
 // ------------------------------------------------ what the plugin tells the page
 
@@ -31,8 +39,6 @@ export type RtcEvents = {
     /** Send these bytes (hex) over the connection's data channel: one frame, at most 16 KiB. */
     rtc_send: { cid: string; bytes: Hex };
     rtc_close: { cid: string };
-    /** Pass these sealed bytes (hex) to those accounts through the introducer of `provider` (the dock's channel). */
-    intro_send: { to: string[]; provider: string; bytes: Hex };
     /** A call's renegotiation, to apply to the connection `cid`: `kind` is "offer" or "answer". */
     call_sdp: { call: Hex; cid: string; kind: "offer" | "answer"; sdp: string };
 };
@@ -50,10 +56,12 @@ export type RtcMethods = {
     rtc_frame: In<{ cid: string; bytes: Hex }>;
     rtc_closed: In<{ cid: string }>;
     rtc_failed: In<{ cid: string }>;
-    /** Whether the introducer can be reached now (in the dock, with somebody signed in). */
+    /**
+     * Whether the introducer can be reached now (in the dock, with somebody signed in). Said at every start of the
+     * page: the plugin outlives a page, and the connections of the page before went with it.
+     */
     intro_state: In<{ up: boolean }>;
-    /** Sealed bytes the introducer delivered (hex). */
-    intro_frame: In<{ bytes: Hex }>;
+    /** Who is here for Chat, as `dock.peer.isPresent` said: at most 64 at a time. */
     presence: In<{ accounts: { account: string; online: boolean }[] }>;
     /** The offer or answer this page made for a call's media on `cid`, with the fingerprints of the SDP in use. */
     call_sdp: In<{ call: Hex; cid: string; kind: "offer" | "answer"; sdp: string; fp_local: Hex; fp_remote: Hex }>;
@@ -67,23 +75,28 @@ export type CallMethods = {
     call_hangup: In<{ call: Hex }>;
 };
 
-type Calls = RtcMethods & CallMethods;
+/** The one read the module makes: whose presence to ask (the accounts at the top of the list). */
+export type ListMethods = {
+    conversations: In<{ page: Page }, Connection<ConvLine>>;
+};
+
+/** What the module hears: its own events, and that the plugin's status changed (the chat key was opened or published). */
+type Heard = RtcEvents & { status: Record<string, never> };
+
+type Calls = RtcMethods & CallMethods & ListMethods;
 
 /** The plugin, as the rtc module needs it: these events and methods and no others. */
 export interface RtcPlugin {
     call<K extends keyof Calls>(method: K, args: Calls[K]["args"]): Promise<Calls[K]["result"]>;
-    on<K extends keyof RtcEvents>(event: K, handler: (args: RtcEvents[K]) => void): () => void;
+    on<K extends keyof Heard>(event: K, handler: (args: Heard[K]) => void): () => void;
 }
 
-/**
- * `ice_servers()` of DESIGN.md is the rtc module's own (a page function, not a plugin method): empty lists today
- * (host candidates only); the node's endpoint later, behind the one constant `ICE_FROM_NODE`.
- */
-export type IceServers = { stun: string[]; turn: { urls: string[]; username: string; credential: string; expires: number }[] };
+/** The STUN and TURN servers a connection may try: `dock.peer.iceServers()`, and nothing else. Empty lists today (host candidates only). */
+export type IceServers = { stun: string[]; turn: { urls: string | string[]; username: string; credential: string; expires: number }[] };
 
 // ------------------------------------------------ what the components have
 
-/** How a call's media travels, from the connection's own statistics; null: not known (yet), and nothing is said. */
+/** How a connection's bytes travel, from the connection's own statistics; null: not known (yet), and nothing is said. */
 export type CallRoute = "direct" | "relayed" | null;
 
 /** What the page draws of a call's media. The call's STATE and whether it is VERIFIED are the plugin's `call` event, never this. */
@@ -96,7 +109,7 @@ export type CallMedia = {
 
 export interface Rtc {
     /**
-     * Begins: hears the plugin's `rtc_*`, `intro_send` and `call_sdp` events and reports back, for as long as the
+     * Begins: hears the plugin's `rtc_*` and `call_sdp` events and reports back, for as long as the
      * page is shown as `user`. Returns how to stop (the session ended, the page goes).
      */
     start(plugin: RtcPlugin, user: string): () => void;
@@ -114,7 +127,13 @@ export interface Rtc {
 
     /** The media of a call as it is now. */
     media(call: Hex): CallMedia;
-    /** Told when `media(call)` of any call changed. Returns how to stop. */
+    /**
+     * How the data channel to `account` travels: "relayed" where a TURN server carries it (the bytes are sealed
+     * all the same), "direct" where the two devices reach each other; null: there is none, or it is not known.
+     * WHETHER THERE IS A VERIFIED CHANNEL is the plugin's word (`ConvInfo.direct`), never this.
+     */
+    route(account: string): CallRoute;
+    /** Told when `media(call)` of any call or `route(account)` of any account changed. Returns how to stop. */
     subscribe(listener: () => void): () => void;
     /**
      * WHERE A CALL'S PICTURES AND SOUND GO: the call bar hands over an empty element of its own for the call
