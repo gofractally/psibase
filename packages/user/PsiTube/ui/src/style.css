@@ -61,7 +61,16 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
 .tile span { font-size: 2.6rem; font-weight: 700; }
 .tile b { position: absolute; right: 0.5rem; bottom: 0.4rem; font-size: 0.8rem; background: rgb(0 0 0 / 0.6); padding: 0 0.35rem; border-radius: 0.25rem; }
 .player .tile { border-radius: 0.6rem; }
-.player video { width: 100%; aspect-ratio: 16 / 9; border-radius: 0.6rem; background: #000; display: block; }
+/* The box a video stands in: 16 by 9, the picture whole inside it. (Its own size is what "100cqw"/"100cqh" below are.) */
+.player .screen { position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: 0.6rem; background: #000; overflow: hidden; container-type: size; }
+.player video { position: absolute; left: 50%; top: 50%; width: 100%; height: 100%; transform: translate(-50%, -50%); display: block; }
+/* A PICTURE THE PAGE TURNS ITSELF (turn.mjs): for a quarter turn the video is laid out as the box on its side, then turned. */
+.player .screen[data-turn="90"] video { width: 100cqh; height: 100cqw; transform: translate(-50%, -50%) rotate(90deg); }
+.player .screen[data-turn="180"] video { transform: translate(-50%, -50%) rotate(180deg); }
+.player .screen[data-turn="270"] video { width: 100cqh; height: 100cqw; transform: translate(-50%, -50%) rotate(270deg); }
+.player .controls { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 0.5rem; padding: 0.3rem 0.5rem; background: rgb(0 0 0 / 0.65); color: #fff; font-size: 0.85rem; }
+.player .controls button { min-height: 2.25rem; padding: 0.2rem 0.6rem; background: transparent; color: #fff; border-color: rgb(255 255 255 / 0.5); }
+.player .controls input { flex: 1; min-width: 3rem; }
 
 .card { display: block; background: var(--card); border: 1px solid var(--line); border-radius: 0.6rem; padding: 0.8rem 1rem; margin: 1rem 0; }
 .card.setting { display: flex; justify-content: space-between; align-items: center; gap: 1rem; text-decoration: none; min-height: 2.75rem; }

@@ -33,7 +33,9 @@ import { stripTypeScriptTypes } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { cidFromText } from "../../proof/lib/cid.mjs";
 import { manifestCode } from "../../proof/lib/manifest.mjs";
+import { turnOf } from "../src/turn.mjs";
 import { OPT_IN, fromHost } from "../src/words.mjs";
+import { bar, png } from "./png.mjs";
 
 const [root, blocks, giver, spkiFile, shots] = process.argv.slice(2);
 const viewers = (process.env.LIVE_VIEWERS ?? "").split(" ").filter(Boolean);
@@ -236,6 +238,8 @@ await first.open("#/v/7");
 await first.watch();
 check(await first.loaded(total), `sharing off: the video plays and every segment is counted (${await first.source()})`);
 check((await first.source()) === fromHost(total), `the page says so: "${fromHost(total)}"`);
+// (A short video is all loaded before it has played a second: the player is given the time.)
+await until(() => first.page.evaluate(() => document.querySelector(".player video").currentTime > 1), 20000);
 const off = await first.page.evaluate(() => ({ rtc: window.__rtc, ws: window.__ws, time: document.querySelector(".player video").currentTime }));
 check(off.time > 1, `the video itself advanced (${off.time.toFixed(1)} s): real frames from blocks the page checked`);
 check(off.rtc === 0, `sharing off: NO RTCPeerConnection was made (${off.rtc})`);
@@ -244,6 +248,37 @@ check(!first.asked.requests.some((file) => /p2p/.test(file)), "sharing off: the 
 check(!first.asked.calls.includes("swarm_pass"), "sharing off: no pass was asked for");
 check(first.asked.calls.filter((call) => call === "block").length === total + 1, `each block was asked of the plugin once (${total} segments and the init)`);
 await picture(first.page, "real-off.png");
+
+// ---- 1b. A VIDEO WHOSE INIT SAYS "TURN THE PICTURES" (a phone held sideways): upright on the screen, turned by the
+//          browser or, where it does not, by the page. (For the fixture that says no turn: nothing is turned.)
+{
+    const says = turnOf(new Uint8Array(fs.readFileSync(path.join(blocks, manifest.init))));
+    const is = await first.page.evaluate(async () => {
+        const { browserTurns } = await import("/src/turn.mjs");
+        const [screen, video] = [document.querySelector(".player .screen"), document.querySelector(".player video")];
+        video.pause();
+        video.playbackRate = 1;
+        video.currentTime = 2;
+        await new Promise((done) => video.addEventListener("seeked", done, { once: true }));
+        const had = video.controls;
+        video.controls = false;
+        screen.querySelector(".controls")?.style.setProperty("visibility", "hidden");
+        return { browser: await browserTurns(window), page: screen.dataset.turn ?? null, controls: had, own: screen.querySelector(".controls") !== null };
+    });
+    if (says === 0) check(is.page === null && is.controls && !is.own, "the video's init says no turn: the page turns nothing and the browser's own controls stand");
+    else {
+        await sleep(300);
+        picturing = true;
+        const seen = png(await first.page.locator(".player .screen").screenshot());
+        await sleep(300);
+        picturing = false;
+        // (ffmpeg's test pattern, filmed lying and said to stand: its cyan bar at the top, then magenta, blue, yellow. The picture is 9 by 16 in the box's middle.)
+        const wide = (seen.height * 9) / 16 / seen.width;
+        const bars = [0.08, 0.3, 0.45, 0.6].map((far) => bar(seen.about(0.5 - 0.35 * wide, far))).join(",");
+        check(bars === "cyan,magenta,blue,yellow", `the video's init says a turn of ${says}: THE REAL PLAYER SHOWS IT UPRIGHT (${bars})`);
+        check(is.browser ? is.page === null && is.controls && !is.own : is.page === String(says) && !is.controls && is.own, `   turned ${is.browser ? "by this browser; the page leaves it alone" : `by the page (${is.page}), with the page's own controls`}`);
+    }
+}
 
 if (process.env.ONLY === "on") {
     const alice = await person("alice");

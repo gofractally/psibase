@@ -1,5 +1,6 @@
 // THE FILES THE CUTTER'S WALKS READ, made with the machine's own ffmpeg from its test pattern and a tone (nothing is
-// fetched, nothing of anyone's is used). Each is the smallest that shows its case.
+// fetched, nothing of anyone's is used). Each is the smallest that shows its case. WITHOUT ffmpeg (and, for
+// test/cut.mjs, ffprobe) a walk says "FAILED TO RUN" and ends with 3: `need`.
 //   node test/cut-fixtures.mjs <folder>
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -21,6 +22,9 @@ export const FILES = {
     // Held sideways, as a phone writes it: the pictures lie on their side and the file says to turn them.
     // (`@name`: a file made above. The pictures are copied as they are; only what the file says of them changes.)
     "rotated.mp4": ["-display_rotation", "90", "-i", "@ok.mp4", "-c", "copy"],
+    // ... sideways the other way, and upside down.
+    "turned-other.mp4": ["-display_rotation", "270", "-i", "@ok.mp4", "-c", "copy"],
+    "turned-over.mp4": ["-display_rotation", "180", "-i", "@ok.mp4", "-c", "copy"],
     // Frames that are not evenly spaced (a phone in poor light, a screen recording).
     "uneven.mp4": [...picture(), ...tone, "-t", "9", ...h264("-b:v", "500k"), "-vf", "setpts='if(lt(N,90),PTS,PTS+(N-90)*0.01/TB)'", "-fps_mode", "vfr", ...aac],
     // The same pictures and sound in a QuickTime file, as an iPhone names its recordings.
@@ -41,11 +45,23 @@ export const FILES = {
     "big-gop.mp4": ["-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30,noise=alls=40:allf=t", ...tone, "-t", "3", ...h264("-b:v", "16M", "-maxrate", "16M", "-bufsize", "16M", "-x264-params", "nal-hrd=cbr"), ...aac],
 };
 
+/**
+ * THE PROGRAMS A WALK NEEDS. On a machine without them the walk CANNOT RUN, and that is not the walk passing: it
+ * says so in one line and ends with 3, having tested nothing.
+ */
+export const need = (...tools) => {
+    const missing = tools.filter((tool) => spawnSync(tool, ["-version"], { stdio: "ignore" }).error);
+    if (missing.length === 0) return;
+    console.log(`FAILED TO RUN: this walk needs ${tools.join(" and ")} on the PATH, and ${missing.join(" and ")} ${missing.length === 1 ? "is" : "are"} not there. Nothing was tested.`);
+    process.exit(3);
+};
+
 export const make = (folder) => {
     fs.mkdirSync(folder, { recursive: true });
     for (const [name, args] of Object.entries(FILES)) {
         const to = path.join(folder, name);
         if (fs.existsSync(to)) continue;
+        need("ffmpeg");
         const ran = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", ...args.map((arg) => (arg.startsWith("@") ? path.join(folder, arg.slice(1)) : arg)), to], { encoding: "utf8" });
         if (ran.status !== 0) throw new Error(`ffmpeg could not make ${name}: ${ran.error?.message ?? ran.stderr}`);
     }

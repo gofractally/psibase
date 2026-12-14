@@ -61,6 +61,9 @@ export const paysForSent = (video, me, host) => {
     return host === 0 ? `The host sent none of them, so ${payer === "You pay" ? "you pay" : "the channel pays"} it nothing for them.` : `${payer} the host for the ${host} it sent.`;
 };
 
+/** The page's own controls under a video it had to turn itself (turn.mjs). */
+export const PLAYER = { play: "Play", pause: "Pause", sound_off: "Mute", sound_on: "Unmute", full: "Full screen", leave_full: "Leave full screen", place: "Place in the video" };
+
 export const SIGN_IN_TO_BROWSE = "Sign in to keep browsing";
 export const SIGN_IN = "Sign in";
 

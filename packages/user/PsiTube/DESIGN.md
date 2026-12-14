@@ -604,6 +604,76 @@ page no longer remembers which file it last opened), so the vault opens
 the file on every load; it asks the person nothing. A test fails if any
 file of `ui/src` names a store of the browser.
 
+### 3.5 A video held sideways or upside down (BUILT: `ui/src/turn.mjs`; RULED by the coordinator: the page turns it)
+
+A phone writes the pictures as its sensor lies and says in the file how
+far to turn them (the track's matrix). The cutter carries that into the
+init block unchanged (7.4). MEASURED (2026-12-13, the three engines in
+Playwright's cache, Media Source): Chromium and Firefox turn the
+pictures themselves, by a quarter either way and by a half; WebKit
+turns nothing, and states the size unturned. Refusing such files would
+refuse most phone clips, so where the browser does not turn, the page
+does. No browser is asked its name.
+
+- WHAT THE VIDEO SAYS is read from its own init block (`turnOf`): 0,
+  90, 180 or 270. That block is where the fact is written, the manifest
+  names it and its bytes are checked against its id; the player has it
+  in hand when it plays. NOT COPIED into the manifest or the record (the
+  coordinator's first word was to carry it there as a field): a second
+  copy could disagree with the init, and it would change the manifest's
+  packing, the service's table and action, the query and the plugin for
+  a number the player already holds. If something that does not play
+  the video needs the turn (a list that draws thumbnails upright, the
+  terminal view), THEN it belongs in the record; say so and it is added.
+  A matrix that is none of the four turns (a mirrored picture, a slant)
+  is left as the browser shows it.
+- WHAT THIS BROWSER DOES is asked of the browser, once a page and only
+  when a video says a turn: a clip of the page's own (64 by 32, one
+  picture, 2,571 bytes, ffmpeg's test pattern cut by this cutter, its
+  init saying "a quarter turn") is given to a Media Source that is in
+  no page, and the size the browser then states is read: 32 by 64, it
+  turns; 64 by 32, it does not (`browserTurns`). The video's own stated
+  size is NOT used: it tells nothing for a half turn or a square video,
+  and WebKit states no size at all until the first picture is in.
+- WHERE THE PAGE TURNS: the video stands in a box (`.screen`, 16 by 9
+  as before, the picture whole inside it); for a quarter turn the video
+  is laid out as that box on its side and turned (CSS), so the picture
+  is as large as the browser's own turn would show it. THE BROWSER'S
+  CONTROLS WOULD BE TURNED WITH THE VIDEO, so they are taken off and the
+  page draws its own under it: Play/Pause, the place, the time, Mute,
+  Full screen. FULL SCREEN IS ASKED OF THE BOX, not the video (a video
+  the browser makes full screen is shown as the browser has it,
+  unturned). PICTURE-IN-PICTURE IS SWITCHED OFF there for the same
+  reason (the browser's small window shows the video alone).
+  Where the browser turns, nothing of this is done: its own controls,
+  full screen and picture-in-picture are as before.
+
+SHOWN (`ui/test/page.mjs`, in Chromium, Firefox and WebKit; what is
+checked is a PICTURE OF THE SCREEN, read back: the order of the test
+pattern's bars): a video held sideways each way and one upside down are
+upright in all three; turned by the browser or by the page, never both
+and never neither; in WebKit the page's Play, Pause and place work and
+the box made full screen shows the picture upright. And with the REAL
+player on a node (`ui/test/real.mjs`, step 1b, the sideways video's
+blocks): upright in all three, by the page in WebKit.
+
+PLANTED AND CAUGHT, 24: the turn never applied (WebKit's steps fail),
+always applied (Chromium's fail: turned twice), the browser's answer
+wrong either way, a quarter turn the other way, upside down not turned,
+the browser's controls or picture-in-picture left on, full screen asked
+of the video, the page's Play, place and time, the quarter turn's and
+the half turn's style, the player never handing the init over or
+handing over the wrong block; and in reading the init: the longer
+header's places, the sound's header, a mirror, a stretch, a header cut
+short, a box past its parent. REMOVED after a planted fault showed no
+walk needs it: a style rule for the box in full screen.
+
+NOT SHOWN: Safari itself and an iPhone. From memory, not measured: an
+iPhone's Safari makes only a VIDEO full screen (not a box), and shows a
+video its own way when it does; if it also does not turn, full screen
+there shows the picture on its side, and the page's "Full screen" would
+do nothing. That needs a device to see.
+
 ## 4. Finding peers
 
 ### 4.1 The tracker (RULED: on the network's own nodes, admitted by the host's pass; BUILT: `packages/local/XSwarm`, shown live on a node)
@@ -1217,15 +1287,9 @@ downloaded; `BROWSER=firefox|webkit` runs the SAME walk, every step):
 
 - THE CUTTER'S PAGE (`ui/test/page.mjs`, the dummy hooks, the real cutter
   in its thread, then the pieces given to Media Source: from the start
-  and after a seek). Chromium: all 87 steps. Firefox: all 87. WebKit: 86
-  of 87; the one that FAILS is real and is left failing: A VIDEO HELD
-  SIDEWAYS IS NOT TURNED BY WEBKIT. The file says "turn the pictures a
-  quarter" (its track matrix), the cutter carries that into the init,
-  Chromium and Firefox show 360x640, WebKit shows 640x360: the picture
-  lies on its side. The page states 360x640 either way. Nothing is built
-  around it; the two ways out (the page turns the picture itself where
-  the browser does not, or such a file is refused in words) are a
-  decision not taken.
+  and after a seek). All of its steps in each of the three. What the
+  first walk found, that WebKit does not turn a video held sideways, is
+  now the page's to do (3.5), and the walk reads the screen to see it.
 - THE REAL PAGE FROM A NODE (`ui/test/real.mjs`, psinode-rs: hls.js, the
   sharing library, the node's tracker over wss, WebRTC between pages,
   the content-id check, a lying plugin and a lying peer). Chromium,

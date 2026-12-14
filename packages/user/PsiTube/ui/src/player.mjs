@@ -12,6 +12,8 @@ import Hls from "../vendor/hls.mjs";
 import { cidText } from "/common/common-lib.js";
 import { answerBlocks, checkedBlocks, cidOfAddress, fromHex, toHex } from "./blocks.mjs";
 import { blockLoader } from "./block-loader.mjs";
+import { turnIfNeeded } from "./turn.mjs";
+import { PLAYER } from "./words.mjs";
 
 /** The tracker of the network whose PsiTube page this is: `wss://x-swarm.<the network's host>/v1/socket`. Never `ws:`. */
 export const trackerOf = (location) => {
@@ -56,7 +58,10 @@ export const player = (plugin, { win = window, seen = () => {} } = {}) => (recor
     video.controls = true;
     video.playsInline = true;
     video.autoplay = true;
-    frame.replaceChildren(video);
+    const screen = win.document.createElement("div");
+    screen.className = "screen";
+    screen.append(video);
+    frame.replaceChildren(screen);
     frame.dataset.sharing = sharing ? "on" : "off";
     // (The plugin's `video` is a number; the page's record carries the id as text.)
     const id = Number(record.id);
@@ -78,9 +83,14 @@ export const player = (plugin, { win = window, seen = () => {} } = {}) => (recor
     // WHY THE LAST BLOCK DID NOT COME is kept for the person: the player's own word for it ("fragLoadError") says nothing
     // of what the host or the plugin said (no room at the host, not allowed, not the block asked for).
     let why = "";
+    // (The init block's id, once the playlist is had.)
+    let first = null;
     const block = async (cid) => {
         try {
-            return await checked(cid);
+            const bytes = await checked(cid);
+            // A VIDEO WHOSE INIT SAYS "TURN THE PICTURES", in a browser that does not: the page turns them (turn.mjs).
+            if (cid === first) void turnIfNeeded(win, screen, video, bytes, PLAYER, () => !stopped);
+            return bytes;
         } catch (error) {
             why = String(error?.message ?? error);
             throw error;
@@ -92,6 +102,7 @@ export const player = (plugin, { win = window, seen = () => {} } = {}) => (recor
         if (stopped) return;
         const playlist = win.URL.createObjectURL(new win.Blob([playing.playlist], { type: "application/vnd.apple.mpegurl" }));
         const init = /#EXT-X-MAP:URI="([^"]+)"/.exec(playing.playlist)?.[1] ?? "";
+        first = cidOfAddress(init);
         if (!sharing) {
             hls = new Hls({ loader: blockLoader(block, (cid) => cidOfAddress(init) === cid || segment(cid, "http"), Hls.DefaultConfig.loader) });
         } else {
@@ -168,6 +179,6 @@ export const player = (plugin, { win = window, seen = () => {} } = {}) => (recor
         stopped = true;
         restore();
         hls?.destroy();
-        video.remove();
+        screen.remove();
     };
 };

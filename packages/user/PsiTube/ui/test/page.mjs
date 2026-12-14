@@ -9,7 +9,8 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { serve } from "../mock/serve.mjs";
-import { CUT, OPT_IN, PUBLISH, REACH, SIGN_IN_TO_BROWSE } from "../src/words.mjs";
+import { CUT, OPT_IN, PLAYER, PUBLISH, REACH, SIGN_IN_TO_BROWSE } from "../src/words.mjs";
+import { bar, png } from "./png.mjs";
 import { make } from "./cut-fixtures.mjs";
 
 if (!process.env.PLAYWRIGHT_CORE) {
@@ -307,12 +308,18 @@ try {
     check(made.kept[0].starts === "ftyp" && made.kept.slice(1).every((k) => k.starts === "moof") && made.kept.every((k) => k.bytes <= 1_040_000) && made.most === 1, `the init, then fragments, each at most one block (${made.kept.map((k) => k.bytes)}), and never two being stored at once`);
     check(made.said.includes(PUBLISH.reading) && made.said.includes(PUBLISH.cutting(1, 4)) && made.said.includes(PUBLISH.cutting(4, 4)) && made.said.indexOf(PUBLISH.cutting(4, 4)) < made.said.indexOf(PUBLISH.adopting), `the page said how far it was (${[...new Set(made.said)].join(" | ")})`);
     check(made.record.title === "Harbour" && made.record.duration_ms === 12033 && made.record.width === 640 && c.page.workers().length === 0, "the record says the cut video's length and size, and the cutter's thread is ended");
-    // WHAT WAS MADE PLAYS IN THIS BROWSER: the pieces, as stored, given to a player in the order of the manifest.
+    // WHAT WAS MADE PLAYS IN THIS BROWSER: the pieces, as stored, given to a player in the order of the manifest, in
+    // the box the page's player stands a video in (`.player .screen`), and told the init as the player is (turn.mjs).
     const play = () =>
         c.page.evaluate(async () => {
-            const video = document.createElement("video");
-            video.muted = true;
-            document.body.append(video);
+            const { turnIfNeeded } = await import("/src/turn.mjs");
+            const { PLAYER } = await import("/src/words.mjs");
+            const frame = Object.assign(document.createElement("div"), { className: "player" });
+            const screen = Object.assign(document.createElement("div"), { className: "screen" });
+            const video = Object.assign(document.createElement("video"), { muted: true, controls: true });
+            screen.append(video);
+            frame.append(screen);
+            document.querySelector("main").replaceChildren(frame);
             const source = new MediaSource();
             video.src = URL.createObjectURL(source);
             await new Promise((open) => source.addEventListener("sourceopen", open, { once: true }));
@@ -321,6 +328,7 @@ try {
             for (const piece of window.mock.kept) {
                 buffer.appendBuffer(piece);
                 await new Promise((done, fail) => (buffer.addEventListener("updateend", done, { once: true }), buffer.addEventListener("error", () => fail(new Error("the browser refused a piece")), { once: true })));
+                if (piece === window.mock.kept[0]) await turnIfNeeded(window, screen, video, piece, PLAYER);
             }
             source.endOfStream();
             await video.play();
@@ -328,17 +336,79 @@ try {
             video.currentTime = 9.5;
             await new Promise((done) => video.addEventListener("seeked", done, { once: true }));
             await new Promise((done) => setTimeout(done, 700));
-            return { supported: MediaSource.isTypeSupported(type), buffered: video.buffered.length === 1 ? [video.buffered.start(0), video.buffered.end(0)] : `${video.buffered.length} ranges`, width: video.videoWidth, height: video.videoHeight, time: video.currentTime, decoded: video.getVideoPlaybackQuality().totalVideoFrames, error: video.error?.message ?? null };
+            return { supported: MediaSource.isTypeSupported(type), buffered: video.buffered.length === 1 ? [video.buffered.start(0), video.buffered.end(0)] : `${video.buffered.length} ranges`, width: video.videoWidth, height: video.videoHeight, time: video.currentTime, decoded: video.getVideoPlaybackQuality().totalVideoFrames, error: video.error?.message ?? null, turned: screen.dataset.turn ?? null };
         });
+    // WHAT IS ON THE SCREEN: the bars of ffmpeg's test pattern (cyan, magenta, blue, yellow... across the picture as
+    // it was filmed), read from a picture of the player's box, taken with no controls over it. `cyan`: the side of
+    // the box the cyan bar is at; `tall`: the picture stands 9 wide by 16 high in the box, else it fills it.
+    const bars = async (cyan, tall) => {
+        await c.page.evaluate(() => {
+            const video = document.querySelector(".player video");
+            video.pause();
+            // (Always the same picture of the video: the pattern has things in it that move.)
+            video.currentTime = 2;
+            window.had = video.controls;
+            video.controls = false;
+            document.querySelector(".player .controls")?.style.setProperty("visibility", "hidden");
+        });
+        await c.page.waitForFunction(() => !document.querySelector(".player video").seeking);
+        await new Promise((done) => setTimeout(done, 300));
+        const seen = png(await c.page.locator(".player .screen").screenshot());
+        await c.page.evaluate(() => {
+            document.querySelector(".player video").controls = window.had;
+            document.querySelector(".player .controls")?.style.removeProperty("visibility");
+        });
+        // (The picture is whole inside the box and in its middle: how much of the box it takes, each way.)
+        const shape = tall ? 9 / 16 : 16 / 9;
+        const [wide, high] = seen.width / seen.height > shape ? [(seen.height * shape) / seen.width, 1] : [1, seen.width / shape / seen.height];
+        const at = (x, y) => seen.about(0.5 + (x - 0.5) * wide, 0.5 + (y - 0.5) * high);
+        return [0.08, 0.3, 0.45, 0.6]
+            .map((far) => (cyan === "bottom" || cyan === "right" ? 1 - far : far))
+            .map((far) => bar(cyan === "top" || cyan === "bottom" ? at(0.15, far) : at(far, 0.3)))
+            .join(",");
+    };
+    const BARS = "cyan,magenta,blue,yellow";
     const played = await play();
     check(played.supported && played.error === null && Array.isArray(played.buffered) && played.buffered[0] < 0.1 && Math.abs(played.buffered[1] - 12.03) < 0.1 && played.width === 640 && played.height === 360 && played.time > 9.6 && played.decoded > 20, `and it plays here from its pieces, from the start and after a seek to 9.5 s: ${JSON.stringify(played)}`);
+    check((await bars("right", false)) === BARS && played.turned === null && (await c.page.$eval(".player video", (e) => e.controls)), `a video that says no turn is shown as it is, with the browser's own controls: ${await bars("right", false)}`);
     await c.shot("publish-file-done-narrow-light");
 
     // A PHONE HELD SIDEWAYS, uneven frames, no sound, a second sound track.
     await publishFile("second=1", path.join(mp4, "rotated.mp4"));
     await c.page.waitForFunction(() => window.mock.published.length === 1);
-    const turned = await play();
-    check((await c.page.evaluate(() => [window.mock.cut.width, window.mock.cut.height].join("x"))) === "360x640" && turned.error === null && `${turned.width}x${turned.height}` === "360x640", `a video held sideways is said to be 360x640, and this browser shows it so: ${turned.width}x${turned.height}`);
+    await play();
+    check((await c.page.evaluate(() => [window.mock.cut.width, window.mock.cut.height].join("x"))) === "360x640", "a video held sideways is said to be 360x640");
+    // HELD SIDEWAYS, THE OTHER WAY, AND UPSIDE DOWN: UPRIGHT ON THE SCREEN, by the browser's turn or by the page's (never both, never neither).
+    for (const [name, cyan, tall] of [["rotated.mp4", "top", true], ["turned-other.mp4", "bottom", true], ["turned-over.mp4", "left", false]]) {
+        if (name !== "rotated.mp4") {
+            await publishFile(`turn=${name}`, path.join(mp4, name));
+            await c.page.waitForFunction(() => window.mock.published.length === 1);
+            await play();
+        }
+        const is = await c.page.evaluate(async () => {
+            const { browserTurns } = await import("/src/turn.mjs");
+            const [screen, video] = [document.querySelector(".player .screen"), document.querySelector(".player video")];
+            const box = (e) => ((r) => [r.width, r.height].map(Math.round).join("x"))(e.getBoundingClientRect());
+            return { browser: await browserTurns(window), page: screen.dataset.turn ?? null, own: screen.querySelector(".controls") !== null, controls: video.controls, pip: video.disablePictureInPicture, screen: box(screen), video: box(video), stated: `${video.videoWidth}x${video.videoHeight}` };
+        });
+        const seen = await bars(cyan, tall);
+        check(seen === BARS, `${name}: UPRIGHT ON THE SCREEN (${cyan === "top" || cyan === "bottom" ? "standing" : "lying"}, the cyan bar at the ${cyan}): ${seen}; ${JSON.stringify(is)}`);
+        check(is.browser ? is.page === null && is.controls && !is.own : is.page !== null && !is.controls && is.own && is.pip, `   turned ${is.browser ? "by this browser, the page leaves it and its controls alone" : `by the page (${is.page}), which draws its own controls and switches picture-in-picture off`}`);
+        check(is.screen === is.video, `   and the video fills the player's box, whose shape did not change (${is.screen})`);
+        if (is.browser) continue;
+        // THE PAGE'S OWN CONTROLS, and the BOX made full screen (the video alone would be shown as the browser has it).
+        await c.page.click(`.player .controls button:text-is("${PLAYER.play}")`);
+        await c.page.waitForFunction(() => !document.querySelector(".player video").paused);
+        await c.page.click(`.player .controls button:text-is("${PLAYER.pause}")`);
+        await c.page.locator(".player .controls input").fill("3");
+        await c.page.waitForFunction(() => Math.abs(document.querySelector(".player video").currentTime - 3) < 0.1 && !document.querySelector(".player video").seeking);
+        check((await c.page.evaluate(() => document.querySelector(".player video").paused)) && (await c.page.innerText(".player .controls span")).startsWith("0:03 / 0:1"), `   its Play, Pause and place work: "${await c.page.innerText(".player .controls span")}"`);
+        await c.page.click(`.player .controls button:text-is("${PLAYER.full}")`);
+        const full = await c.page.waitForFunction(() => document.fullscreenElement === document.querySelector(".player .screen"), null, { timeout: 5000 }).then(() => true, () => false);
+        const whole = full ? await bars(cyan, tall) : "the box did not become full screen";
+        check(full && whole === BARS, `   full screen is the BOX, and the picture is upright in it: ${whole}`);
+        if (full) await c.page.click(`.player .controls button:text-is("${PLAYER.leave_full}")`);
+    }
     for (const [name, codecs] of [["uneven.mp4", "avc1.4d401e,mp4a.40.2"], ["silent.mp4", "avc1.4d401e"], ["phone.mov", "avc1.4d401e,mp4a.40.2"]]) {
         await publishFile(`again=${name}`, path.join(mp4, name));
         await c.page.waitForFunction(() => window.mock.published.length === 1);
