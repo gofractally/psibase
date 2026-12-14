@@ -565,6 +565,43 @@ export const partOne = async (options = {}) => {
         await visitorRefused("after Create");
         same(await gateAsked(), true, "the gate, as x-http says it to the admin page");
     });
+    // THE STORE OF A CHAIN NOBODY TOUCHED: each app's package carries its own listing and lists itself as the
+    // boot ends (`appstore.listIfReady` in its scripts), so the store is not empty and nothing lists by hand,
+    // which on this chain nobody could. Asked as a visitor asks the store's own host: the store is a public app
+    // and answers somebody who is signed in to nothing, on a chain that refuses them everywhere else.
+    await step("the store of the new chain lists the apps whose packages carry a listing, each by the name the dock gives it", async () => {
+        // The accounts of this set's packages that carry a listing and have a site in Files. (Not `profiles`:
+        // its pages are kept in `sites`, and the store lists only an app with a site in Files.)
+        const carried = ["appstore", "cli", "contacts", "favor", "invite", "ipfs", "symbol", "tokens", "vserver", ...(set === "dev" ? ["exchange"] : [])].sort();
+        const listed = async () => {
+            const reply = await ask(`appstore.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql", Accept: "application/json" }, body: "query { apps(first: 48) { edges { node { account name } } } }" });
+            expect(reply.status === 200, `the store's own host answered a visitor ${reply.status}: ${reply.text.slice(0, 200)}`);
+            const said = JSON.parse(reply.text);
+            expect(!said.errors, `the store's list: ${reply.text.slice(0, 300)}`);
+            return said.data.apps.edges.map((edge) => edge.node);
+        };
+        // (The listing is the boot's last actions: asked again for a few seconds, for the node's view of the head.)
+        let apps = await listed();
+        for (let i = 0; i < 20 && apps.length < carried.length; i += 1) {
+            await pause(500);
+            apps = await listed();
+        }
+        // (The faults: a package whose scripts never list it, in which case the store has no edges; one that lists
+        // at an install only and not at a boot; an app in the store that no package of the set carries.)
+        same(apps.map((app) => app.account).sort(), carried, "the accounts the store lists");
+        // THE NAME IS THE DOCK'S: the one list every client reads (rust/psibase_client_plugin/apps.txt). An app
+        // that list does not name (the store itself) is called what its listing says.
+        // (The fault: a listing under another name, e.g. `ipfs` as "ipfs app": the dock then shows that and not "Files".)
+        const here = path.dirname(fileURLToPath(import.meta.url));
+        const file = [path.join(here, "apps.txt"), path.join(here, "../../../../../rust/psibase_client_plugin/apps.txt")].find((f) => fs.existsSync(f));
+        expect(file, `the dock's names (apps.txt) are neither beside this walk nor in its tree (${here})`);
+        const dock = new Map(fs.readFileSync(file, "utf8").split("\n").filter((line) => line.trim() && !line.startsWith("#")).map((line) => line.split("|").map((part) => part.trim())).map(([account, name]) => [account, name]));
+        const named = apps.filter((app) => dock.has(app.account));
+        same(apps.filter((app) => !dock.has(app.account)).map((app) => app.account), ["appstore"], "the listed apps the dock's list does not name");
+        same(Object.fromEntries(named.map((app) => [app.account, app.name])), Object.fromEntries(named.map((app) => [app.account, dock.get(app.account)])), "the names the store lists the apps under, against the dock's");
+        for (const app of apps) expect(app.name.trim() !== "", `${app.account} is listed with no name`);
+        console.log(`     listed: ${apps.map((app) => `${app.account} "${app.name}"`).join(", ")}`);
+    });
     let blockKeyHex = "";
     await step("the chain's producer signs blocks with the vault's key, and the node has no other", async () => {
         const view = await vaultView();
