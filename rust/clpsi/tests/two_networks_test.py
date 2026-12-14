@@ -52,6 +52,8 @@ import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import wallet_test as wt  # noqa: E402  (the vault's unlock for a scratch home, and its end by its own pid)
 REPO = os.path.abspath(os.path.join(HERE, '..', '..', '..'))
 
 
@@ -128,6 +130,9 @@ class Home:
         self.env = dict(os.environ, CLPSI_HOME=self.dir + '/home', CLPSI_PASSPHRASE=PASSPHRASE, CLPSI_PRIVATE='1', CLPSI_NO_BROWSER='1')
         self.env.pop('CLPSI_LOG', None)
         self.env['CLPSI_LOG'] = self.dir + '/clpsi.log'
+        # (The home's vault is locked until its password is given: unlocked here, for a scratch home only.)
+        os.makedirs(self.env['CLPSI_HOME'], exist_ok=True)
+        wt.unlock_vault(self.env)
 
     def run(self, *args, stdin='', timeout=240):
         """One clpsi command: (exit code, everything it showed, in order)."""
@@ -141,7 +146,7 @@ class Home:
         return shown
 
     def stop(self):
-        subprocess.run([CLPSI, 'vault', 'stop'], env=self.env, capture_output=True)
+        wt.stop_vault(self.env)
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
@@ -167,7 +172,7 @@ def main():
     finally:
         if keep:
             # (With --keep the home stays too, with clpsi's own log: for looking into a failure.)
-            subprocess.run([CLPSI, 'vault', 'stop'], env=home.env, capture_output=True)
+            wt.stop_vault(home.env)
             print('the home of this run: ' + home.dir)
         else:
             home.stop()
