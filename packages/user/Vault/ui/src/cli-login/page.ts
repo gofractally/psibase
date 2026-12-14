@@ -4,9 +4,11 @@
 // to this page and a CODE; the account's holder names the account here,
 // TYPES THE TERMINAL'S CODE, approves with its passkey, and the account's
 // SIGNING key (never its owner key) is handed to that terminal, sealed for
-// it alone; and with it the account's KEY ROOTS AND ITS APP-KEYS MASTER
-// (terminal-roots.ts), so that its apps work there: what reads everything
-// sealed to the account, which nothing takes back. The contract with the
+// it alone; and with it THE ACCOUNT'S VAULT SECRET (terminal-secret.ts: the
+// owner's ruling is that a terminal is trusted like a browser), so that its
+// apps work there: what reads everything sealed to the account and opens its
+// apps' data, which replacing the signing key does not take back. The
+// terminal's vault keeps it in memory only. The contract with the
 // terminal, and what this does and does not defend against, is the section
 // "Signing in to the terminal client through the browser" of
 // doc/src/specifications/app-architecture/client-plugins.md.
@@ -63,7 +65,7 @@ import * as store from "../store";
 void store.markOwnPage();
 import { type ChainRecord, NotSignedIn, readRecord, sameKey } from "./chain-record";
 import { NotTheTerminalsCode, type TerminalLink, VERSION, deliveryUrl, isTheTerminalsCode, otherVersion, parseLink, sealForTerminal } from "./cli-login-link";
-import { rootsForTerminal } from "./terminal-roots";
+import { secretForTerminal } from "./terminal-secret";
 
 /**
  * How long a sealed record can still sign the terminal in, in seconds. The
@@ -80,7 +82,7 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 
 /** WHAT THE TERMINAL IS GIVEN, in the same words wherever this page says it. */
 const whatItGets = (who: string) =>
-    `act as ${who} until you replace the account's signing key. It will also be able to read everything sealed to ${who} on this network, in every app, including apps you have not opened yet: what was sealed before today and what is sealed later. Replacing the signing key does not take that back. There is no way yet to take this back.`;
+    `act as ${who} until you replace the account's signing key. It will also be able to read everything sealed to ${who} on this network, in every app, including apps you have not opened yet: what was sealed before today and what is sealed later. It is handed your passkey's secret for ${who}: while the terminal's vault is unlocked it can open your apps' sealed data and settings, and your wallets could be derived from that secret. Replacing the signing key does not take that back. The terminal's vault keeps that secret in its memory only, never in a file: it is gone when that vault stops or you sign the terminal out.`;
 
 /** What is said when the code typed is not the code of the link's terminal for the account. */
 const notTheCode = (who: string) =>
@@ -242,7 +244,7 @@ const sealFor = async (link: TerminalLink, name: string, code: string): Promise<
 
     asking = name;
     passwordWasUsed = false;
-    working("Confirm with your passkey", `Handing the signing key of ${name}, and what reads everything sealed to ${name} in every app, to the terminal whose code you typed. There is no way yet to take the reading back.`);
+    working("Confirm with your passkey", `Handing the signing key of ${name}, and your passkey's secret for ${name} (what reads everything sealed to ${name} in every app, opens your apps' sealed data, and what your wallets could be derived from), to the terminal whose code you typed. It stays in that terminal's vault until the vault stops or you sign the terminal out.`);
     let unlocked: Unlocked | undefined;
     let secret: Uint8Array | undefined;
     try {
@@ -259,8 +261,8 @@ const sealFor = async (link: TerminalLink, name: string, code: string): Promise<
         const publicKey = publicKeyHex(secret);
         if (!sameKey(publicKey, keys.active)) throw new Error("the key is not the one that was checked");
         const expires = Math.floor(Date.now() / 1000) + LIFETIME_S;
-        // The account's key roots, from the vault secret this passkey
-        // makes (the passkey was just checked to be the account's).
+        // The vault secret this passkey makes (the passkey was just checked
+        // to be the account's): what the terminal's vault is handed.
         const p = vaultSecretOf(unlocked.chainId, unlocked.root, accountNumber(name));
         let b: string;
         try {
@@ -270,7 +272,7 @@ const sealFor = async (link: TerminalLink, name: string, code: string): Promise<
                 account: name,
                 privateKey: wifEncode(secret),
                 expires,
-                roots: rootsForTerminal(p, unlocked.chainId, name),
+                secret: secretForTerminal(p),
             });
         } catch (e) {
             if (e instanceof NotTheTerminalsCode) throw new Refused(notTheCode(name));
@@ -412,7 +414,7 @@ const wire = (link: TerminalLink) => {
     const what = () => {
         const typed = name.value.trim().toLowerCase();
         const who = ACCOUNT_NAME.test(typed) ? typed : "this account";
-        $("cl-what").textContent = `The terminal whose code you type will be able to ${whatItGets(who)} It does not get your wallets or your apps' settings.`;
+        $("cl-what").textContent = `The terminal whose code you type will be able to ${whatItGets(who)}`;
     };
     name.addEventListener("input", what);
     what();
@@ -482,7 +484,7 @@ const wire = (link: TerminalLink) => {
         const warning = $("paste-warning");
         warning.textContent = "";
         const lead = document.createElement("strong");
-        lead.textContent = `This text lets whoever has it act as ${account} until its signing key is replaced, and read everything sealed to ${account}, in every app, which cannot be taken back.`;
+        lead.textContent = `This text lets whoever has it act as ${account} until its signing key is replaced, and read everything sealed to ${account}, in every app, which cannot be taken back. It carries your passkey's secret for ${account}: your apps' sealed data opens with it, and your wallets could be derived from it.`;
         warning.append(
             lead,
             " Paste it only into the terminal that showed you the code. Anybody who asks you to send it to them is trying to take the account. If a website, a message or a person gave you the link or the code, stop: only a terminal you started yourself shows them.",

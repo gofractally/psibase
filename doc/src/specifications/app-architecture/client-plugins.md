@@ -946,7 +946,7 @@ name; the terminal takes no record for another). Then it makes a one-time P-256 
 on a port from 1024 to 65535, and shows:
 
 ```
-https://supervisor.<root>/cli-login.html#v=2&k=<K>&p=<port>&n=<N>&m=<machine>
+https://supervisor.<root>/cli-login.html#v=3&k=<K>&p=<port>&n=<N>&m=<machine>
 ```
 
 - `<root>` is the network's root as a browser names it: its host, with the port where the
@@ -956,7 +956,7 @@ https://supervisor.<root>/cli-login.html#v=2&k=<K>&p=<port>&n=<N>&m=<machine>
 - `m`: the name the terminal's machine gives itself (its host name), 1 to 63 characters of
   `A-Z a-z 0-9 . -` (any other character is written `-`; no name at all is `unnamed`). The
   page shows it as THE TERMINAL'S OWN CLAIM, never as a fact: whoever made the link chose it.
-- `v`: the version, 2. A page given another version says in words that the page and the
+- `v`: the version, 3. A page given another version says in words that the page and the
   terminal are of different versions, names both, and says to update the older one; so does
   the terminal of a record of another version.
 - Everything is in the FRAGMENT: it reaches no server and no log. `cli-login.html` is a real
@@ -1009,7 +1009,7 @@ supplies the key, the port, the nonce and the machine's claimed name.
    so: one signed in to this browser from an imported key file, and one whose passkey does not
    hold its owner key.)
 2. It derives the account's ACTIVE key (secp256k1 for a passkey account; the owner key stays
-   with the passkey and is never handed off) and the roots, and seals the record below to `K`
+   with the passkey and is never handed off), takes the account's vault secret, and seals the record below to `K`
    through ONE function (`sealForTerminal` in `Vault/ui/src/cli-login/cli-login-link.ts`), which
    compares the code again itself and is the only sealing the module gives out.
 3. It delivers by a form POST in a NEW TAB (a top-level navigation: the one thing every
@@ -1030,24 +1030,41 @@ supplies the key, the port, the nonce and the machine's claimed name.
 **The record** is JSON, UTF-8, these members, all required:
 
 ```json
-{"v":2,"chain":"<the network's chain id, hex>","account":"alice","keyType":"secp256k1","privateKey":"<WIF, or a PKCS #8 PEM document>","expires":<seconds since 1970>,"roots":{"enc":"<64 bytes, hex>","sig":"<64 bytes, hex>","master":"<32 bytes, hex>"}}
+{"v":3,"chain":"<the network's chain id, hex>","account":"alice","keyType":"secp256k1","privateKey":"<WIF, or a PKCS #8 PEM document>","expires":<seconds since 1970>,"secret":"<32 bytes, hex>"}
 ```
 
-`roots` is what the account's key in every app is made from (`packages/user/Vault/README.md`,
-"Key roots"; `packages/user/KeyRoots/APP-KEYS-DESIGN.md`, section 3): `enc` and `sig` are each
-a root's private key (32 bytes) followed by its chain code (32), the root things are sealed to
-and the root that signs; `master` is the master secret the app keys of the current derivation
-come from. The terminal hands them to its vault process, which holds them in memory only (no
-file, no passphrase and no keychain entry holds them; no answer of that process carries them;
-they are gone when that process ends, and the next sign-in through the browser hands them over
-again) and answers its plugins' `app_decap` and `app_sign` from them, as the browser's vault
-does. A record without `roots`, or with a member of it missing, is refused: a sign-in through
-the browser always hands them over (an account signed in from a KEY FILE has none, and a
-plugin that asks for its key in an app is told `vault-locked`, with the way on). What `roots`
-gives whoever opens the record is more than the signing key and outlives it: the account's
-key in every app, which replacing the signing key does not take back. clpsi overwrites its own
-copies of the private key and of the roots when it is done with the record, and the sign-in
-and the vault process set their core-file limit to 0 before they hold any of it.
+`secret` is THE ACCOUNT'S VAULT SECRET: what the passkey gives for this account on this
+network (`P` in `packages/user/KeyRoots/APP-KEYS-DESIGN.md`, section 2), and what everything
+the browser's vault holds for the account is made from: the two key roots and the master the
+account's key in every app comes from, each app's secret and settings key, the wallets. The
+owner's ruling is that a terminal is trusted like a browser, so it is handed the same thing.
+(Version 2 of the record carried the two roots and the master instead; version 3 carries the
+secret alone and the terminal's vault derives those three from it. The label in `h` and in
+`info` below is still the text "psibase cli-login v2": it names the sealing, which did not
+change.)
+
+The terminal hands the secret to its VAULT PROCESS and to nothing else. That process holds it
+IN MEMORY ONLY: no file, no passphrase and no keychain entry holds it; while the terminal's
+vault is locked it lies in a box sealed to the lock's public key, in that process's memory;
+it is gone when that process ends or the account is signed out of the terminal, and only the
+next sign-in through the browser hands it over again. It is NEVER EXPORTED: no operation of
+the vault process answers it or anything derived from it but public keys, signatures, a
+box's secret and an app's sealed or opened bytes. From it the vault process answers its
+plugins' `app_decap`, `app_sign`, `app_pub` and `app_xpub`, and seals and opens an app's own
+data of the account (`app_seal`, `app_open`: the same key, bound text and wrapping as the
+browser vault's, so a file sealed in the browser opens in the terminal and the reverse), as
+the browser's vault does. Those calls are made to clpsi, THE CLI SUPERVISOR, which asks its
+vault: no key of the account goes into a view's or a plugin's wasm.
+
+A record without `secret`, or with one that is not 32 bytes, is refused: a sign-in through
+the browser always hands it over (an account signed in from a KEY FILE has none, and a
+plugin that asks for its key in an app is told `vault-locked`, with the way on). What
+`secret` gives whoever opens the record is more than the signing key and outlives it:
+everything sealed to the account in every app, its apps' sealed data and settings, and its
+wallets could be derived from it; replacing the signing key takes none of that back. clpsi
+overwrites its own copies of the private key and of the secret when it is done with the
+record, and the sign-in and the vault process set their core-file limit to 0 before they hold
+any of it.
 
 `expires` should be a few minutes ahead. It limits how long a sealed record that was made but
 not delivered (a tab left open, a text copied and not pasted) can still sign a terminal in: a
@@ -1095,8 +1112,8 @@ POST or the paste, is the one; the other then reaches nobody.
 
 **Afterwards.** The one-time key is gone with the screen. Taking the terminal's SIGNING back
 is replacing the account's active key in the browser; the terminal then says "this account's
-key was replaced; sign in again". What it was given to READ with (the roots) is not taken back
-by that: see `APP-KEYS-DESIGN.md`, "Open, for the owner", revocation.
+key was replaced; sign in again". What it was given besides (the vault secret) is not taken back
+by that: the terminal forgets it when the account is signed out there or its vault stops; see `APP-KEYS-DESIGN.md`, "Open, for the owner", revocation.
 
 **Conformance and the test vector.** The suite is one RFC 9180 prints test vectors for
 (Appendix A.3.1, "DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-128-GCM", base mode). clpsi's
@@ -1121,17 +1138,14 @@ account alice
 code G5WA-4WR3-7J6H
 info 7073696261736520636c692d6c6f67696e207632000102030405060708090a0b0c0d0e0f
 ephemeral private key             2222222222222222222222222222222222222222222222222222222222222222
-plaintext {"v":2,"chain":"c0ffee","account":"alice","keyType":"secp256k1","privateKey":"KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn","expires":2000000000,"roots":{"enc":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sig":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","master":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}}
-b    BNZak5d8qj0bCBhS_1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc_3bZ1XwW9UHw8Uz_OnJEoWPqnaQTXqg
+plaintext {"v":3,"chain":"c0ffee","account":"alice","keyType":"secp256k1","privateKey":"KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn","expires":2000000000,"secret":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}
+b    BNZak5d8qj0bCBhS_1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc_3bZ1XwW9UHw8Uz_OnJEoWPqnaQTXug
      pKHUUuJWcr9SCLWWnnbeaATswKtqfvrl7_zjpiHAYU6kt8zTFsR69aDr4CFpMW8zOhSW4SctNDO9ddmjG5-2H8kl2kgzlX1e
      is_Xdb85oBnKA8fd4IrmHfaDMqEriujVKjyktK0vZ3tcYpr1RE4-YhXn6CPr4o_cH4a7CUEbGgm562GRYJOU1B-1WGHNL94o
-     96CcYR2xt8bOCDCLkV-U7Xt-QXSG7NP2dP4oZAlpEFOLiLVOqrZprO4j-P9ZLuODu5furm2LT2_QRr25xtDz9X5wjouBXEXB
-     RM6dRqke4exmhTz6ltQN7anaKOnJWczVUAZT0Wbhb03m-zwTK9hugKl7yU-8gajpU00Lq4At3qKJAHeiWViyn78CzAF0zvi1
-     RLvw72-BvRkovB1rQ8rAJlFPzFwNUVGR3-IEPprdLfL9E9qCVEbNiyPyutFJ2GX54ojeTydLvbAtaZ9cmhR7xqDM-TRIc4sH
-     AnnFZgi69UhNcyhtM06U-vJ6hEZNMflIDhbFen4PgcL136E83ZrL48Hi3gLg9GaAM7Lwx649m0dnQHSExbYB9G7uwUHZWF8n
-     W7iFNyFc5wvaZDnX-hvHQpRNMpq9tN4WmRwOE9Xs8FPhe0QJu38j4KgdEFFrTP6lU0RXGEIDbxsE_eIL2oQH1_zvTkzJZvdc
-     jXXs9d1dE4apDolJwdl0bKVT
+     96CcYBe9sdCYEHGLkFWTqyU4RHGD6dbzcfstYQxsFVaOjbBLr7Nsqesm_fpcK-aGvpLrq2iOSmrVQ7i8w9X28Ht1i46EWUDE
+     QcuYQ-oCX5rvd_KIw2GBX_wMjrSK7A
      (one line; `sealed` in the file is the same bytes in hex; the ephemeral key is random in use)
+
 ```
 
 **Tools for the page's tests.**

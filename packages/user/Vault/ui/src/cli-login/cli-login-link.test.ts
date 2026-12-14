@@ -28,17 +28,13 @@ const VECTOR = {
     ephemeralPrivateKey:
         "2222222222222222222222222222222222222222222222222222222222222222",
     plaintext:
-        '{"v":2,"chain":"c0ffee","account":"alice","keyType":"secp256k1","privateKey":"KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn","expires":2000000000,"roots":{"enc":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sig":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","master":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}}',
+        '{"v":3,"chain":"c0ffee","account":"alice","keyType":"secp256k1","privateKey":"KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn","expires":2000000000,"secret":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}',
     b:
-        "BNZak5d8qj0bCBhS_1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc_3bZ1XwW9UHw8Uz_OnJEoWPqnaQTXqg" +
+        "BNZak5d8qj0bCBhS_1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc_3bZ1XwW9UHw8Uz_OnJEoWPqnaQTXug" +
         "pKHUUuJWcr9SCLWWnnbeaATswKtqfvrl7_zjpiHAYU6kt8zTFsR69aDr4CFpMW8zOhSW4SctNDO9ddmjG5-2H8kl2kgzlX1e" +
         "is_Xdb85oBnKA8fd4IrmHfaDMqEriujVKjyktK0vZ3tcYpr1RE4-YhXn6CPr4o_cH4a7CUEbGgm562GRYJOU1B-1WGHNL94o" +
-        "96CcYR2xt8bOCDCLkV-U7Xt-QXSG7NP2dP4oZAlpEFOLiLVOqrZprO4j-P9ZLuODu5furm2LT2_QRr25xtDz9X5wjouBXEXB" +
-        "RM6dRqke4exmhTz6ltQN7anaKOnJWczVUAZT0Wbhb03m-zwTK9hugKl7yU-8gajpU00Lq4At3qKJAHeiWViyn78CzAF0zvi1" +
-        "RLvw72-BvRkovB1rQ8rAJlFPzFwNUVGR3-IEPprdLfL9E9qCVEbNiyPyutFJ2GX54ojeTydLvbAtaZ9cmhR7xqDM-TRIc4sH" +
-        "AnnFZgi69UhNcyhtM06U-vJ6hEZNMflIDhbFen4PgcL136E83ZrL48Hi3gLg9GaAM7Lwx649m0dnQHSExbYB9G7uwUHZWF8n" +
-        "W7iFNyFc5wvaZDnX-hvHQpRNMpq9tN4WmRwOE9Xs8FPhe0QJu38j4KgdEFFrTP6lU0RXGEIDbxsE_eIL2oQH1_zvTkzJZvdc" +
-        "jXXs9d1dE4apDolJwdl0bKVT",
+        "96CcYBe9sdCYEHGLkFWTqyU4RHGD6dbzcfstYQxsFVaOjbBLr7Nsqesm_fpcK-aGvpLrq2iOSmrVQ7i8w9X28Ht1i46EWUDE" +
+        "QcuYQ-oCX5rvd_KIw2GBX_wMjrSK7A",
 };
 
 /** The vector's record, as the page makes it. */
@@ -47,12 +43,12 @@ const HAND_OFF: HandOff = {
     account: VECTOR.account,
     privateKey: "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn",
     expires: 2000000000,
-    roots: { enc: "aa".repeat(64), sig: "bb".repeat(64), master: "cc".repeat(32) },
+    secret: "dd".repeat(32),
 };
 
 const fragment = (over: Record<string, string | undefined> = {}) => {
     const members: Record<string, string | undefined> = {
-        v: "2",
+        v: "3",
         k: VECTOR.k,
         p: String(VECTOR.port),
         n: VECTOR.n,
@@ -144,8 +140,8 @@ describe("a terminal's link", () => {
         const refused = async (text: string) => expect(await parseLink(text)).toBeUndefined();
         await refused("");
         await refused("#");
-        await refused(fragment({ v: "1" }));
-        await refused(fragment({ v: "3" }));
+        await refused(fragment({ v: "2" }));
+        await refused(fragment({ v: "4" }));
         await refused(fragment({ v: undefined }));
         await refused(fragment({ k: undefined }));
         await refused(fragment({ n: undefined }));
@@ -177,8 +173,8 @@ describe("a terminal's link", () => {
 
     // Catches: a link of another version shown as "not a terminal's link", with no word of which side is old.
     it("says which version a link of another version is of", () => {
-        expect(otherVersion(fragment({ v: "1" }))).toBe("1");
-        expect(otherVersion(fragment({ v: "3" }))).toBe("3");
+        expect(otherVersion(fragment({ v: "2" }))).toBe("2");
+        expect(otherVersion(fragment({ v: "4" }))).toBe("4");
         expect(otherVersion(fragment())).toBeUndefined();
         expect(otherVersion("#k=x")).toBeUndefined();
         expect(otherVersion("#v=<b>")).toBeUndefined();
