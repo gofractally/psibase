@@ -160,12 +160,6 @@ impl tables::Motion {
     }
 }
 
-/// Union Vote in the app store: its name, the line about it and its
-/// category, the ones of the site's `profile.json`.
-pub const STORE_NAME: &str = "Union Vote";
-pub const STORE_LINE: &str = "Members hold votes; the account acts by a motion that passed.";
-pub const STORE_CATEGORY: &str = "tools";
-
 /// What the registry's menu shows of an account for a person: the
 /// registry's own type, the answer of `roleInfo`.
 pub use roles::RoleInfo;
@@ -830,28 +824,6 @@ pub mod service {
             waiting,
             ready,
         }
-    }
-
-    /// Lists Union Vote in the app store, or brings its listing up to
-    /// date: the listing is the site this account has now (its
-    /// `profile.json` and `appstore/`). Sent as the package is
-    /// installed; anybody may send it again, it says only what is
-    /// installed. Answers whether it listed: not while the account has
-    /// no site (a boot stores the sites after every package's install
-    /// actions, and sends this once more after).
-    #[action]
-    fn listInStore() -> bool {
-        let site = r_ipfs::Wrapper::call().resolve(SERVICE, "site".to_string(), String::new());
-        if !site.is_some_and(|found| found.kind == "folder") {
-            return false;
-        }
-        appstore::Wrapper::call().list(
-            "/site".to_string(),
-            STORE_NAME.to_string(),
-            STORE_LINE.to_string(),
-            STORE_CATEGORY.to_string(),
-        );
-        true
     }
 }
 
