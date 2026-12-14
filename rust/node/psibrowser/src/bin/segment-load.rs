@@ -19,16 +19,27 @@
 //!   loses what was hot in it soon and what was cold in it slowly, which is
 //!   what a compaction rule has to tell apart. With `--reads` each batch
 //!   also reads that many keys, picked the same way, so that a read cache
-//!   has something to sample.
+//!   has something to sample. With `--cycle <write>:<quiet>` the threads
+//!   write for the first of those seconds and are still for the second,
+//!   again and again: a burst and then nothing.
+//!
+//! A value that with the end of its key is at most 128 bytes is kept in the
+//! leaf page beside other keys' (the engine's `max_inline_entry`), so that
+//! hot and cold bytes share pages and a page with one hot key in it is
+//! written again whole; a larger value is an object of its own. The default
+//! value is of the second kind.
 //!
 //! The phases' times are printed as `name start end` (Unix milliseconds),
 //! as the chain driver writes them, so that a recording can be cut by them
 //! (`segment-sim --from-ms --to-ms`).
 //!
 //! The store is made new in `<dir>`, which must not exist, and is removed
-//! at the end unless `--keep` is given. The run ends early if the store
-//! grows past `--max-store-gb`: with the compactor left only the wholly
-//! freed segments a store grows by all that is written.
+//! at the end, also when the run failed, unless `--keep` is given. The
+//! recording must not exist either, nor lie in `<dir>`. The run ends early
+//! if the store grows past `--max-store-gb`: with the compactor left only
+//! the wholly freed segments a store grows by all that is written. A writer
+//! that fails stops the others, and a recording that could not be written
+//! is a failed run.
 
 #[path = "../trace.rs"]
 mod trace;
@@ -43,14 +54,18 @@ Usage: segment-load <dir> <recording> [options]
 
   <dir>            where the store is made (must not exist; removed at the end)
   <recording>      the file the segments are recorded to, four times a second
+                   (must not exist, nor <recording>.sessions; not inside <dir>)
 
   --seconds <s>        how long the keys are written again (default 60)
   --keys <n>           keys of each thread (default 1000000)
-  --value <bytes>      the size of a value (default 200)
+  --value <bytes>      the size of a value (default 200; with the end of its key
+                       at most 128, it is kept in the leaf page beside others)
   --threads <n>        writer threads, each with its own root (default 1, at most 8)
   --batch <n>          upserts to a commit (default 1000)
-  --rate <n>           upserts a second of each thread in the update; 0: as fast as
-                       they go (default 20000)
+  --rate <n>           upserts a second of each thread in the update, while it
+                       writes; 0: as fast as they go (default 20000)
+  --cycle <w>:<q>      in the update, write for w seconds, then be still for q, and
+                       again (default: write all the time)
   --hot <part>:<share> this part of the keys takes this share of the writes and of
                        the reads (default 0.1:0.9; 1:1 is every key alike)
   --reads <n>          keys read in each batch of the update (default 0)
@@ -72,6 +87,8 @@ struct Options {
     threads: u64,
     batch: u64,
     rate: f64,
+    /// Seconds of writing and of stillness, in turn.
+    cycle: Option<(f64, f64)>,
     hot_part: f64,
     hot_share: f64,
     reads: u64,
@@ -91,6 +108,7 @@ fn options(args: impl Iterator<Item = String>) -> Result<Option<Options>, String
         threads: 1,
         batch: 1000,
         rate: 20_000.0,
+        cycle: None,
         hot_part: 0.1,
         hot_share: 0.9,
         reads: 0,
@@ -118,6 +136,16 @@ fn options(args: impl Iterator<Item = String>) -> Result<Option<Options>, String
             "--batch" => o.batch = number(&arg, value(&arg)?)?,
             "--rate" => o.rate = number(&arg, value(&arg)?)?,
             "--reads" => o.reads = number(&arg, value(&arg)?)?,
+            "--cycle" => {
+                let text = value(&arg)?;
+                let (write, quiet) = text
+                    .split_once(':')
+                    .ok_or("--cycle: <write>:<quiet>, as 30:120")?;
+                o.cycle = Some((
+                    number(&arg, write.to_string())?,
+                    number(&arg, quiet.to_string())?,
+                ));
+            }
             "--hot" => {
                 let text = value(&arg)?;
                 let (part, share) = text
@@ -143,14 +171,20 @@ fn options(args: impl Iterator<Item = String>) -> Result<Option<Options>, String
     (o.dir, o.recording) = (PathBuf::from(dir), PathBuf::from(recording));
     let within = |ok: bool, what: &str| if ok { Ok(()) } else { Err(what.to_string()) };
     within(
-        o.seconds.is_finite() && o.seconds >= 0.0,
-        "--seconds: 0 or more",
+        (0.0..=1e9).contains(&o.seconds),
+        "--seconds: 0 to 1000000000",
     )?;
     within(o.keys >= 1, "--keys: at least 1")?;
     within(o.value <= 1 << 20, "--value: at most 1048576")?;
     within((1..=8).contains(&o.threads), "--threads: 1 to 8")?;
     within(o.batch >= 1, "--batch: at least 1")?;
     within(o.rate.is_finite() && o.rate >= 0.0, "--rate: 0 or more")?;
+    within(
+        o.cycle.is_none_or(|(write, quiet)| {
+            (0.001..=1e9).contains(&write) && (0.0..=1e9).contains(&quiet)
+        }),
+        "--cycle: seconds of writing (over 0) and of stillness (0 or more)",
+    )?;
     within(
         o.hot_part > 0.0 && o.hot_part <= 1.0 && (0.0..=1.0).contains(&o.hot_share),
         "--hot: a part over 0 and to 1, a share from 0 to 1",
@@ -206,10 +240,82 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Of `elapsed` seconds of a phase, those in which the threads write: all
+/// of them, or with a cycle the first `write` seconds of every `write +
+/// quiet`.
+fn writing_seconds(elapsed: f64, cycle: Option<(f64, f64)>) -> f64 {
+    match cycle {
+        None => elapsed,
+        Some((write, quiet)) => {
+            let whole = (elapsed / (write + quiet)).floor();
+            whole * write + (elapsed - whole * (write + quiet)).min(write)
+        }
+    }
+}
+
+/// How long a thread that has made `upserts` at `rate` a second of writing
+/// is to wait, `elapsed` seconds into the phase, before its next batch: not
+/// at all, or until it is in a second of writing and its upserts so far are
+/// no more than the rate allows. (As seconds from now; with a cycle it is
+/// asked again after waiting, a still time may lie in between.)
+fn wait_for(upserts: u64, rate: f64, elapsed: f64, cycle: Option<(f64, f64)>) -> f64 {
+    let still = match cycle {
+        Some((write, quiet)) => {
+            let at = elapsed % (write + quiet);
+            if at >= write {
+                write + quiet - at
+            } else {
+                0.0
+            }
+        }
+        None => 0.0,
+    };
+    let ahead = if rate > 0.0 {
+        upserts as f64 / rate - writing_seconds(elapsed, cycle)
+    } else {
+        0.0
+    };
+    still.max(ahead).max(0.0)
+}
+
+/// The places as the system would open them, without their having to
+/// exist.
+fn absolute(path: &std::path::Path) -> std::io::Result<PathBuf> {
+    std::path::absolute(path)
+}
+
 fn run(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
     if o.dir.exists() {
         return Err(format!("{}: is there already", o.dir.display()).into());
     }
+    // The recorder makes its files anew, and the store's directory is
+    // removed at the end: neither may take anything that is there.
+    for file in [o.recording.clone(), trace::sessions_path(&o.recording)] {
+        if file.exists() {
+            return Err(format!("{}: is there already", file.display()).into());
+        }
+    }
+    if absolute(&o.recording)?.starts_with(absolute(&o.dir)?) {
+        return Err(format!(
+            "{}: inside the store's directory, which is removed at the end",
+            o.recording.display()
+        )
+        .into());
+    }
+    // (the directory was not there: whatever is in it now is this run's)
+    let outcome = load(o);
+    if !o.keep {
+        match std::fs::remove_dir_all(&o.dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound && outcome.is_ok() => {
+                return Err(e.into())
+            }
+            _ => {}
+        }
+    }
+    outcome
+}
+
+fn load(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
     let mut config = big::Config::default();
     config.set_sync_mode(SyncMode::None);
     let db = big::Database::open(&o.dir, OpenMode::CreateOnly, &config)?;
@@ -239,10 +345,16 @@ fn run(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
         o.hot_share * 100.0,
         o.value,
         o.batch,
-        if o.rate > 0.0 {
-            format!("{} upserts a second each in the update", o.rate)
-        } else {
-            "unpaced".to_string()
+        match (o.rate > 0.0, o.cycle) {
+            (true, None) => format!("{} upserts a second each in the update", o.rate),
+            (true, Some((write, quiet))) => format!(
+                "{} upserts a second each in the update while writing ({write} s of writing, \
+                 then {quiet} s still)",
+                o.rate
+            ),
+            (false, None) => "unpaced".to_string(),
+            (false, Some((write, quiet))) =>
+                format!("unpaced, {write} s of writing, then {quiet} s still"),
         }
     );
     let too_large = AtomicBool::new(false);
@@ -254,13 +366,29 @@ fn run(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
             for thread in 0..o.threads {
                 let (db, stop, done, read) = (&db, &stop, &done, &read);
                 writers.push(scope.spawn(move || -> Result<(), String> {
-                    let fail = |e: psitri::Error| e.to_string();
+                    // (a writer that fails stops the others: a recording of
+                    // fewer threads than were asked for is not this run's)
+                    let fail = |e: psitri::Error| {
+                        stop.store(true, Relaxed);
+                        e.to_string()
+                    };
                     let session = db.start_write_session().map_err(fail)?;
                     let mut draw = Draw(0x9E37_79B9_7F4A_7C15 ^ (thread + 1));
                     let mut value = vec![0u8; o.value];
-                    let (mut next, mut written, mut batches) = (0u64, 0u64, 0u64);
+                    let (mut next, mut written, mut upserts) = (0u64, 0u64, 0u64);
                     let begun = Instant::now();
                     while !stop.load(Relaxed) && (phase == "update" || next < o.keys) {
+                        if phase == "update" {
+                            // The pace is of the whole phase, not of the
+                            // last batch; and the wait is in short pieces,
+                            // so that the end of the run is not slept past.
+                            let wait =
+                                wait_for(upserts, o.rate, begun.elapsed().as_secs_f64(), o.cycle);
+                            if wait > 0.0 {
+                                std::thread::sleep(Duration::from_secs_f64(wait.min(0.05)));
+                                continue;
+                            }
+                        }
                         let mut tx = session.start_transaction(thread as u32).map_err(fail)?;
                         for _ in 0..o.batch {
                             let index = if phase == "insert" {
@@ -287,18 +415,9 @@ fn run(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
                             read.fetch_add(o.reads, Relaxed);
                         }
                         tx.commit().map_err(fail)?;
-                        done.fetch_add(o.batch.min(written), Relaxed);
+                        done.fetch_add(written, Relaxed);
+                        upserts += written;
                         written = 0;
-                        if phase == "update" && o.rate > 0.0 {
-                            // The pace is of the whole phase, not of the
-                            // last batch: when the next one is due to begin.
-                            batches += 1;
-                            let due = begun
-                                + Duration::from_secs_f64(batches as f64 * o.batch as f64 / o.rate);
-                            if let Some(wait) = due.checked_duration_since(Instant::now()) {
-                                std::thread::sleep(wait.min(Duration::from_secs(1)));
-                            }
-                        }
                     }
                     Ok(())
                 }));
@@ -342,12 +461,13 @@ fn run(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
             break;
         }
     }
-    // The recorder ends when the store is gone.
+    // The recorder ends when the store is gone; a recording it could not
+    // write is no recording of this run.
     drop(db);
-    recorder.join().map_err(|_| "the recorder panicked")?;
-    if !o.keep {
-        std::fs::remove_dir_all(&o.dir)?;
-    }
+    recorder
+        .join()
+        .map_err(|_| "the recorder panicked")?
+        .map_err(|e| format!("{}: {e}", o.recording.display()))?;
     Ok(())
 }
 
@@ -424,10 +544,112 @@ mod tests {
             &["a", "b", "--hot", "0.5"],
             &["a", "b", "--keys", "0"],
             &["a", "b", "--seconds"],
+            &["a", "b", "--seconds", "1e19"],
+            &["a", "b", "--seconds", "nan"],
+            &["a", "b", "--cycle", "30"],
+            &["a", "b", "--cycle", "0:30"],
             &["a", "b", "--nothing"],
         ] {
             assert!(parsed(bad).is_err(), "{bad:?}");
         }
+        let o = parsed(&["a", "b", "--cycle", "30:120"]).unwrap().unwrap();
+        assert_eq!(o.cycle, Some((30.0, 120.0)));
+    }
+
+    #[test]
+    fn the_pace_is_kept_whatever_the_batch() {
+        // 100 upserts a second and batches of 1000: after the first batch
+        // the next is due ten seconds into the phase, not one.
+        assert_eq!(wait_for(0, 100.0, 0.0, None), 0.0);
+        assert_eq!(wait_for(1000, 100.0, 0.5, None), 9.5);
+        assert_eq!(wait_for(1000, 100.0, 10.0, None), 0.0);
+        assert_eq!(wait_for(1000, 100.0, 12.0, None), 0.0);
+        // Unpaced: never.
+        assert_eq!(wait_for(1 << 40, 0.0, 1.0, None), 0.0);
+        // Thirty seconds of writing, then two minutes still.
+        let cycle = Some((30.0, 120.0));
+        assert_eq!(writing_seconds(10.0, cycle), 10.0);
+        assert_eq!(writing_seconds(30.0, cycle), 30.0);
+        assert_eq!(writing_seconds(100.0, cycle), 30.0);
+        assert_eq!(writing_seconds(160.0, cycle), 40.0);
+        assert_eq!(writing_seconds(310.0, cycle), 70.0);
+        assert_eq!(writing_seconds(7.0, None), 7.0);
+        // In the still time a thread waits for its end, whatever its pace;
+        assert_eq!(wait_for(0, 100.0, 40.0, cycle), 110.0);
+        assert_eq!(wait_for(0, 0.0, 149.0, cycle), 1.0);
+        // while writing, for its pace: 2000 upserts are 20 s of writing.
+        assert_eq!(wait_for(2000, 100.0, 5.0, cycle), 15.0);
+        assert_eq!(wait_for(2000, 100.0, 25.0, cycle), 0.0);
+        // (4000 are 40 s of writing: the ten that are left of them come
+        // after the still time, which the next asking finds)
+        assert_eq!(wait_for(4000, 100.0, 25.0, cycle), 15.0);
+        assert_eq!(wait_for(4000, 100.0, 40.0, cycle), 110.0);
+        assert_eq!(wait_for(4000, 100.0, 150.0, cycle), 10.0);
+    }
+
+    #[test]
+    fn a_run_takes_nothing_that_is_there() {
+        let base = std::env::temp_dir().join(format!("segment-load-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let o = |dir: &str, recording: &str| {
+            let mut o = parsed(&[
+                "a",
+                "b",
+                "--keys",
+                "2000",
+                "--seconds",
+                "0.5",
+                "--rate",
+                "4000",
+            ])
+            .unwrap()
+            .unwrap();
+            (o.dir, o.recording) = (base.join(dir), base.join(recording));
+            o
+        };
+        let refused = |o: &Options| run(o).err().expect("refused").to_string();
+        // A recording that is there is not written over, nor its sessions.
+        std::fs::write(base.join("old"), b"a recording").unwrap();
+        assert!(refused(&o("store", "old")).ends_with("old: is there already"));
+        std::fs::write(base.join("new.sessions"), b"its sessions").unwrap();
+        assert!(refused(&o("store", "new")).ends_with("new.sessions: is there already"));
+        assert_eq!(std::fs::read(base.join("old")).unwrap(), b"a recording");
+        // One inside the store's directory would be removed with it.
+        assert!(refused(&o("store", "store/r")).contains("inside the store's directory"));
+        assert!(
+            refused(&o("store", "store/../store/sub/r")).contains("inside the store's directory")
+        );
+        // A directory that is there is not a new store's.
+        std::fs::create_dir(base.join("there")).unwrap();
+        assert!(refused(&o("there", "r")).ends_with("there: is there already"));
+        assert!(!base.join("store").exists() && !base.join("r").exists());
+        // A recording that cannot be made: the run fails, and the store it
+        // had made by then is removed.
+        let failed = refused(&o("store", "no-such-directory/r"));
+        assert!(
+            !failed.is_empty() && !base.join("store").exists(),
+            "{failed}"
+        );
+        // A run: the store is gone at the end, the recording and the
+        // sessions' file are there, and it took about its half second.
+        let begun = Instant::now();
+        run(&o("store", "r")).unwrap();
+        assert!(begun.elapsed() < Duration::from_secs(20));
+        assert!(!base.join("store").exists());
+        assert!(std::fs::metadata(base.join("r")).unwrap().len() > 100);
+        let sessions = std::fs::read_to_string(base.join("r.sessions")).unwrap();
+        assert!(sessions.starts_with(trace::SESSIONS_HEADER), "{sessions}");
+        assert!(
+            sessions.lines().any(|line| line.contains(" write ")),
+            "{sessions}"
+        );
+        // With --keep the store stays.
+        let mut kept = o("kept", "k");
+        kept.keep = true;
+        run(&kept).unwrap();
+        assert!(base.join("kept").is_dir());
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

@@ -616,10 +616,12 @@ const SESSION_NUMBERS: usize = 64;
 /// (the node stopped), on a thread of its own. A frame is one passive read
 /// of the store's header and of the sessions' counters; nothing is asked of
 /// the node. The sessions' own counters go beside it ([`sessions_path`]).
+/// Both files are made anew. The thread ends with an error if it could not
+/// write (a full disk): the recording then stops short of the store's end.
 pub fn record(
     reader: psinode_storage::HealthReader,
     path: &std::path::Path,
-) -> io::Result<std::thread::JoinHandle<()>> {
+) -> io::Result<std::thread::JoinHandle<io::Result<()>>> {
     use std::io::Write as _;
     use std::time::{Instant, SystemTime, UNIX_EPOCH};
     let now_ms = || {
@@ -640,7 +642,7 @@ pub fn record(
     let mut writer = Writer::new(io::BufWriter::new(file), header)?;
     std::thread::Builder::new()
         .name("psibrowser-segment-recorder".to_string())
-        .spawn(move || {
+        .spawn(move || -> io::Result<()> {
             let mut meta: Vec<psinode_storage::SegmentHealth> = Vec::new();
             let mut segments: Vec<Segment> = Vec::new();
             let mut reads: Vec<f64> = Vec::new();
@@ -665,12 +667,7 @@ pub fn record(
                 reads.resize(read, 0.0);
                 reader.segment_reads(&mut reads);
                 let time_ms = now_ms();
-                if writer
-                    .frame(store_of(&health, time_ms), &segments, &reads)
-                    .is_err()
-                {
-                    break;
-                }
+                writer.frame(store_of(&health, time_ms), &segments, &reads)?;
                 let read = reader.session_io(&mut rows);
                 lines.clear();
                 session_lines(time_ms, &rows[..read], &mut said, &mut lines);
@@ -683,16 +680,13 @@ pub fn record(
                         health.syncs, health.sync_padding_bytes
                     ));
                 }
-                if sessions.write_all(lines.as_bytes()).is_err() {
-                    break;
-                }
+                sessions.write_all(lines.as_bytes())?;
                 frames += 1;
                 // To the file every second: a recording that is cut off loses
                 // at most that.
-                if frames.is_multiple_of(4)
-                    && (writer.flush().is_err() || sessions.flush().is_err())
-                {
-                    break;
+                if frames.is_multiple_of(4) {
+                    writer.flush()?;
+                    sessions.flush()?;
                 }
                 due += INTERVAL;
                 match due.checked_duration_since(Instant::now()) {
@@ -701,8 +695,8 @@ pub fn record(
                     None => due = Instant::now(),
                 }
             }
-            let _ = writer.flush();
-            let _ = sessions.flush();
+            writer.flush()?;
+            sessions.flush()
         })
 }
 

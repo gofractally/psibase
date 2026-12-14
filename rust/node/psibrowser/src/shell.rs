@@ -232,10 +232,20 @@ fn progress_line(progress: &Progress) -> String {
 /// Starts the recording of the store's segments (trace.rs), and says so.
 fn start_recording(reader: psinode_storage::HealthReader, path: &std::path::Path) {
     match crate::trace::record(reader, path) {
-        Ok(_) => eprintln!(
-            "psibrowser: recording the store's segments to {}",
-            path.display()
-        ),
+        Ok(recorder) => {
+            eprintln!(
+                "psibrowser: recording the store's segments to {}",
+                path.display()
+            );
+            // A recording that could not be written on (a full disk) is said
+            // when it stops, not found short afterwards.
+            let path = path.to_owned();
+            std::thread::spawn(move || {
+                if let Ok(Err(e)) = recorder.join() {
+                    eprintln!("psibrowser: {}: the recording stopped: {e}", path.display());
+                }
+            });
+        }
         Err(e) => eprintln!("psibrowser: {}: {e}", path.display()),
     }
 }
