@@ -810,3 +810,97 @@ const VECTOR_NO_VAULT: &str =
     "11000000110000002b0000002b0000002b0000000001746865206e6f646520686173206e6f207661756c7420796574";
 const VECTOR_REQUEST: &str =
     "1c0000001c00000020000000240000002400000024000000240000002400000073706b69686f7374";
+
+#[test]
+fn the_node_signs_as_an_account_only_after_a_touch() {
+    const ACCOUNT: &str = "node.account.producer";
+    const PARTNER: &str = "node.account.partner";
+    let dir = tempfile::tempdir().unwrap();
+    let mut vault = NodeVault::open(dir.path()).unwrap();
+    assert_eq!(vault.account_key(ACCOUNT).unwrap_err(), NO_VAULT);
+    vault.unlock_with_secret(ALICE, "alice", &U_ALICE).unwrap();
+    vault.ensure_key(SIGNING).unwrap();
+
+    // Made at the first ask, the same after; each its own; none the
+    // block-signing key
+    let account = vault.account_key(ACCOUNT).unwrap();
+    let partner = vault.account_key(PARTNER).unwrap();
+    assert_eq!(vault.account_key(ACCOUNT).unwrap(), account);
+    assert_ne!(account, partner);
+    assert_ne!(account, vault.spki(SIGNING, None).unwrap());
+    for other in [SIGNING, "node.identity", "x-files.host", "node.account."] {
+        assert!(vault.account_key(other).is_err(), "{other}");
+    }
+
+    // One touch, one digest, both signatures
+    let digest = [9u8; 32];
+    let both = format!("{ACCOUNT},{PARTNER}");
+    let alice = touch(&mut vault, ALICE, &U_ALICE);
+    let signatures = vault
+        .sign_as_accounts(&alice.touch(), &both, &digest)
+        .unwrap();
+    assert_eq!(signatures.len(), 128);
+    assert!(verify(&account, &digest, &signatures[..64]));
+    assert!(verify(&partner, &digest, &signatures[64..]));
+    // The touch is used up
+    assert!(vault
+        .sign_as_accounts(&alice.touch(), &both, &digest)
+        .is_err());
+    // Not the block-signing key, with a touch or without; and what is
+    // refused for its name leaves the touch for its proper use
+    let alice = touch(&mut vault, ALICE, &U_ALICE);
+    for labels in [SIGNING.to_string(), format!("{ACCOUNT},{SIGNING}")] {
+        assert!(vault
+            .sign_as_accounts(&alice.touch(), &labels, &digest)
+            .is_err());
+    }
+    // nor a key that was never made
+    let unmade = "node.account.nobody";
+    assert!(vault
+        .sign_as_accounts(&alice.touch(), unmade, &digest)
+        .is_err());
+
+    // x-admin asks; a service cannot, and has no name that reaches them
+    let key = ask(
+        &mut vault,
+        "x-admin",
+        node_method::ACCOUNT_KEY,
+        ACCOUNT,
+        &[],
+    );
+    assert_eq!(key.bytes, account);
+    for (caller, method, name) in [
+        ("x-files", node_method::ACCOUNT_KEY, ACCOUNT),
+        ("x-files", node_method::SIGN_AS_ACCOUNTS, ACCOUNT),
+        ("node", method::SIGN, "account.producer"),
+    ] {
+        let reply = ask(&mut vault, caller, method, name, &digest);
+        assert!(
+            reply.error.is_some() && !verify_any(&account, &digest, &reply.bytes),
+            "{caller} {method}"
+        );
+    }
+    // (x-admin's own `sign` is under x-admin's name: another key)
+    let _ = ask(&mut vault, "x-admin", method::SPKI, "account.producer", &[]);
+    let own = ask(
+        &mut vault,
+        "x-admin",
+        method::SIGN,
+        "account.producer",
+        &digest,
+    );
+    assert!(own.error.is_none() && !verify_any(&account, &digest, &own.bytes));
+    // No touch, no signature
+    let untouched = ask(
+        &mut vault,
+        "x-admin",
+        node_method::SIGN_AS_ACCOUNTS,
+        ACCOUNT,
+        &digest,
+    );
+    assert!(untouched.error.is_some() && untouched.bytes.is_empty());
+}
+
+fn verify_any(spki: &[u8], digest: &[u8], signature: &[u8]) -> bool {
+    signature.len() == 64 && verify(spki, digest, signature)
+}
