@@ -79,9 +79,9 @@ const following = (first) => {
  * posted to it. A document of an origin the dock did not post for is handed nothing by the browser, and its list
  * stays empty: that is how a walk holds that a word never arrived.
  *
- *   - `keys-open` is answered with `keys-ready` and the same word, as "Account & keys" is to answer it (Home's
- *     slot.ts). A supervisor's page from before that does not; this stands in for it.
- *   - LIB_WORD_SHIM=1: every framed page also does what the page library is to do (common-lib dock.ts, on its own
+ *   - LIB_WORD_SHIM=1: `keys-open` is answered with `keys-ready` and the same word, as "Account & keys" answers
+ *     it (Home's slot.ts); a supervisor's page from before that does not, and this stands in for it. And every
+ *     framed page also does what the page library is to do (common-lib dock.ts, on its own
  *     branch): asks for the word as it starts (`ask-word`), and says ONE hello with the first word it is given and
  *     its own path. WITHOUT IT (the default) an app page built against the library of today brings no word back
  *     and STAYS COVERED: the walk is then red at the first real app, for want of the library and nothing else.
@@ -108,7 +108,7 @@ export const dockEars = (context) =>
                 greeted = true;
                 window.parent.postMessage({ dock: 1, type: "hello", word: m.word, path: `${window.location.pathname}${window.location.search}${window.location.hash}` }, e.origin);
             }
-            if (m.type === "keys-open" && !muted()) window.parent.postMessage({ dock: 1, type: "keys-ready", word: m.word }, e.origin);
+            if (shim && m.type === "keys-open" && !muted()) window.parent.postMessage({ dock: 1, type: "keys-ready", word: m.word }, e.origin);
         });
         if (shim) window.parent.postMessage({ dock: 1, type: "ask-word" }, "*");
     }, SHIM);
