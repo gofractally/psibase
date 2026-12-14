@@ -31,7 +31,7 @@
 //!   the request waits in Profiles, the caller is told `needs-user` at
 //!   once, and the question comes up by itself again no sooner than a day
 //!   later. Where the view cannot be presented now, likewise.
-//! - the user's own view: `my_profile`, `set_profile`; what was granted
+//! - the user's own view: `my_profile`, `save`; what was granted
 //!   (`permissions`, a connection), `grant` and `revoke`; what was refused
 //!   (`declined`, `ask_again`); what waits for a
 //!   decision (`requests`, `pending_request`, `answer_request`).
@@ -61,6 +61,13 @@ pub struct Profile {
     /// site (`/avatar/<account>`). EMPTY: it has no picture, and nothing
     /// is to be asked for (the service says which: `avatar(account)`).
     pub avatar: String,
+}
+
+/// The words of the user's own profile, as `save` takes them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Words {
+    pub display_name: String,
+    pub bio: String,
 }
 
 /// A request that waits for the user's decision: an app asked to read
@@ -123,8 +130,18 @@ interface! {
 
         // ---- for this app's own view ----
         fn my_profile() -> Profile;
-        /// One transaction. Its id.
-        fn set_profile(display_name: String, bio: String) -> String;
+        /// WHAT THE USER'S OWN PAGE SAVES, IN ONE TRANSACTION. Its id.
+        /// One press of Save is one call of this, and one call is one
+        /// transaction whatever it changes (an account that acts through
+        /// others' approval then asks them once, not once for each part).
+        /// `profile`: the words, where they changed (the service's
+        /// `setProfile`). `provider`: the user's own preferred provider,
+        /// where it changed (the service's `setProvider`): `http://` or
+        /// `https://`, a host in lower case, an optional port, nothing
+        /// after; at most 128 bytes; EMPTY: none is named any more. Both
+        /// given: both actions, in that order, in the same transaction.
+        /// Neither: a failure, and nothing is sent.
+        fn save(profile: Option<Words>, provider: Option<String>) -> String;
         /// The user's own picture: one transaction (the service's
         /// `uploadAvatar`). Its id. `image` is the picture's bytes written
         /// as base64 (a view has them from a file the user chose; JSON
@@ -139,11 +156,6 @@ interface! {
         /// `Profile` was in use by other apps' plugins, so it is a call of
         /// its own and `Profile` is as it was.)
         fn provider(account: String) -> String;
-        /// The user's own preferred provider: one transaction (the
-        /// service's `setProvider`). Its id. `origin` is `http://` or
-        /// `https://`, a host in lower case, an optional port, nothing
-        /// after; at most 128 bytes. EMPTY: none is named any more.
-        fn set_provider(origin: String) -> String;
         /// The apps that were let read profiles.
         fn permissions(page: Page) -> Connection<Granted>;
         /// Takes an app's permission back: it is asked about again the

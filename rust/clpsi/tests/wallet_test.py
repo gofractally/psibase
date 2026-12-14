@@ -1322,7 +1322,7 @@ def c3b_profiles(alice, bob):
     if SCREENS:
         open(SCREENS, 'w').close()
     # alice says who she is, in the Profiles app's own view.
-    alice.call('profiles', 'set_profile', {'display_name': '', 'bio': ''})
+    alice.call('profiles', 'save', {'profile': {'display_name': '', 'bio': ''}, 'provider': None})
     screen = alice.headless('until:Your_profile until:Account e text:Alice_Liddell Tab text:down_the_rabbit_hole Enter until:Saved dump',
                             app='profiles')
     check('Display name   Alice Liddell' in screen and 'Saved' in screen, 'Profiles has a view of its own: alice sets her display name there')
@@ -2385,7 +2385,7 @@ def c16_block_tags(alice):
     # dropped by its tag and does not put the old name back.
     p = alice.session('profiles')
     for name in ('Alice One', 'Alice Two', 'Alice Three', 'Alice Liddell'):
-        p.call('set_profile', {'display_name': name, 'bio': 'down the rabbit hole'})
+        p.call('save', {'profile': {'display_name': name, 'bio': 'down the rabbit hole'}, 'provider': None})
         got = p.call('my_profile')
         check(got['display_name'] == name, 'set to %s, read at once: %s' % (name, got['display_name']))
         # The mirror goes stale after a minute; forced here by another
@@ -2521,7 +2521,7 @@ def c11_fuel(alice, bob):
     # its own, which the wallet shows.
     dry = made('dry' + tail, False)
     asked = time.time()
-    refused = dry.clpsi('call', 'profiles', 'set_profile', '{"display_name":"Dry","bio":""}', ok=False)
+    refused = dry.clpsi('call', 'profiles', 'save', '{"profile":{"display_name":"Dry","bio":""},"provider":null}', ok=False)
     check(time.time() - asked < 8, 'the refusal is told at once (the push waits for `block`, not `final`): %.1f s' % (time.time() - asked))
     check(refused.returncode != 0 and refused.stderr.strip().startswith('clpsi: out-of-fuel: %s is out of fuel' % dry.name),
           'no fuel and no tokens: out-of-fuel, in words: ' + refused.stderr.strip()[:90])
@@ -2545,7 +2545,7 @@ def c11_fuel(alice, bob):
     d.close()
     # With nobody keeping fuel up ($CLPSI_FUEL_APP empty) dry runs dry
     # within a few transactions...
-    profile = json.dumps({'display_name': 'Dry', 'bio': ''})
+    profile = json.dumps({'profile': {'display_name': 'Dry', 'bio': ''}, 'provider': None})
     env = dry.env
     dry.env = dict(env, CLPSI_FUEL_APP='')
     # Each of these is a process of its own that knows nothing of the one
@@ -2560,7 +2560,7 @@ def c11_fuel(alice, bob):
     # (How many it takes is the network's prices: 0.3 PSI paid for more than a dozen on 2026-12-11.)
     off, went = None, 0
     for _ in range(40):
-        off = dry.clpsi('call', 'profiles', 'set_profile', profile, '--at-least-block', str(last + 1), ok=False)
+        off = dry.clpsi('call', 'profiles', 'save', profile, '--at-least-block', str(last + 1), ok=False)
         if off.returncode != 0:
             break
         last, went = applied_block(off.stderr) or last + 1, went + 1
@@ -2590,7 +2590,7 @@ def c11_fuel(alice, bob):
     _, bought = bob.call_applied('tokens', 'deposit_for', {'token': 1, 'custodian': 'vserver', 'beneficiary': dry.name, 'kind': 31, 'amount': '0.3', 'memo': 'a little more fuel'})
     # ...and with the resource app's plugin asked, the same transaction is
     # applied: the fuel is bought in it, from what dry holds, up to that level.
-    _, applied_in = dry.call_applied('profiles', 'set_profile', {'display_name': 'Dry', 'bio': ''}, at_least=max(last + 1, bought))
+    _, applied_in = dry.call_applied('profiles', 'save', {'profile': {'display_name': 'Dry', 'bio': ''}, 'provider': None}, at_least=max(last + 1, bought))
     got = dry.call('vserver', 'fuel', at_least=applied_in)
     held = dry.call('tokens', 'balances', PAGE, at_least=applied_in)['edges']
     left = float(held[0]['node']['amount']) if held else 0.0
