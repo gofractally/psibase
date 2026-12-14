@@ -454,10 +454,26 @@ export const partOne = async (options = {}) => {
         // (The faults: a chain booted with no block key, which on the Development set was the rule; a key made in the browser.)
         expect(said.includes(`"name":"${W.producer}"`), `the chain's producers: ${said.slice(0, 300)}`);
         expect(said.includes(blockKeyHex), `the producer's key on chain is not the vault's node.block-signing (${blockKeyHex.slice(0, 24)}…): ${said.slice(0, 400)}`);
-        // The producer's account is on a key of the vault's too, and the chain has that key for it
+        // THE PRODUCER'S ACCOUNT IS HELD BY THE NODE: the vault has a key for it that is not the block key
         const account = (view.keys ?? []).find((k) => k.label === "node.account.producer");
         expect(account, `the vault holds no node.account.producer: ${JSON.stringify((view.keys ?? []).map((k) => k.label))}`);
+        // (The fault: the block-signing key made to sign for an account too.)
         expect(account.public.toLowerCase() !== blockKeyHex, "the account's key is the block-signing key");
+        const graphql = async (service, query) => {
+            const reply = await ask(`${service}.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: query });
+            expect(reply.status === 200, `${service}: ${reply.status} ${reply.text.slice(0, 200)}`);
+            return JSON.parse(reply.text).data;
+        };
+        // the producer's account is on auth-delegate (the faults: left open on auth-any; put on auth-sig with a key directly, which could not be handed over without a wait)
+        same((await graphql("accounts", `{ getAccount(accountName: "${W.producer}") { authService } }`)).getAccount?.authService, "auth-delg", "the producer account's auth service");
+        // owned by fndrkey (the fault: owned by root, that is by whoever signs blocks)
+        same((await graphql("auth-delg", `{ owner(account: "${W.producer}") { owner } }`)).owner?.owner, "fndrkey", "the producer account's owner");
+        // and fndrkey is on auth-sig with the vault's key (the faults: a key made in the page; another key of the vault's)
+        same((await graphql("accounts", '{ getAccount(accountName: "fndrkey") { authService } }')).getAccount?.authService, "auth-sig", "fndrkey's auth service");
+        const record = JSON.stringify((await graphql("auth-sig", '{ account(name: "fndrkey") { owner { key } active { key } } }')).account ?? {});
+        const der = Buffer.from(account.public, "hex");
+        const bare = (text) => text.replace(/\\n|[^A-Za-z0-9+/]/g, "").toLowerCase();
+        expect(bare(record).split(bare(der.toString("base64"))).length === 3 || record.toLowerCase().split(account.public.toLowerCase()).length === 3, `fndrkey's owner and active keys are not the vault's node.account.producer: ${record.slice(0, 400)}`);
         // The node's config file holds no key
         const config = fs.existsSync(path.join(chainDir, "config")) ? fs.readFileSync(path.join(chainDir, "config"), "utf8") : "";
         expect(!/^\s*key\s*=/m.test(config), "the node's config file has a key in it");
