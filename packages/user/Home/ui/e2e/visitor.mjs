@@ -406,4 +406,80 @@ await step(p, `SIGNED OUT, A VISITOR AGAIN at the store's page of an app; SIGNED
     return `back at ${new URL(page.url()).pathname}; the page was told ${JSON.stringify(said[0])}; it now offers "${(await after.locator('[data-testid="app-actions"]').innerText()).replace(/\s+/g, " ").slice(0, 60)}"`;
 });
 
+await step(p, `ON A SLOW LINE, ${A} IS NOT TAKEN FOR A VISITOR: while the network has not yet said who is signed in, the dock says of nobody that they are one (no welcome, no "Sign in", the account control empty and taking no press, and the tab stays); when the answer comes it is ${A}'s menu`, async () => {
+    // (The network's answer to "who is signed in", held back for a while: a line of a few seconds.)
+    let release;
+    const held = new Promise((go) => (release = go));
+    const hold = async (route) => {
+        await held;
+        await route.continue();
+    };
+    await p.context.route(/\/common\/whoami/, hold);
+    try {
+        await page.goto(`${HOME}/`);
+        await page.waitForFunction(() => window.__home !== undefined, null, { timeout: T });
+        await page.waitForTimeout(1500);
+        const seen = () =>
+            page.evaluate(() => ({
+                account: window.__home.account === undefined ? "not known" : window.__home.account,
+                label: document.getElementById("me").textContent,
+                takesPress: !document.getElementById("me").disabled,
+                welcome: !document.getElementById("welcome").hidden,
+                signIn: [...document.querySelectorAll('[data-do="sign-in"]')].filter((b) => b.offsetParent).length,
+            }));
+        const early = await seen();
+        check(early.account === "not known", `before the answer the dock says the account is ${JSON.stringify(early.account)}`);
+        check(!early.welcome && early.signIn === 0, `before the answer the visitor's welcome is shown: ${JSON.stringify(early)}`);
+        check(early.label === "" && !early.takesPress, `before the answer the account control is ${JSON.stringify(early)}`);
+        // A press that comes early (as a script's does, which waits for nothing): no round to the sign-in page.
+        await page.evaluate(() => document.getElementById("me").click());
+        await page.waitForTimeout(700);
+        check(new URL(page.url()).host === `home.${root}`, `an early press on the account control took the tab to ${page.url().slice(0, 100)}`);
+        release();
+        await page.waitForFunction((a) => window.__home.account === a, A, { timeout: T });
+        const late = await seen();
+        check(late.label.includes(A) && late.takesPress && !late.welcome, `after the answer: ${JSON.stringify(late)}`);
+        return `before: ${JSON.stringify(early)}; after: "${late.label.replace(/\s+/g, " ").trim()}"`;
+    } finally {
+        release();
+        await p.context.unroute(/\/common\/whoami/, hold);
+    }
+});
+
+await step(p, `THE NETWORK DOES NOT ANSWER WHO IS SIGNED IN: the dock concludes nothing (${A} is not taken for a visitor: no welcome, no "Sign in"), after a few seconds its own page says one line that it cannot reach the network and is trying again, and when the network answers again the line goes and it is ${A}'s menu`, async () => {
+    let down = true;
+    let asked = 0;
+    const cut = async (route) => {
+        asked++;
+        if (down) return route.abort("connectionrefused");
+        await route.continue();
+    };
+    await p.context.route(/\/common\/whoami/, cut);
+    try {
+        await page.goto(`${HOME}/`);
+        const line = page.locator("#unreached");
+        await line.waitFor({ state: "visible", timeout: 12000 });
+        const words = (await line.innerText()).trim();
+        check(/^Can't reach .+\. Trying again…$/.test(words), `the dock's line is "${words}"`);
+        const while_ = await page.evaluate(() => ({
+            account: window.__home.account === undefined ? "not known" : window.__home.account,
+            welcome: !document.getElementById("welcome").hidden,
+            signIn: [...document.querySelectorAll('[data-do="sign-in"]')].filter((b) => b.offsetParent).length,
+            takesPress: !document.getElementById("me").disabled,
+        }));
+        check(while_.account === "not known" && !while_.welcome && while_.signIn === 0 && !while_.takesPress, `with no answer the dock has ${JSON.stringify(while_)}`);
+        check(new URL(page.url()).host === `home.${root}`, `with no answer the tab went to ${page.url().slice(0, 100)}`);
+        const before = asked;
+        check(before >= 2, `the network was asked ${before} time(s) while it did not answer`);
+        down = false;
+        await page.waitForFunction((a) => window.__home.account === a, A, { timeout: T });
+        check(await line.isHidden(), "the network answered, and the dock still says it cannot reach it");
+        check((await page.locator("#me").innerText()).includes(A), "the network answered, and the account control is not the account's");
+        return `"${words}"; asked ${before} times unanswered, then answered`;
+    } finally {
+        down = false;
+        await p.context.unroute(/\/common\/whoami/, cut);
+    }
+});
+
 await done();

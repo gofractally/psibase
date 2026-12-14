@@ -47,7 +47,8 @@
 // the other, and then that landing page.
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
-import { type Carried, accountControl, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore } from "./arrive";
+import { askUntilAnswered, unreachedWords } from "./reach";
+import { type Carried, accountControl, knownWho, welcomeShown, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore } from "./arrive";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { mayAskApps, throughHome } from "./asks";
 import { introLink } from "./intro-link";
@@ -102,6 +103,8 @@ const save = () => {
 
 /** Who is signed in to the dock: every frame is this account's. The node's word (this host's session). */
 let who: string | null = null;
+/** Whether the network has answered who is signed in (arrive.ts `knownWho`): until then `who` says nothing. */
+let answered = false;
 /**
  * Who the supervisor's frame says the dock is entered as ON THIS DEVICE ("": nobody; undefined: it has not said
  * since the dock started as `who`). It is what every app's page here acts through (carry.ts, top).
@@ -769,7 +772,8 @@ const draw = () => {
     $("desktop").hidden = !!active || !who || apart !== undefined || (!!pending && appsRead && !dockRead && dockTries === 0);
     $("tiles").hidden = !!stray;
     // (A visitor with an app in front: the app's place, not the welcome.)
-    $("welcome").hidden = !!who || !!active;
+    // (And only for somebody KNOWN to be a visitor: not while who is signed in is still being asked.)
+    $("welcome").hidden = !welcomeShown(knownWho(answered, who), !!active);
     drawCarried();
 
     const known = active ? appOf(active) : undefined;
@@ -1658,11 +1662,13 @@ const drawTop = () => {
         intro.replaceChildren(el("span", { class: "dot", "aria-hidden": "true" }), el("b", {}, String(count)));
     }
 
-    const me = $("me");
+    const me = $<HTMLButtonElement>("me");
     me.setAttribute("aria-expanded", String(panel === "me"));
     // NOBODY IS SIGNED IN: this place is THE CALL TO SIGN UP OR SIGN IN, and not a menu (arrive.ts `accountControl`).
-    const call = accountControl(who);
-    if (call.is === "call" || !who) {
+    const call = accountControl(knownWho(answered, who));
+    // (Not known yet who is there: no call and no menu, and no press is taken.)
+    me.disabled = call.is === "wait";
+    if (call.is !== "menu" || !who) {
         me.dataset.notice = "";
         me.dataset.call = "1";
         const label = call.is === "call" ? call.label : "";
@@ -2241,6 +2247,8 @@ document.addEventListener("click", (event) => {
         case "account":
             // (Nobody is signed in: the control is the call to sign up or sign in, and a press makes that round,
             // back to this address. Never the account's menu: there is no account.)
+            // (Not known yet who is there: the press is not taken.)
+            if (!answered) return;
             if (accountControl(who).is === "call") return void account.signIn({ path: hereNow() });
             return panel === "me" ? closePanel() : openPanel("me");
         case "net":
@@ -2347,6 +2355,7 @@ document.addEventListener("click", (event) => {
         case "outside-close":
             return closeOutside();
         case "sign-in":
+            if (!answered) return;
             return void account.signIn({ path: `${location.pathname}${location.search}${location.hash}` });
         case "welcome-store":
             // (The welcome's way to the apps: the store's page, framed as any app's is. `showVisitor`.)
@@ -3171,6 +3180,7 @@ const start = (account_: string | null) => {
     // (Another account, or nobody: the last one's connection to the introducer is closed and nothing of it is kept.)
     if (who !== account_) peer.reset();
     who = account_;
+    answered = true;
     // THE NOTICE of a published key that is not this device's: looked for once the dock has settled, by one read
     // (the rows and the host's marks; the vault is not asked and nothing is sent). Where the supervisor's frame is
     // not there yet, the account's panel reads it when it is opened.
@@ -3370,8 +3380,9 @@ const onDevice = (user: string) => {
 
 // For a test, and for anybody looking: what the dock has.
 (window as unknown as { __home: object }).__home = {
+    /** The account signed in; null: nobody is; undefined: the network has not answered yet. */
     get account() {
-        return who;
+        return knownWho(answered, who);
     },
     get active() {
         return active;
@@ -3504,9 +3515,18 @@ account.on("change", (now) => {
     // (The accounts to switch among became known, or changed: the panel that lists them is drawn again.)
     drawPanels();
 });
-void account.ready.then((answer) => {
-    if (answer === undefined) return;
-    start(answer);
-    // Nobody is signed in to the dock, and the browser is signed in to the network: entered with no question.
-    if (answer === null) account.enterQuietly();
-});
+// (No answer: nothing is concluded, the node is asked again, and after a few seconds the dock's page says so. reach.ts.)
+askUntilAnswered(
+    { first: account.ready, again: () => account.refresh() },
+    {
+        answer: (answer, retried) => {
+            if (!retried || !answered) start(answer);
+            // Nobody is signed in to the dock, and the browser is signed in to the network: entered with no question.
+            if (answer === null) account.enterQuietly();
+        },
+        late: (is) => {
+            $("unreached").hidden = !is;
+            $("unreached").textContent = is ? unreachedWords(networkLabel()) : "";
+        },
+    },
+);

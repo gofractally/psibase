@@ -187,6 +187,7 @@ body[data-view="app"] #stage { overflow: hidden; }
 #welcome, #desktop { max-width: 1040px; margin: 0 auto; padding: 40px 24px; }
 body[data-width="narrow"] #welcome, body[data-width="narrow"] #desktop { padding: 20px 16px; }
 #welcome { text-align: center; padding-top: 18vh !important; }
+#unreached { text-align: center; padding: 18vh 24px 0; margin: 0; color: var(--dim); }
 h1 { font-size: 26px; margin: 0 0 18px; }
 /* ---- the landing page: the dock's own page, when no app is in front ---- */
 #desktop { max-width: 640px; }
