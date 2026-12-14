@@ -1344,6 +1344,13 @@ namespace LocalService::AdminLogin
          PSIO_REFLECT(TouchChallenge, publicKey, nonce, rpId, credentialId)
       };
 
+      // The answer of POST /vault/sign-as-accounts: r and s of each, base64url
+      struct SignaturesReply
+      {
+         std::vector<std::string> signatures;
+         PSIO_REFLECT(SignaturesReply, signatures)
+      };
+
       // The answer of POST /vault/account-key: the DER SubjectPublicKeyInfo,
       // base64url
       struct AccountKeyReply
@@ -1430,7 +1437,15 @@ namespace LocalService::AdminLogin
                               std::string_view                        method,
                               const std::optional<std::vector<char>>& acting)
       {
-         const bool takesValue = method == "set-secret";
+         // sign-as-accounts: "label" is one or more names
+         // `node.account.<name>`, separated by commas, and "value" is the
+         // 32-byte digest of a transaction, base64url. The answer is the
+         // digest's signature by each key, in that order: what the chain
+         // takes as the proofs of a transaction that claims those keys.
+         // The keys sign for chain accounts and nothing else (VAULT.md,
+         // section 4); the vault asks for a touch each time.
+         const bool signs      = method == "sign-as-accounts";
+         const bool takesValue = method == "set-secret" || signs;
          const auto shape      = std::string{"Expected {\"label\""} +
                                  (takesValue ? ", \"value\"" : "") +
                                  (acting ? ", \"touch\": {\"nonce\", \"box\"}" : "") +
@@ -1448,10 +1463,19 @@ namespace LocalService::AdminLogin
              (value && !value->as_string()) || (acting.has_value() != (touch != nullptr)))
             return bad();
          const auto& name = *label->as_string();
-         if (name.empty() || name.size() > maxVaultLabel)
+         if (name.empty() || name.size() > (signs ? 4 * maxVaultLabel : maxVaultLabel))
             return fail(HttpStatus::badRequest,
                         "label is the name in the vault, <owner>.<name>, such as x-signup.github");
-         if (value && (value->as_string()->empty() || value->as_string()->size() > maxVaultSecret))
+         std::optional<std::string> digest;
+         if (signs)
+         {
+            digest = decode(*value->as_string(), 32);
+            if (!digest || digest->size() != 32)
+               return fail(HttpStatus::badRequest,
+                           "value is the transaction's digest: 32 bytes, base64url");
+         }
+         if (value && !signs &&
+             (value->as_string()->empty() || value->as_string()->size() > maxVaultSecret))
             return fail(HttpStatus::badRequest,
                         "value is the secret, 1 to 1024 bytes (to take one away, remove it)");
 
@@ -1480,12 +1504,25 @@ namespace LocalService::AdminLogin
             request = touched(method, *acting, bytesFrom(*nonce), bytesFrom(*box));
          }
          request.name = name;
-         if (value)
+         if (digest)
+            request.bytes.assign(digest->begin(), digest->end());
+         else if (value)
             request.bytes.assign(value->as_string()->begin(), value->as_string()->end());
          auto reply = vaultCall(request);
          // The vault's own words
          if (reply.error)
             return fail(HttpStatus::forbidden, *reply.error);
+         if (signs)
+         {
+            if (reply.bytes.empty() || reply.bytes.size() % 64)
+               return fail(HttpStatus::serviceUnavailable,
+                           "the node's vault gave no signatures");
+            SignaturesReply signatures;
+            for (std::size_t at = 0; at < reply.bytes.size(); at += 64)
+               signatures.signatures.push_back(
+                   toBase64Url(std::string_view{reply.bytes.data() + at, 64}));
+            return json(HttpStatus::ok, signatures);
+         }
          return vaultView(req);
       }
    }  // namespace
@@ -1796,7 +1833,7 @@ namespace LocalService::AdminLogin
    {
       auto path     = req.path();
       static constexpr std::string_view labelled[] = {"set-secret", "remove-secret", "prepare",
-                                                      "activate"};
+                                                      "activate", "sign-as-accounts"};
       std::string_view labelledMethod;
       for (auto method : labelled)
          if (path.size() == 7 + method.size() && path.starts_with("/vault/") &&

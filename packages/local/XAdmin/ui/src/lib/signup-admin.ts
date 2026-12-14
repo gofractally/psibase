@@ -42,6 +42,9 @@ export interface InviterInfo {
     exists: boolean;
     /** The account's active key on chain (PEM), where it has one. */
     account_key?: string | null;
+    /** The token the network bills in and its precision, where it has one. */
+    token?: number | null;
+    precision?: number | null;
     ready: boolean;
     made_today: number;
     made_total: number | string;

@@ -3040,6 +3040,10 @@ namespace
       // there (left out for an account that is not on auth-sig)
       bool                       exists = false;
       std::optional<std::string> account_key;
+      // The token the network bills in and its precision, where it has one:
+      // what the account is given fuel and a balance in
+      std::optional<std::uint32_t> token;
+      std::optional<std::uint8_t>  precision;
       // The account exists and its key is this node's
       bool ready = false;
       // Invites made in the current 24 hours, and in all
@@ -3074,6 +3078,8 @@ namespace
                    attr(unavailable, utf8),
                    exists,
                    attr(account_key, utf8),
+                   token,
+                   precision,
                    ready,
                    made_today,
                    made_total,
@@ -3302,6 +3308,12 @@ namespace
             info.exists = to<Accounts>().getAccount(config.inviter).has_value();
             if (auto record = recordOf(config.inviter))
                info.account_key = AuthSig::SubjectPublicKeyInfoText::text(record->active.key);
+            std::string noTerms;
+            if (auto terms = termsNow(config, noTerms))
+            {
+               info.token     = terms->token;
+               info.precision = terms->precision;
+            }
          }
          auto        now = wallNow();
          PSIBASE_SUBJECTIVE_TX
