@@ -122,7 +122,7 @@
 
             <ul>
                 <li>The signing key is kept by this vault, on <span id="host"></span>, and leaves it only from this page, sealed for the one terminal whose code you typed.</li>
-                <li>The account's owner key stays with its passkey. Replacing the signing key ends the terminal's acting as the account. It does not end its reading what is sealed to the account: there is no way yet to take that back.</li>
+                <li>The account's owner key stays with its passkey. Replacing the signing key ends the terminal's acting as the account. It does not end its reading what is sealed to the account or opening your apps' sealed data: the terminal is handed your passkey's secret for the account, which its vault keeps in memory only. Stopping that vault, or signing the terminal out, ends it.</li>
             </ul>
         </main>
     </body>

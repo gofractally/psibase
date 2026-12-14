@@ -148,6 +148,8 @@ pub(crate) const OPS: &[&str] = &[
     "app_decap",
     "app_sign",
     "app_pub",
+    "app_seal",
+    "app_open",
     "opens",
     "rewrap",
     "unlock",
@@ -836,6 +838,29 @@ impl Server {
                     ..Answer::default()
                 }
             }
+            // AN APP'S DATA, SEALED OR OPENED (`psibase_vault::sealing`): bytes in, bytes out. The key is made
+            // in the module from what the sign-in handed over, used and wiped; NO OPERATION ANSWERS IT, the
+            // app's secret or the vault secret, and `export` knows only signing keys' files.
+            "app_seal" | "app_open" => {
+                let open = ask.op == "app_open";
+                let mut entropy = vec![0u8; if open { 0 } else { 12 }];
+                ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut entropy)
+                    .map_err(|_| anyhow!("no randomness from the system"))?;
+                Answer {
+                    bytes: self
+                        .module(Request {
+                            bytes: ask.bytes.clone(),
+                            entropy,
+                            ..request(if open {
+                                method::APP_OPEN
+                            } else {
+                                method::APP_SEAL
+                            })
+                        })?
+                        .bytes,
+                    ..Answer::default()
+                }
+            }
             // The file a key was put aside as is deleted: for a key whose
             // passphrase nobody has any more (`keep::sign_out`).
             "discard" => {
@@ -1183,11 +1208,26 @@ fn peer_is_this_program(stream: &UnixStream) -> bool {
 #[derive(Clone)]
 pub struct VaultClient {
     home: Home,
+    /// A test's vault process, asked in this thread instead of over the socket: the answer is treated as the
+    /// socket's is (its version, its refusal).
+    #[cfg(test)]
+    within: Option<std::sync::Arc<std::sync::Mutex<Server>>>,
 }
 
 impl VaultClient {
     pub fn new(home: &Home) -> VaultClient {
-        VaultClient { home: home.clone() }
+        VaultClient {
+            home: home.clone(),
+            #[cfg(test)]
+            within: None,
+        }
+    }
+    #[cfg(test)]
+    fn within(home: &Home, server: Server) -> VaultClient {
+        VaultClient {
+            home: home.clone(),
+            within: Some(std::sync::Arc::new(std::sync::Mutex::new(server))),
+        }
     }
 
     fn connect(&self) -> Result<UnixStream> {
@@ -1226,15 +1266,31 @@ impl VaultClient {
         bail!("the vault process did not start (is vault.wasm beside clpsi? see CLPSI_VAULT_WASM)")
     }
 
-    fn ask(&self, ask: Ask) -> Result<Answer> {
+    /// One request to the vault process and its answer, as the process gave it.
+    fn answered(&self, ask: Ask) -> Result<Answer> {
+        #[cfg(test)]
+        if let Some(server) = &self.within {
+            let mut server = server.lock().unwrap();
+            let answer = server.handle(ask).unwrap_or_else(|error| Answer {
+                error: Some(format!("{error:#}")),
+                ..Answer::default()
+            });
+            return Ok(Answer {
+                version: Some(VERSION),
+                ..answer
+            });
+        }
         let mut stream = self.connect()?;
         stream.set_read_timeout(Some(Duration::from_secs(30)))?;
         // (The first unlock after a start derives the lock's key: scrypt, a second or so.)
         let gone = |_| anyhow!("host: the vault process ended: its keys are locked again");
         write_frame(&mut stream, &psio::to_pssz(&ask)).map_err(gone)?;
         let frame = read_frame(&mut stream).map_err(gone)?;
-        let answer =
-            psio::from_pssz::<Answer>(&frame).map_err(|e| anyhow!("the vault's answer: {e}"))?;
+        psio::from_pssz::<Answer>(&frame).map_err(|e| anyhow!("the vault's answer: {e}"))
+    }
+
+    fn ask(&self, ask: Ask) -> Result<Answer> {
+        let answer = self.answered(ask)?;
         // A PROCESS OF ANOTHER VERSION IS NOT TALKED TO: whatever it answered is not used. (`stop`, which does not
         // come this way and looks at no answer, is how it ends.)
         if answer.version != Some(VERSION) {
@@ -1431,6 +1487,22 @@ impl VaultClient {
             .ask(Ask {
                 bytes: psio::to_pssz(asked),
                 ..Self::named("app_pub", name)
+            })?
+            .bytes)
+    }
+    /// An app's data of the account, sealed or opened by the vault: ONLY
+    /// for what the broker made (`psibase_broker::broker::AppSealCall`: a call it
+    /// handed out, or the shell's own for the dock's app). The app is
+    /// the call's, never a caller's word. Bytes come back; no key does.
+    pub fn app_sealed(&self, call: &psibase_broker::broker::AppSealCall) -> Result<Vec<u8>> {
+        Ok(self
+            .ask(Ask {
+                bytes: psio::to_pssz(&psibase_vault::sealing::Sealing {
+                    app: call.app.clone(),
+                    name: call.name.clone(),
+                    data: call.data.clone(),
+                }),
+                ..Self::named(if call.open { "app_open" } else { "app_seal" }, &call.user)
             })?
             .bytes)
     }
@@ -1688,14 +1760,11 @@ mod tests {
         let enc = keys::root_private(&[1; 32], &chain, account, keys::KIND_ENC).unwrap();
         let sig = keys::root_private(&[1; 32], &chain, account, keys::KIND_SIG).unwrap();
         let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-        let whole = |root: &keys::Xprv| hex(&[root.key, root.chain_code].concat());
         let master = keys::Master::derive(&[1; 32], &chain, account, 0).unwrap();
         let handed = format!(
-            r#"{{"chain":"{}","account":"{account}","enc":"{}","sig":"{}","master":"{}"}}"#,
+            r#"{{"chain":"{}","account":"{account}","secret":"{}"}}"#,
             hex(&chain),
-            whole(&enc),
-            whole(&sig),
-            hex(master.bytes())
+            hex(&[1; 32])
         );
         let app = psibase::AccountNumber::from_exact("notes-x").unwrap().value;
         let (extension, first) = (
@@ -1731,8 +1800,32 @@ mod tests {
                 "the app's first-contact private key",
                 keys::child_private(&first, app).unwrap().to_vec(),
             ),
+            ("the vault secret", vec![1; 32]),
+            ("the app's secret", app_secret(1, account, app).to_vec()),
+            (
+                "the app's settings key",
+                settings_key(1, account, app).to_vec(),
+            ),
         ];
         (handed, secrets, enc)
+    }
+
+    /// Vault derive.ts `K`, written out here: HMAC-SHA-256(key, u32le(1) || kind || chain || account || app).
+    fn k(key: &[u8], kind: u8, account: u64, app: u64) -> [u8; 32] {
+        let mut text = 1u32.to_le_bytes().to_vec();
+        text.push(kind);
+        text.extend_from_slice(&[0xc4; 32]);
+        text.extend_from_slice(&account.to_le_bytes());
+        text.extend_from_slice(&app.to_le_bytes());
+        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key);
+        ring::hmac::sign(&key, &text).as_ref().try_into().unwrap()
+    }
+    /// The app's secret under the vault secret `[p; 32]`, and its settings key.
+    fn app_secret(p: u8, account: u64, app: u64) -> [u8; 32] {
+        k(&[p; 32], 4, account, app)
+    }
+    fn settings_key(p: u8, account: u64, app: u64) -> [u8; 32] {
+        k(&app_secret(p, account, app), 6, account, app)
     }
 
     /// A signing key as a sign-in hands one over (a PKCS #8 PEM document).
@@ -1879,13 +1972,20 @@ mod tests {
                 },
                 true,
             ),
-            // Refused, each with the real roots and master whole in what was given.
+            // Refused, each with the real vault secret whole in what was given.
             (taken(handed.replace("{", r#"{"extra":1,"#)), false),
             (
-                taken(handed.replace(r#""master":""#, r#""master":"00"#)),
+                taken(handed.replace(r#""secret":""#, r#""secret":"00"#)),
                 false,
             ),
-            (taken(handed.replace(r#""enc":""#, r#""enc":"00"#)), false),
+            // (What the sign-in's version 2 handed beside it: a root. Not this version's, with the secret whole in it.)
+            (
+                taken(handed.replace(
+                    r#""secret""#,
+                    &format!(r#""enc":"{}","secret""#, "11".repeat(64)),
+                )),
+                false,
+            ),
             (
                 taken(handed.replace(r#""account":""#, r#""account":"x"#)),
                 false,
@@ -1984,6 +2084,29 @@ mod tests {
                     ..named("app_pub")
                 },
                 true,
+            ),
+            // An app's data sealed (answered: sealed bytes), and what is refused of it: what was never
+            // sealed, and the handed text where a sealing belongs.
+            (
+                Ask {
+                    bytes: sealing("notes-x", "settings", b"alice's settings"),
+                    ..named("app_seal")
+                },
+                true,
+            ),
+            (
+                Ask {
+                    bytes: sealing("notes-x", "settings", b"never sealed"),
+                    ..named("app_open")
+                },
+                false,
+            ),
+            (
+                Ask {
+                    bytes: handed.clone().into_bytes(),
+                    ..named("app_seal")
+                },
+                false,
             ),
             // What is refused of the roots: a key of the master's that would sign, a key boxes are not sealed
             // to, a public key that is none, an app that is no account, and what is no request at all.
@@ -2416,12 +2539,233 @@ mod tests {
         tidy(&dir);
     }
 
+    /// A packed request to seal or open `data` for `app` under `name`.
+    fn sealing(app: &str, name: &str, data: &[u8]) -> Vec<u8> {
+        psio::to_pssz(&psibase_vault::sealing::Sealing {
+            app: app.into(),
+            name: name.into(),
+            data: data.to_vec(),
+        })
+    }
+
+    /// AN APP'S DATA IN THE VAULT PROCESS: sealed and opened for the app named and no other; nothing while
+    /// locked, and again after the unlock (the secret is in the lock's box, not in a file); nothing after the
+    /// sign-out, and no unlock brings it back.
+    /// FAULTS CAUGHT (planted with the operations unchanged, seen to fail here, then taken out): `app_open`
+    /// answered while locked (the two names added to `WHILE_LOCKED`); the sign-out (`put_aside`) not telling
+    /// the module to forget; the box not dropped at the sign-out (the unlock brings the secret back); the
+    /// module asked with one app whatever the request names.
+    #[test]
+    fn an_apps_data_is_sealed_for_that_app_only_unlocked_and_until_the_sign_out() {
+        use super::Ask;
+        let dir = std::env::temp_dir().join(format!("clpsi-vault-sealing-{}", std::process::id()));
+        let (mut server, _, _, _) = with_alice(&dir);
+        let named = |op: &str| Ask {
+            op: op.to_string(),
+            name: "alice".to_string(),
+            ..Ask::default()
+        };
+        let seal = |server: &mut super::Server, app: &str, plain: &[u8]| {
+            server.handle(Ask {
+                bytes: sealing(app, "settings", plain),
+                ..named("app_seal")
+            })
+        };
+        let open = |server: &mut super::Server, app: &str, sealed: &[u8]| {
+            server.handle(Ask {
+                bytes: sealing(app, "settings", sealed),
+                ..named("app_open")
+            })
+        };
+        let sealed = seal(&mut server, "notes-x", b"alice's settings")
+            .unwrap()
+            .bytes;
+        assert_eq!(
+            open(&mut server, "notes-x", &sealed).unwrap().bytes,
+            b"alice's settings"
+        );
+        // Two sealings of the same bytes differ (the nonce is the system's, each time).
+        assert_ne!(
+            seal(&mut server, "notes-x", b"alice's settings")
+                .unwrap()
+                .bytes,
+            sealed
+        );
+        // ANOTHER APP: refused, and nothing of the data in the refusal.
+        for other in ["notes-y", "home"] {
+            let why = refusal(open(&mut server, other, &sealed));
+            assert!(
+                why.starts_with(psibase_vault::sealing::fault::NOT_THIS)
+                    && !why.contains("alice's"),
+                "{other}: {why}"
+            );
+        }
+        // (That it is the browser's key and the browser's bound text: rust/psibase_vault/tests/sealing.rs.)
+        assert!(
+            sealed.starts_with(br#"{"v":1,"alg":"A256GCM","nonce":""#),
+            "not the sealed text"
+        );
+
+        // LOCKED: neither, and the refusal is the lock's.
+        server.handle(named("lock_now")).unwrap();
+        assert_eq!(
+            refusal(open(&mut server, "notes-x", &sealed)),
+            crate::lock::LOCKED
+        );
+        assert_eq!(
+            refusal(seal(&mut server, "notes-x", b"x")),
+            crate::lock::LOCKED
+        );
+        // UNLOCKED AGAIN: what was sealed before the lock opens (the secret came back from its box).
+        server
+            .handle(Ask {
+                passphrase: PASSWORD.into(),
+                ..named("unlock_vault")
+            })
+            .unwrap();
+        assert_eq!(
+            open(&mut server, "notes-x", &sealed).unwrap().bytes,
+            b"alice's settings"
+        );
+
+        // THE SIGN-OUT forgets: nothing is sealed or opened, locked and unlocked again or not.
+        server.handle(named("put_aside")).unwrap();
+        let not_held = |why: String| {
+            assert!(
+                why.starts_with(psibase_vault::roots::fault::NOT_HELD),
+                "{why}"
+            )
+        };
+        not_held(refusal(open(&mut server, "notes-x", &sealed)));
+        not_held(refusal(seal(&mut server, "notes-x", b"x")));
+        server.handle(named("lock_now")).unwrap();
+        server
+            .handle(Ask {
+                passphrase: PASSWORD.into(),
+                ..named("unlock_vault")
+            })
+            .unwrap();
+        not_held(refusal(open(&mut server, "notes-x", &sealed)));
+        tidy(&dir);
+    }
+
     // ------------------------------------------------------------------
     // THE LOCK (APP-KEYS-DESIGN.md, section 3A). Each test names the faults of the implementation it was
     // seen to fail with (planted with the operations unchanged, then taken out).
 
     /// alice signed in (unlocked): her key roots held, and a box sealed to her plain key in notes-x. The
     /// server, the request that opens the box, the handed roots, the secrets.
+    /// NOTHING KEY-LIKE ENTERS A MODULE'S WASM (the owner's rule: apps ask the cli supervisor, the cli
+    /// supervisor asks the vault; no key goes to a wasm a user uploaded). A view and a plugin of an app make
+    /// EVERY host call the cli supervisor answers from the vault process ([`crate::appkeys::OF_THE_VAULT`];
+    /// a name in that list this test has no request for fails it), through the broker, the supervisor's own
+    /// function and the vault process's own handling, with requests that succeed; and everything the
+    /// modules were delivered is searched for every private thing the handed secret makes.
+    /// FAULTS CAUGHT (planted in the vault module with the operations unchanged, seen to fail here, taken
+    /// out): `app_seal` answering the settings key after the sealed bytes; `app_xpub` answering the extended
+    /// PRIVATE key in the public key's shape; `app_pub` answering the plain private key behind a point's
+    /// first byte. (The test fails; whether at the search or earlier, at the supervisor's own check of the
+    /// answer's shape or at the opening, was not told apart.)
+    /// WHAT IT DOES NOT SHOW: that no OTHER host call reaches the vault process. That is read: in the
+    /// driver, only this list's arm hands a module's call to `supervised`.
+    #[test]
+    fn no_host_call_of_a_view_or_a_plugin_brings_a_key_of_the_account_into_its_wasm() {
+        use crate::views::tests::Fake;
+        use psibase_broker::broker::Broker;
+        use psibase_client_plugin::host::{AppKey, DecapItem, SignItem};
+        let dir = std::env::temp_dir().join(format!("clpsi-vault-modules-{}", std::process::id()));
+        let (server, decap, _, secrets) = with_alice(&dir);
+        let eph = psio::from_pssz::<psibase_vault::roots::Use>(&decap.bytes)
+            .unwrap()
+            .items[0]
+            .value
+            .clone();
+        let vault = super::VaultClient::within(&crate::config::Home(dir.clone()), server);
+        let mut broker = Broker::new("alice", &"c4".repeat(32));
+        let (plugin, view) = (Fake::default(), Fake::default());
+        assert!(broker.add_plugin("notes-x", Box::new(plugin.clone())));
+        assert!(broker.add_view("notes-x", Box::new(view.clone())));
+        assert!(broker.pump().is_empty());
+        for (address, module) in [("notes-x", &plugin), ("notes-x/view", &view)] {
+            let mut sealed: Vec<u8> = Vec::new();
+            for (n, method) in crate::appkeys::OF_THE_VAULT.iter().enumerate() {
+                let request = n as u64 + 1;
+                let body = match *method {
+                    "app_decap" => psio::to_pssz(&(
+                        AppKey::root(),
+                        Vec::<u8>::new(),
+                        vec![DecapItem {
+                            eph: eph.clone(),
+                            context: b"note/1".to_vec(),
+                        }],
+                    )),
+                    "app_sign" => psio::to_pssz(&(
+                        Vec::<u8>::new(),
+                        vec![SignItem {
+                            digest: vec![9; 32],
+                            context: b"note/1".to_vec(),
+                        }],
+                    )),
+                    "app_pub" => psio::to_pssz(&("enc".to_string(),)),
+                    "app_xpub" => psio::to_pssz(&("room".to_string(),)),
+                    "app_seal" => psio::to_pssz(&("settings".to_string(), b"plain".to_vec())),
+                    "app_open" => psio::to_pssz(&("settings".to_string(), sealed.clone())),
+                    other => panic!(
+                        "{other}: a call answered from the vault that this test does not make"
+                    ),
+                };
+                module.will_send("host", request, method, &body);
+                broker.notify(address, "poke", vec![]);
+                let calls = broker.pump();
+                let Some(call) = calls.iter().find(|c| c.method == *method) else {
+                    // The broker answered it itself: only a view's call for a key of the app (those are
+                    // the plugin's to make), and what it was told is searched below with the rest.
+                    assert!(
+                        address.ends_with("/view") && !matches!(*method, "app_seal" | "app_open"),
+                        "{address}: {method} did not reach the host"
+                    );
+                    assert!(module.got().iter().any(|e| e.in_reply_to == Some(request)));
+                    continue;
+                };
+                let answer = crate::appkeys::supervised(&mut broker, &vault, method, call.id)
+                    .unwrap_or_else(|why| panic!("{address}: {method}: {why}"));
+                match *method {
+                    "app_seal" => sealed = psio::from_pssz(&answer).unwrap(),
+                    "app_open" => {
+                        assert_eq!(psio::from_pssz::<Vec<u8>>(&answer).unwrap(), b"plain")
+                    }
+                    _ => {}
+                }
+                broker.host_reply(call.id, "ok", answer.clone());
+                broker.pump();
+                // The module was delivered exactly that answer.
+                assert!(
+                    module.got().iter().any(|e| e.in_reply_to == Some(request)
+                        && e.body == answer
+                        && !answer.is_empty()),
+                    "{address}: {method}: no answer was delivered"
+                );
+            }
+            for envelope in module.got() {
+                let all = [
+                    envelope.body.as_slice(),
+                    envelope.method.as_bytes(),
+                    envelope.from.as_bytes(),
+                    envelope.to.as_bytes(),
+                ]
+                .concat();
+                for (what, secret) in &secrets {
+                    assert!(
+                        !holds(&all, secret),
+                        "{address} was delivered {what} (in answer to request {:?})",
+                        envelope.in_reply_to
+                    );
+                }
+            }
+        }
+        tidy(&dir);
+    }
+
     fn with_alice(
         dir: &std::path::Path,
     ) -> (
@@ -2710,25 +3054,15 @@ mod tests {
         let before = server.handle(decap.clone()).unwrap().bytes;
         // Other roots (another passkey's: P = 2 where alice's is 1), as a program that is not alice would hand in.
         let others = {
-            use psibase_app_keys as keys;
             let (chain, account) = (
                 [0xc4u8; 32],
                 psibase::AccountNumber::from_exact("alice").unwrap().value,
             );
             let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-            let whole = |kind| {
-                keys::root_private(&[2; 32], &chain, account, kind)
-                    .map(|root| hex(&[root.key, root.chain_code].concat()))
-                    .unwrap()
-            };
             format!(
-                r#"{{"chain":"{}","account":"{account}","enc":"{}","sig":"{}","master":"{}"}}"#,
+                r#"{{"chain":"{}","account":"{account}","secret":"{}"}}"#,
                 hex(&chain),
-                whole(keys::KIND_ENC),
-                whole(keys::KIND_SIG),
-                hex(keys::Master::derive(&[2; 32], &chain, account, 0)
-                    .unwrap()
-                    .bytes())
+                hex(&[2; 32])
             )
         };
         assert_ne!(others, handed);
@@ -3016,25 +3350,15 @@ mod tests {
         };
         let before = server.handle(decap.clone()).unwrap().bytes;
         let others = {
-            use psibase_app_keys as keys;
             let (chain, account) = (
                 [0xc4u8; 32],
                 psibase::AccountNumber::from_exact("alice").unwrap().value,
             );
             let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-            let whole = |kind| {
-                keys::root_private(&[2; 32], &chain, account, kind)
-                    .map(|root| hex(&[root.key, root.chain_code].concat()))
-                    .unwrap()
-            };
             format!(
-                r#"{{"chain":"{}","account":"{account}","enc":"{}","sig":"{}","master":"{}"}}"#,
+                r#"{{"chain":"{}","account":"{account}","secret":"{}"}}"#,
                 hex(&chain),
-                whole(keys::KIND_ENC),
-                whole(keys::KIND_SIG),
-                hex(keys::Master::derive(&[2; 32], &chain, account, 0)
-                    .unwrap()
-                    .bytes())
+                hex(&[2; 32])
             )
         };
         assert_ne!(others, handed);

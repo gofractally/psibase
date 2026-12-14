@@ -132,7 +132,7 @@ try {
                 // The page asks for the terminal's code BEFORE the passkey, and seals only to the key whose code it is.
                 await page.fill("#cl-code", code);
                 const what = ((await page.textContent("#cl-what")) ?? "").replace(/\s+/g, " ");
-                if (!what.includes(`act as ${who}`) || !what.includes(`read everything sealed to ${who} on this network, in every app, including apps you have not opened yet`) || !what.includes("There is no way yet to take this back.")) throw new Error(`the page says: ${what}`);
+                if (!what.includes(`act as ${who}`) || !what.includes(`read everything sealed to ${who} on this network, in every app, including apps you have not opened yet`) || !what.includes(`It is handed your passkey's secret for ${who}`) || !what.includes("your wallets could be derived from that secret") || !what.includes("it is gone when that vault stops or you sign the terminal out.") || what.includes("does not get your wallets")) throw new Error(`the page says: ${what}`);
                 // Approved with the passkey (and, for a passkey that carries no secret of its own, the password the
                 // password manager keeps). The page tells the terminal in a new tab: at once where the browser lets
                 // it, else by its button ("One more step").

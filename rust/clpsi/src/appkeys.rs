@@ -113,6 +113,55 @@ pub fn public_answer(call: &AppKeyCall, said: Vec<u8>) -> Result<Vec<u8>, String
     Ok(psio::to_pssz(&said))
 }
 
+/// THE HOST CALLS THE CLI SUPERVISOR ANSWERS FROM THE VAULT PROCESS: every one of a view's or a plugin's
+/// calls that comes near a key of the user. No other call of a module reaches the vault process.
+pub const OF_THE_VAULT: &[&str] = &[
+    psibase_broker::broker::APP_DECAP,
+    psibase_broker::broker::APP_SIGN,
+    psibase_broker::broker::APP_PUB,
+    psibase_broker::broker::APP_XPUB,
+    psibase_broker::broker::APP_SEAL,
+    psibase_broker::broker::APP_OPEN,
+];
+
+/// clpsi IS THE CLI SUPERVISOR: a module (a view, a plugin) asks IT, never the vault. The broker says whose
+/// app's module asked (its own stamp, handed out once); the vault process, which alone holds the account's
+/// secrets, does the work; and what goes back to the module is what the work made: a box's secret, a
+/// signature, a PUBLIC key, sealed or opened bytes. No key of the account goes into a module's wasm.
+pub fn supervised(
+    broker: &mut psibase_broker::broker::Broker,
+    vault: &crate::vaultd::VaultClient,
+    method: &str,
+    id: u64,
+) -> Result<Vec<u8>, String> {
+    use psibase_broker::broker::{APP_OPEN, APP_SEAL};
+    if method == APP_SEAL || method == APP_OPEN {
+        let asked = broker
+            .app_seals(id)
+            .map_err(|why| failure(kind::HOST, why))?;
+        let said = vault
+            .app_sealed(&asked)
+            .map_err(|error| refusal(&asked.user, &format!("{error:#}")))?;
+        return Ok(psio::to_pssz(&said));
+    }
+    let asked = broker
+        .app_keys(id)
+        .map_err(|why| failure(kind::HOST, why))?;
+    let of_the_vault = asked_of_the_vault(&asked)?;
+    let refused = |error: anyhow::Error| refusal(&asked.user, &format!("{error:#}"));
+    if asked.public {
+        let said = vault
+            .app_public(&asked.user, &of_the_vault)
+            .map_err(refused)?;
+        public_answer(&asked, said)
+    } else {
+        let said = vault
+            .app_keys(&asked.user, asked.sign, &of_the_vault)
+            .map_err(refused)?;
+        answer(&asked, said)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,13 +193,7 @@ mod tests {
             key_type: "secp256k1".into(),
             private_key: String::new(),
             expires: 0,
-            roots: crate::handoff::Roots {
-                enc: hex(&[enc.key, enc.chain_code].concat()),
-                sig: hex(&[sig.key, sig.chain_code].concat()),
-                master: hex(keys::Master::derive(&[p; 32], &CHAIN, number("alice"), 0)
-                    .unwrap()
-                    .bytes()),
-            },
+            secret: hex(&[p; 32]),
         };
         let mut vault = Vault::new();
         let taken = vault.handle(&Request {

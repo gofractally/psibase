@@ -1,30 +1,33 @@
 //! The account's key roots in a terminal's vault.
 //!
 //! An account has two root key pairs, made from its passkey's vault
-//! secret (`psibase_app_keys::root_private`): one that things are sealed
-//! to, one that signs. The account's key in an app is a child of a root
-//! by the app's account number. The browser's vault makes the roots from
-//! the passkey each time; a terminal has no passkey, so when the user
-//! signs a terminal in through the browser (cli-login) the page hands
-//! the two ROOT PRIVATE KEYS over with the account's signing key, sealed
-//! to the terminal's one-time key.
+//! secret P (`psibase_app_keys::root_private`): one that things are
+//! sealed to, one that signs. The account's key in an app is a child of
+//! a root by the app's account number. With them goes THE APP-KEYS
+//! MASTER (`psibase_app_keys::Master`, M): the 32 bytes every app's own
+//! keys and the account's first-contact key come from
+//! (packages/user/KeyRoots/APP-KEYS-DESIGN.md, section 3).
 //!
-//! WITH THEM COMES THE APP-KEYS MASTER (`psibase_app_keys::Master`, M):
-//! the 32 bytes every app's own keys and the account's first-contact key
-//! come from (packages/user/KeyRoots/APP-KEYS-DESIGN.md, section 3). It
-//! is for opening what was sealed to the account and for nothing else:
-//! no key that signs comes from it, and neither the passkey's vault
-//! secret, a wallet nor an app's settings key does.
+//! The browser's vault makes all three from the passkey each time. A
+//! terminal has no passkey, so when the user signs a terminal in through
+//! the browser (cli-login) the page hands P ITSELF over with the
+//! account's signing key, sealed to the terminal's one-time key (the
+//! owner, 2026-12-13: a terminal is trusted as a browser is). Here the
+//! roots and the master are MADE FROM P, by the same functions the
+//! browser's vault uses, and P is kept for the one other thing it is
+//! for: an app's sealed data ([`crate::sealing`]).
 //!
-//! Here they are taken in ([`Roots::handed`]) and used ([`Roots::used`],
-//! [`Roots::public_key`]), and that is all: they are held IN MEMORY ONLY. There is no file of
-//! them and no form of them to store: nothing in this module seals,
-//! writes or reads key roots, under a passphrase or otherwise. When the
-//! vault process ends they are gone, and the terminal is given them
-//! again by the next sign-in through the browser. What is also NOT
-//! here: any way to give a root, the master, an app's extension, an app's
+//! They are taken in ([`Roots::handed`]) and used ([`Roots::used`],
+//! [`Roots::public_key`], [`Roots::sealed`]), and that is all: they are
+//! held IN MEMORY ONLY. There is no file of them and no form of them to
+//! store: nothing in this module writes or reads P or key roots, under a
+//! passphrase or otherwise. When the vault process ends they are gone,
+//! and the terminal is given P again by the next sign-in through the
+//! browser. What is also NOT here: any way to give P, a root, the
+//! master, an app's extension, an app's secret or sealing key, an app's
 //! or a child's private key, or the first-contact secret out. What is
-//! answered is a box's secret, a signature, or a public key.
+//! answered is a box's secret, a signature, a public key, or bytes
+//! sealed or opened.
 
 use crate::unhex;
 use psibase_app_keys as keys;
@@ -46,8 +49,8 @@ pub mod fault {
     pub const BAD: &str = "not a use of a key";
 }
 
-/// The roots as the sign-in page hands them over: JSON. Read once, and
-/// wiped.
+/// What the sign-in page hands over, as the vault takes it: JSON. Read
+/// once, and wiped.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Handed {
@@ -55,21 +58,14 @@ pub struct Handed {
     pub chain: String,
     /// The account's number (`psibase::AccountNumber`), in decimal.
     pub account: String,
-    /// The root things are sealed to: its private key and its chain
-    /// code, 64 bytes, hex.
-    pub enc: String,
-    /// The root that signs, the same way.
-    pub sig: String,
-    /// The app-keys master: 32 bytes, hex.
-    pub master: String,
+    /// P, the vault secret from the passkey: 32 bytes, hex.
+    pub secret: String,
 }
 
 impl Drop for Handed {
     fn drop(&mut self) {
         // (What a String held is overwritten in place: same length.)
-        for text in [&mut self.enc, &mut self.sig, &mut self.master] {
-            unsafe { text.as_bytes_mut() }.fill(b'0');
-        }
+        unsafe { self.secret.as_bytes_mut() }.fill(b'0');
     }
 }
 
@@ -126,43 +122,12 @@ pub struct Roots {
     sig: keys::Xprv,
     /// The app-keys master. Wiped when dropped (`keys::Master`).
     master: keys::Master,
-}
-
-fn master(text: &str, chain: [u8; 32], account: u64) -> Result<keys::Master, String> {
-    let mut bytes =
-        unhex(text).map_err(|_| "not key roots: the master is 32 bytes, hex".to_string())?;
-    let Ok(key) = <[u8; 32]>::try_from(&bytes[..]) else {
-        bytes.fill(0);
-        return Err("not key roots: the master is 32 bytes, hex".to_string());
-    };
-    bytes.fill(0);
-    // (Generation 0: there is no other, and nothing carries one.)
-    keys::Master::handed(key, chain, account, 0)
-        .map_err(|_| "not key roots: no account".to_string())
-}
-
-fn xprv(text: &str) -> Result<keys::Xprv, String> {
-    let mut bytes =
-        unhex(text).map_err(|_| "not key roots: a root is 64 bytes, hex".to_string())?;
-    if bytes.len() != 64 {
-        bytes.fill(0);
-        return Err("not key roots: a root is 64 bytes, hex".to_string());
-    }
-    let mut root = keys::Xprv {
-        key: [0; 32],
-        chain_code: [0; 32],
-    };
-    root.key.copy_from_slice(&bytes[..32]);
-    root.chain_code.copy_from_slice(&bytes[32..]);
-    bytes.fill(0);
-    // A private key of the curve, or nothing is kept.
-    root.public()
-        .map_err(|_| "not key roots: not a private key of the curve".to_string())?;
-    Ok(root)
+    /// P: what an app's sealing key comes from. Wiped when dropped.
+    secret: crate::sealing::VaultSecret,
 }
 
 impl Roots {
-    /// The roots from the text they were handed over as.
+    /// The roots, the master and the secret from the text the secret was handed over as.
     pub fn handed(text: &str) -> Result<Roots, String> {
         let handed: Handed = serde_json::from_str(text).map_err(|_| "not key roots".to_string())?;
         let chain: [u8; 32] = unhex(&handed.chain)
@@ -175,13 +140,46 @@ impl Roots {
             .ok()
             .filter(|n| *n != 0)
             .ok_or("not key roots: no account")?;
+        let secret = crate::sealing::VaultSecret::handed(&handed.secret)?;
+        // The roots and the master, AS THE BROWSER'S VAULT MAKES THEM from P (generation 0: there is no other,
+        // and nothing carries one).
+        let root = |kind| {
+            keys::root_private(secret.bytes(), &chain, account, kind)
+                .map_err(|_| "not key roots: the vault secret makes no root".to_string())
+        };
         Ok(Roots {
             chain,
             account,
-            enc: xprv(&handed.enc)?,
-            sig: xprv(&handed.sig)?,
-            master: master(&handed.master, chain, account)?,
+            enc: root(keys::KIND_ENC)?,
+            sig: root(keys::KIND_SIG)?,
+            master: keys::Master::derive(secret.bytes(), &chain, account, 0)
+                .map_err(|_| "not key roots: no account".to_string())?,
+            secret,
         })
+    }
+
+    /// `asked.data` sealed (`entropy`: 12 bytes), or opened, for the
+    /// account `name` in `asked.app`: [`crate::sealing`]. The key is made
+    /// here, used and wiped; bytes are all that is answered.
+    pub fn sealed(
+        &self,
+        open: bool,
+        name: &str,
+        asked: &crate::sealing::Sealing,
+        entropy: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        if open {
+            crate::sealing::open(&self.secret, &self.chain, name, self.account, asked)
+        } else {
+            crate::sealing::seal(
+                &self.secret,
+                &self.chain,
+                name,
+                self.account,
+                asked,
+                entropy,
+            )
+        }
     }
 
     /// The two PUBLIC roots, as the chain holds them: 65 + 65 bytes.
