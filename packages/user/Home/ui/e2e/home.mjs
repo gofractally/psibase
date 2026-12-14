@@ -1240,6 +1240,33 @@ await step(p, `A PAGE THAT REWRITES ITS OWN ADDRESS AS IT STARTS IS GREETED: a p
     return "started at /page/rewrite?funds=back, greeted with that path, its page at /page/rewritten in the same load";
 });
 
+await step(p, `A RELOAD ASKED OF THE DOCK IS NOT COVERED, AND A PLAIN ONE IS: ${SHOP}'s page asks its library to load it again (dock.reload) and the dock loads the page in a new frame, with a new word, shown; then it calls location.reload() itself, a load the dock did not start: covered at once, and "Reload" brings it back`, async () => {
+    let f = await slotFrame(SHOP);
+    await harnessUp(f, "before the reloads");
+    const asker = await f.frameElement();
+    const word = (await wordsOf(f))[0];
+    check((await f.evaluate(() => typeof window.lib.dock.reload)) === "function", "the node's page library has no dock.reload: this chain's library is from before it");
+    await f.evaluate(() => void window.lib.dock.reload());
+    for (const end = Date.now() + T; await asker.evaluate((e) => e.isConnected).catch(() => false); await page.waitForTimeout(100)) if (Date.now() > end) throw new Error(`dock.reload() was asked and the dock did not load the page again: the frame that asked is still there, the slot ${JSON.stringify(await slotOf(SHOP))}`);
+    await shownSlot(SHOP, 8000).catch(() => undefined);
+    f = await slotFrame(SHOP);
+    await harnessUp(f, "after dock.reload()");
+    const again = { slot: await slotOf(SHOP), word: (await wordsOf(f))[0], top: await topAt(60, 200) };
+    // FAULT CAUGHT: a reload asked through the library is a load the frame makes itself, and is covered.
+    check(again.slot.cover === "" && again.slot.loads === 1 && again.slot.path === HARNESS && f.url() === `${originOf(SHOP)}${HARNESS}` && !again.top.cover && again.top.tag === "IFRAME", `after dock.reload(): the slot is ${JSON.stringify(again.slot)}, the frame at ${f.url()}, the dock has ${JSON.stringify(again.top)}`);
+    check(typeof again.word === "string" && again.word !== word, `the page loaded again has the word ${again.word}; the one before had ${word}`);
+    // A PLAIN RELOAD.
+    await f.evaluate(() => window.location.reload());
+    await page.waitForFunction((a) => window.__home.slots[a]?.cover === "left", SHOP, { timeout: 5000 }).catch(() => undefined);
+    const plain = { slot: await slotOf(SHOP), top: await topAt(60, 200) };
+    // FAULT CAUGHT: a load the dock did not start is shown as the app.
+    check(plain.slot.cover === "left" && plain.top.cover && plain.top.inCover && /left for another page/.test(plain.top.note), `after location.reload(): the slot is ${JSON.stringify(plain.slot)}, the dock has ${JSON.stringify(plain.top)}`);
+    await page.locator('#note [data-do="slot-reload"]').click();
+    await shownSlot(SHOP);
+    await harnessUp(await slotFrame(SHOP), 'after "Reload"');
+    return "dock.reload(): a new frame, a new word, shown; location.reload(): covered, and Reload brought it back";
+});
+
 await step(p, `"ACCOUNT & KEYS" IS TOLD IT IS THE DOCK'S KEYS VIEW, AND NO OTHER SLOT IS: opened from the account's panel, its page is handed the word of its load and NOTHING ELSE until its hello is taken; then "keys-open" with a second word, and no other frame is handed a keys-open; it is shown only when BOTH came back, the load's word in a hello and the other in "keys-ready" (neither alone, neither in the other's place); its go is refused`, async () => {
     const KEYS = "supervisor";
     await page.click("#me");
