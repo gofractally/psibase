@@ -1344,6 +1344,15 @@ namespace LocalService::AdminLogin
          PSIO_REFLECT(TouchChallenge, publicKey, nonce, rpId, credentialId)
       };
 
+      // The answer of POST /vault/account-key: the DER SubjectPublicKeyInfo,
+      // base64url
+      struct AccountKeyReply
+      {
+         std::string label;
+         std::string publicKey;
+         PSIO_REFLECT(AccountKeyReply, label, publicKey)
+      };
+
       bool isHex(std::string_view text)
       {
          return std::ranges::all_of(text, [](char c) {
@@ -1791,7 +1800,7 @@ namespace LocalService::AdminLogin
             labelledMethod = method;
       bool isAction = path == "/vault/lock" || path == "/vault/challenge" ||
                       path == "/vault/approve" || path == "/vault/remove-admin" ||
-                      !labelledMethod.empty();
+                      path == "/vault/account-key" || !labelledMethod.empty();
       if (path != "/vault" && !isAction)
          return fail(HttpStatus::notFound, "No such route");
       if (req.method != (isAction ? "POST" : "GET"))
@@ -1812,6 +1821,27 @@ namespace LocalService::AdminLogin
       // is its socket.
       if (!credential && !labelledMethod.empty() && development())
          return vaultLabelled(req, labelledMethod, {});
+      // POST /vault/account-key {"label": "node.account.<name>"}: the public
+      // key of a key of the vault's that signs for a chain account (the
+      // producer's account at boot: VAULT.md, section 4). No touch: a public
+      // key, made at the first ask. For the passkey's session, and on a
+      // test node for its admin.
+      if (path == "/vault/account-key" && (credential || development()))
+      {
+         psio::json_value body;
+         const auto*      label = parse(req.body, body) ? body.find("label") : nullptr;
+         if (req.body.size() > maxVaultBody || !label || !label->as_string() ||
+             !body.as_object() || body.as_object()->size() != 1 ||
+             label->as_string()->size() > maxVaultLabel)
+            return fail(HttpStatus::badRequest, "Expected {\"label\": \"node.account.<name>\"}");
+         auto reply = vaultCall({.method = "account-key", .name = *label->as_string()});
+         if (reply.error)
+            return fail(HttpStatus::forbidden, *reply.error);
+         return json(HttpStatus::ok,
+                     AccountKeyReply{.label     = *label->as_string(),
+                                     .publicKey = toBase64Url(std::string_view{
+                                         reply.bytes.data(), reply.bytes.size()})});
+      }
       if (!credential)
          return fail(HttpStatus::forbidden,
                      "Only a session of an admin passkey, from the admin page, administers the "

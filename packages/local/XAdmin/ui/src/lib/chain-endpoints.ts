@@ -40,7 +40,7 @@ import {
 import { Performance, u64, understood } from "./node-answers";
 import { pushToBlock } from "./push-to-block";
 import { recursiveFetch } from "./recursive-fetch";
-import { blockSigningClaim } from "./vault-key";
+import { accountKeyPem, blockSigningClaim } from "./vault-key";
 
 export const Peer = z
     .object({
@@ -297,6 +297,11 @@ class Chain {
     /** The claim of the block-signing key in the node's vault (src/lib/vault-key.ts). */
     public vaultBlockSigningKey() {
         return blockSigningClaim(postJson, verifierForKeyType("secp256r1"));
+    }
+
+    /** The public key (PEM) of the vault's key for a chain account (src/lib/vault-key.ts). */
+    public vaultAccountKeyPem(label: string) {
+        return accountKeyPem(postJson, label);
     }
 
     public async getTransactStats(): Promise<TransactStatsType> {
