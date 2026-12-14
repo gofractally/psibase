@@ -169,13 +169,19 @@ namespace LocalService
          return XAdmin{}.open<AdminOptionsTable>().get({}).has_value();
       }
 
+      // The one place that says it (XAdmin::isTestNode goes by it too)
+      bool testNode()
+      {
+         return !sessionStarted() || AdminLogin::development();
+      }
+
       bool isAdminSocket(std::optional<std::int32_t> socket, bool forwarded)
       {
          if (!socket || forwarded)
             return false;
          if (!std::holds_alternative<LocalEndpoint>(getEndpoint(*socket)))
             return false;
-         return !sessionStarted() || AdminLogin::development();
+         return testNode();
       }
 
       bool parseOptionValue(std::string_view value, const bool& default_)
@@ -753,6 +759,7 @@ namespace LocalService
             listen = listeners(*option);
          adminPage = adminUrl(listen, adminOpts.hosts);
          open<AdminOptionsTable>().put(adminOpts);
+         open<AdminListenTable>().put({.any = listen.any});
       }
       // Before anything is forgotten: the reset is refused on a node whose
       // vault is made (AdminLogin::resetRefusal says why).
@@ -798,6 +805,17 @@ namespace LocalService
       auto sender = getSender();
       check(sender == XHttp::service || sender == XPeers::service, "Wrong sender");
       return open<AdminOptionsTable>().get({}).value_or(AdminOptionsRow{});
+   }
+
+   bool XAdmin::isTestNode()
+   {
+      check(getSender() == XHttp::service, "Wrong sender");
+      if (testNode())
+         return true;
+      // A node nobody can reach (the tester's: startSession, where the
+      // start rule makes the same exception)
+      auto listen = open<AdminListenTable>().get({});
+      return !listen || !listen->any;
    }
 
    // Returns nullopt on success, an appropriate error on failure

@@ -33,7 +33,9 @@ namespace LocalService
 
    /// Node policy: when `required` is set, requests to chain services must
    /// carry a session (an account or a guest) before any app code runs.
-   /// Off by default.
+   /// The row is what an admin set (PUT /identity_gate). With no row a
+   /// node requires it, unless it is a test node (XAdmin::isTestNode),
+   /// which does not: `identityGate` in XHttp.cpp is the one reader.
    struct IdentityGateRow
    {
       bool required = false;
