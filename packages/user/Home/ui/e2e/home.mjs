@@ -805,6 +805,29 @@ const shownSlot = (app, ms = T) => page.waitForFunction((a) => window.__home.slo
 const saidTo = async (f, type) => (await f.evaluate(() => window.__dockSaid ?? [])).filter((m) => m.type === type);
 /** The document in a frame asks the dock to go on, as a page's library is to: `{ dock: 1, type: "go", path }`. */
 const askGo = (f, message) => f.evaluate((m) => window.parent.postMessage({ dock: 1, type: "go", ...m }, "*"), message);
+/**
+ * ONE GO THAT MUST BE REFUSED, asked from `f`, the document in `app`'s slot: the dock's refusal of it, with `why`
+ * and the path exactly as asked. If the dock TOOK it (the frame that asked is gone and another page is loaded in the
+ * slot), or said nothing, the walk says which, by `what` the go was.
+ */
+const mustRefuse = async (f, app, message, why, what) => {
+    const asker = await f.frameElement();
+    const had = (await saidTo(f, "refused")).length;
+    await askGo(f, message);
+    for (const end = Date.now() + 5000; Date.now() < end; await page.waitForTimeout(100)) {
+        if (!(await asker.evaluate((e) => e.isConnected).catch(() => false))) {
+            const now = await page.evaluate((a) => ({ place: window.__home.routes[a], src: document.querySelector(`#stage > iframe[data-app="${a}"]`)?.src ?? "no frame" }), app);
+            throw new Error(`${what} WAS NOT REFUSED: the dock took ${JSON.stringify(message)}, removed the frame that asked and loaded ${now.src} in ${app}'s slot (its place: ${now.place}); expected the refusal "${why}"`);
+        }
+        const refused = await saidTo(f, "refused").catch(() => undefined);
+        if (refused && refused.length > had) {
+            const r = refused.at(-1);
+            check(refused.length === had + 1 && r.why === why && r.path === message.path, `${what}: asked ${JSON.stringify(message)}, the dock answered ${JSON.stringify(refused.slice(had))}; expected one refusal with the reason "${why}" and the path as asked`);
+            return r;
+        }
+    }
+    throw new Error(`${what}: the dock neither refused ${JSON.stringify(message)} nor loaded it within 5 s (expected the refusal "${why}" said to the page); the frame is at ${f.url()}`);
+};
 const harnessUp = async (f, what) => {
     for (const end = Date.now() + T; !(await f.evaluate(() => window.ready === true).catch(() => false)); await page.waitForTimeout(100)) if (Date.now() > end) throw new Error(`${SHOP}'s page did not start ${what}: the frame is at ${f.url()}, the slot ${JSON.stringify(await slotOf(SHOP))}`);
 };
@@ -840,19 +863,17 @@ await step(p, `EVERY PAGE CHANGE GOES THROUGH THE DOCK: ${SHOP}'s page got ONE w
     const from = p.navigations.length;
     const NOT_A_PATH = "bad-path";
     const asks = [
-        [{ path: "//evil.example/x" }, NOT_A_PATH],
-        [{ path: "https://evil.example/" }, NOT_A_PATH],
-        [{ path: "javascript:alert(1)" }, NOT_A_PATH],
-        [{ path: "/\\evil.example" }, NOT_A_PATH],
-        [{ path: "page-three" }, NOT_A_PATH],
-        [{}, NOT_A_PATH],
-        [{ path: "/page/3", app: "tokens" }, "not-your-slot"],
+        [{ path: "//evil.example/x" }, NOT_A_PATH, "a go to another host's address (//host/…)"],
+        [{ path: "https://evil.example/" }, NOT_A_PATH, "a go to a whole address of another site"],
+        [{ path: "javascript:alert(1)" }, NOT_A_PATH, "a go to a javascript: address"],
+        [{ path: "/\\evil.example" }, NOT_A_PATH, "a go to a path with a backslash (another host's, as a browser reads it)"],
+        [{ path: "page-three" }, NOT_A_PATH, "a go to a path that does not start at the app's root"],
+        [{}, NOT_A_PATH, "a go with no path"],
+        [{ path: "/page/3", app: "tokens" }, "not-your-slot", "a go to ANOTHER APP's path (it names tokens)"],
     ];
-    for (const [message] of asks) await askGo(f, message);
-    for (const end = Date.now() + 5000; (await saidTo(f, "refused")).length < asks.length && Date.now() < end; ) await page.waitForTimeout(100);
+    for (const [message, why, what] of asks) await mustRefuse(f, SHOP, message, why, what);
     const refused = await saidTo(f, "refused");
     check(refused.length === asks.length, `${asks.length} were asked and ${refused.length} refused: ${JSON.stringify(refused)}`);
-    asks.forEach(([message, why], i) => check(refused[i].why === why && refused[i].path === message.path, `asked ${JSON.stringify(message)}, the dock answered ${JSON.stringify(refused[i])}; expected the reason "${why}"`));
     await page.waitForTimeout(400);
     const moved = p.navigations.slice(from).map((n) => n.url);
     check(moved.length === 0 && f.url() === `${originOf(SHOP)}${two}` && (await dockState(page)).routes[SHOP] === two, `after the refusals a frame or the tab went to ${moved.join(", ")}; ${SHOP}'s frame is at ${f.url()}`);
@@ -876,8 +897,7 @@ await step(p, `EVERY PAGE CHANGE GOES THROUGH THE DOCK: ${SHOP}'s page got ONE w
     await page.waitForTimeout(QUIET);
     await startBuying("dock go");
     await page.waitForSelector("#ask:not([hidden])", { timeout: T });
-    await askGo(f, { path: "/page/6" });
-    for (const end = Date.now() + 5000; (await saidTo(f, "refused")).length < 1 && Date.now() < end; ) await page.waitForTimeout(100);
+    await mustRefuse(f, SHOP, { path: "/page/6" }, "approval-open", "a go while the wallet's question is open over the app");
     const under = await saidTo(f, "refused");
     check(under.length === 1 && under[0].why === "approval-open" && under[0].path === "/page/6" && f.url() === `${PAGES}4`, `asked to go on under the wallet's question: ${JSON.stringify(under)}; the frame is at ${f.url()}`);
     await page.waitForTimeout(1500);
@@ -1184,8 +1204,7 @@ await step(p, `"ACCOUNT & KEYS" IS TOLD IT IS THE DOCK'S KEYS VIEW, AND NO OTHER
     }
     await shownSlot(KEYS, 5000).catch(() => undefined);
     check((await slotOf(KEYS)).cover === "", `after its hello and keys-ready, each with its word, "Account & keys" is ${JSON.stringify(await slotOf(KEYS))}`);
-    await askGo(k, { path: "/sign-in.html?step=account" });
-    for (const end = Date.now() + 5000; (await saidTo(k, "refused")).length < 1 && Date.now() < end; ) await page.waitForTimeout(100);
+    await mustRefuse(k, KEYS, { path: "/sign-in.html?step=account" }, "keys-slot", 'a go from "Account & keys"');
     const refused = await saidTo(k, "refused");
     check(refused.length === 1 && refused[0].why === "keys-slot" && refused[0].path === "/sign-in.html?step=account" && new URL(k.url()).searchParams.get("step") === "manage", `a go from "Account & keys": ${JSON.stringify(refused)}; it is at ${k.url()}`);
     await k.evaluate(() => sessionStorage.removeItem("walk.keys.mute"));
