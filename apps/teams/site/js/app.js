@@ -631,6 +631,9 @@
     // The person has to decide something in another app first (room in their files, say): one button that goes there.
     data.on("needs", ({ sentence, go }) => state.dialog || dialog("One thing first", (close) => h("div", { class: "details" }, h("p", {}, sentence), h("footer", {}, h("button", { class: "quiet", onclick: close }, "Not now"), h("button", { class: "primary", onclick: () => (close(), go()) }, "Continue")))));
     document.addEventListener("keydown", (e) => e.key === "Escape" && (closePopover(), state.thread && !state.dialog && closeThread()));
+    // A press whose reading was refused (a conversation that cannot be opened, say): said in words here, wherever
+    // the press was, so that nothing fails silently with the old picture left on screen.
+    window.addEventListener("unhandledrejection", (e) => (e.preventDefault(), notice(String((e.reason && e.reason.message) || e.reason))));
 
     (async () => {
         try {
