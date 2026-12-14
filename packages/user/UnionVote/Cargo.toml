@@ -19,6 +19,10 @@ HttpServer = "0.29.0"
 Ipfs = "0.29.0"
 Transact = "0.29.0"
 Roles = "0.29.0"
+# The plugin's imports (`host:client`, `host:http`, ...) are answered by the package Host.
+Host = "0.29.0"
+# The store: the package lists itself (`union-vote.listInStore`, sent as it is installed).
+AppStore = "0.29.0"
 
 [lib]
 crate-type = ["rlib"]

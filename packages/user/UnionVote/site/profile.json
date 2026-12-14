@@ -1,0 +1,8 @@
+{
+    "name": "Union Vote",
+    "summary": "Members hold votes; the account acts by a motion that passed.",
+    "category": "tools",
+    "links": {
+        "source": "https://github.com/gofractally/psibase/tree/main/packages/user/UnionVote"
+    }
+}

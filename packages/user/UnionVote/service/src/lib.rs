@@ -160,6 +160,34 @@ impl tables::Motion {
     }
 }
 
+/// Union Vote in the app store: its name, the line about it and its
+/// category, the ones of the site's `profile.json`.
+pub const STORE_NAME: &str = "Union Vote";
+pub const STORE_LINE: &str = "Members hold votes; the account acts by a motion that passed.";
+pub const STORE_CATEGORY: &str = "tools";
+
+/// What the registry's menu shows of an account for a person. The same
+/// name and types as `auth-multi`'s, so the registry asks any auth
+/// service the same question.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct RoleInfo {
+    /// Anyone may view the account.
+    pub public: bool,
+    /// Motions of the account that wait for the person's vote.
+    pub waiting: u32,
+}
+
 /// Whether `actions` are something a motion may hold for `account`.
 /// Why not, in words.
 pub fn check_actions(account: AccountNumber, actions: &[Action]) -> Result<(), &'static str> {
@@ -375,6 +403,23 @@ pub mod read {
             .take(most)
             .map(|row| row.account)
             .collect()
+    }
+
+    /// How many motions of `account` wait for the vote of `member`:
+    /// open, in their voting period, and not voted on by it. None for
+    /// an account this service does not govern, or one that does not
+    /// list `member`.
+    pub fn waiting_count(member: AccountNumber, account: AccountNumber, now: u32) -> u32 {
+        let Some(union) = governing(account) else {
+            return 0;
+        };
+        if union.votes_of(member).is_none() {
+            return 0;
+        }
+        motions_of(account)
+            .iter()
+            .filter(|m| m.is_open(now) && !m.votes.iter().any(|v| v.member == member))
+            .count() as u32
     }
 
     /// Whether `account` has a motion that could be carried out now.
@@ -765,6 +810,47 @@ pub mod service {
             );
             end(motion, WITHDRAWN);
         }
+    }
+
+    /// What the registry's menu shows of `role` for `person`: whether
+    /// anyone may view the account (a union's members, votes and
+    /// motions are answered to anybody, so: yes, for an account this
+    /// service governs), and how many of its motions wait for the
+    /// person's vote. Answered to the person, and to the registry's
+    /// query service (`roles+1`). The same as `auth-multi::roleInfo`.
+    #[action]
+    fn roleInfo(role: AccountNumber, person: AccountNumber) -> RoleInfo {
+        let sender = get_sender();
+        check(
+            sender == person || sender == account!("roles+1"),
+            "not authorized: a person is answered about itself",
+        );
+        RoleInfo {
+            public: read::governing(role).is_some(),
+            waiting: read::waiting_count(person, role, now()),
+        }
+    }
+
+    /// Lists Union Vote in the app store, or brings its listing up to
+    /// date: the listing is the site this account has now (its
+    /// `profile.json` and `appstore/`). Sent as the package is
+    /// installed; anybody may send it again, it says only what is
+    /// installed. Answers whether it listed: not while the account has
+    /// no site (a boot stores the sites after every package's install
+    /// actions, and sends this once more after).
+    #[action]
+    fn listInStore() -> bool {
+        let site = r_ipfs::Wrapper::call().resolve(SERVICE, "site".to_string(), String::new());
+        if !site.is_some_and(|found| found.kind == "folder") {
+            return false;
+        }
+        appstore::Wrapper::call().list(
+            "/site".to_string(),
+            STORE_NAME.to_string(),
+            STORE_LINE.to_string(),
+            STORE_CATEGORY.to_string(),
+        );
+        true
     }
 }
 
