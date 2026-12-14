@@ -283,6 +283,20 @@ pub fn get_initial_actions<
                     "{FOUNDER_KEY_ACCOUNT} holds the node's key for the producer's account: the producer needs another name"
                 ));
             }
+            // A package's accounts must be the producers' when it is
+            // installed (packages::postinstall); these two are not. A set
+            // that lists either would stop part-way through its boot, so
+            // it is refused here, before anything is sent.
+            for s in &service_packages[..] {
+                for name in [initial_producer, FOUNDER_KEY_ACCOUNT] {
+                    if s.get_accounts().contains(&name) {
+                        return Err(anyhow::anyhow!(
+                            "the package {} reserves the name {name}: a producer's account that a node holds the key of cannot have it; choose another name for the producer",
+                            s.name()
+                        ));
+                    }
+                }
+            }
             // (made by accounts itself, as the system's accounts are: a
             // name this short is nobody else's to make; and with an auth
             // service that is not auth-sig, whose setKeys is for an
@@ -559,12 +573,12 @@ mod tests {
                 rawData: vec![1, 2, 3].into(),
             },
         };
-        let owners = |form: ProducerAccount, of: AccountNumber| -> Vec<AccountNumber> {
+        let boot = |form: ProducerAccount, listed: &[&str]| {
             let mut packages = [
                 package("Accounts", "network"),
-                package_of_accounts("ReservedNames", &["prod", "fndrkey", "reserved"]),
+                package_of_accounts("ReservedNames", listed),
             ];
-            let (_, groups) = create_boot_transactions_as(
+            create_boot_transactions_as(
                 &None,
                 form,
                 producer,
@@ -574,41 +588,51 @@ mod tests {
                 &EssentialServices::empty(),
                 0,
             )
-            .unwrap();
-            let set_owner = auth_delegate::Wrapper::pack_from(of).setOwner(producers::ROOT);
-            groups
-                .iter()
-                .flat_map(|(_, transactions, _)| transactions)
-                .flat_map(|trx| {
-                    psio::from_pssz::<Transaction>(trx.transaction.bytes())
-                        .unwrap()
-                        .actions
-                })
-                .filter(|a| {
-                    (a.sender, a.service, a.method)
-                        == (set_owner.sender, set_owner.service, set_owner.method)
-                })
-                .map(|a| psio::from_pssz::<(AccountNumber,)>(&a.rawData).unwrap().0)
-                .collect()
         };
+        let all = ["prod", "fndrkey", "reserved"];
+        let owners =
+            |form: ProducerAccount, listed: &[&str], of: AccountNumber| -> Vec<AccountNumber> {
+                let (_, groups) = boot(form, listed).unwrap();
+                let set_owner = auth_delegate::Wrapper::pack_from(of).setOwner(producers::ROOT);
+                groups
+                    .iter()
+                    .flat_map(|(_, transactions, _)| transactions)
+                    .flat_map(|trx| {
+                        psio::from_pssz::<Transaction>(trx.transaction.bytes())
+                            .unwrap()
+                            .actions
+                    })
+                    .filter(|a| {
+                        (a.sender, a.service, a.method)
+                            == (set_owner.sender, set_owner.service, set_owner.method)
+                    })
+                    .map(|a| psio::from_pssz::<(AccountNumber,)>(&a.rawData).unwrap().0)
+                    .collect()
+            };
         // held by a node: the producer's account is the key holder's and
         // nobody else's; the key holder is on its key
+        let held = || ProducerAccount::HeldByNode(&key);
         assert_eq!(
-            owners(ProducerAccount::HeldByNode(&key), producer),
+            owners(held(), &["reserved"], producer),
             vec![FOUNDER_KEY_ACCOUNT]
         );
+        assert_eq!(owners(held(), &["reserved"], FOUNDER_KEY_ACCOUNT), vec![]);
+        assert_eq!(owners(held(), &["reserved"], other), vec![producers::ROOT]);
+        // ... and a set that lists either name is refused before anything
+        // is sent: its package could not be installed
+        for (listed, name) in [("prod", "prod"), ("fndrkey", "fndrkey")] {
+            assert_eq!(
+                boot(held(), &["reserved", listed]).err().unwrap().to_string(),
+                format!("the package ReservedNames reserves the name {name}: a producer's account that a node holds the key of cannot have it; choose another name for the producer")
+            );
+        }
+        // on a key of its own, or open: no owner is set for it
+        assert_eq!(owners(ProducerAccount::Key(&key), &all, producer), vec![]);
+        assert_eq!(owners(ProducerAccount::Open, &all, producer), vec![]);
         assert_eq!(
-            owners(ProducerAccount::HeldByNode(&key), FOUNDER_KEY_ACCOUNT),
-            vec![]
-        );
-        assert_eq!(
-            owners(ProducerAccount::HeldByNode(&key), other),
+            owners(ProducerAccount::Open, &all, other),
             vec![producers::ROOT]
         );
-        // on a key of its own, or open: no owner is set for it
-        assert_eq!(owners(ProducerAccount::Key(&key), producer), vec![]);
-        assert_eq!(owners(ProducerAccount::Open, producer), vec![]);
-        assert_eq!(owners(ProducerAccount::Open, other), vec![producers::ROOT]);
     }
 
     /// A node's own services are no part of a chain's boot: the node would
