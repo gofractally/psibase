@@ -264,6 +264,18 @@ export const CONFIRM_WAIT_MS = 400;
 
 /** The name of the event an auth service's client plugin says to the dock when the members of an account of its own changed (the contract's calling note). */
 export const MEMBERS_CHANGED = "roles_members_changed";
+
+/**
+ * THE BLOCK AN EVENT IS OF, as the supervisor's frame says it with the event; undefined: it said none. The node sends
+ * an event when its transaction runs, and a query answers the new state only when that block is done: so WHAT IS READ
+ * BECAUSE OF AN EVENT IS READ AT ITS BLOCK OR AFTER, or the read answers what was true before (seen on a chain: a
+ * person taken out of an account was confirmed in it once more, at once, and no notice came).
+ */
+export const eventBlockOf = (said: unknown): number | undefined => (typeof said === "number" && Number.isSafeInteger(said) && said > 0 && said <= 0xffff_ffff ? said : undefined);
+
+/** What the frame is asked when the stack in use is said to it (`roles-use`): the stack, and the block an event that caused the asking is of. */
+export const roleUse = (stack: readonly string[], atLeast?: number): { account?: string; stack?: string[]; atLeast?: number } =>
+    stack.length ? { account: stack[stack.length - 1], stack: [...stack], ...(eventBlockOf(atLeast) === undefined ? {} : { atLeast }) } : {};
 /**
  * A SEND IN A ROLE GOES ON ONLY IF THE STACK IS STILL THE ONE IT WAS MADE IN. Before each send the frame is asked to
  * confirm the stack again (the check a send needs anyway: a person taken out of the account since they entered it

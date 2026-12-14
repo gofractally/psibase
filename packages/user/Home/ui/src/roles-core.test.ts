@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { type Entered, MAX_PATH, confirmDown, notEnteredWords, sendAfterConfirm, MEMBERS_CHANGED, HELD_CONFIRMING, roleLeftWords, sendHold, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
+import { type Entered, MAX_PATH, roleUse, eventBlockOf, confirmDown, notEnteredWords, sendAfterConfirm, MEMBERS_CHANGED, HELD_CONFIRMING, roleLeftWords, sendHold, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
 import { type Action, type Answer, layerHeight } from "./roles-hooks";
 import { story as roles } from "./roles-story";
 
@@ -382,5 +382,17 @@ describe("a send after the person was taken out of the account", () => {
     it("a stack that confirms as it was goes on, and the event has the contract's name", () => {
         expect(sendAfterConfirm(["team", "union"], ["team", "union"], null)).toBeNull();
         expect(MEMBERS_CHANGED).toBe("roles_members_changed");
+    });
+    // FAULT CAUGHT: the stack is confirmed again because an auth service said its members changed, and the frame is
+    // not told the event's block: it reads the level as of before that block was done, confirms the person in the
+    // account they were just taken out of, and no notice comes (seen on a chain, three times of four).
+    it("WHAT IS ASKED BECAUSE OF AN EVENT NAMES THE EVENT'S BLOCK: the frame reads at it or after", () => {
+        expect(roleUse(["team", "union"], 6759)).toEqual({ account: "union", stack: ["team", "union"], atLeast: 6759 });
+        // (Asked for another reason, a fresh load or before a send: no block, as ever.)
+        expect(roleUse(["team"])).toEqual({ account: "team", stack: ["team"] });
+        expect(roleUse(["team"], 0)).toEqual({ account: "team", stack: ["team"] });
+        // (No role in use: nothing is named.)
+        expect(roleUse([], 6759)).toEqual({});
+        expect([6759, 0, -1, 1.5, "6759", undefined, 2 ** 32].map(eventBlockOf)).toEqual([6759, undefined, undefined, undefined, undefined, undefined, undefined]);
     });
 });

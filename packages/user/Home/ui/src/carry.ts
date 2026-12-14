@@ -76,6 +76,7 @@
 // Nothing here touches the document: `post` sends to the supervisor's
 // frame, `tell` to a page's window, so that this is tested without a
 // browser.
+import { eventBlockOf } from "./roles-core";
 
 export const REQUEST = "CLIENT_PLUGIN_REQUEST";
 export const MESSAGE = "CLIENT_PLUGIN_MESSAGE";
@@ -148,7 +149,7 @@ export interface Carrier {
      */
     ask(app: string, method: string, args?: object): Promise<unknown>;
     /** `app`'s plugin said `event` on the dock's own channel to it (opened by the first `ask`): the dock asks again. */
-    on(app: string, event: string, handler: () => void): void;
+    on(app: string, event: string, handler: (block: number | undefined) => void): void;
     /** The dock's channel to `app`'s plugin is opened, with nothing asked: so that what the plugin says (`on`) is heard. */
     listen(app: string): void;
     /** The dock's account changed: what was asked for the last one is void, and its channels are closed. */
@@ -290,7 +291,7 @@ export const carrier = (deps: {
     };
     /** The dock's own channels to apps' plugins: `dock/<app>` → what waits on it and who listens. */
     const asks = new Map<string, { app: string; waiting: Map<number, { resolve(value: unknown): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>; session: number | undefined }>();
-    const listeners = new Map<string, Map<string, Set<() => void>>>();
+    const listeners = new Map<string, Map<string, Set<(block: number | undefined) => void>>>();
     let askId = 0;
     const endAsks = (of: { waiting: Map<number, { reject(why: Error): void; timer: ReturnType<typeof setTimeout> }> }, why: string) => {
         for (const w of of.waiting.values()) {
@@ -565,7 +566,7 @@ export const carrier = (deps: {
             }
             const mine = asks.get(m.channel);
             if (mine) {
-                const said = m.payload as { kind?: unknown; id?: unknown; ok?: unknown; json?: unknown; message?: unknown; name?: unknown; state?: { session?: unknown } };
+                const said = m.payload as { kind?: unknown; id?: unknown; ok?: unknown; json?: unknown; message?: unknown; name?: unknown; block?: unknown; state?: { session?: unknown } };
                 const runsAs = entered(userOfState(m.payload));
                 if (runsAs !== undefined) {
                     deps.device(runsAs);
@@ -584,7 +585,11 @@ export const carrier = (deps: {
                     } catch {
                         waits.reject(new Error("the answer could not be read"));
                     }
-                } else if (said.kind === "event" && typeof said.name === "string") listeners.get(mine.app)?.get(said.name)?.forEach((handler) => handler());
+                } else if (said.kind === "event" && typeof said.name === "string") {
+                    // (`block`: the block the host says the event is of; a handler that reads because of it reads at that block or after.)
+                    const block = eventBlockOf(said.block);
+                    listeners.get(mine.app)?.get(said.name)?.forEach((handler) => handler(block));
+                }
                 return;
             }
             const channel = channels.get(m.channel);

@@ -7,6 +7,7 @@
 //
 // NO APP IS NAMED IN HOME FOR THIS: an account's "Sign-in & security" page lives at the account's own auth service,
 // whichever the accounts service says that is (`authServiceOf`). The names below are the dummy story's data.
+import { roleUse } from "./roles-core";
 
 /**
  * THE HEIGHT OF A LAYER'S FRAME from what its page says it wants (`wrap-height`): that, and never more than the screen
@@ -189,8 +190,9 @@ export const connectRolesSend = (ask: typeof request): void => void (request = a
  * confirm (rejects with its words). Resolves with the services that are a rung's own (the person's included): those
  * act for the person; every other app's sends are unwound.
  */
-export const tellRole = async (stack: readonly string[]): Promise<string[]> => {
-    const said = (await request("roles-use", stack.length ? { account: stack[stack.length - 1], stack: [...stack] } : {})) as { auth?: unknown } | null;
+export const tellRole = async (stack: readonly string[], atLeast?: number): Promise<string[]> => {
+    // (`atLeast`: asked BECAUSE OF AN EVENT of that block: the frame reads each level at it or after, roles-core.ts `roleUse`.)
+    const said = (await request("roles-use", roleUse(stack, atLeast))) as { auth?: unknown } | null;
     return Array.isArray(said?.auth) ? said.auth.filter((s): s is string => typeof s === "string") : [];
 };
 /** An action as it crosses to the supervisor's frame: its argument is the hex its service's plugin answered, never read here. */

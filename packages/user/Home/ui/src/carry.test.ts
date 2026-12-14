@@ -436,6 +436,20 @@ describe("THE DOCK'S OWN QUESTION of an app's plugin, for its bar (fuel, the sys
         expect(heard).toBe(1);
         carry.forgetOwn();
     });
+    // FAULT CAUGHT: the block the host says an event is of is dropped on the way to its handler: what is read because
+    // of the event is then read as of any block, and answers what was true before the event's block was done.
+    it("THE BLOCK THE HOST SAYS AN EVENT IS OF reaches the handler; what is not a block is none", () => {
+        const { carry } = made();
+        const heard: (number | undefined)[] = [];
+        carry.on("vserver", "billed", (block) => void heard.push(block));
+        void carry.ask("vserver", "fuel").catch(() => undefined);
+        carry.back(back("dock/vserver", { kind: "event", name: "billed", json: "{}", session: 1, block: 6759 }));
+        carry.back(back("dock/vserver", { kind: "event", name: "billed", json: "{}", session: 1 }));
+        carry.back(back("dock/vserver", { kind: "event", name: "billed", json: "{}", session: 1, block: "6759" }));
+        carry.back(back("dock/vserver", { kind: "event", name: "billed", json: "{}", session: 1, block: -1 }));
+        expect(heard).toEqual([6759, undefined, undefined, undefined]);
+        carry.forgetOwn();
+    });
 });
 
 describe("THE VAULT SEALS AND OPENS AN APP'S DATA: carried for a page, and asked for the dock itself", () => {

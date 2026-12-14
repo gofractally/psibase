@@ -2103,7 +2103,8 @@ const hearMembers = () => {
         carry.listen(service);
         if (membersHeard.has(service)) continue;
         membersHeard.add(service);
-        carry.on(service, MEMBERS_CHANGED, () => void (roleAuth.includes(service) && reconfirm()));
+        // (Read at the event's block or after: roles-core.ts `eventBlockOf`.)
+        carry.on(service, MEMBERS_CHANGED, (block) => void (roleAuth.includes(service) && reconfirm(block)));
     }
 };
 const confirmedRole = () => {
@@ -2166,7 +2167,7 @@ const shownTo = (app: string): string | null | Promise<string | null> => {
  * the chain and asks each the level now; a stack it does not confirm is LEFT, with everything, and Home says so in
  * words. Resolves when it is told.
  */
-const sayRole = async (): Promise<void> => {
+const sayRole = async (atLeast?: number): Promise<void> => {
     const as = who;
     roleConfirmed = false;
     if (!as || !carry) return;
@@ -2180,7 +2181,7 @@ const sayRole = async (): Promise<void> => {
         return confirmedRole();
     }
     // THE RUNGS THAT CONFIRM ARE KEPT (roles-core.ts `confirmDown`): asked whole, then without the last rung, …
-    const down = await confirmDown(stack, tellRole);
+    const down = await confirmDown(stack, (rungs) => tellRole(rungs, atLeast));
     if (!same()) return;
     if (down.kept === stack.length && down.said) {
         roleAuth = down.said;
@@ -2214,13 +2215,15 @@ const sayRole = async (): Promise<void> => {
  * confirms the role is left with the blocking notice (`sayRole`). Resolves when the frame has answered.
  */
 let reconfirming: Promise<void> | undefined;
-const reconfirm = (): Promise<void> => {
+const reconfirm = (atLeast?: number): Promise<void> => {
+    // (A confirmation that is under way may have read before the event that now asks: this one follows it.)
+    if (reconfirming && atLeast !== undefined) return reconfirming.then(() => reconfirm(atLeast));
     if (!who || !rolePath.length || !roleConfirmed) return reconfirming ?? Promise.resolve();
     const as = who;
     const before = rolePath;
     const front = active;
     const at = front ? desk.routes[front] : undefined;
-    const done = sayRole().then(() => {
+    const done = sayRole(atLeast).then(() => {
         if (reconfirming === done) reconfirming = undefined;
         if (who !== as || rolePath === before || roleLeft) return;
         // (A rung is gone: no app goes on as the account that was in use.)
