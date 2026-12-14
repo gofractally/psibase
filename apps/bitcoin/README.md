@@ -34,6 +34,7 @@ apps/bitcoin/
     src/lib/bridge.ts     what the page makes of the bridge's answers; bridge-plugin.ts reaches the plugin
   tests/walk.sh       the first-time walk: sets the bridge up from the command line, then browser.mjs
   tests/browser.mjs   the browser walk, in the dock; each check says the fault it catches
+  tests/chain-setup.sh  for the walk's chain only: the Regtest server in the deployed content policy
   tests/side.sh, lib.sh, bitcoin.py   what the walk needs of Bitcoin and of the bridge's open actions (no Bitcoin node)
   build.sh            ./build.sh makes bitcoin.app/; ./build.sh test
 ```
@@ -98,8 +99,11 @@ What the drawing left open, and what was chosen (each is small to change):
 - **Regtest.** The relay knows `bitcoin`, `signet` and `regtest`; the
   wallet knew Bitcoin, Testnet4 and Signet. Regtest is added to the
   wallet, offered only where this network's bridge is on it (a development
-  chain), read from `http://127.0.0.1:3002` (a developer's own Esplora),
-  which the content policy now names.
+  chain), read from `http://127.0.0.1:3002` (a developer's own Esplora).
+  THE PACKAGED CONTENT POLICY DOES NOT NAME THAT ADDRESS: a deployment on
+  a chain whose bridge is on regtest adds it to `connect-src` in the
+  folder's `psibase.json` and `site/_csp` before it deploys, as the walk's
+  `tests/chain-setup.sh` does for its own chain.
 
 ## How the page reaches things
 

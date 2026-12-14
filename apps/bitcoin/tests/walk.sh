@@ -18,6 +18,16 @@ set -uo pipefail
 : "${PORT:?}" "${WALK_MODULES:?}" "${SHOTS:?}"
 . "$(dirname "$0")/lib.sh"
 mkdir -p "$W" && chmod 700 "$W"
+# The folder was deployed with the walk's content policy (chain-setup.sh).
+# When the walk ends, however it ends, it is put back as it was built, so
+# that what is left behind is the packaged default. (Not before: the store
+# lists the folder that is deployed.)
+KEEP=$(dirname "$LOGS")/policy-as-built
+as_built() {
+    [ -f "$KEEP/psibase.json" ] || return 0
+    cp "$KEEP/psibase.json" "$APP_DIR/bitcoin.app/psibase.json" && cp "$KEEP/_csp" "$APP_DIR/bitcoin.app/site/_csp"
+}
+trap as_built EXIT
 step() { # <what> <command...>
     local what=$1; shift
     if "$@" >> "$LOGS/walk-steps.log" 2>&1; then echo "ok   $what"; else echo "FAIL $what (see $LOGS/walk-steps.log)"; exit 1; fi
@@ -93,4 +103,4 @@ cp "$REPO/packages/user/Supervisor/ui/e2e/signin-lib.mjs" "$WALK_MODULES/signin-
 cp "$APP_DIR/tests/browser.mjs" "$WALK_MODULES/bitcoin-browser.mjs"
 cd "$APP_DIR/site"
 SIDE="$APP_DIR/tests/side.sh" APP_MODULES=$APP_DIR/site BITCOIN_STATE="$W/bitcoin.json" \
-    exec yarn node "$WALK_MODULES/bitcoin-browser.mjs" "$PORT"
+    yarn node "$WALK_MODULES/bitcoin-browser.mjs" "$PORT"
