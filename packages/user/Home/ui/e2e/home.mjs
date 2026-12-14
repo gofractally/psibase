@@ -1154,6 +1154,59 @@ await step(p, `A HELLO MUST SAY THE PATH THE DOCK STARTED, AND A LOAD THE DOCK D
     return `covered ${tookSelf} ms after its own move's load and ${took} ms after the sign-in page's; ${controls ? `${controls} controls of the sign-in page and 9 more points tested` : "the sign-in page drew nothing there (no control, no text); 9 points over it tested"}, the cover on top at each; no word reached a page the dock did not load or a page of another origin`;
 });
 
+await step(p, `A SLOT IS STARTED AT THE PATH THE NODE SERVES: a folder of an app's site asked without its last slash (the exchange's /account, which the node answers with a redirect to /account/) is started by the dock at /account/ itself, so the page's hello says the path the dock started and the slot is shown, and the app's place and the tab's address say /account/; and a go to a folder without its slash is taken and started with it (a test folder of ${SHOP}'s, answered here)`, async () => {
+    // 1. THE NODE'S OWN FOLDER: the exchange's site holds account/index.html.
+    const asked = [];
+    const seen = (request) => { if (request.resourceType() === "document" && request.url().startsWith(`${originOf("exchange")}/account`)) asked.push(new URL(request.url()).pathname); };
+    context.on("request", seen);
+    await page.goto(`${HOME}/@exchange/account`);
+    await carryOn(p, A, atHome(A), 60000);
+    await page.waitForFunction(() => window.__home.slots.exchange?.loads >= 1, null, { timeout: T }).catch(() => undefined);
+    await shownSlot("exchange", 8000).catch(() => undefined);
+    context.off("request", seen);
+    const x = { slot: await slotOf("exchange"), place: (await dockState(page)).routes.exchange, tab: new URL(page.url()).pathname, frame: (await slotFrame("exchange")).url(), note: await page.evaluate(() => (document.getElementById("note").hidden ? "" : document.getElementById("note").innerText.replace(/\s+/g, " "))) };
+    // FAULT CAUGHT: the dock starts the path as it was written; the node redirects the frame, the page says the path it is at, and the slot is covered.
+    check(x.slot?.cover === "" && x.slot.path === "/account/", `the exchange's /account in the dock: the slot is ${JSON.stringify(x.slot)}, the frame at ${x.frame}, the dock says "${x.note}"; the documents asked for: ${asked.join(", ")}`);
+    check(asked.length === 1 && asked[0] === "/account/", `the frame asked the node for ${asked.join(", ") || "nothing"}: the dock is to start /account/ itself, once`);
+    check(x.place === "/account/" && x.tab === "/@exchange/account/" && x.frame === `${originOf("exchange")}/account/`, `the place is ${x.place}, the tab at ${x.tab}, the frame at ${x.frame}`);
+
+    // 2. A GO TO A FOLDER WITHOUT ITS SLASH. (Answered here as the node answers: the path redirects to the one with
+    // the slash, and through the dock's own host the first is "a redirect" and the second "a page". The page there
+    // has no library: it says nothing of its place, so the place and the tab's address are the dock's own doing.)
+    let f = await harnessIn(SHOP);
+    await shownSlot(SHOP);
+    const folder = `${PAGES}mutefolder`;
+    const proxied = `${HOME}/proxy/${SHOP}/page/mutefolder`;
+    const routes = [
+        [(url) => url.origin + url.pathname === folder, (route) => route.fulfill({ status: 302, headers: { location: `/page/mutefolder/${new URL(route.request().url()).search}` }, body: "" })],
+        [(url) => url.href === proxied, (route) => route.fulfill({ status: 502, contentType: "application/json", body: JSON.stringify({ error: "the service answered with a redirect, which a proxied request does not follow" }) })],
+        [(url) => url.href === `${proxied}/`, (route) => route.fulfill({ status: 403, contentType: "application/json", body: JSON.stringify({ error: "a reply through /proxy/ is data for the page that asks" }) })],
+    ];
+    for (const [where, how] of routes) await context.route(where, how);
+    const started = "/page/mutefolder/?x=1#y";
+    try {
+        const from = p.navigations.length;
+        await askGo(f, { path: "/page/mutefolder?x=1#y" });
+        await page.waitForFunction(([a, to]) => window.__home.slots[a]?.path === to && window.__home.slots[a]?.loads === 1, [SHOP, started], { timeout: 8000 }).catch(() => undefined);
+        f = await slotFrame(SHOP);
+        await harnessUp(f, "at the folder");
+        const loaded = p.navigations.slice(from).map((n) => n.url).filter((url) => url.startsWith(PAGES));
+        const g = { slot: await slotOf(SHOP), place: (await dockState(page)).routes[SHOP], tab: `${new URL(page.url()).pathname}${new URL(page.url()).search}${new URL(page.url()).hash}` };
+        check(g.slot.path === started && g.slot.cover === "wait" && f.url() === `${folder}/?x=1#y` && loaded.length === 1, `a go to /page/mutefolder?x=1#y: the slot is ${JSON.stringify(g.slot)}, the frame at ${f.url()}, loaded ${loaded.join(", ")}`);
+        // FAULT CAUGHT: the dock starts the path with the slash and still says the path without it.
+        check(g.place === started && g.tab === `/@${SHOP}${started}`, `before the page said anything the app's place is ${g.place} and the tab at ${g.tab}; the dock started ${started}`);
+        await sayHello(f, (await wordsOf(f))[0], undefined);
+        await shownSlot(SHOP, 5000).catch(() => undefined);
+        check((await slotOf(SHOP)).cover === "", `after its hello with the path it is at, the slot is ${JSON.stringify(await slotOf(SHOP))}`);
+        await askGo(f, { path: HARNESS });
+        await page.waitForFunction(([a, to]) => window.__home.routes[a] === to && window.__home.slots[a]?.cover === "", [SHOP, HARNESS], { timeout: T });
+        await harnessUp(await slotFrame(SHOP), "back at the test page");
+    } finally {
+        for (const [where, how] of routes) await context.unroute(where, how);
+    }
+    return `the exchange's /account was started at /account/ (one request, no redirect) and shown; a go to /page/mutefolder?x=1#y was started at /page/mutefolder/?x=1#y, the place and the tab's address with it`;
+});
+
 await step(p, `"ACCOUNT & KEYS" IS TOLD IT IS THE DOCK'S KEYS VIEW, AND NO OTHER SLOT IS: opened from the account's panel, its page is handed the word of its load and NOTHING ELSE until its hello is taken; then "keys-open" with a second word, and no other frame is handed a keys-open; it is shown only when BOTH came back, the load's word in a hello and the other in "keys-ready" (neither alone, neither in the other's place); its go is refused`, async () => {
     const KEYS = "supervisor";
     await page.click("#me");

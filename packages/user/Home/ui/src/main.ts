@@ -54,7 +54,7 @@ import { isAccount, peerRouter } from "./peer";
 // (The one list of what each app is called: read as text, as it is written.)
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 
-import { type Slot, WORD_BYTES, askPage, goRuling, keysOpens, leftWords, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
+import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
 import { type Desk, type HomeSettings, type Named, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
 import "./dock.css";
 import type { OpenedWindow } from "./opener";
@@ -247,6 +247,26 @@ const appOf = (name: string): Named | undefined =>
 // ---------------------------------------------------------------------
 // Frames.
 
+/** How long the dock waits for the node's word on a path before it starts the path as it is. */
+const CANONICAL_WAIT_MS = 1500;
+/** What the node said of a path of an app, kept for this page's life: `<app> <path>` to the path the dock starts. */
+const canonical = new Map<string, string>();
+/** THE PATH THE NODE SERVES (slot.ts `canonicalOf`): asked through the dock's own host, as it is and with the slash, at once. */
+const canonicalPath = async (app: string, path: string): Promise<string> => {
+    const pathname = path.slice(0, path.search(/[?#]/) < 0 ? path.length : path.search(/[?#]/));
+    const one = async (at: string): Promise<Served> => {
+        try {
+            const reply = await fetch(`/proxy/${app}${at}`, { cache: "no-store", signal: AbortSignal.timeout(CANONICAL_WAIT_MS) });
+            const said = reply.status === 502 ? ((await reply.json().catch(() => undefined)) as { error?: unknown } | undefined) : undefined;
+            return servedAs(reply.status, said?.error);
+        } catch {
+            return "none";
+        }
+    };
+    const [asIs, slashed] = await Promise.all([one(pathname), one(`${pathname}/`)]);
+    return canonicalOf(path, asIs, slashed);
+};
+
 const frameFor = (app: string, path: string): HTMLIFrameElement => {
     const had = frames.get(app);
     if (had) return had;
@@ -266,14 +286,44 @@ const frameFor = (app: string, path: string): HTMLIFrameElement => {
     frame.dataset.waiting = "1";
     frame.toggleAttribute("inert", true);
     frame.title = appOf(app)?.name ?? app;
-    frame.src = `${originOf(app, here)}${path}`;
     pages.set(nextPage++, { app, frame });
     // THE DOCK STARTS THIS LOAD (slot.ts): a fresh word for it, and the path it starts, as the document there will
     // read its own. ("ACCOUNT & KEYS": a second word, for the dock's `keys-open`, to the slot the dock opened as
     // that, posted when its hello is taken.)
+    //
+    // AT THE PATH THE NODE SERVES: a folder of the app's site asked without its slash is answered with a redirect
+    // to the path with it, and the page there would say a path the dock did not start. So for a path that may be
+    // a folder the node is asked first (once for each path, while this page lives), and the load is started when
+    // it has answered: at the path with the slash if that is how it is served, and the app's place and the tab's
+    // address then say that path too.
     const own = originOf(app, here);
-    const made = slotMade(freshWord(), pathAsRead(own, path), app === KEYS_APP ? freshWord() : undefined);
+    const key = `${app} ${path}`;
+    const known = canonical.get(key) ?? (app === KEYS_APP || !mayBeFolder(path) ? path : undefined);
+    const made = slotMade(freshWord(), pathAsRead(own, known ?? path), app === KEYS_APP ? freshWord() : undefined);
+    /** The dock has given the frame its address: a `load` before that is the empty frame's own and counts for nothing. */
+    let started = false;
+    const start = (at: string) => {
+        started = true;
+        frame.src = `${own}${at}`;
+    };
+    if (known !== undefined) start(known);
+    else
+        void canonicalPath(app, path).then((at) => {
+            canonical.set(key, at);
+            if (frames.get(app) !== frame) return;
+            if (at !== path) {
+                const slot = slots.get(app);
+                if (slot) slots.set(app, { ...slot, path: pathAsRead(own, at) });
+                if (desk.routes[app] === path) {
+                    desk.routes[app] = at;
+                    save();
+                    if (app === active) history.replaceState(null, "", placeOf(app, at));
+                }
+            }
+            start(at);
+        });
     frame.addEventListener("load", () => {
+        if (!started) return;
         // EVERY LOAD. At the frame's FIRST the word is posted to the frame's window FOR THE APP'S ORIGIN ONLY: a
         // document of another origin is never handed it. At any later one (the page moved itself, or was loaded
         // again) nothing is posted: the word is dead and the slot covered at once.

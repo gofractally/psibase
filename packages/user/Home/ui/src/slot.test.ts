@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { isRoute } from "./desk";
-import { WORD_BYTES, askPage, goRuling, keysOpens, leftWords, pathAsRead, pathSaid, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf, type Slot } from "./slot";
+import { WORD_BYTES, askPage, canonicalOf, goRuling, mayBeFolder, servedAs, withSlash, keysOpens, leftWords, pathAsRead, pathSaid, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf, type Slot } from "./slot";
 
 const OWN = "https://notes.net.example";
 const OTHER = "https://supervisor.net.example";
@@ -202,6 +202,42 @@ describe("what a slot may show", () => {
         expect(pathAsRead(OWN, "/a/../b")).toBe("/b");
         expect(pathAsRead(OWN, "/a b?q=c d")).toBe("/a%20b?q=c%20d");
         expect(pathAsRead(OWN, "/x#")).toBe("/x");
+    });
+});
+
+describe("the path the node serves", () => {
+    it("asks the node only for a path that may be a folder", () => {
+        for (const path of ["/account", "/a/b", "/account?x=1#y", "/app/favor", "/a.b/c", "/x#y.z", "/x?f=a.b"]) expect(mayBeFolder(path), path).toBe(true);
+        for (const path of ["/", "/account/", "/account/?x=1", "/sign-in.html?step=manage", "/a/b.css", "/.well-known", "/a/#x"]) expect(mayBeFolder(path), path).toBe(false);
+    });
+
+    it("starts the path with the slash only when the path is redirected and the one with the slash is served", () => {
+        expect(canonicalOf("/account", "redirect", "served")).toBe("/account/");
+        expect(canonicalOf("/account?funds=back#top", "redirect", "served")).toBe("/account/?funds=back#top");
+        expect(canonicalOf("/a/b#x", "redirect", "served")).toBe("/a/b/#x");
+        // (Served where it is: a file, or a route the app's page reads.)
+        expect(canonicalOf("/app/favor", "served", "served")).toBe("/app/favor");
+        expect(canonicalOf("/app/favor", "served", "none")).toBe("/app/favor");
+        // (A redirect that is not to the folder: the gate's, to the sign-in page. Started as it is, and covered.)
+        expect(canonicalOf("/account", "redirect", "redirect")).toBe("/account");
+        expect(canonicalOf("/account", "redirect", "none")).toBe("/account");
+        // (No answer, or not there.)
+        expect(canonicalOf("/account", "none", "served")).toBe("/account");
+        expect(canonicalOf("/account", "none", "none")).toBe("/account");
+        // (Never for a path that is not asked about.)
+        expect(canonicalOf("/account/", "redirect", "served")).toBe("/account/");
+        expect(canonicalOf("/x.html", "redirect", "served")).toBe("/x.html");
+        expect(withSlash("/a?b#c")).toBe("/a/?b#c");
+    });
+
+    it("reads the node's answer through /proxy/: a redirect is its refusal that says so", () => {
+        expect(servedAs(502, "the service answered with a redirect, which a proxied request does not follow")).toBe("redirect");
+        expect(servedAs(502, "something else")).toBe("none");
+        expect(servedAs(502, undefined)).toBe("none");
+        // (A page is not delivered through /proxy/, and that it is there is said by the refusal.)
+        expect(servedAs(403, undefined)).toBe("served");
+        expect(servedAs(200, undefined)).toBe("served");
+        for (const status of [404, 500, 301, 302, 0]) expect(servedAs(status, "redirect"), String(status)).toBe("none");
     });
 });
 

@@ -1348,6 +1348,24 @@ it, each with what it needs.
     So a page that changes its own address before its hello (a
     `replaceState` as it starts, a redirect inside the app's host by the
     node) is refused as well; the check is not loosened for it.
+  - *Started at the path the node serves.* An app's site answers a folder
+    asked without its last slash with a redirect to the path with it
+    (`/account` to `/account/`), and the page there says the path it is at,
+    which would not be the one the dock started. The dock cannot tell a
+    folder from a file or a route by the path's letters, so for a path
+    that does not end in a slash or a file's name it asks the node first,
+    through its own host (`/proxy/<app><path>` and the same with the
+    slash, at once; a redirect is answered there with a refusal that says
+    so, a page with a refusal to deliver it): redirected and served with
+    the slash, it starts the path with the slash, and the app's place and
+    the tab's address say that path. Anything else is started as written.
+    The answer is kept per app and path while the dock's page lives; the
+    cost is one request before the frame is given its address, for such a
+    path the first time (not for `/`). No answer within 1.5 s: started as
+    written. A redirect that leads elsewhere (the node's gate, to the
+    sign-in page) is not smoothed: the document there is not the app's,
+    gets no word, and after 2.5 s the dock says "<App> cannot open inside
+    this page." with the link to a tab of its own.
   - *A page goes on through the dock:* `{type:"go", path}` from the slot's
     own frame window at the app's own origin. The dock takes that frame
     away and makes a new one at the app's origin plus the path (a new word,
