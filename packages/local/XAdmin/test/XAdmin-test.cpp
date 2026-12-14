@@ -2378,6 +2378,55 @@ TEST_CASE("forwarded headers: a proxy on the node's UNIX socket is believed abou
    }
 }
 
+TEST_CASE("x-admin: an appointed account's session cookie counts only on a request of the admin page's own")
+{
+   // A chain account that was appointed a node admin, signed in on the
+   // admin host: its session there is a cookie too, which a browser sends
+   // with what a page of any host of this network asks of the admin host.
+   DefaultTestChain chain;
+   Fixture          f(chain);
+   auto             alice = chain.addAccount("alice");
+   REQUIRE(f.send("POST", "/admin_accounts", R"({"account":"alice","admin":true})").status ==
+           HttpStatus::ok);
+   auto             aliceToken = chain.login(alice, SystemService::Accounts::service);
+   const HttpHeader byCookie{"Cookie", "__Host-SESSION=" + aliceToken};
+   using Headers = std::vector<HttpHeader>;
+
+   // (The fault: the cookie honoured for a plain read that another host's
+   // page caused.) Known and not allowed: 403, as every refused cookie of
+   // an account is.
+   for (const Headers& from :
+        {Headers{{"Sec-Fetch-Site", "same-site"}, {"Origin", "https://x-ipfs.psibase.io"}},
+         Headers{{"Sec-Fetch-Site", "same-site"}},
+         Headers{{"Sec-Fetch-Site", "cross-site"}, {"Origin", "https://elsewhere.example"}},
+         Headers{{"Origin", "https://x-ipfs.psibase.io"}},
+         // a caller that says nothing of where it is from
+         Headers{}})
+   {
+      Headers headers{remote, byCookie};
+      headers.insert(headers.end(), from.begin(), from.end());
+      INFO(from.size() << " " << (from.empty() ? "" : from.front().value));
+      auto reply = f.send("GET", "/config", "", headers);
+      CHECK(reply.status == HttpStatus::forbidden);
+      CHECK(text(reply).find("\"listen\"") == std::string::npos);
+      // ... and on another host of the node, where the admin page's own
+      // origin is the one that counts
+      CHECK(f.send("GET", "/peers", "", headers, "x-peers.psibase.io").status ==
+            HttpStatus::forbidden);
+   }
+   // The admin page's own requests are served: on its host ...
+   CHECK(f.send("GET", "/config", "", {remote, byCookie, {"Sec-Fetch-Site", "same-origin"}})
+             .status == HttpStatus::ok);
+   CHECK(f.send("GET", "/config", "", {remote, byCookie, {"Origin", ownOrigin}}).status ==
+         HttpStatus::ok);
+   // ... and what it asks of another host of the node, which a browser
+   // sends with the page's origin
+   CHECK(f.send("GET", "/peers", "",
+                {remote, byCookie, {"Sec-Fetch-Site", "same-site"}, {"Origin", ownOrigin}},
+                "x-peers.psibase.io")
+             .status == HttpStatus::ok);
+}
+
 // ------------------------------------------------------------ the node's vault
 
 TEST_CASE("node vault: the request and the reply are packed as the vault module packs them")
