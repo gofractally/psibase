@@ -121,7 +121,42 @@ await step(a, `sign out other devices: ${A}'s signing key is replaced after one 
     await page.click(`#acct-list button:has-text("Continue as ${A}")`, { timeout: T });
     await carryOn(a, A, { host: `symbol.${root}` });
     check((await sessionSub(a, "symbol")) === A, `symbol's session is ${await sessionSub(a, "symbol")}`);
-    return `"${said}"; signing key number ${r.active.seq}`;
+    return `"${said}"; signing key #${r.active.seq}`;
+});
+
+await step(a, `the keys of ${A} are a table, "Key Name" and "Key ID": each key by what it does and its number as #N, and its id pressed shows the account's own public key`, async (page) => {
+    await manage(page, A);
+    const table = page.locator('[data-testid="keys"]');
+    await table.waitFor({ timeout: T });
+    const headings = (await table.locator("thead th").allInnerTexts()).map((t) => t.trim());
+    check(JSON.stringify(headings) === JSON.stringify(["Key Name", "Key ID"]), `the table's headings are ${JSON.stringify(headings)}`);
+    const r = await record(a, A);
+    // What a key's text is, as bytes: the chain gives it as PEM or as hex of the same bytes
+    const bytes = (key) => (key.includes("BEGIN") ? Buffer.from(key.replace(/-----[A-Z ]+-----/g, "").replace(/\s+/g, ""), "base64") : Buffer.from(key.trim(), "hex")).toString("hex");
+    const shown = [];
+    for (const [use, key, name] of [["signing", r.active, `Signing key #${r.active.seq}`], ["owner", r.owner, `Owner key #${r.owner.seq}`]]) {
+        const row = table.locator(`tr[data-key="${use}"]`);
+        const said = (await row.locator("td").first().innerText()).trim();
+        // (The fault: "number 0", which reads as "no key".)
+        check(said === name, `the ${use} key is named "${said}", not "${name}"`);
+        const id = row.locator(`[data-testid="key-id-${use}"]`);
+        const short = (await id.innerText()).trim();
+        check(/^\(.{5}…\)$/.test(short), `the ${use} key's id is shown as "${short}"`);
+        check((await id.getAttribute("aria-label")) === `Show the full key for ${name}`, `the id's label is "${await id.getAttribute("aria-label")}"`);
+        check(!(await row.locator(`[data-testid="key-full-${use}"]`).isVisible()), `the ${use} key is shown in full before it is asked for`);
+        await id.click();
+        const full = (await row.locator(`[data-testid="key-full-${use}"]`).innerText()).trim();
+        // (The fault: the page showing a key other than the account's.)
+        check(bytes(full) === bytes(key.key), `the ${use} key shown in full is not the chain's key for ${A}`);
+        check(full.replace(/-----[A-Z ]+-----|\s/g, "").includes(short.slice(1, 6)), `the id "${short}" is not part of the key shown`);
+        check(await row.locator(`[data-testid="key-copy-${use}"]`).isVisible(), "no Copy beside the key");
+        await id.click();
+        check(!(await row.locator(`[data-testid="key-full-${use}"]`).isVisible()), `the ${use} key is still shown after its id was pressed again`);
+        shown.push(`${name} ${short}`);
+    }
+    // (The fault: an id taken from what every key begins with.)
+    check(new Set(shown.map((x) => x.split(" ").pop())).size === 2, `the two keys have one id: ${shown.join(", ")}`);
+    return shown.join("; ");
 });
 
 const cli = process.env.PSIBASE && process.env.CHAIN_DIR
@@ -477,7 +512,7 @@ await step(a, `${C} is made in a first browser and signed in to in a second with
     const now = await chainKey(d, C);
     check(String(now.seq) === "1" && xOf(now.key) !== xOf(first.key), `the chain's signing key is ${JSON.stringify(now)}`);
     check(xOf((await vaultKeys(c))[0].id) === xOf(first.key), "the first browser's vault changed by itself");
-    return `${claimed}; signing key number ${now.seq} on the chain; the first browser's vault still keeps number 0`;
+    return `${claimed}; signing key #${now.seq} on the chain; the first browser's vault still keeps #0`;
 });
 
 await step(c, `the terminal sign-in page, in the first browser, which still keeps the OLD key: it reads ${C}'s present key from the chain, the passkey is used once, and the PRESENT key is handed over; the vault keeps the present key afterwards`, async () => {
@@ -490,7 +525,7 @@ await step(c, `the terminal sign-in page, in the first browser, which still keep
     check(prompts(c).get === 1, `the passkey was asked for ${prompts(c).get} times`);
     const kept = await vaultKeys(c);
     check(kept.length === 1 && kept[0].account === C && xOf(kept[0].id) === xOf(now.key), `the vault keeps ${JSON.stringify(kept)}`);
-    return `handed over signing key number ${now.seq} with one use of the passkey; the vault keeps it; the listener's tab: "${said.slice(0, 60)}"`;
+    return `handed over signing key #${now.seq} with one use of the passkey; the vault keeps it; the listener's tab: "${said.slice(0, 60)}"`;
 });
 
 await step(c, `the signing key is replaced on the other device again, so that the first browser keeps an old key once more`, async () => {
@@ -500,7 +535,7 @@ await step(c, `the signing key is replaced on the other device again, so that th
     const now = await chainKey(d, C);
     const kept = await vaultKeys(c);
     check(String(now.seq) === "2" && kept.length === 1 && xOf(kept[0].id) !== xOf(now.key), `the chain has ${JSON.stringify(now.seq)}; the first browser's vault keeps ${JSON.stringify(kept)}`);
-    return `signing key number ${now.seq} on the chain; the first browser's vault keeps number 1`;
+    return `signing key #${now.seq} on the chain; the first browser's vault keeps #1`;
 });
 
 let told = "";
@@ -538,7 +573,7 @@ await step(c, `in the first browser, NOT signed out: a transfer in the open wall
     const button = (await page.locator("#done-go").innerText()).trim();
     await page.click("#done-go");
     await page.waitForURL((u) => u.host === `${wallet}.${root}`, { timeout: T });
-    return `"${told}" [${button}]; passkey used ${did.get} time(s); the vault keeps signing key number ${now.seq}`;
+    return `"${told}" [${button}]; passkey used ${did.get} time(s); the vault keeps signing key #${now.seq}`;
 });
 
 await step(c, "done again, the transfer goes through, and the passkey is not asked for", async () => {
@@ -554,7 +589,7 @@ await step(c, `AFTER: the terminal sign-in page hands over ${C}'s PRESENT signin
     const now = await chainKey(c, C);
     check(arrived.ok && arrived.account === C, `the listener says ${JSON.stringify(arrived)}`);
     check(xOf(arrived.publicKey) === xOf(now.key), "the key handed over is not the account's signing key");
-    return `signing key number ${now.seq}; the listener's tab: "${said.slice(0, 60)}"`;
+    return `signing key #${now.seq}; the listener's tab: "${said.slice(0, 60)}"`;
 });
 
 await step(c, `the signing key is replaced on the other device once more, and the first browser, which again keeps an old key, is signed out: the vault keeps no key of ${C}'s`, async (page) => {
@@ -570,7 +605,7 @@ await step(c, `the signing key is replaced on the other device once more, and th
     await welcome(page);
     const left = await vaultKeys(c);
     check(left.length === 0, `after the sign-out the vault still keeps ${JSON.stringify(left)}`);
-    return `signing key number ${now.seq} on the chain; the vault kept an older one, and keeps none after the sign-out`;
+    return `signing key #${now.seq} on the chain; the vault kept an older one, and keeps none after the sign-out`;
 });
 
 await step(a, "signing out of the browser removes every key the vault kept for its accounts", async () => {
