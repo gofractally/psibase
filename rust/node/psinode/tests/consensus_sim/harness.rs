@@ -1562,6 +1562,16 @@ impl Sim {
         self.after(index, Ok(()));
     }
 
+    /// [`Sim::boot`] that may be refused: the reason, if it was.
+    pub fn try_boot(&mut self, index: usize, producers: &ConsensusData) -> Option<String> {
+        set_host(&self.nodes[index].name.to_string());
+        let trace = self.nodes[index]
+            .node_mut()
+            .push_boot(make_boot(producers))
+            .unwrap_or_else(|e| panic!("boot: {e}"));
+        trace.error.map(|e| e.to_string())
+    }
+
     /// C++ `setup`: a node for each producer, all connected, the chain
     /// booted on the first.
     pub fn setup(&mut self, producers: &ConsensusData) {
