@@ -297,16 +297,14 @@ answered for:
 
 | Who | |
 |---|---|
-| A connection over the node's unix socket | Always |
-| A connection from a loopback address, or from an address in the serving node's `PSIBASE_ADMIN_IP`, every forwarded-for address being one of those too | Unless the node is administered by passkey: then the unix socket alone |
-| A request with credentials `x-admin` accepts: the token of an account in its table of admin accounts, a password of `x-basic`, the admin page's session or token | The joiner sends none of these |
+| A connection over the node's unix socket | On a node started in test mode (`--insecure-test-mode`). On any other node the socket is not an administrator |
+| A request with the admin page's session (a passkey sign-in) | Always. The joiner sends none |
 
-So a node joins from a node on its own machine, or from one whose
-operator has put the joiner's address in `PSIBASE_ADMIN_IP`, which gives
-that address every admin target of the serving node and not the deltas
-alone. NOT BUILT: a target or a listener for deltas only, and serving
-them over the peer connection (below). No new rule of trust was made
-for this.
+There is no admission by address any more (loopback, `PSIBASE_ADMIN_IP`)
+and no password of a service. So a node joins from a test-mode node on its
+own machine; from a node that is not in test mode nothing joins this way.
+NOT BUILT: a target or a listener for deltas only, and serving them over
+the peer connection (below). No new rule of trust was made for this.
 
 **The stream.** A WebSocket at `/native/admin/rs/state-delta-stream`
 (`rust/node/psinode/src/delta_stream.rs`).

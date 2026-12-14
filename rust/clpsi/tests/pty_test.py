@@ -41,7 +41,7 @@ socket in the chain's directory) and its own port, all passed explicitly.
 The processes it ends are the ones it started: it knows their pids.
 
   CLPSI, CLPSI_NODE, CLPSI_DEV, CLPSI_ECHO, CLPSI_APPS as wallet_test.py;
-  CLPSI_PORT [8778], CLPSI_CHAIN [/tmp/clpsi-pty-chain].
+  CLPSI_PORT [8778], CLPSI_CHAIN [$TMPDIR/clpsi-pty-chain].
   --keep leaves the chain running.
 """
 import codecs
@@ -54,12 +54,13 @@ import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import termios
 import time
 import unicodedata
 
 os.environ.setdefault('CLPSI_PORT', '8778')
-os.environ.setdefault('CLPSI_CHAIN', '/tmp/clpsi-pty-chain')
+os.environ.setdefault('CLPSI_CHAIN', tempfile.gettempdir() + '/clpsi-pty-chain')
 # (What a run of this test is not told by whoever starts it: every clpsi
 # of it is a terminal of the broker process unless it says `--private`.)
 os.environ.pop('CLPSI_PRIVATE', None)
@@ -839,7 +840,9 @@ def p8_the_link_at_once(bob, broker, transcripts):
     chain = w.json.loads(subprocess.run(['curl', '-s', '--unix-socket', w.CHAIN + '/socket', 'http://transact.' + w.HOSTNAME + '/common/chainid'],
                                         capture_output=True, text=True).stdout)
     # Another terminal home of bob's: an empty vault, nobody signed in, and NO passphrase given.
-    other = w.User('bobs-other-terminal')
+    # (A short name: the home's broker socket is <scratch>/p-homes/<name>/broker/<16 hex>.sock and must fit a
+    # socket path, 103 bytes, at the longest scratch the driver script allows.)
+    other = w.User('bob2')
     other.name = 'bob'
     other.dev = bob.dev
     other.env = {k: v for k, v in other.env.items() if k != 'CLPSI_PASSPHRASE'}
@@ -1029,8 +1032,8 @@ def stand_in_for_the_opener():
     global OPENER
     OPENER = os.path.realpath(w.CHAIN + '-opener')
     if os.path.exists(OPENER):
-        os.makedirs('/tmp/trash', exist_ok=True)
-        os.rename(OPENER, '/tmp/trash/clpsi-opener-%d' % int(time.time() * 1000))
+        os.makedirs(w.TRASH, exist_ok=True)
+        os.rename(OPENER, w.TRASH + '/clpsi-opener-%d' % int(time.time() * 1000))
     os.makedirs(OPENER)
     for name in ('open', 'xdg-open'):
         path = os.path.join(OPENER, name)
@@ -1045,8 +1048,10 @@ def stand_in_for_the_opener():
 
 def main():
     home = os.path.realpath(w.CHAIN + '-homes')
-    own = os.path.realpath(os.path.expanduser('~'))
-    if w.PORT in ('8573', '8593', '8603', '8613', '8713') or home.startswith(own + os.sep) or os.environ.get('CLPSI_HOME'):
+    # (What is kept from: a person's own clpsi home. Scratch elsewhere under the home directory is fine: on
+    # some machines every folder a run may write, TMPDIR included, is under it.)
+    own = os.path.realpath(os.path.join(os.path.expanduser('~'), '.clpsi'))
+    if w.PORT in ('8573', '8593', '8603', '8613', '8713') or home == own or home.startswith(own + os.sep) or os.environ.get('CLPSI_HOME'):
         sys.exit('this test runs on a chain, a port and clpsi homes of its own: not port %s, not homes in %s, and with no CLPSI_HOME given' % (w.PORT, home))
     for path in [w.CLPSI, os.path.join(os.path.dirname(w.CLPSI), 'vault.wasm'), w.PSIBASE, w.DEV + '/client/client-plugin.wasm', w.DEV + '/cli/cli.wasm',
                  w.APPS + '/profiles/cli/cli.wasm', w.APPS + '/shop/cli/cli.wasm', w.APPS + '/www/client/client-plugin.wasm', w.APPS + '/www/cli/cli.wasm']:

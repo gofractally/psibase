@@ -681,6 +681,13 @@ class API:
         refuses the set.
         '''
         keyed = [p for p in producers if p['auth'].get('service')]
+        # A producer with no key is an account too (auth-any): what the
+        # producers' account may do is asked of the producers' accounts,
+        # and a producer whose name is no account's is not counted, so a
+        # set of such names could not be changed again.
+        for p in producers:
+            if not p['auth'].get('service'):
+                self.push_action(creator, 'accounts', 'newAccount', {'name': p['name'], 'authService': 'auth-any', 'mode': 0}, keys=keys)
         if not keyed:
             return
         for p in keyed:
@@ -1081,7 +1088,9 @@ class Node(API):
         # compiled once, not once per node per test.
         cache_home = env.get('XDG_CACHE_HOME') or os.path.join(os.path.expanduser('~'), '.cache')
         env.setdefault('PSIBASE_NATIVE_AOT_CACHE', os.path.join(cache_home, 'psibase', 'native-aot'))
-        if any(_is_tcp_listener(interface) for interface in self.listen):
+        # (A node that is not a test node does not start without a passkey
+        # or this password, whatever it listens on.)
+        if not self.insecure_test_mode or any(_is_tcp_listener(interface) for interface in self.listen):
             env[ADMIN_ENROLL_VARIABLE] = ADMIN_ENROLL_PASSWORD
         for (k, v) in self.env.items():
             if v is None:
@@ -1132,12 +1141,20 @@ class Node(API):
             self.tempdir.cleanup()
     def shutdown(self, force=False):
         '''Stop the server and wait for the server process to exit'''
-        try:
-            with self.post('/shutdown', service='x-admin', json={"force":force}):
+        # A node that is not a test node takes nobody for an admin without
+        # a session, its socket included, and so is not stopped by a
+        # request: it is stopped as an operator stops it, by a signal. So
+        # is any node that refuses the request.
+        asked = False
+        if self.insecure_test_mode:
+            try:
+                with self.post('/shutdown', service='x-admin', json={"force":force}) as reply:
+                    asked = reply.status_code == requests.codes.ok
+            except requests.exceptions.ConnectionError:
                 pass
-        except requests.exceptions.ConnectionError:
-            pass
         self.session.close()
+        if not asked and self.child.poll() is None:
+            self.child.terminate()
         try:
             self.child.wait(timeout=self.STOP_WAIT)
         except:
@@ -1271,8 +1288,17 @@ class Node(API):
                 self.psibase = os.path.join(dirname, 'rust', 'release', 'psibase')
             else:
                 self.psibase = 'psibase'
+    # How long a node is given to answer after it is started. (A wait
+    # with no end leaves a test hung and its nodes running.)
+    START_WAIT = 300
     def _wait_for_startup(self):
+        deadline = time.monotonic() + self.START_WAIT
         while not self._is_ready():
+            if time.monotonic() > deadline:
+                self.child.kill()
+                self.child.wait()
+                self.print_log()
+                raise Exception("psinode did not answer in %d s after it was started" % self.START_WAIT)
             time.sleep(0.1)
     def _is_ready(self):
         if self.child.poll() is not None:
@@ -1280,6 +1306,11 @@ class Node(API):
             raise Exception("Failed to start psinode")
         try:
             with self.get('/native/admin/status', service='x-admin') as result:
+                # A node that is not a test node takes nobody for an admin
+                # without a session, its socket included: that it answers
+                # at all, and refuses, is that it is up.
+                if not self.insecure_test_mode and result.status_code == 401:
+                    return True
                 return result.status_code == requests.codes.ok and 'startup' not in result.json()
         except requests.exceptions.ConnectionError as e:
             return False

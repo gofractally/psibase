@@ -308,6 +308,8 @@ fn a_proof_is_fetched_with_no_session_on_a_gated_node(
     chain.start_block();
     let block = head(&chain).blockNum;
 
+    // Only a test node's own connection may say so: its vault is unlocked as a test node's is.
+    chain.unlock_vault();
     let reply = chain.http(&HttpRequest {
         host: "x-http.psibase.io".into(),
         method: "PUT".into(),

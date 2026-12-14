@@ -1,5 +1,4 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { type TransactionTrace, refusedTrace } from "./action-stack";
 import { z } from "zod";
 
 import {
@@ -8,11 +7,7 @@ import {
     postArrayBufferGetJson,
     postJson,
     siblingUrl,
-    throwIfError,
     RPCError,
-    readRefusal,
-    refusalOfReply,
-    refusalWords,
     verifierForKeyType,
 } from "@psibase/common-lib";
 
@@ -24,10 +19,8 @@ import {
 } from "./admin-fetch";
 
 import {
-    type KeyDevice,
     type PsinodeConfigSelect,
     type PsinodeConfigUpdate,
-    type ServerKey,
     psinodeConfigSchema,
 } from "../configuration/interfaces";
 import { putJson } from "../helpers";
@@ -45,7 +38,9 @@ import {
     extractPackage,
 } from "./chain-endpoints/package-extraction";
 import { Performance, u64, understood } from "./node-answers";
+import { pushToBlock } from "./push-to-block";
 import { recursiveFetch } from "./recursive-fetch";
+import { accountKeyPem, blockSigningClaim } from "./vault-key";
 
 export const Peer = z
     .object({
@@ -270,46 +265,8 @@ class Chain {
             "transact",
             "/push_transaction?wait_for=block",
         );
-        const answer = await adminFetch(url, {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/octet-stream",
-                Accept: "application/json",
-            },
-            body: buffer as any,
-        });
-        // THE NODE REFUSED IT (status 500): who refused, which top-level
-        // action, and the words (common-lib refusal.ts). There is no
-        // trace of a refused transaction; the step shown is that action.
-        if (answer.status === 500) {
-            const body = await answer.text();
-            try {
-                const refusal = readRefusal(body);
-                return refusedTrace(refusal, refusalWords(refusal));
-            } catch (e) {
-                throw new RPCError(`The node refused the transaction, and its answer could not be read: ${(e as Error).message}`);
-            }
-        }
-        const res = await throwIfError(answer);
-        const reply = (await res.json()) as {
-            outcome: string;
-            trace?: TransactionTrace | null;
-            error?: string | null;
-            refusal?: unknown;
-        };
-        // A FAILED TRIAL (status 200): the reply holds the same object as
-        // a 500's body. The trace, where the node sent one, is kept with
-        // it; the step shown is the action the refusal names.
-        const refusal = reply.outcome === "ok" ? undefined : refusalOfReply(reply);
-        if (refusal) return { ...refusedTrace(refusal, refusalWords(refusal)), actionTraces: reply.trace?.actionTraces ?? [] };
-        const trace: TransactionTrace = {
-            ...(reply.trace ?? { actionTraces: [] }),
-            error:
-                reply.outcome === "ok"
-                    ? undefined
-                    : reply.error || "The transaction was not applied.",
-        };
-        return trace;
+        // (What the answer says: src/lib/push-to-block.ts.)
+        return pushToBlock((address, init) => adminFetch(address, init as any), url, buffer);
     }
 
     public async restart(): Promise<void> {
@@ -337,37 +294,14 @@ class Chain {
         return understood("/native/admin/perf", Performance, await getJson("/native/admin/perf"));
     }
 
-    public async addServerKey({
-        key,
-        device,
-    }: {
-        key?: string;
-        device?: string;
-    }): Promise<ServerKey[]> {
-        // The service names the kind of key. Server keys made here are
-        // P-256: that is what security devices hold and what the browser
-        // can import (see hexDERPublicKeyToCryptoKey).
-        const res = await postJson("/native/admin/keys", {
-            service: verifierForKeyType("secp256r1"),
-            rawData: key,
-            device,
-        });
-        return await res.json();
+    /** The claim of the block-signing key in the node's vault (src/lib/vault-key.ts). */
+    public vaultBlockSigningKey() {
+        return blockSigningClaim(postJson, verifierForKeyType("secp256r1"));
     }
 
-    public getKeyDevices(): Promise<KeyDevice[]> {
-        return getJson("/native/admin/keys/devices");
-    }
-
-    public unlockKeyDevice(device: string, pin?: string) {
-        return postJson("/native/admin/keys/unlock", {
-            device,
-            pin,
-        });
-    }
-
-    public getServerKeys(): Promise<ServerKey[]> {
-        return getJson("/native/admin/keys");
+    /** The public key (PEM) of the vault's key for a chain account (src/lib/vault-key.ts). */
+    public vaultAccountKeyPem(label: string) {
+        return accountKeyPem(postJson, label);
     }
 
     public async getTransactStats(): Promise<TransactStatsType> {

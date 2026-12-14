@@ -347,6 +347,25 @@ crate::interface! {
         /// What was sealed for the asking module's app under `name`. Use
         /// [`app_open`].
         fn app_open(name: String, sealed: Vec<u8>) -> Vec<u8>;
+        // ---- the keys under THIS app's own sub-seeds (see [`vault_sign`]):
+        // a wallet's. Only for the app's own plugin, inside a call the
+        // app's own page began; a host without a vault answers "no such
+        // method" ----
+        /// Whether the user's vault can be used on this device now: one
+        /// of [`vault_state`]. Use [`vault_status`].
+        fn vault_status() -> u8;
+        /// The extended public key at a path under one of the asking
+        /// plugin's app's sub-seeds: 78 bytes. Use [`vault_xpub`].
+        fn vault_xpub(key: VaultKey) -> Vec<u8>;
+        /// A signature for each item, by the key at its path under one
+        /// of the asking plugin's app's sub-seeds. Use [`vault_sign`].
+        fn vault_sign(items: Vec<VaultSignItem>) -> Vec<Vec<u8>>;
+        /// The names of the phrases the user brought in for the asking
+        /// plugin's app. Use [`vault_names`].
+        fn vault_names() -> Vec<String>;
+        /// A ticket for the vault's own page to show, or take in, a
+        /// phrase of the asking plugin's app. Use [`vault_ticket`].
+        fn vault_ticket(kind: u8, seed: String) -> String;
         // ---- the ask (see [`key_ask`]): for the key directory's plugin
         // ALONE; a host without a vault answers "no such method" ----
         /// The 49 bytes to put beside a message to `to` in `app`. Use
@@ -784,6 +803,119 @@ pub fn app_publish(kind: u8) -> Call<u8> {
 /// [`app_decap`]'s.
 pub fn app_sign(expected: Vec<u8>, items: Vec<SignItem>) -> Call<Vec<Vec<u8>>> {
     api::Proxy(Remote::new(HOST)).app_sign(expected, items)
+}
+
+/// A key under one of the app's own SUB-SEEDS in the user's vault: see
+/// [`vault_sign`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct VaultKey {
+    /// The sub-seed, by the app's own name for it (1 to 32 bytes):
+    /// another app that says the same name has another seed.
+    pub seed: String,
+    /// The BIP32 path under the seed's master: at most [`MAX_VAULT_PATH`]
+    /// steps; a hardened step has bit 31 set.
+    pub path: Vec<u32>,
+    /// For a Schnorr signature only: 32 bytes added to the key at use
+    /// (BIP341's tweak, which the app computed). Otherwise empty.
+    pub tweak: Vec<u8>,
+}
+
+/// One thing to be signed: see [`vault_sign`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct VaultSignItem {
+    /// One of [`vault_sign_kind`]'s.
+    pub kind: u8,
+    pub key: VaultKey,
+    /// The 32 bytes that are signed, as they are (no further hashing).
+    pub digest: Vec<u8>,
+}
+
+/// The most steps of a [`VaultKey`]'s path.
+pub const MAX_VAULT_PATH: usize = 32;
+
+/// The kinds of a [`VaultSignItem`].
+pub mod vault_sign_kind {
+    /// ECDSA on secp256k1: 64 bytes, r then s, low s, the nonce the
+    /// digest's own (RFC 6979).
+    pub const ECDSA: u8 = 0;
+    /// BIP340 Schnorr on secp256k1: 64 bytes.
+    pub const SCHNORR: u8 = 1;
+}
+
+/// What [`vault_status`] answers.
+pub mod vault_state {
+    /// The account has no vault on this device.
+    pub const NONE: u8 = 0;
+    /// It has one, and it is locked: the passkey opens it.
+    pub const LOCKED: u8 = 1;
+    /// Its keys can be used now.
+    pub const UNLOCKED: u8 = 2;
+    /// The vault could not be asked.
+    pub const UNAVAILABLE: u8 = 3;
+}
+
+/// The kinds of [`vault_ticket`].
+pub mod vault_ticket_kind {
+    /// The vault's page shows the phrase of a sub-seed.
+    pub const SHOW: u8 = 1;
+    /// The vault's page takes a phrase in, under a name that begins
+    /// `imported/`.
+    pub const BRING_IN: u8 = 2;
+}
+
+/// Whether the signed-in user's vault can be used on this device now: one
+/// of [`vault_state`]. Never a failure for a vault that is locked or
+/// absent: that is what it says. The rule of [`vault_sign`] on who may
+/// ask holds for this and for every `vault_` call.
+pub fn vault_status() -> Call<u8> {
+    api::Proxy(Remote::new(HOST)).vault_status()
+}
+
+/// THE EXTENDED PUBLIC KEY at `key.path` under one of THE ASKING PLUGIN'S
+/// OWN APP's sub-seeds: the 78 bytes of BIP32's serialization (version
+/// `0488b21e`, whatever network the app uses it for). Whoever has it
+/// derives every non-hardened key below it. The tweak is empty.
+pub fn vault_xpub(key: VaultKey) -> Call<Vec<u8>> {
+    api::Proxy(Remote::new(HOST)).vault_xpub(key)
+}
+
+/// A SIGNATURE FOR EACH ITEM (64 bytes each, in the order asked; all or
+/// none), by the private key at the item's path under one of THE ASKING
+/// PLUGIN'S OWN APP's sub-seeds in the user's vault: a BIP32 hierarchy on
+/// secp256k1 whose master is a 24-word BIP39 phrase the vault derives for
+/// that app and that name (or one the user brought in). A wallet's keys.
+/// The private key never leaves the vault; at most [`MAX_APP_ITEMS`] items.
+///
+/// WHO MAY ASK. The app is the host's knowledge of whose plugin asks: no
+/// argument names one, and another app's plugin that says the same seed
+/// has another key. The host answers only THE APP'S OWN PLUGIN, and only
+/// inside a call that A PAGE OF THE SAME APP began and that is still
+/// open: not when another app's page or plugin called this plugin, and
+/// not for a message, a timer or a subscription's update. The person is
+/// asked nothing by the host: what is signed is the app's page's to show
+/// them first.
+///
+/// It is not a transaction signature of this network and authorizes
+/// nothing on chain. The failures are [`app_decap`]'s; a terminal
+/// answers "no such method".
+pub fn vault_sign(items: Vec<VaultSignItem>) -> Call<Vec<Vec<u8>>> {
+    api::Proxy(Remote::new(HOST)).vault_sign(items)
+}
+
+/// The names (`imported/…`) of the phrases the user brought in for the
+/// asking plugin's app: each is a seed like any other in a [`VaultKey`].
+pub fn vault_names() -> Call<Vec<String>> {
+    api::Proxy(Remote::new(HOST)).vault_names()
+}
+
+/// A TICKET for the vault's own page: the page (`vault.<network>/
+/// ?account=<user>&export=<ticket>`, or `&import=`) names the app and the
+/// seed, asks for the passkey, and shows the seed's 24 words
+/// ([`vault_ticket_kind::SHOW`]) or takes a phrase in under `seed`
+/// ([`vault_ticket_kind::BRING_IN`]). The words are shown and typed
+/// there: no plugin and no page of the app ever has them.
+pub fn vault_ticket(kind: u8, seed: &str) -> Call<String> {
+    api::Proxy(Remote::new(HOST)).vault_ticket(kind, seed.to_string())
 }
 
 /// A request to a host outside the network. See [`outside`].

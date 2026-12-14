@@ -183,7 +183,7 @@ signup() { # dir host port
     local dir=$1 host=$2 port=$3
     # (The account the sign-up service invites new accounts as, funded from
     # the treasury: tools/signup/open-signup.sh, gofractally/psibase#2532.)
-    (cd "$BUILD" && bash "$HERE/../../../../tools/signup/open-signup.sh" "$dir/socket" "$host" "$PSIBASE" -a "http://$host/" --proxy "unix:$dir/socket" --sign "$dir/block.key") \
+    (cd "$BUILD" && bash "$HERE/../../../../tools/signup/open-signup.sh" "$dir/socket" "$host" "$PSIBASE" -a "http://$host/" --proxy "unix:$dir/socket") \
         > "$dir/signup-open.log" 2>&1 || echo "opening sign-up on $host failed; see $dir/signup-open.log" >&2
     curl -sS --cacert "$CA" "https://x-signup.$host:$port/status" | python3 -c "import json,sys; s=json.load(sys.stdin); print('  $host: sign-up', 'open' if s.get('open') else 'NOT open')"
 }

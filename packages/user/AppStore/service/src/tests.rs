@@ -1519,6 +1519,8 @@ fn a_visitor_browses_the_store_on_a_node_that_gates_and_is_told_nothing_of_a_per
     assert!(!http_server::Wrapper::push(&chain).isPublic(todo).get()?);
 
     // The node is told to answer only requests somebody answers for (as a public node is run).
+    // Only a test node's own connection may say so: its vault is unlocked as a test node's is.
+    chain.unlock_vault();
     let reply = chain.http(&HttpRequest {
         host: "x-http.psibase.io".into(),
         method: "PUT".into(),

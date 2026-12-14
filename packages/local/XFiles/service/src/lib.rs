@@ -1666,6 +1666,11 @@ pub mod service {
     // ---- the doors ---------------------------------------------------------
 
     fn serve_config(request: &HttpRequest) -> Option<HttpReply> {
+        // (A node has an administrator only while its vault is open, so the vault has a key here. Should it
+        // give none all the same, this door answers as every door does without its keys, and sets nothing.)
+        let Ok(signer) = vault::signer(vault::HOST) else {
+            return unready(LOCKED);
+        };
         #[derive(serde::Deserialize)]
         struct Set {
             account: String,
@@ -1720,7 +1725,6 @@ pub mod service {
             return text(405, "GET or POST /config");
         }
         let config = config();
-        let signer = vault::signer(vault::HOST);
         let on_chain = config
             .as_ref()
             .and_then(|c| my_row(c.account))
@@ -1731,17 +1735,14 @@ pub mod service {
             .unwrap_or_default();
         let body = serde_json::json!({
             "account": config.as_ref().map(|c| c.account.to_string()).unwrap_or_default(),
-            // THE KEY THAT SIGNS NOW, as the node's vault says it; "" while the vault is locked or not there.
-            "key": signer.as_ref().map(|s| wire::hex(&s.key)).unwrap_or_default(),
-            "epoch": signer.as_ref().ok().map(|s| s.epoch),
+            // THE KEY THAT SIGNS NOW, as the node's vault says it.
+            "key": wire::hex(&signer.key),
+            "epoch": signer.epoch,
             // A rotation an administrator has prepared: the key to publish next (`hosts.setKey`), before it signs.
-            "next_key": signer.as_ref().ok().and_then(|s| s.next).map(|key| wire::hex(&key)),
+            "next_key": signer.next.map(|key| wire::hex(&key)),
             // Whether the key on chain for this account IS the key that signs: a host for which it is not
             // can be verified by nobody.
-            "published": match (&signer, &on_chain) {
-                (Ok(signer), Some(key)) => wire::vault::published(key, signer),
-                _ => false,
-            },
+            "published": on_chain.as_ref().is_some_and(|key| wire::vault::published(key, &signer)),
             "quota": config.as_ref().map(|c| c.quota).unwrap_or(DEFAULT_QUOTA),
             "relay": config.as_ref().map(|c| c.relay_urls.clone()).unwrap_or_default(),
             "window_ms": window_ms(),
@@ -1749,10 +1750,7 @@ pub mod service {
             // What is on the disk (each block once) beside what is billed (each account's pin in full).
             "disk": { "files": kept.files, "bytes": kept.file_bytes },
             "billed": { "blocks": kept.pins, "bytes": kept.pin_bytes },
-            // Whether the node's vault is open now, and its own words where it is not. (No secret is ever
-            // answered, by this door or any other.)
-            "locked": signer.is_err(),
-            "vault": signer.as_ref().err().cloned().unwrap_or_else(|| "unlocked".to_string()),
+            // (No secret is ever answered, by this door or any other.)
         });
         Some(HttpReply {
             status: 200,

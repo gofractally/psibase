@@ -101,6 +101,20 @@ if(DEFINED IS_WASM)
     add_usr_cargo_psibase_test(KeyRoots)
     # Chat's mailbox on chain: key rows, sealed mail, acknowledgements.
     add_usr_cargo_psibase_test(Chat)
+    # The registry of hosts (who is one, its listing, domains and key, an
+    # account's own list, deposits and notices) and the mailbox's entries
+    # at a host. These ran by hand only.
+    add_usr_cargo_psibase_test(Hosts)
+    add_usr_cargo_psibase_test(Mailbox)
+    # x-files, the node-local file service: its crate is under local/ and
+    # is a member of the user workspace, so it builds into that target
+    # directory and waits its turn there.
+    add_test(
+        NAME rs-test-XFiles
+        COMMAND ${ROOT_BINARY_DIR}/rust/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/local/XFiles/service/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} --psitest=${PSIBASE_TESTER_EXECUTABLE}
+    )
+    set_tests_properties(rs-test-XFiles PROPERTIES RESOURCE_LOCK cargo-psibase-user-target
+        ENVIRONMENT "${PSIBASE_TESTER_ENVIRONMENT}")
     # The token ledger held to its model on a simulated chain, its reads
     # for other services, and its history read from a long table.
     add_usr_cargo_psibase_test(Tokens)

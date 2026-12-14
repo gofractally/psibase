@@ -55,10 +55,10 @@ Usage:
 Environment (defaults in brackets):
   CLPSI        the clpsi binary (dev-build.sh says where it is)        [none: must be given]
   CLPSI_NODE   psinode, rust/release/psibase, share/psibase/packages   [none: must be given]
-  CLPSI_DEV    a directory with client/client-plugin.wasm and cli/cli.wasm of tokens   [/tmp/clpsi-dev/tokens]
-  CLPSI_ECHO   a directory with the echo test plugin's client/client-plugin.wasm        [/tmp/clpsi-dev/echo]
-  CLPSI_APPS   a directory with symbol/, nft/, sites/, profiles/, shop/ (each a client/client-plugin.wasm; shop/ also the echo view)   [/tmp/clpsi-dev]
-  CLPSI_PORT   [8693]      CLPSI_CHAIN  [/tmp/clpsi-test-chain]
+  CLPSI_DEV    a directory with client/client-plugin.wasm and cli/cli.wasm of tokens   [$TMPDIR/clpsi-dev/tokens]
+  CLPSI_ECHO   a directory with the echo test plugin's client/client-plugin.wasm        [$TMPDIR/clpsi-dev/echo]
+  CLPSI_APPS   a directory with symbol/, nft/, sites/, profiles/, shop/ (each a client/client-plugin.wasm; shop/ also the echo view)   [$TMPDIR/clpsi-dev]
+  CLPSI_PORT   [8693]      CLPSI_CHAIN  [$TMPDIR/clpsi-test-chain]   (TMPDIR: /tmp where it is not set)
   CLPSI_HOST   the chain's host name; with another than the default, set PSIBASE_HOST (and
                PSIBASE_CA) to match for the boot script                 [psibase.localhost]
   CLPSI_OLD          a clpsi built before hit regions existed            [none]
@@ -103,11 +103,16 @@ def given(name, what):
 
 CLPSI = given('CLPSI', 'the clpsi binary to test')
 NODE = given('CLPSI_NODE', 'a directory with psinode, rust/release/psibase and share/psibase/packages')
-DEV = os.environ.get('CLPSI_DEV', '/tmp/clpsi-dev/tokens')
-ECHO = os.environ.get('CLPSI_ECHO', '/tmp/clpsi-dev/echo')
-APPS = os.environ.get('CLPSI_APPS', '/tmp/clpsi-dev')
+# (Every default is under the temporary directory of whoever runs this: TMPDIR, or /tmp.)
+TMP = tempfile.gettempdir()
+DEV = os.environ.get('CLPSI_DEV', TMP + '/clpsi-dev/tokens')
+ECHO = os.environ.get('CLPSI_ECHO', TMP + '/clpsi-dev/echo')
+APPS = os.environ.get('CLPSI_APPS', TMP + '/clpsi-dev')
 PORT = os.environ.get('CLPSI_PORT', '8693')
-CHAIN = os.environ.get('CLPSI_CHAIN', '/tmp/clpsi-test-chain')
+CHAIN = os.environ.get('CLPSI_CHAIN', TMP + '/clpsi-test-chain')
+# What a run finds in its way (a chain, a home, an opener of the run before) is never deleted: it is moved
+# here, beside the chain, where it can be looked at.
+TRASH = CHAIN + '-trash'
 PSIBASE = NODE + '/rust/release/psibase'
 # The chain's host name: another name (with PSIBASE_HOST and PSIBASE_CA set to match, for
 # the boot script) where a node of somebody else's already runs as psibase.localhost.
@@ -248,8 +253,8 @@ def boot():
     stop()
     if os.path.exists(CHAIN):
         # Never deleted: moved where it can be looked at.
-        os.makedirs('/tmp/trash', exist_ok=True)
-        shutil.move(CHAIN, '/tmp/trash/clpsi-chain-%d' % int(time.time()))
+        os.makedirs(TRASH, exist_ok=True)
+        shutil.move(CHAIN, TRASH + '/clpsi-chain-%d' % int(time.time()))
     print('booting a chain in %s on port %s' % (CHAIN, PORT))
     subprocess.run(['bash', REPO + '/tools/page-load/boot-chain.sh', NODE, PORT, CHAIN], check=True,
                    stdout=subprocess.DEVNULL)
@@ -299,8 +304,8 @@ class User:
         # Beside the chain, so that `--from` finds the vaults of the run before.
         self.home = CHAIN + '-homes/' + name
         if '--from' not in sys.argv and os.path.exists(self.home):
-            os.makedirs('/tmp/trash', exist_ok=True)
-            shutil.move(self.home, '/tmp/trash/clpsi-home-%s-%d' % (name, int(time.time() * 1000)))
+            os.makedirs(TRASH, exist_ok=True)
+            shutil.move(self.home, TRASH + '/clpsi-home-%s-%d' % (name, int(time.time() * 1000)))
         os.makedirs(self.home, exist_ok=True)
         self.env = dict(os.environ, CLPSI_HOME=self.home, CLPSI_PASSPHRASE=PASSPHRASE,
                         CLPSI_LOG=self.home + '/dev.log',
@@ -1494,7 +1499,9 @@ def c5_terminal(alice, bob, token):
     check(DOG + ' is on alice.N' + DOG in parts[3], 'Enter signs: bought (the token by its issuer\'s name of it)')
 
     # An icon from a file the user names: the client reads it for the view.
-    icon = '/tmp/clpsitesticon.png'
+    # (Beside the chain. The path is typed into the terminal, where `_` is the space key.)
+    icon = CHAIN + '-icon.png'
+    check('_' not in icon and ' ' not in icon, 'the icon\'s path (%s) can be typed: no `_`, no blank in the chain\'s path' % icon)
     open(icon, 'wb').write(b'\x89PNG\r\n\x1a\n' + b'1' * 64)
     screen = alice.headless('until:PSI : text:icon_%s_%s Enter until:Icon_set_for_%s' % (dog, icon, DOG), yes=True)
     check('Icon set for %s (72 bytes)' % DOG in screen, ':icon <token> <file>: the client reads the file, the wallet sets it')
@@ -1701,7 +1708,7 @@ def c8_module_changed(alice):
         alice.env, alice.dev = env, dev
 
 
-LANDING = os.environ.get('CLPSI_LANDING_SCREENS', '/tmp/clpsi-next/landing-screens.txt')
+LANDING = os.environ.get('CLPSI_LANDING_SCREENS', CHAIN + '-landing-screens.txt')
 
 
 def landing(title, text):

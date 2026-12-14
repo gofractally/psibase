@@ -32,12 +32,68 @@ def b64(data):
         data = data.encode()
     return base64.urlsafe_b64encode(data).rstrip(b'=').decode()
 
+# ---- The node's vault (rust/node/psinode/VAULT.md, section 2): what the
+# admin page computes from a passkey's PRF output, written here with
+# `cryptography` and held to the vectors of the page's own test
+# (packages/local/XAdmin/ui/test/vault-box.test.mjs) and of the node's crate.
+
+THE_ONE_SENTENCE = "this passkey cannot unlock the node's vault"
+UNLOCK_BOX = b'psibase node vault unlock box v1'
+
+def hkdf32(ikm, salt, info):
+    from cryptography.hazmat.primitives.hashes import SHA256
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+    return HKDF(algorithm=SHA256(), length=32, salt=salt, info=info).derive(ikm)
+
+def unlock_secret(prf):
+    '''U = HKDF-SHA256(prf, salt empty, info "psibase node vault unlock v1")'''
+    return hkdf32(prf, b'', b'psibase node vault unlock v1')
+
+def derive_key(ikm, info):
+    '''The vault's derive_key: the first counter gives a scalar'''
+    from cryptography.hazmat.primitives.asymmetric import ec
+    return ec.derive_private_key(int.from_bytes(hkdf32(ikm, b'', info.encode() + b'\0'), 'big'), ec.SECP256R1())
+
+def point_of(key):
+    from cryptography.hazmat.primitives.serialization import PublicFormat, Encoding
+    return key.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+
+def seal_box(recipient, context, purpose, plaintext, sender=None, iv=None):
+    '''A box: the sender's point (65), a nonce (12), AES-256-GCM of the
+    plaintext with the context as associated data, under HKDF-SHA256(ECDH x,
+    salt = context, info = purpose || sender's point || recipient's point)'''
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    if sender is None:
+        sender = ec.generate_private_key(ec.SECP256R1())
+    if iv is None:
+        iv = os.urandom(12)
+    to = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), recipient)
+    sent_by = point_of(sender)
+    key = hkdf32(sender.exchange(ec.ECDH(), to), context, purpose + sent_by + recipient)
+    return sent_by + iv + AESGCM(key).encrypt(iv, plaintext, context)
+
+def unb64(text):
+    return base64.urlsafe_b64decode(text + '=' * (-len(text) % 4))
+
 class Passkey:
-    '''A P-256 key that answers as an authenticator would'''
-    def __init__(self):
+    '''A P-256 key that answers as an authenticator would. `prf` stands
+    in for the PRF extension: what the passkey gives the page for the
+    vault's input at a sign-in (None: an authenticator without it).'''
+    def __init__(self, prf=None):
         from cryptography.hazmat.primitives.asymmetric import ec
         self.private = ec.generate_private_key(ec.SECP256R1())
         self.id = b'python-passkey'
+        self.prf = prf
+    def secret(self):
+        return unlock_secret(self.prf)
+    @staticmethod
+    def without_prf(other):
+        '''The same passkey on an authenticator that answers no PRF'''
+        result = Passkey()
+        result.private = other.private
+        result.id = other.id
+        return result
     def spki(self):
         from cryptography.hazmat.primitives.serialization import PublicFormat, Encoding
         return self.private.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
@@ -70,34 +126,61 @@ class Admin:
         return hashlib.sha256(self.host.encode()).digest() + bytes([flags]) + bytes(4)
     def client_data(self, kind, challenge):
         return json.dumps({'type': kind, 'challenge': challenge, 'origin': self.origin, 'crossOrigin': False}).encode()
-    def enroll(self, passkey, password=PASSWORD):
+    def enroll(self, passkey, password=PASSWORD, at_create=False):
+        '''`at_create`: the passkey gives its secret when it is made, and
+        the box goes with the enrolment (one touch)'''
         begin = self.post('/admin-login/enroll/begin', {'password': password})
         begin.raise_for_status()
         challenge = begin.json()['challenge']
-        return self.post('/admin-login/enroll/finish', {
+        body = {
             'challenge': challenge,
             'credentialId': b64(passkey.id),
             'clientDataJSON': b64(self.client_data('webauthn.create', challenge)),
             'authenticatorData': b64(self.auth_data(0x45)),
             'publicKey': b64(passkey.spki()),
-            'algorithm': -7})
-    def sign_in(self, passkey):
+            'algorithm': -7}
+        if at_create:
+            vault = begin.json()['vault']
+            body['box'] = b64(seal_box(unb64(vault['publicKey']), unb64(vault['nonce']), UNLOCK_BOX, passkey.secret()))
+        return self.post('/admin-login/enroll/finish', body)
+    def sign_in(self, passkey, box=None):
+        '''`box`: what is sent as the box, if not the passkey's own unlock
+        secret sealed to the challenge (nothing for a passkey without PRF)'''
         begin = self.post('/admin-login/begin', {})
         begin.raise_for_status()
         challenge = begin.json()['challenge']
         client = self.client_data('webauthn.get', challenge)
         auth = self.auth_data(0x05)
-        return self.post('/admin-login/finish', {
+        body = {
             'challenge': challenge,
             'credentialId': b64(passkey.id),
             'clientDataJSON': b64(client),
             'authenticatorData': b64(auth),
-            'signature': b64(passkey.sign(auth, client))})
+            'signature': b64(passkey.sign(auth, client))}
+        vault = begin.json().get('vault')
+        if box is None and passkey.prf is not None and vault:
+            box = seal_box(unb64(vault['publicKey']), unb64(vault['nonce']), UNLOCK_BOX, passkey.secret())
+        if box is not None:
+            body['box'] = b64(box)
+        return self.post('/admin-login/finish', body)
+    def vault(self, headers={}):
+        reply = self.get('/vault', headers)
+        reply.raise_for_status()
+        return reply.json()
+    def touch(self, passkey, session):
+        '''A fresh touch of the session's passkey: a challenge of the
+        vault's, and the passkey's unlock secret in a box to it'''
+        reply = self.post('/vault/challenge', None, session)
+        reply.raise_for_status()
+        challenge = reply.json()
+        assert unb64(challenge['credentialId']) == passkey.id
+        box = seal_box(unb64(challenge['publicKey']), unb64(challenge['nonce']), UNLOCK_BOX, passkey.secret())
+        return {'nonce': challenge['nonce'], 'box': b64(box)}
 
 class TcpAdmin(Admin):
     '''The same over loopback TCP, with no forwarding header: a browser or
-    a script on the node's own machine, over the node's https listener (a
-    node serves nothing over plain HTTP on a port).'''
+    a script on the node's own machine. The host is a localhost name, where
+    plain http is this host's own origin.'''
     def __init__(self, node, port):
         self.node = node
         self.port = port
@@ -127,6 +210,33 @@ class TcpAdmin(Admin):
                 self.get('/peers', headers, 'x-peers').status_code,
                 self.get('/identity_gate', headers, 'x-http').status_code]
 
+# A node serves nothing over plain HTTP on a port (rust/node/psinode/VAULT.md,
+# section 8): a test node with a TCP listener listens with https, with the
+# development CA's certificate for psibase.localhost (PSIBASE_CA names the
+# CA's directory; ~/.psibase-dev-ca if it is not set). The tests here are of
+# x-admin, not of TLS: the client does not check the certificate.
+DEV_CA = os.environ.get('PSIBASE_CA') or os.path.expanduser('~/.psibase-dev-ca')
+TLS = ['--tls-cert', os.path.join(DEV_CA, 'psibase.localhost.pem'),
+       '--tls-key', os.path.join(DEV_CA, 'psibase.localhost.key')]
+def no_test_mode(cluster, name, **kw):
+    '''A node that is NOT a test node: started without --insecure-test-mode,
+    so its vault is what a passkey makes of it (none, until one does).'''
+    a = cluster.make_node(name, start=False, **kw)
+    a.insecure_test_mode = False
+    a.start()
+    return a
+RESET_REFUSED = ("--admin-reset-passkey would leave the node's vault with no passkey that opens it: "
+                 "its keys and secrets would be lost. Sign in with a passkey that unlocks the vault "
+                 "and add the new one from there.")
+GATE = "The node has no key yet: an admin signs in at x-admin to unlock the node's vault"
+
+def need_tls(test):
+    if not all(os.path.exists(path) for path in TLS[1::2]):
+        test.skipTest('no development certificate for psibase.localhost in ' + DEV_CA)
+
+def tls_listener(port):
+    return 'https://127.0.0.1:%d' % port
+
 def free_port():
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0))
@@ -146,22 +256,6 @@ def log_of(node):
             return f.read()
     except FileNotFoundError:
         return ''
-
-# A node serves nothing over plain HTTP on a port (rust/node/psinode/VAULT.md,
-# section 8a): a test node with a TCP listener listens with https, with the
-# development CA's certificate for psibase.localhost (PSIBASE_CA names the
-# CA's directory; ~/.psibase-dev-ca if it is not set). The tests here are of
-# x-admin, not of TLS: the client does not check the certificate.
-DEV_CA = os.environ.get('PSIBASE_CA') or os.path.expanduser('~/.psibase-dev-ca')
-TLS = ['--tls-cert', os.path.join(DEV_CA, 'psibase.localhost.pem'),
-       '--tls-key', os.path.join(DEV_CA, 'psibase.localhost.key')]
-
-def need_tls(test):
-    if not all(os.path.exists(path) for path in TLS[1::2]):
-        test.skipTest('no development certificate for psibase.localhost in ' + DEV_CA)
-
-def tls_listener(port):
-    return 'https://127.0.0.1:%d' % port
 
 def restart(node, password=PASSWORD, extra_args=[]):
     node.shutdown()
@@ -230,18 +324,22 @@ class TestAdminLogin(unittest.TestCase):
 
     @testutil.psinode_test
     def test_passkey_and_reset(self, cluster):
-        (a,) = cluster.complete('a', env={VARIABLE: PASSWORD})
+        # The reset is for a node whose vault was never made: this node
+        # has no development secret, and its passkey never presents an
+        # unlock secret, so the vault stays `none` (and every host but
+        # x-admin's answers 503: the node has no key).
+        a = no_test_mode(cluster, 'a', env={VARIABLE: PASSWORD})
         admin = Admin(a)
         passkey = Passkey()
 
         # A remote visitor is nobody; the pages are public and the routes are not
-        self.assertEqual(a.put('/login-test.html', service='x-admin', data='the login page',
-                               headers={'Content-Type': 'text/html'}).status_code, 200)
-        reply = admin.get('/login-test.html', REMOTE)
+        # (and so is the node's own socket, on a node that is not a test node)
+        reply = admin.get('/', REMOTE)
         self.assertEqual(reply.status_code, 200)
-        self.assertEqual(reply.text, 'the login page')
-        self.assertEqual(a.put('/login-test.html', service='x-admin', data='another page',
-                               headers=dict(REMOTE, **{'Content-Type': 'text/html'})).status_code, 401)
+        self.assertIn('<html', reply.text.lower())
+        for headers in [{'Content-Type': 'text/html'}, dict(REMOTE, **{'Content-Type': 'text/html'})]:
+            self.assertEqual(a.put('/login-test.html', service='x-admin', data='another page',
+                                   headers=headers).status_code, 401)
         for path in ['/config', '/admin_accounts', '/native/admin/status', '/native/admin/perf', '/services/x-admin']:
             self.assertEqual(admin.get(path, REMOTE).status_code, 401, path)
 
@@ -265,12 +363,13 @@ class TestAdminLogin(unittest.TestCase):
         self.assertEqual(admin.post('/admin_accounts', grant, REMOTE).status_code, 401)
         self.assertEqual(admin.post('/admin_accounts', grant, remote, origin=False).status_code, 401)
         self.assertEqual(admin.post('/admin_accounts', grant, remote, origin='https://evil.a').status_code, 401)
-        self.assertEqual(admin.get('/admin_accounts').json(), [])
+        self.assertEqual(admin.get('/admin_accounts', remote).json(), [])
         self.assertEqual(admin.post('/admin_accounts', grant, remote).status_code, 200)
-        self.assertEqual(admin.get('/admin_accounts').json(), ['alice'])
+        self.assertEqual(admin.get('/admin_accounts', remote).json(), ['alice'])
         self.assertEqual(admin.post('/admin_accounts', {'account': 'alice', 'admin': False}, remote).status_code, 200)
         # The cookie is the admin host's own
-        self.assertEqual(a.get('/identity_gate', service='x-http', headers=remote).status_code, 401)
+        reply = a.get('/identity_gate', service='x-http', headers=remote)
+        self.assertEqual((reply.status_code, reply.text.strip(), reply.headers.get('Retry-After')), (503, GATE, '10'))
 
         # A restart, with the same password or another, displaces nothing
         restart(a)
@@ -310,6 +409,276 @@ class TestAdminLogin(unittest.TestCase):
         restart(a, PASSWORD)
         state = admin.state()
         self.assertEqual((state['enrolled'], state['armed']), (True, False))
+
+    def test_vault_vectors(self):
+        # The page's half as this file computes it, against the vectors of
+        # ui/test/vault-box.test.mjs and rust/node/psinode-vault/src/tests.rs
+        self.assertEqual(unlock_secret(bytes([0x66]) * 32).hex(),
+                         '32f8c80765f8ad5cf66a3324b1f95747ec963a95e85f4e0367e1433a0c0cb97e')
+        secret = bytes([0x11]) * 32
+        node = derive_key(secret, 'psibase node vault admin v1')
+        sender = derive_key(bytes([0x44]) * 32, 'test sender')
+        box = seal_box(point_of(node), bytes([0x77]) * 32, UNLOCK_BOX, secret, sender, bytes([0x55]) * 12)
+        self.assertEqual(len(box), 125)
+        self.assertEqual(box.hex(),
+                         '0403b588663e16340730051fce129f4835912f6559ff97a6840902638989fd7afd30c57ccc648c38'
+                         '18421a5184c70596ea6b5e9e1dbfb81aed62dd610d2223694d55555555555555555555555598fbcc'
+                         '1e136dc53f9e931051669f69489924c0cbbf19eb5f0e713893108e9b0ebc45c3fc8b0e95dc9e53b0'
+                         'ce08ca4770')
+
+    @testutil.psinode_test
+    def test_vault(self, cluster):
+        # The passkey sign-in unlocks the node's vault (VAULT.md): made by
+        # the first admin's first sign-in, locked by a restart, unlocked by
+        # the next sign-in. x-admin enrols ONE passkey, so approving and
+        # removing between two passkeys is tested on the service
+        # (t-XAdmin-test). No development secret here: the real unlock.
+        a = no_test_mode(cluster, 'a', env={VARIABLE: PASSWORD})
+        admin = Admin(a)
+        first = Passkey(bytes([0x51]) * 32)
+
+        self.assertEqual(admin.get('/vault', REMOTE).status_code, 401)
+        # Until the vault is unlocked the node answers x-admin's host only
+        def other_host():
+            # (A route anybody may ask: on a node that is not a test node
+            # the socket is nobody's way to an admin's.)
+            reply = a.get('/', service='x-signup')
+            return (reply.status_code, reply.text.strip() if reply.status_code == 503 else '')
+        self.assertEqual(other_host(), (503, GATE))
+        # Enrolment by the one-time password does not make the vault
+        reply = admin.enroll(first)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        session = dict(REMOTE, **session_of(reply))
+        view = admin.vault(session)
+        self.assertEqual(view, {'state': 'none', 'development': False, 'admins': [], 'keys': [], 'secrets': [],
+                                'thisCredential': {'id': first.id.hex(), 'status': 'unknown'},
+                                'canUnlock': True, 'why': None})
+
+        # The challenge of a sign-in carries the vault's
+        begin = admin.post('/admin-login/begin', {}).json()
+        self.assertEqual(sorted(begin), ['challenge', 'credentialIds', 'rpId', 'timeout', 'vault'])
+        self.assertEqual(sorted(begin['vault']), ['nonce', 'publicKey'])
+        self.assertEqual(len(unb64(begin['vault']['publicKey'])), 65)
+        self.assertEqual(len(unb64(begin['vault']['nonce'])), 32)
+
+        # The first admin's first sign-in makes it
+        reply = admin.sign_in(first)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertEqual(reply.json(), {'signedIn': True, 'vault': 'made'})
+        session = dict(REMOTE, **session_of(reply))
+        mine = {'credential': first.id.hex(), 'name': 'admin', 'sealed': True}
+        view = admin.vault(session)
+        self.assertEqual((view['state'], view['admins'], view['thisCredential'], view['canUnlock'], view['why']),
+                         ('unlocked', [mine], {'id': first.id.hex(), 'status': 'sealed'}, True, None))
+        self.assertEqual(other_host(), (200, ''))
+
+        # A restart locks it; the session is still an admin's
+        restart(a)
+        view = admin.vault(session)
+        self.assertEqual((view['state'], view['admins'], view['keys']), ('locked', [mine], []))
+        self.assertEqual(other_host(), (503, GATE))
+        # A passkey that gives the page no secret signs in and unlocks nothing
+        reply = admin.sign_in(Passkey.without_prf(first))
+        self.assertEqual(reply.json(), {'signedIn': True, 'vault': 'no-prf'})
+        self.assertEqual(admin.vault(session)['state'], 'locked')
+        # A box that is none, and one with another secret: the one sentence, and a session all the same
+        for box in [bytes([4]) * 125, None]:
+            other = Passkey.without_prf(first)
+            other.prf = bytes([0x52]) * 32
+            reply = admin.sign_in(other, box)
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertEqual(reply.json(), {'signedIn': True, 'vault': THE_ONE_SENTENCE})
+            self.assertEqual(admin.get('/config', dict(REMOTE, **session_of(reply))).status_code, 200)
+            self.assertEqual(admin.vault(session)['state'], 'locked')
+        reply = admin.sign_in(first)
+        self.assertEqual(reply.json(), {'signedIn': True, 'vault': 'unlocked'})
+        session = dict(REMOTE, **session_of(reply))
+        self.assertEqual(admin.vault(session)['state'], 'unlocked')
+
+        # Approving yourself: the vault's own refusal, passed through
+        body = {'credential': first.id.hex(), 'touch': admin.touch(first, session)}
+        reply = admin.post('/vault/approve', body, session)
+        self.assertEqual((reply.status_code, reply.json()), (403, {'error': 'that passkey unlocks the vault already'}))
+        # That touch again
+        reply = admin.post('/vault/approve', body, session)
+        self.assertEqual((reply.status_code, reply.json()), (403, {'error': 'the sign-in took too long; try again'}))
+        # The challenge of a sign-in is no touch: the vault keeps the two apart
+        begin = admin.post('/admin-login/begin', {}).json()['vault']
+        box = seal_box(unb64(begin['publicKey']), unb64(begin['nonce']), UNLOCK_BOX, first.secret())
+        reply = admin.post('/vault/approve', {'credential': '00', 'touch': {'nonce': begin['nonce'], 'box': b64(box)}}, session)
+        self.assertEqual((reply.status_code, reply.json()), (403, {'error': 'the sign-in took too long; try again'}))
+        # A forged box
+        touch = admin.touch(first, session)
+        touch['box'] = b64(bytes([4]) * 125)
+        reply = admin.post('/vault/approve', {'credential': '00', 'touch': touch}, session)
+        self.assertEqual((reply.status_code, reply.json()), (403, {'error': THE_ONE_SENTENCE}))
+        # The only passkey that unlocks the vault stays
+        reply = admin.post('/vault/remove-admin', {'credential': first.id.hex(), 'touch': admin.touch(first, session)}, session)
+        self.assertEqual((reply.status_code, reply.json()),
+                         (403, {'error': 'this is the only passkey that unlocks the vault'}))
+        # Not from another page, not without a session, not with a say on who is acting
+        body = {'credential': '00', 'touch': admin.touch(first, session)}
+        self.assertEqual(admin.post('/vault/approve', body, session, origin='https://evil.a').status_code, 401)
+        self.assertEqual(admin.post('/vault/approve', body, REMOTE).status_code, 401)
+        self.assertEqual(admin.post('/vault/approve', dict(body, acting='00'), session).status_code, 400)
+        # The node's own socket is nobody on a node that is not a test node
+        self.assertEqual(admin.post('/vault/lock').status_code, 401)
+        self.assertEqual(admin.get('/vault').status_code, 401)
+        self.assertEqual(admin.vault(session)['admins'], [mine])
+
+        # Locked by an admin passkey's session, and unlocked by a sign-in
+        reply = admin.post('/vault/lock', None, session)
+        self.assertEqual((reply.status_code, reply.json()['state']), (200, 'locked'))
+        self.assertEqual(admin.sign_in(first).json()['vault'], 'unlocked')
+
+        # The reset argument would strand the vault: the node does not
+        # start with it, says why, and has forgotten nothing
+        a.shutdown()
+        a.env[VARIABLE] = PASSWORD
+        a.extra_args = ['--admin-reset-passkey']
+        before = len(log_of(a))
+        with self.assertRaises(Exception):
+            a.start()
+        a.shutdown(force=True)
+        self.assertIn(RESET_REFUSED, ' '.join(log_of(a)[before:].split()))
+        a.extra_args = []
+        a.start()
+        state = admin.state(session)
+        self.assertEqual((state['enrolled'], state['signedIn']), (True, True))
+        view = admin.vault(session)
+        self.assertEqual((view['state'], view['admins'], view['development']), ('locked', [mine], False))
+        self.assertEqual(admin.sign_in(first).json()['vault'], 'unlocked')
+        second = first
+
+        # Neither a secret nor a box is in the log
+        log = log_of(a)
+        for secret in [first.prf.hex(), first.secret().hex(), second.secret().hex()]:
+            self.assertNotIn(secret, log)
+
+    @testutil.psinode_test
+    def test_vault_made_at_enrolment(self, cluster):
+        # A passkey that gives its secret when it is made: the enrolment
+        # itself makes and unlocks the vault (one touch), and the node
+        # opens its other hosts.
+        a = no_test_mode(cluster, 'a', env={VARIABLE: PASSWORD})
+        admin = Admin(a)
+        passkey = Passkey(bytes([0x54]) * 32)
+        self.assertEqual(a.get('/peers', service='x-peers').status_code, 503)
+        reply = admin.enroll(passkey, at_create=True)
+        self.assertEqual((reply.status_code, reply.json()), (200, {'signedIn': True, 'vault': 'made'}))
+        session = dict(REMOTE, **session_of(reply))
+        view = admin.vault(session)
+        self.assertEqual((view['state'], view['thisCredential']), ('unlocked', {'id': passkey.id.hex(), 'status': 'sealed'}))
+        # The other hosts are served now (and this one refuses whoever has no session, the socket too)
+        self.assertEqual(a.get('/peers', service='x-peers').status_code, 401)
+        restart(a)
+        self.assertEqual(admin.vault(session)['state'], 'locked')
+        self.assertEqual(admin.sign_in(passkey).json(), {'signedIn': True, 'vault': 'unlocked'})
+
+    @testutil.psinode_test
+    def test_where_a_request_comes_from_is_no_admin(self, cluster):
+        # NOTHING BUT A SESSION IS AN ADMIN ON A NODE THAT IS NOT A TEST
+        # NODE: not its UNIX socket, not a connection from this machine,
+        # not an address the operator once listed (PSIBASE_ADMIN_IP), not a
+        # proxy's header (PSIBASE_USERNAME_FIELD), not a password sent
+        # with the request. The node here is started as a person's is: no
+        # --insecure-test-mode, https, a one-time password in the
+        # environment. Each line names the way in whose return it catches.
+        need_tls(self)
+        port = free_port()
+        a = cluster.make_node('a', listen=[tls_listener(port)], start=False, extra_args=TLS,
+                              env={VARIABLE: PASSWORD, 'PSIBASE_ADMIN_IP': '127.0.0.0/8,::1',
+                                   'PSIBASE_USERNAME_FIELD': 'X-Remote-User'})
+        a.insecure_test_mode = False
+        a.start()
+        sock = Admin(a)
+        tcp = TcpAdmin(a, port)
+        basic = {'Authorization': 'Basic ' + base64.b64encode(('admin:' + PASSWORD).encode()).decode()}
+        named = {'X-Remote-User': 'somebody'}
+        forwarded = {'X-Forwarded-For': '127.0.0.1'}
+
+        def nobody_is_let_in():
+            # THE EXPOSURE THIS CLOSES: a program on the node's own machine,
+            # over the socket or from 127.0.0.1, with no session, was an
+            # admin of a node that is not a test node. Each admin route is
+            # refused to both, and the state says so. (The fault: the
+            # socket's or loopback's being an admin, which is a test node's
+            # rule, on any other node.)
+            for way in (sock, tcp):
+                self.assertFalse(way.state()['authorized'])
+                for path in ['/config', '/native/admin/keys', '/native/admin/status', '/native/admin/perf']:
+                    self.assertEqual(way.get(path).status_code, 401, path)
+            self.assertEqual(a.put('/config', service='x-admin', json={}).status_code, 401)
+            self.assertEqual(tcp.request('PUT', '/config', json={}).status_code, 401)
+            # the socket by itself (an admin on every node, before)
+            self.assertEqual(sock.get('/config').status_code, 401)
+            self.assertFalse(sock.state()['authorized'])
+            # a connection from this machine, whose address is listed too
+            self.assertEqual(tcp.get('/config').status_code, 401)
+            self.assertEqual(tcp.get('/native/admin/status').status_code, 401)
+            self.assertFalse(tcp.state()['authorized'])
+            # ... forwarded for a listed address
+            self.assertEqual(tcp.get('/config', forwarded).status_code, 401)
+            self.assertEqual(sock.get('/config', forwarded).status_code, 401)
+            # a proxy's header naming a user
+            self.assertEqual(tcp.get('/config', named).status_code, 401)
+            self.assertEqual(sock.get('/config', named).status_code, 401)
+            # a password with the request (the one-time password, even)
+            self.assertEqual(tcp.get('/config', basic).status_code, 401)
+            self.assertEqual(sock.get('/config', basic).status_code, 401)
+
+        # Nobody signed in: the vault is not made, and nothing is open
+        nobody_is_let_in()
+
+        # A passkey enrolled, the vault made and unlocked by it
+        passkey = Passkey(bytes([0x61]) * 32)
+        reply = tcp.enroll(passkey, at_create=True)
+        self.assertEqual((reply.status_code, reply.json()), (200, {'signedIn': True, 'vault': 'made'}))
+        session = session_of(reply)
+        view = tcp.get('/vault', session).json()
+        self.assertEqual((view['state'], view['development']), ('unlocked', False))
+        # (The fault: a vault that is unlocked, by anything, taken for a
+        # test node's, which would make the socket an admin again.)
+        nobody_is_let_in()
+        # The session is the way in, over the port and over the socket
+        self.assertEqual(tcp.get('/config', session).status_code, 200)
+        self.assertEqual(sock.get('/config', dict(REMOTE, **session)).status_code, 200)
+
+        # A SERVICE'S SECRET, on the real node: set with a touch of this
+        # passkey and listed by name; refused without a touch and with a
+        # touch used before; the value in no answer. (The faults: a change
+        # with no touch; a touch taken twice; the value said back.)
+        value = 'the-secret-as-typed'
+        body = {'label': 'x-signup.github', 'value': value}
+        self.assertEqual(tcp.post('/vault/set-secret', body, session).status_code, 400)
+        touch = tcp.touch(passkey, session)
+        reply = tcp.post('/vault/set-secret', dict(body, touch=touch), session)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertEqual(reply.json()['secrets'], ['x-signup.github'])
+        self.assertNotIn(value, reply.text)
+        self.assertNotIn(value, tcp.get('/vault', session).text)
+        reply = tcp.post('/vault/remove-secret', {'label': 'x-signup.github', 'touch': touch}, session)
+        self.assertEqual(reply.status_code, 403, reply.text)
+        self.assertEqual(tcp.get('/vault', session).json()['secrets'], ['x-signup.github'])
+        # The producer account's key: public, the same each time, with no touch
+        key = tcp.post('/vault/account-key', {'label': 'node.account.producer'}, session)
+        self.assertEqual(key.status_code, 200, key.text)
+        self.assertEqual(tcp.post('/vault/account-key', {'label': 'node.account.producer'}, session).json(), key.json())
+        self.assertIn('node.account.producer', [k['label'] for k in tcp.get('/vault', session).json()['keys']])
+
+        # A TEST NODE's socket is an admin by itself (the tests' and the
+        # scripts' way in), and its port is not. (The faults: the socket an
+        # admin nowhere; loopback an admin on a test node.)
+        port_b = free_port()
+        b = cluster.make_node('b', listen=[tls_listener(port_b)], extra_args=TLS,
+                              env={VARIABLE: None, 'PSIBASE_ADMIN_IP': '127.0.0.0/8,::1'})
+        self.assertTrue(Admin(b).state()['authorized'])
+        for path in ['/config', '/native/admin/keys', '/native/admin/status', '/native/admin/perf']:
+            self.assertEqual(Admin(b).get(path).status_code, 200, path)
+        self.assertEqual(Admin(b).get('/config').status_code, 200)
+        self.assertEqual(Admin(b).get('/config', forwarded).status_code, 401)
+        self.assertEqual(TcpAdmin(b, port_b).get('/config').status_code, 401)
+        self.assertEqual(TcpAdmin(b, port_b).get('/config', basic).status_code, 401)
 
     @testutil.psinode_test
     def test_tokens_on_a_chain(self, cluster):
@@ -412,11 +781,19 @@ class TestAdminLogin(unittest.TestCase):
         (token, chain_token) = tokens(session_of(reply))
         self.assertEqual(peers(token), 200)
         self.assertEqual(stats(chain_token), 200)
-        restart(a, PASSWORD, ['--admin-reset-passkey'])
+        # (This is a test node: its vault was unlocked by the node's test
+        # option, not by a passkey, so forgetting the passkey loses nothing
+        # in it and the reset is taken. A vault a passkey made refuses the
+        # reset: test_vault.)
+        a.shutdown()
+        a.env[VARIABLE] = PASSWORD
+        a.extra_args = ['--admin-reset-passkey']
+        a.start()
+        a.extra_args = []
+        self.assertFalse(admin.state()['enrolled'])
         self.assertEqual(peers(token), 401)
         self.assertEqual(stats(chain_token), 401)
         self.assertEqual(stats(standing['access_token']), 200)
-        self.assertFalse(admin.state()['enrolled'])
 
     @testutil.psinode_test
     def test_loopback_is_not_an_admin_when_a_passkey_is(self, cluster):
@@ -486,13 +863,54 @@ class TestAdminLogin(unittest.TestCase):
         self.assertEqual(sock.get('/config').status_code, 200)
 
     @testutil.psinode_test
+    def test_start_in_insecure_test_mode(self, cluster):
+        # A test node (--insecure-test-mode: its vault says `development`)
+        # starts on a TCP listener with no admin passkey and no one-time
+        # password: the node refuses that option on any listener beyond
+        # this machine and on any public host name. The option enrols
+        # nothing and makes nobody an admin: with no passkey
+        # and no password in the environment the node is not administered
+        # by passkey, so the loopback rule is what it was before there
+        # were passkeys (see test_loopback_is_not_an_admin_when_a_passkey_is
+        # for a node that is).
+        need_tls(self)
+        port = free_port()
+        a = cluster.make_node('a', listen=[tls_listener(port)], env={VARIABLE: None}, start=False, extra_args=TLS)
+        a.start()
+        state = Admin(a).state()
+        # (The fault: the option taken for an enrolment, or for the password.)
+        self.assertEqual((state['enrolled'], state['armed'], state['signedIn']), (False, False, False))
+        self.assertNotIn('no admin passkey', log_of(a))
+        vault = Admin(a).get('/vault').json()
+        self.assertEqual((vault['state'], vault['development']), ('unlocked', True))
+        self.assertEqual(TcpAdmin(a, port).state()['enrolled'], False)
+        a.shutdown()
+
+        # Without the option the same node, as it is now, is refused as
+        # ever. (The fault: the check skipped always, or for any node that
+        # has a vault.)
+        before = len(log_of(a))
+        a.insecure_test_mode = False
+        with self.assertRaises(Exception):
+            a.start()
+        self.assertIsNotNone(a.child.poll())
+        self.assertGreater(a.child.returncode, 0)
+        text = log_of(a)[before:]
+        self.assertIn('no admin passkey', text)
+        self.assertIn(VARIABLE + ' is not set', text)
+
+    @testutil.psinode_test
     def test_start_rule(self, cluster):
         # A node that listens on a TCP address starts only with a passkey
         # or with a one-time password that can enrol one. Otherwise it
         # stops with a message that says what to do.
+        # (No development secret: the reset below is for a node whose
+        # vault was never made.)
         need_tls(self)
         port = free_port()
-        a = cluster.make_node('a', listen=[tls_listener(port)], env={VARIABLE: None}, start=False, extra_args=TLS)
+        a = cluster.make_node('a', listen=[tls_listener(port)], env={VARIABLE: None},
+                              start=False, extra_args=TLS)
+        a.insecure_test_mode = False
         admin = Admin(a)
 
         def start(password, extra_args=[]):
@@ -511,7 +929,7 @@ class TestAdminLogin(unittest.TestCase):
             self.assertGreater(a.child.returncode, 0)
             text = log_of(a)[before:]
             for part in ['no admin passkey', VARIABLE, 'at least 16 characters',
-                         'https://x-admin.a:%d/' % port, '--admin-reset-passkey', 'UNIX socket']:
+                         'https://x-admin.a', '--admin-reset-passkey', 'UNIX socket']:
                 self.assertIn(part, text)
             if password:
                 self.assertNotIn(password, text)
@@ -549,7 +967,26 @@ class TestAdminLogin(unittest.TestCase):
         b = cluster.make_node('b', listen=[tls_listener(free_port())], extra_args=TLS)
         self.assertTrue(Admin(b).state()['armed'])
 
-        # A node on its UNIX socket alone needs neither, and the socket is its administrator
+        # A NODE THAT IS NOT A TEST NODE, ON ITS UNIX SOCKET ALONE (behind a
+        # proxy that serves https), with no passkey and no password: it does
+        # not start either, and says what to do. (The fault: such a node
+        # coming up with nobody able to enrol and no word of why: its socket
+        # is nobody's way in.)
+        d = cluster.make_node('d', env={VARIABLE: None}, start=False)
+        d.insecure_test_mode = False
+        with self.assertRaises(Exception):
+            d.start()
+        self.assertGreater(d.child.returncode, 0)
+        text = log_of(d)
+        for part in ['no admin passkey', VARIABLE + ' is not set', 'at least 16 characters']:
+            self.assertIn(part, text)
+        # With the password it starts, armed, and its page can enrol
+        d.env[VARIABLE] = PASSWORD
+        d.start()
+        state = Admin(d).state()
+        self.assertEqual((state['enrolled'], state['armed'], state['authorized']), (False, True, False))
+
+        # A TEST node on its UNIX socket alone needs neither, and the socket is its administrator
         c = cluster.make_node('c', env={VARIABLE: None})
         state = Admin(c).state()
         self.assertEqual((state['enrolled'], state['armed'], state['authorized']), (False, False, True))

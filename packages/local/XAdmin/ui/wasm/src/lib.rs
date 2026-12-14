@@ -5,8 +5,8 @@ use std::{io::Cursor, str::FromStr};
 use bindings::*;
 
 use exports::psibase::x_admin::boot::{Guest as Boot, *};
-use exports::psibase::x_admin::crypto::Guest as Crypto;
 use exports::psibase::x_admin::packages::Guest as Packages;
+use exports::psibase::x_admin::transactions::{Guest as Transactions, Head};
 use exports::psibase::x_admin::util::Guest as Util;
 
 use psibase::*;
@@ -37,11 +37,11 @@ impl Boot for XAdminPlugin {
         producer: String,
         js_packages: Vec<PackageContents>,
         block_signing_key: Option<Pem>,
-        tx_signing_key: Option<Pem>,
+        producer_account_key: Option<Pem>,
         compression_level: u32,
     ) -> Result<(Tx, Vec<(Tx, u32, u32)>, Vec<String>), String> {
         let initial_key = parse_public_key_pem(block_signing_key)?;
-        let tx_key = parse_public_key_pem(tx_signing_key)?;
+        let tx_key = parse_public_key_pem(producer_account_key)?;
 
         let mut ops = Vec::new();
         for s in js_packages {
@@ -68,13 +68,35 @@ impl Boot for XAdminPlugin {
             })
             .collect();
 
-        let now_plus_120secs = chrono::Utc::now() + chrono::Duration::seconds(120);
-        let expiration = TimePointSec::from_chrono_floor(now_plus_120secs).unwrap();
+        // ONE EXPIRATION FOR ALL OF THEM, FAR AHEAD. The first block names
+        // the hash of every transaction after it (`startBoot`), so none of
+        // them can be built again later with a fresh expiration: its hash
+        // would be another, and the chain would refuse it. The chain does
+        // not hold a boot's transactions to the short window of ordinary
+        // ones (Transact, `check_tapos`: "their expiration is not held to
+        // the hash window"); it only refuses one whose time has passed. Two
+        // minutes was outrun by an install over a slow connection, which
+        // left a chain that could not be finished. A day leaves room for
+        // the slowest upload and for somebody to read a failure and press
+        // "Try again" (ui/src/lib/boot-run.ts).
+        let far_ahead = chrono::Utc::now() + chrono::Duration::hours(24);
+        let expiration = TimePointSec::from_chrono_floor(far_ahead).unwrap();
         let prod = AccountNumber::from_exact(&producer).map_err(|e| e.to_string())?;
 
-        let (boot_transactions, groups) = create_boot_transactions(
+        // THE PRODUCER'S ACCOUNT IS HELD BY THE NODE: with a key given
+        // (the vault's `node.account.producer`), the account is left on
+        // auth-delegate, owned by the account `fndrkey`, which is on
+        // auth-sig with that key (`ProducerAccount::HeldByNode`). The
+        // person later moves the account to a key of their own with one
+        // transaction signed by that key. With no key: anybody acts as it
+        // (auth-any), a chain for tests.
+        let producer_account = match &tx_key {
+            Some(key) => ProducerAccount::HeldByNode(key),
+            None => ProducerAccount::Open,
+        };
+        let (boot_transactions, groups) = create_boot_transactions_as(
             &initial_key,
-            &tx_key,
+            producer_account,
             prod.into(),
             true,
             expiration,
@@ -116,10 +138,117 @@ impl Boot for XAdminPlugin {
     }
 }
 
-impl Crypto for XAdminPlugin {
-    fn generate_keypair() -> Result<(String, String), String> {
-        let (public_key, private_key) = psibase::generate_keypair().map_err(|e| e.to_string())?;
-        Ok((public_key, private_key))
+fn account(name: &str) -> Result<AccountNumber, String> {
+    AccountNumber::from_exact(name).map_err(|e| format!("{name}: {e}"))
+}
+
+fn public_key(pem: String) -> Result<AnyPublicKey, String> {
+    parse_public_key_pem(Some(pem))?.ok_or_else(|| "no key".to_string())
+}
+
+/// A sequenced transaction of `sender` (the sender of its first action)
+/// with one claim, the sender's key.
+fn sequenced(
+    sender: AccountNumber,
+    key: &AnyPublicKey,
+    actions: Vec<Action>,
+    at: &Head,
+) -> Vec<u8> {
+    let transaction = Transaction {
+        tapos: Tapos::sequenced(
+            next_sequence(sender, TimePointSec::from_ticks(at.time_seconds as i64)),
+            at.ref_block_index,
+            at.ref_block_suffix,
+        ),
+        actions,
+        claims: vec![key.key.clone()],
+    };
+    psio::to_pssz(&transaction)
+}
+
+fn payment(
+    from: AccountNumber,
+    to: services::tokens::Address,
+    token: u32,
+    amount: u64,
+    memo: &str,
+) -> Result<Action, String> {
+    Ok(services::tokens::Wrapper::pack_from(from).transfer(
+        token,
+        services::tokens::Address::own(from),
+        to,
+        services::token_types::Quantity::new(amount),
+        Memo::new(memo.to_string()).map_err(|e| e.to_string())?,
+        Vec::new(),
+        0,
+        0,
+    ))
+}
+
+impl Transactions for XAdminPlugin {
+    fn make_signup_account(
+        producer: String,
+        producer_key: String,
+        new_account: String,
+        account_key: String,
+        token: u32,
+        fuel: u64,
+        at: Head,
+    ) -> Result<Vec<u8>, String> {
+        let producer = account(&producer)?;
+        let new_account = account(&new_account)?;
+        let actions = vec![
+            new_account_key_action(producer, new_account, &public_key(account_key)?),
+            payment(
+                producer,
+                services::virtual_server::fuel_address(new_account, None),
+                token,
+                fuel,
+                "fuel for the sign-up account",
+            )?,
+        ];
+        Ok(sequenced(
+            producer,
+            &public_key(producer_key)?,
+            actions,
+            &at,
+        ))
+    }
+
+    fn pay(
+        producer: String,
+        producer_key: String,
+        to: String,
+        token: u32,
+        amount: u64,
+        memo: String,
+        at: Head,
+    ) -> Result<Vec<u8>, String> {
+        let producer = account(&producer)?;
+        let to = account(&to)?;
+        let actions = vec![payment(
+            producer,
+            services::tokens::Address::own(to),
+            token,
+            amount,
+            &memo,
+        )?];
+        Ok(sequenced(
+            producer,
+            &public_key(producer_key)?,
+            actions,
+            &at,
+        ))
+    }
+
+    fn signed(transaction: Vec<u8>, proofs: Vec<Vec<u8>>) -> Result<Vec<u8>, String> {
+        // (Read back first: bytes that are no transaction are not sent.)
+        psio::from_pssz::<Transaction>(&transaction).map_err(|e| e.to_string())?;
+        Ok(psio::to_pssz(&SignedTransaction {
+            transaction: psio::pssz::Nested::unchecked(transaction),
+            proofs,
+            subjectiveData: None,
+        }))
     }
 }
 

@@ -279,17 +279,25 @@ std::vector<std::string> DefaultTestChain::defaultPackages()
            "SetCode",  "StagedTx",    "Symbol",       "Tokens",    "Transact"};
 }
 
+// A DefaultTestChain is a TEST NODE's chain: its vault is unlocked as
+// --insecure-test-mode unlocks one, so the tester's connection (the node's
+// socket) is an admin's and the node's services have their keys. A test of
+// a node nobody signed in to, or of one a passkey unlocked, uses TestChain.
 DefaultTestChain::DefaultTestChain() : TestChain(defaultChainInstance(), true)
 {
+   unlockVault();
    startBlock();
 }
 
 DefaultTestChain::DefaultTestChain(const std::vector<std::string>& names,
                                    bool                            installUI,
                                    const DatabaseConfig&           dbconfig,
-                                   bool                            pub)
+                                   bool                            pub,
+                                   bool                            testNode)
     : TestChain(dbconfig, pub)
 {
+   if (testNode)
+      unlockVault();
    boot(names, installUI);
 }
 

@@ -1,6 +1,6 @@
 # Bitcoin
 
-One app, `btcbridge`, with two parts on one page
+One app, `bitcoin`, with two parts on one page
 (gofractally/psibase#2335):
 
 - **Wallet**: a person's own bitcoin. Its keys are the vault's
@@ -21,16 +21,16 @@ default: a person adds it from the store, and it runs in the dock.
 ```
 apps/bitcoin/
   psibase.json  profile.json  terms-of-service.md  appstore/
-  service/            btcbridge: addresses, deposits, withdrawals, batches   -> server/service.wasm
+  service/            bitcoin: addresses, deposits, withdrawals, batches   -> server/service.wasm
     src/tests.rs        tests on a simulated chain, with Bitcoin (regtest) made in them
-  query/              btcbridge+1                                            -> server/query.wasm
+  query/              bitcoin+1                                            -> server/query.wasm
     src/graphql.rs      what the page shows, asked by the client plugin as the signed-in account
     src/lib.rs, explorer.rs   REST snapshots and the explorer's lookups (as before)
-  client-plugin/      the bridge half of the app, for the signed-in account  -> client/client-plugin.wasm.br
+  client-plugin/      the bridge half of the app, and the way to the wallet's keys  -> client/client-plugin.wasm.br
     api/                its interface
   site/               the page (React, TypeScript; BDK in WebAssembly follows the wallet's coins)
     src/lib/bitcoin/      addresses, coins, fees, transactions, the Esplora client; unit tests beside each
-    src/lib/keys-vault.ts the only way to a key: the vault
+    src/lib/keys-vault.ts the only way to a key: the vault, through the client plugin (keys-plugin.ts)
     src/lib/bridge.ts     what the page makes of the bridge's answers; bridge-plugin.ts reaches the plugin
   tests/walk.sh       the first-time walk: sets the bridge up from the command line, then browser.mjs
   tests/browser.mjs   the browser walk, in the dock; each check says the fault it catches
@@ -107,13 +107,23 @@ What the drawing left open, and what was chosen (each is small to change):
 
 ## How the page reaches things
 
-- **The vault**, for the wallet's keys: `host:vault` through the
-  supervisor's frame (`site/src/lib/keys-vault.ts`), as before. The keys are
-  the vault's keys OF THIS APP'S ACCOUNT: the wallet of `btcbridge` is
-  another wallet than `btcwallet`'s was.
+- **The vault**, for the wallet's keys: through the app's own client
+  plugin, like everything else (`site/src/lib/keys-vault.ts`,
+  `keys-plugin.ts`; the plugin's `wallet_*` methods). The page asks for an
+  extended public key at a path, or for signatures of 32-byte digests it
+  computed, by the key at a path; the plugin hands the question to the host
+  (`host::vault_xpub`, `vault_sign`, ...), which knows whose plugin asks and
+  has the vault answer for THIS APP'S OWN keys. The host answers only this
+  app's plugin, and only inside a call a page of this app began. The keys
+  are the ones the wallet always had: the app's sub-seed `bitcoin` (a
+  24-word phrase, BIP32 on secp256k1; `m/84'/coin'/0'` and
+  `m/86'/coin'/0'`) and the phrases a person brought in. They are the
+  vault's keys OF THIS APP'S ACCOUNT: the wallet of `bitcoin` is another
+  wallet than `btcwallet`'s was. Nobody is asked by the vault when a
+  payment is signed: the page's review screen is where a person agrees.
 - **The bridge**, through the app's own client plugin and nothing else
   (`clientPlugin()`, called AS the account the page shows). The plugin
-  reads `btcbridge+1`'s GraphQL as the signed-in account and sends the
+  reads `bitcoin+1`'s GraphQL as the signed-in account and sends the
   service's own actions (`newAddress`, `withdraw`, `cancel`); the host
   signs. The page fetches nothing of the chain and builds no transaction.
 - **Bitcoin**, for the wallet: public Esplora servers, fetched by the page
@@ -126,7 +136,7 @@ What the drawing left open, and what was chosen (each is small to change):
   Each provider runs `apps/signing/offchain/daemon`; it needs no Bitcoin
   node and knows nothing of Bitcoin.
 - **`tokens`**: the bridge's token, one unit per satoshi. What the bridge
-  credits is HELD FOR the account by the bridge (`btcbridge.<account>.16`),
+  credits is HELD FOR the account by the bridge (`bitcoin.<account>.16`),
   which the account may withdraw into its own balance once it has accepted
   the token. A withdrawal's allowance is taken out of what is held. Nothing
   is minted to, credited to or debited from an account's balance.
@@ -170,7 +180,7 @@ held for the owner, and the service fee to what is held for the treasury.
   (the issuer's own balance) and one transfer into what the bridge holds
   for the account. Lock: one transfer out of it into the bridge's own
   balance. The token has no NFT.
-- The query service is `btcbridge+1` (was the account `r-btcbridge`) and
+- The query service is `bitcoin+1` (was the account `r-bitcoin`) and
   asks for no flag. It used `isPrivileged` to open the relay's, the signing
   service's and the ledger's tables; it now ASKS them (`btcrelay.findState`,
   `findHeader`, `findAt`; `signhash.findRequest`; `tokens.getToken`). What
@@ -184,11 +194,6 @@ held for the owner, and the service fee to what is held for the treasury.
 
 ## What does not fit the shape yet, and why "needs work"
 
-- **The wallet's keys are asked of the vault through the legacy supervisor
-  frame** (`getSupervisor()`), which works in the dock in browsers that
-  list a frame's ancestors and not in Firefox (Supervisor/DOCK-APPS.md,
-  section 2). The client plugin's host has no call that signs a Bitcoin
-  digest under a BIP32 path, so this half could not move to the plugin.
 - **A step on the vault's own page** (the recovery phrase, bringing a
   wallet in, unlocking) takes the tab to the app's own address and back
   (`site/src/slots.tsx`, gofractally/psibase#2514).

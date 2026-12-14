@@ -1,0 +1,342 @@
+// SIGN-UP: how new people get an account on this network through this node
+// (x-signup; gofractally/psibase#2532). The node makes an invitation for
+// each visitor as one chain account, the sign-up account, and signs as it
+// with a key that is in the node's vault and nowhere else. This tab shows
+// that key and how the account stands with it, and holds the settings.
+// Providers' client secrets are not here: they are set at Service secrets.
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+
+import { Button } from "@shared/shadcn/ui/button";
+import { Input } from "@shared/shadcn/ui/input";
+import { Label } from "@shared/shadcn/ui/label";
+import { Switch } from "@shared/shadcn/ui/switch";
+
+import { useConfig } from "../hooks/use-config";
+import { wasCancelled } from "../lib/admin-login";
+import { openSignup } from "../lib/open-signup";
+import {
+    type SignupConfig,
+    inviterStanding,
+    signupAdmin,
+} from "../lib/signup-admin";
+import { vaultAdmin } from "../lib/vault-admin";
+import {
+    signupConfigKey,
+    signupSecretsKey,
+    vaultContentsKey,
+} from "./service-secrets";
+
+const signup = signupAdmin();
+const vault = vaultAdmin();
+const inviterKey = ["x-signup", "inviter"] as const;
+
+const words = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+export const SignupSettingsContent = () => {
+    const client = useQueryClient();
+    const { data: view, error } = useQuery({
+        queryKey: signupConfigKey,
+        queryFn: () => signup.config(),
+    });
+    const { data: secrets } = useQuery({
+        queryKey: signupSecretsKey,
+        queryFn: () => signup.secrets(),
+    });
+    const { data: inviter } = useQuery({
+        queryKey: inviterKey,
+        queryFn: () => signup.inviter(),
+        refetchInterval: 5000,
+    });
+
+    const { data: nodeConfig } = useConfig();
+    const { data: contents } = useQuery({
+        queryKey: vaultContentsKey,
+        queryFn: () => vault.contents(),
+    });
+    const [fuel, setFuel] = useState("1000");
+    const [balance, setBalance] = useState("100000");
+    const [draft, setDraft] = useState<SignupConfig>();
+    const [busy, setBusy] = useState(false);
+    const [said, setSaid] = useState("");
+    useEffect(() => {
+        if (view && !draft) setDraft(view);
+    }, [view, draft]);
+
+    if (error)
+        return (
+            <p className="text-muted-foreground text-sm" data-testid="signup-settings">
+                The sign-up service did not answer ({words(error)}). It is the
+                node package XSignup.
+            </p>
+        );
+    if (!draft || !view) return null;
+
+    const set = (change: Partial<SignupConfig>) =>
+        setDraft({ ...draft, ...change });
+    const run = async (what: () => Promise<void>, done: string) => {
+        setBusy(true);
+        setSaid("");
+        try {
+            await what();
+            setSaid(done);
+            void client.invalidateQueries({ queryKey: signupConfigKey });
+            void client.invalidateQueries({ queryKey: signupSecretsKey });
+            void client.invalidateQueries({ queryKey: inviterKey });
+        } catch (e) {
+            setSaid(words(e));
+        } finally {
+            setBusy(false);
+        }
+    };
+    const standing = inviter ? inviterStanding(inviter) : undefined;
+
+    return (
+        <div className="space-y-6" data-testid="signup-settings">
+            <div>
+                <h3 className="text-lg font-semibold tracking-tight">
+                    Sign-up
+                </h3>
+                <p className="text-muted-foreground text-sm">
+                    This node invites each new person as one account of the
+                    chain and pays for the invitation out of that
+                    account&apos;s balance.
+                </p>
+            </div>
+
+            <div className="grid max-w-xl gap-1.5">
+                <Label>This node&apos;s key for the sign-up account</Label>
+                {inviter?.key ? (
+                    <textarea
+                        readOnly
+                        rows={4}
+                        data-testid="signup-key"
+                        className="bg-muted rounded-md p-2 font-mono text-xs"
+                        value={inviter.key}
+                    />
+                ) : (
+                    <p className="text-sm" data-testid="signup-key-missing">
+                        {inviter?.unavailable ?? "Asking the node."}
+                    </p>
+                )}
+                <p className="text-muted-foreground text-xs">
+                    The public half. The private half is in the node&apos;s
+                    vault: it is unlocked by an admin&apos;s passkey and is
+                    in no file.
+                </p>
+                {standing && (
+                    <p
+                        className="text-sm"
+                        data-testid="signup-key-standing"
+                        data-ok={standing.ok ? "yes" : "no"}
+                    >
+                        {standing.words}
+                    </p>
+                )}
+                {inviter?.ready && (
+                    <p className="text-muted-foreground text-sm" data-testid="signup-funds">
+                        {inviter.balance != null
+                            ? `It holds ${inviter.balance} ${inviter.unit ?? ""} and ${inviter.fuel ?? "0"} of fuel: enough for ${inviter.covers ?? 0} more invitations. `
+                            : "It holds nothing that this node can read yet. "}
+                        {inviter.made_today} made today, {String(inviter.made_total)} in
+                        all.
+                    </p>
+                )}
+                {inviter?.key && inviter.token != null && (
+                    <div
+                        className="grid gap-2 rounded-md border p-3"
+                        data-testid="signup-open-on-chain"
+                    >
+                        <p className="text-sm font-medium">
+                            {inviter.ready
+                                ? "Give the account more to hand out"
+                                : "Make the account on the chain"}
+                        </p>
+                        <p className="text-muted-foreground text-xs">
+                            Sent as your producer account
+                            {nodeConfig?.producer
+                                ? ` (${nodeConfig.producer})`
+                                : ""}
+                            , which pays. The node&apos;s vault signs for
+                            that account after you touch your passkey:
+                            once to make the account and give it fuel,
+                            once to pay it.
+                        </p>
+                        <div className="grid grid-cols-2 gap-2">
+                            <div className="grid gap-1">
+                                <Label htmlFor="signup-fund-fuel">Fuel</Label>
+                                <Input
+                                    id="signup-fund-fuel"
+                                    data-testid="signup-fund-fuel"
+                                    value={fuel}
+                                    disabled={inviter.ready}
+                                    onChange={(e) => setFuel(e.target.value)}
+                                />
+                            </div>
+                            <div className="grid gap-1">
+                                <Label htmlFor="signup-fund-balance">
+                                    To hand out
+                                </Label>
+                                <Input
+                                    id="signup-fund-balance"
+                                    data-testid="signup-fund-balance"
+                                    value={balance}
+                                    onChange={(e) =>
+                                        setBalance(e.target.value)
+                                    }
+                                />
+                            </div>
+                        </div>
+                        <div>
+                            <Button
+                                type="button"
+                                size="sm"
+                                disabled={
+                                    busy || !nodeConfig?.producer || !contents
+                                }
+                                data-testid="signup-open-chain"
+                                onClick={() =>
+                                    void run(
+                                        () =>
+                                            openSignup({
+                                                producer:
+                                                    nodeConfig!.producer,
+                                                fuel,
+                                                balance,
+                                                passkeys:
+                                                    navigator.credentials,
+                                                development:
+                                                    contents!.development,
+                                                progress: setSaid,
+                                            }).catch((e) => {
+                                                if (wasCancelled(e))
+                                                    throw new Error(
+                                                        "The passkey was not touched: nothing more was sent.",
+                                                    );
+                                                throw e;
+                                            }),
+                                        "The sign-up account is made and paid.",
+                                    )
+                                }
+                            >
+                                {inviter.ready ? "Pay the account" : "Open sign-up"}
+                            </Button>
+                        </div>
+                    </div>
+                )}
+                {inviter?.ready && (
+                    <div>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={busy}
+                            data-testid="signup-accept"
+                            onClick={() =>
+                                void run(
+                                    () => signup.accept(),
+                                    "The account now accepts the network's token: what is sent to it lands in its balance.",
+                                )
+                            }
+                        >
+                            Accept the network&apos;s token
+                        </Button>
+                    </div>
+                )}
+            </div>
+
+            <div className="grid max-w-xl gap-4">
+                <div className="flex items-center gap-3">
+                    <Switch
+                        id="signup-open"
+                        data-testid="signup-open"
+                        checked={draft.open}
+                        onCheckedChange={(open) => set({ open })}
+                    />
+                    <Label htmlFor="signup-open">
+                        New people can sign up here
+                    </Label>
+                </div>
+                <div className="grid gap-1.5">
+                    <Label htmlFor="signup-inviter">Sign-up account</Label>
+                    <Input
+                        id="signup-inviter"
+                        data-testid="signup-inviter"
+                        value={draft.inviter}
+                        onChange={(e) => set({ inviter: e.target.value })}
+                    />
+                </div>
+                <div className="grid gap-1.5">
+                    <Label htmlFor="signup-gift">
+                        Gift to each new account
+                    </Label>
+                    <Input
+                        id="signup-gift"
+                        data-testid="signup-gift"
+                        value={draft.gift}
+                        onChange={(e) => set({ gift: e.target.value })}
+                    />
+                </div>
+                <div className="grid gap-1.5">
+                    <Label htmlFor="signup-per-day">
+                        Most invitations in a day
+                    </Label>
+                    <Input
+                        id="signup-per-day"
+                        type="number"
+                        value={draft.max_per_day}
+                        onChange={(e) =>
+                            set({ max_per_day: Number(e.target.value) })
+                        }
+                    />
+                </div>
+                <div className="flex items-center gap-3">
+                    <Switch
+                        id="signup-dev"
+                        data-testid="signup-dev-provider"
+                        checked={draft.dev_provider}
+                        onCheckedChange={(dev_provider) =>
+                            set({ dev_provider })
+                        }
+                    />
+                    <Label htmlFor="signup-dev">
+                        Development sign-in: anybody is let in, nothing is
+                        checked. Never on a public node.
+                    </Label>
+                </div>
+                {secrets && secrets.secrets.length > 0 && (
+                    <ul className="text-sm" data-testid="signup-providers">
+                        {secrets.secrets.map((p) => (
+                            <li key={p.name}>
+                                {p.name}:{" "}
+                                {p.secret_set
+                                    ? "its secret is set"
+                                    : `not offered: set its secret, ${p.label}, at Service secrets`}
+                            </li>
+                        ))}
+                    </ul>
+                )}
+                <div>
+                    <Button
+                        type="button"
+                        disabled={busy}
+                        data-testid="signup-save"
+                        onClick={() =>
+                            void run(
+                                () => signup.save(draft),
+                                "Saved.",
+                            )
+                        }
+                    >
+                        Save sign-up settings
+                    </Button>
+                </div>
+                {said && (
+                    <p className="text-sm" data-testid="signup-said">
+                        {said}
+                    </p>
+                )}
+            </div>
+        </div>
+    );
+};

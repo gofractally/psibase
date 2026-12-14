@@ -299,8 +299,10 @@ impl Settings {
         };
         // The C++ node opens a TLS listener without a certificate and
         // fails every handshake on it. Here the node does not start: a
-        // listener nobody can connect to is a configuration error.
-        if tls.is_none() {
+        // listener nobody can connect to is a configuration error. (A node
+        // asked only to dump its state opens no listener, and the listener
+        // it reads may be the template's, which nobody chose.)
+        if tls.is_none() && options.rust.dump_state.is_none() {
             if let Some(psinode_http::server::ListenSpec::Tls(addr)) = http_listen
                 .iter()
                 .find(|l| matches!(l, psinode_http::server::ListenSpec::Tls(_)))

@@ -36,6 +36,11 @@ const KNOWN: &[(&str, &str)] = &[
          (doc/consensus/host-api.md, section 16); the recording has the words as text",
     ),
     ("x-admin /common/chainid", "as above"),
+    (
+        "x-packages graphql 1 (json)",
+        "the recording's node had the package XBasic installed, which is no longer a package",
+    ),
+    ("x-packages graphql 1 (graphql)", "as above"),
 ];
 
 /// Whether a recorded exchange is a file of the build's own x-admin package:

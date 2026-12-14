@@ -66,6 +66,13 @@ boot() { # name host port
     # A test node (--insecure-test-mode: its vault is unlocked with no passkey
     # and its socket is its admin; rust/node/psinode/VAULT.md, section 9).
     # The producer's block key: made here, given to the node, and named at boot.
+    # WHAT IS THE PRODUCERS' NEEDS NO SIGNATURE HERE, and the chain is a chain
+    # for demonstrations: it is booted without an account key (`psibase boot`
+    # without -k), so the producer's account `prod` is on auth-any, and the
+    # producers' authority (`root`, the services' own accounts) is proven by the
+    # producers' accounts (gofractally/psibase#2536). The block key signs blocks
+    # and nothing else. A chain that is to be closed is booted with -k, and what
+    # is the producers' is then signed with that key.
     "$PSIBASE" key generate 2>/dev/null | head -1 > "$dir/block.key"
     chmod 600 "$dir/block.key"
     : "${PSIBASE_ADMIN_ENROLL_PASSWORD:=$(python3 -c "import secrets;print('-'.join(secrets.token_hex(3) for _ in range(4)))")}"
@@ -126,13 +133,13 @@ boot() { # name host port
     # begins with an action of the producer's account that changes nothing.)
     local first='{"sender":"prod","service":"relay","method":"chainId","data":{}}'
     echo "[$first,{\"sender\":\"merkle\",\"service\":\"merkle\",\"method\":\"setRange\",\"data\":{\"length\":$RANGE}}]" |
-        P push $api --sign "$dir/block.key" - > "$dir/range.log" 2>&1 || { echo "setting the range length on chain $name failed; see $dir/range.log" >&2; }
+        P push $api - > "$dir/range.log" 2>&1 || { echo "setting the range length on chain $name failed; see $dir/range.log" >&2; }
     candidate prod "$claim" || true
     echo "[$first,{\"sender\":\"producers\",\"service\":\"producers\",\"method\":\"setConsensus\",\"data\":{\"consensus\":{\"BftConsensus\":{\"producers\":[{\"name\":\"prod\",\"auth\":$claim}]}}}}]" |
-        P push $api --sign "$dir/block.key" - > "$dir/bft.log" 2>&1 || { echo "moving chain $name to BFT failed; see $dir/bft.log" >&2; }
+        P push $api - > "$dir/bft.log" 2>&1 || { echo "moving chain $name to BFT failed; see $dir/bft.log" >&2; }
     settled bft
     # An account that carries and sends: it accepts any sender, and signs nothing.
-    P create $api --sign "$dir/block.key" -i carrier > "$dir/carrier.log" 2>&1 || { echo "creating the account carrier on chain $name failed; see $dir/carrier.log" >&2; }
+    P create $api -i carrier > "$dir/carrier.log" 2>&1 || { echo "creating the account carrier on chain $name failed; see $dir/carrier.log" >&2; }
     # Billing is on. The network's token (made by the boot), and fuel for
     # the carrier from the treasury the boot gave the producer. Another
     # account is given fuel the same way: live/fuel.sh.

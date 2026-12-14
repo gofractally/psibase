@@ -894,7 +894,15 @@ class TestSites(unittest.TestCase):
         '''The shared library's default page: the compressed file the package CommonApi carries
         (the set the node booted from), which is what the file store must send, byte for byte.'''
         import os, zipfile
-        package = os.path.join(os.path.dirname(a.executable), 'share', 'psibase', 'packages', 'CommonApi.psi')
+        # The packages are under the build directory, which is the C++ node's own
+        # directory and some levels above the Rust node's: the nearest one going up.
+        where = os.path.dirname(os.path.abspath(a.executable))
+        while True:
+            package = os.path.join(where, 'share', 'psibase', 'packages', 'CommonApi.psi')
+            above = os.path.dirname(where)
+            if os.path.exists(package) or above == where:
+                break
+            where = above
         with zipfile.ZipFile(package) as archive:
             carried = archive.read('site/common-api/common/default-pages/index.html.br')
         self.assertGreater(len(carried), 100)

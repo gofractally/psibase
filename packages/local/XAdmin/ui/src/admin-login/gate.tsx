@@ -12,6 +12,26 @@
 //     the node takes the visitor for an admin         the admin pages (a node run without a passkey)
 //     it does not                                     how one is enrolled, and nothing else
 //
+// AND NOTHING BUT THE SIGN-IN'S SCREENS UNTIL THE NODE'S VAULT IS UNLOCKED
+// (rust/node/psinode/VAULT.md; `gateScreen` in src/lib/admin-login.ts). A
+// node whose vault is not unlocked answers this host and no other, and
+// does nothing: so a visitor the node lets in is asked one thing more, the
+// vault's state (`GET /vault`, this host), and the admin pages are drawn
+// only when it is unlocked (or was unlocked by the node's development
+// secret, which their banner then says). `none`, `locked`, and not known
+// (not read yet, or no answer that is one) are the sign-in screen: no
+// shell, no navigation, no page behind a banner, and no request but the
+// two questions. A session that signed in and unlocked nothing (a waiting
+// passkey, one that gives no secret, a refusal) stays on the sign-in
+// screen with the one sentence; a waiting passkey therefore reaches
+// nothing, the approval of itself included: another admin, whose passkey
+// unlocks the vault, approves it from their own unlocked session. The
+// address is left as it is while a screen is up (the router is not
+// mounted), so a link into the admin pages opens where it points once the
+// vault is unlocked. While the pages are shown the two questions are put
+// again every few seconds: a vault that is locked meanwhile takes the
+// pages away within one of them.
+//
 // On a node that has a passkey, or is waiting for one to be enrolled, the
 // passkey is the one way to the admin pages here: also for a visitor the
 // node would answer as an admin anyway (it does so for any connection from
@@ -51,7 +71,11 @@ import { Button } from "@shared/shadcn/ui/button";
 
 import {
     type AdminLoginState,
+    type VaultKnown,
+    type VaultOutcome,
     adminLogin,
+    gateScreen,
+    lockedWords,
     screenFor,
 } from "../lib/admin-login";
 import {
@@ -61,6 +85,7 @@ import {
     setAdminSignedIn,
 } from "../lib/admin-fetch";
 import { oneAtATime } from "../lib/admin-watch";
+import { checkNewBuild, setNewBuildLocked } from "../lib/new-build-page";
 import { EnrollScreen, NotArmedScreen, Screen, SignInScreen } from "./screens";
 
 const node = adminLogin();
@@ -71,6 +96,8 @@ interface AdminLoginContext {
     state?: AdminLoginState;
     /** Signed in by passkey: "Sign out" is offered. */
     canSignOut: boolean;
+    /** The node's vault as it was last read: the pages are shown only while it is open. */
+    vault?: VaultKnown;
     signOut: () => Promise<void>;
 }
 
@@ -87,13 +114,17 @@ type Asked =
     | { status: "asking" }
     /** The node did not answer the question; `state`: its last answer, if it ever gave one. */
     | { status: "unreachable"; why: string; state?: AdminLoginState }
-    | { status: "known"; state: AdminLoginState | undefined };
+    | { status: "known"; state: AdminLoginState | undefined; vault: VaultKnown };
 
 /** How often the node is asked again while it does not answer. */
 const RETRY = 3000;
+/** How often the node is asked again while the admin pages are shown: a vault locked meanwhile takes them away. */
+const WATCH = 5000;
 
 export const AdminLoginGate = ({ children }: { children: ReactNode }) => {
     const [asked, setAsked] = useState<Asked>({ status: "asking" });
+    /** What this page's last sign-in did to the vault (in memory only): the sign-in screen's sentence. */
+    const [outcome, setOutcome] = useState<VaultOutcome>();
     /** Whether the admin pages were what was last shown. */
     const inside = useRef(false);
 
@@ -115,7 +146,14 @@ export const AdminLoginGate = ({ children }: { children: ReactNode }) => {
             }));
             return;
         }
-        const admitted = screenFor(state) === "admin" || screenFor(state) === "open";
+        // The vault is asked only for a visitor the sign-in's own rule lets
+        // in (anybody else is refused the answer, and is shown a screen
+        // whatever it is). Not read, or no answer that is one: not open.
+        let vault: VaultKnown;
+        if (screenFor(state) === "admin")
+            vault = await node.vault().catch(() => undefined);
+        const screen = gateScreen(state, vault);
+        const admitted = screen === "admin" || screen === "open";
         if (!admitted && inside.current) {
             // The visitor is no longer who the pages were shown to: what the
             // pages held for that visitor is let go of. Their requests end
@@ -133,7 +171,7 @@ export const AdminLoginGate = ({ children }: { children: ReactNode }) => {
         // Before the admin pages are drawn for it: what their requests
         // to other hosts carry depends on it.
         setAdminSignedIn(state?.signedIn ?? false);
-        setAsked({ status: "known", state });
+        setAsked({ status: "known", state, vault });
     }, []);
 
     /** `refresh`, once at a time however many answers call for it. */
@@ -153,6 +191,38 @@ export const AdminLoginGate = ({ children }: { children: ReactNode }) => {
     }, [asked.status, recheck]);
 
     const state = asked.status === "known" ? asked.state : undefined;
+    const vault = asked.status === "known" ? asked.vault : undefined;
+    const screen = gateScreen(state, vault);
+    const shown =
+        asked.status === "known" && (screen === "admin" || screen === "open");
+    // Whether the node serves another build of this page now
+    // (src/lib/new-build.ts) is asked whenever what is shown changes: a
+    // node started again is silence, then a sign-in screen. On a sign-in
+    // screen the page reloads at once; on the pages, only with nothing typed.
+    const showing = asked.status === "asking" ? "asking" : shown ? "pages" : asked.status === "unreachable" ? "unreachable" : "screen";
+    useEffect(() => {
+        if (showing === "asking") return;
+        setNewBuildLocked(showing !== "pages");
+        checkNewBuild();
+    }, [showing]);
+
+    /** (A node without the sign-in's routes has no vault to watch.) */
+    const watched = shown && !!state;
+
+    useEffect(() => {
+        if (!watched) return;
+        const timer = setInterval(() => void recheck(), WATCH);
+        return () => clearInterval(timer);
+    }, [watched, recheck]);
+
+    /** A screen's sign-in is done: what the vault said is kept for the admin pages, then the node is asked who this is. */
+    const signedIn = useCallback(
+        async (said?: VaultOutcome) => {
+            setOutcome(said);
+            await refresh();
+        },
+        [refresh],
+    );
 
     const context = useMemo<AdminLoginContext>(
         () =>
@@ -160,6 +230,7 @@ export const AdminLoginGate = ({ children }: { children: ReactNode }) => {
                 ? {
                       state,
                       canSignOut: state.signedIn,
+                      vault,
                       signOut: async () => {
                           // The node ends the session's tokens with it;
                           // the page lets go of its copies whether or not
@@ -173,7 +244,7 @@ export const AdminLoginGate = ({ children }: { children: ReactNode }) => {
                       },
                   }
                 : none,
-        [state, refresh],
+        [state, refresh, vault],
     );
 
     if (asked.status === "asking") return null;
@@ -201,13 +272,18 @@ export const AdminLoginGate = ({ children }: { children: ReactNode }) => {
             </Screen>
         );
 
-    const screen = screenFor(state);
-
     if (state && screen === "enroll")
-        return <EnrollScreen state={state} node={node} onDone={refresh} />;
+        return <EnrollScreen state={state} node={node} onDone={signedIn} />;
     if (state && screen === "not-armed") return <NotArmedScreen state={state} />;
     if (state && screen === "sign-in")
-        return <SignInScreen state={state} node={node} onDone={refresh} />;
+        return (
+            <SignInScreen
+                state={state}
+                node={node}
+                onDone={signedIn}
+                locked={lockedWords(state, outcome)}
+            />
+        );
 
     return <Context.Provider value={context}>{children}</Context.Provider>;
 };

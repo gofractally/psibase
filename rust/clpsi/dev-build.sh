@@ -14,7 +14,7 @@
 #   <out>/supervisor.wasm              rust/psibase_broker                  (wasm32-unknown-unknown)
 #   <out>/vault.wasm                   rust/psibase_vault                   (wasm32-unknown-unknown; also beside clpsi)
 #
-#   dev-build.sh [out]        (default /tmp/clpsi-dev)
+#   dev-build.sh [out]        (default $TMPDIR/clpsi-dev; /tmp where TMPDIR is not set)
 #
 #   TARGET   where cargo builds (default ~/psibase-clpsi-target); clpsi is
 #            then $TARGET/rust/release/clpsi
@@ -25,7 +25,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 TARGET=${TARGET:-$HOME/psibase-clpsi-target}
-OUT=${1:-/tmp/clpsi-dev}
+OUT=${1:-${TMPDIR:-/tmp}/clpsi-dev}
 [ -d "$ROOT/external/psio/rust/psio" ] || { echo "no external/psio: see the comment in $0" >&2; exit 1; }
 
 (cd "$ROOT/rust" && CARGO_TARGET_DIR="$TARGET/rust" cargo build --release -p clpsi)

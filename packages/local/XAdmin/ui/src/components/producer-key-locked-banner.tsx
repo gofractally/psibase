@@ -1,37 +1,27 @@
 import { Lock } from "lucide-react";
-import { Link } from "react-router-dom";
 
-import { useServerKeys } from "@/hooks/use-key-devices";
-import { useMyProducer } from "@/hooks/use-producers";
+import { useAdminLogin } from "@/admin-login/gate";
 
 import { Alert, AlertDescription, AlertTitle } from "@shared/shadcn/ui/alert";
 
+import { vaultBanner } from "../lib/admin-login";
+
+/**
+ * What the admin pages say of the node's vault: that the node's development
+ * secret unlocked it, not a passkey. (A vault that is not unlocked has no
+ * banner: the pages are not shown then. The node's block-signing key is in
+ * the vault; there is no key device to unlock.)
+ */
 export const ProducerKeyLockedBanner = () => {
-    const myProducer = useMyProducer();
-    const { data: serverKeys } = useServerKeys();
-
-    // if node is not a producer or it doesn't have a signing key, don't show the banner
-    if (!myProducer || !myProducer.auth.rawData) return null;
-
-    const isSigningKeyUnlocked = serverKeys?.some(
-        (key) => key.rawData === myProducer.auth.rawData,
-    );
-
-    // if the signing key is unlocked, don't show the banner
-    if (isSigningKeyUnlocked) return null;
-
+    const { vault } = useAdminLogin();
+    const said = vaultBanner(vault);
+    if (!said) return null;
     return (
-        <Alert variant="destructive">
+        <Alert variant="destructive" data-testid="vault-banner">
             <Lock />
-            <AlertTitle>Key device locked</AlertTitle>
+            <AlertTitle>{said.title}</AlertTitle>
             <AlertDescription>
-                <p>
-                    Unlock your block signing key device on the{" "}
-                    <Link to="/keys-and-devices" className="underline">
-                        Keys and Devices
-                    </Link>{" "}
-                    tab.
-                </p>
+                <p>{said.words}</p>
             </AlertDescription>
         </Alert>
     );

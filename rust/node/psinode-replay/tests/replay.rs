@@ -548,6 +548,12 @@ fn replayer_at(chain: &Chain, scratch: &Scratch, stop: u32) -> Replayer {
     replayer
 }
 
+/// Whether a block or a proof was refused by the check of a signature:
+/// the verify service's own words, or an error that names the service.
+fn by_the_signature_check(error: &str) -> bool {
+    error.contains("verify") || error.contains("signature invalid")
+}
+
 fn rejected(replayer: &Replayer, block: &SignedBlock, what: &str) -> String {
     match replayer.execute(block) {
         Ok(_) => panic!("{what}: the block was accepted"),
@@ -598,7 +604,7 @@ fn mutated_blocks_are_rejected() {
         block.signature[byte] ^= 1 << bit;
         let error = rejected(&replayer, &block, "flipped signature bit");
         assert!(
-            error.contains("verify"),
+            by_the_signature_check(&error),
             "signature bit {byte}.{bit}: {error}"
         );
         checks += 1;
@@ -607,7 +613,7 @@ fn mutated_blocks_are_rejected() {
         let mut block = good.clone();
         block.signature.clear();
         let error = rejected(&replayer, &block, "no signature");
-        assert!(error.contains("verify"), "{error}");
+        assert!(by_the_signature_check(&error), "{error}");
         checks += 1;
     }
     // The signature of the block before, on this block.
@@ -619,7 +625,7 @@ fn mutated_blocks_are_rejected() {
         let mut block = good.clone();
         block.signature = other.signature.clone();
         let error = rejected(&replayer, &block, "another block's signature");
-        assert!(error.contains("verify"), "{error}");
+        assert!(by_the_signature_check(&error), "{error}");
         checks += 1;
     }
     // The signed bytes: any header field changes the id that was signed.
@@ -632,7 +638,10 @@ fn mutated_blocks_are_rejected() {
             _ => block.block.header.time += psibase::MicroSeconds::from_ticks(1),
         }
         let error = rejected(&replayer, &block, "changed header");
-        assert!(error.contains("verify"), "header change {change}: {error}");
+        assert!(
+            by_the_signature_check(&error),
+            "header change {change}: {error}"
+        );
         checks += 1;
     }
     // A producer that is not in the schedule.
@@ -664,7 +673,7 @@ fn mutated_blocks_are_rejected() {
         let mut block = good.clone();
         block.block.header.producer = *other;
         let error = rejected(&replayer, &block, "another producer");
-        assert!(error.contains("verify"), "{error}");
+        assert!(by_the_signature_check(&error), "{error}");
         checks += 1;
     }
     // A transaction that was not in the block that was signed: the header
@@ -714,7 +723,10 @@ fn mutated_blocks_are_rejected() {
         let mut block = good.clone();
         block.block.proofs.as_mut().unwrap()[index][0][byte] ^= 1 << bit;
         let error = rejected(&replayer, &block, "flipped proof bit");
-        assert!(error.contains("verify"), "proof bit {byte}.{bit}: {error}");
+        assert!(
+            by_the_signature_check(&error),
+            "proof bit {byte}.{bit}: {error}"
+        );
         proof_checks += 1;
     }
     {

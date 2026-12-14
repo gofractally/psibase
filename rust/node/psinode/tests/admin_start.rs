@@ -1,21 +1,18 @@
 //! The binary `psinode-rs` under x-admin's start rules
 //! (gofractally/psibase#2395). The rules are the service's, not the node's:
-//! a node that listens on a TCP address starts only with an admin passkey
-//! or with a one-time password to enrol one in
-//! `PSIBASE_ADMIN_ENROLL_PASSWORD`; on a node administered by passkey only
-//! the UNIX socket is an administrator by itself; `--admin-reset-passkey`
-//! forgets the passkey. What the node must do is let them work: hand the
-//! option and the environment to the service, run its start-of-session code
-//! before any listener opens, and end with its message and status 1 when it
-//! refuses.
+//! a node starts only with an admin passkey or with a one-time password to
+//! enrol one in `PSIBASE_ADMIN_ENROLL_PASSWORD`, on a UNIX socket as on a
+//! TCP address; no connection is an administrator's by where it comes
+//! from; `--admin-reset-passkey` forgets the passkey. A test node
+//! (`--insecure-test-mode`) needs neither, and its UNIX socket is its
+//! administrator. What the node must do is let the rules work: hand the
+//! option and the environment to the service, run its start-of-session
+//! code before any listener opens, and end with its message and status 1
+//! when it refuses.
 //!
-//! The node-local services are the C++ build's packages
+//! The node-local services are the build's packages
 //! (`$PSINODE_CPP_BUILD/share/psibase/packages`); without them the test
-//! prints SKIPPED, and under `PSINODE_REQUIRE=1` it fails. A package may be
-//! older than the rules: the test asks the node which it has (`GET
-//! /admin-login/state` on the admin host over the UNIX socket: 404 from an
-//! x-admin without them) and asserts what that x-admin does. Under
-//! `PSINODE_REQUIRE_ADMIN_RULES=1` an old package fails the test.
+//! prints SKIPPED, and under `PSINODE_REQUIRE=1` it fails.
 
 #[path = "common/spawn.rs"]
 mod spawn;
@@ -257,66 +254,42 @@ fn the_admin_rules_of_x_admin_decide_how_the_node_starts() {
     };
     let dir = std::fs::canonicalize(dir.path()).unwrap();
     let tcp = "https://127.0.0.1:0";
+    const TEST: &str = "--insecure-test-mode";
 
-    // A node that listens only on a UNIX socket needs neither a passkey
-    // nor a password, and the socket is its administrator. It also says
-    // which x-admin the packages have.
-    let mut node = start(&dir, &binary, "a", &["a/sock"], None, &[]);
+    // A test node that listens only on a UNIX socket needs neither a
+    // passkey nor a password, and the socket is its administrator.
+    let mut node = start(&dir, &binary, "a", &["a/sock"], None, &[TEST]);
     assert!(node.listening(1).is_some(), "{}", node.log);
     let sock = dir.join("a/sock");
     let (state, _) = over_socket(&sock, "/admin-login/state");
     let (status, _) = over_socket(&sock, "/native/admin/status");
     let (code, log) = node.end(true);
+    assert_eq!(state, 200, "{log}");
     assert_eq!(status, 200, "{log}");
     assert_eq!(code, Some(0), "{log}");
-    let rules = match state {
-        200 => true,
-        404 => false,
-        other => panic!("GET /admin-login/state: {other}\n{log}"),
-    };
-    if !rules {
-        let what = "the packages' x-admin is older than the admin passkey rules";
-        if std::env::var_os("PSINODE_REQUIRE_ADMIN_RULES").is_some_and(|v| v == "1") {
-            panic!("PSINODE_REQUIRE_ADMIN_RULES=1: {what}");
-        }
-        eprintln!("NOTE: {what}: asserting what that x-admin does");
-    }
 
-    // --admin-reset-passkey is x-admin's option. The node hands it over:
-    // a new x-admin takes it, an old one stops the node on it as on any
-    // option it does not know. Either way the answer is the service's:
-    // the node had opened its database and run the services when it came
-    // (its own refusal of an unknown option comes before both).
+    // --admin-reset-passkey is x-admin's option. The node hands it over
+    // and the service takes it: the node had opened its database and run
+    // the services when the answer came (its own refusal of an unknown
+    // option comes before both).
     let mut node = start(
         &dir,
         &binary,
         "b",
         &["b/sock"],
         None,
-        &["--admin-reset-passkey"],
+        &[TEST, "--admin-reset-passkey"],
     );
     let listening = node.listening(1);
     let (code, log) = node.end(listening.is_some());
-    if rules {
-        assert!(listening.is_some(), "{log}");
-        assert_eq!(code, Some(0), "{log}");
-        assert!(
-            log.contains(
-                "The admin passkey and every admin session were forgotten (--admin-reset-passkey)"
-            ),
-            "{log}"
-        );
-    } else {
-        assert!(listening.is_none(), "{log}");
-        assert_eq!(code, Some(1), "{log}");
-        let last = log.lines().last().unwrap();
-        assert_eq!(
-            last,
-            format!("{ABORTED}Unknown option: --admin-reset-passkey"),
-            "{log}"
-        );
-        assert!(log.contains("[info]: Loading XAdmin\n"), "{log}");
-    }
+    assert!(listening.is_some(), "{log}");
+    assert_eq!(code, Some(0), "{log}");
+    assert!(
+        log.contains(
+            "The admin passkey and every admin session were forgotten (--admin-reset-passkey)"
+        ),
+        "{log}"
+    );
     // An option nobody knows: the node's own check, before the database
     let mut node = start(
         &dir,
@@ -339,38 +312,30 @@ fn the_admin_rules_of_x_admin_decide_how_the_node_starts() {
         "{log}"
     );
 
-    // A TCP listener, no passkey, no password: the node ends with
-    // x-admin's help and status 1 and has not listened. (An old x-admin
-    // has no such rule: the node starts.)
-    for (db, password, why) in [
-        ("c", None, format!("{VARIABLE} is not set.")),
+    // No passkey, no password: the node ends with x-admin's help and
+    // status 1 and has not listened, on a UNIX socket alone as with a TCP
+    // listener.
+    for (db, with_tcp, password, why) in [
+        ("c", true, None, format!("{VARIABLE} is not set.")),
+        ("c2", false, None, format!("{VARIABLE} is not set.")),
         (
             "d",
+            true,
             Some("short"),
             format!("{VARIABLE} is too short: it is shorter than 16 characters."),
         ),
     ] {
-        let mut node = start(
-            &dir,
-            &binary,
-            db,
-            &[tcp, &format!("{db}/sock")],
-            password,
-            &[],
-        );
-        let listening = node.listening(2);
+        let sock = format!("{db}/sock");
+        let listen: &[&str] = if with_tcp { &[tcp, &sock] } else { &[&sock] };
+        let mut node = start(&dir, &binary, db, listen, password, &[]);
+        let listening = node.listening(listen.len());
         let (code, log) = node.end(listening.is_some());
-        if !rules {
-            assert!(listening.is_some(), "{log}");
-            assert_eq!(code, Some(0), "{log}");
-            continue;
-        }
         assert!(listening.is_none(), "{log}");
         assert_eq!(code, Some(1), "{log}");
         assert!(!log.contains("Listening on"), "{log}");
         assert!(!dir.join(db).join("sock").exists(), "{log}");
         // The help is one message; the console logger writes it on one
-        // line (a line break of a message is a space there, in both nodes)
+        // line (a line break of a message is a space there)
         let last = log.lines().last().unwrap();
         let help = last
             .strip_prefix(ABORTED)
@@ -382,27 +347,24 @@ fn the_admin_rules_of_x_admin_decide_how_the_node_starts() {
             "{log}"
         );
         for part in [
-            "A node that listens on a TCP address is administered with a passkey, so it does not start without a way to get one.",
+            "A node is administered with a passkey, so it does not start without a way to get one.",
             "  1. Set PSIBASE_ADMIN_ENROLL_PASSWORD to a one-time password of at least 16 characters.",
             "start the node once with --admin-reset-passkey and a new one-time password.",
+            "A test node (--insecure-test-mode, on this machine only) needs neither: its UNIX socket is its administrator.",
         ] {
             assert!(help.contains(part), "{part}\n{log}");
         }
         assert!(
-            help.ends_with("A node that listens only on a UNIX socket needs neither: the socket is its administrator."),
+            help.ends_with("On no other node is a connection an admin's by where it comes from."),
             "{log}"
         );
     }
 
     // With a password the node starts and enrolment is armed; from then on
     // it is administered by passkey: a request from the loopback address
-    // is not an administrator's, the same request over the socket is. (On
-    // an old x-admin the variable means nothing and loopback is an
-    // administrator.) The reset is accepted with a password as well.
+    // is not an administrator's, and neither is the same request over the
+    // socket. The reset is accepted with a password as well.
     for (db, args) in [("e", &[][..]), ("f", &["--admin-reset-passkey"][..])] {
-        if !rules && !args.is_empty() {
-            continue;
-        }
         let mut node = start(
             &dir,
             &binary,
@@ -422,21 +384,17 @@ fn the_admin_rules_of_x_admin_decide_how_the_node_starts() {
         let by_socket = over_socket(&sock, "/native/admin/status");
         let (code, log) = node.end(true);
         assert_eq!(code, Some(0), "{log}");
-        assert_eq!(by_socket.0, 200, "{log}");
-        if rules {
-            assert_eq!(state.0, 200, "{log}");
-            assert!(
-                state.1.contains(r#""enrolled":false,"armed":true"#),
-                "{}\n{log}",
-                state.1
-            );
-            assert_eq!(by_tcp, (401, "Not authorized".to_string()), "{log}");
-            assert!(
-                log.contains("Admin passkey enrolment is armed: the one-time password in"),
-                "{log}"
-            );
-        } else {
-            assert_eq!(by_tcp.0, 200, "{log}");
-        }
+        assert_eq!(state.0, 200, "{log}");
+        assert!(
+            state.1.contains(r#""enrolled":false,"armed":true"#),
+            "{}\n{log}",
+            state.1
+        );
+        assert_eq!(by_tcp, (401, "Not authorized".to_string()), "{log}");
+        assert_eq!(by_socket, (401, "Not authorized".to_string()), "{log}");
+        assert!(
+            log.contains("Admin passkey enrolment is armed: the one-time password in"),
+            "{log}"
+        );
     }
 }

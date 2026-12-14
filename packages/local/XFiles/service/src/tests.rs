@@ -156,9 +156,14 @@ fn now_ms(chain: &Chain) -> u64 {
     (status.current.time.ticks() / 1000) as u64
 }
 
-/// A chain with the host registered at psibase.io and this node configured as it: everything that needs no
-/// key. Returns the accounts' vault (the played one of the people, not the node's).
+/// A chain with the host registered at psibase.io and this node configured as it, by an administrator who
+/// signed in: the node's vault is made and open. Returns the accounts' vault (the played one of the people,
+/// not the node's).
 fn set_up(chain: &mut Chain) -> Vault {
+    // AN ADMINISTRATOR SIGNS IN FIRST: a node installs a service and takes its configuration only from an
+    // administrator, and there is one once the node's vault is made and open. (The key in it is this vault's
+    // own, new with every chain.)
+    chain.unlock_vault();
     // x-files is not one of a node's default services: its owner installs it.
     chain.install_local(&["XFiles"]);
     // The service reads the wall clock and refuses when the head block is
@@ -203,7 +208,7 @@ fn set_up(chain: &mut Chain) -> Vault {
     // Before the node's owner says which account it is: nobody.
     let who: wire::WhoAmI =
         psio::from_pssz(&ask(chain, AT, "GET", "/whoami", vec![], &[]).body).unwrap();
-    assert_eq!((who.account.as_str(), who.key.len()), ("", 0));
+    assert_eq!(who.account.as_str(), "");
     // Only the node's administrator sets it. In the tester every request
     // arrives on the node's own socket, so the stranger here is one a proxy
     // on that socket forwards from another address.
@@ -272,22 +277,38 @@ fn config_of(chain: &Chain) -> serde_json::Value {
     serde_json::from_slice(&ask(chain, "x-files.\0", "GET", "/config", vec![], &[]).body).unwrap()
 }
 
+/// With the vault locked the node has no administrator, and the owner's door (`/config`) answers as to
+/// anybody who is none: refused, and nothing of the node in the answer.
+fn config_is_refused(chain: &Chain) {
+    for (method, body) in [
+        ("GET", Vec::new()),
+        ("POST", br#"{"account":"hostb"}"#.to_vec()),
+    ] {
+        let refused = ask(chain, "x-files.\0", method, "/config", body, &[]);
+        assert!(
+            refused.status == 401 && !says(&refused).contains("host"),
+            "{method} /config with the vault locked: {} {}",
+            refused.status,
+            says(&refused)
+        );
+    }
+}
+
 /// [`set_up`], and the host's key published: THE KEY IS THE NODE'S VAULT'S, read from the node's own word
 /// (`GET /config`) and from nowhere else. Returns the people's vault and the host's key.
 fn host(chain: &mut Chain) -> (Vault, Vec<u8>) {
     let vault = set_up(chain);
-    // (An administrator signs in: the node's vault is made and open. The key in it is this vault's own, new
-    // with every chain.)
-    chain.unlock_vault();
     let config = config_of(chain);
     assert_eq!(
-        (
-            config["locked"].as_bool(),
-            config["vault"].as_str(),
-            config["published"].as_bool()
-        ),
-        (Some(false), Some("unlocked"), Some(false)),
-        "the node's vault is open, and nothing is on chain yet"
+        config["published"].as_bool(),
+        Some(false),
+        "nothing is on chain yet"
+    );
+    // (The door answers an administrator, and there is one only while the vault is open: it has no word for
+    // a vault that is not.)
+    assert!(
+        config.get("locked").is_none() && config.get("vault").is_none(),
+        "{config}"
     );
     let key = wire::from_hex(config["key"].as_str().unwrap()).unwrap();
     assert_eq!(key.len(), 33);
@@ -300,38 +321,28 @@ fn host(chain: &mut Chain) -> (Vault, Vec<u8>) {
     (vault, key)
 }
 
-/// THE THREE STATES OF THE NODE'S VAULT, at the host's doors. NO VAULT (every node before its first
-/// administrator signs in) and LOCKED (every node after a start): whatever needs a key is refused in words,
-/// 503 `locked`, and the rest is answered. UNLOCKED: the host's key is the vault's, the same after a lock and
-/// an unlock, and it signs. A host that crashed, signed with a key of its own making, showed a key or said
-/// "unlocked" while it could not sign, or called a key published that is not the one on chain, fails here.
+/// THE SERVICE WITH ITS KEYS AND WITHOUT THEM, at the host's doors. WITHOUT (the vault locked under it):
+/// whatever needs a key is refused in words, 503 `locked`, and the rest is answered. WITH (the vault open): the
+/// host's key is the vault's, the same after a lock and an unlock, and it signs. A host that crashed, signed
+/// with a key of its own making, showed a key or said "unlocked" while it could not sign, or called a key
+/// published that is not the one on chain, fails here.
+///
+/// THIS IS NOT WHAT A VISITOR OF A LOCKED NODE GETS. On a real node whose vault is locked the node's own gate
+/// refuses first and answers only the admin service, so none of this service's code runs there; that gate is
+/// tested with the node. The tester has no such gate (`lock_vault` locks the vault and nothing else), so what
+/// is shown here is the service alone when the vault under it gives it no key. A node that never had a vault
+/// is no state of these tests either: nothing is installed on one. (What the service does with the vault's
+/// answer "the node has no vault yet" is held by the wire crate's tests, against a played vault.)
 #[psibase::test_case(packages("Hosts", "KeyRoots"))]
-fn the_host_signs_with_the_nodes_vault_and_refuses_in_words_without_it(
+fn the_host_signs_with_the_nodes_vault_and_the_service_refuses_in_words_without_its_keys(
     mut chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
     let people = set_up(&mut chain);
-    // The node's owner is told, in the vault's own words; there is no key and nothing is published.
-    let config = config_of(&chain);
-    assert_eq!(
-        (
-            config["account"].as_str(),
-            config["key"].as_str(),
-            config["locked"].as_bool(),
-            config["vault"].as_str(),
-            config["published"].as_bool(),
-            config["epoch"].is_null(),
-            config["next_key"].is_null()
-        ),
-        (
-            Some("hosta"),
-            Some(""),
-            Some(true),
-            Some("the node has no vault yet"),
-            Some(false),
-            true,
-            true
-        )
-    );
+    // ---- THE SERVICE WITHOUT ITS KEYS: installed and configured, and the vault under it locked.
+    chain.lock_vault();
+    // THE OWNER'S DOOR ANSWERS NOBODY: with the vault locked there is no administrator, and the door says
+    // nothing of the node (no account, no key, no state) to anybody else.
+    config_is_refused(&chain);
     // WHO IT IS needs no key: answered, with no key in it.
     let who: wire::WhoAmI =
         psio::from_pssz(&ask(&chain, AT, "GET", "/whoami", vec![], &[]).body).unwrap();
@@ -410,20 +421,20 @@ fn the_host_signs_with_the_nodes_vault_and_refuses_in_words_without_it(
             bare.status
         );
     }
-    assert_eq!(config_of(&chain)["locked"].as_bool(), Some(true));
+    let who: wire::WhoAmI =
+        psio::from_pssz(&ask(&chain, AT, "GET", "/whoami", vec![], &[]).body).unwrap();
+    assert_eq!(who.key.len(), 0, "still without a key");
 
-    // ---- AN ADMINISTRATOR SIGNS IN: the vault is made and open. The host has a key, made by the vault.
+    // ---- THE VAULT IS OPEN AGAIN: the host has a key, made by the vault.
     chain.unlock_vault();
     let config = config_of(&chain);
     assert_eq!(
         (
-            config["locked"].as_bool(),
-            config["vault"].as_str(),
             config["epoch"].as_u64(),
             config["next_key"].is_null(),
             config["published"].as_bool()
         ),
-        (Some(false), Some("unlocked"), Some(0), true, Some(false)),
+        (Some(0), true, Some(false)),
         "open, the first key, no rotation prepared, and nothing on chain yet: {config}"
     );
     let key = wire::from_hex(config["key"].as_str().unwrap()).unwrap();
@@ -449,24 +460,11 @@ fn the_host_signs_with_the_nodes_vault_and_refuses_in_words_without_it(
     let alice = open(&chain, &people, &key, ALICE, 4);
     assert_eq!(ask(&chain, AT, "GET", "/stats", vec![], &alice).status, 200);
 
-    // ---- LOCKED (as after every start of the node): no key is shown, nothing is signed, in the vault's words.
+    // ---- THE SERVICE WITHOUT ITS KEYS AGAIN, after it had them (the vault locked under it; on a real node
+    // the node's gate would refuse before this service is asked): no key is shown, nothing is signed, in the
+    // vault's words.
     chain.lock_vault();
-    let config = config_of(&chain);
-    assert_eq!(
-        (
-            config["key"].as_str(),
-            config["locked"].as_bool(),
-            config["vault"].as_str(),
-            config["published"].as_bool()
-        ),
-        (
-            Some(""),
-            Some(true),
-            Some("the node's vault is locked"),
-            Some(false)
-        ),
-        "{config}"
-    );
+    config_is_refused(&chain);
     let who: wire::WhoAmI =
         psio::from_pssz(&ask(&chain, AT, "GET", "/whoami", vec![], &[]).body).unwrap();
     assert_eq!((who.account.as_str(), who.key.len()), ("hosta", 0));
@@ -496,10 +494,9 @@ fn the_host_signs_with_the_nodes_vault_and_refuses_in_words_without_it(
     assert_eq!(
         (
             config["key"].as_str().and_then(wire::from_hex),
-            config["locked"].as_bool(),
             config["published"].as_bool()
         ),
-        (Some(key.clone()), Some(false), Some(true))
+        (Some(key.clone()), Some(true))
     );
     challenge(&chain, &key, 6);
     Ok(())
@@ -3231,6 +3228,8 @@ fn the_window_frees_what_was_never_adopted(
 /// failure of the person's.
 #[psibase::test_case(packages("Hosts", "KeyRoots"))]
 fn a_node_behind_the_network_says_so(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
+    // (An administrator signs in first: a node installs a service only from one.)
+    chain.unlock_vault();
     chain.install_local(&["XFiles"]);
     chain.new_account(HOSTA).unwrap();
     chain.start_block();

@@ -6,7 +6,7 @@
 # Starts the node (psinode-rs of <build-dir>, or the one PSINODE_BIN names)
 # as a TEST NODE (--insecure-test-mode) on https://$PSIBASE_HOST:<port> (default host
 # psibase.localhost; port
-# 8553) in <chain-dir> (default: a new directory under /tmp), boots DevDefault,
+# 8553) in <chain-dir> (default: a new directory under TMPDIR, or /tmp), boots DevDefault,
 # installs the sign-up service with its development provider (no identity
 # check, so no stand-in OAuth server is needed), creates the account the
 # service invites new accounts as and funds it from the treasury
@@ -34,13 +34,15 @@
 # directory is removed), the node is started holding it (`--key`), and the
 # chain is booted with it as the producer's block-signing key (`psibase boot
 # --block-key`). It is never BOOT_KEY: that one is the ACCOUNT `prod`'s, and
-# a block key signs blocks and nothing of an account's. What is sent as an
-# account whose authority is the producers' (`root`, and the services'
-# accounts that `root` owns: `psibase create` sends as `root`) is signed with
-# the block key; this script does so, and prints the file's path (`block key:`)
-# for what is run against the chain afterwards (BOOT_BLOCK_KEY of the e2e
-# scripts, which find <chain-dir>/block.key by themselves).
-# Without BOOT_KEY nothing signs, as before: that form is for tests.
+# a block key signs blocks and nothing else. What is sent as an account whose
+# authority is the producers' (`root`, and the services' accounts that `root`
+# owns: `psibase create` sends as `root`) is signed with BOOT_KEY: the
+# producers' authority is proven by the producers' accounts, and `prod` is the
+# one producer (gofractally/psibase#2536). The block key's path is printed
+# (`block key:`) for the e2e scripts, which find <chain-dir>/block.key by
+# themselves and use it only to see its signature refused.
+# Without BOOT_KEY nothing signs: `prod` is on auth-any, and so what is the
+# producers' is taken from anybody. That form is for tests.
 #
 # Extra psinode options go in PSINODE_ARGS, e.g. PSINODE_ARGS="--http-timeout 120"
 # (the mobile profile needs it: see README.md).
@@ -52,7 +54,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 BUILD=${1:?usage: boot-chain.sh <build-dir> <port> [chain-dir]}
 PORT=${2:?usage: boot-chain.sh <build-dir> <port> [chain-dir]  (there is no default port)}
-DIR=${3:-$(mktemp -d /tmp/pl-chain.XXXXXX)}
+DIR=${3:-$(mktemp -d "${TMPDIR:-/tmp}/pl-chain.XXXXXX")}
 # The network's host name. Each test network gets one of its own
 # (PSIBASE_HOST=mynet.localhost), so that what a browser keeps for one
 # network (passkeys, cookies, storage) is never offered to another; any
@@ -156,9 +158,9 @@ SRC="--package-source share/psibase/packages"
 SIGN=()
 BOOT_KEY_ARGS=()
 if [ -n "${BOOT_KEY:-}" ]; then
-    # `prod` signs with BOOT_KEY; `root` (as which `psibase create` sends)
-    # is the producers', who sign with the block key.
-    SIGN=(--sign "$BOOT_KEY" --sign "$BLOCK_KEY")
+    # `prod` signs with BOOT_KEY, and so does `root` (as which `psibase
+    # create` sends): it is the producers', and `prod` is the producer.
+    SIGN=(--sign "$BOOT_KEY")
     BOOT_KEY_ARGS=(-k "$BOOT_KEY" --block-key "$BLOCK_KEY")
 fi
 P boot $API -p prod ${BOOT_KEY_ARGS[@]+"${BOOT_KEY_ARGS[@]}"} $SRC ${BOOT_PACKAGES:-DevDefault} > "$DIR/boot.log" 2>&1 || { echo "boot failed; see $DIR/boot.log" >&2; kill $PID; exit 1; }

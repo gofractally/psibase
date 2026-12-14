@@ -407,6 +407,14 @@ fn with_local_services_the_http_options_are_acted_on() {
             .as_deref(),
         Some("listen = https://[::1]:8443 needs a certificate: set tls-cert and tls-key")
     );
+    // A node asked only to dump its state opens no listener: the same
+    // listener (the template's, in a directory nobody configured) does
+    // not stop it.
+    let (dump, dump_startup) = read(
+        &scratch,
+        &["db", "-l", "https://[::1]:8443", "--dump-state", "out"],
+    );
+    assert!(Settings::new(&dump, &dump_startup, Some(scratch.0.join("packages"))).is_ok());
     assert_eq!(settings.service_threads, 2);
     // `service-threads`: every HTTP thread, every run thread (as many, at
     // most 2) and every query thread holds a session of the store, which

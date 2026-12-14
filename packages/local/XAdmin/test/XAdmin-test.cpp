@@ -8,6 +8,9 @@
 #include <services/local/XAdmin.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <psio/json_value.hpp>
+#include <services/local/NodeVault.hpp>
+#include "VaultBox.hpp"
 #include <psibase/Actor.hpp>
 #include <psibase/DefaultTestChain.hpp>
 #include <psibase/base64.hpp>
@@ -189,6 +192,134 @@ namespace
                          type, challenge, origin);
    }
 
+   // ---- The node's vault (rust/node/psinode/VAULT.md). The tester's
+   // chains have the node's own vault behind the host function, so what
+   // is asserted below is what the vault itself answered.
+
+   const std::string theOneSentence = "this passkey cannot unlock the node's vault";
+
+   std::string hex(std::string_view bytes)
+   {
+      static const char digits[] = "0123456789abcdef";
+      std::string       out;
+      for (unsigned char b : bytes)
+      {
+         out += digits[b >> 4];
+         out += digits[b & 15];
+      }
+      return out;
+   }
+   std::string hex(std::span<const unsigned char> bytes)
+   {
+      return hex(std::string_view{reinterpret_cast<const char*>(bytes.data()), bytes.size()});
+   }
+   vaultbox::Bytes unhex(std::string_view text)
+   {
+      auto digit = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
+      vaultbox::Bytes out;
+      for (std::size_t i = 0; i + 1 < text.size(); i += 2)
+         out.push_back(static_cast<unsigned char>(digit(text[i]) * 16 + digit(text[i + 1])));
+      return out;
+   }
+   vaultbox::Bytes rawBytes(const std::string& base64url)
+   {
+      auto text = fromBase64Url(base64url);
+      return {text.begin(), text.end()};
+   }
+
+   // A passkey's unlock secret: what the page makes of its PRF output
+   using Secret = std::array<unsigned char, 32>;
+   Secret secretOf(unsigned char prfByte)
+   {
+      std::array<unsigned char, 32> prf;
+      prf.fill(prfByte);
+      return vaultbox::unlockSecret(prf);
+   }
+
+   vaultbox::P256& p256()
+   {
+      static vaultbox::P256 curve;
+      return curve;
+   }
+
+   struct VaultChallenge
+   {
+      std::string publicKey;
+      std::string nonce;
+      PSIO_REFLECT(VaultChallenge, publicKey, nonce)
+   };
+   struct VaultSignInChallenge
+   {
+      std::string                   challenge;
+      std::optional<VaultChallenge> vault;
+      PSIO_REFLECT(VaultSignInChallenge, challenge, vault)
+   };
+   struct TouchChallenge
+   {
+      std::string publicKey;
+      std::string nonce;
+      std::string rpId;
+      std::string credentialId;
+      PSIO_REFLECT(TouchChallenge, publicKey, nonce, rpId, credentialId)
+   };
+   struct VaultSignedIn
+   {
+      bool        signedIn = false;
+      std::string vault;
+      PSIO_REFLECT(VaultSignedIn, signedIn, vault)
+   };
+   struct Refusal
+   {
+      std::string error;
+      PSIO_REFLECT(Refusal, error)
+   };
+
+   // The secret in a box to a challenge of the vault's, base64url
+   std::string boxTo(const VaultChallenge& challenge, const Secret& secret)
+   {
+      return b64(vaultbox::sealToChallenge(p256(), secret, rawBytes(challenge.publicKey),
+                                           rawBytes(challenge.nonce)));
+   }
+
+   // GET /vault, as x-admin answers it
+   struct VaultView
+   {
+      psio::json_value json;
+      std::string      word(std::string_view name) const
+      {
+         auto* v = json.find(name);
+         return v && v->as_string() ? *v->as_string() : std::string{};
+      }
+      std::string state() const { return word("state"); }
+      // "sealed", "waiting" or "" for a passkey the vault does not list
+      std::string admin(std::string_view credential) const
+      {
+         auto* list = json.find("admins");
+         REQUIRE(list);
+         REQUIRE(list->as_array());
+         for (const auto& entry : *list->as_array())
+            if (*entry.find("credential")->as_string() == hex(credential))
+            {
+               CHECK(*entry.find("name")->as_string() == "admin");
+               return *entry.find("sealed")->as_bool() ? "sealed" : "waiting";
+            }
+         return {};
+      }
+      std::size_t admins() const { return json.find("admins")->as_array()->size(); }
+      // The session's own passkey: its id in hex and how it stands; empty
+      // for a session that is no passkey's
+      std::pair<std::string, std::string> mine() const
+      {
+         auto* v = json.find("thisCredential");
+         REQUIRE(v);
+         if (v->is_null())
+            return {};
+         return {*v->find("id")->as_string(), *v->find("status")->as_string()};
+      }
+      bool canUnlock() const { return *json.find("canUnlock")->as_bool(); }
+      std::string why() const { return word("why"); }
+   };
+
    struct IssuedToken
    {
       std::string   token;
@@ -210,13 +341,27 @@ namespace
                                             .count());
    }
 
+   std::string cookieOf(const HttpReply& reply);
+   HttpHeader  cookie(const std::string& value);
+
    struct Fixture
    {
       std::unique_ptr<TestChain> owned;
       TestChain&                 t;
       Passkey                    passkey;
 
-      Fixture() : owned(new TestChain), t(*owned) {}
+      // A TEST NODE's chain unless `production` is asked for: its vault is
+      // unlocked as --insecure-test-mode unlocks one, so the tester's
+      // connection (the node's socket) is an admin's by itself, which the
+      // tests use to set things up. `production`: a node nobody signed in
+      // to: no vault until a passkey makes one, and nothing is an admin's
+      // but a session.
+      enum Kind { testNode, production };
+      explicit Fixture(Kind kind = testNode) : owned(new TestChain), t(*owned)
+      {
+         if (kind == testNode)
+            t.unlockVault();
+      }
       explicit Fixture(TestChain& chain) : t(chain) {}
 
       // The environment alone, as it would have been when the node started
@@ -384,6 +529,87 @@ namespace
          auto client    = clientData("webauthn.get", challenge, ownOrigin);
          auto auth      = authData(adminHost, 0x05);
          return signInFinish(challenge, client, auth, passkey.sign(auth, client));
+      }
+
+      // ---- the node's vault
+
+      VaultSignInChallenge vaultBegin()
+      {
+         return as<VaultSignInChallenge>(post("/admin-login/begin", "{}"));
+      }
+
+      // The finish of a sign-in with the fixture's passkey: `box` is sent
+      // as it is given (base64url), or not at all
+      HttpReply vaultFinish(const std::string& challenge, const std::optional<std::string>& box)
+      {
+         auto client = clientData("webauthn.get", challenge, ownOrigin);
+         auto auth   = authData(adminHost, 0x05);
+         return post("/admin-login/finish",
+                     std::format(R"({{"challenge":"{}","credentialId":"{}","clientDataJSON":"{}",)"
+                                 R"("authenticatorData":"{}","signature":"{}"{}}})",
+                                 challenge, b64(passkey.id), b64(client), b64(auth),
+                                 b64(passkey.sign(auth, client)),
+                                 box ? std::format(R"(,"box":"{}")", *box) : std::string{}));
+      }
+
+      // A sign-in whose passkey gave the page this secret (or none): what
+      // the vault said, and the session's cookie
+      std::pair<std::string, std::string> vaultSignIn(const std::optional<Secret>& secret)
+      {
+         auto begin = vaultBegin();
+         REQUIRE(begin.vault.has_value());
+         std::optional<std::string> box;
+         if (secret)
+            box = boxTo(*begin.vault, *secret);
+         auto reply = vaultFinish(begin.challenge, box);
+         auto said  = as<VaultSignedIn>(reply);
+         CHECK(said.signedIn);
+         auto session = cookieOf(reply);
+         CHECK(session.size() == 43);
+         return {said.vault, session};
+      }
+
+      VaultView vault(std::vector<HttpHeader> headers)
+      {
+         auto reply = send("GET", "/vault", "", std::move(headers));
+         INFO(text(reply));
+         REQUIRE(reply.status == HttpStatus::ok);
+         return {psio::from_ijson<psio::json_value>(text(reply))};
+      }
+
+      // A fresh touch of a passkey whose session is `session`: the body's
+      // "touch" member
+      std::string touch(const std::string& session, const Secret& secret)
+      {
+         auto challenge = as<TouchChallenge>(post("/vault/challenge", "", {remote, cookie(session)}));
+         CHECK(challenge.rpId == adminHost);
+         return std::format(R"({{"nonce":"{}","box":"{}"}})", challenge.nonce,
+                            boxTo({challenge.publicKey, challenge.nonce}, secret));
+      }
+
+      // POST /vault/approve or /vault/remove-admin by `session`, naming `other`
+      HttpReply change(const std::string& what,
+                       const std::string& session,
+                       std::string_view   other,
+                       const std::string& touchJson)
+      {
+         return post("/vault/" + what,
+                     std::format(R"({{"credential":"{}","touch":{}}})", hex(other), touchJson),
+                     {remote, cookie(session)});
+      }
+
+      // The node's one admin passkey becomes this one, as an enrolment
+      // after --admin-reset-passkey would make it, but with the sessions
+      // kept: x-admin enrols one passkey, and this is how a test has two.
+      void enrolled(const Passkey& key)
+      {
+         AdminPasskeyRow row{.credentialId = std::vector<char>(key.id.begin(), key.id.end()),
+                             .publicKey = std::vector<char>(key.pub.data.begin(), key.pub.data.end()),
+                             .created   = 1};
+         tester::raw::checkoutSubjective(t.nativeHandle());
+         XAdmin{}.open<AdminPasskeyTable>().put(row);
+         check(tester::raw::commitSubjective(t.nativeHandle()), "Failed to commit changes");
+         passkey = key;
       }
    };
 
@@ -1344,49 +1570,98 @@ TEST_CASE("x-admin: an appointed account's session by cookie acts only from the 
    CHECK(admins() == before);
 }
 
-TEST_CASE("x-admin login: on a node administered by passkey only the socket is an admin by itself")
+TEST_CASE("x-admin: where a request comes from makes it an admin's only on a test node's socket")
 {
-   // The tester's connection is the node's UNIX socket. What a TCP
-   // connection gets is tested against a real node (test_admin_login.py);
-   // here: the socket stays an admin, and the header by which a proxy
-   // names a user stops making one.
-   Fixture f;
-   f.setEnv("PSIBASE_USERNAME_FIELD", "X-Remote-User");
+   // The tester's connection is the node's UNIX socket; a request with
+   // X-Forwarded-For is one a proxy passed on. (What a TCP connection
+   // gets is tested against a real node: test_admin_login.py.)
    const HttpHeader named{"X-Remote-User", "somebody"};
+   // "admin:correct horse battery", as HTTP Basic sends it
+   const HttpHeader basic{"Authorization", "Basic YWRtaW46Y29ycmVjdCBob3JzZSBiYXR0ZXJ5"};
+   const HttpHeader loopback{"X-Forwarded-For", "127.0.0.1"};
 
-   // No passkey and no password variable: as it always was
-   CHECK(f.send("GET", "/config").status == HttpStatus::ok);
-   CHECK(f.send("GET", "/config", "", {remote}).status == HttpStatus::unauthorized);
-   CHECK(f.send("GET", "/config", "", {remote, named}).status == HttpStatus::ok);
-   CHECK(f.state({remote, named}).authorized);
-
-   // The variable is there, armed or not
-   for (std::string value : {password, std::string("short"), std::string()})
+   auto refusedEverywhere = [&](Fixture& f)
    {
-      INFO(value);
-      f.start(value);
+      // The fault each line catches is the way in it names coming back.
+      // The socket by itself (the rule before: always an admin)
+      CHECK(f.send("GET", "/config").status == HttpStatus::unauthorized);
+      CHECK(!f.state().authorized);
+      // A password sent with the request
+      CHECK(f.send("GET", "/config", "", {basic}).status == HttpStatus::unauthorized);
+      CHECK(f.send("GET", "/config", "", {remote, basic}).status == HttpStatus::unauthorized);
+      // A trusted address: the one the request was forwarded for is in
+      // PSIBASE_ADMIN_IP, or is loopback
+      CHECK(f.send("GET", "/config", "", {remote}).status == HttpStatus::unauthorized);
+      CHECK(f.send("GET", "/config", "", {loopback}).status == HttpStatus::unauthorized);
+      // The header by which a trusted proxy named a user
+      CHECK(f.send("GET", "/config", "", {named}).status == HttpStatus::unauthorized);
+      CHECK(f.send("GET", "/config", "", {remote, named}).status == HttpStatus::unauthorized);
+      // The node's other local services ask x-admin the same question
+      CHECK(f.send("GET", "/peers", "", {}, "x-peers.psibase.io").status ==
+            HttpStatus::unauthorized);
+      CHECK(f.send("GET", "/peers", "", {basic}, "x-peers.psibase.io").status ==
+            HttpStatus::unauthorized);
+   };
+
+   SECTION("a node with no vault: nothing but a session")
+   {
+      Fixture f{Fixture::production};
+      f.setEnv("PSIBASE_ADMIN_IP", "203.0.113.0/24,127.0.0.0/8");
+      f.setEnv("PSIBASE_USERNAME_FIELD", "X-Remote-User");
+      // (The tester's chain has started its session: the node's own
+      // load, before that, is past.)
+      refusedEverywhere(f);
+      f.start("");
+      refusedEverywhere(f);
+      f.start(password);
+      refusedEverywhere(f);
+   }
+
+   SECTION("a node whose vault a passkey unlocked: nothing but a session")
+   {
+      // (The fault: any vault that is unlocked taken for a test node's.)
+      Fixture f{Fixture::production};
+      f.setEnv("PSIBASE_ADMIN_IP", "203.0.113.0/24,127.0.0.0/8");
+      f.setEnv("PSIBASE_USERNAME_FIELD", "X-Remote-User");
+      f.start(password);
+      REQUIRE(f.enroll().status == HttpStatus::ok);
+      auto [made, session] = f.vaultSignIn(secretOf(0x71));
+      REQUIRE(made == "made");
+      REQUIRE(f.vault({remote, cookie(session)}).state() == "unlocked");
+      refusedEverywhere(f);
+      // The session is the way in, from the socket and from elsewhere
+      CHECK(f.send("GET", "/config", "", {cookie(session)}).status == HttpStatus::ok);
+      CHECK(f.send("GET", "/config", "", {remote, cookie(session)}).status == HttpStatus::ok);
+   }
+
+   SECTION("a test node: its socket, and only while its vault is unlocked")
+   {
+      Fixture f;
+      f.start("");
+      // (The fault: the socket an admin on no node at all, which would
+      // leave every test and script without a way to set a node up.)
       CHECK(f.send("GET", "/config").status == HttpStatus::ok);
       CHECK(f.state().authorized);
       CHECK(f.send("GET", "/peers", "", {}, "x-peers.psibase.io").status == HttpStatus::ok);
+      // What a proxy passed on is not the socket's own, whatever address
+      // it names, and a proxy's header names nobody
+      f.setEnv("PSIBASE_ADMIN_IP", "203.0.113.0/24,127.0.0.0/8");
+      f.setEnv("PSIBASE_USERNAME_FIELD", "X-Remote-User");
       CHECK(f.send("GET", "/config", "", {remote}).status == HttpStatus::unauthorized);
+      CHECK(f.send("GET", "/config", "", {loopback}).status == HttpStatus::unauthorized);
       CHECK(f.send("GET", "/config", "", {remote, named}).status == HttpStatus::unauthorized);
-      CHECK(!f.state({remote, named}).authorized);
-      CHECK(f.send("GET", "/peers", "", {remote, named}, "x-peers.psibase.io").status ==
-            HttpStatus::unauthorized);
+      CHECK(f.send("GET", "/config", "", {remote, basic}).status == HttpStatus::unauthorized);
+      // Locked, the vault no longer says it is a test node's
+      tester::raw::testerVault(f.t.nativeHandle(), 2);
+      CHECK(f.send("GET", "/config").status == HttpStatus::unauthorized);
+      tester::raw::testerVault(f.t.nativeHandle(), 1);
+      CHECK(f.send("GET", "/config").status == HttpStatus::ok);
    }
-
-   // Locked out by wrong tries: no more open than before
-   f.start(password);
-   for (int i = 0; i < 5; ++i)
-      CHECK(f.enrollBegin("correct horse batterx").status == HttpStatus::forbidden);
-   CHECK(!f.state().armed);
-   CHECK(f.send("GET", "/config", "", {remote, named}).status == HttpStatus::unauthorized);
-   CHECK(f.send("GET", "/config").status == HttpStatus::ok);
 }
 
 TEST_CASE("x-admin login: a node that listens on TCP starts only with a passkey or the means to enrol one")
 {
-   Fixture           f;
+   Fixture           f{Fixture::production};
    const std::string http  = R"([{"protocol":"local","path":"/tmp/socket"},{"protocol":"http","address":"127.0.0.1","port":8080}])";
    const std::string https = R"([{"protocol":"http","address":"0.0.0.0","port":8080},{"protocol":"https","address":"0.0.0.0","port":8443}])";
    const std::string local = R"([{"protocol":"local","path":"/tmp/socket"}])";
@@ -1419,10 +1694,14 @@ TEST_CASE("x-admin login: a node that listens on TCP starts only with a passkey 
       REQUIRE(error.has_value());
       CHECK(error->find("https://x-admin.psibase.io/ ") != std::string::npos);
    }
-   // On a UNIX socket alone, or with no listener: it starts with nothing
-   CHECK(!f.startListening("", local).has_value());
+   // On a UNIX socket alone it is the same: the socket is nobody's way in,
+   // so such a node would have no admin and no way to make one. (The
+   // fault: a node behind a proxy that comes up with nobody able to enrol
+   // and no word of what to do.) With no listener at all (the tester's
+   // own chain) nobody reaches it, and it starts.
+   refused(f.startListening("", local), "PSIBASE_ADMIN_ENROLL_PASSWORD is not set");
+   refused(f.startListening("fifteen chars..", local), "is too short");
    CHECK(!f.startListening("", "[]").has_value());
-   CHECK(!f.startListening("fifteen chars..", local).has_value());
 
    // A password that can enrol
    CHECK(!f.startListening(password, http).has_value());
@@ -1445,7 +1724,7 @@ TEST_CASE("x-admin login: a node that listens on TCP starts only with a passkey 
       CHECK(!f.state().enrolled);
       CHECK(!f.state().armed);
       refused(f.startListening(password, http), "was already used");
-      CHECK(!f.startListening(password, local).has_value());
+      refused(f.startListening(password, local), "was already used");
       CHECK(!f.startListening("another password, long enough", http).has_value());
       CHECK(f.state().armed);
       table.put(*row);
@@ -1462,6 +1741,30 @@ TEST_CASE("x-admin login: a node that listens on TCP starts only with a passkey 
    CHECK(!f.startListening(password, http, true).has_value());
    CHECK(!f.state().enrolled);
    CHECK(f.state().armed);
+
+   // A VAULT THAT A PASSKEY UNLOCKED IS NOT A DEVELOPMENT NODE'S. Only a
+   // vault whose state says `development` (the node was started with
+   // --insecure-test-mode, which the node itself refuses on any listener
+   // beyond this machine and on any public host name) lets a node with a
+   // TCP listener start with neither a passkey nor a password; the node's
+   // own test holds that case (programs/psinode/tests/test_admin_login.py,
+   // test_start_in_insecure_test_mode). Here the vault is made and
+   // unlocked by the passkey, the passkey's row is taken out, and the start
+   // is refused as ever. (The faults: the check skipped always; skipped
+   // for any vault that is unlocked.)
+   {
+      REQUIRE(f.enroll().status == HttpStatus::ok);
+      auto [made, session] = f.vaultSignIn(secretOf(0x71));
+      REQUIRE(made == "made");
+      auto view = f.vault({remote, cookie(session)});
+      REQUIRE(view.state() == "unlocked");
+      auto table = XAdmin{}.open<AdminPasskeyTable>();
+      auto row   = table.get({});
+      REQUIRE(row.has_value());
+      table.remove(*row);
+      refused(f.startListening("", http), "PSIBASE_ADMIN_ENROLL_PASSWORD is not set");
+      refused(f.startListening("", https), "PSIBASE_ADMIN_ENROLL_PASSWORD is not set");
+   }
 }
 
 TEST_CASE("x-admin login: the admin page's browser can use the other local services")
@@ -1570,4 +1873,732 @@ TEST_CASE("x-admin login: the admin page's browser can use the other local servi
    CHECK(f.send("GET", "/identity_gate", "", {}, "x-http.psibase.io").status == HttpStatus::ok);
    CHECK(f.send("OPTIONS", "/identity_gate", "", {remote}, "x-http.psibase.io").status ==
          HttpStatus::unauthorized);
+}
+
+// ------------------------------------------------------------ the node's vault
+
+TEST_CASE("node vault: the request and the reply are packed as the vault module packs them")
+{
+   // rust/node/psinode-vault/src/tests.rs, VECTOR_REQUEST and VECTOR_NO_VAULT
+   // (doc/consensus/host-api.md, section 17)
+   NodeVault::Request request{.method = "spki", .name = "host"};
+   auto               packed = psio::to_pssz(request);
+   CHECK(hex(std::string_view{packed.data(), packed.size()}) ==
+         "1c0000001c00000020000000240000002400000024000000240000002400000073706b69686f7374");
+   auto noVault = unhex(
+       "11000000110000002b0000002b0000002b0000000001746865206e6f646520686173206e6f207661756c7420"
+       "796574");
+   auto reply = psio::from_pssz<NodeVault::Reply>(std::span<const char>{
+       reinterpret_cast<const char*>(noVault.data()), noVault.size()});
+   CHECK(reply.error == std::optional<std::string>{"the node has no vault yet"});
+   CHECK(reply.text.empty());
+   CHECK(reply.bytes.empty());
+   CHECK(reply.file.empty());
+   CHECK(!reply.flag);
+   auto again = psio::to_pssz(reply);
+   CHECK(hex(std::string_view{again.data(), again.size()}) == hex(noVault));
+
+   // Every member, both ways
+   NodeVault::Request full{.method     = "unlock",
+                           .name       = "admin",
+                           .passphrase = "6162",
+                           .text       = "t",
+                           .bytes      = {1, 2},
+                           .file       = {3},
+                           .entropy    = {4, 5, 6}};
+   auto               wire = psio::to_pssz(full);
+   auto               back = psio::from_pssz<NodeVault::Request>(std::span<const char>{wire});
+   CHECK(back.method == "unlock");
+   CHECK(back.name == "admin");
+   CHECK(back.passphrase == "6162");
+   CHECK(back.text == "t");
+   CHECK(back.bytes == std::vector<char>{1, 2});
+   CHECK(back.file == std::vector<char>{3});
+   CHECK(back.entropy == std::vector<char>{4, 5, 6});
+}
+
+TEST_CASE("node vault: the test's box is the page's and the node's")
+{
+   // The vectors of ui/test/vault-box.test.mjs and of the node's crate
+   // (tests.rs, `the_pages_vectors`)
+   CHECK(hex(secretOf(0x66)) == "32f8c80765f8ad5cf66a3324b1f95747ec963a95e85f4e0367e1433a0c0cb97e");
+   std::array<unsigned char, 32> alice, seed, nonce;
+   std::array<unsigned char, 12> iv;
+   alice.fill(0x11);
+   seed.fill(0x44);
+   nonce.fill(0x77);
+   iv.fill(0x55);
+   auto node = p256().publicOf(vaultbox::deriveKey(alice, "psibase node vault admin v1"));
+   auto box  = vaultbox::sealBox(p256(), vaultbox::deriveKey(seed, "test sender"), iv, node, nonce,
+                                 "psibase node vault unlock box v1", alice);
+   CHECK(hex(box) ==
+         "0403b588663e16340730051fce129f4835912f6559ff97a6840902638989fd7afd30c57ccc648c3818421a51"
+         "84c70596ea6b5e9e1dbfb81aed62dd610d2223694d55555555555555555555555598fbcc1e136dc53f9e9310"
+         "51669f69489924c0cbbf19eb5f0e713893108e9b0ebc45c3fc8b0e95dc9e53b0ce08ca4770");
+}
+
+TEST_CASE("x-admin vault: a sign-in with the passkey unlocks the node's vault")
+{
+   Fixture f{Fixture::production};
+   f.start(password);
+   const auto secret = secretOf(0x21);
+
+   // An enrolment whose passkey gave the page no secret at its making
+   // (no box): the vault is not asked, and the answer says nothing of it
+   std::string enrolledSession;
+   {
+      auto reply = f.enroll();
+      INFO(text(reply));
+      REQUIRE(reply.status == HttpStatus::ok);
+      CHECK(text(reply) == R"({"signedIn":true})");
+      enrolledSession = cookieOf(reply);
+   }
+   {
+      auto view = f.vault({remote, cookie(enrolledSession)});
+      CHECK(view.state() == "none");
+      CHECK(view.admins() == 0);
+      CHECK(view.mine() == std::pair{hex(f.passkey.id), std::string{"unknown"}});
+      // The node has no vault: this passkey's next sign-in makes it
+      CHECK(view.canUnlock());
+      CHECK(view.json.find("why")->is_null());
+   }
+
+   // The sign-in's challenge carries the vault's: a key of the node's and
+   // a nonce, new each time
+   auto first  = f.vaultBegin();
+   auto second = f.vaultBegin();
+   REQUIRE(first.vault.has_value());
+   REQUIRE(second.vault.has_value());
+   CHECK(rawBytes(first.vault->publicKey).size() == 65);
+   CHECK(rawBytes(first.vault->publicKey)[0] == 0x04);
+   CHECK(rawBytes(first.vault->nonce).size() == 32);
+   CHECK(first.vault->nonce != second.vault->nonce);
+   CHECK(first.vault->publicKey != second.vault->publicKey);
+   {
+      // The record of the sign-in's challenge holds the nonce
+      auto row = XAdmin{}.open<AdminChallengeTable>().get(first.challenge);
+      REQUIRE(row.has_value());
+      CHECK(b64(std::string_view{row->vaultNonce.data(), row->vaultNonce.size()}) ==
+            first.vault->nonce);
+   }
+
+   // A box for one sign-in is no good with another: the nonce is the one
+   // kept with the challenge that was signed, whatever the page sends
+   {
+      auto reply = f.vaultFinish(first.challenge, boxTo(*second.vault, secret));
+      auto said  = as<VaultSignedIn>(reply);
+      CHECK(said.vault == theOneSentence);
+      // ... and the admin is signed in all the same
+      CHECK(said.signedIn);
+      auto session = cookieOf(reply);
+      REQUIRE(session.size() == 43);
+      CHECK(f.state({cookie(session)}).signedIn);
+      CHECK(f.send("GET", "/config", "", {remote, cookie(session)}).status == HttpStatus::ok);
+      CHECK(f.vault({remote, cookie(session)}).state() == "none");
+   }
+
+   // The first admin's first sign-in makes the vault
+   std::string session;
+   {
+      auto box   = boxTo(*second.vault, secret);
+      auto reply = f.vaultFinish(second.challenge, box);
+      CHECK(as<VaultSignedIn>(reply).vault == "made");
+      session = cookieOf(reply);
+      REQUIRE(session.size() == 43);
+      // Once: the challenge is gone, and the vault's with it
+      CHECK(f.vaultFinish(second.challenge, box).status == HttpStatus::forbidden);
+   }
+   {
+      auto view = f.vault({remote, cookie(session)});
+      CHECK(view.state() == "unlocked");
+      CHECK(view.admins() == 1);
+      // The credential that was handed to the vault is the one whose
+      // assertion was verified, under the name it was enrolled with
+      CHECK(view.admin(f.passkey.id) == "sealed");
+      CHECK(view.mine() == std::pair{hex(f.passkey.id), std::string{"sealed"}});
+      CHECK(view.canUnlock());
+      CHECK(view.json.find("keys")->as_array());
+      // A vault that a passkey unlocked (and one that does not say)
+      REQUIRE(view.json.find("development"));
+      REQUIRE(view.json.find("development")->as_bool());
+      CHECK(!*view.json.find("development")->as_bool());
+      CHECK(view.json.find("secrets")->as_array());
+   }
+
+   // A passkey that gave the page no secret: signed in, and told so
+   {
+      auto [said, cookieValue] = f.vaultSignIn(std::nullopt);
+      CHECK(said == "no-prf");
+      CHECK(f.state({cookie(cookieValue)}).signedIn);
+   }
+
+   // Locked: a sign-in unlocks it again
+   {
+      auto reply = f.post("/vault/lock", "", {remote, cookie(session)});
+      INFO(text(reply));
+      REQUIRE(reply.status == HttpStatus::ok);
+      CHECK(f.vault({remote, cookie(session)}).state() == "locked");
+      // Without the secret it stays locked
+      CHECK(f.vaultSignIn(std::nullopt).first == "no-prf");
+      CHECK(f.vault({remote, cookie(session)}).state() == "locked");
+      // Another secret than the one the vault was made with
+      CHECK(f.vaultSignIn(secretOf(0x22)).first == theOneSentence);
+      CHECK(f.vault({remote, cookie(session)}).state() == "locked");
+      // Not a box at all
+      {
+         auto begin = f.vaultBegin();
+         auto reply = f.vaultFinish(begin.challenge, b64(std::string(125, '\x04')));
+         CHECK(as<VaultSignedIn>(reply).vault == theOneSentence);
+         CHECK(cookieOf(reply).size() == 43);
+      }
+      CHECK(f.vault({remote, cookie(session)}).state() == "locked");
+      CHECK(f.vaultSignIn(secret).first == "unlocked");
+      CHECK(f.vault({remote, cookie(session)}).state() == "unlocked");
+   }
+
+   // A box that is not base64url, or too long to be one: not a sign-in
+   {
+      auto begin = f.vaultBegin();
+      CHECK(f.vaultFinish(begin.challenge, std::string("not base64url!")).status ==
+            HttpStatus::forbidden);
+      begin = f.vaultBegin();
+      CHECK(f.vaultFinish(begin.challenge, b64(std::string(257, 'x'))).status ==
+            HttpStatus::forbidden);
+   }
+
+   // The state is any admin's to read; the rest is a passkey session's
+   // from the admin host's own pages
+   CHECK(f.send("GET", "/vault", "", {remote}).status == HttpStatus::unauthorized);
+   CHECK(f.send("POST", "/vault/lock", "", {remote}).status == HttpStatus::unauthorized);
+   CHECK(f.send("GET", "/vault/lock", "", {remote, cookie(session)}).status ==
+         HttpStatus::methodNotAllowed);
+   CHECK(f.send("POST", "/vault", "", {remote, cookie(session), {"Origin", ownOrigin}}).status ==
+         HttpStatus::methodNotAllowed);
+   CHECK(f.send("GET", "/vault/keys", "", {remote, cookie(session)}).status ==
+         HttpStatus::notFound);
+   for (std::string path : {"/vault/lock", "/vault/challenge"})
+   {
+      INFO(path);
+      // The cookie, from a page that is not the admin host's
+      for (std::string origin : {"https://evil.psibase.io", "https://psibase.io", "null", ""})
+      {
+         std::vector<HttpHeader> headers{remote, cookie(session)};
+         if (!origin.empty())
+            headers.push_back({"Origin", origin});
+         auto status = f.send("POST", path, "", headers).status;
+         CHECK((status == HttpStatus::unauthorized || status == HttpStatus::forbidden));
+      }
+      // The node's own socket is nobody on a node that is not a test node
+      CHECK(f.send("POST", path, "", {{"Origin", ownOrigin}}).status == HttpStatus::unauthorized);
+   }
+   CHECK(f.vault({remote, cookie(session)}).state() == "unlocked");
+
+   // The reset argument would leave the vault with no passkey that opens
+   // it: the node does not start with it, and nothing is forgotten
+   {
+      auto error = f.startListening(password, "[]", true);
+      REQUIRE(error.has_value());
+      CHECK(error->find("--admin-reset-passkey would leave the node's vault with no passkey that "
+                        "opens it: its keys and secrets would be lost. Sign in with a passkey that "
+                        "unlocks the vault and add the new one from there.") != std::string::npos);
+      CHECK(f.state({cookie(session)}).enrolled);
+      CHECK(f.state({cookie(session)}).signedIn);
+      CHECK(f.vault({remote, cookie(session)}).admins() == 1);
+      // ... locked or unlocked
+      REQUIRE(f.post("/vault/lock", "", {remote, cookie(session)}).status == HttpStatus::ok);
+      CHECK(f.startListening(password, "[]", true).has_value());
+      CHECK(f.state().enrolled);
+      // Without the argument the node starts as it did
+      f.start(password);
+      CHECK(f.vaultSignIn(secret).first == "unlocked");
+   }
+   // By the socket: nothing, on a node that is not a test node
+   CHECK(f.send("GET", "/vault").status == HttpStatus::unauthorized);
+}
+
+TEST_CASE("x-admin vault: a second passkey waits until a passkey that unlocks the vault approves it")
+{
+   Fixture f{Fixture::production};
+   f.start(password);
+   REQUIRE(f.enroll().status == HttpStatus::ok);
+   const Passkey alice   = f.passkey;
+   const auto    uAlice  = secretOf(0x31);
+   Passkey       bob;
+   bob.id                = "credential-two";
+   const auto    uBob    = secretOf(0x32);
+
+   auto [made, aliceSession] = f.vaultSignIn(uAlice);
+   REQUIRE(made == "made");
+
+   // Another passkey is the node's admin passkey: its sign-in is recorded
+   // by the vault and unlocks nothing
+   f.enrolled(bob);
+   auto [waiting, bobSession] = f.vaultSignIn(uBob);
+   CHECK(waiting == "waiting");
+   {
+      auto view = f.vault({remote, cookie(bobSession)});
+      CHECK(view.state() == "unlocked");
+      CHECK(view.admins() == 2);
+      CHECK(view.admin(alice.id) == "sealed");
+      CHECK(view.admin(bob.id) == "waiting");
+      CHECK(view.mine() == std::pair{hex(bob.id), std::string{"waiting"}});
+      CHECK(!view.canUnlock());
+      CHECK(view.why().starts_with("This passkey is waiting"));
+   }
+   // ... also on a locked vault: it stays locked
+   REQUIRE(f.post("/vault/lock", "", {remote, cookie(aliceSession)}).status == HttpStatus::ok);
+   CHECK(f.vaultSignIn(uBob).first == "waiting");
+   CHECK(f.vault({remote, cookie(bobSession)}).state() == "locked");
+   f.enrolled(alice);
+   CHECK(f.vaultSignIn(uAlice).first == "unlocked");
+
+   auto refusal = [](const HttpReply& reply, HttpStatus status)
+   {
+      INFO(text(reply));
+      CHECK(reply.status == status);
+      return as<Refusal>(HttpReply{.status = HttpStatus::ok, .body = reply.body}).error;
+   };
+   auto standing = [&] {
+      auto view = f.vault({remote, cookie(aliceSession)});
+      return std::pair{view.admin(alice.id), view.admin(bob.id)};
+   };
+   const auto before = std::pair{std::string{"sealed"}, std::string{"waiting"}};
+   // A removed passkey is let back in two steps (the vault's rule): an
+   // admin approves it, which only lets it ask again; its next sign-in
+   // waits (and is approved like any other).
+   auto readmit = [&] {
+      REQUIRE(f.change("approve", aliceSession, bob.id, f.touch(aliceSession, uAlice)).status ==
+              HttpStatus::ok);
+      f.enrolled(bob);
+      CHECK(f.vaultSignIn(uBob).first == "waiting");
+      f.enrolled(alice);
+   };
+
+   // A waiting passkey's session administers nothing: x-admin's own wall,
+   // whatever it names and whatever its touch is
+   for (std::string what : {"approve", "remove-admin"})
+      for (const std::string& other : {bob.id, alice.id})
+      {
+         INFO(what << " " << other);
+         CHECK(refusal(f.change(what, bobSession, other, f.touch(bobSession, uBob)),
+                       HttpStatus::forbidden)
+                   .starts_with("This session's passkey does not unlock the node's vault"));
+         CHECK(standing() == before);
+      }
+
+   // From a page that is not the admin host's
+   {
+      auto body = std::format(R"({{"credential":"{}","touch":{}}})", hex(bob.id),
+                              f.touch(aliceSession, uAlice));
+      for (std::string origin : {"https://evil.psibase.io", "https://x-peers.psibase.io", "null", ""})
+      {
+         std::vector<HttpHeader> headers{remote, cookie(aliceSession)};
+         if (!origin.empty())
+            headers.push_back({"Origin", origin});
+         for (std::string path : {"/vault/approve", "/vault/remove-admin"})
+         {
+            auto status = f.send("POST", path, body, headers).status;
+            CHECK((status == HttpStatus::unauthorized || status == HttpStatus::forbidden));
+         }
+         CHECK(standing() == before);
+      }
+      // (The touch in that body was never handed to the vault: it is still good.)
+      REQUIRE(f.post("/vault/approve", body, {remote, cookie(aliceSession)}).status ==
+              HttpStatus::ok);
+      CHECK(standing() == std::pair{std::string{"sealed"}, std::string{"sealed"}});
+      // Bob is taken out again for what follows
+      REQUIRE(f.change("remove-admin", aliceSession, bob.id, f.touch(aliceSession, uAlice)).status ==
+              HttpStatus::ok);
+      CHECK(f.vault({remote, cookie(aliceSession)}).admins() == 1);
+      // A passkey that was removed is refused, and leaves no request to
+      // approve
+      f.enrolled(bob);
+      CHECK(f.vaultSignIn(uBob).first == "this passkey was removed from the node's vault");
+      f.enrolled(alice);
+      CHECK(f.vault({remote, cookie(aliceSession)}).admins() == 1);
+      readmit();
+      CHECK(standing() == before);
+   }
+
+   // A body that says who is acting, or anything else beside the other
+   // passkey and the touch: refused before the vault is asked
+   {
+      auto touch = f.touch(aliceSession, uAlice);
+      for (std::string body :
+           {std::format(R"({{"credential":"{}","touch":{},"acting":"{}"}})", hex(bob.id), touch,
+                        hex(alice.id)),
+            std::format(R"({{"credential":"{}","touch":{},"passphrase":"{}"}})", hex(bob.id), touch,
+                        hex(alice.id)),
+            std::format(R"({{"credential":"{}","touch":{{"nonce":"x","box":"y","credential":"{}"}}}})",
+                        hex(bob.id), hex(alice.id)),
+            std::format(R"({{"credential":"{}"}})", hex(bob.id)),
+            std::format(R"({{"credential":"{}","touch":{}}})", b64(bob.id), touch),
+            std::format(R"({{"credential":"","touch":{}}})", touch), std::string("{}"),
+            std::string("[]"), std::string(3000, ' ')})
+      {
+         INFO(body);
+         for (std::string path : {"/vault/approve", "/vault/remove-admin"})
+            CHECK(f.post(path, body, {remote, cookie(aliceSession)}).status ==
+                  HttpStatus::badRequest);
+      }
+      CHECK(standing() == before);
+      // (That touch was not spent either.)
+      CHECK(f.change("approve", aliceSession, bob.id, touch).status == HttpStatus::ok);
+      REQUIRE(f.change("remove-admin", aliceSession, bob.id, f.touch(aliceSession, uAlice)).status ==
+              HttpStatus::ok);
+      readmit();
+      CHECK(standing() == before);
+   }
+
+   // One kind of challenge is not taken for the other: the challenge of
+   // a sign-in is no touch
+   {
+      auto begin = f.vaultBegin();
+      auto touch = std::format(R"({{"nonce":"{}","box":"{}"}})", begin.vault->nonce,
+                               boxTo(*begin.vault, uAlice));
+      CHECK(refusal(f.change("approve", aliceSession, bob.id, touch), HttpStatus::forbidden) ==
+            "the sign-in took too long; try again");
+      CHECK(standing() == before);
+   }
+
+   // Who is acting is the session's passkey, and the vault is handed that
+   // one: Alice's session with a touch of Bob's passkey is Alice's
+   // passkey failing to prove itself
+   CHECK(refusal(f.change("approve", aliceSession, bob.id, f.touch(aliceSession, uBob)),
+                 HttpStatus::forbidden) == theOneSentence);
+   CHECK(standing() == before);
+   // A box that is none
+   {
+      auto challenge = as<TouchChallenge>(
+          f.post("/vault/challenge", "", {remote, cookie(aliceSession)}));
+      CHECK(challenge.credentialId == b64(alice.id));
+      auto forged = std::format(R"({{"nonce":"{}","box":"{}"}})", challenge.nonce,
+                                b64(std::string(125, '\x04')));
+      CHECK(refusal(f.change("approve", aliceSession, bob.id, forged), HttpStatus::forbidden) ==
+            theOneSentence);
+      CHECK(standing() == before);
+   }
+   // Approving yourself: the vault's own answer
+   CHECK(refusal(f.change("approve", aliceSession, alice.id, f.touch(aliceSession, uAlice)),
+                 HttpStatus::forbidden) == "that passkey unlocks the vault already");
+   // A passkey the vault has never seen
+   CHECK(refusal(f.change("approve", aliceSession, "credential-three",
+                          f.touch(aliceSession, uAlice)),
+                 HttpStatus::forbidden) == "no such passkey is waiting");
+
+   // The real thing, and then the same touch again
+   {
+      auto touch = f.touch(aliceSession, uAlice);
+      auto reply = f.change("approve", aliceSession, bob.id, touch);
+      INFO(text(reply));
+      REQUIRE(reply.status == HttpStatus::ok);
+      CHECK(standing() == std::pair{std::string{"sealed"}, std::string{"sealed"}});
+      CHECK(refusal(f.change("remove-admin", aliceSession, bob.id, touch),
+                    HttpStatus::forbidden) == "the sign-in took too long; try again");
+      CHECK(standing() == std::pair{std::string{"sealed"}, std::string{"sealed"}});
+   }
+
+   // Bob's passkey unlocks the vault now, and administers it
+   f.enrolled(bob);
+   REQUIRE(f.post("/vault/lock", "", {remote, cookie(bobSession)}).status == HttpStatus::ok);
+   {
+      auto [said, session] = f.vaultSignIn(uBob);
+      CHECK(said == "unlocked");
+      bobSession = session;
+   }
+   {
+      auto view = f.vault({remote, cookie(bobSession)});
+      CHECK(view.state() == "unlocked");
+      CHECK(view.mine() == std::pair{hex(bob.id), std::string{"sealed"}});
+      CHECK(view.canUnlock());
+   }
+   // He takes Alice's copy away: her passkey is a new one to the vault
+   REQUIRE(f.change("remove-admin", bobSession, alice.id, f.touch(bobSession, uBob)).status ==
+           HttpStatus::ok);
+   CHECK(standing() == std::pair{std::string{}, std::string{"sealed"}});
+   // ... and her session, still an admin's, no longer administers the vault
+   CHECK(refusal(f.change("remove-admin", aliceSession, bob.id, f.touch(aliceSession, uAlice)),
+                 HttpStatus::forbidden)
+             .starts_with("This session's passkey does not unlock the node's vault"));
+   // The last copy stays
+   CHECK(refusal(f.change("remove-admin", bobSession, bob.id, f.touch(bobSession, uBob)),
+                 HttpStatus::forbidden) == "this is the only passkey that unlocks the vault");
+   CHECK(standing() == std::pair{std::string{}, std::string{"sealed"}});
+}
+
+TEST_CASE("x-admin vault: a chain account appointed as admin reads the vault's state and nothing more")
+{
+   // (A chain of a node nobody signed in to: the vault is the passkey's to make.)
+   DefaultTestChain chain{DefaultTestChain::defaultPackages(), false, {}, true, false};
+   Fixture          f(chain);
+   f.setPassword(password);
+   REQUIRE(cookieOf(f.enroll()).size() == 43);
+   const auto secret = secretOf(0x41);
+   auto [made, session] = f.vaultSignIn(secret);
+   REQUIRE(made == "made");
+
+   auto alice = chain.addAccount("alice");
+   REQUIRE(f.send("POST", "/admin_accounts", R"({"account":"alice","admin":true})",
+                  {remote, cookie(session), {"Origin", ownOrigin}})
+               .status == HttpStatus::ok);
+   auto             aliceToken = chain.login(alice, SystemService::Accounts::service);
+   const HttpHeader byCookie{"Cookie", "__Host-SESSION=" + aliceToken};
+   const HttpHeader byBearer{"Authorization", "Bearer " + aliceToken};
+
+   for (const auto& by : {byCookie, byBearer})
+   {
+      INFO(by.name);
+      {
+         auto view = f.vault({remote, by});
+         CHECK(view.state() == "unlocked");
+         CHECK(view.admin(f.passkey.id) == "sealed");
+         CHECK(view.mine().first.empty());
+         CHECK(!view.canUnlock());
+         CHECK(view.why().starts_with("This session is not an admin passkey's"));
+      }
+      // A touch that would be good in a passkey's session
+      auto body = std::format(R"({{"credential":"{}","touch":{}}})", hex(f.passkey.id),
+                              f.touch(session, secret));
+      for (std::string path :
+           {"/vault/lock", "/vault/challenge", "/vault/approve", "/vault/remove-admin"})
+      {
+         INFO(path);
+         auto reply = f.send("POST", path, body, {remote, by, {"Origin", ownOrigin}});
+         INFO(text(reply));
+         CHECK(reply.status == HttpStatus::forbidden);
+         CHECK(as<Refusal>(HttpReply{.status = HttpStatus::ok, .body = reply.body})
+                   .error.starts_with("Only a session of an admin passkey"));
+      }
+      // Nothing was asked of the vault: unlocked still, the same admins
+      auto view = f.vault({remote, cookie(session)});
+      CHECK(view.state() == "unlocked");
+      CHECK(view.admins() == 1);
+   }
+   // The account's session and a passkey's cookie together: the passkey's
+   // session is what administers the vault
+   CHECK(f.post("/vault/lock", "", {remote, byBearer, cookie(session)}).status == HttpStatus::ok);
+   CHECK(f.vault({remote, byBearer}).state() == "locked");
+}
+
+TEST_CASE("x-admin vault: a passkey that gives its secret when it is made unlocks the vault with the enrolment, in one touch")
+{
+   Fixture f{Fixture::production};
+   f.start(password);
+   const auto secret = secretOf(0x61);
+
+   // The enrolment's challenge carries a challenge of the vault's, as a
+   // sign-in's does
+   auto begin = as<VaultSignInChallenge>(f.enrollBegin());
+   REQUIRE(begin.vault.has_value());
+   CHECK(rawBytes(begin.vault->publicKey).size() == 65);
+   CHECK(rawBytes(begin.vault->nonce).size() == 32);
+   auto finish = [&](const std::string& challenge, const std::string& box)
+   {
+      auto client = clientData("webauthn.create", challenge, ownOrigin);
+      return f.post(
+          "/admin-login/enroll/finish",
+          std::format(R"({{"challenge":"{}","credentialId":"{}","clientDataJSON":"{}",)"
+                      R"("authenticatorData":"{}","publicKey":"{}","algorithm":-7,"box":"{}"}})",
+                      challenge, b64(f.passkey.id), b64(client), b64(authData(adminHost, 0x45)),
+                      b64(f.passkey.pub.data), box));
+   };
+   // A box that is not base64url: not an enrolment, and nothing is enrolled
+   {
+      auto other = as<VaultSignInChallenge>(f.enrollBegin());
+      CHECK(finish(other.challenge, "not base64url!").status == HttpStatus::badRequest);
+      CHECK(!f.state().enrolled);
+   }
+   auto reply = finish(begin.challenge, boxTo(*begin.vault, secret));
+   auto said  = as<VaultSignedIn>(reply);
+   CHECK(said.signedIn);
+   CHECK(said.vault == "made");
+   auto session = cookieOf(reply);
+   REQUIRE(session.size() == 43);
+   {
+      auto view = f.vault({remote, cookie(session)});
+      CHECK(view.state() == "unlocked");
+      CHECK(view.admin(f.passkey.id) == "sealed");
+      CHECK(view.mine() == std::pair{hex(f.passkey.id), std::string{"sealed"}});
+   }
+   // The same passkey's sign-in unlocks it afterwards
+   REQUIRE(f.post("/vault/lock", "", {remote, cookie(session)}).status == HttpStatus::ok);
+   CHECK(f.vaultSignIn(secret).first == "unlocked");
+}
+
+TEST_CASE("x-admin vault: an enrolment the vault refuses still enrols, and says what the vault said")
+{
+   Fixture f{Fixture::production};
+   f.start(password);
+   auto begin  = as<VaultSignInChallenge>(f.enrollBegin());
+   auto client = clientData("webauthn.create", begin.challenge, ownOrigin);
+   auto reply  = f.post(
+       "/admin-login/enroll/finish",
+       std::format(R"({{"challenge":"{}","credentialId":"{}","clientDataJSON":"{}",)"
+                   R"("authenticatorData":"{}","publicKey":"{}","algorithm":-7,"box":"{}"}})",
+                   begin.challenge, b64(f.passkey.id), b64(client), b64(authData(adminHost, 0x45)),
+                   b64(f.passkey.pub.data), b64(std::string(125, '\x04'))));
+   auto said = as<VaultSignedIn>(reply);
+   CHECK(said.signedIn);
+   CHECK(said.vault == theOneSentence);
+   CHECK(f.state({cookie(cookieOf(reply))}).signedIn);
+   CHECK(f.vault({remote, cookie(cookieOf(reply))}).state() == "none");
+}
+
+namespace
+{
+   // The names of the vault's secrets, as its view lists them
+   std::vector<std::string> secretsOf(const psio::json_value& view)
+   {
+      std::vector<std::string> names;
+      if (auto* list = view.find("secrets"); list && list->as_array())
+         for (const auto& entry : *list->as_array())
+            if (entry.as_string())
+               names.push_back(*entry.as_string());
+      return names;
+   }
+}  // namespace
+
+TEST_CASE("x-admin vault: a service's secret is set and removed with a touch of the passkey, and is never said back")
+{
+   Fixture f{Fixture::production};
+   f.start(password);
+   REQUIRE(f.enroll().status == HttpStatus::ok);
+   const auto u              = secretOf(0x41);
+   auto [made, session]      = f.vaultSignIn(u);
+   REQUIRE(made == "made");
+   const std::vector<HttpHeader> mine{remote, cookie(session)};
+   const std::string             value = "the-client-secret-that-is-typed";
+   auto                          set   = [&](const std::string& touch)
+   {
+      return f.post("/vault/set-secret",
+                    std::format(R"({{"label":"x-signup.github","value":"{}","touch":{}}})", value,
+                                touch),
+                    mine);
+   };
+   auto names = [&] { return secretsOf(f.vault(mine).json); };
+
+   // WITHOUT A TOUCH NOTHING IS SET. (The fault: the session alone taken
+   // for the admin's presence.)
+   CHECK(f.post("/vault/set-secret", R"({"label":"x-signup.github","value":"v"})", mine).status ==
+         HttpStatus::badRequest);
+   CHECK(names().empty());
+   // A touch that is another passkey's secret: the vault's own refusal.
+   // (The fault: x-admin's word taken for a touch; any box accepted.)
+   {
+      auto reply = set(f.touch(session, secretOf(0x42)));
+      CHECK(reply.status == HttpStatus::forbidden);
+      CHECK(text(reply).find(value) == std::string::npos);
+      CHECK(names().empty());
+   }
+   // Nobody without the passkey's session: not the socket, not a token
+   CHECK(f.send("POST", "/vault/set-secret", R"({"label":"x-signup.github","value":"v"})",
+                {{"Origin", ownOrigin}})
+             .status == HttpStatus::unauthorized);
+
+   // With this passkey's touch: set, listed by name, and the value is in
+   // no reply. (The fault: the value said back by the view.)
+   {
+      auto touch = f.touch(session, u);
+      auto reply = set(touch);
+      INFO(text(reply));
+      REQUIRE(reply.status == HttpStatus::ok);
+      CHECK(text(reply).find(value) == std::string::npos);
+      CHECK(names() == std::vector<std::string>{"x-signup.github"});
+      CHECK(text(f.send("GET", "/vault", "", mine)).find(value) == std::string::npos);
+      // A touch is good once. (The fault: a touch replayed for a second change.)
+      CHECK(f.post("/vault/remove-secret",
+                   std::format(R"({{"label":"x-signup.github","touch":{}}})", touch), mine)
+                .status == HttpStatus::forbidden);
+      CHECK(names() == std::vector<std::string>{"x-signup.github"});
+   }
+   // A name that is not one, a value with a removal, more members than asked
+   CHECK(f.post("/vault/set-secret",
+                std::format(R"({{"label":"","value":"v","touch":{}}})", f.touch(session, u)), mine)
+             .status == HttpStatus::badRequest);
+   CHECK(f.post("/vault/remove-secret",
+                std::format(R"({{"label":"x-signup.github","value":"v","touch":{}}})",
+                            f.touch(session, u)),
+                mine)
+             .status == HttpStatus::badRequest);
+
+   // Removed with a touch of its own
+   {
+      auto reply = f.post("/vault/remove-secret",
+                          std::format(R"({{"label":"x-signup.github","touch":{}}})",
+                                      f.touch(session, u)),
+                          mine);
+      INFO(text(reply));
+      CHECK(reply.status == HttpStatus::ok);
+      CHECK(names().empty());
+   }
+
+   // THE PRODUCER ACCOUNT'S KEY: a public key, with no touch, for the
+   // passkey's session; the same each time; and not the socket's to ask.
+   {
+      auto ask = [&](const std::vector<HttpHeader>& headers)
+      { return f.post("/vault/account-key", R"({"label":"node.account.producer"})", headers); };
+      auto first = ask(mine);
+      INFO(text(first));
+      REQUIRE(first.status == HttpStatus::ok);
+      CHECK(text(ask(mine)) == text(first));
+      CHECK(f.post("/vault/account-key", R"({"label":"node.block-signing"})", mine).status ==
+            HttpStatus::forbidden);
+      CHECK(f.send("POST", "/vault/account-key", R"({"label":"node.account.producer"})",
+                   {{"Origin", ownOrigin}})
+                .status == HttpStatus::unauthorized);
+   }
+
+   // A SIGNATURE AS THE PRODUCER'S ACCOUNT: a transaction's digest, signed
+   // by that key after a touch, and only then; a block key or a service's
+   // key is not one that signs for an account. (The faults: a signature
+   // given to a session with no touch; any key of the vault signing a
+   // transaction, the block-signing key among them.)
+   {
+      const std::string digest = b64(std::string(32, '\x5a'));
+      auto              sign   = [&](const std::string& label, const std::string& touch)
+      {
+         return f.post("/vault/sign-as-accounts",
+                       std::format(R"({{"label":"{}","value":"{}"{}}})", label, digest,
+                                   touch.empty() ? "" : ",\"touch\":" + touch),
+                       mine);
+      };
+      CHECK(sign("node.account.producer", "").status == HttpStatus::badRequest);
+      CHECK(sign("node.account.producer", f.touch(session, secretOf(0x42))).status ==
+            HttpStatus::forbidden);
+      CHECK(sign("node.block-signing", f.touch(session, u)).status == HttpStatus::forbidden);
+      CHECK(sign("x-signup.inviter", f.touch(session, u)).status == HttpStatus::forbidden);
+      auto reply = sign("node.account.producer", f.touch(session, u));
+      INFO(text(reply));
+      REQUIRE(reply.status == HttpStatus::ok);
+      auto  answer     = psio::from_ijson<psio::json_value>(text(reply));
+      auto* signatures = answer.find("signatures");
+      REQUIRE(signatures);
+      REQUIRE(signatures->as_array());
+      REQUIRE(signatures->as_array()->size() == 1);
+      // r and s: 64 bytes, base64url without padding
+      CHECK(signatures->as_array()->front().as_string()->size() == 86);
+      // A digest that is not 32 bytes is no transaction's
+      CHECK(f.post("/vault/sign-as-accounts",
+                   std::format(R"({{"label":"node.account.producer","value":"{}","touch":{}}})",
+                               b64("short"), f.touch(session, u)),
+                   mine)
+                .status == HttpStatus::badRequest);
+   }
+}
+
+TEST_CASE("x-admin vault: on a test node a secret is set by the node's admin, with no touch")
+{
+   Fixture f;
+   f.start("");
+   auto reply = f.send("POST", "/vault/set-secret", R"({"label":"x-signup.github","value":"v"})");
+   INFO(text(reply));
+   REQUIRE(reply.status == HttpStatus::ok);
+   CHECK(text(reply).find("\"v\"") == std::string::npos);
+   CHECK(secretsOf(psio::from_ijson<psio::json_value>(text(reply))) ==
+         std::vector<std::string>{"x-signup.github"});
+   // Not a forwarded request's, there either
+   CHECK(f.send("POST", "/vault/remove-secret", R"({"label":"x-signup.github"})", {remote}).status ==
+         HttpStatus::unauthorized);
+   CHECK(f.send("POST", "/vault/remove-secret", R"({"label":"x-signup.github"})").status ==
+         HttpStatus::ok);
 }

@@ -885,28 +885,50 @@ struct PagedWalkRoot
    PSIO_REFLECT(PagedWalkRoot, data)
 };
 
-// Every block of the chain, the megabytes of its boot blocks included, in
-// one query: `db` hands out headers without taking rows into its memory.
+// Every block of the chain in one query, where the blocks together are more
+// than a service may hold: `db` hands out headers without taking rows into
+// its memory. THE FAULT THIS CATCHES: a walk that reads the blocks themselves
+// (or keeps what it read) runs out of the service's memory, and the query
+// fails.
+//
+// The test stores that much ITSELF: blocks of one large action each, as many
+// as it takes to pass the bound whatever else the chain holds. (It used to
+// count on the boot blocks of the default packages being over the bound;
+// they are a few megabytes either side of it from one week to the next.)
 TEST_CASE("every block of the chain in one query")
 {
    DefaultTestChain t;
    auto             alice = t.addAccount("alice");
-   for (int i = 0; i < 40; ++i)
-   {
-      REQUIRE(t.from(alice).to<Nop>().nop().succeeded());
-      t.startBlock();
-   }
+
+   // More than a service may hold
+   constexpr std::uint64_t bound       = 32 * 1024 * 1024;
+   constexpr std::size_t   payloadSize = 1024 * 1024;
+   // Each block stores its action's data and more, so this many pass the bound
+   constexpr std::size_t numBlocks = bound / payloadSize + 1;
+
    t.finishBlock();
+   auto before = headNum(t);
+   t.setAutoBlockStart(false);
+   for (std::size_t i = 0; i < numBlocks; ++i)
+   {
+      Action act{.sender  = alice,
+                 .service = Nop::service,
+                 .method  = MethodNumber{"nop"},
+                 .rawData = std::vector<char>(payloadSize, static_cast<char>(i))};
+      REQUIRE(TraceResult{t.pushTransaction(t.makeTransaction({std::move(act)}))}.succeeded());
+      t.finishBlock();
+   }
 
    auto     last  = headNum(t);
    BlockNum first = last;
-   std::uint64_t stored = 0;
    while (hasBlock(t, first - 1))
       --first;
-   for (BlockNum num = first; num <= last; ++num)
+   // What THIS TEST stored, and nothing of what was there before it
+   REQUIRE(last == before + numBlocks);
+   std::uint64_t stored = 0;
+   for (BlockNum num = before + 1; num <= last; ++num)
       stored += t.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, num)).value().size();
-   // More than a service may hold
-   REQUIRE(stored > 32 * 1024 * 1024);
+   REQUIRE(stored > bound);
 
    constexpr std::string_view query =
        "query { blocks(first: 1000) { edges { node { id header { blockNum } size headerSize } } "

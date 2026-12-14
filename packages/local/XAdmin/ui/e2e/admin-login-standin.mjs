@@ -14,6 +14,17 @@
 // origin), the relying party in the authenticator data, user verification,
 // ES256 only, and at sign-in the signature, with the public key that was
 // enrolled.
+//
+// THE NODE'S VAULT, AS FAR AS THE PAGE SEES IT (rust/node/psinode/VAULT.md,
+// section 2): `begin` gives a P-256 key of the stand-in's and a nonce, and
+// `finish` opens the box that came with the assertion and answers `vault`:
+// "made" for the first unlock secret it is shown, "unlocked" for the same
+// one again, the vault's one sentence for another or for a box that does
+// not open, "no-prf" for no box, "waiting" when `state.vaultWaiting` is
+// set. `GET /vault` says `none`, `locked` or `unlocked` (and `development`)
+// to a visitor the stand-in takes for an admin; `lockVault()` is a restart
+// of the node, or an admin's lock. The real vault's rules (admins,
+// approval, the master key) are not here.
 import crypto from "node:crypto";
 
 const B64URL = /^[A-Za-z0-9_-]+$/;
@@ -22,6 +33,24 @@ const bytesOf = (text) => Buffer.from(text, "base64url");
 const sha256 = (bytes) => crypto.createHash("sha256").update(bytes).digest();
 
 const COOKIE = "__Host-ADMIN";
+
+export const VAULT_REFUSAL = "this passkey cannot unlock the node's vault";
+const UNLOCK_BOX = Buffer.from("psibase node vault unlock box v1");
+
+/** What was sealed to `key` (an ECDH object) with `context`, or nothing: the vault's `open_box`. */
+const openBox = (key, context, boxed) => {
+    if (boxed.length < 65 + 12 + 16) return undefined;
+    try {
+        const sender = boxed.subarray(0, 65);
+        const aes = crypto.hkdfSync("sha256", key.computeSecret(sender), context, Buffer.concat([UNLOCK_BOX, sender, key.getPublicKey()]), 32);
+        const cipher = crypto.createDecipheriv("aes-256-gcm", Buffer.from(aes), boxed.subarray(65, 77));
+        cipher.setAAD(context);
+        cipher.setAuthTag(boxed.subarray(boxed.length - 16));
+        return Buffer.concat([cipher.update(boxed.subarray(77, boxed.length - 16)), cipher.final()]);
+    } catch {
+        return undefined;
+    }
+};
 
 /**
  * `host`: the admin host with its port (`x-admin.<root>:<port>`); `rootHost`:
@@ -44,6 +73,22 @@ export const adminLoginStandIn = ({ host, rootHost, password }) => {
         tokens: new Map(),
         /** The request is an admin's by other means (loopback, an appointed account). */
         authorizedOtherwise: false,
+        /** The vault's challenges given with a sign-in's: challenge > { key, nonce }. */
+        vaultChallenges: new Map(),
+        /** SHA-256 (hex) of the unlock secret the vault was made with; nothing: no vault yet. */
+        vaultSecret: undefined,
+        /** A sign-in unlocked it, and nothing locked it since. */
+        vaultUnlocked: false,
+        /** The node's development secret unlocked the vault. */
+        vaultDevelopment: false,
+        /** The node has no `/vault` route (a node without a vault). */
+        vaultAbsent: false,
+        /** The enrolled passkey is one the vault only records. */
+        vaultWaiting: false,
+        /** The vault gives no challenge (a node whose vault cannot be read). */
+        vaultSilent: false,
+        /** What `finish` said of the vault, each time. */
+        vaultAnswers: [],
     };
     const armed = () => !!s.password && !s.passkey && s.wrong < 5;
     const json = (status, body, cookie) => ({ status, body: JSON.stringify(body), contentType: "application/json", ...(cookie !== undefined ? { cookie } : {}) });
@@ -59,10 +104,37 @@ export const adminLoginStandIn = ({ host, rootHost, password }) => {
         s.challenges.set(made, kind);
         return made;
     };
-    const signIn = () => {
+    /** `vault`: what the vault said of a sign-in with the passkey; an enrolment has none. */
+    const signIn = (vault) => {
         const value = b64(crypto.randomBytes(24));
         s.sessions.add(value);
-        return json(200, { signedIn: true }, `${COOKIE}=${value}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=43200`);
+        if (vault !== undefined) s.vaultAnswers.push(vault);
+        return json(200, { signedIn: true, ...(vault !== undefined ? { vault } : {}) }, `${COOKIE}=${value}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=43200`);
+    };
+    const vaultChallenge = (made) => {
+        if (s.vaultSilent) return {};
+        const key = crypto.createECDH("prime256v1");
+        key.generateKeys();
+        const nonce = crypto.randomBytes(32);
+        s.vaultChallenges.set(made, { key, nonce });
+        return { vault: { publicKey: b64(key.getPublicKey()), nonce: b64(nonce) } };
+    };
+    /** What the vault says of the box a sign-in brought, with the challenge that was kept for it. */
+    const unlock = (kept, box) => {
+        if (!kept) return "the node's vault gave no challenge for this sign-in";
+        if (box === undefined) return "no-prf";
+        const secret = typeof box === "string" && B64URL.test(box) ? openBox(kept.key, kept.nonce, bytesOf(box)) : undefined;
+        if (!secret || secret.length !== 32) return VAULT_REFUSAL;
+        if (s.vaultWaiting) return "waiting";
+        const mark = sha256(secret).toString("hex");
+        if (!s.vaultSecret) {
+            s.vaultSecret = mark;
+            s.vaultUnlocked = true;
+            return "made";
+        }
+        if (s.vaultSecret !== mark) return VAULT_REFUSAL;
+        s.vaultUnlocked = true;
+        return "unlocked";
     };
     /** The fields named, each a non-empty base64url string. */
     const fields = (body, names) => names.find((name) => typeof body[name] !== "string" || !B64URL.test(body[name]));
@@ -89,6 +161,13 @@ export const adminLoginStandIn = ({ host, rootHost, password }) => {
 
     /** Answers a request: `{ status, body, contentType?, cookie? }`. `headers`: lower-case names. */
     const handle = (method, path, headers, text) => {
+        if (path === "/vault") {
+            if (s.vaultAbsent) return refuse(404, "No such route");
+            if (method !== "GET") return refuse(405, "GET only");
+            if (!sessionOf(headers) && !s.authorizedOtherwise) return refuse(401, "Not authorized");
+            const state = s.vaultDevelopment || s.vaultUnlocked ? "unlocked" : s.vaultSecret ? "locked" : "none";
+            return { ...json(200, { state, development: s.vaultDevelopment, admins: [], keys: [], secrets: [], thisCredential: null, canUnlock: false, why: null }), cacheControl: "no-store" };
+        }
         if (!path.startsWith("/admin-login/")) return undefined;
         if (path === "/admin-login/state") {
             if (method !== "GET") return refuse(405, "GET only");
@@ -112,13 +191,15 @@ export const adminLoginStandIn = ({ host, rootHost, password }) => {
                     s.wrong += 1;
                     return refuse(403, s.wrong >= 5 ? "Wrong password. Enrolment is closed until the node is started again." : "Wrong password.");
                 }
+                const made = challenge("enroll");
                 return json(200, {
-                    challenge: challenge("enroll"),
+                    challenge: made,
                     rpId,
                     rpName: `${rootHost} node admin`,
                     user: { id: b64(Buffer.from("admin")), name: "admin" },
                     pubKeyCredParams: [{ type: "public-key", alg: -7 }],
                     timeout: 300000,
+                    ...vaultChallenge(made),
                 });
             }
             case "/admin-login/enroll/finish": {
@@ -127,6 +208,8 @@ export const adminLoginStandIn = ({ host, rootHost, password }) => {
                 const lacking = fields(body, ["challenge", "credentialId", "clientDataJSON", "authenticatorData", "publicKey"]);
                 if (lacking) return refuse(400, `${lacking} is missing, or is not base64url.`);
                 if (body.algorithm !== -7) return refuse(400, "Only ES256 passkeys are accepted.");
+                const kept = s.vaultChallenges.get(body.challenge);
+                s.vaultChallenges.delete(body.challenge);
                 const wrong = checked(body, "webauthn.create", "enroll");
                 if (wrong) return refuse(400, `The passkey was not accepted: ${wrong}.`);
                 try {
@@ -137,17 +220,22 @@ export const adminLoginStandIn = ({ host, rootHost, password }) => {
                 }
                 s.passkey = { id: body.credentialId, publicKey: body.publicKey };
                 s.password = undefined; // Spent.
-                return signIn();
+                // A passkey that gave its secret at its making: the vault is asked with the enrolment.
+                return signIn(body.box !== undefined && kept ? unlock(kept, body.box) : undefined);
             }
             case "/admin-login/begin": {
                 if (!s.passkey) return refuse(409, "No passkey is enrolled for this node's admin.");
-                return json(200, { challenge: challenge("sign-in"), rpId, credentialIds: [s.passkey.id], timeout: 120000 });
+                const made = challenge("sign-in");
+                return json(200, { challenge: made, rpId, credentialIds: [s.passkey.id], timeout: 120000, ...vaultChallenge(made) });
             }
             case "/admin-login/finish": {
                 if (!s.passkey) return refuse(403, "No passkey is enrolled for this node's admin.");
                 const lacking = fields(body, ["challenge", "credentialId", "clientDataJSON", "authenticatorData", "signature"]);
                 if (lacking) return refuse(403, `${lacking} is missing, or is not base64url.`);
                 if (body.credentialId !== s.passkey.id) return refuse(403, "That is not the passkey enrolled for this node's admin.");
+                // Kept with the sign-in's challenge, and gone with it.
+                const kept = s.vaultChallenges.get(body.challenge);
+                s.vaultChallenges.delete(body.challenge);
                 const wrong = checked(body, "webauthn.get", "sign-in");
                 if (wrong) return refuse(403, `The sign-in was not accepted: ${wrong}.`);
                 const signed = Buffer.concat([bytesOf(body.authenticatorData), sha256(bytesOf(body.clientDataJSON))]);
@@ -159,7 +247,7 @@ export const adminLoginStandIn = ({ host, rootHost, password }) => {
                     good = false;
                 }
                 if (!good) return refuse(403, "The sign-in was not accepted: the signature is not the enrolled passkey's.");
-                return signIn();
+                return signIn(unlock(kept, body.box));
             }
             case "/admin-login/token": {
                 // What the page presents to the node's other hosts (`Authorization: Bearer padm.<token>`): ten minutes, and no longer than its session.
@@ -201,8 +289,13 @@ export const adminLoginStandIn = ({ host, rootHost, password }) => {
         s.wrong = 0;
         s.passkey = undefined;
         s.challenges.clear();
+        s.vaultChallenges.clear();
         s.sessions.clear();
         s.tokens.clear();
+    };
+    /** The vault is locked (the node was started again, or an admin locked it): the sessions stay. */
+    const lockVault = () => {
+        s.vaultUnlocked = false;
     };
     /** Every session ends (expired, signed out in another tab): the passkey stays. */
     const revoke = () => {
@@ -215,6 +308,7 @@ export const adminLoginStandIn = ({ host, rootHost, password }) => {
         admits,
         restart,
         revoke,
+        lockVault,
         origin,
         rpId,
         /** What the stand-in holds, for a test to look at or to set (`authorizedOtherwise`, `passkey`, ...). */

@@ -52,6 +52,7 @@ import type { VouchStore } from "./vouches";
 import { ALLOWING_MEANS, NOT_ALLOWED, type OutsideRequest, type OutsideResponse, allowanceText, requestFault } from "./outside";
 import type { OutsideStore } from "./outside-store";
 import { type AppKeyRequest, type AppKeySaid, appKeyAnswer, appKeyRequest, ownKeysOf } from "./app-keys";
+import { isVaultKeyMethod, vaultKeyAnswer, vaultKeyRequest } from "./vault-keys";
 import { AskBounds, KEY_DIRECTORY, KEY_HELD, firstContactOf, keyAskAnswer, keyAskNames, keyAskRequest } from "./key-ask";
 import { type PublishKind, Publications, balanceQuery, billingOf, billingQuery, fuelOf } from "./publications";
 import type { SubscribedStore } from "./subscribed";
@@ -1026,6 +1027,30 @@ export class ClientHost {
                 const request = appKeyRequest(call.method, call.app, args);
                 if (typeof request === "string") return this.fail(id, failure("host", `${call.method}: ${request}`));
                 return void settle(door(request).then((said) => appKeyAnswer(request, said)));
+            }
+            // THE ASKING PLUGIN'S APP'S OWN SUB-SEED KEYS (./vault-keys.ts): a wallet's extended public keys and its
+            // signatures. The app is the broker's word and the account is this host's user, as above. ONE RULE MORE
+            // THAN ABOVE: only the app's own PLUGIN (not a view), and only inside a call a PAGE OF THAT SAME APP
+            // began and that is still open (`pageThatAsked`, as for `outside` and the file chooser). Such a key can
+            // hold value outside this network: nothing is signed with it because another app's page called this
+            // app's plugin (the chain's origin is then the other app), or because a message or a timer woke it.
+            // The person is asked nothing here: what they agreed to is the app's own page's to show (its review
+            // screen), as it was through `host:vault`.
+            case "vault_status":
+            case "vault_xpub":
+            case "vault_sign":
+            case "vault_names":
+            case "vault_ticket": {
+                if (call.notification || !isVaultKeyMethod(call.method)) return;
+                const door = this.deps.appKeys;
+                if (!door) return this.fail(id, `${UNKNOWN_METHOD}${call.method}`);
+                const page = pageThatAsked(this.open, call.root, call.origin);
+                if (call.from !== call.app || typeof page === "string" || page.app !== call.app)
+                    return this.fail(id, failure("host", `${call.method}: an app's keys are used only by its own plugin, for what its own page asked`));
+                if (!this.deps.user) return this.fail(id, failure("not-signed-in", "sign in first"));
+                const request = vaultKeyRequest(call.method, call.app, args);
+                if (typeof request === "string") return this.fail(id, failure("host", `${call.method}: ${request}`));
+                return void settle(door(request, page).then((said) => vaultKeyAnswer(request, said)));
             }
             // THE ASK (./key-ask.ts): the key directory's plugin has the user's vault make an ask, answer one, or
             // open an answer. The broker let only that plugin through; checked again here. The other account's

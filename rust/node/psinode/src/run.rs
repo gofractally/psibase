@@ -355,14 +355,90 @@ fn take_producer_change(node: &mut Node, wanted: &mut psibase::AccountNumber, no
 }
 
 /// "If the server's config file doesn't exist yet, create it"
-/// (`main.cpp:1702-1713`): a copy of the installation's template.
-pub fn create_config_file(database: &Path, template: &Path) {
+/// (`main.cpp:1702-1713`): the installation's template, with the `listen`
+/// and `host` lines of what this node was started with. A template names a
+/// listener and a host for a node started with nothing else; a node
+/// started with listeners and a host name of its operator's choosing must
+/// not find the template's in its file at a later start without them.
+pub fn create_config_file(
+    database: &Path,
+    template: &Path,
+    listen: &[psinode_http::server::ListenSpec],
+    hosts: &[String],
+) {
     let config = database.join("config");
     if !config.exists() && template.is_file() {
-        if let Err(e) = std::fs::copy(template, &config) {
+        let written = std::fs::read_to_string(template).and_then(|text| {
+            std::fs::write(
+                &config,
+                config_with_hosts(&config_with_listeners(&text, listen), hosts),
+            )
+        });
+        if let Err(e) = written {
             log::warn!(target: "psinode", "{}: {e}", config.display());
         }
     }
+}
+
+/// `template` with its lines of `key` (those that are not comments)
+/// replaced, where the first of them stands, by `lines`. With no `lines`
+/// the file is the template.
+fn config_with_lines(template: &str, key: &str, lines: &[String]) -> String {
+    let is_of_key = |line: &str| {
+        line.trim_start()
+            .strip_prefix(key)
+            .is_some_and(|rest| rest.trim_start().starts_with('='))
+    };
+    if lines.is_empty() {
+        return template.to_string();
+    }
+    let mut out = String::new();
+    let mut placed = false;
+    for line in template.split_inclusive('\n') {
+        if !is_of_key(line) {
+            out.push_str(line);
+            continue;
+        }
+        if placed {
+            continue;
+        }
+        placed = true;
+        for line in lines {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// `template` with its `listen` lines replaced by one line for each of
+/// `listen`. A node that listens on nothing chose nothing: the file is
+/// the template (a node with no HTTP server acts on no listener, and the
+/// same directory may be started later by an installation that has one).
+pub fn config_with_listeners(
+    template: &str,
+    listen: &[psinode_http::server::ListenSpec],
+) -> String {
+    use psinode_http::server::ListenSpec;
+    let lines: Vec<String> = listen
+        .iter()
+        .map(|spec| match spec {
+            ListenSpec::Tls(address) => format!("listen   = https://{address}"),
+            ListenSpec::Tcp(address) => format!("listen   = http://{address}"),
+            ListenSpec::Local(path) => format!("listen   = {}", path.display()),
+        })
+        .collect();
+    config_with_lines(template, "listen", &lines)
+}
+
+/// `template` with its `host` lines replaced by one line for each of the
+/// host names the node answers to.
+pub fn config_with_hosts(template: &str, hosts: &[String]) -> String {
+    let lines: Vec<String> = hosts
+        .iter()
+        .map(|host| format!("host     = {host}"))
+        .collect();
+    config_with_lines(template, "host", &lines)
 }
 
 /// The node's vault (`VAULT.md`): its block-signing key is one of the
@@ -1454,7 +1530,14 @@ fn run_node(
         system_context.trust_producers_for_transaction_proofs();
         log::warn!(target: "psinode", "Light mode: the proofs of the transactions in received blocks are not verified; the producers' signatures on the blocks are");
     }
-    create_config_file(&settings.database, config_template);
+    create_config_file(
+        &settings.database,
+        config_template,
+        &settings.http_listen,
+        &psinode_options::options::AdminOptions::of(&options.service)
+            .map(|admin| admin.hosts)
+            .unwrap_or_default(),
+    );
     // UI events (`ui-events`, on by default): the hub the fork database
     // hands each block's events to, and its dispatch thread. Off, the node
     // keeps none and nobody can subscribe (`socketSubscribe`: ENOSYS).
@@ -1710,4 +1793,50 @@ fn publish_health(node: &Node) {
         node.chain.commit_index(),
     );
     counters.set_peers(node.peers.len());
+}
+
+#[cfg(test)]
+mod config_file_tests {
+    use super::config_with_listeners;
+    use psinode_http::server::ListenSpec;
+
+    /// The first config file of a database holds the listeners its node
+    /// was started with, not the template's: every `listen` line that is
+    /// not a comment goes, and the node's own stand where the first was.
+    #[test]
+    fn the_first_config_file_has_the_nodes_listeners_not_the_templates() {
+        let template = "host     = psibase.localhost\n# listen = https://0.0.0.0:8443\nlisten   = https://127.0.0.1:8443\nmount    = x\n listen=/other\nhttp-timeout = 4s\n";
+        let socket = ListenSpec::Local("/run/psinode/socket".into());
+        let port = ListenSpec::Tls("10.1.2.3:443".parse().unwrap());
+        assert_eq!(
+            config_with_listeners(template, &[socket.clone()]),
+            "host     = psibase.localhost\n# listen = https://0.0.0.0:8443\nlisten   = /run/psinode/socket\nmount    = x\nhttp-timeout = 4s\n"
+        );
+        assert_eq!(
+            config_with_listeners(template, &[socket, port]),
+            "host     = psibase.localhost\n# listen = https://0.0.0.0:8443\nlisten   = /run/psinode/socket\nlisten   = https://10.1.2.3:443\nmount    = x\nhttp-timeout = 4s\n"
+        );
+        // a node that listens on nothing chose nothing: the template
+        assert_eq!(config_with_listeners(template, &[]), template);
+        // the template's own listener, for a node started with nothing else
+        let own = ListenSpec::Tls("127.0.0.1:8443".parse().unwrap());
+        assert_eq!(
+            config_with_listeners("a = 1\nlisten   = https://127.0.0.1:8443\n", &[own]),
+            "a = 1\nlisten   = https://127.0.0.1:8443\n"
+        );
+        // the host names the node was started with, not the template's
+        assert_eq!(
+            super::config_with_hosts(template, &["psiber.net".to_string()]),
+            "host     = psiber.net\n# listen = https://0.0.0.0:8443\nlisten   = https://127.0.0.1:8443\nmount    = x\n listen=/other\nhttp-timeout = 4s\n"
+        );
+        assert_eq!(
+            super::config_with_hosts("hosts = a\n", &["b".to_string()]),
+            "hosts = a\n"
+        );
+        // a key that only begins with the word is not a listener
+        assert_eq!(
+            config_with_listeners("listener = 1\n", &[]),
+            "listener = 1\n"
+        );
+    }
 }

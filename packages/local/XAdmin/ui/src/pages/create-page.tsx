@@ -2,41 +2,37 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { useNavigate } from "react-router-dom";
-import { crypto } from "wasm-transpiled";
 import { z } from "zod";
 
 import { useToast } from "@/components/ui/use-toast";
 
+import { BootFailure } from "@/components/boot-failure";
 import { BootSuccess } from "@/components/boot-success";
 import { BlockProducerForm } from "@/components/forms/block-producer";
 import {
     ChainTypeForm,
     chainTypeSchema,
 } from "@/components/forms/chain-mode-form";
-import { KeyDeviceForm } from "@/components/forms/key-device-form";
-import { PromptConfirmSigningKey } from "@/components/forms/prompt-confirm-signing-key";
-import { PromptSaveSigningKey } from "@/components/forms/prompt-save-signing-key";
 import { InstallationSummary } from "@/components/installation-summary";
 import { MultiStepLoader } from "@/components/multi-step-loader";
 import { PrevNextButtons } from "@/components/prev-next-buttons";
 import { Steps } from "@/components/steps";
 
-import { bootChain } from "@/lib/boot-chain";
+import { bootSender, prepareBoot } from "@/lib/boot-chain";
+import { type BootRun, type BootView, bootRun } from "@/lib/boot-run";
+import {
+    bootPackageList,
+    chainPackages,
+    producerNameRefusal,
+} from "@/lib/chain-packages";
+import { chain } from "@/lib/chain-endpoints";
+import { Step, type StepKey, createSteps } from "@/lib/create-steps";
 import { getId } from "@/lib/get-id";
 import { getRequiredPackages } from "@/lib/get-required-packages";
+import { holdReload } from "@/lib/new-build-page";
 
-import { ErrorCard } from "@shared/components/error-card";
-import { useAppForm } from "@shared/components/form/app-form";
-import { pemToB64 } from "@shared/lib/b64-key-utils";
 import { cn } from "@shared/lib/utils";
 import { zAccount } from "@shared/lib/schemas/account";
-import {
-    Card,
-    CardContent,
-    CardDescription,
-    CardHeader,
-    CardTitle,
-} from "@shared/shadcn/ui/card";
 
 import { useConfig } from "../hooks/use-config";
 import { useAddServerKey } from "../hooks/use-key-devices";
@@ -47,16 +43,12 @@ import {
     type BootTemplate,
     getDefaultSelectedPackages,
 } from "../hooks/use-templated-packages";
-import {
-    BootCompleteSchema,
-    BootCompleteUpdate,
-    KeyDeviceSchema,
-    PackageInfo,
-    RequestUpdate,
-    RequestUpdateSchema,
-} from "../types";
+import { PackageInfo } from "../types";
 import { DependencyDialog } from "./dependency-dialog";
 import { SetupWrapper } from "./setup-wrapper";
+
+/** The vault's key for the producer's account (rust/node/psinode/VAULT.md, section 4). */
+const PRODUCER_ACCOUNT_KEY = "node.account.producer";
 
 export const BlockProducerSchema = z.object({
     name: zAccount,
@@ -70,33 +62,18 @@ interface DependencyState {
 
 let prom: (value: boolean) => void;
 
-const isRequestingUpdate = (data: unknown): data is RequestUpdate =>
-    RequestUpdateSchema.safeParse(data).success;
-
-const isBootCompleteUpdate = (data: unknown): data is BootCompleteUpdate =>
-    BootCompleteSchema.safeParse(data).success;
-
-const Step = {
-    ChainType: "CHAIN_TYPE",
-    BlockProducer: "BLOCK_PRODUCER",
-    KeyDevice: "KEY_DEVICE",
-    PreBootConfirmation: "PRE_BOOT_CONFIRMATION",
-    Boot: "BOOT",
-    SaveKey: "SAVE_KEY",
-    ConfirmKey: "CONFIRM_KEY",
-    BootComplete: "BOOT_COMPLETE",
-} as const;
-
-type StepKey = (typeof Step)[keyof typeof Step];
-
 const initialLoadingStates = [{ text: "Preparing transactions" }];
 
 export const CreatePage = () => {
     const navigate = useNavigate();
-    const [didSaveKey, setDidSaveKey] = useState(false);
-    const [txSigningPrivateKey, setTxSigningPrivateKey] = useState<string>();
+    // The block-signing key is the node's vault's, which the admin's
+    // passkey unlocked: no device is chosen (src/lib/vault-key.ts).
+    const { mutateAsync: vaultBlockSigningKey } = useAddServerKey();
 
-    const { mutateAsync: createAndSetKey } = useAddServerKey();
+    // (What the stepper's check reads when Boot is pressed: the index and the selection as they are then.)
+    const indexRef = useRef<PackageInfo[]>([]);
+    const rowsRef = useRef<Record<string, boolean>>({});
+    const [nameRefusal, setNameRefusal] = useState("");
 
     const blockProducerForm = useForm<z.infer<typeof BlockProducerSchema>>({
         resolver: zodResolver(BlockProducerSchema),
@@ -113,47 +90,8 @@ export const CreatePage = () => {
         resolver: zodResolver(chainTypeSchema),
     });
 
-    const keyDeviceForm = useForm<z.infer<typeof KeyDeviceSchema>>();
-
     const template = chainTypeForm.watch("type") as BootTemplate | undefined;
     const isDev = template == "dev";
-    const keyDevice = keyDeviceForm.watch("id");
-
-    const importForm = useAppForm({
-        defaultValues: {
-            account: "",
-            privateKey: "",
-        },
-        validators: {
-            onChange: z.object({
-                account: zAccount.or(z.literal("")),
-                privateKey: z.string(),
-            }),
-            onSubmit: z.object({
-                account: zAccount.refine(
-                    (val) =>
-                        val.trim() ===
-                        blockProducerForm.getValues("name")?.trim(),
-                    {
-                        message:
-                            "Account name must match the block producer account name you just created",
-                    },
-                ),
-                privateKey: z
-                    .string()
-                    .refine(
-                        (val) => val === pemToB64(txSigningPrivateKey ?? ""),
-                        {
-                            message:
-                                "Private keys do not match. Go back and try again.",
-                        },
-                    ),
-            }),
-        },
-        onSubmit: () => {
-            next();
-        },
-    });
 
     const {
         canNext,
@@ -163,48 +101,41 @@ export const CreatePage = () => {
         currentStepNum,
         currentStep,
         maxSteps,
-    } = useStepper<StepKey>([
-        {
-            step: Step.ChainType,
-            checkCanProceed: async () => {
-                return await chainTypeForm.trigger();
-            },
-            noPrev: true,
-        },
-        {
-            step: Step.BlockProducer,
-            checkCanProceed: async () => {
-                return await blockProducerForm.trigger();
-            },
-        },
-        {
-            step: Step.KeyDevice,
-            checkCanProceed: async () => {
-                return await keyDeviceForm.trigger();
-            },
-            skip: isDev,
-        },
-        { step: Step.PreBootConfirmation },
-        { step: Step.Boot, noPrev: true },
-        {
-            step: Step.SaveKey,
-            checkCanProceed: async () => {
-                return await didSaveKey;
-            },
-            skip: isDev,
-            noPrev: true,
-        },
-        {
-            step: Step.ConfirmKey,
-            checkCanProceed: async () => {
-                const result = importForm.validate("submit");
-                return Object.keys(result).length === 0;
-            },
-            skip: isDev,
-        },
-    ]);
+    } = useStepper<StepKey>(
+        createSteps().map((each) => ({
+            ...each,
+            checkCanProceed: {
+                [Step.ChainType]: () => chainTypeForm.trigger(),
+                [Step.BlockProducer]: () => blockProducerForm.trigger(),
+                // A producer name that one of the boot's packages holds
+                // is refused here, when Boot is pressed: before anything
+                // is set on the node, fetched, built or sent.
+                [Step.PreBootConfirmation]: async () => {
+                    let taken: string | undefined;
+                    try {
+                        taken = producerNameRefusal(
+                            bootPackageList(
+                                indexRef.current,
+                                Object.keys(rowsRef.current),
+                                getRequiredPackages,
+                            ),
+                            blockProducerForm.getValues("name"),
+                        );
+                    } catch (e) {
+                        taken = e instanceof Error ? e.message : String(e);
+                    }
+                    setNameRefusal(taken ?? "");
+                    return !taken;
+                },
+            }[each.step as string],
+        })),
+    );
 
-    const { data: packages } = usePackages();
+    // The chain's packages only: the node's own services (scope "local")
+    // are not offered, and are refused at the boot whatever was chosen
+    // (src/lib/chain-packages.ts).
+    const { data: index } = usePackages();
+    const packages = useMemo(() => chainPackages(index), [index]);
 
     const suggestedSelection = useMemo(
         () =>
@@ -241,6 +172,9 @@ export const CreatePage = () => {
         confirmRowChange,
     );
 
+    indexRef.current = index ?? [];
+    rowsRef.current = rows;
+
     useEffect(() => {
         if (currentStep === Step.PreBootConfirmation) {
             const state = suggestedSelection.reduce(
@@ -252,82 +186,63 @@ export const CreatePage = () => {
         }
     }, [currentStep, overWriteRows, suggestedSelection]);
 
-    const [loading, setLoading] = useState(false);
-
-    const [loadingStates, setLoadingStates] =
-        useState<{ text: string }[]>(initialLoadingStates);
-
+    // THE BOOT (src/lib/boot-run.ts). `view`: every step and where it
+    // stands, from the first push on. `prepError`: what failed before
+    // anything was sent. Either failure is a screen with its words and
+    // "Try again"; neither leaves the loader up with nothing to press.
+    const [view, setView] = useState<BootView>();
+    const [prepError, setPrepError] = useState("");
+    const [attempt, setAttempt] = useState(0);
+    const [bootedPackages, setBootedPackages] = useState<string[]>([]);
+    const run = useRef<BootRun>(undefined);
     const installRan = useRef(false);
-    const [errorMessage, setErrorMessage] = useState<string>("");
-
-    const [currentState, setCurrentState] = useState<[number, number]>([0, 0]);
+    const wentOn = useRef(false);
+    /** From the first step of the boot to the wizard's end the page is not reloaded for a new build of itself: the boot's transactions are only here. */
+    const release = useRef<(() => void) | undefined>(undefined);
+    useEffect(() => () => release.current?.(), []);
 
     useEffect(() => {
         const setKeysAndBoot = async () => {
             try {
-                let blockSigningPubKey: CryptoKey | undefined; // server block signing pubkey
-                let txSigningKeyPair: [string, string] | undefined; // bp account tx signing key
-                if (!isDev) {
-                    blockSigningPubKey = await createAndSetKey(keyDevice);
-                    txSigningKeyPair = crypto.generateKeypair();
-                    setTxSigningPrivateKey(txSigningKeyPair?.[1]);
-                }
-                const desiredPackageIds = Object.keys(rows);
-                const desiredPackages = packages.filter((pack) =>
-                    desiredPackageIds.some((id) => id == getId(pack)),
+                // The producer signs with the key in the node's vault, on
+                // every template: a chain is never left with a producer
+                // that has no key.
+                const blockSigningPubKey = await vaultBlockSigningKey();
+                // THE PRODUCER'S ACCOUNT IS HELD BY THE NODE, on every
+                // template: it is left on auth-delegate, owned by the
+                // account `fndrkey`, which is on auth-sig with a key of
+                // the vault's (`node.account.producer`). No key is made
+                // in this page, shown, saved or typed back. What is
+                // signed as the account after the boot is signed by the
+                // vault, after an admin's touch; the person later moves
+                // the account to a key of their own.
+                const accountKeyPem = await chain.vaultAccountKeyPem(
+                    PRODUCER_ACCOUNT_KEY,
                 );
-                const requiredPackages = getRequiredPackages(
-                    packages,
-                    desiredPackages.map((pack) => pack.name),
+                const requiredPackages = bootPackageList(
+                    index,
+                    Object.keys(rows),
+                    getRequiredPackages,
                 );
-                bootChain({
+                const plan = await prepareBoot({
                     packages: requiredPackages,
                     producerName: blockProducerForm.getValues("name"),
                     blockSigningPubKey,
-                    txSigningPubKeyPem: txSigningKeyPair?.[0],
+                    txSigningPubKeyPem: accountKeyPem,
                     compression: isDev ? 4 : 7,
-                    onProgressUpdate: (state) => {
-                        if (isRequestingUpdate(state)) {
-                            const [, completed, started, labels] = state;
-                            setLoadingStates([
-                                ...initialLoadingStates,
-                                ...labels.map((label) => ({ text: label })),
-                            ]);
-                            setCurrentState([
-                                initialLoadingStates.length + completed,
-                                initialLoadingStates.length + started,
-                            ]);
-                        } else if (isBootCompleteUpdate(state)) {
-                            if (state.success) {
-                                toast({
-                                    title: "Success",
-                                    description: "Successfully booted chain.",
-                                });
-
-                                next();
-                            } else {
-                                setLoading(false);
-                                const message = "Something went wrong.";
-                                toast({
-                                    title: "Error",
-                                    description: message,
-                                });
-                                setErrorMessage(message);
-                            }
-                        } else {
-                            console.warn(state, "Unrecognised message.");
-                        }
-                    },
                 });
+                setBootedPackages(requiredPackages.map((pack) => pack.name));
+                run.current = bootRun(plan, bootSender, setView);
+                await run.current.start();
             } catch (e) {
-                console.error("Error booting chain");
                 console.error(e);
+                setPrepError(e instanceof Error ? e.message : String(e));
             }
         };
 
         if (currentStep === Step.Boot && !installRan.current && config) {
-            setLoading(true);
             installRan.current = true;
+            release.current ??= holdReload();
             setKeysAndBoot();
         } else if (currentStep === Step.PreBootConfirmation) {
             // This case allows the user to retry after a failed step 4.
@@ -340,29 +255,73 @@ export const CreatePage = () => {
         rows,
         config,
         isDev,
-        keyDevice,
-        packages,
-        createAndSetKey,
+        index,
+        vaultBlockSigningKey,
         blockProducerForm,
-        toast,
-        next,
+        attempt,
     ]);
 
+    // Every transaction of the boot is in a block: on to the next step, once.
+    const booted = view?.phase === "done";
+    useEffect(() => {
+        if (!booted || wentOn.current) return;
+        wentOn.current = true;
+        toast({ title: "Success", description: "Successfully booted chain." });
+        next();
+    }, [booted, toast, next]);
+
     if (currentStep === Step.BootComplete) {
+        release.current?.();
         return (
             <SetupWrapper>
-                <BootSuccess />
+                <BootSuccess installed={bootedPackages} />
             </SetupWrapper>
         );
     }
 
-    if (errorMessage) {
+    if (currentStep === Step.Boot && prepError) {
         return (
             <SetupWrapper>
-                <ErrorCard error={new Error(errorMessage)} />
+                <BootFailure
+                    step="Preparing transactions"
+                    words={prepError}
+                    note="Nothing was sent to the chain: it is not booted, and nothing is installed. Try again prepares the boot again."
+                    onTryAgain={() => {
+                        installRan.current = false;
+                        setPrepError("");
+                        setAttempt((n) => n + 1);
+                    }}
+                />
             </SetupWrapper>
         );
     }
+
+    if (currentStep === Step.Boot && view?.phase === "failed" && view.failure) {
+        return (
+            <SetupWrapper>
+                <BootFailure
+                    step={view.failure.step}
+                    words={view.failure.words}
+                    lines={view.failure.lines}
+                    steps={view.steps}
+                    note="The chain is part-way through its boot and takes nothing else until every step below is done: a step cannot be skipped, and the boot cannot stop here. Try again sends this step again exactly as it was; a step is never applied twice. Keep this tab open: the boot's transactions exist only in it."
+                    onTryAgain={() => void run.current?.tryAgain()}
+                />
+            </SetupWrapper>
+        );
+    }
+
+    const loadingStates = [
+        ...initialLoadingStates,
+        ...(view?.steps ?? []).map(({ label }) => ({ text: label })),
+    ];
+    const completed = view
+        ? initialLoadingStates.length +
+          view.steps.filter((s) => s.status === "done").length
+        : 0;
+    const started = view
+        ? completed + view.steps.filter((s) => s.status === "running").length
+        : 1;
 
     return (
         <SetupWrapper>
@@ -381,9 +340,9 @@ export const CreatePage = () => {
             {currentStep === Step.Boot && (
                 <MultiStepLoader
                     loadingStates={loadingStates}
-                    loading={loading}
-                    completed={currentState[0]}
-                    started={currentState[1]}
+                    loading
+                    completed={completed}
+                    started={started}
                 />
             )}
             <div className="relative flex min-h-0 flex-1 flex-col">
@@ -426,76 +385,56 @@ export const CreatePage = () => {
                                 />
                             </div>
                         )}
-                        {currentStep === Step.KeyDevice && (
-                            <div className="flex justify-center">
-                                <Card className="w-full max-w-md">
-                                    <CardHeader>
-                                        <CardTitle>
-                                            Select security device
-                                        </CardTitle>
-                                        <CardDescription>
-                                            Where do you want your block
-                                            producer server key to be stored?
-                                        </CardDescription>
-                                    </CardHeader>
-                                    <CardContent>
-                                        <KeyDeviceForm
-                                            form={keyDeviceForm}
-                                            next={next}
-                                            deviceNotFoundErrorMessage="No security devices were found. Please ensure one is available. Alternatively, you may boot in an insecure keyless mode by going back and selecting the Development boot template."
-                                        />
-                                    </CardContent>
-                                </Card>
-                            </div>
-                        )}
+                        {currentStep === Step.PreBootConfirmation &&
+                            nameRefusal && (
+                                <p
+                                    className="text-destructive mb-4 text-sm"
+                                    data-testid="producer-name-refused"
+                                >
+                                    {nameRefusal} Nothing was sent to the
+                                    chain: go back and change the name.
+                                </p>
+                            )}
                         {currentStep === Step.PreBootConfirmation && (
                             <InstallationSummary
                                 template={template ?? "prod"}
                                 bpName={blockProducerForm.getValues("name")}
-                                keyDevice={keyDevice}
                                 rows={rows}
                                 setRows={setRows}
                                 packages={packages}
                             />
                         )}
-                        {currentStep === Step.SaveKey && (
-                            <PromptSaveSigningKey
-                                account={blockProducerForm.getValues("name")}
-                                privateKey={txSigningPrivateKey}
-                                didSaveKey={didSaveKey}
-                                setDidSaveKey={setDidSaveKey}
-                            />
-                        )}
-                        {currentStep === Step.ConfirmKey && (
-                            <PromptConfirmSigningKey form={importForm} />
+                        {/* Directly under the step's form, and scrolled with it: not pinned to the window's bottom. */}
+                        {currentStep !== Step.Boot && (
+                            <div
+                                className="mx-auto mt-8 w-full max-w-3xl"
+                                data-testid="setup-buttons"
+                            >
+                                <PrevNextButtons
+                                    canNext={canNext}
+                                    canPrev={
+                                        canPrev ||
+                                        currentStep === Step.ChainType
+                                    }
+                                    next={next}
+                                    previous={() => {
+                                        if (currentStep === Step.ChainType) {
+                                            navigate("/setup");
+                                            return;
+                                        }
+                                        previous();
+                                    }}
+                                    nextLabel={
+                                        currentStep ===
+                                        Step.PreBootConfirmation
+                                            ? "Boot"
+                                            : "Continue"
+                                    }
+                                />
+                            </div>
                         )}
                     </div>
                 </div>
-                {currentStep !== Step.Boot && (
-                    <div className="bg-background/80 shrink-0 border-t px-4 py-4 backdrop-blur sm:px-8">
-                        <div className="mx-auto max-w-3xl">
-                            <PrevNextButtons
-                                canNext={canNext}
-                                canPrev={
-                                    canPrev || currentStep === Step.ChainType
-                                }
-                                next={next}
-                                previous={() => {
-                                    if (currentStep === Step.ChainType) {
-                                        navigate("/setup");
-                                        return;
-                                    }
-                                    previous();
-                                }}
-                                nextLabel={
-                                    currentStep === Step.PreBootConfirmation
-                                        ? "Boot"
-                                        : "Continue"
-                                }
-                            />
-                        </div>
-                    </div>
-                )}
             </div>
         </SetupWrapper>
     );

@@ -387,11 +387,13 @@ namespace
          REQUIRE(reply.status == HttpStatus::ok);
       }
       // ... with a provider that has pages of its own
+      // (Its client secret is in the node's vault, as an admin sets one.)
       void configureProvider(bool open)
       {
          configure(std::format(R"("open":{},"dev_provider":true,)"
-                               R"("providers":[{{"name":"x","client_id":"cid","client_secret":"sec"}}])",
+                               R"("providers":[{{"name":"x","client_id":"cid"}}])",
                                open ? "true" : "false"));
+         t.setVaultSecret("x-signup.x", "sec");
       }
 
       auto as(const Guest& guest) { return t.http(XSignup::service).auth_bearer(guest.token); }
@@ -1404,6 +1406,132 @@ TEST_CASE("x-signup: a sign-up begun on the service's own page")
    CHECK(f.infoOf(begun.ticket).state == "verified");
 }
 
+namespace
+{
+   // GET /secrets, and what of GET /status says why sign-up is not open
+   struct SecretState
+   {
+      std::string name;
+      std::string label;
+      bool        secret_set;
+      PSIO_REFLECT(SecretState, name, label, secret_set)
+   };
+   struct Secrets
+   {
+      std::vector<SecretState> secrets;
+      bool                     vault_unlocked;
+      PSIO_REFLECT(Secrets, secrets, vault_unlocked)
+   };
+   struct Why
+   {
+      bool        open;
+      std::string why;
+      PSIO_REFLECT(Why, open, why)
+   };
+}  // namespace
+
+TEST_CASE("x-signup: a provider's secret is the node's vault's, and without it the provider is not offered")
+{
+   Fixture f;
+   auto    offered = [&]
+   {
+      for (const auto& p : f.status().providers)
+         if (p.name == "x")
+            return true;
+      return false;
+   };
+   auto secrets = [&] { return f.t.http(XSignup::service).get<Secrets>("/secrets"); };
+
+   // A provider with every setting and no secret in the vault: not
+   // offered, and a sign-up cannot be begun with it. (The fault: a
+   // provider used with no secret, or with one from anywhere else.)
+   f.configure(R"("open":true,"dev_provider":true,"providers":[{"name":"x","client_id":"cid"}])");
+   CHECK(!offered());
+   CHECK(f.begin("x").status != HttpStatus::ok);
+   {
+      auto view = secrets();
+      REQUIRE(view.secrets.size() == 1);
+      CHECK(view.secrets[0].label == "x-signup.x");
+      CHECK(!view.secrets[0].secret_set);
+      CHECK(view.vault_unlocked);
+   }
+
+   // A secret written into the configuration is not one: it is not kept,
+   // not said back, and the provider is still not offered. (The fault: the
+   // configuration taken as a second place for the secret.)
+   {
+      auto reply = f.t.http(XSignup::service)
+                       .put<HttpReply>(
+                           "/config",
+                           RawJson{R"({"inviter":"signupsvc","open":true,"dev_provider":true,)"
+                                   R"("providers":[{"name":"x","client_id":"cid",)"
+                                   R"("client_secret":"in-the-config"}]})"});
+      if (reply.status == HttpStatus::ok)
+      {
+         auto back = textOf(f.t.http(XSignup::service).get<HttpReply>("/config"));
+         CHECK(back.find("in-the-config") == std::string::npos);
+         CHECK(back.find("client_secret") == std::string::npos);
+      }
+      CHECK(!offered());
+      f.configure(R"("open":true,"dev_provider":true,"providers":[{"name":"x","client_id":"cid"}])");
+   }
+
+   // Set in the vault under the service's name for the provider: offered
+   f.t.setVaultSecret("x-signup.x", "sec");
+   CHECK(offered());
+   CHECK(secrets().secrets[0].secret_set);
+   CHECK(f.begin("x").status == HttpStatus::ok);
+   // Under another service's name it is not this service's
+   f.t.setVaultSecret("x-signup.x", "");
+   f.t.setVaultSecret("x-other.x", "sec");
+   CHECK(!offered());
+   f.t.setVaultSecret("x-signup.x", "sec");
+   REQUIRE(offered());
+
+   // A LOCKED VAULT (a node that restarted, until its admin signs in): the
+   // provider is not offered, a sign-up is not begun, and the visitor is
+   // told why. (The faults: the secret or the key kept by the service
+   // across a lock; "closed" said with no reason.)
+   f.t.lockVault();
+   CHECK(!offered());
+   {
+      auto reply = f.begin("x");
+      CHECK(reply.status == HttpStatus::serviceUnavailable);
+      CHECK(textOf(reply).find("waiting for its administrator to sign in") != std::string::npos);
+      reply = f.begin("dev");
+      CHECK(reply.status == HttpStatus::serviceUnavailable);
+   }
+   f.t.unlockVault();
+   CHECK(offered());
+}
+
+TEST_CASE("x-signup: the inviting account's key is the vault's, and a locked vault closes sign-up in words")
+{
+   Fixture f{true};
+   auto status = [&] { return f.t.http(XSignup::service).get<Why>("/status"); };
+   // Open: the account exists with the key the vault gave (the fixture
+   // made it with the key GET /inviter showed)
+   REQUIRE(status().open);
+   auto key = f.inviterInfo().key;
+   REQUIRE(!key.empty());
+   // The same key every time: it is the vault's, not one made per ask
+   CHECK(f.inviterInfo().key == key);
+
+   // Locked: not open, and why. (The faults: a key the service kept for
+   // itself would leave it open; a bare "closed" would not say why.)
+   f.t.lockVault();
+   {
+      auto now = status();
+      CHECK(!now.open);
+      CHECK(now.why.find("waiting for its administrator to sign in") != std::string::npos);
+   }
+   // Unlocked again: the same key, and open again with nothing done to the
+   // account
+   f.t.unlockVault();
+   CHECK(status().open);
+   CHECK(f.inviterInfo().key == key);
+}
+
 TEST_CASE("x-signup: the ticket rides the provider's round trip")
 {
    Fixture f;
@@ -1915,7 +2043,7 @@ TEST_CASE("x-signup: where the visitor was going is carried from the first reque
    // CHECKED AGAIN AS IT LEAVES: what is stored is not believed for being
    // stored. The ticket's row, changed underneath the service to something
    // that is no destination, gives none.
-   auto key = std::tuple{XSignup::service, std::uint16_t{7}, std::uint8_t{0}, mine.ticket};
+   auto key = std::tuple{XSignup::service, std::uint16_t{6}, std::uint8_t{0}, mine.ticket};
    auto row = f.t.kvGet<SignupTicket>(DbId::subjective, key);
    REQUIRE(row.has_value());
    CHECK(row->next == "chat/room");

@@ -228,25 +228,33 @@ set_tests_properties(rust-node-build-state-dump PROPERTIES
     TIMEOUT 1800
 )
 
-# ---- fixtures: what C++ nodes of this build did ---------------------------
+# ---- fixtures: what nodes of this build did --------------------------------
+#
+# The captures are of the Rust node (--psinode-rs): the C++ psinode is no
+# test node (it does not know --insecure-test-mode, which every node of the
+# tests is started with), so a capture from it cannot start. What the crate
+# tests then hold is that a replay, a second node and the tools agree with
+# what a running Rust node did and wrote; the comparison with the C++ node
+# comes back with a C++ node that can be a test node.
+set(rust_node_capture_node --psinode-rs ${rust_node_tools}/psinode-rs)
 
 # The two scenarios of capture_chain.py in full (PSINODE_DIFFTEST_CORPUS):
 # about 12 minutes, about 750 MB.
 add_test(
     NAME rust-node-capture-corpus
-    COMMAND ${rust_node_ci} corpus ${rust_node_ci_inputs}
+    COMMAND ${rust_node_ci} corpus ${rust_node_ci_inputs} ${rust_node_capture_node}
 )
 # A capture that kept the directories of its C++ nodes, with every database
 # dumped by the C++ psitest (PSINODE_STORAGE_CPP_CAPTURE, and
 # PSINODE_REPLAY_CAPTURE for its traces): about 5 minutes, about 1.2 GB.
 add_test(
     NAME rust-node-capture-kept
-    COMMAND ${rust_node_ci} kept ${rust_node_ci_inputs}
+    COMMAND ${rust_node_ci} kept ${rust_node_ci_inputs} ${rust_node_capture_node}
 )
 # The log records of a C++ node in every format (PSINODE_LOG_CAPTURE).
 add_test(
     NAME rust-node-capture-logs
-    COMMAND ${rust_node_ci} logs --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures}
+    COMMAND ${rust_node_ci} logs --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures} ${rust_node_capture_node}
 )
 # Copies of the build's service modules (PSINODE_ADMISSION_MODULES): the
 # admission test walks a directory recursively, and the build directory
@@ -258,12 +266,15 @@ add_test(
 set_tests_properties(rust-node-capture-corpus rust-node-capture-kept PROPERTIES
     FIXTURES_REQUIRED "rust-node-tools;rust-node-state-dump"
 )
+set_tests_properties(rust-node-capture-logs PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+)
 set_tests_properties(rust-node-capture-corpus rust-node-capture-kept rust-node-capture-logs rust-node-capture-modules PROPERTIES
     FIXTURES_SETUP rust-node-capture
     LABELS rust-node
     TIMEOUT 3600
 )
-# They start C++ nodes.
+# They start nodes.
 set_tests_properties(rust-node-capture-corpus rust-node-capture-kept rust-node-capture-logs PROPERTIES RUN_SERIAL TRUE)
 
 # ---- fixtures: the C++ reference tools ------------------------------------
@@ -709,8 +720,8 @@ set_tests_properties(rust-node-live-logging PROPERTIES
 
 # Mounts and readFile (rust/node/psinode/MOUNTS.md): psinode-rs with the
 # harness's default config and with mounts of the script's own, files read
-# through x-admin over HTTP and refused outside the mounts, x-basic's
-# password file. psinode/live/mounts_live.py; its scratch directory is in
+# through x-admin over HTTP and refused outside the mounts.
+# psinode/live/mounts_live.py; its scratch directory is in
 # <build>/rust-node-work and removed when it ends.
 add_test(
     NAME rust-node-live-mounts
@@ -779,25 +790,28 @@ add_test(
     COMMAND ${rust_node_ci} live ${rust_node_ci_inputs} --psinode-rs ${rust_node_tools}/psinode-rs
             --phase admin-config --out ${CMAKE_BINARY_DIR}/rust-node-live/admin-config --time-limit 600
 )
+# (77: this machine has no development certificate; the phase says so)
 set_tests_properties(rust-node-live-admin-config PROPERTIES
     FIXTURES_REQUIRED "rust-node-tools"
     LABELS rust-node
     TIMEOUT 900
+    SKIP_RETURN_CODE 77
 )
 
 # The terminal client's live drivers, whole (tools/landing/clpsi-drivers.sh:
 # wallet_test.py, pty_test.py, exchange_test.py, landing_many_apps.py), each on
 # a chain it boots from this build with psinode-rs, over https and a unix
-# socket, with homes of its own under a new directory in /tmp that the run
-# leaves (logs, chains, homes: nothing is removed). It builds clpsi and the
-# modules with cargo in <build>/clpsi-drivers-target. About an hour, so it is
-# under the label `live` and in no pattern a default run uses:
-#   ctest -L live          (PSIBASE_HOST and PSIBASE_CA as boot-chain.sh takes them)
+# socket, with homes of its own under a new directory the script makes in
+# TMPDIR (/tmp if that is not set) and the run leaves (logs, chains, homes:
+# nothing is removed). With no PSIBASE_CA it makes a certificate authority of
+# its own for the run there. It builds clpsi and the modules with cargo in
+# <build>/clpsi-drivers-target. About an hour, so it is under the label `live`
+# and in no pattern a default run uses:
+#   ctest -L live          (PSIBASE_HOST and PSIBASE_CA as boot-chain.sh takes them, or neither)
 add_test(
     NAME clpsi-drivers
     COMMAND ${CMAKE_COMMAND} -E env PSINODE_BIN=${rust_node_tools}/psinode-rs CLPSI_TARGET=${CMAKE_BINARY_DIR}/clpsi-drivers-target
-            sh -c "exec bash \"$0\" \"$1\" \"$(mktemp -d /tmp/clpsi-drivers.XXXXXX)\""
-            ${CMAKE_SOURCE_DIR}/tools/landing/clpsi-drivers.sh ${CMAKE_BINARY_DIR}
+            bash ${CMAKE_SOURCE_DIR}/tools/landing/clpsi-drivers.sh ${CMAKE_BINARY_DIR}
 )
 set_tests_properties(clpsi-drivers PROPERTIES
     FIXTURES_REQUIRED "rust-node-tools"

@@ -257,6 +257,16 @@ impl TestNode {
                     });
                     let writer = shared.create_writer();
                     let system = Rc::new(SystemContext::new(shared, cache));
+                    // A test node (the node's --insecure-test-mode): its
+                    // vault says `development`, so x-admin starts it on a
+                    // socket with no passkey and its socket is an admin's.
+                    if let Some(vault) = &*system.vault.borrow() {
+                        vault
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .unlock_for_development(&psinode_vault::INSECURE_TEST_SECRET)
+                            .unwrap();
+                    }
                     // Usage metering as a node has it by default: one
                     // meter for every thread. (Nothing is flushed here.)
                     // PSINODE_HTTP_TEST_USAGE=0: no meter.

@@ -25,6 +25,13 @@ namespace LocalService::AdminLogin
    /// derived from it is in the message.
    std::optional<std::pair<psibase::LogMessage::Severity, std::string>> onStart(bool reset);
 
+   /// Asked BEFORE onStart when the node was started with the reset
+   /// option: why it must not start, or nothing if it may. The passkey is
+   /// what opens the node's vault; once the vault is made (its state is
+   /// not `none`), forgetting the passkey would lose every key and secret
+   /// in it. Nothing has been forgotten when this is asked.
+   std::optional<std::string> resetRefusal();
+
    /// For a node that listens on a TCP address, asked after onStart: why
    /// it must not start, as a message for the operator, or nothing if it
    /// may. It may if a passkey is enrolled, or if the environment holds a
@@ -34,12 +41,14 @@ namespace LocalService::AdminLogin
    /// message.
    std::optional<std::string> startRefusal(bool reset, const std::string& adminUrl);
 
-   /// Whether the node is administered by passkey: one is enrolled, or the
-   /// enrolment password's variable is in the environment at all (armed or
-   /// not: a password that is spent, too short or locked out by wrong
-   /// tries is still the operator saying that a passkey is the way in).
-   /// On such a node only the UNIX socket is an admin by its connection.
-   bool inUse();
+   /// Whether this is a test node: one started with --insecure-test-mode,
+   /// whose vault says `development` (rust/node/psinode/VAULT.md, section
+   /// 9). The node refuses that option on any listener beyond this machine
+   /// and on any host name others resolve. It is the one case in which the
+   /// node's UNIX socket is an admin by itself, and in which a node with a
+   /// TCP listener starts with no way to get a passkey. A vault that is
+   /// locked, not made, or unlocked by a passkey is not one.
+   bool development();
 
    /// True if the request carries a valid `__Host-ADMIN` session for the
    /// admin host and may act on it: a GET or HEAD that is not a protocol
@@ -74,6 +83,14 @@ namespace LocalService::AdminLogin
    /// to a session: it is retired when the session is signed out, gives
    /// way to a newer one, or is forgotten by a reset.
    void rememberChainToken(const std::string& session, const std::string& id, std::int64_t exp);
+
+   /// The routes of the node's vault, /vault and under /vault/
+   /// (rust/node/psinode/VAULT.md, section 6). `authorized` says whether
+   /// the request passes x-admin's admin check: any admin reads the state;
+   /// everything else is a passkey session's, from the admin host's own
+   /// pages.
+   std::optional<psibase::HttpReply> serveVault(const psibase::HttpRequest&  req,
+                                                const std::function<bool()>& authorized);
 
    /// The routes under /admin-login/. `authorized` says whether the request
    /// passes x-admin's admin check; it is asked only by the state route.

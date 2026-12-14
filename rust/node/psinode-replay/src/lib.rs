@@ -1144,7 +1144,14 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
                     )),
                 },
                 None => {
+                    // What the node answered: the refusal as JSON, whose
+                    // `text` has the words (doc/consensus/host-api.md,
+                    // section 16), or the words alone.
                     let cpp = recorded.text.clone().unwrap_or_default();
+                    let cpp = serde_json::from_str::<serde_json::Value>(&cpp)
+                        .ok()
+                        .and_then(|refusal| refusal["text"].as_str().map(str::to_string))
+                        .unwrap_or(cpp);
                     let error = here.error_text().unwrap_or_default();
                     if cpp == error {
                         tr.refused += 1;

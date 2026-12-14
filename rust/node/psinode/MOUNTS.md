@@ -17,20 +17,16 @@ Tests: the list both nodes are tested against,
 
 ## What it is for
 
-A node-local service (`x-admin`, `x-basic`, ...) runs in wasm and has no file
+A node-local service (`x-admin`, ...) runs in wasm and has no file
 system. `readFile(path)` is the one way it reads a host file, and a *mount* is
 what makes a host directory (or file) readable that way. Nothing is readable
-that is not under a mount. Two things use it today:
+that is not under a mount. One thing uses it today:
 
 * `x-admin` serves `GET /packages/<name>.psi|.json` from
   `$PSIBASE_DATADIR/packages/<name>` (`XAdmin.cpp`, the admin page's package
   list and installs). The default config file (`programs/psinode/config.in`) and
   the test harness's (`programs/psinode/tests/psinode.py`) both have
   `mount = $PSIBASE_DATADIR/packages` for it.
-* `x-basic` reads the file named by the environment variable
-  `PSIBASE_PASSWD_FILE` when the node starts (`XBasic.cpp`): lines
-  `user:bcrypt-hash`, for HTTP Basic authentication of administrators. The
-  operator has to mount the directory it is in.
 
 No package under `packages/local` serves a host directory in any other way.
 
@@ -165,21 +161,3 @@ runs the node before it runs a service: `psinode-rs` (`main.rs`) and
 has it in `SharedState`/`SystemContext` (`mountpoints`). `psitest-rs` installs
 none, like the C++ `psitest`: there `readFile` returns `-1`.
 
-## x-basic's password file
-
-`PSIBASE_PASSWD_FILE` names a file of `user:hash` lines (bcrypt only). `x-basic`
-reads it once, in `startSession`, through `readFile`, so it must be under a
-mount; if it cannot be read the service logs `Failed to read password file ...
-HTTP Basic Authentication will not be available.` and nobody is authenticated
-by password. The rows go to a session table (gone when the node stops).
-
-The Rust node runs the same service. With the rules above the file must be a
-regular file reached without leaving the mounts: a link to a password file
-kept elsewhere, which the C++ node reads, is refused, and the log says so.
-
-Two things about it are the service's, not the node's, and are in the review
-log rather than changed here: the hashes are a secret kept at rest in a plain
-file the node is pointed to by an environment variable; and after the first
-successful login `x-basic` stores the **clear password** in its session row
-(`XBasic.cpp`, `row->password = auth->password()`) so that later requests
-skip bcrypt.

@@ -206,6 +206,8 @@ fn written<'a>(data: &'a [u8], probe: &'a [u8], output: Option<&'a [u8]>) -> &'a
 
 #[test]
 fn every_format_gives_the_line_the_cpp_node_wrote() {
+    // The attributes some record of some capture has.
+    let mut seen: std::collections::BTreeSet<&str> = Default::default();
     for root in roots() {
         let meta = meta(&root);
         set_time_zone(&meta);
@@ -245,13 +247,19 @@ fn every_format_gives_the_line_the_cpp_node_wrote() {
             assert!(count >= 50, "format {name}: {count} records");
             if name == "default" {
                 println!("  records with each attribute: {with:?}");
-                // Every attribute is in some record of the capture.
-                for (attribute, _) in ATTRIBUTES {
-                    assert!(
-                        with.get(attribute).copied().unwrap_or(0) > 0,
-                        "no record has {attribute}"
-                    );
+                // Every attribute is in some record of the stored sample;
+                // a full capture is of one run of one node, which need not
+                // have logged every kind of record (a node that logs no
+                // line for each transaction has no TransactionId).
+                let absent: Vec<&str> = ATTRIBUTES
+                    .iter()
+                    .map(|(attribute, _)| *attribute)
+                    .filter(|attribute| !with.contains_key(attribute))
+                    .collect();
+                if !absent.is_empty() {
+                    println!("  no record of this capture has: {absent:?}");
                 }
+                seen.extend(with.keys().copied());
             }
             total += count;
         }
@@ -260,6 +268,9 @@ fn every_format_gives_the_line_the_cpp_node_wrote() {
             root.display(),
             meta["formats"].as_object().unwrap().len()
         );
+    }
+    for (attribute, _) in ATTRIBUTES {
+        assert!(seen.contains(attribute), "no record has {attribute}");
     }
 }
 

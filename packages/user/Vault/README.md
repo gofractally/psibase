@@ -328,6 +328,23 @@ is an argument. A refusal reaches the plugin as a failure kind:
 refuses the whole call, so a plugin leaves such a box out where it splits it
 (`psibase_app_keys::split_sealed`).
 
+**An app's own sub-seed keys, for its client plugin (`ks/own`).** The keys
+under an app's sub-seeds (a wallet's: BIP32 on secp256k1 from a 24-word
+phrase, `answer.ts` `extended-public` and `sign`) were reached only through
+`host:vault` in the older supervisor's frame. `ks/own { account, app,
+request }` is the same question from Supervisor's `host` for the app whose
+client plugin asked (`host::vault_status`, `vault_xpub`, `vault_sign`,
+`vault_names`, `vault_ticket`; `Supervisor/ui/src/host/vault-keys.ts`). It
+is answered BY THE SAME CODE as to the app itself, so the keys are the same
+keys; `request` is one of `status`, `extended-public`, `sign`,
+`list-imported`, `export-ticket`, `import-ticket`, and anything else inside
+it is refused (nothing that hands out a secret, nothing of the key store).
+The extended key goes back as its 78 bytes. The host answers these only to
+the app's own plugin inside a call a page of that same app began: a key
+under a sub-seed can hold value outside the network, and nothing is signed
+with one because another app called, or because a message arrived. Nobody
+is asked anything by the vault, as through `host:vault`.
+
 **Who publishes the roots.** The supervisor's host, AT THE END OF A
 TRANSACTION THE PERSON IS ALREADY MAKING, and nothing else: NOTHING SIGNS
 UNASKED, and there is no press and no transaction of its own for it

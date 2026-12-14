@@ -98,9 +98,19 @@ fn follower_of_a_single_producer() {
     );
 
     // The head after each block, and the commits, as the C++ follower logged them.
+    // (The node that was recorded switched its head once for the blocks
+    // one read of its connection gave it; here each frame is given by
+    // itself. So its heads are among these, in order, and the last is the
+    // same.)
     let cpp_heads = logged_ids(&cpp_log, "New head block ");
-    assert_eq!(heads.len(), cpp_heads.len());
-    assert_eq!(heads, cpp_heads, "heads differ");
+    assert_eq!(heads.last(), cpp_heads.last(), "the last head differs");
+    let mut ours = heads.iter();
+    for head in &cpp_heads {
+        assert!(
+            ours.any(|h| h == head),
+            "the recorded node had the head {head}, which is not among the heads here, in order"
+        );
+    }
     let cpp_commits = logged_commits(&cpp_log);
     assert_eq!(
         committed_logged(),

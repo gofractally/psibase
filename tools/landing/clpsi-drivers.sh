@@ -6,7 +6,7 @@
 #   rust/clpsi/tests/exchange_test.py       the exchange's plugin and view
 #   rust/clpsi/tests/landing_many_apps.py   the landing page with more than nine apps
 #
-#   clpsi-drivers.sh <tools-dir> <scratch-dir> [port]
+#   clpsi-drivers.sh <tools-dir> [<scratch-dir> [port]]
 #
 # WHEN: a change that touches rust/clpsi, rust/psibase_client_plugin, an
 # app's cli-view or an app's client-plugin runs these four WHOLE before it
@@ -25,10 +25,18 @@
 # <scratch-dir>  an existing directory UNDER A TEMPORARY DIRECTORY (/tmp,
 #                /var/tmp, $TMPDIR): the drivers start a vault only for a home
 #                there. Everything this script writes is in
-#                <scratch-dir>/clpsi-drivers (at most 50 bytes of path: the
-#                homes' sockets must fit), which it makes. IT REFUSES TO
-#                START IF THAT EXISTS, and it removes nothing, ever: what a
-#                run leaves (logs, chains, homes) is the caller's to look at.
+#                <scratch-dir>/clpsi-drivers, which it makes. IT REFUSES TO
+#                START IF THAT EXISTS.
+#                Left out (or given as ""), the script makes a directory of
+#                its own for the run, ${TMPDIR:-/tmp}/clpsi-drivers.XXXXXX,
+#                and everything it writes is in that.
+#                Either way the directory's path is at most 50 bytes and has
+#                no `_` and no blank (the homes' sockets must fit a socket
+#                path, and a driver types a path of it into the terminal): a
+#                longer TMPDIR is refused in words before anything starts.
+#                The script removes nothing, ever: what a run leaves (logs,
+#                chains, homes, the certificate authority) is the caller's to
+#                look at.
 # [port]         the first of four ports, one a chain (default 8760).
 #
 # Environment:
@@ -36,10 +44,13 @@
 #                  [psibase.localhost]
 #   PSIBASE_CA     the directory of the certificate authority that signs it
 #                  (ca.pem, ca.key), as tools/page-load/boot-chain.sh takes
-#                  it. MUST BE GIVEN: this script has no default for it, so
-#                  that no run reaches for one in somebody's home.
+#                  it. NOT SET, the script makes a certificate authority of
+#                  its own for the run, in its scratch (<scratch>/ca), and
+#                  the chains and the drivers are given that one: no run
+#                  reaches for one in somebody's home, a keychain or a
+#                  browser's profile.
 #   CLPSI_TARGET               where cargo builds clpsi and the modules
-#                              [<scratch-dir>/clpsi-drivers/target: a cold build]
+#                              [<scratch>/target: a cold build]
 #   CLPSI_DRIVERS              the drivers to run, by name, in the order above
 #                              [wallet_test pty_test exchange_test landing_many_apps]
 #   CLPSI_DRIVERS_DIR          where the drivers are [rust/clpsi/tests of this tree]
@@ -51,19 +62,30 @@
 # (wallet_test.py's `unlock_vault`); landing_many_apps.py runs with its home's
 # vault locked from its first step to its last.
 #
-# Each driver writes to <scratch-dir>/clpsi-drivers/logs/<name>.log. The last
+# Each driver writes to <scratch>/logs/<name>.log. The last
 # lines printed are one a driver: its name, GREEN or RED, and its own last
 # line. The exit status is 1 if a driver was red (each red one is named), 2 if
 # the script could not start.
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 TREE=$(cd "$HERE/../.." && pwd -P)
-usage="usage: clpsi-drivers.sh <tools-dir> <scratch-dir> [port]"
-[ $# -ge 2 ] && [ $# -le 3 ] || { echo "$usage" >&2; exit 2; }
+usage="usage: clpsi-drivers.sh <tools-dir> [<scratch-dir> [port]]"
+[ $# -ge 1 ] && [ $# -le 3 ] || { echo "$usage" >&2; exit 2; }
 [ -d "$1" ] || { echo "no tools directory at $1" >&2; exit 2; }
-[ -d "$2" ] || { echo "no scratch directory at $2 (it is not made here: name one that exists)" >&2; exit 2; }
 TOOLS=$(cd "$1" && pwd -P)
-SCRATCH=$(cd "$2" && pwd -P)
+if [ -n "${2:-}" ]; then
+    [ -d "$2" ] || { echo "no scratch directory at $2 (it is not made here: name one that exists, or none)" >&2; exit 2; }
+    SCRATCH=$(cd "$2" && pwd -P)
+    WORK="$SCRATCH/clpsi-drivers"
+    WHERE="the scratch directory $2"
+else
+    # A directory of this run's own, where the caller's temporary files go. (Made after every check below.)
+    TEMP=${TMPDIR:-/tmp}
+    [ -d "$TEMP" ] || { echo "no temporary directory at $TEMP (TMPDIR)" >&2; exit 2; }
+    SCRATCH=$(cd "$TEMP" && pwd -P)
+    WORK="$SCRATCH/clpsi-drivers.XXXXXX"
+    WHERE="the temporary directory $TEMP (TMPDIR)"
+fi
 PORT=${3:-8760}
 case "$PORT" in ''|*[!0-9]*) echo "$usage  (the port is a number)" >&2; exit 2;; esac
 
@@ -75,21 +97,22 @@ if [ -n "${CLPSI_HOME:-}" ]; then
 fi
 # (The drivers that make their own homes take none from outside.)
 unset CLPSI_HOME
-case "$SCRATCH/" in "$OWN"/*) echo "the scratch directory $SCRATCH is in $OWN: refused" >&2; exit 2;; esac
-TEMP_ROOTS="/tmp /private/tmp /var/tmp ${TMPDIR:-/tmp}"
+case "$SCRATCH/" in "$OWN"/*) echo "$WHERE is in $OWN: refused" >&2; exit 2;; esac
+# (Each root as it is named and as it resolves; a TMPDIR with a blank in it is refused below, by the path.)
 under_temp=no
-for root in $TEMP_ROOTS; do
+for root in /tmp /private/tmp /var/tmp "${TMPDIR:-/tmp}"; do
     real=$( (cd "$root" 2>/dev/null && pwd -P) || echo "$root")
     case "$SCRATCH/" in "$real"/*) under_temp=yes;; esac
 done
-[ "$under_temp" = yes ] || { echo "the scratch directory $SCRATCH is under no temporary directory ($TEMP_ROOTS): the drivers start no vault for a home there" >&2; exit 2; }
+[ "$under_temp" = yes ] || { echo "$WHERE ($SCRATCH) is under no temporary directory (/tmp, /var/tmp, TMPDIR): the drivers start no vault for a home there" >&2; exit 2; }
 
-WORK="$SCRATCH/clpsi-drivers"
-# A home's broker listens at <home>/broker/<16 digits>.sock, and a socket's path is at most 104 bytes (macOS):
-# the chains here have one-letter names (w, p, x, m: <chain>-homes/<user> are the homes), and a scratch
-# directory whose path leaves no room is refused before anything is started.
-[ ${#WORK} -le 50 ] || { echo "$WORK is ${#WORK} bytes long: at most 50, or the homes' sockets do not fit a socket path. Name a shorter scratch directory." >&2; exit 2; }
-[ ! -e "$WORK" ] || { echo "$WORK exists: this script starts only with a scratch of its own and removes nothing. Name another scratch directory, or move that one away yourself." >&2; exit 2; }
+# A home's broker listens at <home>/broker/<16 digits>.sock, and a socket's path is at most 104 bytes (macOS;
+# 108 on Linux): the chains here have one-letter names (w, p, x, m: <chain>-homes/<user> are the homes), and a
+# scratch whose path leaves no room is refused before anything is started.
+[ ${#WORK} -le 50 ] || { echo "$WORK is ${#WORK} bytes long: at most 50, or the homes' sockets do not fit a socket path (104 bytes). $WHERE is too long a path: name a shorter one (TMPDIR, or the scratch directory)." >&2; exit 2; }
+# (wallet_test.py types the path of a file beside its chain into the terminal, where `_` is the space key.)
+case "$WORK" in *_*|*[[:space:]]*) echo "$WORK has a \`_\` or a blank in it: a driver types a path under it into the terminal, where \`_\` is the space key. Name a scratch (TMPDIR, or the scratch directory) with neither." >&2; exit 2;; esac
+[ -z "${2:-}" ] || [ ! -e "$WORK" ] || { echo "$WORK exists: this script starts only with a scratch of its own and removes nothing. Name another scratch directory, or move that one away yourself." >&2; exit 2; }
 
 PSIBASE="$TOOLS/rust/release/psibase"
 [ -x "$PSIBASE" ] && [ -d "$TOOLS/share/psibase/packages" ] || { echo "no rust/release/psibase or no share/psibase/packages in $TOOLS" >&2; exit 2; }
@@ -104,8 +127,12 @@ export PSINODE_RS_PREFIX=${PSINODE_RS_PREFIX:-$TOOLS}
 HOST=${PSIBASE_HOST:-psibase.localhost}
 case "$HOST" in *.localhost) ;; *) echo "PSIBASE_HOST is $HOST: a name under .localhost is needed" >&2; exit 2;; esac
 export PSIBASE_HOST=$HOST
-[ -n "${PSIBASE_CA:-}" ] && [ -f "$PSIBASE_CA/ca.pem" ] || { echo "PSIBASE_CA is not set or has no ca.pem: name the directory of the certificate authority the chains are booted with (there is no default)" >&2; exit 2; }
-export PSIBASE_CA
+# The certificate authority: the one that is named, or (below, once the scratch is made) one of this run's own.
+if [ -n "${PSIBASE_CA:-}" ]; then
+    [ -f "$PSIBASE_CA/ca.pem" ] || { echo "PSIBASE_CA is $PSIBASE_CA, which has no ca.pem: name the directory of the certificate authority the chains are booted with, or none (the run then makes its own)" >&2; exit 2; }
+else
+    command -v openssl > /dev/null || { echo "PSIBASE_CA is not set and there is no openssl to make a certificate authority for the run with" >&2; exit 2; }
+fi
 
 DRIVERS_DIR=${CLPSI_DRIVERS_DIR:-$TREE/rust/clpsi/tests}
 DRIVERS=${CLPSI_DRIVERS:-wallet_test pty_test exchange_test landing_many_apps}
@@ -114,8 +141,30 @@ for name in $DRIVERS; do
     [ -f "$DRIVERS_DIR/$name.py" ] || { echo "no $name.py in $DRIVERS_DIR" >&2; exit 2; }
 done
 
-mkdir "$WORK" "$WORK/logs" || { echo "could not make $WORK" >&2; exit 2; }
+if [ -n "${2:-}" ]; then
+    mkdir "$WORK" || { echo "could not make $WORK" >&2; exit 2; }
+else
+    WORK=$(mktemp -d "$WORK") || { echo "could not make a scratch directory in $SCRATCH" >&2; exit 2; }
+fi
+mkdir "$WORK/logs" || { echo "could not make $WORK/logs" >&2; exit 2; }
 echo "scratch: $WORK"
+
+scratch_ca() {  # scratch_ca <dir>: a certificate authority for this run only (ca.key, ca.pem), in the scratch
+    mkdir "$1" || return 1
+    printf '[req]\ndistinguished_name = dn\nprompt = no\nx509_extensions = v3_ca\n[dn]\nCN = clpsi-drivers scratch CA\n[v3_ca]\nbasicConstraints = critical, CA:TRUE\nkeyUsage = critical, keyCertSign, cRLSign\nsubjectKeyIdentifier = hash\n' > "$1/ca.cnf"
+    openssl ecparam -name prime256v1 -genkey -noout -out "$1/ca.key" &&
+        openssl req -x509 -new -key "$1/ca.key" -days 30 -config "$1/ca.cnf" -out "$1/ca.pem"
+}
+if [ -z "${PSIBASE_CA:-}" ]; then
+    scratch_ca "$WORK/ca" > "$WORK/logs/scratch-ca.log" 2>&1
+    PSIBASE_CA="$WORK/ca"
+    echo "ca:      $PSIBASE_CA (made for this run; PSIBASE_CA names another)"
+else
+    echo "ca:      $PSIBASE_CA"
+fi
+# (Looked at again whoever made it: a chain booted with no authority reaches for a default, and a driver hangs on it.)
+[ -s "$PSIBASE_CA/ca.pem" ] || { echo "RED: no certificate authority in $PSIBASE_CA (no ca.pem): the one for this run could not be made, see $WORK/logs/scratch-ca.log" >&2; exit 2; }
+export PSIBASE_CA
 echo "tools:   $TOOLS   node: $PSINODE_BIN"
 
 # clpsi, the vault's module and the modules `--dev` names: one build.
@@ -133,6 +182,8 @@ CLPSI="$TARGET/rust/release/clpsi"
 export CLPSI CLPSI_NODE="$TOOLS" CLPSI_DEV="$APPS/tokens" CLPSI_ECHO="$APPS/echo" CLPSI_APPS="$APPS" CLPSI_HOST="$HOST"
 # (exchange_test.py: the Exchange package of the tool set, and the exchange's modules of this build.)
 export EXCHANGE_PSI="$TOOLS/share/psibase/packages/Exchange.psi" EXCHANGE_DEV="$APPS/exchange"
+# (wallet_test.py: the landing page's screens, as it saw them.)
+export CLPSI_LANDING_SCREENS="$WORK/logs/landing-screens.txt"
 
 red=""
 summary=""

@@ -7,24 +7,41 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import test from "node:test";
 
-import { adminLoginStandIn } from "../e2e/admin-login-standin.mjs";
+import { VAULT_REFUSAL, adminLoginStandIn } from "../e2e/admin-login-standin.mjs";
 import {
     AdminLoginError,
     CANNOT_ENROLL,
+    DEVELOPMENT_VAULT,
+    LOCKED,
+    NOT_ASKED,
+    NOT_SEALED,
+    NO_PRF,
+    TOUCH_AGAIN,
+    WAITING,
     adminLogin,
+    boxFor,
     canEnroll,
     creationOptions,
     enrollFinishBody,
     fromBase64Url,
+    gateScreen,
+    lockedWords,
     parseEnrollBegin,
     parseSignInBegin,
     parseState,
+    parseVaultView,
+    prfOf,
     requestOptions,
     screenFor,
     signInFinishBody,
     toBase64Url,
+    vaultBanner,
+    vaultIsLocked,
+    vaultIsOpen,
+    vaultOutcome,
     wasCancelled,
 } from "../src/lib/admin-login.ts";
+import { PRF_INPUT, unlockSecret } from "../src/lib/vault-box.ts";
 
 const HOST = "x-admin.node.example:8080";
 const ORIGIN = `https://${HOST}`;
@@ -48,15 +65,25 @@ const browser = (node, origin = ORIGIN) => {
 };
 
 /** A passkey device: P-256, user verified, as a browser hands its answers to a page. */
-const device = (origin = ORIGIN) => {
+const device = (origin = ORIGIN, { prf, prfAtCreate } = {}) => {
     const made = [];
-    const seen = {};
+    /** `prompts`: how often the person was asked for the passkey. */
+    const seen = { prompts: 0 };
+    /** The PRF extension, if this device has it (`prf`: its own secret): HMAC-SHA256 of what it is asked to evaluate. */
+    const prfResults = (publicKey) => {
+        const first = publicKey.extensions?.prf?.eval?.first;
+        if (!prf || !first) return {};
+        const out = crypto.createHmac("sha256", prf).update(first).digest();
+        seen.prf = new Uint8Array(out);
+        return { prf: { results: { first: buffer(new Uint8Array(out)) } } };
+    };
     const clientData = (type, challenge) => new TextEncoder().encode(JSON.stringify({ type, challenge: toBase64Url(challenge), origin, crossOrigin: false }));
     const authData = (rpId) => new Uint8Array([...crypto.createHash("sha256").update(rpId).digest(), 0x05, 0, 0, 0, 1]);
     return {
         made,
         seen,
         create: async ({ publicKey }) => {
+            seen.prompts += 1;
             seen.create = publicKey;
             const pair = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
             const id = new Uint8Array(crypto.randomBytes(16));
@@ -70,9 +97,12 @@ const device = (origin = ORIGIN) => {
                     getPublicKey: () => buffer(spki),
                     getPublicKeyAlgorithm: () => -7,
                 },
+                // (An authenticator that evaluates PRF only at a sign-in says nothing of results here.)
+                getClientExtensionResults: () => (prfAtCreate ? prfResults(publicKey) : prf ? { prf: { enabled: true } } : {}),
             };
         },
         get: async ({ publicKey }) => {
+            seen.prompts += 1;
             seen.get = publicKey;
             const allowed = (publicKey.allowCredentials ??[]).map((c) => toBase64Url(c.id));
             const held = made.find((k) => allowed.includes(toBase64Url(k.id)));
@@ -80,7 +110,8 @@ const device = (origin = ORIGIN) => {
             const client = clientData("webauthn.get", publicKey.challenge);
             const auth = authData(publicKey.rpId);
             const signature = crypto.sign("sha256", Buffer.concat([auth, crypto.createHash("sha256").update(client).digest()]), held.key);
-            return { rawId: buffer(held.id), response: { clientDataJSON: buffer(client), authenticatorData: buffer(auth), signature: buffer(new Uint8Array(signature)) } };
+            const results = prfResults(publicKey);
+            return { rawId: buffer(held.id), response: { clientDataJSON: buffer(client), authenticatorData: buffer(auth), signature: buffer(new Uint8Array(signature)) }, getClientExtensionResults: () => results };
         },
     };
 };
@@ -301,4 +332,282 @@ test("what the node refuses is said in the node's words", async () => {
     await assert.rejects(guesser.enroll(PASSWORD, keys), (e) => e.status === 409);
     assert.equal(screenFor(await adminLogin(browser(adminLoginStandIn({ host: HOST, rootHost: "node.example" })).ask).state()), "not-armed");
     assert.equal(screenFor(await adminLogin(browser(adminLoginStandIn({ host: HOST, rootHost: "node.example", password: "short" })).ask).state()), "not-armed");
+});
+
+// ------------------------------------------------------------ the node's vault
+
+const hex = (bytes) => Buffer.from(bytes).toString("hex");
+
+/** Whether anything the page sent holds these bytes, in any form a page would write them. */
+const sentAnywhere = (sent, bytes) => {
+    const all = JSON.stringify(sent.map((r) => r.body));
+    return [hex(bytes), Buffer.from(bytes).toString("base64url"), Buffer.from(bytes).toString("base64")].some((form) => all.includes(form));
+};
+
+test("a sign-in asks the passkey for its secret for the node's vault", () => {
+    const get = requestOptions(parseSignInBegin({ challenge: "BAUG", rpId: "x-admin.node.example", credentialIds:["AQIDBA"], timeout: 120000, vault: { publicKey: "BA", nonce: "AQ" } }));
+    assert.deepEqual(Object.keys(get.extensions),["prf"]);
+    assert.deepEqual(Object.keys(get.extensions.prf),["eval"]);
+    assert.deepEqual(Object.keys(get.extensions.prf.eval),["first"]);
+    assert.equal(get.extensions.prf.eval.first, PRF_INPUT);
+    assert.equal(new TextDecoder().decode(get.extensions.prf.eval.first), "psibase node vault v1");
+    // Asked whether or not the node gave a challenge, and at every sign-in.
+    assert.equal(requestOptions(parseSignInBegin({ challenge: "BAUG", rpId: "x", credentialIds:[] })).extensions.prf.eval.first, PRF_INPUT);
+    // A new passkey is asked for it at its making already (one touch where the authenticator answers there).
+    const create = creationOptions(parseEnrollBegin({ challenge: "AQID", rpId: "x", user: { id: "YQ", name: "admin" }, pubKeyCredParams:[{ type: "public-key", alg: -7 }] }));
+    assert.deepEqual(Object.keys(create.extensions.prf),["eval"]);
+    assert.equal(create.extensions.prf.eval.first, PRF_INPUT);
+    assert.deepEqual(parseEnrollBegin({ challenge: "AQID", rpId: "x", user: { id: "YQ", name: "admin" }, pubKeyCredParams:[{ type: "public-key", alg: -7 }], vault: { publicKey: "BA", nonce: "AQ" } }).vault, { publicKey: "BA", nonce: "AQ" });
+
+    // The vault's challenge is read from the answer to `begin`, or is not there.
+    assert.deepEqual(parseSignInBegin({ challenge: "BAUG", rpId: "x", credentialIds:[], vault: { publicKey: "BA", nonce: "AQ" } }).vault, { publicKey: "BA", nonce: "AQ" });
+    for (const none of[undefined, null, {}, { publicKey: "BA" }, { publicKey: 1, nonce: "AQ" }, "BA"]) assert.equal(parseSignInBegin({ challenge: "BAUG", rpId: "x", credentialIds:[], vault: none }).vault, undefined);
+});
+
+test("the passkey's secret at this sign-in, or none", () => {
+    const used = (results) => ({ rawId: new ArrayBuffer(4), response: {}, getClientExtensionResults: () => results });
+    const secret = new Uint8Array(32).fill(7);
+    assert.deepEqual(prfOf(used({ prf: { results: { first: secret.buffer } } })), secret);
+    assert.deepEqual(prfOf(used({ prf: { results: { first: secret } } })), secret);
+    // A view's own bytes, and a copy: wiping it does not reach into the browser's.
+    const copy = prfOf(used({ prf: { results: { first: new Uint8Array([9, ...secret, 9]).subarray(1, 33) } } }));
+    assert.deepEqual(copy, secret);
+    // What a passkey said when it was made (`enabled`) is not an answer; nor is a wrong length.
+    for (const none of[{}, { prf: {} }, { prf: { enabled: true } }, { prf: { results: {} } }, { prf: { results: { first: new Uint8Array(31).buffer } } }]) assert.equal(prfOf(used(none)), undefined);
+    assert.equal(prfOf({ rawId: new ArrayBuffer(4), response: {} }), undefined);
+
+    assert.deepEqual(signInFinishBody("c", { rawId: new Uint8Array([1]).buffer, response: { clientDataJSON: new Uint8Array([5]).buffer, authenticatorData: new Uint8Array([6]).buffer, signature: new Uint8Array([7]).buffer } }, new Uint8Array([1, 2, 3, 4])), { challenge: "c", credentialId: "AQ", clientDataJSON: "BQ", authenticatorData: "Bg", signature: "Bw", box: "AQIDBA" });
+});
+
+test("what the vault said, in words for the admin", () => {
+    assert.deepEqual(vaultOutcome({ signedIn: true, vault: "made" }), { answer: "made" });
+    assert.deepEqual(vaultOutcome({ signedIn: true, vault: "unlocked" }), { answer: "unlocked" });
+    assert.deepEqual(vaultOutcome({ signedIn: true, vault: "waiting" }), { answer: "waiting", words: WAITING });
+    assert.deepEqual(vaultOutcome({ signedIn: true, vault: "no-prf" }), { answer: "no-prf", words: NO_PRF });
+    // The vault's refusal, in its own words.
+    assert.deepEqual(vaultOutcome({ signedIn: true, vault: VAULT_REFUSAL }), { answer: "refused", words: "This passkey cannot unlock the node's vault." });
+    assert.deepEqual(vaultOutcome({ vault: "too many wrong tries; wait 4 seconds" }), { answer: "refused", words: "Too many wrong tries; wait 4 seconds." });
+    // A node that says nothing of a vault.
+    for (const none of[undefined, null, {}, { signedIn: true }, { vault: "" }, { vault: 1 }]) assert.equal(vaultOutcome(none), undefined);
+    assert.equal(vaultIsLocked(undefined), false);
+    assert.equal(vaultIsLocked({ answer: "made" }), false);
+    assert.equal(vaultIsLocked({ answer: "unlocked" }), false);
+    for (const answer of["waiting", "no-prf", "refused", "not-asked"]) assert.equal(vaultIsLocked({ answer }), true);
+});
+
+test("the box is made and the secrets are wiped, whatever happens", async () => {
+    const node = crypto.createECDH("prime256v1");
+    node.generateKeys();
+    const challenge = { publicKey: toBase64Url(node.getPublicKey()), nonce: toBase64Url(crypto.randomBytes(32)) };
+    const prf = new Uint8Array(32).fill(3);
+    const { box, failed } = await boxFor(prf, challenge);
+    assert.equal(failed, undefined);
+    assert.equal(box.length, 125);
+    assert.deepEqual([...prf], new Array(32).fill(0), "the passkey's answer was not wiped");
+    // No secret, or no challenge: no box, and the secret is wiped all the same.
+    assert.deepEqual(await boxFor(undefined, challenge), {});
+    const unused = new Uint8Array(32).fill(3);
+    assert.deepEqual(await boxFor(unused, undefined), {});
+    assert.deepEqual([...unused], new Array(32).fill(0));
+    // A challenge that is not one: said as a failure, with nothing of the secret in it.
+    for (const bad of[{ publicKey: "BAUG", nonce: challenge.nonce }, { publicKey: challenge.publicKey, nonce: "AQ" }, { publicKey: "not base64url!", nonce: challenge.nonce }]) {
+        const again = new Uint8Array(32).fill(3);
+        assert.deepEqual(await boxFor(again, bad), { failed: true });
+        assert.deepEqual([...again], new Array(32).fill(0));
+    }
+});
+
+test("the sign-in unlocks the node's vault: made, unlocked, and what is sent", async () => {
+    const node = adminLoginStandIn({ host: HOST, rootHost: "node.example", password: PASSWORD });
+    const b = browser(node);
+    const keys = device(ORIGIN, { prf: crypto.randomBytes(32) });
+    const client = adminLogin(b.ask);
+
+    // Enrolment with a passkey that gives its secret only at a sign-in: made, then used once more as its first
+    // sign-in. Two prompts, and the screen is told before the second. (Fault: a second prompt nobody explained.)
+    const told = [];
+    const enrolled = await client.enroll(PASSWORD, keys, () => told.push(keys.seen.prompts));
+    assert.deepEqual(enrolled, { answer: "made" });
+    assert.deepEqual(b.sent.map((r) => r.path),["/admin-login/enroll/begin", "/admin-login/enroll/finish", "/admin-login/begin", "/admin-login/finish"]);
+    assert.equal(keys.seen.prompts, 2);
+    assert.deepEqual(told,[1], "the second touch was not announced before its prompt, once");
+    assert.equal(TOUCH_AGAIN, "Touch once more: this passkey gives the node's unlock secret only on sign-in.");
+    assert.equal(keys.seen.create.extensions.prf.eval.first, PRF_INPUT);
+    assert.equal(keys.seen.get.extensions.prf.eval.first, PRF_INPUT);
+    // The enrolment's finish carries no box: an enrolment unlocks nothing.
+    assert.equal("box" in b.sent[1].body, false);
+    const finish = b.sent[3].body;
+    assert.deepEqual(Object.keys(finish).sort(),["authenticatorData", "box", "challenge", "clientDataJSON", "credentialId", "signature"]);
+    assert.match(finish.box, B64URL);
+    assert.equal(fromBase64Url(finish.box).length, 125);
+    assert.deepEqual(node.state.vaultAnswers,["made"]);
+
+    // Neither the passkey's answer nor the unlock secret goes anywhere.
+    const prf = new Uint8Array(keys.seen.prf);
+    const secret = await unlockSecret(new Uint8Array(prf));
+    assert.equal(sentAnywhere(b.sent, prf), false);
+    assert.equal(sentAnywhere(b.sent, secret), false);
+
+    await client.signOut();
+    assert.deepEqual(await client.signIn(keys), { answer: "unlocked" });
+    // A new box each time.
+    assert.notEqual(b.sent.at(-1).body.box, finish.box);
+    assert.equal((await client.state())?.signedIn, true);
+
+    // Another passkey's secret for the same credential: the vault's sentence, and signed in all the same.
+    const other = device(ORIGIN, { prf: crypto.randomBytes(32) });
+    other.made.push(keys.made[0]);
+    await client.signOut();
+    assert.deepEqual(await client.signIn(other), { answer: "refused", words: "This passkey cannot unlock the node's vault." });
+    assert.equal((await client.state())?.signedIn, true);
+
+    // The vault only records the passkey.
+    node.state.vaultWaiting = true;
+    assert.deepEqual(await client.signIn(keys), { answer: "waiting", words: WAITING });
+    node.state.vaultWaiting = false;
+
+    // The node's vault gave no challenge: no box is sent, and the node's words are shown.
+    node.state.vaultSilent = true;
+    const outcome = await client.signIn(keys);
+    assert.equal("box" in b.sent.at(-1).body, false);
+    assert.deepEqual(outcome, { answer: "refused", words: "The node's vault gave no challenge for this sign-in." });
+});
+
+test("a passkey that gives no secret signs in, and is told it cannot unlock", async () => {
+    const node = adminLoginStandIn({ host: HOST, rootHost: "node.example", password: PASSWORD });
+    const b = browser(node);
+    const keys = device();
+    const client = adminLogin(b.ask);
+    // Enrolment is not failed by it; the words are.
+    assert.deepEqual(await client.enroll(PASSWORD, keys), { answer: "no-prf", words: NO_PRF });
+    assert.equal((await client.state())?.signedIn, true);
+    assert.equal("box" in b.sent[3].body, false);
+    await client.signOut();
+    assert.deepEqual(await client.signIn(keys), { answer: "no-prf", words: NO_PRF });
+    assert.equal((await client.state())?.signedIn, true);
+    assert.deepEqual(node.state.vaultAnswers,["no-prf", "no-prf"]);
+});
+
+test("the page cannot seal: said as that, not as a passkey without a secret", async () => {
+    const node = adminLoginStandIn({ host: HOST, rootHost: "node.example", password: PASSWORD });
+    const b = browser(node);
+    const keys = device(ORIGIN, { prf: crypto.randomBytes(32) });
+    // A node whose challenge key is no point of the curve.
+    const ask = async (path, init) => {
+        const reply = await b.ask(path, init);
+        if (path !== "/admin-login/begin") return reply;
+        const body = await reply.json();
+        return new Response(JSON.stringify({ ...body, vault: { ...body.vault, publicKey: toBase64Url(new Uint8Array(65).fill(4)) } }), { status: 200 });
+    };
+    const client = adminLogin(ask);
+    assert.deepEqual(await client.enroll(PASSWORD, keys), { answer: "refused", words: NOT_SEALED });
+    assert.equal("box" in b.sent.at(-1).body, false);
+    assert.equal(NOT_SEALED.includes(hex(keys.seen.prf)), false);
+});
+
+test("an enrolment whose first sign-in is closed stands, and says the keys are locked", async () => {
+    const node = adminLoginStandIn({ host: HOST, rootHost: "node.example", password: PASSWORD });
+    const b = browser(node);
+    const keys = device(ORIGIN, { prf: crypto.randomBytes(32) });
+    const closing = { create: keys.create, get: async () => Promise.reject(Object.assign(new Error("The operation was not allowed."), { name: "NotAllowedError" })) };
+    const client = adminLogin(b.ask);
+    assert.deepEqual(await client.enroll(PASSWORD, closing), { answer: "not-asked", words: NOT_ASKED });
+    const state = await client.state();
+    assert.deepEqual([state?.enrolled, state?.signedIn],[true, true]);
+    assert.deepEqual(node.state.vaultAnswers,[]);
+    // The next sign-in makes the vault.
+    assert.deepEqual(await client.signIn(keys), { answer: "made" });
+});
+
+test("a vault unlocked from the node's development secret is said so, on the banner", async () => {
+    // `development` is the vault's own word, passed on by x-admin; absent is false.
+    assert.deepEqual(parseVaultView({ state: "unlocked", development: true, admins:[], keys:[], secrets:[] }), { state: "unlocked", development: true });
+    assert.deepEqual(parseVaultView({ state: "unlocked", development: false }), { state: "unlocked", development: false });
+    assert.deepEqual(parseVaultView({ state: "locked", admins:[] }), { state: "locked", development: false });
+    assert.deepEqual(parseVaultView({ state: "unlocked", development: "true" }), { state: "unlocked", development: false });
+    for (const not of[undefined, null, "<!doctype html>",[], {}, { development: true }]) assert.equal(parseVaultView(not), undefined);
+
+    assert.equal(DEVELOPMENT_VAULT, "Development vault secret in use.");
+    assert.deepEqual(vaultBanner({ state: "unlocked", development: true }), { title: "Development vault", words: DEVELOPMENT_VAULT });
+    for (const none of[{ state: "unlocked", development: false }, { state: "locked", development: false }, "absent", undefined]) assert.equal(vaultBanner(none), undefined);
+
+    // Asked of the page's own host. A node without the route has no vault; a refusal, or no answer that is one, is not known.
+    const sent = [];
+    const answering = (status, body) => adminLogin(async (path, init) => (sent.push({ path, init }), new Response(JSON.stringify(body), { status })));
+    assert.deepEqual(await answering(200, { state: "unlocked", development: true, thisCredential: null }).vault(), { state: "unlocked", development: true });
+    assert.deepEqual([sent[0].path, sent[0].init.credentials, sent[0].init.cache],["/vault", "same-origin", "no-store"]);
+    assert.equal(await answering(404, { error: "No such route" }).vault(), "absent");
+    assert.equal(await answering(401, {}).vault(), undefined);
+    assert.equal(await answering(503, { error: "the node has no vault yet" }).vault(), undefined);
+    assert.equal(await answering(200,["not", "a", "view"]).vault(), undefined);
+});
+
+test("no screen but the sign-in's until the vault is unlocked", () => {
+    const state = (o) => parseState({ enrolled: true, armed: false, signedIn: true, authorized: true, rpId: "x-admin.node.example", rootHost: "node.example", ...o });
+    const vault = (word, development = false) => ({ state: word, development });
+    // Signed in by passkey: the admin pages only while the vault is unlocked.
+    assert.equal(gateScreen(state({}), vault("unlocked")), "admin");
+    for (const closed of[vault("locked"), vault("none"), vault("anything else")]) assert.equal(gateScreen(state({}), closed), "sign-in");
+    // Not known yet (not read, or the node did not say): not open. (The fault: showing the pages while the answer is on its way.)
+    assert.equal(gateScreen(state({}), undefined), "sign-in");
+    // The development secret unlocked it: that counts, whatever else the view says.
+    assert.equal(gateScreen(state({}), vault("unlocked", true)), "admin");
+    assert.equal(gateScreen(state({}), vault("locked", true)), "admin");
+    assert.equal(vaultIsOpen(vault("none", true)), true);
+    // A node that has no vault at all (no such route): the sign-in's own rule, as before.
+    assert.equal(gateScreen(state({}), "absent"), "admin");
+    // Whoever the sign-in's rule does not let in is not let in by an open vault.
+    for (const open of[vault("unlocked"), vault("unlocked", true), "absent"]) {
+        assert.equal(gateScreen(state({ signedIn: false, authorized: false }), open), "sign-in");
+        assert.equal(gateScreen(state({ signedIn: false, authorized: true }), open), "sign-in");
+        assert.equal(gateScreen(state({ enrolled: false, armed: true, signedIn: false }), open), "enroll");
+        assert.equal(gateScreen(state({ enrolled: false, signedIn: false, authorized: false }), open), "not-armed");
+    }
+    // An admin by other means (a chain account, the node's own machine) on a node with no passkey: the pages only while the vault is open.
+    const otherwise = state({ enrolled: false, signedIn: false, authorized: true });
+    assert.equal(gateScreen(otherwise, vault("unlocked")), "admin");
+    assert.equal(gateScreen(otherwise, vault("unlocked", true)), "admin");
+    assert.equal(gateScreen(otherwise, "absent"), "admin");
+    for (const closed of[vault("locked"), vault("none"), undefined]) assert.equal(gateScreen(otherwise, closed), "not-armed");
+    assert.equal(gateScreen(state({ enrolled: false, armed: true, signedIn: false, authorized: true }), vault("none")), "enroll");
+    // A node without the sign-in's routes is as it was.
+    assert.equal(gateScreen(undefined, undefined), "open");
+
+    // The one sentence of the sign-in screen for a session that is signed in and not let in.
+    assert.equal(WAITING, "This passkey is waiting for another admin to approve it before it can unlock this node.");
+    assert.equal(NO_PRF, "This passkey cannot unlock the node's keys. Use another passkey.");
+    assert.equal(lockedWords(state({}), { answer: "waiting", words: WAITING }), WAITING);
+    assert.equal(lockedWords(state({}), { answer: "no-prf", words: NO_PRF }), NO_PRF);
+    assert.equal(lockedWords(state({}), { answer: "refused", words: "This passkey cannot unlock the node's vault." }), "This passkey cannot unlock the node's vault.");
+    // Signed in before (a reload, a restart of the node, a lock): the node is locked.
+    assert.equal(lockedWords(state({}), undefined), LOCKED);
+    assert.equal(lockedWords(state({}), { answer: "unlocked" }), LOCKED);
+    // Not signed in: nothing to say of the vault.
+    assert.equal(lockedWords(state({ signedIn: false }), { answer: "waiting", words: WAITING }), undefined);
+    assert.equal(lockedWords(undefined, undefined), undefined);
+});
+
+test("a passkey that gives its secret when it is made: one prompt, and the vault is unlocked with the enrolment", async () => {
+    const node = adminLoginStandIn({ host: HOST, rootHost: "node.example", password: PASSWORD });
+    const b = browser(node);
+    const keys = device(ORIGIN, { prf: crypto.randomBytes(32), prfAtCreate: true });
+    const client = adminLogin(b.ask);
+    let told = 0;
+    // (Fault: get() called although create() gave the secret.)
+    assert.deepEqual(await client.enroll(PASSWORD, keys, () => (told += 1)), { answer: "made" });
+    assert.equal(keys.seen.prompts, 1);
+    assert.equal(keys.seen.get, undefined);
+    assert.equal(told, 0);
+    assert.deepEqual(b.sent.map((r) => r.path),["/admin-login/enroll/begin", "/admin-login/enroll/finish"]);
+    const finish = b.sent[1].body;
+    assert.deepEqual(Object.keys(finish).sort(),["algorithm", "authenticatorData", "box", "challenge", "clientDataJSON", "credentialId", "publicKey"]);
+    assert.equal(fromBase64Url(finish.box).length, 125);
+    assert.deepEqual(node.state.vaultAnswers,["made"]);
+    assert.equal((await client.state())?.signedIn, true);
+    assert.equal(sentAnywhere(b.sent, keys.seen.prf), false);
+    assert.equal(sentAnywhere(b.sent, await unlockSecret(new Uint8Array(keys.seen.prf))), false);
+    // Its sign-in afterwards presents the same secret.
+    await client.signOut();
+    assert.deepEqual(await client.signIn(keys), { answer: "unlocked" });
+    assert.equal(keys.seen.prompts, 2);
 });

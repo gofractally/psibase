@@ -14,6 +14,8 @@
 #include <services/local/XAdmin.hpp>
 #include <services/local/XDb.hpp>
 #include <services/local/XHttp.hpp>
+#include <services/local/NodeVault.hpp>
+#include <services/local/VaultSign.hpp>
 #include <services/local/XKeys.hpp>
 #include <services/local/XTimer.hpp>
 #include <services/system/Accounts.hpp>
@@ -47,6 +49,12 @@ namespace
    // transaction at once; one that waited longer is refused as expired and
    // does nothing.
    constexpr auto partnerSeconds = static_cast<std::uint32_t>(hashSignAhead.count());
+   // What a visitor is told where sign-up needs a key or a secret of the
+   // node's vault and the vault is locked (a node that restarted, until its
+   // administrator signs in) or not made
+   constexpr auto lockedText =
+       "Sign-up is not available right now: this node is waiting for its administrator to sign "
+       "in.";
    constexpr auto          devProvider     = "dev";
    constexpr auto          devProviderLabel = "Development sign-in (no identity check)";
    // How many development sign-ups are looked through for the one an account
@@ -245,19 +253,41 @@ namespace
 
    bool usable(const SignupProvider& p)
    {
-      return p.client_id && p.client_secret && p.authorize_url && p.token_url && p.user_url &&
-             p.id_field && p.handle_field && p.scope;
+      return p.client_id && p.authorize_url && p.token_url && p.user_url && p.id_field &&
+             p.handle_field && p.scope;
    }
 
-   std::optional<SignupProvider> findProvider(const SignupConfig& config, std::string_view name)
+   // A PROVIDER'S CLIENT SECRET IS IN THE NODE'S VAULT, under this
+   // service's name for the provider (`x-signup.<provider's name>`): an
+   // administrator sets it at the admin page, with a touch of the passkey
+   // (rust/node/psinode/VAULT.md). It is in no configuration, file or
+   // variable, and it is read when it is used. Where the vault is locked
+   // or holds none, the provider is not offered: nothing stands in.
+   std::optional<std::string> providerSecret(std::string_view name, std::string& why)
+   {
+      return NodeVault::secret(name, why);
+   }
+
+   // A provider that can be used now: its settings, and its secret
+   struct ReadyProvider : SignupProvider
+   {
+      std::string secret;
+   };
+
+   std::optional<ReadyProvider> findProvider(const SignupConfig& config, std::string_view name)
    {
       for (const auto& p : config.providers)
       {
          if (p.name == name)
          {
             auto full = withDefaults(p);
-            if (usable(full))
-               return full;
+            if (!usable(full))
+               return std::nullopt;
+            std::string why;
+            auto        secret = providerSecret(full.name, why);
+            if (!secret)
+               return std::nullopt;
+            return ReadyProvider{std::move(full), std::move(*secret)};
          }
       }
       return std::nullopt;
@@ -545,51 +575,38 @@ namespace
 
    // ------------------------------------------------- the inviting account
 
-   // The key this node signs as the inviting account with: made by x-keys
-   // on first use, and kept there. (It is to come from the node's vault,
-   // unlocked by the administrator's passkey, once there is one: see
-   // submitAsInviter.)
-   SubjectPublicKeyInfo inviterKey()
+   // THE KEY THIS NODE SIGNS AS THE INVITING ACCOUNT WITH IS IN THE NODE'S
+   // VAULT (`x-signup.inviter`; rust/node/psinode/VAULT.md, section 7). This
+   // service holds no key and no file of one: it asks the vault for the
+   // public half and for signatures. A vault that is locked (a node that
+   // restarted, until its administrator signs in) or not made gives
+   // neither, and sign-up is not available then: nothing stands in.
+   constexpr std::string_view inviterKeyName = "inviter";
+
+   // Why the vault gives no key, in words for a person
+   std::string vaultWords(const std::string& why)
    {
-      std::optional<InviterKeyRow> row;
-      PSIBASE_SUBJECTIVE_TX
-      {
-         row = XSignup{}.open<InviterKeyTable>().get({});
-      }
-      if (row)
-         return row->key;
-      auto key = to<XKeys>().newKey();
-      PSIBASE_SUBJECTIVE_TX
-      {
-         auto table = XSignup{}.open<InviterKeyTable>();
-         // Another request may have created one in the meantime.
-         if (auto existing = table.get({}))
-            row = existing;
-         else
-            table.put(InviterKeyRow{key});
-      }
-      if (row)
-      {
-         to<XKeys>().deleteKey(key);
-         return row->key;
-      }
-      return key;
+      return "This node's keys are locked until its administrator signs in (" + why + ").";
+   }
+
+   std::optional<SubjectPublicKeyInfo> inviterKey(std::string& why)
+   {
+      auto der = NodeVault::spki(inviterKeyName, why);
+      if (!der)
+         return {};
+      return SubjectPublicKeyInfo{{der->begin(), der->end()}};
    }
 
    // Whether the inviting account exists on chain with this node's key.
    bool inviterReady(const SignupConfig& config)
    {
-      std::optional<InviterKeyRow> row;
-      PSIBASE_SUBJECTIVE_TX
-      {
-         row = XSignup{}.open<InviterKeyTable>().get({});
-      }
-      if (!row)
+      std::string why;
+      auto        key = inviterKey(why);
+      if (!key)
          return false;
-      // It signs with the key x-keys holds for it: either of its keys.
+      // It signs with the key the vault holds for it: either of its keys.
       auto record = recordOf(config.inviter);
-      return record && (record->active.key.data == row->key.data ||
-                        record->owner.key.data == row->key.data);
+      return record && (record->active.key.data == key->data || record->owner.key.data == key->data);
    }
 
    // ----------------------------------------------------- recovery grants
@@ -767,7 +784,9 @@ namespace
 
    struct Status
    {
-      bool                      open = false;
+      bool open = false;
+      // While it is not open for a reason a visitor can be told: the reason
+      std::string               why;
       std::vector<ProviderInfo> providers;
       std::string               guest;
       // The recovery grant this guest holds, if any
@@ -783,6 +802,7 @@ namespace
       std::string unit;
       PSIO_REFLECT(Status,
                    open,
+                   attr(why, utf8),
                    providers,
                    attr(guest, utf8),
                    recovery,
@@ -801,16 +821,16 @@ namespace
       {
          auto offered = offeredNow(config);
          status.open  = config.open && offered.can && inviterReady(config);
+         if (config.open && !status.open && !NodeVault::unlocked())
+            status.why = lockedText;
          status.gift  = offered.gift;
          status.fuel  = offered.fuel;
          status.unit  = offered.unit;
       }
+      // A provider is offered while its secret can be read (see providerSecret)
       for (const auto& p : config.providers)
-      {
-         auto full = withDefaults(p);
-         if (usable(full))
-            status.providers.push_back({full.name, *full.label});
-      }
+         if (auto ready = findProvider(config, p.name))
+            status.providers.push_back({ready->name, *ready->label});
       if (config.dev_provider)
          status.providers.push_back({devProvider, devProviderLabel});
       if (!session.guest.empty())
@@ -885,7 +905,7 @@ namespace
 
    // Asks the provider for the token its authorization code stands for, and
    // returns the socket of that request.
-   std::int32_t requestToken(const SignupProvider& provider, const SignupAuthRequest& started)
+   std::int32_t requestToken(const ReadyProvider& provider, const SignupAuthRequest& started)
    {
       std::string             form;
       std::vector<HttpHeader> headers{{"Accept", "application/json"},
@@ -896,14 +916,14 @@ namespace
                             {"code", *started.code},
                             {"redirect_uri", started.redirect_uri},
                             {"code_verifier", started.code_verifier}});
-         auto credentials = *provider.client_id + ":" + *provider.client_secret;
+         auto credentials = *provider.client_id + ":" + provider.secret;
          headers.push_back({"Authorization", "Basic " + toBase64(credentials)});
       }
       else
       {
          form = formEncode({{"grant_type", "authorization_code"},
                             {"client_id", *provider.client_id},
-                            {"client_secret", *provider.client_secret},
+                            {"client_secret", provider.secret},
                             {"code", *started.code},
                             {"redirect_uri", started.redirect_uri},
                             {"code_verifier", started.code_verifier}});
@@ -1645,14 +1665,16 @@ namespace
       return actions;
    }
 
-   // Signs as the inviting account and hands the transaction to the node,
-   // as it takes a pushed one.
-   //
-   // THE KEY IS TO COME FROM THE NODE'S VAULT: until that exists it is the
-   // key x-keys holds for this service (inviterKey), on this node's disk.
-   void submitAsInviter(std::vector<Action> actions)
+   // Signs as the inviting account, with its key in the node's vault, and
+   // hands the transaction to the node, as it takes a pushed one. False,
+   // with the vault's reason, where the vault signs nothing (locked).
+   bool submitAsInviter(std::vector<Action> actions, std::string& why)
    {
-      to<RTransact>().submit(to<XKeys>().signTxFor(std::move(actions), inviteSeconds));
+      auto trx = VaultSign::transaction(inviterKeyName, std::move(actions), inviteSeconds, why);
+      if (!trx)
+         return false;
+      to<RTransact>().submit(std::move(*trx));
+      return true;
    }
 
    // WHAT BECOMES OF THE INVITES THIS NODE MADE. A few of those whose time
@@ -1729,8 +1751,12 @@ namespace
          for (const auto& row : later)
             table.put(row);
       }
+      // (Where the vault signs nothing now, the invites looked at are
+      // looked at again by nobody: what they held stays with the invite
+      // service, which the inviting account can take back at any time.)
+      std::string why;
       if (!actions.empty())
-         submitAsInviter(std::move(actions));
+         submitAsInviter(std::move(actions), why);
    }
 
    // An answer of /invite
@@ -1751,6 +1777,11 @@ namespace
    constexpr auto notConfirmed =
        "The network did not confirm your invitation in time. Try again in a moment.";
    constexpr auto closedText = "This network isn't inviting new accounts right now.";
+   // What is closed because the node's vault is locked says so
+   std::string_view closedWords()
+   {
+      return NodeVault::unlocked() ? std::string_view{closedText} : std::string_view{lockedText};
+   }
 
    // What a code is answered with: its status and its usual words
    struct Refusal
@@ -1780,7 +1811,7 @@ namespace
       else if (code == "has-account")
          usual(HttpStatus::conflict, "That sign-in has an account already.");
       else if (code == "closed")
-         usual(HttpStatus::serviceUnavailable, closedText);
+         usual(HttpStatus::serviceUnavailable, closedWords());
       else if (code == "limit-day")
          usual(HttpStatus::tooManyRequests,
                "This network has given out all the invitations it gives in a day. Come back "
@@ -2066,8 +2097,12 @@ namespace
          fingerprint.push_back(
              static_cast<std::uint8_t>(digit(body.fingerprint[i]) * 16 + digit(body.fingerprint[i + 1])));
       }
+      // (A vault locked since the check above signs nothing: the request
+      // then waits out its time and is told the invite was not made.)
+      std::string unsigned_;
       submitAsInviter(
-          inviteActions(config.inviter, *terms, id, fingerprint, body.sealed, replaced, refund));
+          inviteActions(config.inviter, *terms, id, fingerprint, body.sealed, replaced, refund),
+          unsigned_);
       // And what there is to do about the invites made before.
       sweep(config);
       return InviteOutcome{.hold = true};
@@ -2426,6 +2461,8 @@ namespace
       auto config = readConfig();
       if (!chainIsBooted() || !config.open)
          return ownError(HttpStatus::forbidden, closedText);
+      if (!NodeVault::unlocked())
+         return ownError(HttpStatus::serviceUnavailable, lockedText);
       // WHERE THE VISITOR WAS GOING is taken here, at the start, and nowhere
       // later, without its fragment. One that has not the shape is dropped, and nothing is said:
       // the sign-up is not the worse for a link somebody wrote badly.
@@ -2974,14 +3011,19 @@ namespace
          act.rawData = psio::to_pssz(std::tuple{body.account, *owner, *active});
       }
 
+      // Signed before the grant is spent: a vault that signs nothing now
+      // leaves the grant for when it does.
+      std::string why;
+      auto        trx = VaultSign::transaction(inviterKeyName, std::vector<Action>{std::move(act)},
+                                               partnerSeconds, why);
+      if (!trx)
+         return fail(req, HttpStatus::serviceUnavailable, vaultWords(why));
       // One transaction per grant.
       PSIBASE_SUBJECTIVE_TX
       {
          XSignup{}.open<SignupRecoveryGrantTable>().erase(session.guest);
       }
-      // (The key is to come from the node's vault: see submitAsInviter.)
-      auto trx = to<XKeys>().signTxFor(std::vector<Action>{std::move(act)}, partnerSeconds);
-      return json(req, TransactionReply{psio::to_pssz(trx), partnerSeconds});
+      return json(req, TransactionReply{psio::to_pssz(*trx), partnerSeconds});
    }
 
    // --------------------------------------------------------------- admin
@@ -2989,8 +3031,21 @@ namespace
    struct InviterInfo
    {
       AccountNumber account;
-      std::string   key;
-      bool          ready = false;
+      // The public key this node signs as the account with: its key
+      // `x-signup.inviter` in the node's vault. Empty while the vault gives
+      // none; `unavailable` then says why, in words.
+      std::string                key;
+      std::optional<std::string> unavailable;
+      // Whether the account exists on chain, and the active key it has
+      // there (left out for an account that is not on auth-sig)
+      bool                       exists = false;
+      std::optional<std::string> account_key;
+      // The token the network bills in and its precision, where it has one:
+      // what the account is given fuel and a balance in
+      std::optional<std::uint32_t> token;
+      std::optional<std::uint8_t>  precision;
+      // The account exists and its key is this node's
+      bool ready = false;
       // Invites made in the current 24 hours, and in all
       std::uint32_t made_today = 0;
       std::uint64_t made_total = 0;
@@ -3020,6 +3075,11 @@ namespace
       PSIO_REFLECT(InviterInfo,
                    account,
                    attr(key, utf8),
+                   attr(unavailable, utf8),
+                   exists,
+                   attr(account_key, utf8),
+                   token,
+                   precision,
                    ready,
                    made_today,
                    made_total,
@@ -3033,14 +3093,25 @@ namespace
    };
 
    // What a service tells the inviting account about itself, asked AS the
-   // account: this node holds its key (x-keys), and whoever may sign as an
-   // account may ask as it. No service is made to tell anybody else.
+   // account: this node holds its key (in the node's vault), and whoever
+   // may sign as an account may ask as it. x-keys makes the call, for a
+   // signature of the question by that key. No service is made to tell
+   // anybody else. Only where inviterReady: the vault is unlocked then.
    template <typename R>
    R askAsInviter(AccountNumber inviter, AccountNumber service, std::string_view method,
                   std::vector<char> args)
    {
+      auto        action = actionAs(inviter, service, method, std::move(args));
+      std::string why;
+      auto        claim  = VaultSign::claim(inviterKeyName, why);
+      check(claim.has_value(), why);
+      auto digest = XKeys::askDigest(action);
+      auto proof  = NodeVault::sign(
+          inviterKeyName,
+          std::span<const char>{reinterpret_cast<const char*>(digest.data()), digest.size()}, why);
+      check(proof.has_value(), why);
       return psio::from_pssz<R>(
-          to<XKeys>().askAs(actionAs(inviter, service, method, std::move(args))));
+          to<XKeys>().askAs(std::move(action), std::move(*claim), std::move(*proof)));
    }
 
    // The account the invite `id` made: the null account if it made none,
@@ -3138,10 +3209,30 @@ namespace
       return config;
    }
 
+   // GET /secrets: for each provider of the configuration, the name its
+   // client secret has in the node's vault and whether it can be read now,
+   // which is all that is ever said of one. A secret is set and removed at
+   // the admin page's Service secrets (x-admin's /vault/set-secret, with a
+   // touch of the passkey), under `label`; this service only reads it.
+   struct ProviderSecretState
+   {
+      std::string name;
+      std::string label;
+      bool        secret_set = false;
+      PSIO_REFLECT(ProviderSecretState, attr(name, utf8), attr(label, utf8), secret_set)
+   };
+   struct SecretsView
+   {
+      std::vector<ProviderSecretState> secrets;
+      bool                             vault_unlocked = false;
+      PSIO_REFLECT(SecretsView, secrets, vault_unlocked)
+   };
+
    std::optional<HttpReply> serveAdmin(const HttpRequest& req, std::optional<std::int32_t> socket)
    {
       auto target = req.path();
-      if (target != "/config" && target != "/inviter" && target != "/inviter/accept")
+      if (target != "/config" && target != "/secrets" && target != "/inviter" &&
+          target != "/inviter/accept")
          return std::nullopt;
       // Before the check: see adminPreflight
       if (req.method == "OPTIONS")
@@ -3173,11 +3264,31 @@ namespace
          auto        terms = termsNow(config, why);
          if (!terms)
             return refused(why);
-         submitAsInviter({actionAs(config.inviter, Tokens::service, "accept",
-                                   psio::to_pssz(std::tuple{terms->token})),
-                          actionAs(config.inviter, Tokens::service, "setState",
-                                   psio::to_pssz(std::tuple{terms->token, std::uint8_t{Tokens::State::accept}}))});
+         if (!submitAsInviter(
+                 {actionAs(config.inviter, Tokens::service, "accept",
+                           psio::to_pssz(std::tuple{terms->token})),
+                  actionAs(config.inviter, Tokens::service, "setState",
+                           psio::to_pssz(std::tuple{terms->token,
+                                                    std::uint8_t{Tokens::State::accept}}))},
+                 why))
+            return refused(vaultWords(why));
          return HttpReply{.headers = std::move(headers)};
+      }
+
+      if (target == "/secrets")
+      {
+         if (req.method != "GET")
+            return HttpReply::methodNotAllowed(req);
+         SecretsView view{.vault_unlocked = NodeVault::unlocked()};
+         for (const auto& p : readConfig().providers)
+         {
+            std::string why;
+            view.secrets.push_back({p.name, XSignup::service.str() + "." + p.name,
+                                    providerSecret(p.name, why).has_value()});
+         }
+         HttpReply reply{.contentType = "application/json", .headers = std::move(headers)};
+         psio::to_ijson(view, reply.body);
+         return reply;
       }
 
       if (target == "/inviter")
@@ -3185,10 +3296,25 @@ namespace
          if (req.method != "GET")
             return HttpReply::methodNotAllowed(req);
          auto        config = readConfig();
-         auto        key    = inviterKey();
+         std::string keyWhy;
+         auto        key = inviterKey(keyWhy);
          InviterInfo info{.account = config.inviter,
-                          .key     = AuthSig::SubjectPublicKeyInfoText::text(key),
+                          .key     = key ? AuthSig::SubjectPublicKeyInfoText::text(*key) : "",
                           .ready   = chainIsBooted() && inviterReady(config)};
+         if (!key)
+            info.unavailable = vaultWords(keyWhy);
+         if (chainIsBooted())
+         {
+            info.exists = to<Accounts>().getAccount(config.inviter).has_value();
+            if (auto record = recordOf(config.inviter))
+               info.account_key = AuthSig::SubjectPublicKeyInfoText::text(record->active.key);
+            std::string noTerms;
+            if (auto terms = termsNow(config, noTerms))
+            {
+               info.token     = terms->token;
+               info.precision = terms->precision;
+            }
+         }
          auto        now = wallNow();
          PSIBASE_SUBJECTIVE_TX
          {
@@ -3229,14 +3355,6 @@ namespace
             return reply;
          }
          auto config = std::move(*parsed);
-         auto old    = readConfig();
-         // A secret that is not sent stays as it was, so a config read back
-         // with its secrets hidden can be edited and written again.
-         for (auto& p : config.providers)
-            if (!p.client_secret)
-               for (const auto& q : old.providers)
-                  if (q.name == p.name)
-                     p.client_secret = q.client_secret;
          PSIBASE_SUBJECTIVE_TX
          {
             XSignup{}.open<SignupConfigTable>().put(config);
@@ -3245,9 +3363,7 @@ namespace
       }
       if (req.method != "GET")
          return HttpReply::methodNotAllowed(req);
-      auto config = readConfig();
-      for (auto& p : config.providers)
-         p.client_secret.reset();
+      auto      config = readConfig();
       HttpReply reply{.contentType = "application/json", .headers = std::move(headers)};
       psio::to_ijson(config, reply.body);
       return reply;
