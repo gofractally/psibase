@@ -630,6 +630,23 @@ export const fetchRecord = async (
     return reply.data?.account ? toRecord(reply.data.account) : undefined;
 };
 
+/**
+ * Whether `name` is an account at all, whatever controls it (`Accounts::getAccount`). An answer that is not the
+ * accounts service's is an error: "no such account" is never said on a failed read.
+ */
+export const accountExists = async (accountsOrigin: string, name: string, token?: string): Promise<boolean> => {
+    const res = await fetch(`${accountsOrigin}/graphql`, {
+        method: "POST",
+        headers: { "Content-Type": "application/graphql", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: `query { getAccount(accountName: ${JSON.stringify(name)}) { accountNum } }`,
+        cache: "no-store",
+    });
+    if (!res.ok) throw new Error("Could not read the account.");
+    const reply = (await res.json()) as { data?: { getAccount?: unknown }; errors?: { message: string }[] };
+    if (reply.errors?.length || !reply.data || !("getAccount" in reply.data)) throw new Error("Could not read the account.");
+    return reply.data.getAccount !== null && reply.data.getAccount !== undefined;
+};
+
 // ------------------------------------------------- passkey -> accounts
 
 export interface Network {
