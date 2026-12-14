@@ -256,14 +256,23 @@ def corpus():
     add('native other', 'GET', '/native/other/status', 'x-admin')
 
     # -- the root host and /common
-    add('root /', 'GET', '/')
-    add('root /, HEAD', 'HEAD', '/')
-    add('root /index.html', 'GET', '/index.html')
+    # A site's files are kept in Files, compressed, and sent as stored to a
+    # client that takes Brotli; one that does not is told so (406). Both are
+    # compared: the file's bytes as sent, and the refusal.
+    BROTLI = [('Accept-Encoding', 'br')]
+    add('root /', 'GET', '/', headers=BROTLI)
+    add('root /, HEAD', 'HEAD', '/', headers=BROTLI)
+    add('root /index.html', 'GET', '/index.html', headers=BROTLI)
+    add('root /, no Brotli', 'GET', '/')
+    add('root /, HEAD, no Brotli', 'HEAD', '/')
+    add('root /index.html, no Brotli', 'GET', '/index.html')
     for target in ['/common/rootdomain', '/common/thisservice', '/common/tapos/head', '/common/common-lib.js',
                    '/common/chainid', '/common/nosuch', '/common/', '/common']:
-        add('root %s' % target, 'GET', target)
-        add('%s %s' % (SERVICE, target), 'GET', target, SERVICE)
-        add('x-admin %s' % target, 'GET', target, 'x-admin')
+        add('root %s' % target, 'GET', target, headers=BROTLI)
+        add('%s %s' % (SERVICE, target), 'GET', target, SERVICE, headers=BROTLI)
+        add('x-admin %s' % target, 'GET', target, 'x-admin', headers=BROTLI)
+    for host in [None, SERVICE, 'x-admin']:
+        add('%s /common/common-lib.js, no Brotli' % (host or 'root'), 'GET', '/common/common-lib.js', host)
     add('common pack/Transaction, malformed', 'POST', '/common/pack/Transaction', SERVICE, headers=JSON, body=b'{')
     add('common pack/SignedTransaction, empty object', 'POST', '/common/pack/SignedTransaction', SERVICE,
         headers=JSON, body=b'{}')
