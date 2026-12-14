@@ -1,5 +1,7 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { createBrowserRouter } from "react-router-dom";
+
+import { dock } from "@psibase/common-lib";
 
 import { AddressesPage } from "@/pages/addresses";
 import { DepositPage, WithdrawPage } from "@/pages/custody";
@@ -21,13 +23,18 @@ import { Layout } from "@/components/layout";
  * file). An address written without ".html" reaches this page instead, and
  * is sent on with what it asked for; nothing of the request is read here.
  */
-// (A replace on mount, to a document of this same origin: no other app's
-// address, and nothing a press decided.)
+// (On a page of its own: a replace on mount, to a document of this same
+// origin: no other app's address, and nothing a press decided. In the dock
+// a frame does not load another document by itself: the dock is asked to
+// (`dock.go`), and what it says if it does not is shown.)
 const ToApproval = () => {
+    const [refused, setRefused] = useState("");
     useEffect(() => {
-        window.location.replace(`/approve.html${window.location.search}`);
+        const to = `/approve.html${window.location.search}`;
+        if (window.parent === window) return void window.location.replace(to);
+        dock.go(to).catch((e: unknown) => setRefused(e instanceof Error ? e.message : "That page was not opened here."));
     }, []);
-    return null;
+    return refused ? <p role="alert">{refused}</p> : null;
 };
 
 // Every page but that one is inside the layout, which shows the sign-in
