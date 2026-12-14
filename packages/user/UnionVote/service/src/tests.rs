@@ -823,7 +823,8 @@ fn the_registry_is_told_what_waits_for_a_members_vote(
         (info.waiting, info.ready)
     };
     assert_eq!(counts(DAVE), (0, 0));
-    assert!(role_info(&chain, DAVE, UNION, DAVE)?.public);
+    // A union is not a public account: nothing here makes one, and the menu must not say so.
+    assert!(!role_info(&chain, DAVE, UNION, DAVE)?.public);
 
     // BEFORE VOTES. Three motions: the llc opens the first with its yes,
     // the second without a vote; dave opens the third with his yes.
@@ -889,7 +890,7 @@ fn the_registry_is_told_what_waits_for_a_members_vote(
     // about anybody; nobody else.
     propose(&chain, LLC, vec![mint(UNION, 634)], false);
     let told = role_info(&chain, roles::QUERY_SERVICE, UNION, DAVE)?;
-    assert_eq!((told.public, told.waiting, told.ready), (true, 1, 0));
+    assert_eq!((told.public, told.waiting, told.ready), (false, 1, 0));
     for sender in [MALLORY, ERIN] {
         let error = role_info(&chain, sender, UNION, DAVE).unwrap_err();
         assert!(

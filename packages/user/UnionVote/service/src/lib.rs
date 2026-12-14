@@ -838,9 +838,11 @@ pub mod service {
     }
 
     /// What the registry's menu shows of `role` for `person`: whether
-    /// anyone may view the account (a union's members, votes and
-    /// motions are answered to anybody, so: yes, for an account this
-    /// service governs); how many of its motions the person can still
+    /// the account is public (never: public means anyone signed in
+    /// sees everything a member with View sees, in every app, and this
+    /// service has no such setting. That a union's members, votes and
+    /// motions are answered to anybody by this service's own queries
+    /// does not make the account public); how many of its motions the person can still
     /// vote on (`waiting`); and how many passed and only wait to be
     /// carried out (`ready`: told to every member). The registry's
     /// contract (`roles::RoleInfo`; this service says that it answers,
@@ -858,7 +860,7 @@ pub mod service {
         );
         let (waiting, ready) = read::counts(person, role, now());
         RoleInfo {
-            public: read::governing(role).is_some(),
+            public: false,
             waiting,
             ready,
         }
