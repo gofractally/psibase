@@ -952,7 +952,13 @@ await step(p, `A HELLO MUST SAY THE PATH THE DOCK STARTED, AND A LOAD THE DOCK D
     await refusedThere("after a hello with the load's word and NO path");
     await page.locator('#note [data-do="slot-reload"]').click();
     await page.waitForFunction((a) => window.__home.slots[a]?.cover !== "left", SHOP, { timeout: T });
+    // (The true path written as an address of ANOTHER origin is no path of this app.)
     w = await mutePage("after the second Reload");
+    await sayHello(f, w, `${originOf("supervisor")}/page/mute`);
+    await refusedThere("after a hello with the load's word and its path as an address of another origin");
+    await page.locator('#note [data-do="slot-reload"]').click();
+    await page.waitForFunction((a) => window.__home.slots[a]?.cover !== "left", SHOP, { timeout: T });
+    w = await mutePage("after the third Reload");
     await sayHello(f, w, undefined);
     await shownSlot(SHOP, 5000).catch(() => undefined);
     check((await slotOf(SHOP)).cover === "" && (await topAt(60, 200)).tag === "IFRAME", `after a hello with the word and its own path the slot is ${JSON.stringify(await slotOf(SHOP))}`);
