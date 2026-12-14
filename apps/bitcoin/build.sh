@@ -86,5 +86,5 @@ rm -rf bitcoin.app
 mv bitcoin.app.new bitcoin.app
 
 echo
-echo "Built for the account 'btcbridge':"
+echo "Built for the account 'bitcoin':"
 (cd bitcoin.app && find . -type f | sort | sed 's|^\./|  bitcoin.app/|')
