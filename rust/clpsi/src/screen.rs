@@ -454,6 +454,22 @@ pub fn compose(cols: u16, rows: u16, chrome: &Chrome, view: Option<&Frame>) -> G
     finish(grid, chrome, cols, rows)
 }
 
+/// `hint` in `room` cells: whole, or cut BETWEEN WORDS with an ellipsis
+/// (a word that alone is longer than the room is cut inside).
+fn fitted(hint: &str, room: usize) -> String {
+    if hint.chars().count() <= room {
+        return hint.to_string();
+    }
+    let cut: String = hint.chars().take(room.saturating_sub(1)).collect();
+    // The cut is inside a word unless the hint goes on with a space there.
+    let whole = hint.chars().nth(cut.chars().count()) == Some(' ');
+    let kept = match (whole, cut.rfind(' ')) {
+        (false, Some(space)) => &cut[..space],
+        _ => cut.as_str(),
+    };
+    format!("{}…", kept.trim_end())
+}
+
 /// The status bar: the view's hint, or who is asking; and the question.
 fn finish(mut grid: Grid, chrome: &Chrome, cols: u16, rows: u16) -> Grid {
     let last = rows - 1;
@@ -472,14 +488,7 @@ fn finish(mut grid: Grid, chrome: &Chrome, cols: u16, rows: u16) -> Grid {
             // A hint longer than its room ends in an ellipsis, not mid-word
             // against the client's own corner.
             let room = cols.saturating_sub(leave + 2) as usize;
-            let shown: String = match hint.chars().count() > room {
-                true => hint
-                    .chars()
-                    .take(room.saturating_sub(1))
-                    .chain(std::iter::once('…'))
-                    .collect(),
-                false => hint.to_string(),
-            };
+            let shown = fitted(hint, room);
             grid.text(
                 1,
                 last,
@@ -652,6 +661,35 @@ fn draw_question(grid: &mut Grid, question: &Question, selected: usize, typed: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hint_that_does_not_fit_is_cut_between_words() {
+        let hint = "↑↓ Enter, or a number: open an app   s another account   o sign out   q quit";
+        assert_eq!(fitted(hint, 80), hint);
+        // (What the landing page's hint was cut to at 80 columns: "… o sig…".)
+        assert_eq!(
+            fitted(hint, 63),
+            "↑↓ Enter, or a number: open an app   s another account   o…"
+        );
+        assert_eq!(
+            fitted(hint, 66),
+            "↑↓ Enter, or a number: open an app   s another account   o sign…"
+        );
+        assert_eq!(fitted("abcdefghij", 5), "abcd…");
+        assert_eq!(fitted("ab cd", 5), "ab cd");
+        for room in 1..80 {
+            let shown = fitted(hint, room);
+            assert!(shown.chars().count() <= room, "{room}: {shown}");
+            let kept = shown.trim_end_matches('…');
+            assert!(
+                hint.starts_with(kept)
+                    && (kept.len() == hint.len()
+                        || hint[kept.len()..].starts_with(' ')
+                        || !kept.contains(' ')),
+                "{room}: {shown:?} ends inside a word"
+            );
+        }
+    }
     use crate::driver::QuestionKind;
     use psibase_client_plugin::term::Run;
 

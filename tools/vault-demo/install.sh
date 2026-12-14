@@ -17,8 +17,7 @@
 #   - creates `vault`, uploads its site, sets its content policy and makes
 #     it public (its frame and its passkey page are fetched with no
 #     session);
-#   - creates `vaultdemo` and `vaultdemo2` with the demo page;
-#   - creates `btcwallet` with the wallet, if its front end is there.
+#   - creates `vaultdemo` and `vaultdemo2` with the demo page.
 # It changes nothing else, and it is safe to run again.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -37,7 +36,7 @@ site() { # <account> <directory>: the account exists and holds the directory's f
 if [ -z "${SKIP_BUILD:-}" ]; then
     (cd "$SRC/packages" && cargo component build -r --target wasm32-wasip1 --manifest-path Cargo.toml \
         --target-dir "$TARGET" -p host-vault -p host-accounts 2>&1 | grep -E "^error|Finished" || true)
-    for ui in packages/user/Supervisor/ui packages/user/Vault/ui apps/btc-wallet/site; do
+    for ui in packages/user/Supervisor/ui packages/user/Vault/ui; do
         [ -f "$SRC/$ui/index.html" ] || continue
         (cd "$SRC/$ui" && yarn build 2>&1 | grep -E "error|built in" | sed "s|^|$ui: |")
     done
@@ -61,13 +60,7 @@ for demo in vaultdemo vaultdemo2; do
     sed "s/\"vaultdemo\"/\"$demo\"/" "$SRC/packages/user/Vault/demo-postinstall.json" | P push - > /dev/null
 done
 
-if [ -d "$SRC/apps/btc-wallet/site/dist" ]; then
-    site btcwallet "$SRC/apps/btc-wallet/site/dist"
-    P push "$SRC/apps/btc-wallet/postinstall.json" > /dev/null
-fi
-
 # The node's port, from what it is listening on.
 PORT=$(lsof -nP -a -p "$(cat "$CHAIN/psinode.pid" 2>/dev/null)" -iTCP -sTCP:LISTEN 2>/dev/null | awk 'NR>1 {sub(/.*:/, "", $9); print $9; exit}' || true)
 echo "demo:   https://vaultdemo.$HOST:${PORT:-<port>}/"
-[ -d "$SRC/apps/btc-wallet/site/dist" ] && echo "wallet: https://btcwallet.$HOST:${PORT:-<port>}/"
 exit 0

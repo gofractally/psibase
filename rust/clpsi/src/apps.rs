@@ -181,19 +181,7 @@ impl Apps {
     /// list of apps with a terminal view yet: each candidate's site is
     /// asked for the file.)
     pub fn candidates(&self) -> Vec<String> {
-        let mut names: Vec<String> = [
-            "www", "tokens", "bridge", "profiles", "symbol", "vserver", "nft", "sites", "exchange",
-            "contacts", "ipfs", "invite",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-        for name in self.dev.keys() {
-            if !names.contains(name) {
-                names.push(name.clone());
-            }
-        }
-        names
+        candidates_with(self.dev.keys())
     }
 
     pub fn plugin(&self, service: &str) -> Result<Code> {
@@ -226,5 +214,44 @@ impl Apps {
             &bytes,
             Some(&self.home.path("cache")),
         )
+    }
+}
+
+/// [`Apps::candidates`], of the names given with `--dev`.
+fn candidates_with<'a>(dev: impl Iterator<Item = &'a String>) -> Vec<String> {
+    let mut names: Vec<String> = [
+        "www", "tokens", "bridge", "profiles", "symbol", "vserver", "nft", "sites", "exchange",
+        "contacts", "ipfs", "invite",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    // (By name: `dev` is a map, whose own order is another in every
+    // process, and the list is shown and numbered.)
+    let mut dev: Vec<&String> = dev.collect();
+    dev.sort();
+    for name in dev {
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
+    names
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_apps_named_with_dev_are_listed_in_one_order_whatever_order_the_map_has() {
+        let one = ["shop", "future", "www", "zeta", "alpha"].map(String::from);
+        let other = ["alpha", "zeta", "www", "future", "shop"].map(String::from);
+        let listed = candidates_with(one.iter());
+        assert_eq!(listed, candidates_with(other.iter()));
+        assert_eq!(
+            listed[listed.len() - 4..],
+            ["alpha", "future", "shop", "zeta"]
+        );
+        assert_eq!(listed.iter().filter(|name| *name == "www").count(), 1);
     }
 }

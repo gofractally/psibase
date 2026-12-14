@@ -80,16 +80,36 @@ pub fn lines(n: &Notes, app: &str) -> Vec<(String, Tone)> {
         (String::new(), Tone::Plain),
     ];
     match (&n.mine, &n.mine_failed) {
-        (_, Some(why)) => lines.push((format!("  Your key in this app could not be read: {why}"), Tone::Bad)),
+        (_, Some(why)) => lines.push((
+            format!("  Your key in this app could not be read: {why}"),
+            Tone::Bad,
+        )),
         (None, None) => lines.push(("  Reading your key in this app…".to_string(), Tone::Dim)),
         (Some(mine), None) if mine.state == ROOTS => {
-            lines.push((format!("  Your key in {app}: sealed to {}   signs {}", short(&mine.enc), short(&mine.sig)), Tone::Plain));
-            lines.push(("  It is yours in this app only: in another app the same account has another key.".to_string(), Tone::Dim));
+            // (`key`: the key this app publishes for the user, as their vault says it. `sig`: the older root's, which signs.)
+            lines.push((
+                format!(
+                    "  Your key in {app}: sealed to {}   signs {}",
+                    short(&mine.key),
+                    short(&mine.sig)
+                ),
+                Tone::Plain,
+            ));
+            lines.push((
+                "  It is yours in this app only: in another app the same account has another key."
+                    .to_string(),
+                Tone::Dim,
+            ));
         }
         (Some(mine), None) if mine.state == NO_ROOTS => {
-            lines.push(("  Your account has published no key roots yet: nothing can be sealed to you. Sign in once in a browser with your passkey.".to_string(), Tone::Bad))
+            // (The vault here did not say the user's key in this app. What is PUBLISHED for the account is another
+            // matter, and is not what this line is about.)
+            lines.push(("  This terminal's vault did not say your key in this app: what is sealed to you here cannot be opened. Sign in through the browser again.".to_string(), Tone::Bad))
         }
-        (Some(_), None) => lines.push(("  The network does not know your account.".to_string(), Tone::Bad)),
+        (Some(_), None) => lines.push((
+            "  The network does not know your account.".to_string(),
+            Tone::Bad,
+        )),
     }
     lines.push((String::new(), Tone::Plain));
     lines.push((format!("  To      {}", n.fields[0]), Tone::Plain));
@@ -368,7 +388,7 @@ mod tests {
         let shown = text(&n);
         assert!(
             shown.contains(
-                "Your key in notes-x: sealed to 0202020202…02020202   signs 0303030303…03030303"
+                "Your key in notes-x: sealed to 0404040404…04040404   signs 0303030303…03030303"
             ),
             "{shown}"
         );
@@ -398,12 +418,15 @@ mod tests {
                 && !shown.contains("No notes"),
             "{shown}"
         );
-        // No roots published: said as that.
+        // The vault did not say the user's key in the app: said as that, and never as "you have published nothing".
         let none = Notes {
             mine: Some(mine(NO_ROOTS, true)),
             ..Notes::default()
         };
-        assert!(text(&none).contains("published no key roots yet"));
+        assert!(
+            text(&none).contains("This terminal's vault did not say your key in this app")
+                && !text(&none).contains("published")
+        );
         let failed = Notes {
             mine_failed: Some("sign in first".into()),
             ..Notes::default()

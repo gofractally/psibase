@@ -776,3 +776,35 @@ fn a_proof_that_comes_with_a_later_copy_of_a_block_is_taken() {
     );
     assert_eq!(node.head_id(), id);
 }
+
+/// A node whose vault an admin unlocked boots only a chain whose producers
+/// each sign with a key: a chain whose producers have no key is a test
+/// chain. A test node (`--insecure-test-mode`) boots any chain, and a node
+/// that never made a vault is not asked (every other test here).
+#[test]
+fn a_keyless_chain_is_booted_by_a_test_node_only() {
+    let producers = cft(&["a"]);
+    let boot = |development: bool| {
+        let mut sim = Sim::new(seed_or(41));
+        sim.add_producers(&producers);
+        let directory = tempfile::tempdir().unwrap();
+        let mut vault = psinode_vault::NodeVault::open(directory.path()).unwrap();
+        if development {
+            vault
+                .unlock_for_development(&psinode_vault::INSECURE_TEST_SECRET)
+                .unwrap();
+        } else {
+            vault
+                .unlock_with_secret(b"an admin's passkey", "admin", &[7; 32])
+                .unwrap();
+        }
+        *sim.node(0).chain.system_context().vault.borrow_mut() =
+            Some(std::sync::Arc::new(std::sync::Mutex::new(vault)));
+        sim.try_boot(0, &producers)
+    };
+    assert_eq!(
+        boot(false).as_deref(),
+        Some("the boot gives producer a no block signing key: only a test node (--insecure-test-mode) boots such a chain")
+    );
+    assert_eq!(boot(true), None);
+}

@@ -35,7 +35,8 @@ Environment:
                register each network on the other (it is not left running)   [must be given]
   PAIR_WORK    where the two networks' files go; new or empty               [<PAIR_BUILD>/demo/clpsi-two]
   PORT_OPEN, PORT_CLOSED                                                    [8871, 8873]
-  PSIBASE_CA   the developer certificate authority for *.localhost          [~/.psibase-dev-ca]
+  PSIBASE_CA   the directory of the certificate authority that signs
+               open.localhost and closed.localhost (ca.pem, ca.key)         [must be given]
   PAIR_RUNNING=1  the pair of PAIR_WORK runs already (a run with --keep left it): it is not booted
 
 --keep leaves the two nodes running (their PIDs are in PAIR_WORK/a/psinode.pid and b/).
@@ -52,6 +53,8 @@ import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import wallet_test as wt  # noqa: E402  (the vault's unlock for a scratch home, and its end by its own pid)
 REPO = os.path.abspath(os.path.join(HERE, '..', '..', '..'))
 
 
@@ -66,7 +69,7 @@ CLPSI = given('CLPSI', 'the clpsi binary to test')
 BUILD = os.path.realpath(given('PAIR_BUILD', 'a build tree with the node, the psibase tool and the packages'))
 WORK = os.environ.get('PAIR_WORK', BUILD + '/demo/clpsi-two')
 PORT = {'open': os.environ.get('PORT_OPEN', '8871'), 'closed': os.environ.get('PORT_CLOSED', '8873')}
-CA_DIR = os.environ.get('PSIBASE_CA', os.path.expanduser('~/.psibase-dev-ca'))
+CA_DIR = given('PSIBASE_CA', 'the directory of the certificate authority the two networks are booted with')
 CA = CA_DIR + '/ca.pem'
 DIR = {'open': WORK + '/a', 'closed': WORK + '/b'}
 HOST = {'open': 'open.localhost', 'closed': 'closed.localhost'}
@@ -128,6 +131,9 @@ class Home:
         self.env = dict(os.environ, CLPSI_HOME=self.dir + '/home', CLPSI_PASSPHRASE=PASSPHRASE, CLPSI_PRIVATE='1', CLPSI_NO_BROWSER='1')
         self.env.pop('CLPSI_LOG', None)
         self.env['CLPSI_LOG'] = self.dir + '/clpsi.log'
+        # (The home's vault is locked until its password is given: unlocked here, for a scratch home only.)
+        os.makedirs(self.env['CLPSI_HOME'], exist_ok=True)
+        wt.unlock_vault(self.env)
 
     def run(self, *args, stdin='', timeout=240):
         """One clpsi command: (exit code, everything it showed, in order)."""
@@ -141,7 +147,7 @@ class Home:
         return shown
 
     def stop(self):
-        subprocess.run([CLPSI, 'vault', 'stop'], env=self.env, capture_output=True)
+        wt.stop_vault(self.env)
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
@@ -167,7 +173,7 @@ def main():
     finally:
         if keep:
             # (With --keep the home stays too, with clpsi's own log: for looking into a failure.)
-            subprocess.run([CLPSI, 'vault', 'stop'], env=home.env, capture_output=True)
+            wt.stop_vault(home.env)
             print('the home of this run: ' + home.dir)
         else:
             home.stop()

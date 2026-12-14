@@ -1,0 +1,23 @@
+[package]
+name = "bitcoin-client-plugin"
+description = "The Bitcoin app's client plugin (/client/client-plugin.wasm): the bridge half of the app, for the signed-in account"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# cdylib: the wasm file. rlib: so the tests can link it natively.
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+bitcoin-client-api = { path = "api" }
+# The service crate, for one thing: packing an action's arguments with the
+# service's own declaration.
+btcbridge = { path = "../service" }
+psibase.workspace = true
+psibase_client_plugin.workspace = true
+psio.workspace = true
+serde.workspace = true
+serde_json.workspace = true

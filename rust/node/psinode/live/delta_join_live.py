@@ -94,7 +94,7 @@ class Node(PlainNode):
 
     def spawn(self, extra=(), env=None, peers=None):
         """Starts the process and does not wait for it."""
-        argv = [self.args.psinode_rs, self.dir, '-l', self.socket, '--host', 'psibase.localhost', '--p2p',
+        argv = [self.args.psinode_rs, self.dir, '--insecure-test-mode', '-l', self.socket, '--host', 'psibase.localhost', '--p2p',
                 '--reconnect-seconds', '1', '--artifacts', os.path.join(self.live.args.work, 'artifacts')]
         if self.producer:
             argv += ['-p', self.name]

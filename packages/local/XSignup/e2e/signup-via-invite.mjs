@@ -8,6 +8,12 @@
 //       node signup-via-invite.mjs <port> <chain-dir> <build-dir>
 //
 // run from a directory that has playwright-core in node_modules.
+// BOOT_KEY: the private key file of the producer's account, on a chain whose
+// producer signs (boot-chain.sh's BOOT_KEY); a chain booted without a key
+// needs none. Such a chain has a block-signing key too, in <chain-dir>/block.key
+// (or the file BOOT_BLOCK_KEY names): it signs what is sent as `root`, as
+// `psibase create` is, and THE FIRST STEP on such a chain is that nothing of
+// the producers' is taken without it.
 //
 // PART 1, the node's own sign-up: "Create an account" on the sign-up
 // service's first page; the development provider; the page that asks for
@@ -17,7 +23,8 @@
 // gift is what the operator set, and the sign-up service counted one invite.
 //
 // PART 2, somebody's own invite, and who is told it was used: an account
-// made by the command line (`carol`) makes a gift invite; a second visitor
+// made by the command line (`carol`, on auth-sig with a key made for this
+// run, which signs what is pushed as her) makes a gift invite; a second visitor
 // accepts it in the browser; the new account's recovery partner is carol;
 // carol's session reads `consumed` and is told which account her invite
 // made; another account's session, a visitor with no session, and the new
@@ -28,6 +35,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+// (Run from a copy elsewhere, as a script that needs node_modules beside it is: CHAIN_CLI names the file.)
+const { producersSign } = await import(process.env.CHAIN_CLI ?? new URL("../../../user/Tokens/ui/e2e/chain-cli.mjs", import.meta.url).href);
 
 const [port, chainDir, buildDir] = process.argv.slice(2);
 if (!/^\d+$/.test(port ?? "") || !chainDir || !buildDir) {
@@ -59,10 +68,29 @@ const P = (args, input) =>
         encoding: "utf8",
         stdio: ["pipe", "pipe", "pipe"],
     });
-const push = (actions) => P(["push", "-"], JSON.stringify(actions));
+// EVERYTHING THE COMMAND LINE SENDS IS SIGNED: the accounts it makes authenticate with auth-sig and a key made for
+// this run, and each push carries that key's signature and, where the chain's producer signs (BOOT_KEY), the
+// producer's account's and the block key's (`root`, as which `psibase create` sends, is the producers'). So the
+// same calls work on a chain with no `auth-any` (ProdDefault) and on one whose producer signs
+// with nothing (DevDefault, where a signature nobody asked for is checked and then not needed).
+const accountKey = path.join(os.tmpdir(), `signup-via-invite-${process.pid}-${Date.now().toString(36)}.key`);
+execFileSync(path.join(buildDir, "rust/release/psibase"), ["key", "generate", "-o", accountKey], { stdio: ["ignore", "pipe", "pipe"] });
+process.on("exit", () => fs.rmSync(accountKey, { force: true }));
+const producerKey = process.env.BOOT_KEY;
+if (producerKey && !fs.existsSync(producerKey)) {
+    console.error(`there is no key file at ${producerKey} (BOOT_KEY)`);
+    process.exit(2);
+}
+const blockKey = producerKey ? (process.env.BOOT_BLOCK_KEY ?? path.join(chainDir, "block.key")) : undefined;
+if (blockKey && !fs.existsSync(blockKey)) {
+    console.error(`the chain has BOOT_KEY, and there is no block-signing key at ${blockKey}, where boot-chain.sh puts it (BOOT_BLOCK_KEY names another file)`);
+    process.exit(2);
+}
+const signing = ["--sign", accountKey, ...(producerKey ? ["--sign", producerKey, "--sign", blockKey] : [])];
+const push = (actions) => P(["push", ...signing, "-"], JSON.stringify(actions));
 /** What an action returned, from the trace of a transaction of that one action. */
 const returned = (action) => {
-    const trace = JSON.parse(P(["push", "--trace", "json", "-"], JSON.stringify([action])));
+    const trace = JSON.parse(P(["push", ...signing, "--trace", "json", "-"], JSON.stringify([action])));
     let found;
     const walk = (x) => {
         if (found !== undefined || !x || typeof x !== "object") return;
@@ -115,21 +143,15 @@ const recordOf = async (page, name) => {
 /** An invite's record, as a visitor with no session is told it (or, with `headers`, as that session is). */
 const giftOf = async (id, headers = {}) => (await text("invite", `{ giftInvite(id: ${id}) { id inviter state account fuel gift label } }`, headers)).data?.giftInvite;
 
-/** A session of an account that signs with nothing (made with `psibase create -i`): the node's token for it, on the app `app`. */
-const loginAs = async (account, app) => {
-    const u32 = (n) => Buffer.from(Uint32Array.of(n).buffer);
-    // (`loginSys`'s one argument, the root host: a record of one string.)
-    const name = Buffer.from(host);
-    const transaction = {
-        tapos: { refBlockIndex: 0, refBlockSuffix: Date.now() % 0x1_0000_0000, flags: 1, expiration: new Date(Date.now() + 300_000).toISOString().replace(/\.\d+Z$/, "Z") },
-        actions: [{ sender: account, service: app, method: "loginSys", rawData: Buffer.concat([u32(4), u32(4), name]).toString("hex") }],
-        claims: [],
-    };
-    const packed = await ask(`${S}://${app}.${root}/common/pack/SignedTransaction`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ transaction, proofs: [] }) });
-    if (!packed.ok) throw new Error(`the sign-in of ${account} was not packed: ${packed.status} ${(await packed.text()).slice(0, 200)}`);
-    const reply = await ask(`${S}://transact.${root}/login`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: Buffer.from(await packed.arrayBuffer()) });
-    if (!reply.ok) throw new Error(`${account} was not signed in: ${reply.status} ${(await reply.text()).slice(0, 200)}`);
-    return (await reply.json()).access_token;
+/**
+ * A session of an account of the command line: the node's token for it, from a login signed with the account's key
+ * (`psibase login`, which prints "bearer <token>"). The token is the network's, whichever app's host it is shown to.
+ */
+const loginAs = (account) => {
+    const said = P(["login", "--sign", accountKey, account]).trim();
+    const token = /^bearer (\S+)$/i.exec(said)?.[1];
+    if (!token) throw new Error(`${account} was not signed in: ${said.slice(0, 200)}`);
+    return token;
 };
 
 // ---------------------------------------------------------- the visitor
@@ -227,6 +249,12 @@ const acceptInvite = async (p, name) => {
 // ============================================================== PART 1
 
 const a = await person("A");
+
+// (Before anything else on a chain whose producer signs: chain-cli.mjs says what each of the three answers means.)
+if (producerKey)
+    await step(a, "what is the producers' needs the block key's signature: unsigned as root refused, unsigned create through the port refused, signed taken", async () =>
+        producersSign({ run: P, bin: path.join(buildDir, "rust/release/psibase"), host, port, accountKey, blockKey }),
+    );
 const A = `a${rand()}one`;
 let inviteA;
 
@@ -275,11 +303,15 @@ await step(a, `a name, a passkey in the vault's window, and Home, signed in as $
     const home = await acceptInvite(a, A);
     a.home = home;
     await home.waitForFunction((name) => document.getElementById("me")?.textContent?.includes(name), A, { timeout: T });
-    const said = await bodyText(home);
     // ... nor did accepting it send the secret anywhere: not to the invite's host, the vault's, or Home's.
     check(carrying(a, a.secret).length === 0, `the link's secret was sent in a request while the invite was accepted: ${carrying(a, a.secret).join(" , ")}`);
     await snap(home, "home-signed-in");
-    return `Home says: "${(await home.locator("#me").innerText()).trim()}"; ${said.includes(INVITER) ? `the welcome names @${INVITER}` : "no welcome names the inviter"}`;
+    // THE WELCOME, as the dock itself holds it (`window.__home.welcome`). Its pages are apps' own, in a frame of the
+    // dock: the dock's own text never names the inviter, so it is not looked for there (this line once said "no
+    // welcome" of a dock that stood at the welcome's first page). Said, not required: Home's own walk holds it.
+    await home.waitForFunction(() => !!window.__home?.welcome?.step, null, { timeout: 20000 }).catch(() => undefined);
+    const welcome = await home.evaluate(() => (window.__home?.welcome ? JSON.parse(JSON.stringify(window.__home.welcome)) : null));
+    return `Home says: "${(await home.locator("#me").innerText()).trim()}"; ${welcome?.step ? `the dock is in the welcome, at ${welcome.step.app}, from @${welcome.inviter}` : "the dock started no welcome"}`;
 });
 
 await step(a, `${A}'s recovery partner is the inviting account, and the invite is used`, async () => {
@@ -324,7 +356,7 @@ await step(a, `${CAROL}, an account of the command line, makes a gift invite of 
     const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "" });
     const pay = (to, units) => ({ sender: "prod", service: "tokens", method: "transfer", data: { token_id: token, from: own("prod"), to, amount: { value: units }, memo: "for a test", data: "", flags: 0, terms: 0 } });
     for (const name of [CAROL, DAVE]) {
-        P(["create", "-i", name]);
+        P(["create", ...signing, "-k", accountKey, name]);
         push([pay({ trustee: "vserver", beneficiary: name, kind: 31, tag: "" }, 50_000_000)]);
     }
     push([
@@ -364,8 +396,8 @@ let carolToken;
 let daveToken;
 
 await step(a, "before it is used, its maker is told of nothing, and nobody else is told anything", async () => {
-    carolToken = await loginAs(CAROL, "invite");
-    daveToken = await loginAs(DAVE, "invite");
+    carolToken = loginAs(CAROL);
+    daveToken = loginAs(DAVE);
     const hers = await text("invite", consumed(CAROL), { Authorization: `Bearer ${carolToken}` });
     check(!hers.errors && hers.data?.consumed?.edges?.length === 0, `carol, before: ${JSON.stringify(hers).slice(0, 300)}`);
     const his = await text("invite", consumed(CAROL), { Authorization: `Bearer ${daveToken}` });

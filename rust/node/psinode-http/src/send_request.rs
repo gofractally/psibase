@@ -318,9 +318,19 @@ pub fn send_request(
     node.clients.borrow_mut().insert(key, socket);
     node.log(Level::Debug, &format!("Sending HTTP request: {what}"));
     let max_body = node.config.limits.max_request_size as usize;
+    // A node that has no key yet connects to nobody (`psinode/VAULT.md`,
+    // section 8): the connection fails as one that could not be made, and
+    // whoever asked tries again as it does then (x-peers, by its timer).
+    let no_key = node.system.vault_gate.closed();
     node.spawn_client(Box::new(move |client: &Client| {
         client.spawn(move |shared| async move {
             let executor = shared.executor.clone();
+            if no_key {
+                executor.post(Box::new(move |node| {
+                    on_error(node, key, &what, psinode_vault::Gate::CLOSED)
+                }));
+                return;
+            }
             let is_secure = secure.is_some();
             match exchange(&target, secure.as_ref(), &bytes, max_body).await {
                 Ok((stream, endpoint, reply, rest)) => {

@@ -180,6 +180,9 @@ fn a_node_serves_over_tls() {
         &[
             "-l",
             "https://127.0.0.1:0",
+            // and a port of plain HTTP, which only redirects
+            "-l",
+            "127.0.0.1:0",
             "--tls-cert",
             fixture("cert.pem").to_str().unwrap(),
             "--tls-key",
@@ -224,6 +227,39 @@ fn a_node_serves_over_tls() {
             panic!("the node did not listen:\n{}", reader.join().unwrap());
         }
     };
+
+    let second = match rx.recv_timeout(Duration::from_secs(60)) {
+        Ok(addr) => addr,
+        Err(_) => {
+            stop(&mut child);
+            panic!("the node did not listen twice:\n{}", reader.join().unwrap());
+        }
+    };
+    // Nothing is served over plain HTTP on a port: whichever of the two
+    // is the plain one answers a request with the redirect to https and
+    // nothing of the node (the other does not speak plain HTTP at all).
+    let plainly = |addr: &str| {
+        let mut sock = std::net::TcpStream::connect(addr).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        let mut answer = String::new();
+        let _ = sock.write_all(b"GET /native/admin/status?x=1 HTTP/1.1\r\nHost: x-admin.psibase.localhost:1234\r\nConnection: close\r\n\r\n");
+        let _ = sock.read_to_string(&mut answer);
+        answer
+    };
+    let answers = [plainly(&addr), plainly(&second)];
+    let (addr, redirect) = match answers[0].starts_with("HTTP/1.1 308") {
+        true => (second, &answers[0]),
+        false => (addr, &answers[1]),
+    };
+    if !(redirect.starts_with("HTTP/1.1 308")
+        && redirect.contains(
+            "\r\nLocation: https://x-admin.psibase.localhost/native/admin/status?x=1\r\n",
+        ))
+    {
+        stop(&mut child);
+        panic!("{answers:?}\n{}", reader.join().unwrap());
+    }
 
     let mut roots = rustls::RootCertStore::empty();
     for cert in CertificateDer::pem_file_iter(fixture("ca.pem")).unwrap() {

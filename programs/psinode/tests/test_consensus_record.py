@@ -24,6 +24,7 @@
 # be forced, in libraries/net/test/test_consensus_record.cpp, which destroys
 # a producer after each kind of message and offers it the conflicting one.
 
+import psinode
 from psinode import Cluster
 from predicates import *
 from name import number_to_account
@@ -355,7 +356,7 @@ class TestConsensusRecord(unittest.TestCase):
         with open(path, 'r+b') as f:
             f.seek(20)
             f.write(b'\xff\xff\xff\xff')
-        args = [a.executable, a.dir, '-l', a.socketpath, '-p', a.producer, '--host', a.hostname, '--host', 'psibase.localhost', '--p2p']
+        args = [a.executable, a.dir, psinode.INSECURE_TEST_MODE, '-l', a.socketpath, '-p', a.producer, '--host', a.hostname, '--host', 'psibase.localhost', '--p2p']
         result = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120)
         output = result.stderr.decode(errors='replace')
         print(output[-2000:])
@@ -618,7 +619,7 @@ class TestConsensusRecord(unittest.TestCase):
         in_use = ('The consensus record %s is in use by another process (its lock %s.lock is held). Two nodes must not sign as the same '
                   'producers from one record: this one does not start with it. Stop the other node, or give this one a database directory '
                   'of its own.' % (path, path))
-        args = [a.executable, a.dir, '-l', other, '-p', a.producer, '--host', a.hostname, '--host', 'psibase.localhost', '--p2p']
+        args = [a.executable, a.dir, psinode.INSECURE_TEST_MODE, '-l', other, '-p', a.producer, '--host', a.hostname, '--host', 'psibase.localhost', '--p2p']
         result = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120)
         output = result.stderr.decode(errors='replace')
         print(output[-1500:])
@@ -640,7 +641,7 @@ class TestConsensusRecord(unittest.TestCase):
         a.shutdown()
         with open(path + '.lock', 'r+b') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            args = [a.executable, a.dir, '-l', a.socketpath, '-p', a.producer, '--host', a.hostname, '--host', 'psibase.localhost', '--p2p']
+            args = [a.executable, a.dir, psinode.INSECURE_TEST_MODE, '-l', a.socketpath, '-p', a.producer, '--host', a.hostname, '--host', 'psibase.localhost', '--p2p']
             result = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120)
             output = result.stderr.decode(errors='replace')
             print(output[-1500:])
@@ -958,7 +959,7 @@ class TestConsensusRecord(unittest.TestCase):
         b.shutdown()
 
         # A maximum below the minimum: the node does not start, and says why
-        args = [b.executable, b.dir, '-l', b.socketpath, '-p', 'b', '--consensus-record-wait-min', '10', '--consensus-record-wait-max', '9']
+        args = [b.executable, b.dir, psinode.INSECURE_TEST_MODE, '-l', b.socketpath, '-p', 'b', '--consensus-record-wait-min', '10', '--consensus-record-wait-max', '9']
         result = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120)
         output = result.stderr.decode(errors='replace')
         print(output[-800:])
@@ -975,7 +976,7 @@ class TestConsensusRecord(unittest.TestCase):
             lines = [line for line in kept.splitlines(True) if not line.startswith(name)]
             with open(config, 'w') as f:
                 f.write('%s = -5\n' % name + ''.join(lines))
-            args = [b.executable, b.dir, '-l', b.socketpath, '-p', 'b']
+            args = [b.executable, b.dir, psinode.INSECURE_TEST_MODE, '-l', b.socketpath, '-p', 'b']
             result = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120)
             output = result.stderr.decode(errors='replace')
             print(output[-800:])

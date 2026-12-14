@@ -69,6 +69,13 @@ struct Args {
     #[clap(long, value_name = "IP:PORT")]
     connect: Option<SocketAddr>,
 
+    /// Send every request over this UNIX socket of the node, whatever the
+    /// URL's host and port are (they are sent as the Host). A node serves
+    /// nothing over plain HTTP on a port: its socket is where a load
+    /// without TLS goes.
+    #[clap(long, value_name = "PATH", conflicts_with = "connect")]
+    unix: Option<std::path::PathBuf>,
+
     #[clap(long, value_enum, default_value = "push")]
     mode: Mode,
 
@@ -228,6 +235,9 @@ fn make_client(args: &Args, forwarded: Option<String>) -> Result<reqwest::Client
         .pool_max_idle_per_host(if per_connection { 1 } else { args.connections })
         .pool_idle_timeout(None)
         .tcp_nodelay(true);
+    if let Some(path) = &args.unix {
+        builder = builder.unix_socket(path.clone());
+    }
     if let Some(addr) = args.connect {
         let host = args
             .api

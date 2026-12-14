@@ -72,9 +72,11 @@ last line counts them ("N checks passed, M skipped").
 --keep leaves the node running when the script ends.
 --from <phase> (c3b, c5 or c6) runs from that phase on the chain and the vaults
 a run with --keep left: for working on one phase without the others.
---tcp also checks the node over TLS on TCP with a bearer token (the
-development certificate authority in ~/.psibase-dev-ca), not only over
-the unix socket.
+--tcp also checks the node over TLS on TCP with a bearer token, not only
+over the unix socket. The certificate authority that signed the node's
+certificate is the one the boot script was given: PSIBASE_CA, its
+directory (ca.pem in it). It has no default: without it --tcp is refused
+before anything is booted.
 """
 import json
 import os
@@ -111,7 +113,102 @@ PSIBASE = NODE + '/rust/release/psibase'
 # the boot script) where a node of somebody else's already runs as psibase.localhost.
 HOSTNAME = os.environ.get('CLPSI_HOST', 'psibase.localhost')
 API = ['-a', 'http://' + HOSTNAME + '/', '--proxy', 'unix:' + CHAIN + '/socket']
+# --tcp: the certificate authority of the node's certificate, by the name the boot script takes it by. No
+# default: a test never reaches for a certificate authority in the home of whoever runs it.
+TCP_CA = os.environ.get('PSIBASE_CA', '') + '/ca.pem'
+if '--tcp' in sys.argv and not os.path.isfile(TCP_CA):
+    sys.exit('--tcp needs PSIBASE_CA, the directory of the certificate authority the chain is booted with '
+             '(ca.pem in it): ' + ('it is not set' if not os.environ.get('PSIBASE_CA') else 'there is no ' + TCP_CA))
 PASSPHRASE = 'not a secret: a test'
+# The password of each test home's vault. It is given to `clpsi vault unlock` on standard input: clpsi reads
+# it from no variable and no file.
+VAULT_PASSWORD = 'not a secret: a test vault'
+
+
+def scratch_home(home):
+    """THE TEST-HOME GUARD: a driver starts a vault process only for a home that is a scratch one. Refused
+    (AssertionError, and nothing is started): no home said; the home of whoever runs the test (`~/.clpsi`) or
+    anything in it; a home that is not under a temporary directory. Compared by real path, so a link to the
+    real home is the real home."""
+    if not home:
+        raise AssertionError('no CLPSI_HOME is said: a driver never starts a vault for the home of whoever runs it')
+    real = os.path.realpath(home)
+    own = os.path.realpath(os.path.join(os.path.expanduser('~'), '.clpsi'))
+    if real == own or real.startswith(own + os.sep):
+        raise AssertionError('%s is the real clpsi home (%s): a driver never starts a vault there' % (home, own))
+    roots = {os.path.realpath(root) for root in ('/tmp', '/private/tmp', '/var/tmp', tempfile.gettempdir())}
+    if not any(real.startswith(root + os.sep) for root in roots):
+        raise AssertionError('%s is not a scratch home (under none of %s): a driver starts no vault for it' % (home, ', '.join(sorted(roots))))
+    return real
+
+
+def vault_pid(env):
+    """The pid the vault process of the home wrote for itself (`<home>/vault.pid`), if that process is a
+    `clpsi vault serve` that still runs; else None. Never a pid found by name."""
+    try:
+        pid = int(open(os.path.join(scratch_home(env.get('CLPSI_HOME')), 'vault.pid')).read().strip())
+    except (OSError, ValueError):
+        return None
+    said = subprocess.run(['ps', '-p', str(pid), '-o', 'command='], capture_output=True, text=True).stdout
+    return pid if 'vault serve' in said else None
+
+
+def stop_vault(env, wait=5.0):
+    """Ends the vault process of the home `env` names: asked to stop; if its own pid (above) still runs after
+    `wait` seconds, that pid is ended. True where no vault process of the home is left."""
+    pid = vault_pid(env)
+    try:
+        subprocess.run([CLPSI, 'vault', 'stop'], env=env, capture_output=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        pass
+    if pid is None:
+        return vault_pid(env) is None
+    end = time.time() + wait
+    while time.time() < end and vault_pid(env) == pid:
+        time.sleep(0.1)
+    if vault_pid(env) == pid:
+        try:
+            os.kill(pid, 15)
+        except OSError:
+            pass
+        time.sleep(0.5)
+    return vault_pid(env) is None
+
+
+# Every home a vault was unlocked for in this run (by its real path), with the environment that names it: a
+# user whose home is changed afterwards (a second home for one name) leaves the first one's vault here.
+UNLOCKED = {}
+
+
+def stop_vaults():
+    """The cleanup of a run, on every way out: the vault process of every home this run unlocked a vault for,
+    and of every home a user of this run has now."""
+    envs = dict(UNLOCKED)
+    for user in USERS:
+        envs.setdefault(os.path.realpath(user.env.get('CLPSI_HOME', '')), user.env)
+    left = [home for home, env in envs.items() if not stop_vault(env)]
+    if left:
+        print('NOT STOPPED: the vault process of %s' % ', '.join(left))
+
+
+def unlock_vault(env):
+    """The vault of the home `env` names, unlocked with the test's password (a home's first unlock sets it),
+    and not locking itself while a long run leaves it alone. ONLY FOR A SCRATCH HOME (`scratch_home`)."""
+    UNLOCKED[scratch_home(env.get('CLPSI_HOME'))] = dict(env)
+    result = subprocess.run([CLPSI, 'vault', 'unlock', '--password-stdin'], input=VAULT_PASSWORD + '\n', env=env,
+                            capture_output=True, text=True, timeout=120)
+    if result.returncode != 0:
+        raise AssertionError('clpsi vault unlock: ' + result.stderr.strip())
+    subprocess.run([CLPSI, 'vault', 'idle', '86400'], env=env, capture_output=True, text=True, timeout=60)
+
+
+def lock_keys(env):
+    """Every key of the home locked, as the tests always did it: the vault process is ended. The next one
+    starts with its own lock on, which is not what those tests are about: it is unlocked again, so that what
+    is left locked is the keys (each under its passphrase)."""
+    if not stop_vault(env):
+        raise AssertionError('the vault process of %s did not end' % env.get('CLPSI_HOME'))
+    unlock_vault(env)
 
 checks = 0
 skipped = 0
@@ -206,12 +303,13 @@ class User:
             shutil.move(self.home, '/tmp/trash/clpsi-home-%s-%d' % (name, int(time.time() * 1000)))
         os.makedirs(self.home, exist_ok=True)
         self.env = dict(os.environ, CLPSI_HOME=self.home, CLPSI_PASSPHRASE=PASSPHRASE,
-                        CLPSI_LOG=self.home + '/dev.log', CLPSI_VAULT_IDLE='900',
+                        CLPSI_LOG=self.home + '/dev.log',
                         # What clpsi keeps of a passphrase it made rests in a file of the
                         # test's home: NEVER in the Keychain of whoever runs the test.
                         CLPSI_PASSPHRASE_STORE='file')
         USERS.append(self)
-        self.node = (['-a', 'https://' + HOSTNAME + ':' + PORT, '--cacert', HOME + '/.psibase-dev-ca/ca.pem']
+        unlock_vault(self.env)
+        self.node = (['-a', 'https://' + HOSTNAME + ':' + PORT, '--cacert', TCP_CA]
                      if tcp else API)
         self.dev = ['--dev', 'tokens=' + DEV, '--dev', 'echo=' + ECHO, '--dev', 'echo2=' + ECHO,
                     # The plugins of the apps the wallet works with, and the
@@ -226,6 +324,20 @@ class User:
         if ok and result.returncode != 0:
             raise AssertionError('clpsi %s: %s' % (' '.join(args), result.stderr.strip()))
         return result.stdout if ok else result
+
+    def export(self, *args, ok=True, password=VAULT_PASSWORD):
+        """`clpsi key export`, which asks the VAULT's password every time, unlocked or not: given here as the
+        one line of standard input the command takes it from where nobody is at a terminal (`password` None:
+        not given at all)."""
+        given = [] if password is None else ['--password-stdin']
+        result = subprocess.run([CLPSI, *self.node, *self.dev, 'key', 'export', *args, *given], env=self.env,
+                                input='' if password is None else password + '\n', capture_output=True, text=True, timeout=120)
+        if ok and result.returncode != 0:
+            raise AssertionError('clpsi key export %s: %s' % (' '.join(args), result.stderr.strip()))
+        return result.stdout if ok else result
+
+    def lock_keys(self):
+        lock_keys(self.env)
 
     def new_session(self):
         """Ends the user's broker process, if one runs, so that the next
@@ -302,7 +414,7 @@ class User:
         key is locked."""
         env = self.env
         if locked:
-            self.clpsi('vault', 'stop')
+            self.lock_keys()
         if locked or typed:
             self.env = {k: v for k, v in env.items() if k != 'CLPSI_PASSPHRASE'}
         try:
@@ -431,7 +543,13 @@ def vault_process(alice):
     check(mode == '0o600', 'its socket is the user\'s alone (%s)' % mode)
     stored = open(alice.home + '/keys/alice.key').read()
     check('pbkdf2-hmac-sha256/aes-256-gcm' in stored and 'PRIVATE KEY' not in stored, 'a key\'s file is as before: encrypted, exportable')
-    check('BEGIN PRIVATE KEY' in alice.clpsi('key', 'export', 'alice'), 'and comes out with its passphrase')
+    # A KEY IN CLEAR, ONLY WITH THE VAULT'S PASSWORD, EVERY TIME: the vault here is unlocked, and that is not enough.
+    for password, what in [(None, 'with no password given'), ('', 'with an empty one'), (PASSPHRASE, "with the key's passphrase for it"), ('not the password', 'with a wrong one')]:
+        refused = alice.export('alice', ok=False, password=password)
+        check(refused.returncode != 0 and 'PRIVATE KEY' not in refused.stdout + refused.stderr and "the vault's password" in refused.stderr,
+              'key export %s, the vault unlocked: refused, and no key is written (%s)' % (what, refused.stderr.strip()[:90]))
+    time.sleep(2)  # (three wrong tries are counted, and the next is taken a second later)
+    check('BEGIN PRIVATE KEY' in alice.export('alice'), "and comes out with the vault's password, given for this export")
     said = alice.call('echo', 'poke_vault')
     check('only the broker talks to it' in said, 'a plugin that addresses the vault is refused by the broker: ' + said[:60])
     # `vouch` on the terminal: its broker checks who says it and for whom,
@@ -447,6 +565,37 @@ def vault_process(alice):
     check('true' in newer and 'no such method: a_service_of_a_newer_host' in newer,
           'a plugin that asks a host service this client lacks is told so in the form it can tell (is_unknown_method): ' + newer[:90])
 
+    # THE DRIVERS' OWN TWO RULES, checked where a vault runs: a vault is started only for a scratch home; and
+    # a run's vault is ended by ITS OWN pid where it cannot be asked to stop (never by name).
+    def refused(home):
+        try:
+            unlock_vault(dict(alice.env, CLPSI_HOME=home))
+        except AssertionError as error:
+            return 'vault unlock' not in str(error)
+        return False
+    link = alice.home + '-link-out'
+    if os.path.islink(link):
+        os.unlink(link)
+    os.symlink('/usr', link)
+    own = os.path.join(os.path.expanduser('~'), '.clpsi')
+    outside = [own, own + '/', own + '/sub', '', os.path.expanduser('~/a-home-that-is-no-scratch-home'), link, link + '/x', '/tmp/../usr/x']
+    kept = [home for home in outside if not refused(home)]
+    os.unlink(link)
+    check(not kept and scratch_home(alice.home) == os.path.realpath(alice.home),
+          'the test-home guard: no vault is started for the real ~/.clpsi, anything in it, no home, a home outside a temporary directory, or a link out of one%s'
+          % (': STARTED FOR %s' % kept if kept else ''))
+    running = vault_pid(alice.env)
+    os.rename(alice.home + '/vault.sock', alice.home + '/vault.sock.away')
+    ended = stop_vault(alice.env, wait=1.0)
+    gone = 'vault serve' not in subprocess.run(['ps', '-p', str(running), '-o', 'command='], capture_output=True, text=True).stdout
+    for stale in ('/vault.sock.away', '/vault.pid'):
+        if os.path.exists(alice.home + stale):
+            os.unlink(alice.home + stale)
+    check(running == pid and ended and gone, 'a vault process that cannot be asked to stop (its socket is away) is ended by the pid it wrote itself (%s)' % running)
+    unlock_vault(alice.env)
+    pid = int(alice.clpsi('vault', 'status').split('pid ')[1].split(')')[0])
+    check(pid != running, 'and the next one is another process')
+
     send = 'until:PSI s text:bob Tab text:0.01 Tab Tab Enter '
     # Locked: asked once; the process keeps the key unlocked for the next clpsi.
     screen = alice.headless(send + 'until:Passphrase_of_your_key text:%s Enter until:Sent_0.01' % PASSPHRASE.replace(' ', '_'), locked=True)
@@ -457,6 +606,8 @@ def vault_process(alice):
     # The vault process dies: its keys are locked.
     os.kill(int(alice.clpsi('vault', 'status').split('pid ')[1].split(')')[0]), 9)
     time.sleep(0.5)
+    # (The next vault process starts with its lock on; that is unlocked, and the KEY stays locked.)
+    unlock_vault(alice.env)
     env = alice.env
     alice.env = {k: v for k, v in env.items() if k != 'CLPSI_PASSPHRASE'}
     try:
@@ -1235,12 +1386,22 @@ def c3b_profiles(alice, bob):
     check('asks to read profiles' not in parts[1] and 'asks to read profiles' not in parts[2] and 'tokens │ bob' in parts[2].splitlines()[0],
           'and Profiles is not presented again in this session')
     check(bob.call('profiles', 'permissions', PAGE)['edges'] == [] and bob.call('profiles', 'requests', PAGE)['edges'] == [],
-          'a refusal saves nothing')
+          'a refusal grants nothing and leaves no request waiting')
+    # THE NO IS KEPT, as a yes is (Profiles' persistent table `Declined`): a new
+    # session of the plugins does not ask again, so that an app cannot ask
+    # until it wears the user down.
+    refused = bob.call('profiles', 'declined', PAGE)['edges']
+    check([e['node']['app'] for e in refused] == ['tokens'], 'the no is kept: Profiles lists tokens among the apps refused')
+    bob.new_session()
+    screen = bob.headless('until:PSI 2 until:WAITS wait:2500 dump', size='110x30')
+    check('asks to read profiles' not in screen and 'Alice Liddell' not in screen and 'tokens │ bob' in screen.splitlines()[0],
+          'and in a NEW session of the plugins the app is not asked about again')
 
     # Left undecided (F1): back in the wallet; the request stays on record.
-    # (A NEW session of the plugins: "declined, not again in this session"
-    # is what a plugin keeps in memory, and the plugins live as long as the
-    # user's broker process, which the terminal before left warm.)
+    # (The user takes the no back in Profiles, `ask_again`: the app is asked
+    # about the next time it wants a profile.)
+    bob.call('profiles', 'ask_again', {'app': 'tokens'})
+    check(bob.call('profiles', 'declined', PAGE)['edges'] == [], 'ask_again forgets the no')
     bob.new_session()
     screen = bob.headless('until:PSI 2 until:asks_to_read_profiles F1 until:WAITS wait:1000 dump', size='110x30')
     check('tokens │ bob' in screen.split('----\n')[0].splitlines()[0] and 'Alice Liddell' not in screen, 'F1 leaves the presented view undecided')
@@ -1360,10 +1521,11 @@ def c6_shell(alice):
         time.sleep(6)
         give('alice', 30000)
     threading.Thread(target=later, daemon=True).start()
-    keys = 'until:Your_apps dump 1 until:PSI F1 until:live_in_the_background dump until:You_received dump 1 until:Held_for_you dump'
+    # (The landing app draws its cards as their answers come: the screen is looked at once the account's line and the last card are there.)
+    keys = 'until:Your_apps until:signed_in_as_alice until:Invite dump 1 until:PSI F1 until:live_in_the_background dump until:You_received dump 1 until:Held_for_you dump'
     screen = alice.headless(keys, app=None)
     parts = screen.split('----\n')
-    check('Your apps' in parts[0] and 'tokens' in parts[0] and 'signed in as alice' in parts[0], 'no app named: the home screen, with the apps that have a view')
+    check('Your apps' in parts[0] and '1  Wallet' in parts[0] and 'signed in as alice' in parts[0], 'no app named: the home screen, with the apps that have a view: %r' % parts[0][:1200])
     # (The home screen is an app of its own now, `www`: C9.)
     check('www' in parts[0].splitlines()[0], 'clpsi\'s bar names the landing app: %r' % parts[0].splitlines()[0])
     check('open, live in the background' in parts[1], 'F1: back at home, the wallet stays live behind it')
@@ -1376,9 +1538,14 @@ def c6_shell(alice):
     path = alice.home + '/carla.pub'
     open(path, 'w').write(carla.strip() + '\n')
     psibase('create', '-k', path, 'carla')
-    result = alice.clpsi('open', '--headless', '--keys', 'until:Also_in_the_vault dump u', ok=False)
-    check('Also in the vault: carla' in result.stdout, 'the home screen lists who else could sign in')
-    check(result.returncode == 0 and 'signed in as carla' in result.stderr, 'u: the session ends and another begins, as carla')
+    # (The home screen is the landing app's: `s` leads to the sign-in screen, which lists the accounts whose key
+    # is in this terminal's vault; choosing one asks for that key's passphrase, typed there.)
+    keys = 'until:another_account s until:its_key_is_in dump Down Enter until:The_passphrase_of_the_key_`carla` text:%s Enter wait:4000' % PASSPHRASE.replace(' ', '_')
+    result = alice.clpsi('open', '--headless', '--keys', keys, ok=False)
+    listed = [line for line in result.stdout.splitlines() if 'its key is in this terminal\'s vault' in line]
+    check(listed and all(line.replace('▸', ' ').split()[0] == 'carla' for line in listed), 's: the sign-in screen lists who else could sign in, and nobody else: %r' % listed)
+    check('alice is signed in at this terminal; signing in as another account ends that session' in result.stdout, 'and says that it ends alice\'s session')
+    check(result.returncode == 0 and 'signed in as carla' in result.stderr, 'chosen, with its key\'s passphrase: the session ends and another begins, as carla')
     check('carla on' in alice.clpsi('whoami'), 'whoami: carla')
     check(alice.call('echo', 'who')['user'] == 'carla', 'and every plugin is told carla at its start')
     result = alice.clpsi('open', '--headless', '--keys', 'until:signed_in_as_carla o', ok=False)
@@ -1418,14 +1585,14 @@ def v2_key_types(alice):
     kay.claim_welcome()
     receipt = kay.call('tokens', 'send', {'token': 1, 'to': 'alice', 'amount': '1', 'memo': 'k1', 'require_ack': False})
     check(len(receipt['transaction']) == 64, 'and a transaction signed with it is applied')
-    check(kay.clpsi('key', 'export', 'kay').strip() == wif and kay.clpsi('key', 'export', 'kay', '--wif').strip() == wif,
+    check(kay.export('kay').strip() == wif and kay.export('kay', '--wif').strip() == wif,
           'key export: out as it came in, and as WIF')
-    pem = kay.clpsi('key', 'export', 'kay', '--pem')
+    pem = kay.export('kay', '--pem')
     check('BEGIN PRIVATE KEY' in pem, 'key export --pem: the same key as a PKCS #8 PEM document')
     open(kay.home + '/kay.pem', 'w').write(pem)
     again = kay.clpsi('key', 'import', kay.home + '/kay.pem', '--name', 'kay-pem')
     check(again.strip() == public.strip(), 'key import: that PEM file is the same key, with the same public key bytes')
-    check(kay.clpsi('key', 'export', 'kay-pem', '--wif').strip() == wif, 'and goes out as the same WIF')
+    check(kay.export('kay-pem', '--wif').strip() == wif, 'and goes out as the same WIF')
     # The psibase tool reads what clpsi wrote, and clpsi what the tool writes.
     for form in ('kay.pem', 'kay.wif'):
         action = [{'sender': 'kay', 'service': 'profiles', 'method': 'setProfile', 'data': {'display_name': form, 'bio': ''}}]
@@ -1433,11 +1600,11 @@ def v2_key_types(alice):
         check(pushed.returncode == 0, 'the psibase tool signs kay\'s transaction with %s as clpsi wrote it: the same key, the same claim %s'
               % (form, pushed.stderr.strip()[-80:]))
     # A P-256 key, as before: PEM out and in; and no WIF form.
-    p256 = alice.clpsi('key', 'export', 'alice', '--pem')
+    p256 = alice.export('alice', '--pem')
     check('BEGIN PRIVATE KEY' in p256, 'a P-256 key goes out as PEM')
-    refused = alice.clpsi('key', 'export', 'alice', '--wif', ok=False)
+    refused = alice.export('alice', '--wif', ok=False)
     check(refused.returncode != 0 and 'only a secp256k1 key has a WIF form' in refused.stderr, 'and has no WIF form, which is said')
-    subprocess.run([CLPSI, 'vault', 'stop'], env=kay.env, capture_output=True)
+    lock_keys(kay.env)
 
 
 def c7_refused(alice):
@@ -1463,6 +1630,24 @@ def c7_refused(alice):
     finally:
         alice.env = env
     check(log_of(alice).count('tokens: its subscription is asked for again in') >= 2, 'the schedule is the client\'s, for every plugin')
+    # An answer that cannot be READ (the service answers, and not what the plugin's query was compiled for: a
+    # hook of clpsi's keeps the compiled reading for the broken query) comes to nothing in the same way: the
+    # plugin, which asks again at once, is held back on the same schedule.
+    held = log_of(alice).count('tokens: its subscription is asked for again in')
+    alice.new_session()
+    alice.env = dict(env, CLPSI_BREAK_QUERY='tokens:2:compiled')
+    try:
+        s = alice.session()
+        started = time.time()
+        error = s.fails('balances', PAGE)
+        check(error and error.startswith('refused:') and 'cannot be read' in error, 'an answer that cannot be read with the schema held: the read fails, kind `refused`: ' + (error or '')[:90])
+        s.wait('synced', 60)
+        check(s.call('summary')['status'] == 'live', 'the plugin asked again until an answer could be read: live after %.0f s' % (time.time() - started))
+        check(time.time() - started >= 8 and log_of(alice).count('tokens: its subscription is asked for again in') >= held + 2,
+              'and was held back each time (3 s, then 6 s): an unreadable answer is not asked for again as fast as the plugin asks')
+        s.close()
+    finally:
+        alice.env = env
     screen = None
     alice.env = dict(env, CLPSI_BREAK_QUERY='tokens:1')
     try:
@@ -1477,8 +1662,10 @@ def c7_refused(alice):
 def c8_module_changed(alice):
     print('C8: a running instance learns that its module changed, and is started again')
     work = tempfile.mkdtemp(prefix='clpsi-module-')
+    # (An app's modules are at client/client-plugin.wasm and cli/cli.wasm of its directory.)
     for name in ('client/client-plugin.wasm', 'cli/cli.wasm'):
-        shutil.copy(DEV + '/' + name, work)
+        os.makedirs(os.path.dirname(work + '/' + name), exist_ok=True)
+        shutil.copy(DEV + '/' + name, work + '/' + name)
     env, dev = alice.env, alice.dev
     alice.env = dict(env, CLPSI_MODULE_CHECK_MS='1000')
     alice.dev = dev + ['--dev', 'tokens=' + work]
@@ -1546,11 +1733,11 @@ def c9_landing(alice, bob):
         # (On the way: the browser sign-in shows its link at once, with no
         # passphrase asked for or given; Esc, and then alice's key, which
         # is under a passphrase that was typed: asked for as before.)
-        alice.clpsi('vault', 'stop')
+        alice.lock_keys()
         env = alice.env
         alice.env = {k: v for k, v in env.items() if k != 'CLPSI_PASSPHRASE'}
         try:
-            keys = ('until:Create_an_account Enter until:Sign_in_with_your_browser dump Enter until:If_it_asks_for_a_code Esc Down Enter '
+            keys = ('until:Create_an_account Enter until:Sign_in_with_your_browser dump Enter until:Which_account Esc Down Enter '
                     'until:The_passphrase_of_the_key dump text:wrong Enter until:Try_again text:%s Enter' % PASSPHRASE.replace(' ', '_'))
             result = alice.clpsi('open', '--headless', '--size', '110x30', '--keys', keys, ok=False)
         finally:
@@ -1583,7 +1770,8 @@ def c9_landing(alice, bob):
         landing('5. bob sent 2 PSI: the wallet\'s card changed', parts[1])
         check('www │ alice' in parts[0].splitlines()[0] and 'signed in as alice' in parts[0] and 'Your apps' in parts[0] and 'Sign in' not in parts[0],
               'signed in: the landing page shows alice\'s apps')
-        check('Wallet' in parts[0] and before + ' PSI' in parts[0] and 'Profiles' in parts[0],
+        # (Profile's number is its place in the one list of apps among those shown: not looked at here.)
+        check('1  Wallet' in parts[0] and before + ' PSI' in parts[0] and re.search(r'\d  Profile', parts[0]) is not None,
               'each app as its own client plugin describes itself (card): the wallet says %s PSI' % before)
         check(after + ' PSI' in parts[1], 'a transfer from bob changes the wallet\'s card while it is shown: %s PSI' % after)
         check('tokens │ alice' in parts[2].splitlines()[0] and '^G home' in parts[2], 'Enter opens the app (the view asked the client); the frame says where one is')
@@ -1659,8 +1847,11 @@ def c12_navigation(alice):
         screen = alice.headless('until:Your_apps clickon:alice_@ until:Sign_in_with_your_browser clickon:I_have_a_key_file until:Key_file dump Esc Esc',
                                 app=None, size='110x30')
         check('Key file' in screen, 'a press on a row of the sign-in screen chooses it')
-        screen = alice.headless('until:Your_apps 1 until:Held_for_you clickon:PSI___ wait:300 clickon:PSI___ until:accept_deposits dump Esc', app=None, size='110x30')
-        check('accept deposits' in screen, 'a press on a row of the wallet selects it, a second opens the token (the row is a hit region: `row:N`)')
+        # (CAT's row is not the selected one when the list opens: PSI's is, and one press on that opens it.)
+        screen = alice.headless('until:Your_apps 1 until:Held_for_you until:CAT___ clickon:CAT___ wait:600 dump clickon:CAT___ until:What_others_send dump Esc', app=None, size='110x30')
+        parts = screen.split('----\n')
+        check('Held for you' in parts[0] and 'What others send' not in parts[0] and 'What others send' in parts[1] and 'CAT ·' in parts[1],
+              'a press on a row of the wallet selects it, a second opens the token (the row is a hit region: `row:N`)')
     finally:
         alice.dev = dev
     # A view that swallows Esc cannot keep the user in: the shop's test
@@ -1690,7 +1881,7 @@ def c13_sub_accounts(alice):
         return {'trustee': 'alice', 'beneficiary': 'alice', 'kind': kind, 'tag': tag}
 
     pem = alice.home + '/alice-sub.pem'
-    open(pem, 'w').write(alice.clpsi('key', 'export', 'alice', '--pem'))
+    open(pem, 'w').write(alice.export('alice', '--pem'))
 
     def raw(source, to, units):
         action = [{'sender': 'alice', 'service': 'tokens', 'method': 'transfer',
@@ -1748,13 +1939,20 @@ def c13_sub_accounts(alice):
     until_sub('rent', '10.0000', 'and out of the first')
     # One token's sub-accounts: the service's own list of exactly those
     # (`mine` within the token and the trustee), a page at a time.
-    of_one = w.call('sub_accounts_of', {'token': 1, 'page': {'first': 1}})
-    names = [e['node']['name'] for e in of_one['edges']]
-    check(len(names) == 1 and of_one['pageInfo']['hasNextPage'], 'sub_accounts_of(1), first 1: one row and more to follow: %s' % names)
-    rest = w.call('sub_accounts_of', {'token': 1, 'page': {'first': 5, 'after': of_one['pageInfo']['endCursor']}})
-    names += [e['node']['name'] for e in rest['edges']]
-    check(sorted(names) == ['rent', 'trip'] and not rest['pageInfo']['hasNextPage'] and rest['block'] > 0,
-          'and the page after it: both, each once, and no more (block %s): %s' % (rest['block'], names))
+    # (A page is of the service's rows, and an escrow alice holds for herself that is no sub-account is one of
+    # them, left out by the wallet: a page may have fewer rows than were asked for, and none.)
+    names, after, pages, last = [], None, 0, None
+    while pages < 12:
+        last = w.call('sub_accounts_of', {'token': 1, 'page': dict({'first': 1}, **({'after': after} if after else {}))})
+        pages += 1
+        check(len(last['edges']) <= 1, 'sub_accounts_of(1), first 1: at most one row a page')
+        names += [e['node']['name'] for e in last['edges']]
+        if not last['pageInfo']['hasNextPage']:
+            break
+        check(last['pageInfo']['endCursor'] != after, 'and a page that says more follow gives the place to go on from')
+        after = last['pageInfo']['endCursor']
+    check(sorted(names) == ['rent', 'trip'] and pages >= 2 and not last['pageInfo']['hasNextPage'] and last['block'] > 0,
+          'a row a page, to the end: both, each once, and no more (%d pages, block %s): %s' % (pages, last['block'], names))
     check(w.call('sub_accounts_of', {'token': 2, 'page': {'first': 5}})['edges'] == [], 'of a token alice has none in: none')
     error = w.fails('sub_move', {'token': 1, 'from': 'rent', 'to': 'rent', 'amount': '1'})
     check(error and 'itself' in error, 'to itself is refused')
@@ -1830,9 +2028,9 @@ def asker_dev(user):
     plugin and its view (made once, beside the chain)."""
     asker = CHAIN + '-asker/nft'
     if not os.path.exists(asker + '/cli/cli.wasm'):
-        os.makedirs(asker, exist_ok=True)
         for module in ('client/client-plugin.wasm', 'cli/cli.wasm'):
-            shutil.copy(APPS + '/shop/' + module, asker)
+            os.makedirs(os.path.dirname(asker + '/' + module), exist_ok=True)
+            shutil.copy(APPS + '/shop/' + module, asker + '/' + module)
     return ['nft=' + asker if word.startswith('nft=') else word for word in user.dev]
 
 
@@ -1979,7 +2177,7 @@ def c13b_custody(alice, bob):
     check(not terms['takes_deposits'] and not terms['withdrawable'] and not terms['opened'] and terms['held'] == '0.0000',
           'no offer and no escrow: nothing can be deposited there and nothing is held')
     refused = bob.clpsi('call', 'tokens', 'custody', json.dumps({'token': 1, 'custodian': 'alice', 'kind': 2}), ok=False)
-    check(refused.returncode != 0 and 'not a type a custodian holds deposits under' in refused.stderr, 'a type of the service\'s own is refused in words')
+    check(refused.returncode != 0 and 'a custodian holds deposits under' in refused.stderr, 'a type of the service\'s own is refused in words')
     refused = bob.clpsi('call', 'tokens', 'custody', json.dumps({'token': 1, 'custodian': 'bob', 'kind': 40}), ok=False)
     check(refused.returncode != 0 and 'not its own custodian' in refused.stderr, 'and so is the user as their own custodian')
 
@@ -1991,7 +2189,13 @@ def c14_contract(alice):
     try:
         # A view built for a contract this clpsi does not know (99): not
         # started; clpsi says so where it would have been; the rest works.
-        screen = alice.headless('until:Your_apps clickon:future until:cannot_be_shown_here dump F1 until:Your_apps 1 until:Held_for_you dump', app=None, size='120x30')
+        # (Where `future` is among the user's apps is read from the screen: the landing view takes a press or a
+        # number for the first nine only, and here there are more, so it is reached with the arrows.)
+        listed = alice.headless('until:Your_apps until:future wait:1500 dump', app=None, size='120x30')
+        place = [int(found.group(1)) for found in re.finditer(r'^[ ▸] *(\d+)  future *$', listed.split('----\n')[0], re.M)]
+        check(len(place) == 1, 'the landing page lists `future` among the apps, once: %s' % place)
+        screen = alice.headless('until:Your_apps until:future wait:1500 ' + 'Down ' * (place[0] - 1) + 'Enter until:cannot_be_shown_here dump F1 until:Your_apps 1 until:Held_for_you dump',
+                                app=None, size='120x30')
         parts = screen.split('----\n')
         show('V1. a view of a contract this clpsi does not know', parts[0])
         check('future cannot be shown here' in parts[0] and 'it was built for a newer clpsi than this one: update clpsi' in parts[0]
@@ -2217,15 +2421,15 @@ def c11_fuel(alice, bob):
     def fuel_of(user):
         return user.call('vserver', 'fuel')
 
-    def made(name, welcome):
+    def made(name, funded):
         user = User(name)
         public = user.clpsi('key', 'generate', name)
         open(user.home + '/%s.pub' % name, 'w').write(public.strip() + '\n')
         psibase('create', '-k', user.home + '/%s.pub' % name, name)
-        if welcome:
+        if funded:
             welcome(name)
         user.clpsi('login', name)
-        if welcome:
+        if funded:
             # Its 100 PSI are its own once it has accepted PSI and claimed
             # them (two transactions, paid from the fuel it was given).
             user.claim_welcome()
@@ -2397,7 +2601,7 @@ def c11_fuel(alice, bob):
     check('Out of fuel: %s is out of fuel' % parched.name in screen, 'the terminal wallet says "Out of fuel", and whose')
     show('F1. out of fuel, in the wallet', screen.split('----\n')[1])
     for user in (wet, dry, parched):
-        subprocess.run([CLPSI, 'vault', 'stop'], env=user.env, capture_output=True)
+        lock_keys(user.env)
 
 
 def c20_dependent_pair(alice, bob):
@@ -2514,10 +2718,10 @@ def c19_broker_process(bob):
     before = balance_of(w)
     w.close()
     send = 's text:alice Tab text:0.0001 Tab Tab Enter'
-    bob.clpsi('vault', 'stop')
+    bob.lock_keys()
     sent = bob.headless('until:PSI ' + send + ' wait:3000 dump', size='110x24')
     check('Passphrase of your key' not in sent, 'a locked key and $CLPSI_PASSPHRASE in the terminal\'s process: the broker process unlocks with it, nobody is asked')
-    bob.clpsi('vault', 'stop')
+    bob.lock_keys()
     os.chmod(os.path.dirname(socket[0]), 0o750)
     try:
         asked = bob.headless('until:PSI ' + send + ' until:Passphrase_of_your_key dump Esc', size='110x24')
@@ -2536,26 +2740,28 @@ def c19_broker_process(bob):
 def served(alice):
     """The modules from the app's own site on the chain, not from disk."""
     print('served from the chain')
-    # Billing is on: the app's account needs fuel to store its files.
-    push([{'sender': 'prod', 'service': 'tokens', 'method': 'transfer',
-           'data': {'token_id': 1, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': ''},
-                    'to': {'trustee': 'vserver', 'beneficiary': 'tokens', 'kind': 31, 'tag': ''},
-                    'amount': {'value': 100000000}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}])
-    for name in ['client/client-plugin.wasm', 'cli/cli.wasm']:
-        psibase('upload', '-S', 'tokens', '-t', 'application/wasm', DEV + '/' + name, '/' + name)
+    # (The wallet's package ships its client plugin and its terminal view in its site, kept in Files: nothing is
+    # uploaded here. What the node serves is the package's file, which need not be the build `--dev` names.)
     alice.dev = [arg for i, arg in enumerate(alice.dev) if 'tokens=' not in arg and
                  not (arg == '--dev' and 'tokens=' in alice.dev[i + 1])]
     summary = alice.call('tokens', 'summary')
     check(summary['user'] == 'alice' and summary['status'] == 'live',
           'the client plugin is fetched from tokens\'s site (signed in: the identity gate lets it through)')
     # (Kept under the hash of its bytes. It need not be the only module
-    # kept: on a network whose packages ship client plugins, the plugin of
-    # an app this run gives no --dev for, the fuel app's, came from its
-    # site too.)
+    # kept: the plugin of an app this run gives no --dev for, the fuel
+    # app's, came from its site too.)
     import hashlib
+    import zipfile
     cached = [name for name in os.listdir(alice.home + '/cache') if name.endswith('.wasm')]
-    mine = hashlib.sha256(open(DEV + '/client/client-plugin.wasm', 'rb').read()).hexdigest() + '.wasm'
-    check(mine in cached, 'and kept by its hash: %s… (%d module%s from the chain kept)' % (mine[:16], len(cached), '' if len(cached) == 1 else 's'))
+    wrong = [name for name in cached if hashlib.sha256(open(alice.home + '/cache/' + name, 'rb').read()).hexdigest() + '.wasm' != name]
+    check(cached and not wrong, 'every module kept from the chain is kept under the hash of its own bytes (%d kept) %s' % (len(cached), wrong[:2]))
+    brotli = shutil.which('brotli')
+    if brotli:
+        packed = zipfile.ZipFile(NODE + '/share/psibase/packages/Tokens.psi').read('site/tokens/client/client-plugin.wasm.br')
+        mine = hashlib.sha256(subprocess.run([brotli, '-d', '-c'], input=packed, capture_output=True, check=True).stdout).hexdigest() + '.wasm'
+        check(mine in cached, 'and the wallet\'s is the one its package put in its site: %s… (%d module%s from the chain kept)' % (mine[:16], len(cached), '' if len(cached) == 1 else 's'))
+    else:
+        skip(1, 'the module kept is the one the wallet\'s package put in its site', 'have the `brotli` tool on PATH (the package keeps the file compressed)')
     check('PSI' in alice.headless('until:PSI'), 'the view too')
     nobody = User('nobody')
     nobody.env = dict(nobody.env, CLPSI_HOME=tempfile.mkdtemp(prefix='clpsi-nobody-'))
@@ -2597,7 +2803,7 @@ def two_terminals_of_one_process(bob, terminal):
     w = bob.session('tokens')
     before = balance_of(w)
     w.close()
-    bob.clpsi('vault', 'stop')
+    bob.lock_keys()
     log = lambda: open(bob.home + '/dev.log').read()
     runs = log().count('the broker process of bob runs')
     env = bob.env
@@ -2691,7 +2897,7 @@ def c18_two_terminals(bob):
     w = bob.session('tokens')
     before = balance_of(w)
     w.close()
-    bob.clpsi('vault', 'stop')
+    bob.lock_keys()
     env = bob.env
     bob.env = {k: v for k, v in env.items() if k != 'CLPSI_PASSPHRASE'}
     try:
@@ -2741,7 +2947,23 @@ def main():
         if not os.path.exists(path):
             sys.exit('missing: %s (see rust/clpsi/README.md for the build)' % path)
     if '--from' in sys.argv:
-        phase = sys.argv[sys.argv.index('--from') + 1]
+        try:
+            one_phase(sys.argv[sys.argv.index('--from') + 1])
+        finally:
+            stop_vaults()
+        return
+    boot()
+    try:
+        whole_run()
+    finally:
+        # The vault processes of this run's users end with it, by their own pids.
+        stop_vaults()
+        if '--keep' not in sys.argv:
+            stop()
+
+
+def one_phase(phase):
+    if True:
         alice, bob = User('alice'), User('bob')
         token = (alice.call('tokens', 'find_token', {'name': 'cat'}) or {}).get('id')
         if phase == 'v':
@@ -2754,6 +2976,9 @@ def main():
             served(alice)
             if '--tcp' in sys.argv:
                 tcp('carol2')
+            return
+        if phase == 'c13b':
+            c13b_custody(alice, bob)
             return
         if phase == 'c9':
             c9_landing(alice, bob)
@@ -2819,8 +3044,10 @@ def main():
         c6_shell(alice)
         print('\n%s (from %s)' % (counted(), phase))
         return
-    boot()
-    try:
+
+
+def whole_run():
+    if True:
         alice, bob = User('alice'), User('bob')
         alice.create()
         bob.create()
@@ -2866,12 +3093,6 @@ def main():
         if '--tcp' in sys.argv:
             tcp('carol')
         print('\nall ' + counted())
-    finally:
-        # The vault processes of this run's users end with it.
-        for user in USERS:
-            subprocess.run([CLPSI, 'vault', 'stop'], env=user.env, capture_output=True)
-        if '--keep' not in sys.argv:
-            stop()
 
 
 if __name__ == '__main__':

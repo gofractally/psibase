@@ -1518,10 +1518,11 @@ impl SharedDatabase {
     pub fn create_writer(&self) -> WriterPtr {
         self.local.session.clone()
     }
-    /// A writer with an engine session of its own, for the thread that calls
-    /// this (`storage::OwnedWriter`). See [`Database::set_owned_writer`].
+    /// A writer of this thread's own trees (`storage::OwnedWriter`), through
+    /// the engine session of this thread's handle: no new session is made
+    /// for it. See [`Database::set_owned_writer`].
     pub fn create_owned_writer(&self) -> Result<Rc<storage::OwnedWriter>> {
-        Ok(Rc::new(self.imp.trie.start_owned_writer()?))
+        Ok(Rc::new(self.local.session.owned_writer()?))
     }
     pub fn set_head(&self, writer: &Writer, revision: ConstRevisionPtr) -> Result<()> {
         self.imp.set_head(writer, revision, None, None)
@@ -2347,6 +2348,12 @@ impl DatabaseImpl {
         let Some(session) = self.write_session.clone() else {
             return Ok(());
         };
+        // (Nor in a database opened read-only, which has no writer for
+        // the node-local root to wait for: `psibase create-snapshot`
+        // reads the directory of a stopped node this way.)
+        if session.require_writable().is_err() {
+            return Ok(());
+        }
         self.shared.memory_begin()?;
         self.shared.lock_subjective(&session)?;
         self.subjective_locked = true;

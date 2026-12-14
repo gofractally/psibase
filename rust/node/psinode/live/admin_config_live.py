@@ -4,8 +4,10 @@ running `psinode-rs` (rust/node/psinode/ADMIN-CONFIG.md; gofractally/psibase#238
 
 One node, no chain: x-admin serves `/config` and `/shutdown` on a node that
 has not booted. The node listens on a unix socket in its scratch directory
-(the socket is the administrator) and on a loopback port, where nobody is
-the administrator without a passkey session.
+(the socket is the administrator) and on a loopback port with https (the
+development CA's certificate for psibase.localhost; nothing is served over
+plain HTTP on a port), where nobody is the administrator without a passkey
+session.
 
   admin_config_live.py --build <C++ build tree> --psinode-rs <binary>
                        --work <scratch directory> --out <report directory>
@@ -62,6 +64,7 @@ import json
 import os
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import time
@@ -125,10 +128,28 @@ class UnixHTTPConnection(http.client.HTTPConnection):
         self.sock.connect(self.path)
 
 
+# The TCP listener's certificate (PSIBASE_CA names the development CA's
+# directory; ~/.psibase-dev-ca if it is not set). The checks here are of
+# x-admin, not of TLS: the client does not check the certificate.
+DEV_CA = os.environ.get('PSIBASE_CA') or os.path.expanduser('~/.psibase-dev-ca')
+TLS = ['--tls-cert', os.path.join(DEV_CA, 'psibase.localhost.pem'),
+       '--tls-key', os.path.join(DEV_CA, 'psibase.localhost.key')]
+
+
+def tls_listener(port):
+    return ['-l', 'https://127.0.0.1:%d' % port] + TLS
+
+
 def request(sock, method, target, body=None, host=HOST, tcp=None):
     """(status, body text) of a request to x-admin over a unix socket, or
-    (tcp: a port) over loopback TCP, with no credential of any kind."""
-    conn = http.client.HTTPConnection('127.0.0.1', tcp, timeout=10) if tcp else UnixHTTPConnection(sock)
+    (tcp: a port) over loopback TCP (https), with no credential of any kind."""
+    if tcp:
+        context = ssl.create_default_context()
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        conn = http.client.HTTPSConnection('127.0.0.1', tcp, timeout=10, context=context)
+    else:
+        conn = UnixHTTPConnection(sock)
     try:
         headers = {'Host': host}
         if body is not None:
@@ -221,7 +242,7 @@ class Test:
         # stays the administrator; over TCP nobody is, without a session.
         env['PSIBASE_ADMIN_ENROLL_PASSWORD'] = ENROLL_PASSWORD
         with open(self.log_path, 'w') as log:
-            argv = [self.args.psinode_rs, self.dir, '-l', self.sock, '-l', '127.0.0.1:%d' % self.port]
+            argv = [self.args.psinode_rs, self.dir, '--insecure-test-mode', '-l', self.sock] + tls_listener(self.port)
             if self.args.artifacts:
                 # An option of the command line that no rewrite puts into
                 # the file: the restart must keep it.
@@ -273,7 +294,9 @@ class Test:
         env = dict(os.environ)
         env['PSINODE_RS_PREFIX'] = self.args.build
         env.pop('PSIBASE_ADMIN_ENROLL_PASSWORD', None)
-        argv = [self.args.psinode_rs, directory, '-l', os.path.join(self.args.work, 's3'), '-l', '127.0.0.1:%d' % free_port()]
+        # (without --insecure-test-mode: a test node's vault says
+        # `development`, and x-admin starts such a node on a TCP listener)
+        argv = [self.args.psinode_rs, directory, '-l', os.path.join(self.args.work, 's3')] + tls_listener(free_port())
         if self.args.artifacts:
             argv += ['--artifacts', self.args.artifacts]
         try:

@@ -254,6 +254,11 @@ const STOPPED: u8 = 3;
 pub const TICK: Duration = Duration::from_millis(50);
 /// What a connection reads into at a time.
 const READ_CHUNK: usize = 16384;
+/// What must arrive of a request within `http-timeout` for the request to
+/// get that time again: more than any head (so a head has the time once,
+/// whatever it trickles), and little for a body on the slowest line that
+/// is worth waiting for (16 KiB a second at the default 4 s).
+const MIN_PROGRESS: usize = 65536;
 /// Buffers a thread keeps for its connections, and the largest it keeps.
 const POOL_BUFFERS: usize = 64;
 const POOL_BUFFER_MAX: usize = 4 * READ_CHUNK;
@@ -734,9 +739,16 @@ pub(crate) fn tcp_endpoint(addr: SocketAddr) -> SocketEndpoint {
     }
 }
 
-/// `SO_SNDBUF` / `SO_RCVBUF` as the node is configured (0: the system's).
+/// `SO_SNDBUF` / `SO_RCVBUF` as the node is configured (0: the system's),
+/// and on a TCP connection `TCP_NODELAY`: the node writes a reply in
+/// pieces (a TLS record at a time, a file a piece at a time), and with
+/// Nagle's algorithm the last, short segment of each send buffer waits
+/// for the peer's acknowledgement, which the peer delays: a 2 MB file
+/// over https on loopback took 1.5 s, 64 KiB and then 40 ms, again and
+/// again. (Not an option of a UNIX socket: the error is not looked at.)
 fn set_buffers<S: std::os::fd::AsFd>(stream: &S, config: &ThreadsConfig) {
     let socket = socket2::SockRef::from(stream);
+    let _ = socket.set_tcp_nodelay(true);
     if config.send_buffer != 0 {
         let _ = socket.set_send_buffer_size(config.send_buffer);
     }
@@ -871,6 +883,27 @@ fn idle_deadline(limits: &Limits) -> u64 {
 /// C++ `do_close`: shutdown of both directions, then close.
 async fn graceful_close(mut stream: BoxStream) {
     let _ = stream.shutdown().await;
+}
+
+/// A request that is refused before it was read in whole, in words: the
+/// reply, and the connection is closed (what is left of the request is not
+/// read). A client that is still sending may not read it; one that does
+/// (a browser, at the end of its upload or when its send fails) can say
+/// what happened. The log has it in every case.
+async fn refuse_unread(mut stream: BoxStream, status: u16, reason: &str, text: &str) {
+    log::warn!(target: "http", "A request was refused before it was read: {status} {reason}: {text}");
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        text.len()
+    );
+    let written = async {
+        stream.write_all(head.as_bytes()).await?;
+        stream.write_all(text.as_bytes()).await?;
+        stream.flush().await
+    };
+    // (not for longer than a moment: the peer may not be reading)
+    let _ = tokio::time::timeout(Duration::from_secs(2), written).await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), stream.shutdown()).await;
 }
 
 /// What a connection's entry in its thread's table receives.
@@ -1779,10 +1812,23 @@ async fn session(svc: Rc<Svc>, mut stream: BoxStream, socket: Option<RawFd>, mut
 
     loop {
         // Read one request.
+        // What has arrived of the request being read since its deadline
+        // was last set ([`MIN_PROGRESS`]).
+        let mut progress = 0usize;
         let request = loop {
             match reader.next_request() {
                 Ok(Some(request)) => break request,
                 Ok(None) => {}
+                Err(parser::ParseError::BodyLimit) => {
+                    // (The C++ closes without a word. A page that sends
+                    // too much is told so.)
+                    bump(&svc.stats().refused, 1);
+                    let text = format!(
+                        "the request's body is larger than this node takes ({} bytes)",
+                        limits.max_request_size
+                    );
+                    return refuse_unread(stream, 413, "Payload Too Large", &text).await;
+                }
                 Err(_) => {
                     // "read: <reason>", close_on_error: no reply.
                     bump(&svc.stats().refused, 1);
@@ -1809,13 +1855,16 @@ async fn session(svc: Rc<Svc>, mut stream: BoxStream, socket: Option<RawFd>, mut
                 // failed (close_on_error).
                 Waited::Done(Ok(0)) => return graceful_close(stream).await,
                 Waited::Done(Err(_)) => return,
-                Waited::Done(Ok(_)) => {
+                Waited::Done(Ok(n)) => {
                     // A request that has begun has the idle time, from its
                     // first bytes, to be in whole: one whose head came just
                     // before the idle deadline is not dropped because its
                     // body came just after.
                     if was_idle {
                         svc.set_deadline(id, idle_deadline(&limits));
+                        progress = 0;
+                    } else {
+                        progress += n;
                     }
                 }
                 Waited::Expired => {
@@ -1847,8 +1896,31 @@ async fn session(svc: Rc<Svc>, mut stream: BoxStream, socket: Option<RawFd>, mut
                             continue;
                         }
                     }
+                    // A request that is arriving has the time again: a
+                    // large body over a slow line (a chain's boot is one
+                    // request of 11 MB) is not a client that says nothing.
+                    // One that trickles is: less than [`MIN_PROGRESS`] in
+                    // the whole of the time is not progress.
+                    if !reader.is_idle() && progress >= MIN_PROGRESS {
+                        progress = 0;
+                        svc.set_deadline(id, idle_deadline(&limits));
+                        continue;
+                    }
                     // "Idle connection closed"
                     bump(&svc.stats().idle_closed, 1);
+                    if !reader.is_idle() {
+                        // A request that had begun and is not whole: its
+                        // sender is told why it is not served (a large
+                        // upload over a slow line otherwise ends in a
+                        // connection that was reset, and nothing anywhere
+                        // says why).
+                        let usec = limits.idle_timeout_us.load(Ordering::Relaxed).max(0) as u64;
+                        let text = format!(
+                            "the request did not arrive in whole within {} s, nor 64 KiB of it (http-timeout): it is not served",
+                            usec.div_ceil(1_000_000)
+                        );
+                        return refuse_unread(stream, 408, "Request Timeout", &text).await;
+                    }
                     return;
                 }
                 // Closing: finish what is owed (looked at above).

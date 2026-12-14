@@ -315,10 +315,9 @@ namespace
          nextBlock();
          if (funded)
          {
-            // `favor` records what a gift invite gives, and the invite
-            // service makes none without it: here a service that does
-            // nothing, whatever it is sent.
-            t.addService(AccountNumber{"favor"}, "Nop.wasm");
+            // (`favor` records what a gift invite gives, and the invite
+            // service makes none without it: the Invite package declares
+            // Favor, so the default packages bring it.)
             // The end of a boot: the treasury, fuel, billing on.
             // (`genesis::start`, sent as `vserver`: what the boot's last
             // script does. A transaction is billed to the sender of its

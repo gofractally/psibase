@@ -1,0 +1,229 @@
+//! What the Bitcoin app's page shows of the bridge, as GraphQL: the door
+//! the app's client plugin asks at (`host::query`), as the signed-in
+//! account.
+//!
+//! `bridge`: the bridge's and the relay's state. Anybody's to read.
+//! `mine(owner)`: what is one account's own (what the bridge holds for it,
+//! its deposit addresses, its withdrawals in progress). Answered to that
+//! account and to nobody else.
+//! `credited(outpoints)`: whether the bridge has credited a Bitcoin output.
+//! The bridge's outputs are public on Bitcoin; it says nothing of whose.
+//!
+//! Every list is bounded: the newest rows, at most the stated number.
+use async_graphql::{Object, SimpleObject};
+use btcbridge::{
+    AddressTable, BatchTable, ConfigTable, DepositFeesTable, RequestTable, SignatureTable,
+    UtxoTable,
+};
+use psibase::{AccountNumber, ServiceWrapper, Table};
+
+/// The most deposit addresses, and withdrawals, of one account answered.
+const MAX_ROWS: usize = 50;
+/// A withdrawal's status once its payment is proven (the service's `complete`).
+const PAID: u8 = 2;
+/// The most outputs one `credited` asks about.
+const MAX_OUTPOINTS: usize = 32;
+
+pub struct Query {
+    /// Who is asking, as the node says; none for a visitor.
+    pub user: Option<AccountNumber>,
+}
+
+/// The bridge and the Bitcoin relay it reads.
+#[derive(SimpleObject, Default)]
+pub struct Bridge {
+    /// False until the bridge is set up: then the rest is empty.
+    pub ready: bool,
+    /// The Bitcoin network the bridge holds bitcoin on, as the relay
+    /// names it: `bitcoin`, `signet` or `regtest`.
+    pub network: String,
+    /// The bridge's token: one unit is one satoshi.
+    pub token: u32,
+    pub paused: bool,
+    pub reason: String,
+    /// The confirmations a deposit or a payment needs before it counts.
+    pub required: u32,
+    /// The newest Bitcoin block the relay has, and that block's own time
+    /// (seconds since 1970).
+    pub relay_height: u32,
+    pub relay_time: u32,
+    pub relay_paused: bool,
+    /// In satoshis.
+    pub min_deposit: u64,
+    pub min_withdrawal: u64,
+    pub service_fee: u64,
+    /// The share of a deposit kept as its fee, in hundredths of a percent.
+    pub deposit_fee_bps: u32,
+}
+
+#[derive(SimpleObject)]
+pub struct MyAddress {
+    pub index: u32,
+    pub address: String,
+}
+
+#[derive(SimpleObject)]
+pub struct MyWithdrawal {
+    pub id: u64,
+    pub address: String,
+    pub amount: u64,
+    pub max_fee: u64,
+    pub service_fee: u64,
+    /// 0 waiting for a batch; 1 in a batch; 4, 5 waiting for the bridge's
+    /// Bitcoin to be enough. (A paid one is not answered.)
+    pub status: u8,
+    /// The batch it is in; 0: none yet.
+    pub batch: u32,
+    /// How many of the three signers' signatures the bridge has for that
+    /// batch's transaction.
+    pub signed: u32,
+    /// The Bitcoin transaction that pays it, once the bridge fixed one.
+    pub txid: String,
+}
+
+/// What is one account's own.
+#[derive(SimpleObject)]
+pub struct Mine {
+    /// What the bridge holds for the account, in satoshis.
+    pub held: u64,
+    /// Its deposit addresses, newest first.
+    pub addresses: Vec<MyAddress>,
+    /// Its withdrawals that are not settled yet, newest first.
+    pub withdrawals: Vec<MyWithdrawal>,
+}
+
+#[Object]
+impl Query {
+    async fn bridge(&self) -> Bridge {
+        let Some(config) = ConfigTable::read().get_index_pk().get(&()) else {
+            return Bridge::default();
+        };
+        let policy: serde_json::Value = serde_json::from_str(&config.policy).unwrap_or_default();
+        let sats = |name: &str| policy.get(name).and_then(|v| v.as_u64()).unwrap_or(0);
+        let relay = btcrelay::Wrapper::call().findState();
+        let tip = relay
+            .as_ref()
+            .and_then(|r| btcrelay::Wrapper::call().findHeader(r.tip.clone()));
+        // A header is 80 bytes; its time is the four at 68, little-endian.
+        let relay_time = tip
+            .as_ref()
+            .and_then(|h| h.raw.get(136..144))
+            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+            .map(u32::swap_bytes)
+            .unwrap_or(0);
+        Bridge {
+            ready: true,
+            network: policy
+                .get("network")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string(),
+            token: config.token,
+            paused: config.paused,
+            reason: config.reason,
+            required: relay.as_ref().map_or(0, |r| r.required),
+            relay_height: relay.as_ref().map_or(0, |r| r.height),
+            relay_time,
+            relay_paused: relay.as_ref().is_some_and(|r| r.paused),
+            min_deposit: sats("min_deposit"),
+            min_withdrawal: sats("min_withdrawal"),
+            service_fee: sats("service_fee"),
+            deposit_fee_bps: DepositFeesTable::read()
+                .get_index_pk()
+                .get(&())
+                .map_or(0, |f| f.current.fee_bps as u32),
+        }
+    }
+
+    /// Only `owner` may ask.
+    async fn mine(&self, owner: AccountNumber) -> async_graphql::Result<Mine> {
+        if self.user != Some(owner) {
+            return Err(async_graphql::Error::new(
+                "this is the account's own: only that account may read it",
+            ));
+        }
+        let held = if ConfigTable::read().get_index_pk().get(&()).is_some() {
+            btcbridge::Wrapper::call().heldFor(owner)
+        } else {
+            0
+        };
+        let addresses = AddressTable::read()
+            .get_index_by_owner()
+            .range((owner, 0)..=(owner, u32::MAX))
+            .rev()
+            .take(MAX_ROWS)
+            .map(|a| MyAddress {
+                index: a.index,
+                address: a.address,
+            })
+            .collect();
+        let withdrawals = RequestTable::read()
+            .get_index_by_owner()
+            .range((owner, 0)..=(owner, u64::MAX))
+            .rev()
+            // A paid request stays a row until the service tidies it away
+            // (its next action): it is settled, and not answered here. The
+            // walk over the account's rows is bounded all the same.
+            .take(4 * MAX_ROWS)
+            .filter(|r| r.status != PAID)
+            .take(MAX_ROWS)
+            .map(|r| {
+                let signed = if r.batch == 0 {
+                    0
+                } else {
+                    BatchTable::read()
+                        .get_index_pk()
+                        .get(&r.batch)
+                        .map_or(0, |b| {
+                            SignatureTable::read()
+                                .get_index_pk()
+                                .range(
+                                    (b.id, b.current_revision, 0)..=(b.id, b.current_revision, 2),
+                                )
+                                .count() as u32
+                        })
+                };
+                MyWithdrawal {
+                    id: r.id,
+                    address: r.address,
+                    amount: r.amount,
+                    max_fee: r.max_fee,
+                    service_fee: r.service_fee,
+                    status: r.status,
+                    batch: r.batch,
+                    signed,
+                    txid: r.txid,
+                }
+            })
+            .collect();
+        Ok(Mine {
+            held,
+            addresses,
+            withdrawals,
+        })
+    }
+
+    /// For each output (`<txid>:<index>`, the id as Bitcoin shows it):
+    /// whether the bridge has credited it. At most 32 at a time.
+    async fn credited(&self, outpoints: Vec<String>) -> async_graphql::Result<Vec<bool>> {
+        if outpoints.len() > MAX_OUTPOINTS {
+            return Err(async_graphql::Error::new("at most 32 outputs at a time"));
+        }
+        outpoints
+            .iter()
+            .map(|outpoint| {
+                let (txid, vout) = outpoint
+                    .split_once(':')
+                    .and_then(|(txid, vout)| Some((txid, vout.parse::<u32>().ok()?)))
+                    .filter(|(txid, _)| {
+                        txid.len() == 64 && txid.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                    .ok_or_else(|| async_graphql::Error::new("an output is <txid>:<index>"))?;
+                Ok(UtxoTable::read()
+                    .get_index_pk()
+                    .get(&format!("{}:{:08x}", txid.to_lowercase(), vout))
+                    .is_some())
+            })
+            .collect()
+    }
+}

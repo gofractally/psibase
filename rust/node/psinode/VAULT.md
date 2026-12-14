@@ -152,6 +152,19 @@ name only what begins with its own account.
 The node's own: `node.block-signing` (P-256), `node.identity` (P-256;
 peering and signed answers, #2529).
 
+Keys that sign for an ACCOUNT: `node.account.<name>` (P-256). The owner's
+rule (2026-12-13): "the founder's key starts as the producers key, but
+after chain boot it updates to their passkey from the hosted vault." The
+chain is booted with the producer's account on `node.account.producer`
+and that account's recovery partner on `node.account.partner`; after boot
+the person makes the account's passkey in the chain's Vault and ONE
+transaction, signed by both through `sign-as-accounts` after an admin's
+touch, moves the account to the passkey's key and takes the partner off
+it. From then on no key of the node can act for the account. These are
+not the block-signing key, which signs blocks and nothing else, and no
+service can name them: only x-admin asks, and a signature needs a touch
+each time.
+
 The node signs blocks with `node.block-signing` alone: the epoch that
 signs, and the prepared one while a key change is under way (that is the
 "several keys at once" of a key change). A key taken in at that label may
@@ -197,7 +210,7 @@ gives to x-admin alone. Paths are x-admin's own. Bodies are never logged.
 
 | method | needs | does |
 |---|---|---|
-| `challenge` | | a fresh node key and nonce (section 2) |
+| `challenge` | the kind: a sign-in's or a touch's | a fresh node key and nonce (section 2). The two kinds are kept apart (16 outstanding of each), so that sign-ins, which anybody begins, cannot push out an admin's touch; one kind is not taken for the other |
 | `unlock` | credential id, enrolled name, nonce, box | makes the vault on a node that has none (the reply says MADE), unlocks it, or records the passkey as waiting; x-admin passes only a credential that is enrolled as an admin passkey |
 | `state` | | `none`, `locked` or `unlocked`; the admins (credential id, name, sealed or waiting); while unlocked the keys (label, curve, epoch, prepared, taken in or made, public key) and the labels of the secrets. No private half and no secret's value, ever |
 | `lock` | | forgets everything in memory |
@@ -206,6 +219,8 @@ gives to x-admin alone. Paths are x-admin's own. Bodies are never logged.
 | `import` | a touch, a label, the key's text | the label is that key from here on |
 | `export` | a touch, a label, the receiving vault's public key | the key's text in a box to it |
 | `prepare`, `activate` | a touch, a label | rotation, two steps |
+| `account-key` | a label `node.account.<name>` | that key's public key, the key made at the first ask |
+| `sign-as-accounts` | a touch, labels `node.account.<name>` separated by commas, a 32-byte digest | the digest signed by each, 64 bytes each, in that order |
 
 x-admin adds what the page needs to say: whether THIS session's
 credential is sealed, waiting or unknown, and why it cannot unlock.
@@ -261,11 +276,20 @@ credential's id in hex, `entropy` the challenge's nonce, `file` the box:
 
 | method | request | reply |
 |---|---|---|
-| `challenge` | | `bytes` the node's point (65) and the nonce (32) |
+| `challenge` | `text` empty for a sign-in, `touch` for a touch | `bytes` the node's point (65) and the nonce (32) |
 | `unlock` | a touch, `name` the name the passkey is enrolled under | `text` `made`, `unlocked` or `waiting` |
 | `state` | | `text` JSON: `state`, `admins`, `keys`, `secrets` |
 | `lock` | | |
 | `approve`, `remove-admin` | a touch, `text` the other credential's id in hex | |
+
+A removed passkey's sign-in is refused ("this passkey was removed from the
+node's vault") and leaves no request to approve; `approve` of a removed
+credential lets it ask again (its next sign-in waits, as a new one's).
+A vault whose only passkey is lost cannot be opened: its keys are gone,
+and the node goes on only with a new vault (the file `<db>/vault`
+removed by hand). x-admin refuses to forget the passkey
+(`--admin-reset-passkey`) while a vault exists.
+
 | `set-secret` | a touch, `name`, `bytes` the value | |
 | `remove-secret`, `prepare`, `activate` | a touch, `name` | |
 | `import` | a touch, `name`, `text` the key (PEM or WIF) | |
@@ -294,35 +318,89 @@ has a separate admin listener). A passkey needs https or localhost in the
 browser, so the sign-in is over the node's TLS listener or a tunnel to
 loopback.
 
+Built in psinode-rs: the 503 on every host but x-admin's (any name whose
+first label is `x-admin`: what is served under it is x-admin's), with
+`Retry-After: 10`, except that a request for a document (`GET` or `HEAD`
+with `Sec-Fetch-Dest: document`, or without that header and with
+`text/html` in `Accept`) at one of the node's own host names or at `www.`
+under one is answered `302` to `x-admin.` under that name on the same
+port, with `Cache-Control: no-store` (the owner, 2026-12-13: "the main www
+and psiber.net page should redirect to x-admin in this mode as well"; an
+app's host, a script and a query keep the 503, so nothing half-renders);
+no outgoing connection (a service's `socketOpen` fails
+as a connection that could not be made, so x-peers tries again by its
+timer and connects once the vault is unlocked); and no producer's name
+(the node takes the configured name when the vault is unlocked and gives
+it up when it is locked). Not built: peer authentication.
+
 First start of a node that is to boot a chain: sign in (the vault is
 made), boot with the vault's block-signing claim as the producer's key,
 then the node serves. A chain is never left with a producer on `auth-any`.
 First start of a node that is to follow: sign in (the vault is made), then
 it connects to its peers with its identity.
 
+## 8a. No plain HTTP on a port
+
+The owner, 2026-12-13: "we shouldn't serve anything over plain http";
+"the port for http should only be open while expecting a key handoff,
+otherwise even localhost should refuse http"; "a proxy on unix sockets
+where the proxy serves https is acceptable... I think."
+
+Of a port of plain HTTP that only redirects to https: "redirect is ok".
+
+So a TCP listener of the node is HTTPS, on loopback too (a loopback port
+is reached by every process of the machine and by any page open in a
+browser on it). A `listen` that is plain HTTP on TCP serves nothing:
+beside an HTTPS listener it answers every request with a 308 to the same
+host and target over https (the HTTPS listener's port), and with no HTTPS
+listener the node refuses to start. What is not HTTPS is a UNIX socket, which is no port: the tests,
+the tools of the same machine, and a proxy that serves HTTPS and forwards
+to the socket. The certificate comes first: "the ssl cert must be specified in
+config before starting a node on commandline" (the owner, the same day).
+A node started without one says so and stops (`listen = https://<addr>
+needs a certificate: set tls-cert and tls-key`); the configuration a new
+node is given has an https listener and no certificate, for the person
+to fill in. So there is no port of plain HTTP for the first sign-in
+either, on any address. (The port of a web to CLI key handoff is the
+CLI's own, not the node's.) A listener added through x-admin's
+configuration is opened at the next start, and is refused there.
+
 ## 9. Development and tests
 
-- `--dev-keyless`: no vault, the keyless boot, every listener open. By
-  name only; the setup page never produces it.
-- `PSINODE_DEV_VAULT_SECRET` (64 hex digits in the node's environment):
-  FOR DEVELOPMENT AND TESTS ONLY. It is not the passkey and breaks the
-  rule of section 0 on purpose: a value in the environment can be read by
-  the same user (`/proc/<pid>/environ`), and sits in unit files and shell
-  history. A node makes or unlocks its vault from it at start. So that
-  nobody does this by accident: the node refuses to start with it if any
-  listener is on an address beyond this machine (anything but a UNIX
-  socket, 127.0.0.0/8 or ::1), and if any of its hosts is a name others
-  resolve (a name with a dot that is not under `.localhost`: a node
-  behind a reverse proxy listens here alone and is reached by everybody);
-  it logs a warning at every start; and the
-  vault's state says `development: true` for as long as that unlock
-  lasts, which the admin page shows as "development vault secret in use".
-  A value that does not unlock the vault that is there stops the node.
-  These checks catch the usual mistakes; they do not make the variable
-  safe (a proxy can give a node any name), which is why it is not to be
-  set on a node that is not a developer's own. A
+- `--insecure-test-mode` (the command line only, the whole name; not a
+  config-file setting): FOR DEVELOPMENT AND TESTS ONLY. The node makes or
+  unlocks its vault at start from a value that every build has
+  (`psinode_vault::INSECURE_TEST_SECRET`), with no passkey, and asks for
+  no admin's touch: a method that needs one is done without it. Its keys
+  protect nothing. It breaks the rule of section 0 on purpose, so that
+  tests keep working over UNIX sockets. So that nobody does this by
+  accident: the node refuses to start with it if any listener is on an
+  address beyond this machine (anything but a UNIX socket, 127.0.0.0/8
+  or ::1), and if any of its hosts is a name others resolve (a name with
+  a dot that is not under `.localhost` or `lvh.me`, the names for this
+  machine: a node behind a reverse proxy listens here alone and is
+  reached by everybody); it logs a warning at
+  every start; and the vault's state says `development: true` for as
+  long as that unlock lasts, which the admin page shows. A vault that a
+  passkey made is not unlocked by it: the node says so and stops. These
+  checks catch the usual mistakes; they do not make the option safe (a
+  proxy can give a node any name), which is why it is not for a node
+  that is not a developer's own.
+- `PSINODE_DEV_VAULT_SECRET`, the variable that did this before the
+  option, is refused by name: a node that finds it in its environment
+  says so and stops.
+- The walk of the production mode (a passkey enrolled, the vault made
+  and unlocked by it, a touch for every admin method) is tested on its
+  own, with a virtual authenticator: the option is never a stand-in for
+  it. A
   node that others reach is unlocked by an admin's passkey and by nothing
   else.
+- A chain whose producers have no block signing key is a test chain:
+  only a node started with `--insecure-test-mode` boots one. A node
+  whose vault an admin unlocked refuses a boot that names no producer, or
+  a producer without a key (a node whose vault is not unlocked has no
+  producer's name and boots nothing) ("the boot gives producer NAME no block signing key: only a test
+  node (--insecure-test-mode) boots such a chain").
 - psitest-rs: a new chain has no vault, as a node nobody signed in to. A
   test asks for one with the tester function `testerVault(chain, mode)`
   (`Chain::unlock_vault` and `lock_vault` in the Rust SDK): mode 1 makes
@@ -406,7 +484,7 @@ for it (the node's own two keys need only `sign` and `spki`).
    identities a node accepts (any that proves its key; those an admin
    lists; those registered on chain), and what an unknown one is
    answered. #2529; the owner's to say.
-3. The development secret's refusals when `listen` or `host` change while
+3. `--insecure-test-mode`'s refusals when `listen` or `host` change while
    the node runs (`PUT /config`). Proposed: while a development unlock
    lasts, a change over HTTP that would make the node public is refused
    with the words of the start refusal. Not built.

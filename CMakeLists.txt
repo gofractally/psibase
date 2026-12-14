@@ -1166,7 +1166,7 @@ cargo_psibase_package(
 )
 
 # The app store (gofractally/psibase#2485): the `appstore` service, its query
-# service, its client plugin and its pages. In DevDefault; in no production set.
+# service, its client plugin and its pages. In every default set that has Home.
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/AppStore.psi
     PATH packages/user/AppStore
@@ -1594,20 +1594,6 @@ psibase_package(
     DEPENDS ${Vault_js_DEP}
 )
 
-# A self-custody Bitcoin wallet, served at btcwallet.<root>
-# (gofractally/psibase#2335). Static files only: its keys are the vault's.
-psibase_package(
-    OUTPUT ${SERVICE_DIR}/BtcWallet.psi
-    NAME BtcWallet
-    VERSION ${PSIBASE_VERSION}.0
-    DESCRIPTION "Bitcoin wallet: your keys stay in the vault"
-    SERVICE btcwallet
-        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/apps/btc-wallet/site/dist/*  /
-        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/apps/btc-wallet/postinstall.json
-    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)"
-    DEPENDS ${BtcWallet_js_DEP}
-)
-
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Identity.psi
     PATH packages/user/Identity
@@ -1807,7 +1793,10 @@ psibase_package(
     NAME InviteService
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Create invite links to apps. An invite can facilitate the creation of one or more new accounts."
-    PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Nft(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)"
+    # Credentials: the service issues, reads and consumes a credential for
+    # every invite (Invite.cpp `to<Credentials>()`); without `cred-sys` no
+    # invite can be made or used.
+    PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "Credentials(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Nft(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)"
     SERVICE invite
         WASM ${CMAKE_CURRENT_BINARY_DIR}/Invite.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Invite-schema.json
@@ -1831,12 +1820,17 @@ psibase_package(
 # `ipfs`, which the service's server names, RInvite.cpp `serveSite`), as
 # Forum's is; `sites` is deprecated and nothing is put there
 # (packages/user/Ipfs/SITES.md).
+# Favor: a gift invite, the only kind the app makes, is refused on a chain
+# without `favor` (Invite.cpp `favorDNE`), and its favor is recorded there
+# when it is used. It is named here and not on InviteService, so that Favor's
+# own tests can put the invite service on a chain and deploy the `favor` of
+# their tree beside it.
 psibase_package(
     OUTPUT ${SERVICE_DIR}/Invite.psi
     NAME Invite
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Create invite links to apps. An invite can facilitate the creation of one or more new accounts."
-    PACKAGE_DEPENDS "Accounts(^${PSIBASE_VERSION}.0)" "Aes(^${PSIBASE_VERSION}.0)" "Base64(^${PSIBASE_VERSION}.0)" "Credentials(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "InviteService(^${PSIBASE_VERSION}.0)" "Nft(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "Accounts(^${PSIBASE_VERSION}.0)" "Aes(^${PSIBASE_VERSION}.0)" "Base64(^${PSIBASE_VERSION}.0)" "Credentials(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "InviteService(^${PSIBASE_VERSION}.0)" "Nft(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)" "Favor(^${PSIBASE_VERSION}.0)"
     SERVICE invite
         SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/ui/dist/* /
         SITE ${ClientPlugin_FILE_invite} /client/client-plugin.wasm
@@ -1851,7 +1845,10 @@ psibase_package(
     OUTPUT ${SERVICE_DIR}/Supervisor.psi
     NAME Supervisor
     VERSION ${PSIBASE_VERSION}.0
-    PACKAGE_DEPENDS "Nft(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "DynLd(^${PSIBASE_VERSION}.0)"
+    # Vault: every key operation and the passkey sign-in are asked of the
+    # vault's frame (ui/src/vault-client.ts, main.ts). Vault names Supervisor
+    # in turn; neither's installation calls the other.
+    PACKAGE_DEPENDS "Nft(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "DynLd(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)"
     POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Supervisor/postinstall.json
     SERVICE supervisor
         DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Supervisor/ui/dist/* /
@@ -2225,9 +2222,8 @@ psibase_package(
     NAME DevDefault
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Network initializes with development-only apps, insecure authentication, and no governance."
-    # The apps the landing page shows someone signed in (gofractally/psibase#2438)
-    # are here and in no production set: Ipfs (Files), Favor, Exchange,
-    # Contacts, Profiles.
+    # Of the apps the landing page shows someone signed in
+    # (gofractally/psibase#2438), Exchange is here and in no production set.
     # AppStore: Home's welcome and its dock ask the store's client plugin, so
     # a development chain has the store from its boot. Everything the AppStore
     # package depends on (Accounts AuthDelegate AuthSig Events EventsService
@@ -2245,9 +2241,17 @@ psibase_package(
     # KeyRoots (each account's key roots, published on the person's press
     # in the dock's account panel) keeps its site, one client-plugin file,
     # in Files: Ipfs is here for it.
-    PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config CpuLimit Credentials Db
-                    Docs DiffAdjust Evaluations Events Explorer Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Genesis
+    # Home, AppStore, Favor, Contacts: a person gets an account by an invite
+    # and lands in Home, under which every app runs and which asks the store
+    # for its apps; a gift invite is refused on a chain without Favor; the
+    # welcome walks profiles, contacts, favor. Everything the four declare is
+    # in this set already (EventsService through Events). The tester boots
+    # this set and signs an account up by invite
+    # (packages/user/Favor/service/src/invite_tests.rs).
+    # AuthAny is NOT here and must not be: an account on it is anybody's.
+    PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db
+                    Docs DiffAdjust Evaluations Events Explorer Favor Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
+                    Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore
 )
 
 psibase_package(
@@ -2255,10 +2259,11 @@ psibase_package(
     NAME PrivDefault
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Network initializes with production-ready apps and a single-provider private system token."
-    # KeyRoots, and Ipfs for its site, as in ProdDefault.
-    PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config CpuLimit Credentials Db
-                    Docs DiffAdjust Events Explorer Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli SingleProd
+    # KeyRoots, and Ipfs for its site, as in ProdDefault; Home, AppStore,
+    # Favor and Contacts as in ProdDefault, and no AuthAny.
+    PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db
+                    Docs DiffAdjust Events Explorer Favor Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
+                    Sites SetCode StagedTx Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home SingleProd AppStore
 )
 
 psibase_package(
@@ -2328,7 +2333,7 @@ endfunction()
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
     Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Forum Chat KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle Nft Nop Minimal Packages Permissions Producers Profiles Provider Relay RelayTest SingleProd TestDefault HttpServer Registry
-    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault BtcWallet Config
+    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault Config
     XAdmin XBasic XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
@@ -2377,7 +2382,6 @@ install(
           ${SERVICE_DIR}/Cli.psi
           ${SERVICE_DIR}/Home.psi
           ${SERVICE_DIR}/Vault.psi
-          ${SERVICE_DIR}/BtcWallet.psi
           ${SERVICE_DIR}/Identity.psi
           ${SERVICE_DIR}/Invite.psi
           ${SERVICE_DIR}/InviteService.psi

@@ -216,6 +216,13 @@ pub enum Msg {
     },
     /// A transfer being finished on another network ([`crate::across`]).
     Across(crate::across::Event),
+    /// The moment a view asked to be woken at ([`Driver::wake`]): the
+    /// terminal, the view's app, and which of its wakes this was.
+    Wake {
+        seat: SeatId,
+        app: String,
+        turn: u64,
+    },
 }
 
 /// An installed package, as the chain's `packages` service records it
@@ -695,7 +702,8 @@ fn push_after(floor: u32, told_of: u32, session: bool) -> Option<u32> {
 
 /// How long an app's next subscription is held back after `failures` of
 /// its subscriptions in a row came to nothing (the node refused the query,
-/// or the plugin let go of the answer at once: it could not read it): 3 s,
+/// the answer could not be read with what the query was compiled with, or
+/// the plugin let go of the answer at once: it could not read it): 3 s,
 /// then twice as long each time, at most a minute. The schedule is the
 /// host's, for every plugin; a plugin asks again at once and never spins.
 pub fn retry_after(failures: u32) -> Duration {
@@ -1001,6 +1009,10 @@ pub struct Terminal {
     pub key_replaced: bool,
     /// The plugins' events since this terminal last asked: for its notice.
     heard: Vec<psibase_broker::Outside>,
+    /// The one pending wake of each view here ([`Driver::wake`]): which it
+    /// is, and its timer.
+    wakes: HashMap<String, (u64, tokio::task::AbortHandle)>,
+    wake_turn: u64,
     pub quit: bool,
     /// The user asked to be somebody else (`Some(None)`: nobody): the
     /// session ends and another begins. One user per broker.
@@ -1102,6 +1114,11 @@ pub struct Driver {
     /// subscriptions of that service are sent with a query its service
     /// does not answer.
     break_queries: HashMap<String, u32>,
+    /// For tests (`CLPSI_BREAK_QUERY=<service>:<n>:compiled`): the answer
+    /// to such a query is still read with what the plugin's own query was
+    /// compiled with, which cannot read it (as a service answers that has
+    /// other definitions than the schema held).
+    break_compiled: bool,
     pub connection: Connection,
     pub head: Option<Head>,
     tables: HashMap<String, Tables>,
@@ -1405,11 +1422,13 @@ impl Driver {
             break_queries: std::env::var("CLPSI_BREAK_QUERY")
                 .ok()
                 .and_then(|text| {
-                    text.split_once(':')
-                        .and_then(|(app, n)| Some((app.to_string(), n.parse().ok()?)))
+                    let mut parts = text.split(':');
+                    Some((parts.next()?.to_string(), parts.next()?.parse().ok()?))
                 })
                 .into_iter()
                 .collect(),
+            break_compiled: std::env::var("CLPSI_BREAK_QUERY")
+                .map_or(false, |text| text.ends_with(":compiled")),
             // Nothing is subscribed to yet: the event socket says
             // `Connecting` itself when the first subscription opens it.
             connection: Connection::Quiet,
@@ -1480,9 +1499,53 @@ impl Driver {
         }
     }
 
+    /// A VIEW'S ONE TIMER (`term::screen::Api::wake`): `app`'s view on
+    /// the terminal `seat` is told `tick` once, `ms` from now. (`app`
+    /// empty: the terminal's own home screen, which is told nothing: the
+    /// driver's step ends then, and the terminal looks at its clock.)
+    ///
+    /// NO VIEW CAN SPIN THE TERMINAL WITH IT. A view has one pending wake
+    /// and one timer: asking again replaces both, and 0 takes them back.
+    /// It is never sooner than `WAKE_SOONEST_MS` (a view that asks again
+    /// at every tick is told at most twenty times a second) nor later
+    /// than `WAKE_LATEST_MS`. A key to the view takes its wake back
+    /// ([`Driver::tell_view`]), so no tick follows a key it was set before.
+    /// A tick is only ever the answer to a wake: nothing repeats by itself.
+    pub fn wake(&mut self, seat: SeatId, app: &str, ms: u32) {
+        let tx = self.tx.clone();
+        let Some(terminal) = self.terminals.get_mut(&seat) else {
+            return;
+        };
+        if let Some((_, timer)) = terminal.wakes.remove(app) {
+            timer.abort();
+        }
+        if ms == 0 {
+            return;
+        }
+        terminal.wake_turn += 1;
+        let turn = terminal.wake_turn;
+        let ms = ms.clamp(term::WAKE_SOONEST_MS, term::WAKE_LATEST_MS);
+        let woken = app.to_string();
+        let timer = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(ms as u64)).await;
+            let _ = tx.send(Msg::Wake {
+                seat,
+                app: woken,
+                turn,
+            });
+        });
+        terminal
+            .wakes
+            .insert(app.to_string(), (turn, timer.abort_handle()));
+    }
+
     /// A message to `app`'s view on the terminal `seat`, from the host
     /// itself: a key, a press, its size, what to present.
     pub fn tell_view(&mut self, seat: SeatId, app: &str, method: &str, body: Vec<u8>) {
+        // A key takes the view's pending wake back: what it waited for was typed.
+        if method == "key" {
+            self.wake(seat, app, 0);
+        }
         match self.views.as_mut() {
             Some(views) => views.notify(seat, app, method, body),
             None => self.broker.notify(
@@ -1761,6 +1824,19 @@ impl Driver {
 
     fn handle(&mut self, msg: Msg) {
         match msg {
+            // A view's wake is due, if it is still the one it waits for.
+            Msg::Wake { seat, app, turn } => {
+                let due = self.terminals.get_mut(&seat).is_some_and(|terminal| {
+                    let due = terminal.wakes.get(&app).is_some_and(|(t, _)| *t == turn);
+                    if due {
+                        terminal.wakes.remove(&app);
+                    }
+                    due
+                });
+                if due && !app.is_empty() {
+                    self.tell_view(seat, &app, term::TICK, psio::to_pssz(&()));
+                }
+            }
             Msg::Done { id, result } => match result {
                 Ok(body) => self.broker.host_reply(id, OK, body),
                 Err(error) => {
@@ -1964,6 +2040,12 @@ impl Driver {
                         let app = entry.app.clone();
                         self.subs.remove(&sub);
                         self.node.doors.forget(&app);
+                        // IT CAME TO NOTHING, as a refusal does: the plugin's
+                        // next subscription is held back on the host's
+                        // schedule (3 s, then twice as long), so a service
+                        // that goes on answering what cannot be read is not
+                        // asked as fast as its plugin asks again.
+                        self.sub_failed(&app);
                         if let Some(socket) = &self.socket {
                             let _ = socket.send(events::Command::Unsubscribe { sub });
                         }
@@ -2082,6 +2164,13 @@ impl Driver {
             "quit" => {
                 terminal.view_done = Some(app.to_string());
                 Ok(())
+            }
+            "wake" => {
+                let ms = psio::from_pssz::<screen::wake>(body).map(|a| a.ms);
+                if let Ok(ms) = ms {
+                    self.wake(seat, app, ms);
+                }
+                return Ok(vec![]);
             }
             // The bytes of a file the user named, for a view (which has
             // no file system): a plain file of bounded size, nothing else.
@@ -2339,6 +2428,18 @@ impl Driver {
                         compiled,
                     },
                 );
+                // (For tests: a query swapped for one the service does not have goes as text, and its answer is the
+                // service's own, read by the plugin, not by what the plugin's query was compiled with.)
+                if !self.break_compiled
+                    && self
+                        .break_queries
+                        .get(&call.app)
+                        .map_or(false, |left| *left > 0)
+                {
+                    if let Some(entry) = self.subs.get_mut(&sub) {
+                        entry.compiled = None;
+                    }
+                }
                 let command = subscription(
                     sub,
                     &call.app,
@@ -2566,7 +2667,8 @@ impl Driver {
             // (it started after the sign-in that handed them over) says
             // so, and the plugin is told to sign in through the browser
             // again: no passphrase brings them back.
-            // (`app_pub`, `app_xpub`: the app's own keys. This terminal's vault cannot say them yet, and says so.)
+            // (`app_pub`, `app_xpub`: the PUBLIC key of one of the app's own keys, from the master the vault
+            // process was handed with the roots.)
             // (`app_publish`: this terminal publishes nothing; the browser does, with the user's next transaction there.)
             "app_publish" => {
                 self.broker.host_reply(
@@ -2582,11 +2684,21 @@ impl Driver {
                     .map_err(|why| anyhow!("{}", failure(kind::HOST, why)))?;
                 let of_the_vault =
                     crate::appkeys::asked_of_the_vault(&asked).map_err(|why| anyhow!("{why}"))?;
-                let said = self.vault.app_keys(&asked.user, asked.sign, &of_the_vault);
-                let answer = said
-                    .map_err(|error| crate::appkeys::refusal(&asked.user, &format!("{error:#}")))
-                    .and_then(|said| crate::appkeys::answer(&asked, said))
-                    .map_err(|why| anyhow!("{why}"))?;
+                let refused = |error: anyhow::Error| {
+                    crate::appkeys::refusal(&asked.user, &format!("{error:#}"))
+                };
+                let answer = if asked.public {
+                    self.vault
+                        .app_public(&asked.user, &of_the_vault)
+                        .map_err(refused)
+                        .and_then(|said| crate::appkeys::public_answer(&asked, said))
+                } else {
+                    self.vault
+                        .app_keys(&asked.user, asked.sign, &of_the_vault)
+                        .map_err(refused)
+                        .and_then(|said| crate::appkeys::answer(&asked, said))
+                }
+                .map_err(|why| anyhow!("{why}"))?;
                 self.broker.host_reply(id, OK, answer);
             }
             // A REQUEST TO A HOST OUTSIDE THE NETWORK ([`crate::outside`];
