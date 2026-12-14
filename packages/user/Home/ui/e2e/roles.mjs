@@ -131,6 +131,25 @@ const menu = async () => {
     const box = await page.locator("#me").boundingBox();
     await page.locator("#me").click({ position: { x: box.width - 8, y: box.height / 2 } });
 };
+/**
+ * The Profile form with `value` typed as the name and Save pressed. (Seen once, after many fresh loads in one tab: the
+ * headless browser could not give the page's plugin its memory, "WebAssembly.instantiate(): Out of memory", and Save
+ * stayed off. The page is then loaded again, twice at most; it is said when that happened.)
+ */
+const typeAndSave = async (value) => {
+    let f;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        f = await profileForm();
+        await page.waitForTimeout(3000);
+        await f.fill("#display-name", value);
+        if (await f.locator("#save:not([disabled])").waitFor({ timeout: 10000 }).then(() => true, () => false)) break;
+        console.log(`(the Profile page's Save stayed off; loaded again. Out of memory lines: ${p.log.filter((l) => /Out of memory/.test(l)).length})`);
+    }
+    const from = p.log.length;
+    const before = p.log.filter((l) => /Transaction applied/.test(l)).length;
+    await f.click("#save");
+    return { f, from, before };
+};
 const enter = async (account, depth) => {
     await menu();
     await page.locator(`[data-role-enter="${account}"]`).click({ timeout: 20000 });
@@ -153,10 +172,7 @@ const errorsAboutProposed = () => p.log.filter((l) => /console\.error.*(Call to 
 
 try {
     // a. AS THE PERSON: one Save is one transaction of both actions (the provider box offers this node).
-    let f = await profileForm();
-    let from = p.log.length;
-    await f.fill("#display-name", "Person " + name);
-    await f.click("#save");
+    let { f, from } = await typeAndSave("Person " + name);
     await f.locator("#save-status", { hasText: /Saved|Not saved/ }).waitFor({ timeout: 60000 });
     await page.waitForTimeout(3000);
     const mine = published(from).filter((t) => t.some((a) => a.startsWith("profiles::")));
@@ -179,13 +195,9 @@ try {
     say(appTold === team, `c. IN THE TEAM, A FRESH LOAD AT AN ORDINARY APP tells the page ${appTold} (the team, ${team})`);
 
     // d. IN THE TEAM: one Save, one ask, one proposal, said calmly.
-    f = await profileForm();
-    await page.waitForTimeout(3000);
-    from = p.log.length;
     const applied = () => p.log.filter((l) => /Transaction applied/.test(l)).length;
-    let before = applied();
-    await f.fill("#display-name", "Team " + team);
-    await f.click("#save");
+    let before;
+    ({ f, from, before } = await typeAndSave("Team " + team));
     await page.waitForSelector("#ask-strip", { timeout: 30000 });
     say(applied() === before, "d. NOTHING WENT OUT before the question");
     let lf = await layer("auth-multi");
@@ -214,12 +226,7 @@ try {
     say(!!below && at.active === "auth-multi" && at.role?.length === 3 && belowTold === name, `e. TWO DEEP, THE AUTH SERVICE OF THE RUNG BELOW (in no list) IS FRAMED and told ${belowTold} (the person): ${JSON.stringify(at)}`);
 
     // f. TWO DEEP: a Save unwinds through both services.
-    f = await profileForm();
-    await page.waitForTimeout(3000);
-    from = p.log.length;
-    before = applied();
-    await f.fill("#display-name", "Union " + union);
-    await f.click("#save");
+    ({ f, from, before } = await typeAndSave("Union " + union));
     await page.waitForSelector("#ask-strip", { timeout: 30000 });
     const uf = await layer("union-vote");
     await uf.waitForSelector('[data-act="continue"]', { timeout: 30000 });
