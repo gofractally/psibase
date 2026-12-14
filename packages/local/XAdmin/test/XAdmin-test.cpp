@@ -2543,6 +2543,43 @@ TEST_CASE("x-admin vault: a service's secret is set and removed with a touch of 
                    {{"Origin", ownOrigin}})
                 .status == HttpStatus::unauthorized);
    }
+
+   // A SIGNATURE AS THE PRODUCER'S ACCOUNT: a transaction's digest, signed
+   // by that key after a touch, and only then; a block key or a service's
+   // key is not one that signs for an account. (The faults: a signature
+   // given to a session with no touch; any key of the vault signing a
+   // transaction, the block-signing key among them.)
+   {
+      const std::string digest = b64(std::string(32, '\x5a'));
+      auto              sign   = [&](const std::string& label, const std::string& touch)
+      {
+         return f.post("/vault/sign-as-accounts",
+                       std::format(R"({{"label":"{}","value":"{}"{}}})", label, digest,
+                                   touch.empty() ? "" : ",\"touch\":" + touch),
+                       mine);
+      };
+      CHECK(sign("node.account.producer", "").status == HttpStatus::badRequest);
+      CHECK(sign("node.account.producer", f.touch(session, secretOf(0x42))).status ==
+            HttpStatus::forbidden);
+      CHECK(sign("node.block-signing", f.touch(session, u)).status == HttpStatus::forbidden);
+      CHECK(sign("x-signup.inviter", f.touch(session, u)).status == HttpStatus::forbidden);
+      auto reply = sign("node.account.producer", f.touch(session, u));
+      INFO(text(reply));
+      REQUIRE(reply.status == HttpStatus::ok);
+      auto  answer     = psio::from_ijson<psio::json_value>(text(reply));
+      auto* signatures = answer.find("signatures");
+      REQUIRE(signatures);
+      REQUIRE(signatures->as_array());
+      REQUIRE(signatures->as_array()->size() == 1);
+      // r and s: 64 bytes, base64url without padding
+      CHECK(signatures->as_array()->front().as_string()->size() == 86);
+      // A digest that is not 32 bytes is no transaction's
+      CHECK(f.post("/vault/sign-as-accounts",
+                   std::format(R"({{"label":"node.account.producer","value":"{}","touch":{}}})",
+                               b64("short"), f.touch(session, u)),
+                   mine)
+                .status == HttpStatus::badRequest);
+   }
 }
 
 TEST_CASE("x-admin vault: on a test node a secret is set by the node's admin, with no touch")
