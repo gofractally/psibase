@@ -636,7 +636,9 @@ fn querying() -> Vec<u8> {
         body: body.to_vec(),
         headers: Vec::new(),
     }));
-    let body_at = 1000
+    // (the action it is called with is placed at `ACTION_AT`, 1024, and an
+    // HTTP request is some kilobytes: the service's own bytes are far above)
+    let body_at = 40000
         + reply
             .windows(16)
             .position(|bytes| bytes == body)
@@ -680,8 +682,8 @@ fn querying() -> Vec<u8> {
 (module
   {IMPORTS}
   (memory (export "memory") 1)
-  (data (i32.const 1000) "{reply}")
-  (data (i32.const 3000) "{register}")
+  (data (i32.const 40000) "{reply}")
+  (data (i32.const 50000) "{register}")
   (func $read (param $db i32) (param $key i32) (param $len i32) (param $to i32)
     (local $h i32)
     (local.set $h (call $kvOpen (local.get $db) (i32.const 0) (i32.const 0) (i32.const 1)))
@@ -691,10 +693,10 @@ fn querying() -> Vec<u8> {
   (func $called (param i64 i64 i32)
     (if (i64.eq (local.get 1) (i64.const {prod}))
       (then
-        (if (i64.lt_s (call $call (local.get 0) {register_call} (i32.const 3000) (i32.const {register_len}) (i64.const 0) (i32.const 61000) (i32.const 64)) (i64.const 0)) (then unreachable))
+        (if (i64.lt_s (call $call (local.get 0) {register_call} (i32.const 50000) (i32.const {register_len}) (i64.const 0) (i32.const 61000) (i32.const 64)) (i64.const 0)) (then unreachable))
         (return)))
     (call $read0) (call $read1) (call $read2) (call $read3)
-    (call $setRetval (i32.const 1000) (i32.const {reply_len}))))
+    (call $setRetval (i32.const 40000) (i32.const {reply_len}))))
 "#,
         prod = account("prod").value as i64,
     ))

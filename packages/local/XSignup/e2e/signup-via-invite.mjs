@@ -275,11 +275,15 @@ await step(a, `a name, a passkey in the vault's window, and Home, signed in as $
     const home = await acceptInvite(a, A);
     a.home = home;
     await home.waitForFunction((name) => document.getElementById("me")?.textContent?.includes(name), A, { timeout: T });
-    const said = await bodyText(home);
     // ... nor did accepting it send the secret anywhere: not to the invite's host, the vault's, or Home's.
     check(carrying(a, a.secret).length === 0, `the link's secret was sent in a request while the invite was accepted: ${carrying(a, a.secret).join(" , ")}`);
     await snap(home, "home-signed-in");
-    return `Home says: "${(await home.locator("#me").innerText()).trim()}"; ${said.includes(INVITER) ? `the welcome names @${INVITER}` : "no welcome names the inviter"}`;
+    // THE WELCOME, as the dock itself holds it (`window.__home.welcome`). Its pages are apps' own, in a frame of the
+    // dock: the dock's own text never names the inviter, so it is not looked for there (this line once said "no
+    // welcome" of a dock that stood at the welcome's first page). Said, not required: Home's own walk holds it.
+    await home.waitForFunction(() => !!window.__home?.welcome?.step, null, { timeout: 20000 }).catch(() => undefined);
+    const welcome = await home.evaluate(() => (window.__home?.welcome ? JSON.parse(JSON.stringify(window.__home.welcome)) : null));
+    return `Home says: "${(await home.locator("#me").innerText()).trim()}"; ${welcome?.step ? `the dock is in the welcome, at ${welcome.step.app}, from @${welcome.inviter}` : "the dock started no welcome"}`;
 });
 
 await step(a, `${A}'s recovery partner is the inviting account, and the invite is used`, async () => {
