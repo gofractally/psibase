@@ -33,9 +33,15 @@
 //! as the chain driver writes them, so that a recording can be cut by them
 //! (`segment-sim --from-ms --to-ms`).
 //!
-//! The store is made new in `<dir>`, which must not exist, and is removed
-//! at the end, also when the run failed, unless `--keep` is given. The
-//! recording must not exist either, nor lie in `<dir>`. The run ends early
+//! The store is opened as a node opens its own: nothing pinned, the read
+//! cache off (`--read-cache-mb` turns it on, with a pinned cache).
+//!
+//! The store is made new in `<dir>`, which the run itself makes (it must
+//! not exist, the directory it is in must) and removes at the end, also
+//! when the run failed, unless `--keep` is given. The recording must not
+//! exist either, and the directory it goes to must, before the store's is
+//! made: so it cannot lie in `<dir>`. A run that failed leaves what it had
+//! recorded, and says so. The run ends early
 //! if the store grows past `--max-store-gb`: with the compactor left only
 //! the wholly freed segments a store grows by all that is written. A writer
 //! that fails stops the others, and a recording that could not be written
@@ -52,9 +58,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const USAGE: &str = "\
 Usage: segment-load <dir> <recording> [options]
 
-  <dir>            where the store is made (must not exist; removed at the end)
+  <dir>            where the store is made (must not exist, its parent must;
+                   removed at the end)
   <recording>      the file the segments are recorded to, four times a second
-                   (must not exist, nor <recording>.sessions; not inside <dir>)
+                   (must not exist, nor <recording>.sessions; its directory must)
 
   --seconds <s>        how long the keys are written again (default 60)
   --keys <n>           keys of each thread (default 1000000)
@@ -73,7 +80,8 @@ Usage: segment-load <dir> <recording> [options]
                        segment; 32 leaves it only the wholly freed ones (default: the
                        engine's own)
   --read-cache-mb <n>  the read cache on, with a pinned cache of this size (MiB, a
-                       multiple of 32; default: off)
+                       multiple of 32; default: off and no segment pinned, as a
+                       node's store is)
   --max-store-gb <n>   end the run when the store is larger than this (default 16)
   --keep               do not remove the store at the end
 ";
@@ -278,47 +286,78 @@ fn wait_for(upserts: u64, rate: f64, elapsed: f64, cycle: Option<(f64, f64)>) ->
     still.max(ahead).max(0.0)
 }
 
-/// The places as the system would open them, without their having to
-/// exist.
-fn absolute(path: &std::path::Path) -> std::io::Result<PathBuf> {
-    std::path::absolute(path)
-}
-
 fn run(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
-    if o.dir.exists() {
-        return Err(format!("{}: is there already", o.dir.display()).into());
-    }
-    // The recorder makes its files anew, and the store's directory is
-    // removed at the end: neither may take anything that is there.
+    // The recorder makes its files anew: neither may be there (nor a link
+    // that leads nowhere, which a file made in its place would follow).
     for file in [o.recording.clone(), trace::sessions_path(&o.recording)] {
-        if file.exists() {
+        if file.symlink_metadata().is_ok() {
             return Err(format!("{}: is there already", file.display()).into());
         }
     }
-    if absolute(&o.recording)?.starts_with(absolute(&o.dir)?) {
+    // The directory the recording goes to has to be there before the
+    // store's is made: what is there by then is not inside a directory
+    // that is not, however the two are written (`..`, links, the case of
+    // a letter).
+    let beside = match o.recording.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => std::path::Path::new("."),
+    };
+    if !beside.is_dir() {
         return Err(format!(
-            "{}: inside the store's directory, which is removed at the end",
-            o.recording.display()
+            "{}: no such directory, for the recording (it cannot be inside the store's \
+             directory, which is made by the run and removed at its end)",
+            beside.display()
         )
         .into());
     }
-    // (the directory was not there: whatever is in it now is this run's)
-    let outcome = load(o);
+    // The store's directory is made here and not by the engine, which
+    // makes every directory that is missing on the way: after that
+    // `missing/../there` would name a directory that was there. What this
+    // call made, by the name the system has for it, is what is removed.
+    std::fs::create_dir(&o.dir).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => format!("{}: is there already", o.dir.display()),
+        _ => format!("{}: {e}", o.dir.display()),
+    })?;
+    let dir = match o.dir.canonicalize() {
+        Ok(dir) => dir,
+        Err(e) => {
+            let _ = std::fs::remove_dir(&o.dir);
+            return Err(format!("{}: {e}", o.dir.display()).into());
+        }
+    };
+    let mut outcome = load(o, &dir);
     if !o.keep {
-        match std::fs::remove_dir_all(&o.dir) {
+        match std::fs::remove_dir_all(&dir) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound && outcome.is_ok() => {
-                return Err(e.into())
+                return Err(format!("{}: {e}", dir.display()).into())
             }
             _ => {}
+        }
+    }
+    if let Err(e) = &outcome {
+        if o.recording.exists() {
+            outcome = Err(format!(
+                "{e} (what was recorded until then is left in {}: remove it before this run is \
+                 made again)",
+                o.recording.display()
+            )
+            .into());
         }
     }
     outcome
 }
 
-fn load(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
+/// The run in `dir`, the store's directory, which is there and empty.
+fn load(o: &Options, dir: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     let mut config = big::Config::default();
     config.set_sync_mode(SyncMode::None);
-    let db = big::Database::open(&o.dir, OpenMode::CreateOnly, &config)?;
+    // As a node opens its store: no segment is pinned and the read cache is
+    // off (the engine's own default is a pinned cache of 8 GiB, in which
+    // every segment of a store smaller than that is pinned, and the
+    // compactor has a threshold of its own for those).
+    config.enable_read_cache = 0;
+    config.max_pinned_cache_size_mb = 0;
+    let db = big::Database::open(dir, OpenMode::CreateOnly, &config)?;
     if let Some(mb) = o.compact_mb {
         db.set_compact_thresholds(mb, mb)?;
         println!("segment-load: the compactor takes a segment at {mb} MiB freed");
@@ -334,7 +373,8 @@ fn load(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let health = db.health_reader()?;
-    let recorder = trace::record(health.clone(), &o.recording)?;
+    let recorder = trace::record(health.clone(), &o.recording)
+        .map_err(|e| format!("{}: {e}", o.recording.display()))?;
     let hot = ((o.keys as f64 * o.hot_part).ceil() as u64).clamp(1, o.keys);
     println!(
         "segment-load: {} thread(s), {} keys each ({} of them hot, taking {:.0} % of the \
@@ -615,20 +655,52 @@ mod tests {
         std::fs::write(base.join("new.sessions"), b"its sessions").unwrap();
         assert!(refused(&o("store", "new")).ends_with("new.sessions: is there already"));
         assert_eq!(std::fs::read(base.join("old")).unwrap(), b"a recording");
-        // One inside the store's directory would be removed with it.
-        assert!(refused(&o("store", "store/r")).contains("inside the store's directory"));
-        assert!(
-            refused(&o("store", "store/../store/sub/r")).contains("inside the store's directory")
+        assert_eq!(
+            std::fs::read(base.join("new.sessions")).unwrap(),
+            b"its sessions"
         );
-        // A directory that is there is not a new store's.
+        assert!(!base.join("store").exists() && !base.join("new").exists());
         std::fs::create_dir(base.join("there")).unwrap();
+        std::fs::write(base.join("there/file"), b"kept").unwrap();
+        // One inside the store's directory would be removed with it: the
+        // directory a recording goes to has to be there before the store's
+        // is, however the two are written.
+        for inside in ["store/r", "store/../store/r", "there/../store/r"] {
+            let said = refused(&o("store", inside));
+            assert!(
+                said.contains("no such directory, for the recording"),
+                "{said}"
+            );
+            assert!(!base.join("store").exists());
+        }
+        // A directory that is there is not a new store's, and nothing in it
+        // is touched: not by its own name, not by a name that only leads to
+        // it once the directories missing on the way were made, and not a
+        // link that leads nowhere.
         assert!(refused(&o("there", "r")).ends_with("there: is there already"));
+        let said = refused(&o("missing/../there", "r"));
+        assert!(said.contains("missing/../there: "), "{said}");
+        assert!(!base.join("missing").exists());
+        let said = refused(&o("fresh/..", "r"));
+        assert!(said.contains("fresh/..: "), "{said}");
+        assert!(!base.join("fresh").exists());
+        std::os::unix::fs::symlink(base.join("nowhere"), base.join("link")).unwrap();
+        assert!(refused(&o("link", "r")).ends_with("link: is there already"));
+        assert!(base.join("link").symlink_metadata().is_ok() && !base.join("nowhere").exists());
+        assert_eq!(std::fs::read(base.join("there/file")).unwrap(), b"kept");
+        assert_eq!(std::fs::read(base.join("old")).unwrap(), b"a recording");
         assert!(!base.join("store").exists() && !base.join("r").exists());
-        // A recording that cannot be made: the run fails, and the store it
-        // had made by then is removed.
-        let failed = refused(&o("store", "no-such-directory/r"));
+        // A recording that cannot be made (its directory takes no file):
+        // the run fails, and the store it had made by then is removed.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir(base.join("closed")).unwrap();
+        std::fs::set_permissions(base.join("closed"), std::fs::Permissions::from_mode(0o555))
+            .unwrap();
+        let failed = refused(&o("store", "closed/r"));
+        std::fs::set_permissions(base.join("closed"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
         assert!(
-            !failed.is_empty() && !base.join("store").exists(),
+            failed.contains("closed/r: ") && !base.join("store").exists(),
             "{failed}"
         );
         // A run: the store is gone at the end, the recording and the

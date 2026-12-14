@@ -259,11 +259,13 @@ impl<W: Write> Writer<W> {
         let changed: Vec<u32> = (0..segments.len() as u32)
             .filter(|&i| {
                 let now = &segments[i as usize];
-                // The age alone is not a change: it moves with every write.
-                key || self
-                    .before
-                    .get(i as usize)
-                    .is_none_or(|b| b.freed != now.freed || b.state != now.state)
+                // (The engine sets the age when it seals the segment and
+                // takes it away when the segment is taken again: a sampler
+                // that read the age before the sealing and the state after
+                // has the true age in its next frame, a change of its own.)
+                key || self.before.get(i as usize).is_none_or(|b| {
+                    b.freed != now.freed || b.state != now.state || b.age != now.age
+                })
             })
             .collect();
         let read_of = |reads: &[f64], i: usize| reads.get(i).copied().unwrap_or(0.0);
@@ -808,7 +810,7 @@ mod tests {
         now[0].age = 99;
         now.push(segment(0, STATE_ACTIVE));
         writer.frame(store(1500), &now, &[]).unwrap();
-        assert_eq!(file_len(&writer) - first, FIXED + FIXED + 2 * ENTRY);
+        assert_eq!(file_len(&writer) - first, FIXED + FIXED + 3 * ENTRY);
         drop(writer);
 
         let mut reader = Reader::new(file.as_slice()).unwrap();
@@ -833,12 +835,12 @@ mod tests {
         assert_eq!(frame.io.user_read_bytes, 3750);
         assert!(reader.changed.is_empty());
         reader.next_frame().unwrap().unwrap();
-        assert_eq!(reader.changed, [1, 3]);
+        assert_eq!(reader.changed, [0, 1, 3]);
         assert_eq!(reader.segments.len(), 4);
         assert_eq!(reader.segments[1].freed, 500);
         assert_eq!(
-            reader.segments[0].age, 7,
-            "an age that moved alone is not written"
+            reader.segments[0].age, 99,
+            "an age that moved alone is a change"
         );
         assert_eq!(reader.reads, [0.0; 4]);
         assert!(reader.next_frame().unwrap().is_none());
