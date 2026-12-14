@@ -199,7 +199,7 @@ await step(a, "without a terminal's link, or with one that was changed, the page
         ["a port the terminal never uses", t.link.replace(/&p=\d+/, "&p=443")],
         ["a member more", t.link + "&account=" + A],
         ["a key cut short", t.link.replace(/k=([^&]{20})[^&]*/, "k=$1")],
-        ["another version", t.link.replace("v=2", "v=1")],
+        ["another version", t.link.replace("v=3", "v=2")],
         ["a machine's name that is words", t.link.replace(/&m=[^&]*/, "&m=my%20bank")],
         ["no machine's name", t.link.replace(/&m=[^&]*/, "")],
     ]) {
@@ -210,10 +210,10 @@ await step(a, "without a terminal's link, or with one that was changed, the page
     }
     await snap(a, "cli-bad-link");
     // A link of another version is said to be one, with which side to update.
-    await open(page, t.link.replace("v=2", "v=1"));
+    await open(page, t.link.replace("v=3", "v=2"));
     await visible(page, "view-bad");
     const versions = `${await text(page, "bad-title")}: ${await text(page, "bad-text")}`;
-    check(/different versions/.test(versions) && /version 1 of the sign-in/.test(versions) && /Update the older one/.test(versions), "a link of another version: " + versions);
+    check(/different versions/.test(versions) && /version 2 of the sign-in/.test(versions) && /Update the older one/.test(versions), "a link of another version: " + versions);
     return `no link: "${none}"; refused: ${said.join(", ")}; another version: "${versions.slice(0, 60)}…"`;
 });
 
@@ -252,7 +252,7 @@ await step(a, `${A} is typed and approved with its passkey, asked for anew thoug
     const stored = await pageStorage(page);
     const before = await vaultRecords(page);
     const what = await text(page, "cl-what");
-    for (const part of [`act as ${A} until you replace the account's signing key`, `read everything sealed to ${A} on this network, in every app, including apps you have not opened yet`, "There is no way yet to take this back."])
+    for (const part of [`act as ${A} until you replace the account's signing key`, `read everything sealed to ${A} on this network, in every app, including apps you have not opened yet`, `It is handed your passkey's secret for ${A}: while the terminal's vault is unlocked it can open your apps' sealed data and settings, and your wallets could be derived from that secret.`, "it is gone when that vault stops or you sign the terminal out."])
         check(what.includes(part), `the page does not say what is granted ("${part}"): ` + what);
     await page.fill("#cl-code", t.code);
     await snap(a, "cli-start-account-typed");
@@ -439,7 +439,7 @@ await step(a, "a terminal the new tab cannot reach: the page waits for one more 
     await page.click("#cl-paste");
     await visible(page, "view-paste");
     const warning = await text(page, "paste-warning");
-    for (const part of [`act as ${A} until its signing key is replaced, and read everything sealed to ${A}, in every app, which cannot be taken back`, "Paste it only into the terminal that showed you the code", "is trying to take the account", "If a website, a message or a person gave you the link or the code, stop: only a terminal you started yourself shows them."])
+    for (const part of [`act as ${A} until its signing key is replaced, and read everything sealed to ${A}, in every app, which cannot be taken back`, `It carries your passkey's secret for ${A}: your apps' sealed data opens with it, and your wallets could be derived from it.`, "Paste it only into the terminal that showed you the code", "is trying to take the account", "If a website, a message or a person gave you the link or the code, stop: only a terminal you started yourself shows them."])
         check(warning.includes(part), `the warning lacks "${part}"`);
     check(!(await page.isVisible("#cl-text")), "the text is shown before the account was typed");
     check((await text(page, "cl-text")) === "", "the text is in the page before the account was typed");

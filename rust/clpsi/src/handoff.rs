@@ -32,8 +32,10 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// What every hash and key of this protocol starts from.
+/// (The protocol's own text: it stayed as it was when the RECORD became
+/// version 3. The link's `v` and the record's `v` say the version.)
 pub const LABEL: &[u8] = b"psibase cli-login v2";
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// The path of the one request the listener answers, and of the page.
 pub const PATH: &str = "/cli-login";
 pub const PAGE: &str = "/cli-login.html";
@@ -288,9 +290,18 @@ pub fn open(recipient: &SecretKey, info: &[u8], sealed: &[u8]) -> Result<Vec<u8>
 /// What the page seals: JSON, UTF-8, these members and no others needed.
 /// `privateKey` is the account's key as text: WIF for secp256k1 (what a
 /// passkey account has), or a PKCS #8 PEM document. `expires` is seconds
-/// since 1970. `roots`: the account's KEY ROOTS, where the vault that
-/// hands the account over has them (an account of a passkey: the page
-/// makes them from it; an account signed in from a key file has none).
+/// since 1970. `secret`: P, THE VAULT SECRET FROM THE PASSKEY (32 bytes,
+/// hex), which the page has because the passkey was just used there.
+/// Everything a terminal's vault does for the account beyond signing
+/// its transactions comes from it, made in the vault process as the
+/// browser's vault makes it (`psibase_vault::roots`,
+/// `psibase_vault::sealing`): the account's key roots and app-keys
+/// master (what opens what is sealed to the account), and each app's
+/// sealing key (an app's settings and data in the account's files). It
+/// is also what the account's vault wallets come from. INTO THE VAULT
+/// PROCESS'S MEMORY AND NOWHERE ELSE: never written to a file, never
+/// answered by any operation, gone when the vault process ends or the
+/// terminal is signed out.
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Record {
@@ -301,7 +312,7 @@ pub struct Record {
     pub private_key: String,
     pub expires: u64,
     /// Never absent: there is no hand-off of the signing key alone.
-    pub roots: Roots,
+    pub secret: String,
 }
 
 /// What a `String` held is overwritten in place (same length), for a text
@@ -338,56 +349,28 @@ impl Drop for Record {
 impl Record {
     /// Overwrites every private key the record holds.
     pub fn wipe_keys(&mut self) {
-        for text in [
-            &mut self.private_key,
-            &mut self.roots.enc,
-            &mut self.roots.sig,
-            &mut self.roots.master,
-        ] {
+        for text in [&mut self.private_key, &mut self.secret] {
             wipe(text);
         }
     }
 }
 
-/// The account's two ROOT PRIVATE KEYS (`psibase_app_keys`): each its
-/// private key and its chain code, 64 bytes, hex. Its key in every app
-/// is derived from them, so they go into the vault process's MEMORY and
-/// nowhere else: nothing of them is ever written to a file.
-#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Roots {
-    /// The root things are sealed to.
-    pub enc: String,
-    /// The root that signs.
-    pub sig: String,
-    /// THE APP-KEYS MASTER (32 bytes, hex): what every app's own keys
-    /// and the account's first-contact key come from. For opening what
-    /// was sealed to the account, and nothing else.
-    pub master: String,
-}
-
 impl Record {
-    /// The roots as the vault takes them (`psibase_vault::roots::Handed`,
-    /// JSON): with the network and the account's number they are of.
-    /// (Written out by hand: no tree of values holds a copy of them, and the text is wiped when dropped.)
+    /// The secret as the vault takes it (`psibase_vault::roots::Handed`,
+    /// JSON): with the network and the account's number it is of.
+    /// (Written out by hand: no tree of values holds a copy of it, and the text is wiped when dropped.)
     pub fn roots_for_the_vault(&self) -> Result<Wiped> {
         let account = psibase::AccountNumber::from_exact(&self.account)
             .map_err(|_| anyhow!("The response names no account."))?
             .value;
         let hex = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_hexdigit());
-        if !hex(&self.chain)
-            || ![&self.roots.enc, &self.roots.sig, &self.roots.master]
-                .into_iter()
-                .all(|text| hex(text))
-        {
-            bail!("The response's key roots are not key roots. Nothing was signed in.");
+        if !hex(&self.chain) || !hex(&self.secret) {
+            bail!("The response's vault secret is not one. Nothing was signed in.");
         }
         Ok(Wiped(format!(
-            r#"{{"chain":"{}","account":"{account}","enc":"{}","sig":"{}","master":"{}"}}"#,
+            r#"{{"chain":"{}","account":"{account}","secret":"{}"}}"#,
             self.chain.to_ascii_lowercase(),
-            self.roots.enc,
-            self.roots.sig,
-            self.roots.master
+            self.secret.to_ascii_lowercase()
         )))
     }
 }
@@ -856,17 +839,13 @@ mod tests {
         };
         let ephemeral = SecretKey::from_slice(&[0x22; 32]).unwrap();
         let record = Record {
-            v: 2,
+            v: 3,
             chain: "c0ffee".into(),
             account: "alice".into(),
             key_type: "secp256k1".into(),
             private_key: "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn".into(),
             expires: 2_000_000_000,
-            roots: Roots {
-                enc: "aa".repeat(64),
-                sig: "bb".repeat(64),
-                master: "cc".repeat(32),
-            },
+            secret: "dd".repeat(32),
         };
         (offer, ephemeral, record)
     }
@@ -1222,7 +1201,7 @@ mod tests {
         );
         let link = offer.link("psibase.example");
         assert!(
-            link.starts_with("https://supervisor.psibase.example/cli-login.html#v=2&k=")
+            link.starts_with("https://supervisor.psibase.example/cli-login.html#v=3&k=")
                 && link.ends_with(&format!("&p=49152&n={}&m=laptop.local", b64(&offer.nonce)))
         );
     }
@@ -1293,26 +1272,29 @@ mod tests {
         let whole = String::from_utf8(serde_json::to_vec(&record).unwrap()).unwrap();
         assert_eq!(offer.open(&sealed(&whole)).unwrap(), record);
         let older = offer
-            .open(&sealed(&whole.replacen("\"v\":2", "\"v\":1", 1)))
+            .open(&sealed(&whole.replacen("\"v\":3", "\"v\":2", 1)))
             .unwrap_err()
             .to_string();
         assert!(
             older.contains("different versions")
-                && older.contains("version 1")
+                && older.contains("version 2")
                 && older.contains("Update the older one"),
             "{older}"
         );
-        let cut = whole.find(",\"roots\"").unwrap();
+        let cut = whole.find(",\"secret\"").unwrap();
         let bare = offer
             .open(&sealed(&format!("{}}}", &whole[..cut])))
             .unwrap_err()
             .to_string();
         assert!(bare.contains("not a sign-in record"), "{bare}");
+        // A record of this version's number with what version 2 carried instead (the roots, no secret).
         let more = offer
-            .open(&sealed(&whole.replacen(
-                "\"master\"",
-                "\"extra\":\"x\",\"master\"",
-                1,
+            .open(&sealed(&format!(
+                "{},\"roots\":{{\"enc\":\"{}\",\"sig\":\"{}\",\"master\":\"{}\"}}}}",
+                &whole[..cut],
+                "aa".repeat(64),
+                "bb".repeat(64),
+                "cc".repeat(32)
             )))
             .unwrap_err()
             .to_string();
@@ -1356,25 +1338,19 @@ mod tests {
         let (_, _, record) = vector();
         let for_vault = record.roots_for_the_vault().unwrap();
         assert!(
-            for_vault.as_str().contains(&"cc".repeat(32))
+            for_vault.as_str().contains(&"dd".repeat(32))
                 && for_vault.as_str().contains("\"account\":\"")
         );
         let mut gone = record.clone();
         gone.wipe_keys();
         assert_eq!(
-            (gone.private_key.as_str(), gone.roots.master.as_str()),
+            (gone.private_key.as_str(), gone.secret.as_str()),
             ("0".repeat(52).as_str(), "0".repeat(64).as_str())
         );
-        assert_eq!(
-            (gone.roots.enc.as_str(), gone.roots.sig.as_str()),
-            ("0".repeat(128).as_str(), "0".repeat(128).as_str())
-        );
-        // Key roots that are not hex are not written into the text for the vault.
-        assert!(
-            changed(&record, |r| r.roots.master = "zz\",\"x\":\"".into())
-                .roots_for_the_vault()
-                .is_err()
-        );
+        // A secret that is not hex is not written into the text for the vault.
+        assert!(changed(&record, |r| r.secret = "zz\",\"x\":\"".into())
+            .roots_for_the_vault()
+            .is_err());
     }
 
     /// A record with one thing changed. (A record is wiped when dropped, so none is taken apart.)

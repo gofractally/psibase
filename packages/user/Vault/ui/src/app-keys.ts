@@ -119,8 +119,8 @@ const extendedFrom = (key: Uint8Array, what: string, whose: Whose, kind: number,
 
 /**
  * M, THE APP-KEYS MASTER of an account, from P (the vault secret from the passkey; never a V that is not P).
- * `generation`: 0; another gives a master this one does not lead to. The vault's own: the caller wipes it. It is
- * what a terminal is handed (cli-login/terminal-roots.ts), and nothing else of the vault's is.
+ * `generation`: 0; another gives a master this one does not lead to. The vault's own: the caller wipes it. (A
+ * terminal is handed P itself, cli-login/terminal-secret.ts, and derives this there.)
  */
 export const masterFrom = (p: Uint8Array, whose: Whose, generation: number): Uint8Array => {
     if (!Number.isInteger(generation) || generation < 0 || generation > 0xffffffff) throw new KeyRootError("invalid-input", "a generation is a 32-bit number");

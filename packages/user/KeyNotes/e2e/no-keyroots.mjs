@@ -5,6 +5,8 @@
 // THE DOCK DOES NOT ASK WHERE THE SERVICE IS ABSENT. What is shown:
 //   1. sign-up works, and the dock's look at its start (for the notice in the top bar) asks the node NOTHING about
 //      key roots: that look is answered from the marks the supervisor's frame keeps, and a new account has none;
+//   0. signed out, the key-roots host answers 404 (no service) or 401 (a chain that asks who reads, as boot-chain.sh
+//      makes it, answers every signed-out request so); that the service is ABSENT is then held signed in, in 2;
 //   2. the account panel, opened, asks ONCE (the read it makes on any chain: one query), is answered 404, and shows nothing
 //      about keys: no "Published keys" head, no "could not be read" sentence, no "Keys that changed";
 //   3. opened AGAIN, nothing more is asked of the key-roots host: the frame remembers that the network has no key
@@ -33,6 +35,9 @@ const A = await newDevice(browser, { label: "A" });
 const A2 = await newDevice(browser, { label: "A2" });
 const asked = [];
 for (const d of [A, A2]) d.context.on("request", (r) => r.url().includes("//key-roots.") && asked.push(`${r.method()} ${r.url()}`));
+// What the key-roots host ANSWERED the account's own reads (made signed in, by the supervisor's frame): the status of each POST.
+const answered = [];
+A.context.on("response", (r) => r.url().includes("//key-roots.") && r.request().method() === "POST" && answered.push(r.status()));
 const pushes = [];
 A.context.on("request", (r) => r.url().includes("push_transaction") && pushes.push(r.url()));
 /** The account panel, opened and left time to read; what it has about keys; then closed. */
@@ -49,7 +54,16 @@ const panel = async () => {
 const none = (has) => Object.values(has).every((n) => n === 0);
 try {
     const there = await fetch(`${originOf("key-roots")}/graphql`, { method: "POST", headers: { "Content-Type": "application/graphql" }, body: "{ __typename }" });
-    say(there.status === 404, "the chain has no key-roots service", `its host answers ${there.status}`);
+    // SIGNED OUT, a chain answers this in one of two ways, and only one of them says whether the service is there:
+    // 404 (nobody is asked who reads: a host with no service), or 401 (the chain asks who reads, as boot-chain.sh
+    // makes it: EVERY signed-out request is answered so, service or none). Anything else is a service answering.
+    // On a chain that asks who reads, that the service is absent is seen SIGNED IN, below: the panel's own read is
+    // answered 404, and that is required there on every chain.
+    say(
+        there.status === 404 || there.status === 401,
+        there.status === 401 ? "signed out, the chain asks who reads (401): whether it has a key-roots service is seen signed in, below" : "the chain has no key-roots service (signed out: its host answers 404)",
+        `its host answers ${there.status}`,
+    );
     await step(`${name} signs up`, async () => `dock says ${(await signUp(A, name), await dockAccount(A))}`);
     const pushedAtSignUp = pushes.length;
     const signedUpAt = Date.now();
@@ -63,7 +77,10 @@ try {
         // (One read is the query, after the ask for the service's schema that any first query of a service makes.)
         const queries = asked.filter((r) => r.startsWith("POST "));
         if (queries.length !== 1 || asked.length > 2) throw new Error(`${asked.length} request(s) to the key-roots host: ${asked.join(" | ").slice(0, 300)}`);
-        return asked.join(" | ");
+        // SIGNED IN, the one read is answered 404: the chain has no key-roots service (a chain that has one answers
+        // 200, and one that did not take the account's word for who reads answers 401: neither is this chain).
+        if (answered.length !== 1 || answered[0] !== 404) throw new Error(`the account's read of the key-roots host was answered ${JSON.stringify(answered)}, not 404: this chain has a key-roots service, or the read was not made as the account`);
+        return `${asked.join(" | ")}  answered ${answered[0]}`;
     });
     await step("opened again: nothing more is asked of the key-roots host, and nothing about keys is shown", async () => {
         const before = asked.length;

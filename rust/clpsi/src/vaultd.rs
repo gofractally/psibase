@@ -148,6 +148,8 @@ pub(crate) const OPS: &[&str] = &[
     "app_decap",
     "app_sign",
     "app_pub",
+    "app_seal",
+    "app_open",
     "opens",
     "rewrap",
     "unlock",
@@ -836,6 +838,29 @@ impl Server {
                     ..Answer::default()
                 }
             }
+            // AN APP'S DATA, SEALED OR OPENED (`psibase_vault::sealing`): bytes in, bytes out. The key is made
+            // in the module from what the sign-in handed over, used and wiped; NO OPERATION ANSWERS IT, the
+            // app's secret or the vault secret, and `export` knows only signing keys' files.
+            "app_seal" | "app_open" => {
+                let open = ask.op == "app_open";
+                let mut entropy = vec![0u8; if open { 0 } else { 12 }];
+                ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut entropy)
+                    .map_err(|_| anyhow!("no randomness from the system"))?;
+                Answer {
+                    bytes: self
+                        .module(Request {
+                            bytes: ask.bytes.clone(),
+                            entropy,
+                            ..request(if open {
+                                method::APP_OPEN
+                            } else {
+                                method::APP_SEAL
+                            })
+                        })?
+                        .bytes,
+                    ..Answer::default()
+                }
+            }
             // The file a key was put aside as is deleted: for a key whose
             // passphrase nobody has any more (`keep::sign_out`).
             "discard" => {
@@ -1046,19 +1071,42 @@ pub async fn serve(home: Home) -> Result<()> {
         // The socket's file is the user's alone; the peer's user is checked too.
         match stream.peer_cred() {
             Ok(peer) if peer.uid() == me => {}
-            _ => continue,
+            Ok(peer) => {
+                refusal_logged(&format!(
+                    "a connection of another user (uid {}) was closed",
+                    peer.uid()
+                ));
+                continue;
+            }
+            // (A peer that is gone before it is looked at, as whoever only tries whether the socket answers: no refusal.)
+            Err(error) if error.kind() == std::io::ErrorKind::NotConnected => continue,
+            Err(error) => {
+                refusal_logged(&format!(
+                    "a connection whose user could not be read was closed: {error}"
+                ));
+                continue;
+            }
         }
         let mut stream = stream.into_std()?;
-        // And the peer's PROGRAM is this clpsi. The weaker bar: it turns away a script that opens the socket
-        // itself, and not a program that runs clpsi, or one that took its place. The lock is the bar.
-        if !peer_is_this_program(&stream) {
-            let refused = Answer {
-                error: Some("the vault process answers clpsi only".to_string()),
-                version: Some(VERSION),
-                ..Answer::default()
-            };
-            let _ = write_frame(&mut stream, &psio::to_pssz(&refused));
-            continue;
+        // And the peer's PROGRAM is this clpsi ([`peer_verdict`]: what that is worth on each system). The
+        // weaker bar: it turns away a script that opens the socket itself, and not a program that runs
+        // clpsi, or one that took its place. The lock is the bar.
+        match peer_is_this_program(&stream) {
+            Ok(Peer::ThisProgram) => {}
+            // (Not a refusal. Said once a connection, so that a log shows this was the path taken.)
+            Ok(Peer::NotReadable(pid)) => crate::dev_log(&accepted_unread(pid)),
+            Err(why) => {
+                refusal_logged(&format!(
+                    "a peer that is not this clpsi was turned away: {why}"
+                ));
+                let refused = Answer {
+                    error: Some("the vault process answers clpsi only".to_string()),
+                    version: Some(VERSION),
+                    ..Answer::default()
+                };
+                let _ = write_frame(&mut stream, &psio::to_pssz(&refused));
+                continue;
+            }
         }
         stream.set_nonblocking(false)?;
         stream.set_read_timeout(Some(Duration::from_secs(10)))?;
@@ -1067,6 +1115,12 @@ pub async fn serve(home: Home) -> Result<()> {
         while let Ok(mut frame) = read_frame(&mut stream) {
             let asked = psio::from_pssz::<Ask>(&frame);
             frame.fill(0);
+            // (The operation's name, for the log of a refusal: never the account, a key or a password.)
+            let op = match &asked {
+                Ok(ask) if OPS.contains(&ask.op.as_str()) => ask.op.clone(),
+                Ok(_) => "an operation that is none".to_string(),
+                Err(_) => "what is not a request".to_string(),
+            };
             let answer = match asked {
                 Ok(ask) => {
                     stop = ask.op == "stop";
@@ -1082,6 +1136,9 @@ pub async fn serve(home: Home) -> Result<()> {
                     ..Answer::default()
                 },
             };
+            if let Some(why) = &answer.error {
+                refusal_logged(&format!("{op} was refused: {why}"));
+            }
             let answer = Answer {
                 version: Some(VERSION),
                 ..answer
@@ -1106,7 +1163,7 @@ extern "C" {
 
 /// The program at the other end of a connection: its executable's path.
 #[cfg(target_os = "macos")]
-fn peer_program(stream: &UnixStream) -> Option<PathBuf> {
+fn peer_program(stream: &UnixStream) -> PeerProgram {
     use std::os::fd::AsRawFd;
     let mut pid: libc::pid_t = 0;
     let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
@@ -1121,7 +1178,10 @@ fn peer_program(stream: &UnixStream) -> Option<PathBuf> {
         )
     } != 0
     {
-        return None;
+        return PeerProgram::Unknown(format!(
+            "LOCAL_PEERPID: {}",
+            std::io::Error::last_os_error()
+        ));
     }
     let mut path = vec![0u8; 4096];
     let got = unsafe {
@@ -1131,11 +1191,20 @@ fn peer_program(stream: &UnixStream) -> Option<PathBuf> {
             path.len() as u32,
         )
     };
-    (got > 0).then(|| PathBuf::from(String::from_utf8_lossy(&path[..got as usize]).to_string()))
+    if got > 0 {
+        PeerProgram::Path(PathBuf::from(
+            String::from_utf8_lossy(&path[..got as usize]).to_string(),
+        ))
+    } else {
+        PeerProgram::Unknown(format!(
+            "proc_pidpath of pid {pid}: {}",
+            std::io::Error::last_os_error()
+        ))
+    }
 }
 
 #[cfg(target_os = "linux")]
-fn peer_program(stream: &UnixStream) -> Option<PathBuf> {
+fn peer_program(stream: &UnixStream) -> PeerProgram {
     use std::os::fd::AsRawFd;
     let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
@@ -1149,29 +1218,149 @@ fn peer_program(stream: &UnixStream) -> Option<PathBuf> {
         )
     } != 0
     {
-        return None;
+        return PeerProgram::Unknown(format!("SO_PEERCRED: {}", std::io::Error::last_os_error()));
     }
-    std::fs::read_link(format!("/proc/{}/exe", cred.pid)).ok()
+    match std::fs::read_link(format!("/proc/{}/exe", cred.pid)) {
+        Ok(path) => PeerProgram::Path(path),
+        // THE KERNEL DOES NOT LET ONE PROCESS READ ANOTHER'S `/proc/<pid>/exe` WHERE IT MAY NOT PTRACE-READ IT
+        // (proc(5): "permission to dereference or read this symbolic link is governed by a ptrace access mode
+        // PTRACE_MODE_READ_FSCREDS check"; ptrace(2): the check is denied where the target's "dumpable"
+        // attribute is not 1 and the caller has no CAP_SYS_PTRACE). The user is already known to be this
+        // process's own (`peer_cred`, before this), so for a same-user peer EACCES says: it made itself
+        // undumpable.
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            PeerProgram::Undumpable(cred.pid)
+        }
+        Err(error) => PeerProgram::Unknown(format!("/proc/{}/exe: {error}", cred.pid)),
+    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn peer_program(_stream: &UnixStream) -> Option<PathBuf> {
-    None
+fn peer_program(_stream: &UnixStream) -> PeerProgram {
+    PeerProgram::Unknown("this system has no way to say a peer's program".to_string())
 }
 
-/// Whether two paths are one file.
-fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+/// What the system says of the program at the other end of a connection
+/// whose USER is already known to be this process's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PeerProgram {
+    /// Its executable's path, as the system gives it.
+    Path(PathBuf),
+    /// LINUX ONLY: a same-user process whose program the kernel does not
+    /// let this one read, because it made itself undumpable (its pid).
+    Undumpable(i32),
+    /// It could not be said, and why.
+    Unknown(String),
+}
+
+/// What Linux appends to the path of a running program whose file was
+/// replaced or removed since it started (proc(5), `/proc/pid/exe`).
+const DELETED: &str = " (deleted)";
+
+/// Whether two paths are one program's: one file (links followed).
+/// `linux`: a path may carry Linux's mark of a file that was replaced
+/// since the program started, which is taken off; and where a path has
+/// no file to follow to (the program's file was replaced: an older vault
+/// process, or an older clpsi, after an update), the paths as written
+/// are compared, so that a vault process from before an update is still
+/// told to stop by the clpsi that replaced it. (On macOS the system
+/// gives the path alone, and both files are there: nothing changed.)
+fn same_file(a: &std::path::Path, b: &std::path::Path, linux: bool) -> bool {
+    let unmarked =
+        |path: &std::path::Path| match path.to_str().and_then(|text| text.strip_suffix(DELETED)) {
+            Some(text) if linux => PathBuf::from(text),
+            _ => path.to_path_buf(),
+        };
+    let (a, b) = (unmarked(a), unmarked(b));
+    match (std::fs::canonicalize(&a), std::fs::canonicalize(&b)) {
         (Ok(a), Ok(b)) => a == b,
-        _ => false,
+        _ => linux && a == b,
     }
 }
 
-fn peer_is_this_program(stream: &UnixStream) -> bool {
-    match (peer_program(stream), std::env::current_exe()) {
-        (Some(peer), Ok(me)) => same_file(&peer, &me),
-        _ => false,
+/// WHETHER A PEER IS ANSWERED, from what the system said of its program;
+/// or why not (for the log: a path and a pid, never anything of a key).
+///
+/// THE CLAIM, system by system. The peer's USER is this process's own
+/// before this is asked, on both; the socket's file is the user's alone.
+///
+/// - macOS: the peer's program is THIS clpsi's file (`LOCAL_PEERPID`,
+///   `proc_pidpath`), or it is turned away.
+/// - Linux: the same where the kernel lets the program be read. WHERE
+///   THE PEER MADE ITSELF UNDUMPABLE IT IS ANSWERED WITHOUT THE PROGRAM
+///   BEING KNOWN. clpsi's own sign-in is such a peer, for good reason (it
+///   holds an account's keys: `handoff::no_core_file`), and it goes on to
+///   be the terminal's session, so every later call of that terminal is
+///   one too; nothing an unprivileged process can read says which program
+///   an undumpable process runs. So on Linux this check turns away a
+///   script that opens the socket as it is, and NOT one that first makes
+///   itself undumpable (one `prctl`). What holds there is the socket
+///   file's mode, the peer's user, and the lock: a locked vault answers
+///   nothing of a key to anybody, and `export` asks the password every
+///   time. (terminal-binding-lock-review, A1: "accept a peer whose
+///   program cannot be read for that reason and say so".)
+///
+/// `linux`: whether the undumpable case exists on this system.
+fn peer_verdict(
+    peer: &PeerProgram,
+    me: Option<&std::path::Path>,
+    linux: bool,
+) -> std::result::Result<Peer, String> {
+    match (peer, me) {
+        (PeerProgram::Undumpable(pid), _) if linux => Ok(Peer::NotReadable(*pid)),
+        (PeerProgram::Undumpable(pid), _) => Err(format!(
+            "pid {pid}: its program could not be read, and on this system that is no clpsi's doing"
+        )),
+        (PeerProgram::Unknown(why), _) => Err(format!("its program could not be said ({why})")),
+        (PeerProgram::Path(_), None) => {
+            Err("this process could not say its own program".to_string())
+        }
+        (PeerProgram::Path(peer), Some(me)) if same_file(peer, me, linux) => Ok(Peer::ThisProgram),
+        (PeerProgram::Path(peer), Some(me)) => Err(format!(
+            "its program is {}, this vault's is {}",
+            peer.display(),
+            me.display()
+        )),
     }
+}
+
+fn peer_is_this_program(stream: &UnixStream) -> std::result::Result<Peer, String> {
+    peer_verdict(
+        &peer_program(stream),
+        std::env::current_exe().ok().as_deref(),
+        cfg!(target_os = "linux"),
+    )
+}
+
+/// A peer that is answered: as what.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Peer {
+    /// Its program is this clpsi's.
+    ThisProgram,
+    /// LINUX ONLY: its program could not be read (its pid). Answered all
+    /// the same ([`peer_verdict`]), and said in the log each time.
+    NotReadable(i32),
+}
+
+/// The log's line for a peer answered without its program being known.
+fn accepted_unread(pid: i32) -> String {
+    format!("vault: accepted, program not readable (pid {pid}: a same-user process that made itself undumpable; its program is not verified)")
+}
+
+/// WHAT `clpsi vault status` SAYS OF THE PEER CHECK where it is the
+/// weaker one ([`peer_verdict`]), so that whoever looks at the vault's
+/// state reads it there; None where the asking program is verified.
+pub fn peer_check_note(linux: bool) -> Option<&'static str> {
+    linux.then_some("on Linux the vault does not verify which program asks it: any program you run as this user can ask. What protects the keys is the lock")
+}
+
+/// A refusal of the vault process, said where a developer asked for
+/// clpsi's log (`CLPSI_LOG`; the vault process has no terminal). WHAT IS
+/// WRITTEN: which operation and why, as the asker was told. Never an
+/// account's name, a key, a passphrase or a password: a refusal does not
+/// repeat what it refused (the tests of each operation hold that).
+fn refusal_logged(why: &str) {
+    crate::dev_log(&format!("vault: {why}"));
 }
 
 // ---------------------------------------------------------------------
@@ -1183,11 +1372,26 @@ fn peer_is_this_program(stream: &UnixStream) -> bool {
 #[derive(Clone)]
 pub struct VaultClient {
     home: Home,
+    /// A test's vault process, asked in this thread instead of over the socket: the answer is treated as the
+    /// socket's is (its version, its refusal).
+    #[cfg(test)]
+    within: Option<std::sync::Arc<std::sync::Mutex<Server>>>,
 }
 
 impl VaultClient {
     pub fn new(home: &Home) -> VaultClient {
-        VaultClient { home: home.clone() }
+        VaultClient {
+            home: home.clone(),
+            #[cfg(test)]
+            within: None,
+        }
+    }
+    #[cfg(test)]
+    fn within(home: &Home, server: Server) -> VaultClient {
+        VaultClient {
+            home: home.clone(),
+            within: Some(std::sync::Arc::new(std::sync::Mutex::new(server))),
+        }
     }
 
     fn connect(&self) -> Result<UnixStream> {
@@ -1226,15 +1430,31 @@ impl VaultClient {
         bail!("the vault process did not start (is vault.wasm beside clpsi? see CLPSI_VAULT_WASM)")
     }
 
-    fn ask(&self, ask: Ask) -> Result<Answer> {
+    /// One request to the vault process and its answer, as the process gave it.
+    fn answered(&self, ask: Ask) -> Result<Answer> {
+        #[cfg(test)]
+        if let Some(server) = &self.within {
+            let mut server = server.lock().unwrap();
+            let answer = server.handle(ask).unwrap_or_else(|error| Answer {
+                error: Some(format!("{error:#}")),
+                ..Answer::default()
+            });
+            return Ok(Answer {
+                version: Some(VERSION),
+                ..answer
+            });
+        }
         let mut stream = self.connect()?;
         stream.set_read_timeout(Some(Duration::from_secs(30)))?;
         // (The first unlock after a start derives the lock's key: scrypt, a second or so.)
         let gone = |_| anyhow!("host: the vault process ended: its keys are locked again");
         write_frame(&mut stream, &psio::to_pssz(&ask)).map_err(gone)?;
         let frame = read_frame(&mut stream).map_err(gone)?;
-        let answer =
-            psio::from_pssz::<Answer>(&frame).map_err(|e| anyhow!("the vault's answer: {e}"))?;
+        psio::from_pssz::<Answer>(&frame).map_err(|e| anyhow!("the vault's answer: {e}"))
+    }
+
+    fn ask(&self, ask: Ask) -> Result<Answer> {
+        let answer = self.answered(ask)?;
         // A PROCESS OF ANOTHER VERSION IS NOT TALKED TO: whatever it answered is not used. (`stop`, which does not
         // come this way and looks at no answer, is how it ends.)
         if answer.version != Some(VERSION) {
@@ -1431,6 +1651,22 @@ impl VaultClient {
             .ask(Ask {
                 bytes: psio::to_pssz(asked),
                 ..Self::named("app_pub", name)
+            })?
+            .bytes)
+    }
+    /// An app's data of the account, sealed or opened by the vault: ONLY
+    /// for what the broker made (`psibase_broker::broker::AppSealCall`: a call it
+    /// handed out, or the shell's own for the dock's app). The app is
+    /// the call's, never a caller's word. Bytes come back; no key does.
+    pub fn app_sealed(&self, call: &psibase_broker::broker::AppSealCall) -> Result<Vec<u8>> {
+        Ok(self
+            .ask(Ask {
+                bytes: psio::to_pssz(&psibase_vault::sealing::Sealing {
+                    app: call.app.clone(),
+                    name: call.name.clone(),
+                    data: call.data.clone(),
+                }),
+                ..Self::named(if call.open { "app_open" } else { "app_seal" }, &call.user)
             })?
             .bytes)
     }
@@ -1688,14 +1924,11 @@ mod tests {
         let enc = keys::root_private(&[1; 32], &chain, account, keys::KIND_ENC).unwrap();
         let sig = keys::root_private(&[1; 32], &chain, account, keys::KIND_SIG).unwrap();
         let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-        let whole = |root: &keys::Xprv| hex(&[root.key, root.chain_code].concat());
         let master = keys::Master::derive(&[1; 32], &chain, account, 0).unwrap();
         let handed = format!(
-            r#"{{"chain":"{}","account":"{account}","enc":"{}","sig":"{}","master":"{}"}}"#,
+            r#"{{"chain":"{}","account":"{account}","secret":"{}"}}"#,
             hex(&chain),
-            whole(&enc),
-            whole(&sig),
-            hex(master.bytes())
+            hex(&[1; 32])
         );
         let app = psibase::AccountNumber::from_exact("notes-x").unwrap().value;
         let (extension, first) = (
@@ -1731,8 +1964,32 @@ mod tests {
                 "the app's first-contact private key",
                 keys::child_private(&first, app).unwrap().to_vec(),
             ),
+            ("the vault secret", vec![1; 32]),
+            ("the app's secret", app_secret(1, account, app).to_vec()),
+            (
+                "the app's settings key",
+                settings_key(1, account, app).to_vec(),
+            ),
         ];
         (handed, secrets, enc)
+    }
+
+    /// Vault derive.ts `K`, written out here: HMAC-SHA-256(key, u32le(1) || kind || chain || account || app).
+    fn k(key: &[u8], kind: u8, account: u64, app: u64) -> [u8; 32] {
+        let mut text = 1u32.to_le_bytes().to_vec();
+        text.push(kind);
+        text.extend_from_slice(&[0xc4; 32]);
+        text.extend_from_slice(&account.to_le_bytes());
+        text.extend_from_slice(&app.to_le_bytes());
+        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key);
+        ring::hmac::sign(&key, &text).as_ref().try_into().unwrap()
+    }
+    /// The app's secret under the vault secret `[p; 32]`, and its settings key.
+    fn app_secret(p: u8, account: u64, app: u64) -> [u8; 32] {
+        k(&[p; 32], 4, account, app)
+    }
+    fn settings_key(p: u8, account: u64, app: u64) -> [u8; 32] {
+        k(&app_secret(p, account, app), 6, account, app)
     }
 
     /// A signing key as a sign-in hands one over (a PKCS #8 PEM document).
@@ -1879,13 +2136,20 @@ mod tests {
                 },
                 true,
             ),
-            // Refused, each with the real roots and master whole in what was given.
+            // Refused, each with the real vault secret whole in what was given.
             (taken(handed.replace("{", r#"{"extra":1,"#)), false),
             (
-                taken(handed.replace(r#""master":""#, r#""master":"00"#)),
+                taken(handed.replace(r#""secret":""#, r#""secret":"00"#)),
                 false,
             ),
-            (taken(handed.replace(r#""enc":""#, r#""enc":"00"#)), false),
+            // (What the sign-in's version 2 handed beside it: a root. Not this version's, with the secret whole in it.)
+            (
+                taken(handed.replace(
+                    r#""secret""#,
+                    &format!(r#""enc":"{}","secret""#, "11".repeat(64)),
+                )),
+                false,
+            ),
             (
                 taken(handed.replace(r#""account":""#, r#""account":"x"#)),
                 false,
@@ -1984,6 +2248,29 @@ mod tests {
                     ..named("app_pub")
                 },
                 true,
+            ),
+            // An app's data sealed (answered: sealed bytes), and what is refused of it: what was never
+            // sealed, and the handed text where a sealing belongs.
+            (
+                Ask {
+                    bytes: sealing("notes-x", "settings", b"alice's settings"),
+                    ..named("app_seal")
+                },
+                true,
+            ),
+            (
+                Ask {
+                    bytes: sealing("notes-x", "settings", b"never sealed"),
+                    ..named("app_open")
+                },
+                false,
+            ),
+            (
+                Ask {
+                    bytes: handed.clone().into_bytes(),
+                    ..named("app_seal")
+                },
+                false,
             ),
             // What is refused of the roots: a key of the master's that would sign, a key boxes are not sealed
             // to, a public key that is none, an app that is no account, and what is no request at all.
@@ -2416,12 +2703,233 @@ mod tests {
         tidy(&dir);
     }
 
+    /// A packed request to seal or open `data` for `app` under `name`.
+    fn sealing(app: &str, name: &str, data: &[u8]) -> Vec<u8> {
+        psio::to_pssz(&psibase_vault::sealing::Sealing {
+            app: app.into(),
+            name: name.into(),
+            data: data.to_vec(),
+        })
+    }
+
+    /// AN APP'S DATA IN THE VAULT PROCESS: sealed and opened for the app named and no other; nothing while
+    /// locked, and again after the unlock (the secret is in the lock's box, not in a file); nothing after the
+    /// sign-out, and no unlock brings it back.
+    /// FAULTS CAUGHT (planted with the operations unchanged, seen to fail here, then taken out): `app_open`
+    /// answered while locked (the two names added to `WHILE_LOCKED`); the sign-out (`put_aside`) not telling
+    /// the module to forget; the box not dropped at the sign-out (the unlock brings the secret back); the
+    /// module asked with one app whatever the request names.
+    #[test]
+    fn an_apps_data_is_sealed_for_that_app_only_unlocked_and_until_the_sign_out() {
+        use super::Ask;
+        let dir = std::env::temp_dir().join(format!("clpsi-vault-sealing-{}", std::process::id()));
+        let (mut server, _, _, _) = with_alice(&dir);
+        let named = |op: &str| Ask {
+            op: op.to_string(),
+            name: "alice".to_string(),
+            ..Ask::default()
+        };
+        let seal = |server: &mut super::Server, app: &str, plain: &[u8]| {
+            server.handle(Ask {
+                bytes: sealing(app, "settings", plain),
+                ..named("app_seal")
+            })
+        };
+        let open = |server: &mut super::Server, app: &str, sealed: &[u8]| {
+            server.handle(Ask {
+                bytes: sealing(app, "settings", sealed),
+                ..named("app_open")
+            })
+        };
+        let sealed = seal(&mut server, "notes-x", b"alice's settings")
+            .unwrap()
+            .bytes;
+        assert_eq!(
+            open(&mut server, "notes-x", &sealed).unwrap().bytes,
+            b"alice's settings"
+        );
+        // Two sealings of the same bytes differ (the nonce is the system's, each time).
+        assert_ne!(
+            seal(&mut server, "notes-x", b"alice's settings")
+                .unwrap()
+                .bytes,
+            sealed
+        );
+        // ANOTHER APP: refused, and nothing of the data in the refusal.
+        for other in ["notes-y", "home"] {
+            let why = refusal(open(&mut server, other, &sealed));
+            assert!(
+                why.starts_with(psibase_vault::sealing::fault::NOT_THIS)
+                    && !why.contains("alice's"),
+                "{other}: {why}"
+            );
+        }
+        // (That it is the browser's key and the browser's bound text: rust/psibase_vault/tests/sealing.rs.)
+        assert!(
+            sealed.starts_with(br#"{"v":1,"alg":"A256GCM","nonce":""#),
+            "not the sealed text"
+        );
+
+        // LOCKED: neither, and the refusal is the lock's.
+        server.handle(named("lock_now")).unwrap();
+        assert_eq!(
+            refusal(open(&mut server, "notes-x", &sealed)),
+            crate::lock::LOCKED
+        );
+        assert_eq!(
+            refusal(seal(&mut server, "notes-x", b"x")),
+            crate::lock::LOCKED
+        );
+        // UNLOCKED AGAIN: what was sealed before the lock opens (the secret came back from its box).
+        server
+            .handle(Ask {
+                passphrase: PASSWORD.into(),
+                ..named("unlock_vault")
+            })
+            .unwrap();
+        assert_eq!(
+            open(&mut server, "notes-x", &sealed).unwrap().bytes,
+            b"alice's settings"
+        );
+
+        // THE SIGN-OUT forgets: nothing is sealed or opened, locked and unlocked again or not.
+        server.handle(named("put_aside")).unwrap();
+        let not_held = |why: String| {
+            assert!(
+                why.starts_with(psibase_vault::roots::fault::NOT_HELD),
+                "{why}"
+            )
+        };
+        not_held(refusal(open(&mut server, "notes-x", &sealed)));
+        not_held(refusal(seal(&mut server, "notes-x", b"x")));
+        server.handle(named("lock_now")).unwrap();
+        server
+            .handle(Ask {
+                passphrase: PASSWORD.into(),
+                ..named("unlock_vault")
+            })
+            .unwrap();
+        not_held(refusal(open(&mut server, "notes-x", &sealed)));
+        tidy(&dir);
+    }
+
     // ------------------------------------------------------------------
     // THE LOCK (APP-KEYS-DESIGN.md, section 3A). Each test names the faults of the implementation it was
     // seen to fail with (planted with the operations unchanged, then taken out).
 
     /// alice signed in (unlocked): her key roots held, and a box sealed to her plain key in notes-x. The
     /// server, the request that opens the box, the handed roots, the secrets.
+    /// NOTHING KEY-LIKE ENTERS A MODULE'S WASM (the owner's rule: apps ask the cli supervisor, the cli
+    /// supervisor asks the vault; no key goes to a wasm a user uploaded). A view and a plugin of an app make
+    /// EVERY host call the cli supervisor answers from the vault process ([`crate::appkeys::OF_THE_VAULT`];
+    /// a name in that list this test has no request for fails it), through the broker, the supervisor's own
+    /// function and the vault process's own handling, with requests that succeed; and everything the
+    /// modules were delivered is searched for every private thing the handed secret makes.
+    /// FAULTS CAUGHT (planted in the vault module with the operations unchanged, seen to fail here, taken
+    /// out): `app_seal` answering the settings key after the sealed bytes; `app_xpub` answering the extended
+    /// PRIVATE key in the public key's shape; `app_pub` answering the plain private key behind a point's
+    /// first byte. (The test fails; whether at the search or earlier, at the supervisor's own check of the
+    /// answer's shape or at the opening, was not told apart.)
+    /// WHAT IT DOES NOT SHOW: that no OTHER host call reaches the vault process. That is read: in the
+    /// driver, only this list's arm hands a module's call to `supervised`.
+    #[test]
+    fn no_host_call_of_a_view_or_a_plugin_brings_a_key_of_the_account_into_its_wasm() {
+        use crate::views::tests::Fake;
+        use psibase_broker::broker::Broker;
+        use psibase_client_plugin::host::{AppKey, DecapItem, SignItem};
+        let dir = std::env::temp_dir().join(format!("clpsi-vault-modules-{}", std::process::id()));
+        let (server, decap, _, secrets) = with_alice(&dir);
+        let eph = psio::from_pssz::<psibase_vault::roots::Use>(&decap.bytes)
+            .unwrap()
+            .items[0]
+            .value
+            .clone();
+        let vault = super::VaultClient::within(&crate::config::Home(dir.clone()), server);
+        let mut broker = Broker::new("alice", &"c4".repeat(32));
+        let (plugin, view) = (Fake::default(), Fake::default());
+        assert!(broker.add_plugin("notes-x", Box::new(plugin.clone())));
+        assert!(broker.add_view("notes-x", Box::new(view.clone())));
+        assert!(broker.pump().is_empty());
+        for (address, module) in [("notes-x", &plugin), ("notes-x/view", &view)] {
+            let mut sealed: Vec<u8> = Vec::new();
+            for (n, method) in crate::appkeys::OF_THE_VAULT.iter().enumerate() {
+                let request = n as u64 + 1;
+                let body = match *method {
+                    "app_decap" => psio::to_pssz(&(
+                        AppKey::root(),
+                        Vec::<u8>::new(),
+                        vec![DecapItem {
+                            eph: eph.clone(),
+                            context: b"note/1".to_vec(),
+                        }],
+                    )),
+                    "app_sign" => psio::to_pssz(&(
+                        Vec::<u8>::new(),
+                        vec![SignItem {
+                            digest: vec![9; 32],
+                            context: b"note/1".to_vec(),
+                        }],
+                    )),
+                    "app_pub" => psio::to_pssz(&("enc".to_string(),)),
+                    "app_xpub" => psio::to_pssz(&("room".to_string(),)),
+                    "app_seal" => psio::to_pssz(&("settings".to_string(), b"plain".to_vec())),
+                    "app_open" => psio::to_pssz(&("settings".to_string(), sealed.clone())),
+                    other => panic!(
+                        "{other}: a call answered from the vault that this test does not make"
+                    ),
+                };
+                module.will_send("host", request, method, &body);
+                broker.notify(address, "poke", vec![]);
+                let calls = broker.pump();
+                let Some(call) = calls.iter().find(|c| c.method == *method) else {
+                    // The broker answered it itself: only a view's call for a key of the app (those are
+                    // the plugin's to make), and what it was told is searched below with the rest.
+                    assert!(
+                        address.ends_with("/view") && !matches!(*method, "app_seal" | "app_open"),
+                        "{address}: {method} did not reach the host"
+                    );
+                    assert!(module.got().iter().any(|e| e.in_reply_to == Some(request)));
+                    continue;
+                };
+                let answer = crate::appkeys::supervised(&mut broker, &vault, method, call.id)
+                    .unwrap_or_else(|why| panic!("{address}: {method}: {why}"));
+                match *method {
+                    "app_seal" => sealed = psio::from_pssz(&answer).unwrap(),
+                    "app_open" => {
+                        assert_eq!(psio::from_pssz::<Vec<u8>>(&answer).unwrap(), b"plain")
+                    }
+                    _ => {}
+                }
+                broker.host_reply(call.id, "ok", answer.clone());
+                broker.pump();
+                // The module was delivered exactly that answer.
+                assert!(
+                    module.got().iter().any(|e| e.in_reply_to == Some(request)
+                        && e.body == answer
+                        && !answer.is_empty()),
+                    "{address}: {method}: no answer was delivered"
+                );
+            }
+            for envelope in module.got() {
+                let all = [
+                    envelope.body.as_slice(),
+                    envelope.method.as_bytes(),
+                    envelope.from.as_bytes(),
+                    envelope.to.as_bytes(),
+                ]
+                .concat();
+                for (what, secret) in &secrets {
+                    assert!(
+                        !holds(&all, secret),
+                        "{address} was delivered {what} (in answer to request {:?})",
+                        envelope.in_reply_to
+                    );
+                }
+            }
+        }
+        tidy(&dir);
+    }
+
     fn with_alice(
         dir: &std::path::Path,
     ) -> (
@@ -2618,6 +3126,111 @@ mod tests {
         tidy(&dir);
     }
 
+    /// WHICH OPERATIONS A LOCKED VAULT ANSWERS IS SAID HERE, NOT TAKEN FROM THE TABLE. The test above asks
+    /// every operation that is NOT in [`super::WHILE_LOCKED`], so a name ADDED to that table left its sight.
+    /// This one has its own two lists: the six a locked vault answers, which the table must equal exactly,
+    /// and every other operation, each asked of a locked vault (one that was unlocked and locked again with
+    /// alice's key and roots in it, and one freshly started) and each refused with the one sentence, which
+    /// names no account. The two lists together must be the table of all operations ([`super::OPS`]): a
+    /// new operation nobody put in one of them fails it.
+    /// FAULTS CAUGHT (each planted alone, seen to fail, taken out): `public`, `unlocked`, `set_idle`, `opens`,
+    /// `discard` or `export` added to `WHILE_LOCKED` (each caught by THIS test only); `names` or `has_roots`
+    /// added (caught here and by a neighbour).
+    #[test]
+    fn a_locked_vault_answers_these_six_operations_and_refuses_each_of_the_others_by_name() {
+        use super::{Ask, OPS, WHILE_LOCKED};
+        const ANSWERED: [&str; 6] = [
+            "status",
+            "unlock_vault",
+            "set_password",
+            "take_in",
+            "lock_now",
+            "stop",
+        ];
+        const REFUSED: [&str; 20] = [
+            "names",
+            "generate",
+            "import",
+            "put_aside",
+            "discard",
+            "has_roots",
+            "app_decap",
+            "app_sign",
+            "app_pub",
+            "app_seal",
+            "app_open",
+            "opens",
+            "rewrap",
+            "unlock",
+            "export",
+            "public",
+            "unlocked",
+            "spki",
+            "sign",
+            "set_idle",
+        ];
+        let sorted = |names: &[&'static str]| {
+            let mut names = names.to_vec();
+            names.sort();
+            names
+        };
+        assert_eq!(
+            sorted(WHILE_LOCKED),
+            sorted(&ANSWERED),
+            "the table of what a locked vault answers is not the six"
+        );
+        assert_eq!(
+            sorted(OPS),
+            sorted(&[&ANSWERED[..], &REFUSED[..]].concat()),
+            "an operation is in neither list of this test (or in both, or gone)"
+        );
+
+        let dir = std::env::temp_dir().join(format!("clpsi-vault-six-{}", std::process::id()));
+        let (mut server, decap, _, _) = with_alice(&dir);
+        let named = |op: &str| Ask {
+            op: op.to_string(),
+            name: "alice".to_string(),
+            ..Ask::default()
+        };
+        server
+            .handle(Ask {
+                passphrase: "correct horse".into(),
+                ..named("unlock")
+            })
+            .unwrap();
+        // Unlocked, it names her: what must not be said once it is locked.
+        assert!(server
+            .handle(named("names"))
+            .unwrap()
+            .names
+            .contains(&"alice".to_string()));
+        server.handle(named("lock_now")).unwrap();
+        let mut fresh = started(&dir);
+        for (which, vault) in [("locked again", &mut server), ("just started", &mut fresh)] {
+            for op in REFUSED {
+                // (Each as it would be answered unlocked, where one request can be.)
+                let said = vault.handle(Ask {
+                    passphrase: "correct horse".into(),
+                    password: PASSWORD.into(),
+                    text: "60".into(),
+                    bytes: if op == "sign" {
+                        vec![9; 32]
+                    } else {
+                        decap.bytes.clone()
+                    },
+                    ..named(op)
+                });
+                let why = refusal(said);
+                assert_eq!(why, crate::lock::LOCKED, "{op}, {which}");
+                assert!(
+                    !why.contains("alice"),
+                    "{op}, {which}: the refusal names her"
+                );
+            }
+        }
+        tidy(&dir);
+    }
+
     /// FAULTS CAUGHT: the idle clock moved by a REFUSED request; moved by `status`; moved by a request of a
     /// locked vault; not moved by a successful one; the idle time not locking at all.
     #[test]
@@ -2710,25 +3323,15 @@ mod tests {
         let before = server.handle(decap.clone()).unwrap().bytes;
         // Other roots (another passkey's: P = 2 where alice's is 1), as a program that is not alice would hand in.
         let others = {
-            use psibase_app_keys as keys;
             let (chain, account) = (
                 [0xc4u8; 32],
                 psibase::AccountNumber::from_exact("alice").unwrap().value,
             );
             let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-            let whole = |kind| {
-                keys::root_private(&[2; 32], &chain, account, kind)
-                    .map(|root| hex(&[root.key, root.chain_code].concat()))
-                    .unwrap()
-            };
             format!(
-                r#"{{"chain":"{}","account":"{account}","enc":"{}","sig":"{}","master":"{}"}}"#,
+                r#"{{"chain":"{}","account":"{account}","secret":"{}"}}"#,
                 hex(&chain),
-                whole(keys::KIND_ENC),
-                whole(keys::KIND_SIG),
-                hex(keys::Master::derive(&[2; 32], &chain, account, 0)
-                    .unwrap()
-                    .bytes())
+                hex(&[2; 32])
             )
         };
         assert_ne!(others, handed);
@@ -3016,25 +3619,15 @@ mod tests {
         };
         let before = server.handle(decap.clone()).unwrap().bytes;
         let others = {
-            use psibase_app_keys as keys;
             let (chain, account) = (
                 [0xc4u8; 32],
                 psibase::AccountNumber::from_exact("alice").unwrap().value,
             );
             let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-            let whole = |kind| {
-                keys::root_private(&[2; 32], &chain, account, kind)
-                    .map(|root| hex(&[root.key, root.chain_code].concat()))
-                    .unwrap()
-            };
             format!(
-                r#"{{"chain":"{}","account":"{account}","enc":"{}","sig":"{}","master":"{}"}}"#,
+                r#"{{"chain":"{}","account":"{account}","secret":"{}"}}"#,
                 hex(&chain),
-                whole(keys::KIND_ENC),
-                whole(keys::KIND_SIG),
-                hex(keys::Master::derive(&[2; 32], &chain, account, 0)
-                    .unwrap()
-                    .bytes())
+                hex(&[2; 32])
             )
         };
         assert_ne!(others, handed);
@@ -3271,6 +3864,7 @@ mod tests {
     /// does NOT show: that a program which RUNS clpsi is stopped. It is not; the lock is the bar.
     #[test]
     fn the_peer_of_a_connection_is_known_by_its_program() {
+        use super::PeerProgram;
         let dir = std::env::temp_dir().join(format!("clpsi-vault-peer-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("s");
@@ -3278,19 +3872,100 @@ mod tests {
         // This process connects to itself: the peer is this program.
         let _client = std::os::unix::net::UnixStream::connect(&path).unwrap();
         let (served, _) = listener.accept().unwrap();
-        assert!(super::same_file(
-            &super::peer_program(&served).unwrap(),
-            &std::env::current_exe().unwrap()
-        ));
-        assert!(super::peer_is_this_program(&served));
-        // Another program (the shell's `sleep` holds no socket; `nc`-free: a child that connects with python is
-        // not assumed) is told apart by its path alone.
-        assert!(!super::same_file(
-            std::path::Path::new("/bin/sh"),
-            &std::env::current_exe().unwrap()
-        ));
+        let me = std::env::current_exe().unwrap();
+        let PeerProgram::Path(said) = super::peer_program(&served) else {
+            panic!("the system did not say this process's own program");
+        };
+        assert!(super::same_file(&said, &me, cfg!(target_os = "linux")));
+        assert_eq!(
+            super::peer_is_this_program(&served),
+            Ok(super::Peer::ThisProgram)
+        );
+        // Another program is told apart by its path alone, and the refusal names both (for the log).
+        let other = PeerProgram::Path("/bin/sh".into());
+        for linux in [false, true] {
+            let why = super::peer_verdict(&other, Some(&me), linux).unwrap_err();
+            assert!(
+                why.contains("/bin/sh") && why.contains(me.to_str().unwrap()),
+                "{why}"
+            );
+        }
         drop(listener);
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// THE LINUX RULES, held here as far as they can be without Linux (the kernel's own answers are NOT run
+    /// here: what `/proc/<pid>/exe` says of an undumpable process is taken from proc(5) and ptrace(2)).
+    /// FAULTS CAUGHT (planted, seen to fail here, taken out): an undumpable peer answered as if its program
+    /// were known (nothing in the log then says the path was taken); the status note said on macOS, or not
+    /// said on Linux; an undumpable peer turned away on Linux (the
+    /// sign-in's own hand-off refused: what the Linux run showed); an undumpable verdict accepted where the
+    /// system has no such thing (macOS); a peer whose program could not be said at all accepted; a replaced
+    /// program's mark not taken off (a vault process from before an update never told to stop); the mark
+    /// taken off, or the written paths compared, on macOS; a program at another path accepted because
+    /// neither file is there.
+    #[test]
+    fn on_linux_an_undumpable_peer_is_answered_and_a_replaced_program_is_still_this_program() {
+        use super::{peer_verdict, same_file, Peer, PeerProgram};
+        use std::path::Path;
+        let me = std::env::current_exe().unwrap();
+        // Undumpable: answered on Linux, with or without this process's own path; nowhere else.
+        assert_eq!(
+            peer_verdict(&PeerProgram::Undumpable(7), Some(&me), true),
+            Ok(Peer::NotReadable(7))
+        );
+        assert_eq!(
+            peer_verdict(&PeerProgram::Undumpable(7), None, true),
+            Ok(Peer::NotReadable(7))
+        );
+        // (Answered AS NOT READABLE, which is what puts it in the log; never as this program.)
+        let line = super::accepted_unread(7);
+        assert!(
+            line.starts_with("vault: accepted, program not readable (pid 7")
+                && !line.contains("refused"),
+            "{line}"
+        );
+        // And the vault's status says so on Linux, in one line, and says nothing of it elsewhere.
+        let note = super::peer_check_note(true).unwrap();
+        assert!(note.contains("does not verify which program asks") && !note.contains('\n'));
+        assert!(!note.starts_with("locked") && !note.starts_with("unlocked"));
+        assert_eq!(super::peer_check_note(false), None);
+        assert!(peer_verdict(&PeerProgram::Undumpable(7), Some(&me), false)
+            .unwrap_err()
+            .contains("pid 7"));
+        // Not said at all (the peer is gone, the system refused for another reason): turned away, on both.
+        for linux in [false, true] {
+            let why = peer_verdict(
+                &PeerProgram::Unknown("no such process".into()),
+                Some(&me),
+                linux,
+            )
+            .unwrap_err();
+            assert!(why.contains("no such process"), "{why}");
+            assert!(peer_verdict(&PeerProgram::Path(me.clone()), None, linux).is_err());
+            assert_eq!(
+                peer_verdict(&PeerProgram::Path(me.clone()), Some(&me), linux),
+                Ok(Peer::ThisProgram)
+            );
+        }
+        // A program whose file was replaced since it started: Linux marks the path. The same path is the same
+        // program there (whichever side is the older), another path is not, and on macOS nothing of this applies.
+        let gone = Path::new("/nowhere/at/all/clpsi");
+        let marked = Path::new("/nowhere/at/all/clpsi (deleted)");
+        assert!(same_file(marked, gone, true) && same_file(gone, marked, true));
+        assert!(same_file(marked, marked, true));
+        assert!(!same_file(marked, Path::new("/nowhere/at/all/other"), true));
+        assert!(!same_file(
+            Path::new("/nowhere/a (deleted)"),
+            Path::new("/nowhere/b (deleted)"),
+            true
+        ));
+        assert!(!same_file(marked, gone, false) && !same_file(gone, gone, false));
+        // This program's own file with the mark: the file is there, so it is followed (Linux), and is no path at all (macOS).
+        let mine_marked = std::path::PathBuf::from(format!("{} (deleted)", me.display()));
+        assert!(same_file(&mine_marked, &me, true));
+        assert!(!same_file(&mine_marked, &me, false));
+        assert!(!same_file(&mine_marked, Path::new("/bin/sh"), true));
     }
 }

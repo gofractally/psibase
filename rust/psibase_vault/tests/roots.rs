@@ -16,17 +16,14 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The roots a passkey's vault secret makes, and their text as the sign-in page hands them over.
+/// The roots a passkey's vault secret makes, and the text the sign-in page hands over: the secret itself.
 fn roots(p: u8) -> (keys::Xprv, keys::Xprv, String) {
     let enc = keys::root_private(&[p; 32], &CHAIN, ALICE, keys::KIND_ENC).unwrap();
     let sig = keys::root_private(&[p; 32], &CHAIN, ALICE, keys::KIND_SIG).unwrap();
-    let whole = |root: &keys::Xprv| hex(&[root.key, root.chain_code].concat());
     let text = format!(
-        r#"{{"chain":"{}","account":"{ALICE}","enc":"{}","sig":"{}","master":"{}"}}"#,
+        r#"{{"chain":"{}","account":"{ALICE}","secret":"{}"}}"#,
         hex(&CHAIN),
-        whole(&enc),
-        whole(&sig),
-        hex(master(p).bytes())
+        hex(&[p; 32])
     );
     (enc, sig, text)
 }
@@ -572,23 +569,30 @@ fn no_answer_of_the_vault_holds_a_root_or_an_apps_private_key_and_none_is_a_file
 fn what_is_not_key_roots_is_not_taken_in() {
     let (_, _, text) = roots(1);
     let mut vault = Vault::new();
-    let zero = "0".repeat(128);
+    let (enc, sig, _) = roots(1);
+    let whole = |root: &keys::Xprv| hex(&[root.key, root.chain_code].concat());
     for bad in [
         "".to_string(),
         "hello".to_string(),
         text.replace(&format!(r#""account":"{ALICE}""#), r#""account":"0""#),
         text.replace(&hex(&CHAIN), "c0ffee"),
-        // A root whose private key is zero is no key of the curve.
-        format!(
-            r#"{{"chain":"{}","account":"{ALICE}","enc":"{zero}","sig":"{zero}"}}"#,
-            hex(&CHAIN)
-        ),
-        text.replace(r#""sig":""#, r#""sig":"00"#),
         text.replace("{", r#"{"extra":1,"#),
-        // What a page before the master handed over: the two roots alone. Not taken in (no terminal of two halves).
-        format!("{}}}", text.split(r#","master""#).next().unwrap()),
-        // A master that is not 32 bytes.
-        text.replace(r#""master":""#, r#""master":"00"#),
+        // A secret that is not 32 bytes, and none.
+        text.replace(r#""secret":""#, r#""secret":"00"#),
+        format!(r#"{{"chain":"{}","account":"{ALICE}"}}"#, hex(&CHAIN)),
+        // What a page of the sign-in's version 2 handed over: the roots and the master, no secret. Not taken
+        // in (no terminal of two halves), and neither is the secret with them beside it.
+        format!(
+            r#"{{"chain":"{}","account":"{ALICE}","enc":"{}","sig":"{}","master":"{}"}}"#,
+            hex(&CHAIN),
+            whole(&enc),
+            whole(&sig),
+            hex(master(1).bytes())
+        ),
+        text.replace(
+            r#""secret""#,
+            &format!(r#""enc":"{}","secret""#, whole(&enc)),
+        ),
     ] {
         let reply = held(&mut vault, &bad);
         assert!(reply.error.is_some() && reply.bytes.is_empty(), "{bad}");
@@ -597,7 +601,11 @@ fn what_is_not_key_roots_is_not_taken_in() {
         // master whole. Catches (planted and seen to fail here): an error of `Roots::handed` that formats
         // the text it was given.
         let (enc, sig, _) = roots(1);
-        for secret in secrets(&enc, &sig).iter().chain(&master_secrets(1)[..1]) {
+        for secret in secrets(&enc, &sig)
+            .iter()
+            .chain(&master_secrets(1)[..1])
+            .chain(&[vec![1u8; 32]])
+        {
             assert!(
                 !holds(&reply, secret),
                 "the refusal of {bad:?} repeats a key"

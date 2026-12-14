@@ -108,6 +108,14 @@ pub mod method {
     /// (plain or extended) and a label. Gives (`bytes`) that key's PUBLIC
     /// key in the app: 33 bytes, or 65.
     pub const APP_PUB: &str = "app-pub";
+    /// `bytes`: a packed [`crate::sealing::Sealing`]; `entropy`: 12 bytes.
+    /// Gives (`bytes`) the data sealed for the account in that app under
+    /// that name. NEVER A KEY: there is no method that answers one.
+    pub const APP_SEAL: &str = "app-seal";
+    /// `bytes`: a packed [`crate::sealing::Sealing`] whose data is what
+    /// `app-seal` (or the browser's vault) made. Gives (`bytes`) what was
+    /// sealed, where it was sealed for that app, account and name.
+    pub const APP_OPEN: &str = "app-open";
     /// Forgets the account's key roots (its signing key stays).
     pub const ROOTS_FORGET: &str = "roots-forget";
 }
@@ -147,11 +155,11 @@ struct KeyFile {
     ciphertext: String,
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn unhex(text: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn unhex(text: &str) -> Result<Vec<u8>, String> {
     if text.len() % 2 != 0 {
         return Err("the key's file is damaged".to_string());
     }
@@ -355,6 +363,17 @@ fn decrypt(name: &str, passphrase: &str, file: &[u8]) -> Result<String, String> 
 }
 
 pub mod roots;
+pub mod sealing;
+
+/// An account's name as its number, as `psibase_names` computes it: its
+/// two modules, by path (the crate itself brings what a module with no
+/// imports cannot have).
+#[allow(dead_code)]
+#[path = "../../psibase_names/src/account_number.rs"]
+mod account_number;
+#[allow(dead_code)]
+#[path = "../../psibase_names/src/name_encoder.rs"]
+mod name_encoder;
 
 /// The vault's state: the keys that are unlocked, and the accounts' key
 /// roots it was handed since it started. Nothing else.
@@ -541,6 +560,26 @@ impl Vault {
                     psio::from_pssz(&r.bytes).map_err(|e| format!("{}: {e}", roots::fault::BAD))?;
                 Ok(Reply {
                     bytes: held.public_key(&asked)?,
+                    ..Reply::default()
+                })
+            }
+            method::APP_SEAL | method::APP_OPEN => {
+                let held = self.roots.get(&r.name).ok_or_else(|| {
+                    format!(
+                        "{}: sign in to {} through the browser (`clpsi login`)",
+                        roots::fault::NOT_HELD,
+                        r.name
+                    )
+                })?;
+                let asked: sealing::Sealing = psio::from_pssz(&r.bytes)
+                    .map_err(|e| format!("{}: {e}", sealing::fault::BAD))?;
+                Ok(Reply {
+                    bytes: held.sealed(
+                        r.method == method::APP_OPEN,
+                        &r.name,
+                        &asked,
+                        &r.entropy,
+                    )?,
                     ..Reply::default()
                 })
             }
