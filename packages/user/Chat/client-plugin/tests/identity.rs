@@ -155,11 +155,10 @@ fn only_the_apps_own_view_is_answered_and_what_is_not_built_says_so() {
             .title,
         "Chat"
     );
+    // (Calls come with the next stage; the direct carrier is built: tests/direct.rs.)
     for (method, body) in [
-        ("typing", psio::to_pssz(&(String::new(), true))),
-        ("rtc_closed", psio::to_pssz(&(String::new(),))),
         ("call_start", psio::to_pssz(&(String::new(), true))),
-        ("intro_state", psio::to_pssz(&(true,))),
+        ("call_hangup", psio::to_pssz(&(String::new(),))),
     ] {
         assert_eq!(
             alice.on(move |host| host.raw(method, body)).unwrap_err(),

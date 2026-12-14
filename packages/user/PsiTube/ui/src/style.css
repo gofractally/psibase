@@ -1,0 +1,90 @@
+/* PsiTube. Written for the device, the ordinary way: the person's Dark / Auto / Light is answered by the
+   library (common-lib preferences), which rewrites the media rule below when the choice is not Auto.
+   BOTH palettes are here. Narrow first: one column up to 700 px. */
+:root {
+    --ground: #f6f5f2;
+    --card: #ffffff;
+    --ink: #1c1b19;
+    --quiet: #5f5b53;
+    --line: #dcd8cf;
+    --accent: #0b6b63;
+    --on-accent: #ffffff;
+    --fault: #a3261b;
+    --tile-light: 46%;
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+    :root {
+        --ground: #151513;
+        --card: #1f1f1c;
+        --ink: #eeece6;
+        --quiet: #a9a59b;
+        --line: #36352f;
+        --accent: #58c4b8;
+        --on-accent: #06211e;
+        --fault: #ff9f93;
+        --tile-light: 30%;
+    }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--ground); color: var(--ink); }
+a { color: inherit; }
+h1 { font-size: 1.35rem; line-height: 1.25; margin: 0.9rem 0 0.2rem; }
+h2 { font-size: 1rem; margin: 1.4rem 0 0.3rem; }
+p { margin: 0.5rem 0; }
+ul { margin: 0.3rem 0; padding-left: 1.2rem; }
+li { margin: 0.35rem 0; }
+.quiet { color: var(--quiet); }
+.fault { color: var(--fault); }
+[hidden] { display: none !important; }
+
+nav.top { display: flex; align-items: center; gap: 1rem; padding: 0.6rem 1rem; border-bottom: 1px solid var(--line); }
+nav.top .name { font-weight: 700; text-decoration: none; margin-right: auto; }
+main { padding: 1rem; max-width: 60rem; margin: 0 auto; }
+main.sharing, main.watch, main.publish { max-width: 44rem; }
+.field { display: block; font-weight: 600; margin: 1.1rem 0 0.3rem; }
+input[type="text"], select, input[type="file"] { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 0.5rem; padding: 0.55rem 0.7rem; min-height: 2.75rem; width: 100%; }
+.choices { display: flex; flex-direction: column; gap: 0.2rem; }
+.choice { display: flex; align-items: center; gap: 0.6rem; min-height: 2.75rem; }
+button:disabled { opacity: 0.6; cursor: default; }
+.card.reach .warn { font-weight: 600; }
+.card.reach .actions { margin: 0.8rem 0 0.3rem; }
+
+button { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 0.5rem; padding: 0.6rem 1rem; min-height: 2.75rem; cursor: pointer; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.grid { display: grid; grid-template-columns: 1fr; gap: 1rem; }
+.video { text-decoration: none; display: block; }
+.video .about { display: flex; flex-direction: column; padding: 0.4rem 0.1rem; }
+.tile { position: relative; aspect-ratio: 16 / 9; border-radius: 0.6rem; display: grid; place-items: center; color: #fff; background: hsl(var(--hue) 45% var(--tile-light)); }
+.tile span { font-size: 2.6rem; font-weight: 700; }
+.tile b { position: absolute; right: 0.5rem; bottom: 0.4rem; font-size: 0.8rem; background: rgb(0 0 0 / 0.6); padding: 0 0.35rem; border-radius: 0.25rem; }
+.player .tile { border-radius: 0.6rem; }
+/* The box a video stands in: 16 by 9, the picture whole inside it. (Its own size is what "100cqw"/"100cqh" below are.) */
+.player .screen { position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: 0.6rem; background: #000; overflow: hidden; container-type: size; }
+.player video { position: absolute; left: 50%; top: 50%; width: 100%; height: 100%; transform: translate(-50%, -50%); display: block; }
+/* A PICTURE THE PAGE TURNS ITSELF (turn.mjs): for a quarter turn the video is laid out as the box on its side, then turned. */
+.player .screen[data-turn="90"] video { width: 100cqh; height: 100cqw; transform: translate(-50%, -50%) rotate(90deg); }
+.player .screen[data-turn="180"] video { transform: translate(-50%, -50%) rotate(180deg); }
+.player .screen[data-turn="270"] video { width: 100cqh; height: 100cqw; transform: translate(-50%, -50%) rotate(270deg); }
+.player .controls { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 0.5rem; padding: 0.3rem 0.5rem; background: rgb(0 0 0 / 0.65); color: #fff; font-size: 0.85rem; }
+.player .controls button { min-height: 2.25rem; padding: 0.2rem 0.6rem; background: transparent; color: #fff; border-color: rgb(255 255 255 / 0.5); }
+.player .controls input { flex: 1; min-width: 3rem; }
+
+.card { display: block; background: var(--card); border: 1px solid var(--line); border-radius: 0.6rem; padding: 0.8rem 1rem; margin: 1rem 0; }
+.card.setting { display: flex; justify-content: space-between; align-items: center; gap: 1rem; text-decoration: none; min-height: 2.75rem; }
+.card.setting b.on { color: var(--accent); }
+.card.setting b.off { color: var(--quiet); }
+.card.ask { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.8rem; }
+.cost { margin: 0.8rem 0; }
+.source { font-weight: 600; }
+.source.example { background: var(--card); border: 1px dashed var(--line); border-radius: 0.5rem; padding: 0.6rem 0.8rem; }
+.lead { font-size: 1.05rem; }
+ul.seen li { font-weight: 600; }
+.actions { display: flex; flex-direction: column; gap: 0.6rem; margin: 1.4rem 0 0.5rem; }
+
+@media (min-width: 701px) {
+    .grid { grid-template-columns: repeat(3, 1fr); }
+    .actions { flex-direction: row; justify-content: flex-end; }
+}

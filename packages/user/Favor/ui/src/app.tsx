@@ -22,7 +22,15 @@ import { Face, Figures, ICONS, Sheet, Switch, Who } from "./ui";
 import { NOT_READY, REQUEST_STATE_WORDS, isZero, passingOf, requestLine, requestState, standingOf, tell, whenOf, why } from "./words";
 
 /** What the page needs of the dock (common-lib's `dock`); the tests give another. */
-export type DockLike = { framed: boolean; open(app: string, path?: string): void; onRoute(handler: (path: string) => void): void };
+export type DockLike = {
+    framed: boolean;
+    open(app: string, path?: string): void;
+    onRoute(handler: (path: string) => void): void;
+    /** Whether the page is shown to the person now: the dock's word in the dock, the document's at Favor's own address. */
+    visible(): boolean;
+    /** `work` every `ms` while the page is shown; once at once when it is shown again. Returns how to stop. */
+    every(ms: number, work: () => void): () => void;
+};
 
 type Place = "people" | "history" | "requests" | "settings";
 const PLACES: { place: Place; path: string; label: string }[] = [
@@ -484,7 +492,7 @@ export type AppProps = {
 };
 
 export const App = ({ plugin, dock, ownTab, signIn, model: given }: AppProps) => {
-    const model = useMemo(() => given ?? new Model(plugin), [given, plugin]);
+    const model = useMemo(() => given ?? new Model(plugin, () => dock.visible()), [given, plugin, dock]);
     const snapshot = useSyncExternalStore(model.subscribe, model.get, model.get);
     const [route, setRoute] = useState<Route>(() => routeOf(typeof window === "undefined" ? "/" : window.location.pathname));
     const [sheet, setSheet] = useState<Open | null>(null);
@@ -493,17 +501,18 @@ export const App = ({ plugin, dock, ownTab, signIn, model: given }: AppProps) =>
     useEffect(() => model.start(), [model]);
 
     // Somebody else may have recorded something: read again when the page is looked at again, and now and then while it is.
+    // SHOWN OR NOT IS THE DOCK'S WORD (`dock.every`, `dock.visible`), not the document's: behind another app of the
+    // dock the document still says "visible", and this page read the chain every 30 seconds for nobody.
     useEffect(() => {
-        const again = () => document.visibilityState === "visible" && void model.refresh(true);
-        document.addEventListener("visibilitychange", again);
-        window.addEventListener("focus", again);
-        const timer = setInterval(again, 30000);
+        const again = () => void model.refresh(true);
+        const stop = dock.every(30000, again);
+        const focused = () => dock.visible() && again();
+        window.addEventListener("focus", focused);
         return () => {
-            document.removeEventListener("visibilitychange", again);
-            window.removeEventListener("focus", again);
-            clearInterval(timer);
+            stop();
+            window.removeEventListener("focus", focused);
         };
-    }, [model]);
+    }, [model, dock]);
 
     const go = useCallback((to: Route) => {
         const path = pathOf(to);

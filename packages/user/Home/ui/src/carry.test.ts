@@ -345,6 +345,41 @@ describe("THE DOCK'S OWN QUESTION of an app's plugin, for its bar (fuel, the sys
         await asked;
         expect(told).toEqual([]);
     });
+    it("THE SUPERVISOR'S LIST OF OUTSIDE HOSTS is read and changed on that channel, unopened, with ids no call of the dock's has", async () => {
+        const { carry, posted, told } = made();
+        const fuel = carry.ask("ipfs", "x").catch(() => undefined);
+        const call = posted.find((m) => m.action === "call")!;
+        const list = carry.outside("ipfs", "outside-list");
+        const add = carry.outside("ipfs", "outside-add", { via: "ipfs", host: "x-files.nordhost.example", shown_ms: 2400 });
+        const remove = carry.outside("chat", "outside-remove", { via: "chat", host: "x-files.nordhost.example" });
+        const sent = posted.filter((m) => String(m.action).startsWith("outside-"));
+        expect(sent[0]).toEqual({ type: REQUEST, channel: "dock/ipfs", action: "outside-list", id: sent[0].id });
+        // THE ADD CARRIES THE QUESTION THE PERSON ANSWERED: the same line, and how long it was up.
+        expect(sent[1]).toEqual({ type: REQUEST, channel: "dock/ipfs", action: "outside-add", id: sent[1].id, app: "ipfs", via: "ipfs", host: "x-files.nordhost.example", asked: { app: "ipfs", via: "ipfs", host: "x-files.nordhost.example", shown_ms: 2400 } });
+        expect(sent[2]).toEqual({ type: REQUEST, channel: "dock/chat", action: "outside-remove", id: sent[2].id, app: "chat", via: "chat", host: "x-files.nordhost.example" });
+        // (No channel was opened for `chat`: the supervisor needs none for these.)
+        expect(posted.filter((m) => m.action === "open").map((m) => m.channel)).toEqual(["dock/ipfs"]);
+        expect(new Set([call.id, ...sent.map((m) => m.id)]).size).toBe(4);
+        for (const m of sent) expect(typeof m.id).toBe("number");
+        // An answer on ANOTHER app's channel with that id is not this question's answer.
+        carry.back(back("dock/chat", { kind: "reply", id: sent[0].id, ok: true, lines: [{ app: "chat" }] }));
+        const lines = [{ app: "ipfs", via: "ipfs", host: "x-files.nordhost.example", at: 9 }];
+        carry.back(back("dock/ipfs", { kind: "reply", id: sent[0].id, ok: true, lines }));
+        carry.back(back("dock/ipfs", { kind: "reply", id: sent[1].id, ok: false, why: "too-soon" }));
+        carry.back(back("dock/chat", { kind: "reply", id: sent[2].id, ok: true }));
+        await expect(list).resolves.toEqual({ ok: true, lines });
+        await expect(add).resolves.toEqual({ ok: false, why: "too-soon" });
+        await expect(remove).resolves.toEqual({ ok: true, lines: undefined });
+        // The plugin call on the same channel is still its own.
+        carry.back(back("dock/ipfs", { kind: "reply", id: call.id, ok: true, json: "{}" }));
+        await fuel;
+        expect(told).toEqual([]);
+        // Nobody signed in, or not an app: nothing is sent, and the answer is a refusal.
+        const nobody = made(null);
+        await expect(nobody.carry.outside("ipfs", "outside-list")).resolves.toEqual({ ok: false, why: "not-signed-in" });
+        await expect(carry.outside("NOT AN APP", "outside-list")).resolves.toEqual({ ok: false, why: "not-signed-in" });
+        expect(nobody.posted).toEqual([]);
+    });
     it("asks nothing for nobody, or of an app the dock does not speak for", async () => {
         const nobody = made(null);
         await expect(nobody.carry.ask("vserver", "fuel")).rejects.toThrow();

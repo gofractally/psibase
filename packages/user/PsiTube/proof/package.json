@@ -1,0 +1,16 @@
+{
+  "name": "psitube-proof",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "manifest": "cargo build -r --offline --target wasm32-unknown-unknown --manifest-path ../../Cargo.toml -p psitube-proof-manifest && mkdir -p dist && cp \"${CARGO_TARGET_DIR:-../../target}/wasm32-unknown-unknown/release/psitube_proof_manifest.wasm\" dist/manifest.wasm",
+    "test": "node --test \"test/*.test.mjs\"",
+    "proof": "node run.mjs"
+  },
+  "dependencies": {
+    "hls.js": "1.7.5",
+    "p2p-media-loader-core": "5.0.0",
+    "p2p-media-loader-hlsjs": "5.0.0"
+  }
+}

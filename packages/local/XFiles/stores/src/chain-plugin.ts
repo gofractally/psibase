@@ -1,0 +1,128 @@
+// THE FILES APP'S CLIENT PLUGIN, ITS CHAIN METHODS: the folder that is open, its
+// entries, an upload in pieces, a download in chunks, taking a file away. The Files page's own plugin type is
+// these and the rest of what the page does (packages/user/Ipfs/ui/src/lib/plugin.ts).
+export type Page = {
+    first: number | null;
+    after: string | null;
+    last: number | null;
+    before: string | null;
+};
+export type Connection<T> = {
+    edges: { node: T; cursor: string }[];
+    pageInfo: { hasNextPage: boolean; endCursor?: string | null };
+    block: number;
+};
+
+/** An entry of the open folder. */
+export type Entry = {
+    name: string;
+    /** "file" or "folder" */
+    kind: string;
+    /** A file's STORED size (of a file stored compressed: its compressed bytes). */
+    size: number | string;
+    content_type: string;
+    /** The content id: shown only by "Copy link by content". */
+    handle: string;
+    /** "" or "br": the file is stored compressed, and `size` is of what is stored. */
+    encoding: string;
+};
+
+/** The folder that is open. */
+export type Opened = {
+    account: string;
+    path: string;
+    found: boolean;
+    mine: boolean;
+    site: boolean;
+    id: string;
+    block: number;
+};
+
+export type Upload = {
+    id: string;
+    path: string;
+    size: number | string;
+    tier: number;
+    /** "hashing" | "ready" | "sending" | "done" */
+    state: string;
+    hashed: number | string;
+    stored: number | string;
+    handle: string;
+    error: string;
+    /** Once hashed: "" stored as it is, "br" stored compressed. */
+    encoding: string;
+    /** Once hashed: the bytes that are stored; `stored` counts towards this. */
+    stored_size: number | string;
+};
+
+/** `held`: the plugin holds these bytes (a file stored compressed): `upload_send` is given none. */
+export type Wanted = { done: boolean; offset: number | string; length: number; held: boolean };
+
+export type Download = {
+    id: string;
+    handle: string;
+    size: number | string;
+    chunks: number;
+    content_type: string;
+    /** "br": the chunks are asked for in order, and each answer is the file's own bytes (decompressed). */
+    encoding: string;
+};
+
+/** Where a file's bytes are kept (`tier::*`). */
+export const TIER = {
+    /** "for contracts": where a contract can read it. */
+    contracts: 0,
+    /** "for pages and apps": on every node, read by no contract. */
+    pages: 1,
+} as const;
+export type Tier = (typeof TIER)[keyof typeof TIER];
+
+/** Bytes cross to the plugin as hex text. */
+type Bytes = string;
+
+export type ChainMethods = {
+    open_folder: { args: { account: string; path: string }; result: Opened };
+    folder: { args: Record<string, never>; result: Opened };
+    entries: { args: { page: Page }; result: Connection<Entry> };
+    unpin: { args: { path: string }; result: string };
+    upload_begin: {
+        args: { path: string; size: number; tier: number; name: string };
+        result: string;
+    };
+    upload_hash: { args: { id: string; bytes: Bytes }; result: Upload };
+    upload_next: { args: { id: string }; result: Wanted };
+    upload_send: {
+        args: { id: string; offset: number; bytes: Bytes };
+        result: Upload;
+    };
+    upload_cancel: { args: { id: string }; result: null };
+    download_open: {
+        args: { account: string; path: string };
+        result: Download | null;
+    };
+    download_chunk: { args: { id: string; index: number }; result: Bytes };
+    download_close: { args: { id: string }; result: null };
+};
+
+export interface ChainPlugin {
+    call<K extends keyof ChainMethods>(method: K, args: ChainMethods[K]["args"]): Promise<ChainMethods[K]["result"]>;
+}
+
+export const PAGE: Page = { first: 500, after: null, last: null, before: null };
+
+/** Every edge of a connection, a page at a time. */
+export const all = async <T>(
+    read: (page: Page) => Promise<Connection<T>>,
+): Promise<T[]> => {
+    const out: T[] = [];
+    let page = PAGE;
+    // (A folder holds at most 5,825 entries: 12 pages.)
+    for (let i = 0; i < 64; i++) {
+        const got = await read(page);
+        out.push(...got.edges.map((edge) => edge.node));
+        const last = got.edges[got.edges.length - 1];
+        if (!got.pageInfo.hasNextPage || !last) break;
+        page = { ...PAGE, after: got.pageInfo.endCursor ?? last.cursor };
+    }
+    return out;
+};

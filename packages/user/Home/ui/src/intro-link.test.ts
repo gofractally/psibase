@@ -13,15 +13,15 @@ const settle = async () => {
 };
 // The node's side of the wire, for the test: the same records, the other way round.
 const { record, optional, list, bytes, u8, u32, u64 } = psio;
-const IntroRequest = record("IntroRequest", { present: optional(list(u64)), send: optional(record("IntroSend", { id: u32, to: u64, app: u64, kind: u8, data: bytes })) });
+const IntroRequest = record("IntroRequest", { present: optional(list(u64)), send: optional(record("IntroSend", { id: u32, to: u64, app: u64, kind: u8, data: bytes, instance: optional(u64) })) });
 const IntroMessage = record("IntroMessage", {
-    hello: optional(record("IntroHello", { account: u64 })),
+    hello: optional(record("IntroHello", { account: u64, instance: u64 })),
     result: optional(record("IntroResult", { id: u32, status: u8 })),
-    delivery: optional(record("IntroDelivery", { from: u64, app: u64, kind: u8, data: bytes })),
+    delivery: optional(record("IntroDelivery", { from: u64, app: u64, kind: u8, data: bytes, instance: u64 })),
 });
-const hello = (account: string) => IntroMessage.encodeChecked({ hello: { account: accountNumber(account) }, result: null, delivery: null });
+const hello = (account: string) => IntroMessage.encodeChecked({ hello: { account: accountNumber(account), instance: 0xabcn }, result: null, delivery: null });
 const result = (id: number, status: number) => IntroMessage.encodeChecked({ hello: null, result: { id, status }, delivery: null });
-const deliver = (from: string, app: string, data: Uint8Array) => IntroMessage.encodeChecked({ hello: null, result: null, delivery: { from: accountNumber(from), app: accountNumber(app), kind: 0, data } });
+const deliver = (from: string, app: string, data: Uint8Array) => IntroMessage.encodeChecked({ hello: null, result: null, delivery: { from: accountNumber(from), app: accountNumber(app), kind: 0, data, instance: 0xdefn } });
 
 const setup = (as = "alice") => {
     let now = 0;
@@ -101,14 +101,14 @@ describe("the dock's connection to the introducer", () => {
         await settle();
         t.node(0, hello("alice"));
         const said = t.opened[0].said;
-        expect(said[1]).toEqual({ present: null, send: { id: 1, to: app("bob"), app: app("chat"), kind: 0, data: new Uint8Array([1, 2]) } });
+        expect(said[1]).toEqual({ present: null, send: { id: 1, to: app("bob"), app: app("chat"), kind: 0, data: new Uint8Array([1, 2]), instance: null } });
         t.node(0, result(1, 0));
         expect(await sent).toBe("accepted");
         const limited = t.link.send("bob", "chat", KIND.blob, new Uint8Array(1));
         t.node(0, result(2, 3));
         expect(await limited).toBe("rate");
         t.node(0, deliver("bob", "chat", new Uint8Array([9])));
-        expect(t.got).toEqual([{ type: "delivery", from: "bob", app: "chat", kind: 0, data: new Uint8Array([9]) }]);
+        expect(t.got).toEqual([{ type: "delivery", from: "bob", app: "chat", kind: 0, data: new Uint8Array([9]), instance: "0000000000000def" }]);
     });
 
     it("rejects what waits when the node does not answer or the connection drops, and opens it again while there are labels", async () => {

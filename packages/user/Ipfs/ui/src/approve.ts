@@ -67,7 +67,6 @@ let pressing = false;
 
 const drawDecide = (ask: GrantRequest) => {
     only("decide");
-    put($("asker"), [{ account: ask.app }]);
     put($("asks"), asksWords(ask));
     $("meaning").textContent = meaningWords(ask);
     const also = alsoWords(ask);
@@ -84,7 +83,7 @@ const drawDecide = (ask: GrantRequest) => {
     amount.disabled = pressing;
     unit.disabled = pressing;
     const allow = $<HTMLButtonElement>("allow");
-    allow.textContent = `Allow ${ask.app}`;
+    allow.textContent = "Allow";
     allow.disabled = pressing;
     $<HTMLButtonElement>("decline").disabled = pressing;
 };

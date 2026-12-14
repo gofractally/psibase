@@ -2,7 +2,7 @@
 // here is one row of the tables in ../../MOCK.md ("What it calls"). The
 // page decides nothing about files: it gives the plugin the bytes it asks
 // for and the paths the user chose.
-import { fromHex, toHex } from "./hex";
+import { fromHex, toHex } from "@psibase/host-stores";
 import {
     type Cost,
     type Entry,

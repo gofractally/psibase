@@ -22,8 +22,8 @@ export type Delivery = Extract<Message, { type: "delivery" }>;
 export interface Link {
     /** The app labels the connection is present for, from now (the whole set). None, and nothing being sent: it is closed. */
     labels(apps: string[]): void;
-    /** Passes a blob to (`to`, `app`). Resolves with the node's word; rejects when the node could not be reached. */
-    send(to: string, app: string, kind: number, data: Uint8Array): Promise<Status>;
+    /** Passes a blob to (`to`, `app`): to the one instance named, or to all. Resolves with the node's word; rejects when the node could not be reached. */
+    send(to: string, app: string, kind: number, data: Uint8Array, instance?: string): Promise<Status>;
     /** Closed for good: what waits is rejected. */
     close(): void;
     /** What it has cost: for a walk that measures. */
@@ -45,6 +45,8 @@ export const introLink = (deps: {
     /** The packed records, loaded when first needed (./intro-codec.ts). */
     codec(): Promise<IntroCodec>;
     delivery(delivery: Delivery): void;
+    /** The node took the connection and gave it this instance id (again, with another, each time it is opened). */
+    opened?(instance: string): void;
     later(run: () => void, ms: number): () => void;
 }): Link => {
     let wanted: string[] = [];
@@ -60,7 +62,7 @@ export const introLink = (deps: {
     let nextId = 1;
     type Waits = { resolve(status: Status): void; reject(why: Error): void; stop(): void };
     const waiting = new Map<number, Waits>();
-    const queue: { to: string; app: string; kind: number; data: Uint8Array; waits: Omit<Waits, "stop"> }[] = [];
+    const queue: { to: string; app: string; kind: number; data: Uint8Array; instance?: string; waits: Omit<Waits, "stop"> }[] = [];
     let codec: IntroCodec | undefined;
     const cost = { sent: 0, received: 0, messagesOut: 0, messagesIn: 0, opened: 0 };
 
@@ -79,7 +81,7 @@ export const introLink = (deps: {
         }, RESULT_WAIT_MS);
         waiting.set(id, { ...item.waits, stop });
         try {
-            say(codec!.pack({ send: { id, to: item.to, app: item.app, kind: item.kind, data: item.data } }));
+            say(codec!.pack({ send: { id, to: item.to, app: item.app, kind: item.kind, data: item.data, instance: item.instance } }));
         } catch (e) {
             waiting.delete(id);
             stop();
@@ -178,6 +180,7 @@ export const introLink = (deps: {
                         failures = 0;
                         // (A socket just opened is present for nothing.)
                         told = "";
+                        deps.opened?.(message.instance);
                         return flush();
                     }
                     if (!ready) return;
@@ -218,10 +221,10 @@ export const introLink = (deps: {
                 rest();
             } else connect();
         },
-        send(to, app, kind, data) {
+        send(to, app, kind, data, instance) {
             return new Promise<Status>((resolve, reject) => {
                 if (over) return reject(new Error("closed"));
-                const item = { to, app, kind, data, waits: { resolve, reject } };
+                const item = { to, app, kind, data, instance, waits: { resolve, reject } };
                 if (ready) {
                     sendNow(item);
                     rest();

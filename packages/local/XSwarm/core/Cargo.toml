@@ -1,0 +1,16 @@
+[package]
+name = "x-swarm-core"
+description = "The tracker's words: what a viewer's socket may say, what is passed on, the bounds. No dependency on a node (packages/user/PsiTube/DESIGN.md, 4.1)"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+workspace = "../../../user"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+serde_json.workspace = true
+sha1 = "0.10.6"
+base64 = "0.22.1"

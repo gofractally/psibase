@@ -70,7 +70,15 @@ export class Model {
     private asking = false;
     private soon: ReturnType<typeof setTimeout> | undefined;
 
-    constructor(private plugin: FavorPlugin) {
+    /**
+     * `shown`: whether the page is shown to the person now (`dock.visible`: the dock's word in the dock, the
+     * document's at Favor's own address). News of the chain that comes while it is not is NOT read then: the page
+     * reads once when it is shown again (app.tsx, `dock.every`), as DOCK-APPS.md section 13 asks.
+     */
+    constructor(
+        private plugin: FavorPlugin,
+        private shown: () => boolean = () => true,
+    ) {
         this.snapshot = this.blank(this.userOf(plugin.state()));
     }
 
@@ -119,8 +127,10 @@ export class Model {
             this.plugin.onSession(fresh),
             // (Several commands' events together are one reading.)
             this.plugin.on("changed", () => {
+                // (In the back: nothing is read as each event comes. The one read on return covers them all.)
+                if (!this.shown()) return;
                 clearTimeout(this.soon);
-                this.soon = setTimeout(() => void this.refresh(), 50);
+                this.soon = setTimeout(() => void (this.shown() && this.refresh()), 50);
             }),
         ];
         if (this.snapshot.user) void this.refresh();

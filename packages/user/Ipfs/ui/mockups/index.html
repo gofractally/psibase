@@ -1,0 +1,40 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Files at a host: the mock</title>
+<link rel="stylesheet" href="mock.css">
+<style>
+ .page { max-width:980px; margin:0 auto; padding:28px 18px 60px; } .page h1 { font-size:24px; } .page h2 { font-size:17px; margin:26px 0 6px; } .page p, .page li { color:var(--dim); line-height:1.55; }
+ .cards { display:grid; grid-template-columns:repeat(auto-fit, minmax(270px, 1fr)); gap:12px; margin-top:12px; }
+ .cards a { display:block; text-decoration:none; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px 14px; } .cards a:hover { border-color:var(--acc); }
+ .cards b { display:block; } .cards small { color:var(--dim); }
+</style>
+<div class="page">
+<h1>Files at a host: what the page would show</h1>
+<p>Static pages, nothing behind them: every file, name and amount comes from <code>hooks.js</code>, the dummy hooks, each of which says whether the call it stands for is built on this branch or is still to build. Add <code>&amp;scheme=dark</code> or <code>&amp;scheme=light</code> to any address for the person's setting; with neither, the device decides.</p>
+
+<h2>In the Files page</h2>
+<div class="cards">
+ <a href="host-files.html"><b>The files at a host</b><small>Who can read each file; sealed or not is said separately; what is used, what is paid ahead.</small></a>
+ <a href="host-files.html?show=share"><b>Share a file</b><small>Only you, people you name, anyone signed in, public (you pay).</small></a>
+ <a href="host-files.html?show=folder"><b>Share a folder</b><small>Everything in it now and what is put there later.</small></a>
+ <a href="host-files.html?show=hosts"><b>Choose my hosts</b><small>One transaction the person makes; nothing is signed unasked.</small></a>
+ <a href="host-files.html?show=nokeys"><b>Before the keys are published</b><small>Said where storing would be refused; choosing hosts publishes them in the same transaction.</small></a>
+ <a href="host-files.html?show=deposit"><b>Pay ahead</b><small>Deposit and monthly limit, as one transaction.</small></a>
+ <a href="host-files.html?show=waiting"><b>Pay ahead, with a transfer waiting</b><small>Received in the same transaction; "receive automatically" offered, never ticked.</small></a>
+ <a href="host-files.html?show=nocap"><b>A deposit that is not counted</b><small>Arrived, and no monthly limit is set: said in words, with the one step.</small></a>
+ <a href="host-files.html?show=over"><b>More used than the host allows</b><small>The host has stopped; nothing is deleted; what to do.</small></a>
+ <a href="host-files.html?show=confirm-replace"><b>Confirm: replace</b><small>The page's own confirm, with the file named. In Files nothing else stands between a press and the loss.</small></a>
+ <a href="host-files.html?show=confirm-remove"><b>Confirm: delete</b><small>The page's own confirm.</small></a>
+ <a href="host-files.html?show=confirm-public"><b>Confirm: make public</b><small>The page's own confirm; who pays.</small></a>
+</div>
+
+<h2>Another app asking Files for something</h2>
+<p>Not in this mock, because it is built: an app that wants to keep files in the person's files is granted its own folder by Files' approval page (<code>approve.html</code>, shown by Home over the app that asked), and what was granted to which app is listed, changed and taken back in the Files page under Apps. No other app can replace, delete or make public a file kept at a host: those calls are for Files' own page.</p>
+
+<h2>Readings to confirm</h2>
+<ul>
+ <li><b>Sharing a sealed file.</b> The people named are handed the file and cannot open it: giving them the key is not built. The mock says so in the sheet. Should sharing a sealed file be held back until it is?</li>
+ <li><b>Words for money.</b> "Used and not yet paid", "this host lets you run up", "paid ahead", "monthly limit". No balance sheet words.</li>
+ <li><b>The deposit.</b> One press, one transaction: receive what waits (ticked, because the balance alone does not cover it), set the monthly limit if there is none, deposit. "Receive automatically from now on" is offered and off.</li>
+ <li><b>Keys.</b> No press of its own: they ride the transaction that saves the person's hosts, and the page says why a host cannot be used before.</li>
+ <li><b>Sharing with named people or anyone signed in asks nothing more</b> (they pay for their reads, nothing is lost). Only public is confirmed.</li>
+</ul>
+</div></html>

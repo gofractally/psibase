@@ -46,6 +46,12 @@ describe("what the worker answers, and from where", () => {
 describe("the manifest as sent", () => {
     const file = { id: "/", name: "Home", short_name: "Home", start_url: "/", scope: "/", theme_color: "#151923", background_color: "#151923", icons: [{ src: "/icons/icon-192.png" }] };
     it("is the file as built until the page has said anything", () => expect(personalise(file, {})).toEqual(file));
+    it("carries through what the file says of itself as a related app (by which a page asks the browser whether the dock is installed): the worker adds and removes nothing of it", () => {
+        const related = { ...file, related_applications: [{ platform: "webapp", url: "/manifest.webmanifest" }], prefer_related_applications: false };
+        const made = personalise(related, { name: "Psinet", scheme: "light" });
+        expect(made.related_applications).toEqual(related.related_applications);
+        expect(made.prefer_related_applications).toBe(false);
+    });
     it("carries the network's own name, and the bar's colour in the scheme in use", () => {
         const made = personalise(file, { name: "Fractally", scheme: "light" });
         expect(made).toMatchObject({ name: "Fractally", short_name: "Fractally", theme_color: BAR.light, background_color: BAR.light });

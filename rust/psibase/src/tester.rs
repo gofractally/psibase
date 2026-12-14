@@ -351,9 +351,22 @@ impl Chain {
             .into();
         let packages_dir = packages_root.join("packages");
         let registry = DirectoryRegistry::new(packages_dir);
-        let package_names = vec!["XDefault".to_string()];
+        self.install_local_from(&registry, &["XDefault".to_string()]);
+    }
+
+    /// Installs node-local packages (and what they depend on) on this
+    /// simulated node, as `psibase install --local` does on a real one:
+    /// for a test of a node-local service that is not one of XDefault's.
+    /// The packages are looked for where the test's own are
+    /// (`CARGO_PSIBASE_PACKAGE_PATH`), then in the tester's set.
+    pub fn install_local(&mut self, names: &[&str]) {
+        let names: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+        self.install_local_from(&Self::test_registry(), &names);
+    }
+
+    fn install_local_from<R: PackageRegistry>(&mut self, registry: &R, package_names: &[String]) {
         let packages =
-            block_on(registry.resolve(&package_names, true, &EssentialServices::empty())).unwrap();
+            block_on(registry.resolve(package_names, true, &EssentialServices::empty())).unwrap();
         let mut requests = Vec::new();
         let mut early_requests = Vec::new();
         unsafe {

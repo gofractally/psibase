@@ -11,6 +11,7 @@
     "theme_color": "#151923",
     "background_color": "#151923",
     "launch_handler": { "client_mode": ["navigate-existing", "auto"] },
+    "related_applications": [{ "platform": "webapp", "url": "/manifest.webmanifest" }],
     "prefer_related_applications": false,
     "icons": [
         { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },

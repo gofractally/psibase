@@ -25,6 +25,7 @@ const rtc: Rtc = {
     setMuted: () => undefined,
     setCamera: () => undefined,
     media: () => ({ muted: false, camera: false, route: null }),
+    route: () => null,
     subscribe: () => () => undefined,
     attach: () => () => undefined,
 };

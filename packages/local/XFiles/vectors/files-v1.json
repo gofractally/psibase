@@ -1,0 +1,11 @@
+{
+  "about": "Files of fixed bytes (byte i is the top byte of (i + seed) * 2654435761 in 32 bits) under one key, as the TS store (stores/src) and the Rust store (client/src/files.rs) write them: part is the size of a sealed block (0: stored unsealed, in chunks of 1 MiB). Both stores' tests are held to this file.",
+  "key": "4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+  "cases": [
+    { "name": "sealed-as-ts-writes", "size": 2101473, "seed": 3, "part": 1048576, "cid": "bafybeibawwcverpd6qji7tutma25r4u655dxlqd64dtpjj67xedjnnlsai", "parts": ["bafkreidmc2ztdi2r472epw6agrojf3abprhd5qljrx6clbiouqeukg22oa", "bafkreidibsinlyxykxrx6r5fi3wix7whdwxyjy65xgyhgz6otubcdphnf4", "bafkreiahttw44jbozpasvpt7ivg4fbtjxhslihq4njtprzbxxeebobzn6a"] },
+    { "name": "sealed-as-rust-writes", "size": 2101473, "seed": 3, "part": 1000000, "cid": "bafybeibawwcverpd6qji7tutma25r4u655dxlqd64dtpjj67xedjnnlsai", "parts": ["bafkreiekc5qirvtpdkuazrepu743jrbf6ba2hrg2uroviby2gjn74abunu", "bafkreibimhf4zc3i7mu4uzty5slnwzeppbdqibfy5wvpnq3nm2itkdsjwm", "bafkreift65jlbfjmgnchfgkdsue6wjics3ykwc364npm5ptsov7k46qymq"] },
+    { "name": "unsealed-one-block", "size": 70000, "seed": 4, "part": 0, "cid": "bafkreidr3niud7jm3imdduh27dtvsr4zstppj2j3uk2xndfe3qrhtu4frq", "parts": ["bafkreidr3niud7jm3imdduh27dtvsr4zstppj2j3uk2xndfe3qrhtu4frq"] },
+    { "name": "unsealed-as-ts-writes", "size": 2097157, "seed": 5, "part": 0, "cid": "bafybeigonp7zagbk4rymc2bn3vyizg3igpszycj3ynye2vitbgvm7j4que", "parts": ["bafkreidiqul7l5hpxe7d2g7v277o5oenanp3gz74jsb6fdt5ts2tbzpgh4", "bafkreibcrjslvg6ss6k3fihzyl2sklp2dfou72zeuuaktk2de33omlsgce", "bafkreic5i4dgn7q7mxxd6mt7fozlqti7kkhahf647dbldqyctesydc5ir4"] },
+    { "name": "sealed-small", "size": 1234, "seed": 6, "part": 1000000, "cid": "bafkreifawl445xhbjvgdl74kac7no3pdzminerrwn3xf2yfyxrjut6zvcq", "parts": ["bafkreierlu2x4o7fw7k7rkcne6zervylggozyt3zfuktirx2xsoub5wmpi"] }
+  ]
+}

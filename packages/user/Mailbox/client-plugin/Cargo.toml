@@ -1,0 +1,23 @@
+[package]
+name = "mailbox-client-plugin"
+description = "Mailbox's client plugin (/client/client-plugin.wasm): the coordinator's reads and actions of the chain's inbox and outbox"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
+mailbox-client-api = { path = "api", version = "0.29.0" }
+serde_json.workspace = true
+psibase_names = { path = "../../../../rust/psibase_names" }
+
+[dev-dependencies]
+# tests/actions.rs: the plugin's packed arguments against the service's own.
+mailbox = { path = "../service", version = "0.29.0" }
+psibase.workspace = true

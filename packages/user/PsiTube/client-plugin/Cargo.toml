@@ -1,0 +1,32 @@
+[package]
+name = "psitube-client-plugin"
+description = "PsiTube's client plugin (/client/client-plugin.wasm): the records of videos for PsiTube's own page and terminal view"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
+psitube-client-api = { path = "api", version = "0.29.0" }
+serde_json.workspace = true
+psibase_names = { path = "../../../../rust/psibase_names" }
+# A video's blocks: the manifest and its checks, a session with the host, the host's row in the registry.
+psitube-core = { path = "../core", version = "0.29.0" }
+xfiles-client = { path = "../../../local/XFiles/client", version = "0.29.0" }
+# A root order's words (who may read what it adopts; what the root before it kept).
+xfiles-wire = { path = "../../../local/XFiles/wire", version = "0.29.0" }
+hosts-client-api = { path = "../../Hosts/client-plugin/api", version = "0.29.0" }
+# The settings file: the app's folder in the account's files.
+ipfs-client-api = { path = "../../Ipfs/client-plugin/api", version = "0.29.0" }
+
+[dev-dependencies]
+# tests/actions.rs: the plugin's packed arguments against the service's own.
+psitube = { path = "../service", version = "0.29.0" }
+psibase.workspace = true
+key-roots-client-api = { path = "../../KeyRoots/client-plugin/api", version = "0.29.0" }

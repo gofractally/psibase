@@ -214,6 +214,24 @@ impl Chain {
                 );
                 Ok(())
             }
+            "signal" => {
+                let (to, data): (Vec<u64>, Vec<u8>) =
+                    psio::from_pssz(&action.data).map_err(|e| e.to_string())?;
+                if to.is_empty() || to.len() > MAX_SIGNAL_READERS {
+                    return Err("a signal has 1 to 64 readers".into());
+                }
+                if data.is_empty() || data.len() > MAX_SIGNAL {
+                    return Err("a signal is 1 to 1900 bytes".into());
+                }
+                if !self.keys.contains_key(&sender) {
+                    return Err("sender has no chat key".into());
+                }
+                self.emit(
+                    Some(to),
+                    Event::Signal(events::Signal { from: sender, data }),
+                );
+                Ok(())
+            }
             other => Err(format!("no such action: {other}")),
         }
     }
@@ -399,7 +417,16 @@ pub struct Host {
     /// The account's files of this app.
     pub files: BTreeMap<String, Vec<u8>>,
     next: u64,
+    /// TIMERS: a sleep of [`TIMER_MS`] or more is not answered at once (as the short pauses are, which
+    /// only move the clock): it is answered when this device's clock has passed it (`wait`, or the
+    /// time other things took). (When it is due, the request.)
+    sleepers: Vec<(u64, u64)>,
+    /// How many of `events` a test has taken (`take_events`).
+    taken: usize,
 }
+
+/// A sleep this long is a timer.
+pub const TIMER_MS: u64 = 5_000;
 
 impl Host {
     /// The plugin as new, over what the host kept.
@@ -425,6 +452,8 @@ impl Host {
             profiles_asked: 0,
             files: BTreeMap::new(),
             next: 10,
+            sleepers: Vec::new(),
+            taken: 0,
         };
         broker::login(plugin, user, "chat", CHAIN_ID);
         host.serve(None);
@@ -592,6 +621,11 @@ impl Host {
                     }
                     "sleep" => {
                         let a: args::sleep = psio::from_pssz(&envelope.body).unwrap();
+                        if a.ms as u64 >= TIMER_MS {
+                            self.sleepers
+                                .push((psibase_client_plugin::now_ms() + a.ms as u64, id));
+                            continue;
+                        }
                         broker::advance(a.ms as u64);
                         Vec::new()
                     }
@@ -605,6 +639,7 @@ impl Host {
 
     /// A call of the app's own page begins: its number. With `park`, what is served stops at its transaction.
     pub fn begin(&mut self, method: &str, body: Vec<u8>) -> u64 {
+        self.timers();
         self.next += 1;
         broker::advance(1);
         let request = self.next;
@@ -677,6 +712,7 @@ impl Host {
 
     /// The chain's events since the last delivery that this user may read, to the subscription. Whether any were sent.
     pub fn pump(&mut self) -> bool {
+        self.timers();
         let Some(subscription) = self.subscription else {
             return false;
         };
@@ -728,6 +764,35 @@ impl Host {
     /// Time passes on this device.
     pub fn wait(&mut self, ms: u64) {
         broker::advance(ms);
+        self.timers();
+    }
+
+    /// The timers that are due ring: no page asked for what they do.
+    fn timers(&mut self) {
+        let now = psibase_client_plugin::now_ms();
+        let due: Vec<u64> = self
+            .sleepers
+            .iter()
+            .filter(|(at, _)| *at <= now)
+            .map(|(_, id)| *id)
+            .collect();
+        if due.is_empty() {
+            return;
+        }
+        self.sleepers.retain(|(at, _)| *at > now);
+        let serving = std::mem::replace(&mut self.serving, 0);
+        for id in due {
+            broker::reply(plugin, id, OK, Vec::new());
+        }
+        self.serve(None);
+        self.serving = serving;
+    }
+
+    /// The events the plugin told its views since this was last asked.
+    pub fn take_events(&mut self) -> Vec<(String, Vec<u8>)> {
+        let new = self.events[self.taken..].to_vec();
+        self.taken = self.events.len();
+        new
     }
 
     pub fn heard(&self, event: &str) -> usize {
@@ -892,6 +957,21 @@ impl Peer {
     }
     pub fn heard(&self, event: &'static str) -> usize {
         self.on(move |host| host.heard(event))
+    }
+    pub fn take_events(&self) -> Vec<(String, Vec<u8>)> {
+        self.on(|host| host.take_events())
+    }
+    pub fn wait(&self, ms: u64) {
+        self.on(move |host| host.wait(ms))
+    }
+    /// What this device's clock says.
+    pub fn clock(&self) -> u64 {
+        self.on(|_| psibase_client_plugin::now_ms())
+    }
+    /// This device's clock is brought up to `other`'s (every played device has its own, which starts anew
+    /// with it; real ones agree to within seconds, and a line stands at the time its sender's says).
+    pub fn level_with(&self, other: &Peer) {
+        self.wait(other.clock().saturating_sub(self.clock()));
     }
     /// The actions of each transaction of this device's account, in order.
     pub fn applied(&self) -> Vec<Vec<String>> {

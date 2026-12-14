@@ -27,6 +27,10 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:packages/local/XAdmin/ui/wasm"\
     },\
     {\
+      "name": "@psibase/host-stores",\
+      "reference": "workspace:packages/local/XFiles/stores"\
+    },\
+    {\
       "name": "@psibase/xproxy-ui",\
       "reference": "workspace:packages/local/XProxy/ui"\
     },\
@@ -115,6 +119,10 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:packages/user/Profiles/ui"\
     },\
     {\
+      "name": "@psibase/psitube-ui",\
+      "reference": "workspace:packages/user/PsiTube/ui"\
+    },\
+    {\
       "name": "@psibase/relay-ui",\
       "reference": "workspace:packages/user/Relay/ui"\
     },\
@@ -157,6 +165,7 @@ const RAW_RUNTIME_STATE =
     ["@psibase/forum-ui", ["workspace:packages/user/Forum/ui"]],\
     ["@psibase/home-ui", ["workspace:packages/user/Home/ui"]],\
     ["@psibase/host-login-prompt-ui", ["workspace:packages/user/Host/LoginPrompt/ui"]],\
+    ["@psibase/host-stores", ["workspace:packages/local/XFiles/stores"]],\
     ["@psibase/identity-ui", ["workspace:packages/user/Identity/ui"]],\
     ["@psibase/invite-ui", ["workspace:packages/user/Invite/ui"]],\
     ["@psibase/ipfs-ui", ["workspace:packages/user/Ipfs/ui"]],\
@@ -164,6 +173,7 @@ const RAW_RUNTIME_STATE =
     ["@psibase/permissions-ui", ["workspace:packages/user/Permissions/ui"]],\
     ["@psibase/plugin-tester-ui", ["workspace:packages/user/CommonApi/common/packages/plugin-tester/ui"]],\
     ["@psibase/profiles-ui", ["workspace:packages/user/Profiles/ui"]],\
+    ["@psibase/psitube-ui", ["workspace:packages/user/PsiTube/ui"]],\
     ["@psibase/relay-ui", ["workspace:packages/user/Relay/ui"]],\
     ["@psibase/supervisor-ui", ["workspace:packages/user/Supervisor/ui"]],\
     ["@psibase/tokens-ui", ["workspace:packages/user/Tokens/ui"]],\
@@ -3338,6 +3348,19 @@ const RAW_RUNTIME_STATE =
         "linkType": "SOFT"\
       }]\
     ]],\
+    ["@psibase/host-stores", [\
+      ["workspace:packages/local/XFiles/stores", {\
+        "packageLocation": "./packages/local/XFiles/stores/",\
+        "packageDependencies": [\
+          ["@psibase/common-lib", "workspace:packages/user/CommonApi/common/packages/common-lib"],\
+          ["@psibase/host-stores", "workspace:packages/local/XFiles/stores"],\
+          ["@types/node", "npm:22.19.21"],\
+          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
+          ["vitest", "virtual:a94835fb699b84d6e16d5482aabe0233a373975153fd4d6e62177cc5ef9b75137cb5936cc8e6b0167a451f847424035b40b4ea681ef9e60553cc04c92c5496df#npm:2.1.9"]\
+        ],\
+        "linkType": "SOFT"\
+      }]\
+    ]],\
     ["@psibase/identity-ui", [\
       ["workspace:packages/user/Identity/ui", {\
         "packageLocation": "./packages/user/Identity/ui/",\
@@ -3378,6 +3401,7 @@ const RAW_RUNTIME_STATE =
       ["workspace:packages/user/Ipfs/ui", {\
         "packageLocation": "./packages/user/Ipfs/ui/",\
         "packageDependencies": [\
+          ["@psibase/host-stores", "workspace:packages/local/XFiles/stores"],\
           ["@psibase/ipfs-ui", "workspace:packages/user/Ipfs/ui"],\
           ["@tanstack/react-query", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.101.0"],\
           ["@types/node", "npm:22.19.21"],\
@@ -3473,6 +3497,16 @@ const RAW_RUNTIME_STATE =
           ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"]\
+        ],\
+        "linkType": "SOFT"\
+      }]\
+    ]],\
+    ["@psibase/psitube-ui", [\
+      ["workspace:packages/user/PsiTube/ui", {\
+        "packageLocation": "./packages/user/PsiTube/ui/",\
+        "packageDependencies": [\
+          ["@psibase/psitube-ui", "workspace:packages/user/PsiTube/ui"],\
+          ["mp4box", "npm:2.6.0"]\
         ],\
         "linkType": "SOFT"\
       }]\
@@ -13733,6 +13767,15 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.caches/yarn/motion-utils-npm-12.39.0-59d768d874-6d7a2a2cc0.zip/node_modules/motion-utils/",\
         "packageDependencies": [\
           ["motion-utils", "npm:12.39.0"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["mp4box", [\
+      ["npm:2.6.0", {\
+        "packageLocation": "./.caches/yarn/mp4box-npm-2.6.0-1b0df27d07-1c0b1af57c.zip/node_modules/mp4box/",\
+        "packageDependencies": [\
+          ["mp4box", "npm:2.6.0"]\
         ],\
         "linkType": "HARD"\
       }]\

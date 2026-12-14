@@ -5,7 +5,7 @@ import type { ClientPluginState } from "@psibase/common-lib";
 
 import type { AppFolder, Cost, Entry, Events, FilesPlugin, GrantRequest, Methods, Opened, Upload } from "@/lib/plugin";
 
-import { fromHex, toHex } from "@/lib/hex";
+import { fromHex, toHex } from "@psibase/host-stores";
 import { join, nameOf, namesOf, parentOf } from "@/lib/words";
 
 type Node = { kind: "file"; bytes: Uint8Array } | { kind: "folder" };

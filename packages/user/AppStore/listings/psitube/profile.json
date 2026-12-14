@@ -1,0 +1,8 @@
+{
+    "name": "PsiTube",
+    "summary": "Watch and publish video kept on the network's own hosts, shared between viewers if you choose.",
+    "category": "media",
+    "links": {
+        "source": "https://github.com/gofractally/psibase/tree/main/packages/user/PsiTube"
+    }
+}

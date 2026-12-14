@@ -1,0 +1,16 @@
+[package]
+name = "psitube-cli-view"
+description = "PsiTube on a terminal (cli/cli.wasm): the latest videos and your own channel, as the network records them"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin", features = ["view"] }
+psitube-client-api = { path = "../client-plugin/api", version = "0.29.0" }
+ratatui = { version = "0.29", default-features = false }

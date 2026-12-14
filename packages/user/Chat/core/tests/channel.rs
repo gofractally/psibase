@@ -8,7 +8,7 @@ use chat_core::parts::{part_id, split, Assembler, PartError};
 use chat_core::recon::{self, Collector, ReconError};
 use chat_core::seal::seal;
 use chat_core::wire::{
-    self, Attachment, Body, Frame, Have, Part, Space, MAX_FRAME, MAX_IDS_PER_FRAME, MAX_PARTS,
+    self, Attachment, Body, Have, Part, Space, MAX_FRAME, MAX_IDS_PER_FRAME, MAX_PARTS,
     MAX_PART_BYTES, MAX_RECON_IDS, MAX_SEALED, MAX_SIGNAL, SIGNAL_PART_BYTES, SPACE_MESSAGES,
 };
 use common::*;
@@ -24,7 +24,7 @@ fn hello_and_proof_verify_on_both_sides_of_one_session() {
     let ha = make_hello(&alice.id, alice.account, 1, [1; 16], [0x11; 32], FP_A, FP_B);
     let hb = make_hello(&bob.id, bob.account, 1, [2; 16], [0x22; 32], FP_B, FP_A);
     // Through the wire, as frames.
-    let ha = match wire::unpack::<Frame>(&wire::pack(&Frame::Hello(ha)).unwrap()).unwrap() {
+    let ha = match open_frame(&chat_core::schema::pack(&Frame::Hello(ha)).unwrap()).unwrap() {
         Frame::Hello(h) => h,
         _ => panic!(),
     };
@@ -202,7 +202,8 @@ fn a_call_bind_verifies_for_its_call_and_session_and_no_other() {
     let (alice, mallory) = (who(1), who(66));
     let call = [7; 16];
     let bind = make_call_bind(&alice.id, alice.account, 1, call, FP_A, FP_B);
-    let bind = match wire::unpack::<Frame>(&wire::pack(&Frame::CallBind(bind)).unwrap()).unwrap() {
+    let bind = match open_frame(&chat_core::schema::pack(&Frame::CallBind(bind)).unwrap()).unwrap()
+    {
         Frame::CallBind(b) => b,
         _ => panic!(),
     };
@@ -277,9 +278,9 @@ fn a_large_envelope_splits_into_frames_and_reassembles_in_any_order() {
     // Each part is a frame within the frame limit, and survives it.
     let mut through: Vec<Part> = Vec::new();
     for p in &parts {
-        let frame = wire::pack(&Frame::Part(p.clone())).unwrap();
+        let frame = chat_core::schema::pack(&Frame::Part(p.clone())).unwrap();
         assert!(frame.len() <= MAX_FRAME);
-        match wire::unpack::<Frame>(&frame).unwrap() {
+        match open_frame(&frame).unwrap() {
             Frame::Part(p) => through.push(p),
             _ => panic!(),
         }
@@ -400,9 +401,9 @@ fn an_introduction_larger_than_a_signal_goes_through_in_signal_sized_parts() {
     let mut a = Assembler::new(4);
     let mut out = None;
     for p in parts {
-        let data = wire::pack(&Frame::Part(p)).unwrap();
+        let data = chat_core::schema::pack(&Frame::Part(p)).unwrap();
         assert!(data.len() <= MAX_SIGNAL, "{} bytes", data.len());
-        let Frame::Part(p) = wire::unpack::<Frame>(&data).unwrap() else {
+        let Frame::Part(p) = open_frame(&data).unwrap() else {
             panic!()
         };
         out = a.push(p).unwrap();
@@ -458,9 +459,9 @@ fn two_devices_end_with_the_union_after_summary_have_and_want() {
         let mut collector = Collector::new();
         let mut whole = None;
         for have in recon::have_frames(space, theirs) {
-            let bytes = wire::pack(&Frame::Have(have)).unwrap();
+            let bytes = chat_core::schema::pack(&Frame::Have(have)).unwrap();
             assert!(bytes.len() <= MAX_FRAME);
-            let Frame::Have(have) = wire::unpack::<Frame>(&bytes).unwrap() else {
+            let Frame::Have(have) = open_frame(&bytes).unwrap() else {
                 panic!()
             };
             assert!(whole.is_none());
@@ -477,7 +478,12 @@ fn two_devices_end_with_the_union_after_summary_have_and_want() {
     assert_eq!(d1.want, d2.push);
     assert_eq!(d2.want, d1.push);
     for want in recon::want_frames(space, &d1.want) {
-        assert!(wire::pack(&Frame::Want(want.clone())).unwrap().len() <= MAX_FRAME);
+        assert!(
+            chat_core::schema::pack(&Frame::Want(want.clone()))
+                .unwrap()
+                .len()
+                <= MAX_FRAME
+        );
         one.extend_from_slice(&want.ids);
     }
     two.extend_from_slice(&d2.want);

@@ -24,4 +24,9 @@ export const dock: {
     readonly ready: Promise<{ account: string | null; supervisor: boolean } | null>;
     open(app: string, path?: string): void;
     onRoute(handler: (path: string) => void): void;
+    /** Whether this page is shown to the person now (in the dock: in front, and the dock's tab shown). */
+    visible(): boolean;
+    onVisibility(handler: (visible: boolean) => void): () => void;
+    /** `work` every `ms` while the page is shown; once at once when it is shown again. */
+    every(ms: number, work: () => void): () => void;
 };

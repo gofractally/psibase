@@ -1,0 +1,1 @@
+default-src 'self';script-src 'self';style-src 'self';img-src 'self' data: blob:;font-src 'self';media-src 'self' blob:;worker-src 'self' blob:;connect-src 'self' blob: wss://x-swarm.{{root}};frame-src supervisor.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'self';object-src 'none';

@@ -1960,8 +1960,17 @@ const NO_KEY: &str = "sender has no chat key";
 const ROOM_FIELDS: &str =
     "name title description picture accent creator admins public created keeper members bans";
 
-fn room_name(text: &str) -> AccountNumber {
-    AccountNumber::from_exact(text).unwrap_or_else(|_| panic!("{text} is no name"))
+/// The network's own room.
+const DEFAULT: &str = chat_wire::DEFAULT_ROOM;
+
+/// A room's name as an action takes it.
+fn room_name(text: &str) -> String {
+    text.to_string()
+}
+
+/// An account that is nothing to anybody: the `n`th of them.
+fn banned(n: u64) -> AccountNumber {
+    AccountNumber::new(account!("banned").value + ((n + 1) << 8))
 }
 
 /// A content id of the form Files gives (not of any file: the chain does not look).
@@ -1999,36 +2008,41 @@ fn room_row(chain: &Chain, name: &str) -> Option<Room> {
 }
 
 fn member_rows(chain: &Chain, name: &str) -> Vec<AccountNumber> {
-    let room = room_name(name);
     chain
         .open::<Member, MemberTable>()
         .get_index_pk()
-        .range((room, AccountNumber::MIN)..=(room, AccountNumber::MAX))
+        .range((room_name(name), AccountNumber::MIN)..=(room_name(name), AccountNumber::MAX))
         .map(|row| row.account)
         .collect()
 }
 
 fn ban_rows(chain: &Chain, name: &str) -> Vec<AccountNumber> {
-    let room = room_name(name);
     chain
         .open::<Ban, BanTable>()
         .get_index_pk()
-        .range((room, AccountNumber::MIN)..=(room, AccountNumber::MAX))
+        .range((room_name(name), AccountNumber::MIN)..=(room_name(name), AccountNumber::MAX))
         .map(|row| row.account)
         .collect()
 }
 
-/// The rooms in the tables, having checked that the tables agree: each
-/// room's counts are its rows, its admins are members with the creator
-/// among them, it has one place in the featured order and one name row,
-/// every membership is in both orders, and (unless `leftovers`) no row
-/// belongs to a room that is gone.
+/// The rooms in the tables other than the network's own, having checked
+/// that the tables agree: each room's counts are its rows, its admins are
+/// members with the creator among them, it has one place in the featured
+/// order, every membership is in both orders, and (unless `leftovers`) no
+/// row belongs to a room that is gone. The rooms lie in the order of their
+/// names. The network's own room is there, with no member and no place in
+/// the featured order.
 fn rooms_agree(chain: &Chain, leftovers: bool) -> Vec<Room> {
-    let rooms: Vec<Room> = chain
+    let all: Vec<Room> = chain
         .open::<Room, RoomTable>()
         .get_index_pk()
         .iter()
         .collect();
+    assert!(
+        all.windows(2).all(|pair| pair[0].name < pair[1].name),
+        "the rooms in the order of their names"
+    );
+    assert!(all.iter().all(|room| a_room_name(&room.name)));
     let members: Vec<Member> = chain
         .open::<Member, MemberTable>()
         .get_index_pk()
@@ -2039,7 +2053,7 @@ fn rooms_agree(chain: &Chain, leftovers: bool) -> Vec<Room> {
         .get_index_pk()
         .iter()
         .collect();
-    for room in &rooms {
+    for room in &all {
         let joined: Vec<AccountNumber> = members
             .iter()
             .filter(|row| row.room == room.name)
@@ -2061,8 +2075,12 @@ fn rooms_agree(chain: &Chain, leftovers: bool) -> Vec<Room> {
             room.bans <= MAX_BANS && !room.admins.is_empty() && room.admins.len() <= MAX_ADMINS
         );
         assert!(
-            room.admins.contains(&room.creator)
-                && room.admins.iter().all(|admin| joined.contains(admin)),
+            room.admins.contains(&room.creator),
+            "{}: the creator is an admin",
+            room.name
+        );
+        assert!(
+            room.name == DEFAULT || room.admins.iter().all(|admin| joined.contains(admin)),
             "{}: admins",
             room.name
         );
@@ -2072,36 +2090,56 @@ fn rooms_agree(chain: &Chain, leftovers: bool) -> Vec<Room> {
             "{}: a banned account is no member",
             room.name
         );
+        assert!(
+            bans.iter()
+                .all(|ban| ban.room != room.name || !room.admins.contains(&ban.account)),
+            "{}: an admin is not banned",
+            room.name
+        );
         assert!(room.public);
     }
+    let own = all
+        .iter()
+        .find(|room| room.name == DEFAULT)
+        .expect("the network's own room");
+    assert_eq!(own.members, 0);
     if !leftovers {
         assert!(
             members
                 .iter()
-                .all(|row| rooms.iter().any(|room| room.name == row.room)),
+                .all(|row| all.iter().any(|room| room.name == row.room)),
             "a member of no room"
         );
         assert!(
             bans.iter()
-                .all(|row| rooms.iter().any(|room| room.name == row.room)),
+                .all(|row| all.iter().any(|room| room.name == row.room)),
             "a ban of no room"
         );
     }
-    let mut by_account: Vec<(AccountNumber, AccountNumber)> =
-        members.iter().map(|row| (row.account, row.room)).collect();
+    let rooms: Vec<Room> = all
+        .into_iter()
+        .filter(|room| room.name != DEFAULT)
+        .collect();
+    let mut by_account: Vec<(AccountNumber, String)> = members
+        .iter()
+        .map(|row| (row.account, row.room.clone()))
+        .collect();
     by_account.sort();
-    let index: Vec<(AccountNumber, AccountNumber)> = chain
+    let index: Vec<(AccountNumber, String)> = chain
         .open::<Member, MemberTable>()
-        .get_index::<(AccountNumber, AccountNumber)>(1)
+        .get_index::<(AccountNumber, String)>(1)
         .iter()
         .map(|row| (row.account, row.room))
         .collect();
-    assert_eq!(index, by_account, "the rooms of each account");
+    assert_eq!(
+        index, by_account,
+        "the rooms of each account, in the order of their names"
+    );
     let mut places: Vec<Featured> = rooms
         .iter()
-        .map(|room| crate::featured(room.members, room.created, room.name))
+        .map(|room| crate::featured(room.members, room.created, &room.name))
         .collect();
-    places.sort_by_key(|place| (place.fewer, place.older, place.name));
+    places.sort_by_key(|place| (place.fewer, place.older, place.name.clone()));
     assert_eq!(
         chain
             .open::<Featured, FeaturedTable>()
@@ -2111,30 +2149,13 @@ fn rooms_agree(chain: &Chain, leftovers: bool) -> Vec<Room> {
         places,
         "the featured order"
     );
-    let mut names: Vec<RoomName> = rooms
-        .iter()
-        .map(|room| RoomName {
-            text: room.name.to_string(),
-            name: room.name,
-        })
-        .collect();
-    names.sort_by(|a, b| a.text.cmp(&b.text));
-    assert_eq!(
-        chain
-            .open::<RoomName, RoomNameTable>()
-            .get_index_pk()
-            .iter()
-            .collect::<Vec<_>>(),
-        names,
-        "the names"
-    );
     rooms
 }
 
 /// The event that tells a room's whole row.
 fn changed(room: &Room) -> Event {
     Event::RoomChanged(events::RoomChanged {
-        name: room.name.value,
+        name: room.name.clone(),
         present: true,
         title: room.title.clone(),
         description: room.description.clone(),
@@ -2152,7 +2173,7 @@ fn changed(room: &Room) -> Event {
 
 fn gone(name: &str) -> Event {
     Event::RoomChanged(events::RoomChanged {
-        name: room_name(name).value,
+        name: room_name(name),
         ..Default::default()
     })
 }
@@ -2166,7 +2187,7 @@ fn member_event(
     (
         Audience::Public,
         Event::RoomMember(events::RoomMember {
-            name: room_name(name).value,
+            name: room_name(name),
             account: account.value,
             joined,
             members,
@@ -2178,7 +2199,7 @@ fn membership_event(name: &str, account: AccountNumber, joined: bool) -> (Audien
     (
         readers(&[account]),
         Event::RoomMembership(events::RoomMembership {
-            name: room_name(name).value,
+            name: room_name(name),
             account: account.value,
             joined,
         }),
@@ -2195,7 +2216,7 @@ fn ban_event(
     (
         Audience::Public,
         Event::RoomBan(events::RoomBan {
-            name: room_name(name).value,
+            name: room_name(name),
             account: account.value,
             banned,
             members,
@@ -2271,7 +2292,7 @@ fn names_of(accounts: &[AccountNumber]) -> Vec<String> {
 /// A room as the queries give it, from its row.
 fn room_json(room: &Room) -> serde_json::Value {
     serde_json::json!({
-        "name": room.name.to_string(),
+        "name": room.name,
         "title": room.title,
         "description": room.description,
         "picture": psio::hex::to_hex_lower(&room.picture),
@@ -2306,14 +2327,21 @@ fn a_room_is_made_by_an_account_with_chat_keys_which_is_its_creator_first_admin_
     let name = room_name("lobby");
     // Without a Keys row: refused, and nothing is stored or told.
     assert!(why(Wrapper::push_from(&chain, mallory)
-        .createRoom(name, "Lobby".into(), String::new(), Vec::new(), 0, None)
+        .createRoom(
+            name.clone(),
+            "Lobby".into(),
+            String::new(),
+            Vec::new(),
+            0,
+            None
+        )
         .get())
     .contains(NO_KEY));
     // A keeper is an account with chat keys.
     for keeper in [mallory, account!("nobody")] {
         assert!(why(Wrapper::push_from(&chain, alice)
             .createRoom(
-                name,
+                name.clone(),
                 "Lobby".into(),
                 String::new(),
                 Vec::new(),
@@ -2329,7 +2357,7 @@ fn a_room_is_made_by_an_account_with_chat_keys_which_is_its_creator_first_admin_
     let at = now(&chain);
     Wrapper::push_from(&chain, alice)
         .createRoom(
-            name,
+            name.clone(),
             "The Lobby".into(),
             "Where everybody starts".into(),
             picture(7),
@@ -2341,7 +2369,7 @@ fn a_room_is_made_by_an_account_with_chat_keys_which_is_its_creator_first_admin_
     assert_eq!(
         row,
         Room {
-            name,
+            name: name.clone(),
             title: "The Lobby".into(),
             description: "Where everybody starts".into(),
             picture: picture(7),
@@ -2375,119 +2403,162 @@ fn a_room_is_made_by_an_account_with_chat_keys_which_is_its_creator_first_admin_
     // The name need not be an account, and may be one: either way it is only a name.
     create(&chain, bob, "bob")?;
     assert_eq!(room_row(&chain, "bob").unwrap().creator, bob);
+    let longest = "n".repeat(ROOM_NAME_MAX);
     println!(
-        "ROOM-BYTES row={} largest-row={} member-row={} ban-row={} featured-row={} name-row={}",
+        "ROOM-BYTES row={} largest-row={} largest-member-row={} largest-ban-row={} largest-featured-row={}",
         psio::to_pssz(&row).len(),
-        psio::to_pssz(&Room {
-            title: "t".repeat(MAX_TITLE),
-            description: "d".repeat(MAX_DESCRIPTION),
-            admins: vec![alice; MAX_ADMINS],
-            ..row.clone()
-        })
-        .len(),
-        psio::to_pssz(&Member {
-            room: name,
-            account: alice
-        })
-        .len(),
-        psio::to_pssz(&Ban {
-            room: name,
-            account: alice
-        })
-        .len(),
-        psio::to_pssz(&crate::featured(1, at, name)).len(),
-        psio::to_pssz(&RoomName {
-            text: "lobby".into(),
-            name
-        })
-        .len()
+        psio::to_pssz(&Room { name: longest.clone(), title: "t".repeat(MAX_TITLE), description: "d".repeat(MAX_DESCRIPTION), admins: vec![alice; MAX_ADMINS], ..row.clone() }).len(),
+        psio::to_pssz(&Member { room: longest.clone(), account: alice }).len(),
+        psio::to_pssz(&Ban { room: longest.clone(), account: alice }).len(),
+        psio::to_pssz(&crate::featured(1, at, &longest)).len()
     );
     Ok(())
 }
 
 #[psibase::test_case(packages("Chat"))]
-fn a_room_name_is_an_account_name_of_3_to_10_characters_that_no_room_has(
+fn a_room_name_is_text_of_3_to_32_small_letters_digits_and_hyphens_that_no_room_has(
     chain: psibase::Chain,
 ) -> Outcome {
     let [alice, bob, ..] = people(&chain)?;
-    let refused = "a room name is an account name of 3 to 10 characters";
-    let make = |name: AccountNumber| {
+    let refused = "a room name is 3 to 32 of a-z, 0-9 and -, a letter first, no - last or doubled";
+    let make = |name: &str| {
         why(Wrapper::push_from(&chain, alice)
-            .createRoom(name, "A title".into(), String::new(), Vec::new(), 0, None)
+            .createRoom(
+                name.to_string(),
+                "A title".into(),
+                String::new(),
+                Vec::new(),
+                0,
+                None,
+            )
             .get())
     };
-    // Text that is no account name has no number of its own (a client cannot even write it); what it
-    // reads as leniently is refused. Too short and too long are refused though they are names.
+    told(&chain);
+    let longest = "abcdefghijklmnopqrstuvwxyz-01234";
+    assert_eq!((longest.len(), "abc".len()), (ROOM_NAME_MAX, ROOM_NAME_MIN));
+    let too_long = format!("{longest}5");
+    let far_too_long = "a".repeat(5000);
     for bad in [
         "",
-        "ab",
         "a",
-        "Bad_Name",
+        "ab",
+        too_long.as_str(),
+        far_too_long.as_str(),
+        "1ab",
+        "9lives",
+        "-ab",
+        "ab-",
+        "abc-",
+        "a--b",
+        "a---b",
+        "Abc",
+        "aBc",
         "UPPER",
-        "has space",
-        "dot.ted",
+        "Bad_Name",
         "under_score",
-        "eleven-char",
+        "dot.ted",
+        "has space",
+        " abc",
+        "abc ",
+        "a:b",
+        "a/b",
+        "caf\u{e9}",
+        "abc\n",
+        "a\tb",
+        "\u{430}\u{431}\u{432}",
     ] {
-        let exact = AccountNumber::from_exact(bad);
-        assert!(
-            exact.is_err() || !(ROOM_NAME_MIN..=ROOM_NAME_MAX).contains(&bad.len()),
-            "{bad}"
-        );
-        let lenient: AccountNumber = bad.parse().unwrap();
-        if exact.is_err() {
-            assert!(lenient.to_string() != bad);
-        }
-        if !crate::a_room_name(lenient) {
-            assert!(make(lenient).contains(refused), "{bad}");
-        }
+        assert!(!a_room_name(bad), "{bad:?}");
+        assert!(make(bad).contains(refused), "{bad:?}");
     }
-    assert!(
-        make(room_name("ab")).contains(refused) && make(AccountNumber::new(0)).contains(refused)
-    );
-    // A number is a room's name only if it is exactly the number of a name of 3 to 10 characters.
-    let mut accepted = 0;
-    for number in [
-        1u64,
-        255,
-        256,
-        0x0123_4567_89ab_cdef,
-        u64::MAX,
-        u64::MAX - 1,
-        room_name("abc").value + 1,
-        room_name("abc").value | 0xff,
-        room_name("abcd").value,
-        room_name("abcdefghijk".get(..10).unwrap()).value + 256,
-    ] {
-        let name = AccountNumber::new(number);
-        let text = name.to_string();
-        // (A number with a low byte is a sub-account, written `name:7`: no name.)
-        let is_name = number & 0xff == 0
-            && AccountNumber::from_exact(&text).is_ok_and(|same| same == name)
-            && (ROOM_NAME_MIN..=ROOM_NAME_MAX).contains(&text.len());
-        let outcome = make(name);
-        assert_eq!(
-            outcome.is_empty(),
-            is_name,
-            "{number:#x} reads as '{text}': {outcome}"
-        );
-        assert!(outcome.is_empty() || outcome.contains(refused), "{outcome}");
-        accepted += is_name as u32;
-    }
-    assert_eq!(rooms_agree(&chain, false).len() as u32, accepted);
+    // The name is looked at before anything else the action is given.
+    assert!(why(Wrapper::push_from(&chain, alice)
+        .createRoom(
+            "No".into(),
+            String::new(),
+            String::new(),
+            vec![1],
+            HUES,
+            None
+        )
+        .get())
+    .contains(refused));
+    assert!(rooms_agree(&chain, false).is_empty());
+    assert_eq!(told(&chain), vec![]);
 
-    // The shortest and the longest.
-    let longest = "abcdefghij";
-    assert_eq!((longest.len(), "abc".len()), (ROOM_NAME_MAX, ROOM_NAME_MIN));
-    assert_eq!(make(room_name("abc")), "");
-    assert_eq!(make(room_name(longest)), "");
-    assert_eq!(room_row(&chain, longest).unwrap().name.to_string(), longest);
+    // The shortest and the longest; longer than an account's name can be; digits and single hyphens inside.
+    let good = [
+        "abc",
+        longest,
+        "eleven-char",
+        "psibase-developers",
+        "a1b",
+        "a-1",
+        "x-1-y-2",
+        "room2",
+        "nobody-has-this-account-name",
+    ];
+    for name in good {
+        assert!(a_room_name(name), "{name}");
+        assert_eq!(make(name), "", "{name}");
+        assert_eq!(room_row(&chain, name).unwrap().name, name);
+        assert_eq!(room_asked(&chain, name)["name"], name);
+    }
+    // In the table they lie in the order of their names: no other index keeps that order.
+    let mut sorted: Vec<&str> = good.to_vec();
+    sorted.sort();
+    assert_eq!(
+        rooms_agree(&chain, false)
+            .iter()
+            .map(|room| room.name.clone())
+            .collect::<Vec<_>>(),
+        sorted
+    );
     // A name is used once, whoever asks.
     told(&chain);
-    assert!(make(room_name("abc")).contains("room name is taken"));
+    assert!(make("abc").contains("room name is taken"));
     assert!(why(create(&chain, bob, "abc")).contains("room name is taken"));
     assert_eq!(told(&chain), vec![]);
     assert_eq!(room_row(&chain, "abc").unwrap().creator, alice);
+    // What is no name names no room, to any action or query: nothing is read for it.
+    for bad in ["", "Abc", "ab", far_too_long.as_str()] {
+        assert!(
+            why(join(&chain, bob, bad)).contains(NO_ROOM),
+            "{}",
+            bad.len()
+        );
+        assert!(why(Wrapper::push_from(&chain, alice)
+            .closeRoom(bad.to_string())
+            .get())
+        .contains(NO_ROOM));
+        assert!(why(Wrapper::push_from(&chain, alice)
+            .ban(bad.to_string(), bob)
+            .get())
+        .contains(NO_ROOM));
+        assert!(why(Wrapper::push_from(&chain, alice)
+            .sweepRoom(bad.to_string(), 1)
+            .get())
+        .contains(NO_ROOM));
+    }
+    for bad in ["", "Abc", "ab", "a b", too_long.as_str()] {
+        assert!(room_asked(&chain, bad).is_null(), "{bad}");
+        assert_eq!(
+            answer(
+                &chain,
+                None,
+                &format!("{{ isBanned(name: \"{bad}\", account: \"bob\") }}")
+            )["isBanned"],
+            false
+        );
+        assert!(list(
+            &chain,
+            None,
+            "roomMembers",
+            &format!("name: \"{bad}\""),
+            "account",
+            50
+        )
+        .is_empty());
+    }
     Ok(())
 }
 
@@ -3112,8 +3183,7 @@ fn a_room_bans_at_most_1024_accounts(chain: psibase::Chain) -> Outcome {
     create(&chain, alice, "lobby")?;
     create(&chain, alice, "other")?;
     assert_eq!(MAX_BANS, 1024);
-    let banned = |n: u32| AccountNumber::new(room_name("banned").value + ((n as u64 + 1) << 8));
-    for n in 0..MAX_BANS {
+    for n in 0..MAX_BANS as u64 {
         Wrapper::push_from(&chain, alice)
             .ban(room_name("lobby"), banned(n))
             .get()?;
@@ -3194,7 +3264,6 @@ fn only_the_creator_closes_a_room_whose_rows_go_64_at_a_time_before_the_name_is_
         .setAdmins(room_name("lobby"), vec![alice, bob])
         .get()?;
     // 150 bans: with its 3 members the room has 153 rows beside its own.
-    let banned = |n: u64| AccountNumber::new(room_name("banned").value + ((n + 1) << 8));
     for n in 0..150 {
         Wrapper::push_from(&chain, bob)
             .ban(room_name("lobby"), banned(n))
@@ -3285,7 +3354,7 @@ fn only_the_creator_closes_a_room_whose_rows_go_64_at_a_time_before_the_name_is_
     );
     assert_eq!(
         texts(&list(&chain, None, "rooms", "", "name", 50), "name"),
-        ["other"]
+        [DEFAULT, "other"]
     );
     assert_eq!(
         texts(&list(&chain, None, "featuredRooms", "", "name", 50), "name"),
@@ -3368,6 +3437,388 @@ fn only_the_creator_closes_a_room_whose_rows_go_64_at_a_time_before_the_name_is_
     Ok(())
 }
 
+// ------------------------------------------------- the network's own room
+
+const EVERYONE: &str = "everyone is in this room";
+const NOT_CLOSED: &str = "the network's room is not closed";
+
+/// The row `init` makes, at the time `at`.
+fn own_room(at: u32) -> Room {
+    Room {
+        name: DEFAULT.to_string(),
+        title: "Everyone".into(),
+        description: String::new(),
+        picture: vec![],
+        accent: 0,
+        creator: CHAT,
+        admins: vec![CHAT],
+        public: true,
+        created: at,
+        keeper: None,
+        members: 0,
+        bans: 0,
+    }
+}
+
+#[psibase::test_case(packages("Chat"))]
+fn the_networks_own_room_is_there_from_the_install_made_by_the_service_account_and_made_once(
+    chain: psibase::Chain,
+) -> Outcome {
+    // Before anybody has done anything: the install ran `init` as the service's account.
+    assert_eq!(DEFAULT, "everyone");
+    let install = told(&chain);
+    let row = room_row(&chain, DEFAULT).expect("the row is there after the install");
+    // The one thing the install told: the whole row, to everybody.
+    assert_eq!(install, vec![(Audience::Public, changed(&row))]);
+    assert_eq!(row, own_room(row.created));
+    assert!(row.created > 0 && row.created <= now(&chain));
+    // The service's own account is its creator and only admin: nobody's account, and no account with a chat key.
+    assert_eq!((row.creator, &row.admins), (CHAT, &vec![CHAT]));
+    assert_eq!(keys(&chain, CHAT), None);
+    assert_eq!(
+        chain
+            .open::<Room, RoomTable>()
+            .get_index_pk()
+            .iter()
+            .count(),
+        1,
+        "and no other room"
+    );
+    assert_eq!(
+        (member_rows(&chain, DEFAULT), ban_rows(&chain, DEFAULT)),
+        (vec![], vec![])
+    );
+    assert_eq!(
+        chain
+            .open::<Featured, FeaturedTable>()
+            .get_index_pk()
+            .iter()
+            .count(),
+        0,
+        "no place in the featured order"
+    );
+    assert!(rooms_agree(&chain, false).is_empty());
+    assert_eq!(room_asked(&chain, DEFAULT), room_json(&row));
+
+    // `init` is the service account's alone, and with the room there it does nothing and tells nothing.
+    let [alice, bob, _, mallory] = people(&chain)?;
+    told(&chain);
+    for other in [alice, mallory, account!("root")] {
+        assert!(
+            why(Wrapper::push_from(&chain, other).init().get()).contains("the chat account only"),
+            "{other}"
+        );
+    }
+    pass(&chain, 500);
+    Wrapper::push_from(&chain, CHAT).init().get()?;
+    assert_eq!(room_row(&chain, DEFAULT).unwrap(), row);
+    // Nor does it put back what the room's admins changed since.
+    Wrapper::push_from(&chain, CHAT)
+        .setAdmins(room_name(DEFAULT), vec![alice, CHAT])
+        .get()?;
+    Wrapper::push_from(&chain, alice)
+        .editRoom(
+            room_name(DEFAULT),
+            "T".into(),
+            "Said by an admin".into(),
+            vec![],
+            7,
+            None,
+        )
+        .get()?;
+    Wrapper::push_from(&chain, alice)
+        .ban(room_name(DEFAULT), bob)
+        .get()?;
+    let changed_row = room_row(&chain, DEFAULT).unwrap();
+    told(&chain);
+    Wrapper::push_from(&chain, CHAT).init().get()?;
+    assert_eq!(room_row(&chain, DEFAULT).unwrap(), changed_row);
+    assert_eq!(ban_rows(&chain, DEFAULT), vec![bob]);
+    assert_eq!(told(&chain), vec![]);
+    Ok(())
+}
+
+#[psibase::test_case(packages("Chat"))]
+fn the_networks_own_rooms_name_is_reserved_and_nobody_joins_leaves_or_closes_it(
+    chain: psibase::Chain,
+) -> Outcome {
+    let [alice, bob, _, mallory] = people(&chain)?;
+    let before = room_row(&chain, DEFAULT).unwrap();
+    told(&chain);
+    let own = || room_name(DEFAULT);
+    // The name is nobody's to take: not an account with keys, not one without, not the service's own account.
+    for who in [alice, mallory, CHAT] {
+        assert!(
+            why(Wrapper::push_from(&chain, who)
+                .createRoom(own(), "Mine".into(), String::new(), vec![], 0, None)
+                .get())
+            .contains("room name is reserved"),
+            "{who}"
+        );
+    }
+    // Everybody is in it: nobody joins and nobody leaves, with keys or without, its creator or not.
+    for who in [alice, bob, mallory, CHAT] {
+        assert!(
+            why(Wrapper::push_from(&chain, who).joinRoom(own()).get()).contains(EVERYONE),
+            "{who}"
+        );
+        assert!(
+            why(Wrapper::push_from(&chain, who).leaveRoom(own()).get()).contains(EVERYONE),
+            "{who}"
+        );
+    }
+    assert_eq!(told(&chain), vec![]);
+    // It is never closed: not by a stranger, not by its creator, not by an admin; and what is open is not swept.
+    Wrapper::push_from(&chain, CHAT)
+        .setAdmins(own(), vec![CHAT, alice])
+        .get()?;
+    let with_alice = room_row(&chain, DEFAULT).unwrap();
+    assert_eq!(told(&chain), vec![(Audience::Public, changed(&with_alice))]);
+    for who in [mallory, bob, alice, CHAT] {
+        assert!(
+            why(Wrapper::push_from(&chain, who).closeRoom(own()).get()).contains(NOT_CLOSED),
+            "{who}"
+        );
+        assert!(
+            why(Wrapper::push_from(&chain, who).sweepRoom(own(), 64).get())
+                .contains("the room is open"),
+            "{who}"
+        );
+    }
+    assert_eq!(
+        room_row(&chain, DEFAULT).unwrap(),
+        Room {
+            admins: vec![CHAT, alice],
+            ..before
+        }
+    );
+    assert_eq!(
+        (
+            member_rows(&chain, DEFAULT),
+            room_row(&chain, DEFAULT).unwrap().members
+        ),
+        (vec![], 0)
+    );
+    assert_eq!(told(&chain), vec![]);
+    // A name that only begins like it, or that it begins, is a name like any other.
+    create(&chain, alice, "everyone-else")?;
+    create(&chain, alice, "every")?;
+    join(&chain, bob, "everyone-else")?;
+    assert_eq!(rooms_agree(&chain, false).len(), 2);
+    Ok(())
+}
+
+#[psibase::test_case(packages("Chat"))]
+fn the_networks_own_room_is_run_by_the_service_account_and_the_admins_it_names(
+    chain: psibase::Chain,
+) -> Outcome {
+    let [alice, bob, carol, mallory] = people(&chain)?;
+    told(&chain);
+    let own = || room_name(DEFAULT);
+    let ban = |who: AccountNumber, account: AccountNumber| {
+        why(Wrapper::push_from(&chain, who).ban(own(), account).get())
+    };
+    let unban = |who: AccountNumber, account: AccountNumber| {
+        why(Wrapper::push_from(&chain, who).unban(own(), account).get())
+    };
+    let edit = |who: AccountNumber, description: &str| {
+        why(Wrapper::push_from(&chain, who)
+            .editRoom(
+                own(),
+                "Everyone".into(),
+                description.into(),
+                vec![],
+                200,
+                None,
+            )
+            .get())
+    };
+    let admins = |who: AccountNumber, list: Vec<AccountNumber>| {
+        why(Wrapper::push_from(&chain, who).setAdmins(own(), list).get())
+    };
+    // Being in the room (everybody is) gives nothing: no user bans, lifts, edits, names admins or takes the room.
+    for other in [alice, mallory, account!("root")] {
+        assert!(ban(other, bob).contains(ADMINS_ONLY), "{other}");
+        assert!(unban(other, bob).contains(ADMINS_ONLY), "{other}");
+        assert!(edit(other, "Taken over").contains(ADMINS_ONLY), "{other}");
+        assert!(
+            admins(other, vec![CHAT, other]).contains(ADMINS_ONLY),
+            "{other}"
+        );
+        assert!(
+            why(Wrapper::push_from(&chain, other)
+                .handOver(own(), other)
+                .get())
+            .contains(CREATOR_ONLY),
+            "{other}"
+        );
+    }
+    assert_eq!(told(&chain), vec![]);
+
+    // The service's account bans and lifts: the counts are the room's, and no membership is touched (there is none).
+    assert_eq!(ban(CHAT, bob), "");
+    assert_eq!(
+        ban(CHAT, account!("nobody")),
+        "",
+        "an account that does not exist yet can be banned beforehand"
+    );
+    assert!(
+        ban(CHAT, bob).contains("already banned")
+            && ban(CHAT, CHAT).contains("an admin cannot be banned")
+    );
+    let row = room_row(&chain, DEFAULT).unwrap();
+    assert_eq!((row.members, row.bans), (0, 2));
+    let mut two = vec![bob, account!("nobody")];
+    two.sort();
+    assert_eq!(ban_rows(&chain, DEFAULT), two);
+    assert_eq!(
+        told(&chain),
+        vec![
+            ban_event(DEFAULT, bob, true, 0, 1),
+            ban_event(DEFAULT, account!("nobody"), true, 0, 2)
+        ],
+        "to everybody; nothing to the banned account's own list"
+    );
+    // What the queries say of it: as of any room.
+    assert_eq!(room_asked(&chain, DEFAULT), room_json(&row));
+    assert_eq!(
+        texts(
+            &list(
+                &chain,
+                None,
+                "roomBans",
+                &format!("name: \"{DEFAULT}\""),
+                "room account",
+                1
+            ),
+            "account"
+        ),
+        names_of(&two)
+    );
+    assert_eq!(answer(&chain, None, &format!("{{ a: isBanned(name: \"{DEFAULT}\", account: \"bob\") b: isBanned(name: \"{DEFAULT}\", account: \"alice\") }}")), serde_json::json!({"a": true, "b": false}));
+    assert!(
+        list(
+            &chain,
+            None,
+            "roomMembers",
+            &format!("name: \"{DEFAULT}\""),
+            "account",
+            50
+        )
+        .is_empty(),
+        "who is in it is who is connected: no row"
+    );
+    assert_eq!(unban(CHAT, bob), "");
+    assert!(unban(CHAT, bob).contains("not banned"));
+
+    // It names admins: any accounts (there are no member rows to be among), itself among them, 16 at most.
+    assert!(admins(CHAT, vec![alice]).contains("the creator is an admin"));
+    assert!(admins(CHAT, vec![CHAT, alice, alice]).contains("an admin is named once"));
+    let seventeen: Vec<AccountNumber> = std::iter::once(CHAT)
+        .chain((0..MAX_ADMINS as u64).map(banned))
+        .collect();
+    assert!(admins(CHAT, seventeen).contains("a room has 1 to 16 admins"));
+    assert_eq!(
+        admins(CHAT, vec![CHAT, alice, mallory]),
+        "",
+        "an account without a chat key too"
+    );
+    told(&chain);
+    // An admin it named does what an admin does, and no more.
+    assert_eq!(ban(alice, carol), "");
+    assert_eq!(edit(mallory, "Everybody who is here"), "");
+    let row = room_row(&chain, DEFAULT).unwrap();
+    assert_eq!(
+        (row.description.as_str(), row.accent, row.bans, &row.admins),
+        ("Everybody who is here", 200, 2, &vec![CHAT, alice, mallory])
+    );
+    assert_eq!(
+        told(&chain),
+        vec![
+            ban_event(DEFAULT, carol, true, 0, 2),
+            (Audience::Public, changed(&row))
+        ]
+    );
+    assert!(ban(alice, mallory).contains("an admin cannot be banned"));
+    assert!(
+        admins(alice, vec![alice]).contains("the creator is an admin"),
+        "an admin cannot put the service's account out"
+    );
+    assert!(why(Wrapper::push_from(&chain, alice)
+        .handOver(own(), alice)
+        .get())
+    .contains(CREATOR_ONLY));
+    assert!(why(Wrapper::push_from(&chain, alice).closeRoom(own()).get()).contains(NOT_CLOSED));
+    // The service's account takes an admin off, and then it is an account like any other: it can be banned.
+    assert_eq!(admins(CHAT, vec![CHAT]), "");
+    assert!(ban(alice, bob).contains(ADMINS_ONLY) && edit(mallory, "Again").contains(ADMINS_ONLY));
+    assert_eq!(ban(CHAT, alice), "");
+    assert_eq!(room_row(&chain, DEFAULT).unwrap().bans, 3);
+    // A ban there is of that room alone: the account makes and joins other rooms.
+    create(&chain, alice, "lobby")?;
+    join(&chain, carol, "lobby")?;
+    rooms_agree(&chain, false);
+    Ok(())
+}
+
+#[psibase::test_case(packages("Chat"))]
+fn the_networks_own_room_is_listed_by_name_and_is_in_no_featured_order_and_in_nobodys_rooms(
+    chain: psibase::Chain,
+) -> Outcome {
+    let [alice, bob, ..] = people(&chain)?;
+    let names = |field: &str, args: &str, user: Option<AccountNumber>| {
+        texts(&list(&chain, user, field, args, "name", 50), "name")
+    };
+    // With no other room.
+    assert_eq!(names("rooms", "", None), [DEFAULT]);
+    assert_eq!(names("searchRooms", "prefix: \"ev\"", None), [DEFAULT]);
+    assert_eq!(names("featuredRooms", "", None), [""; 0]);
+    assert_eq!(names("myRooms", "user: \"alice\"", Some(alice)), [""; 0]);
+    // Among others: in its place by name; never featured, however few members the others have, whatever changes in it.
+    create(&chain, alice, "art")?;
+    pass(&chain, 10);
+    create(&chain, bob, "zebra")?;
+    Wrapper::push_from(&chain, CHAT)
+        .ban(room_name(DEFAULT), bob)
+        .get()?;
+    Wrapper::push_from(&chain, CHAT)
+        .setAdmins(room_name(DEFAULT), vec![CHAT, alice])
+        .get()?;
+    Wrapper::push_from(&chain, alice)
+        .editRoom(
+            room_name(DEFAULT),
+            "Everyone".into(),
+            "About".into(),
+            vec![],
+            1,
+            None,
+        )
+        .get()?;
+    Wrapper::push_from(&chain, CHAT)
+        .unban(room_name(DEFAULT), bob)
+        .get()?;
+    assert_eq!(names("rooms", "", None), ["art", DEFAULT, "zebra"]);
+    assert_eq!(
+        names("searchRooms", &format!("prefix: \"{DEFAULT}\""), None),
+        [DEFAULT]
+    );
+    assert_eq!(names("featuredRooms", "", None), ["zebra", "art"]);
+    assert_eq!(
+        chain
+            .open::<Featured, FeaturedTable>()
+            .get_index_pk()
+            .iter()
+            .filter(|place| place.name == DEFAULT)
+            .count(),
+        0
+    );
+    // Not in the rooms of an admin of it, nor of anybody.
+    assert_eq!(names("myRooms", "user: \"alice\"", Some(alice)), ["art"]);
+    assert_eq!(names("myRooms", "user: \"bob\"", Some(bob)), ["zebra"]);
+    rooms_agree(&chain, false);
+    Ok(())
+}
+
 // ------------------------------------------------------------------ queries
 
 #[psibase::test_case(packages("Chat"))]
@@ -3396,27 +3847,23 @@ fn featured_rooms_are_the_largest_first_then_the_newest_then_by_name(
     );
     assert!(created("twin-a") < created("later") && created("later") < created("newest"));
     let featured = || texts(&list(&chain, None, "featuredRooms", "", "name", 50), "name");
-    // What the order is, said without the service's key: members down, created down, the name's number up.
+    // What the order is, said without the service's key: members down, created down, the name up.
     let expected = || {
         let mut rooms = rooms_agree(&chain, false);
         rooms.sort_by_key(|room| {
             (
                 std::cmp::Reverse(room.members),
                 std::cmp::Reverse(room.created),
-                room.name.value,
+                room.name.clone(),
             )
         });
         rooms
             .iter()
-            .map(|room| room.name.to_string())
+            .map(|room| room.name.clone())
             .collect::<Vec<_>>()
     };
-    // All have one member: the newest first; the twins by their names' numbers.
-    let twins = if room_name("twin-a").value < room_name("twin-b").value {
-        ["twin-a", "twin-b"]
-    } else {
-        ["twin-b", "twin-a"]
-    };
+    // All have one member: the newest first; the twins by their names (the later made is the first).
+    let twins = ["twin-a", "twin-b"];
     assert_eq!(
         featured(),
         ["busy", "crowded", "newest", "later", twins[0], twins[1]]
@@ -3505,7 +3952,17 @@ fn featured_rooms_are_the_largest_first_then_the_newest_then_by_name(
         (info["hasNextPage"].clone(), info["hasPreviousPage"].clone()),
         (true.into(), false.into())
     );
-    assert_eq!(info["endCursor"].as_str().unwrap().len(), 32);
+    // A cursor: 16 hex digits of the place, then the name.
+    let place = room_row(&chain, twins[1]).unwrap();
+    assert_eq!(
+        info["endCursor"],
+        format!(
+            "{:08x}{:08x}{}",
+            u32::MAX - place.members,
+            u32::MAX - place.created,
+            twins[1]
+        )
+    );
     let (rows, info) = list_page(
         &chain,
         None,
@@ -3547,7 +4004,27 @@ fn featured_rooms_are_the_largest_first_then_the_newest_then_by_name(
     );
     let (rows, info) = list_page(&chain, None, "featuredRooms", "first: 0", "name");
     assert_eq!((rows.len(), info["hasNextPage"].clone()), (0, true.into()));
-    for bad in ["zz", "0000000000000005", &"g".repeat(32), &"0".repeat(33)] {
+    assert_eq!(
+        list_page(
+            &chain,
+            None,
+            "featuredRooms",
+            &format!("after: \"{}a\"", "0".repeat(16)),
+            "name"
+        )
+        .0
+        .len(),
+        5,
+        "a cursor is a place, and need not be a room's"
+    );
+    for bad in [
+        "zz",
+        "0000000000000005",
+        &"g".repeat(32),
+        &format!("{}Abc", "0".repeat(16)),
+        &format!("{}{}", "0".repeat(16), "a".repeat(33)),
+        "crowded",
+    ] {
         let reply = ask(
             &chain,
             None,
@@ -3582,13 +4059,14 @@ fn rooms_are_listed_and_searched_by_the_beginning_of_their_names_in_the_order_of
     for name in made {
         create(&chain, alice, name)?;
     }
-    let mut sorted: Vec<String> = made.iter().map(|name| name.to_string()).collect();
-    sorted.sort();
-    let by_number: Vec<String> = rooms_agree(&chain, false)
+    // The network's own room is a room of the list, in its place.
+    let mut sorted: Vec<String> = made
         .iter()
-        .map(|room| room.name.to_string())
+        .chain(&[DEFAULT])
+        .map(|name| name.to_string())
         .collect();
-    println!("ROOM-ORDER by number {by_number:?} by text {sorted:?}");
+    sorted.sort();
+    assert_eq!(rooms_agree(&chain, false).len(), made.len());
     let search = |prefix: &str, size: usize| {
         texts(
             &list(
@@ -3635,6 +4113,9 @@ fn rooms_are_listed_and_searched_by_the_beginning_of_their_names_in_the_order_of
         "z",
         "zebra",
         "m-",
+        "e",
+        "every",
+        DEFAULT,
     ] {
         assert!(!beginning(prefix).is_empty());
         for size in [1, 2, 50] {
@@ -3657,16 +4138,26 @@ fn rooms_are_listed_and_searched_by_the_beginning_of_their_names_in_the_order_of
     assert_eq!(room_row(&chain, "zebra").unwrap().title, "The zebra room");
     assert_eq!(search("the", 50), [""; 0]);
     // What cannot begin a name is refused, not answered with nothing.
-    for bad in ["Mus", "mu s", "m_", "caf\u{e9}", "eleven-char"] {
+    for bad in [
+        "Mus",
+        "mu s",
+        "m_",
+        "caf\u{e9}",
+        &"m".repeat(ROOM_NAME_MAX + 1),
+    ] {
         let reply = ask(
             &chain,
             None,
             &format!("{{ searchRooms(prefix: \"{bad}\") {{ nodes {{ name }} }} }}"),
         );
         assert_eq!(
-            reply["errors"][0]["message"], "a prefix is at most 10 characters of an account name",
+            reply["errors"][0]["message"], "a prefix is at most 32 characters of a room name",
             "{bad}: {reply}"
         );
+    }
+    // What can begin a name and is no name itself is a prefix: a digit, a hyphen, the longest.
+    for prefix in ["2", "-", "m--", &"m".repeat(ROOM_NAME_MAX)] {
+        assert_eq!(search(prefix, 50), [""; 0], "{prefix}");
     }
 
     // Pages: a cursor is a name, and need not be a room's.
@@ -3757,11 +4248,26 @@ fn rooms_are_listed_and_searched_by_the_beginning_of_their_names_in_the_order_of
         list_page(&chain, None, "rooms", "first: 100000", "name")
             .0
             .len(),
-        made.len()
+        sorted.len()
     );
     assert_eq!(
         list_page(&chain, None, "rooms", "", "name").0.len(),
-        made.len()
+        sorted.len()
+    );
+    assert_eq!(
+        texts(
+            &list_page(
+                &chain,
+                None,
+                "searchRooms",
+                "prefix: \"mus\", after: \"mus\"",
+                "name"
+            )
+            .0,
+            "name"
+        ),
+        beginning("mus")[1..],
+        "after the room whose whole name the prefix is"
     );
     for none in [0, -3] {
         let (rows, info) = list_page(&chain, None, "rooms", &format!("first: {none}"), "name");
@@ -3774,7 +4280,7 @@ fn rooms_are_listed_and_searched_by_the_beginning_of_their_names_in_the_order_of
             (0, true.into(), serde_json::Value::Null)
         );
     }
-    for bad in ["", "Art", "a b", "eleven-char"] {
+    for bad in ["", "Art", "a b", &"a".repeat(ROOM_NAME_MAX + 1)] {
         let reply = ask(
             &chain,
             None,
@@ -3814,7 +4320,8 @@ fn fifty_rooms_to_a_page_at_most_and_25_if_not_said(chain: psibase::Chain) -> Ou
             chain.start_block();
         }
     }
-    for field in ["rooms", "featuredRooms"] {
+    // (`rooms` has the network's own room too; the featured order does not.)
+    for (field, all) in [("rooms", 61), ("featuredRooms", 60)] {
         assert_eq!(
             list_page(&chain, None, field, "", "name").0.len(),
             25,
@@ -3828,7 +4335,7 @@ fn fifty_rooms_to_a_page_at_most_and_25_if_not_said(chain: psibase::Chain) -> Ou
         );
         assert_eq!(
             list(&chain, None, field, "", "name", 50).len(),
-            60,
+            all,
             "{field}"
         );
     }
@@ -4071,9 +4578,8 @@ fn a_rooms_members_and_bans_are_public_and_the_rooms_an_account_joined_are_its_o
         ask_through(&chain, None, true, mine)["errors"][0]["message"],
         refused
     );
-    // To its user: the rooms it made and the rooms it joined, whole, in the order of the rooms' numbers.
-    let mut bobs = vec![room_name("lobby"), room_name("bobs"), room_name("carols")];
-    bobs.sort();
+    // To its user: the rooms it made and the rooms it joined, whole, in the order of their names.
+    let bobs = ["bobs", "carols", "lobby"];
     let rows = list(
         &chain,
         Some(bob),
@@ -4085,7 +4591,7 @@ fn a_rooms_members_and_bans_are_public_and_the_rooms_an_account_joined_are_its_o
     assert_eq!(
         rows,
         bobs.iter()
-            .map(|name| room_json(&room_row(&chain, &name.to_string()).unwrap()))
+            .map(|name| room_json(&room_row(&chain, name).unwrap()))
             .collect::<Vec<_>>()
     );
     assert_eq!(
@@ -4130,13 +4636,59 @@ fn a_rooms_members_and_bans_are_public_and_the_rooms_an_account_joined_are_its_o
         (texts(&rows, "name"), info["hasNextPage"].clone()),
         (vec![bobs[0].to_string()], true.into())
     );
-    assert_eq!(info["endCursor"], format!("{:016x}", bobs[0].value));
-    let reply = ask(
-        &chain,
-        Some(bob),
-        "{ myRooms(user: \"bob\", after: \"lobby\") { nodes { name } } }",
+    // A cursor is a room's name (or any place between names).
+    assert_eq!(info["endCursor"], bobs[0]);
+    assert_eq!(
+        texts(
+            &list_page(
+                &chain,
+                Some(bob),
+                "myRooms",
+                "user: \"bob\", after: \"bobs\"",
+                "name"
+            )
+            .0,
+            "name"
+        ),
+        ["carols", "lobby"]
     );
-    assert_eq!(reply["errors"][0]["message"], "not a cursor of this list");
+    assert_eq!(
+        texts(
+            &list_page(
+                &chain,
+                Some(bob),
+                "myRooms",
+                "user: \"bob\", after: \"c\"",
+                "name"
+            )
+            .0,
+            "name"
+        ),
+        ["carols", "lobby"]
+    );
+    assert_eq!(
+        list_page(
+            &chain,
+            Some(bob),
+            "myRooms",
+            "user: \"bob\", after: \"lobby\"",
+            "name"
+        )
+        .0
+        .len(),
+        0
+    );
+    for bad in ["", "Lobby", "0000000000000000 "] {
+        let reply = ask(
+            &chain,
+            Some(bob),
+            &format!("{{ myRooms(user: \"bob\", after: \"{bad}\") {{ nodes {{ name }} }} }}"),
+        );
+        assert_eq!(
+            reply["errors"][0]["message"], "not a cursor of this list",
+            "{bad}"
+        );
+    }
     // Leaving, a ban, and the closing of a room each take it off the list.
     Wrapper::push_from(&chain, bob)
         .leaveRoom(room_name("lobby"))
@@ -4199,11 +4751,14 @@ fn every_field_of_the_registry_is_answered(chain: psibase::Chain) -> Outcome {
         format!("{{ headBlock room(name: \"lobby\") {{ {ROOM_FIELDS} }} }}"),
         format!("{{ rooms(first: 5, after: \"a\") {{ {rooms} }} }}"),
         format!("{{ featuredRooms(first: 5) {{ {rooms} }} }}"),
+        format!("{{ featuredRooms(first: 5, after: \"fffffffe00000000a\") {{ {rooms} }} }}"),
         format!("{{ searchRooms(prefix: \"lob\", first: 5, after: \"a\") {{ {rooms} }} }}"),
         format!("{{ roomMembers(name: \"lobby\", first: 5, after: \"0000000000000000\") {{ {accounts} }} }}"),
         format!("{{ roomBans(name: \"lobby\", first: 5) {{ {accounts} }} }}"),
         "{ isBanned(name: \"lobby\", account: \"bob\") }".to_string(),
         format!("{{ myRooms(user: \"alice\", first: 5) {{ {rooms} }} }}"),
+        format!("{{ myRooms(user: \"alice\", first: 5, after: \"a\") {{ {rooms} }} }}"),
+        format!("{{ room(name: \"{DEFAULT}\") {{ {ROOM_FIELDS} }} roomBans(name: \"{DEFAULT}\") {{ {accounts} }} isBanned(name: \"{DEFAULT}\", account: \"bob\") }}"),
     ] {
         let reply = ask(&chain, Some(alice), &query);
         assert!(reply.get("errors").is_none(), "{query}: {reply}");
@@ -4233,19 +4788,19 @@ fn every_field_of_the_registry_is_answered(chain: psibase::Chain) -> Outcome {
 /// step by the events alone.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Registry {
-    /// `room`, `rooms`: by the room's number.
-    rooms: BTreeMap<u64, serde_json::Value>,
+    /// `room`, `rooms`: by the room's name, which is the order of `rooms`.
+    rooms: BTreeMap<String, serde_json::Value>,
     /// `roomMembers` and `roomBans` of each room.
-    members: BTreeMap<u64, Vec<u64>>,
-    bans: BTreeMap<u64, Vec<u64>>,
-    /// `myRooms` of the reader.
-    mine: Vec<u64>,
+    members: BTreeMap<String, Vec<u64>>,
+    bans: BTreeMap<String, Vec<u64>>,
+    /// `myRooms` of the reader: names, in their order.
+    mine: Vec<String>,
 }
 
-fn put(list: &mut Vec<u64>, account: u64, present: bool) {
-    list.retain(|other| *other != account);
+fn put<T: Ord + Clone>(list: &mut Vec<T>, item: &T, present: bool) {
+    list.retain(|other| other != item);
     if present {
-        list.push(account);
+        list.push(item.clone());
         list.sort();
     }
 }
@@ -4257,7 +4812,7 @@ impl Registry {
         match event {
             Event::RoomChanged(room) if room.present => {
                 let row = serde_json::json!({
-                    "name": text(room.name),
+                    "name": room.name,
                     "title": room.title,
                     "description": room.description,
                     "picture": psio::hex::to_hex_lower(&room.picture),
@@ -4270,33 +4825,33 @@ impl Registry {
                     "members": room.members,
                     "bans": room.bans,
                 });
-                self.rooms.insert(room.name, row);
+                self.rooms.insert(room.name.clone(), row);
             }
             // A room that is gone is gone from every list.
             Event::RoomChanged(room) => {
                 self.rooms.remove(&room.name);
                 self.members.remove(&room.name);
                 self.bans.remove(&room.name);
-                put(&mut self.mine, room.name, false);
+                put(&mut self.mine, &room.name, false);
             }
             Event::RoomMember(change) => {
                 put(
-                    self.members.entry(change.name).or_default(),
-                    change.account,
+                    self.members.entry(change.name.clone()).or_default(),
+                    &change.account,
                     change.joined,
                 );
                 self.rooms.get_mut(&change.name).unwrap()["members"] = change.members.into();
             }
             Event::RoomBan(change) => {
                 put(
-                    self.bans.entry(change.name).or_default(),
-                    change.account,
+                    self.bans.entry(change.name.clone()).or_default(),
+                    &change.account,
                     change.banned,
                 );
                 if change.banned {
                     put(
-                        self.members.entry(change.name).or_default(),
-                        change.account,
+                        self.members.entry(change.name.clone()).or_default(),
+                        &change.account,
                         false,
                     );
                 }
@@ -4304,25 +4859,27 @@ impl Registry {
                 row["members"] = change.members.into();
                 row["bans"] = change.bans.into();
             }
-            Event::RoomMembership(change) => put(&mut self.mine, change.name, change.joined),
+            Event::RoomMembership(change) => put(&mut self.mine, &change.name, change.joined),
             _ => {}
         }
     }
 
-    /// The featured order, from the rows held: no key of the service's is read.
+    /// The featured order, from the rows held: no key of the service's is
+    /// read. Every room but the network's own.
     fn featured(&self) -> Vec<String> {
-        let mut rooms: Vec<(&u64, &serde_json::Value)> = self.rooms.iter().collect();
+        let mut rooms: Vec<(&String, &serde_json::Value)> = self
+            .rooms
+            .iter()
+            .filter(|(name, _)| name.as_str() != DEFAULT)
+            .collect();
         rooms.sort_by_key(|(name, row)| {
             (
                 std::cmp::Reverse(number(&row["members"])),
                 std::cmp::Reverse(number(&row["created"])),
-                **name,
+                (*name).clone(),
             )
         });
-        rooms
-            .iter()
-            .map(|(_, row)| row["name"].as_str().unwrap().to_string())
-            .collect()
+        rooms.iter().map(|(name, _)| (*name).clone()).collect()
     }
 
     /// What the queries answer now, asked as `reader`.
@@ -4336,10 +4893,15 @@ impl Registry {
                 .unwrap()
                 .value
         };
-        for row in list(chain, None, "rooms", "", ROOM_FIELDS, 3) {
-            let name = number_of(&row, "name");
+        let listed = list(chain, None, "rooms", "", ROOM_FIELDS, 3);
+        // `rooms` is in the order of the names, which is the order the copy keeps them in.
+        assert!(listed
+            .windows(2)
+            .all(|pair| pair[0]["name"].as_str() < pair[1]["name"].as_str()));
+        for row in listed {
+            let name = row["name"].as_str().unwrap().to_string();
             // `room` answers what `rooms` does.
-            assert_eq!(room_asked(chain, row["name"].as_str().unwrap()), row);
+            assert_eq!(room_asked(chain, &name), row);
             for (field, lists) in [
                 ("roomMembers", &mut registry.members),
                 ("roomBans", &mut registry.bans),
@@ -4356,22 +4918,22 @@ impl Registry {
                 .map(|row| number_of(row, "account"))
                 .collect();
                 if !accounts.is_empty() {
-                    lists.insert(name, accounts);
+                    lists.insert(name.clone(), accounts);
                 }
             }
             registry.rooms.insert(name, row);
         }
-        registry.mine = list(
-            chain,
-            Some(reader),
-            "myRooms",
-            &format!("user: \"{reader}\""),
+        registry.mine = texts(
+            &list(
+                chain,
+                Some(reader),
+                "myRooms",
+                &format!("user: \"{reader}\""),
+                "name",
+                3,
+            ),
             "name",
-            3,
-        )
-        .iter()
-        .map(|row| number_of(row, "name"))
-        .collect();
+        );
         let featured = texts(&list(chain, None, "featuredRooms", "", "name", 3), "name");
         (registry, featured)
     }
@@ -4405,7 +4967,8 @@ fn the_registry_and_its_events_give_the_registry_again(chain: psibase::Chain) ->
             copies[1].mine.len(),
             copies[2].mine.len()
         ),
-        (1, 1, 0)
+        (2, 1, 0),
+        "the network's own room and one more"
     );
 
     let step = |copies: &mut Vec<Registry>, what: &str| {
@@ -4433,7 +4996,7 @@ fn the_registry_and_its_events_give_the_registry_again(chain: psibase::Chain) ->
 
     Wrapper::push_from(&chain, alice)
         .createRoom(
-            lobby,
+            lobby.clone(),
             "The Lobby".into(),
             "Where everybody starts".into(),
             picture(7),
@@ -4444,6 +5007,35 @@ fn the_registry_and_its_events_give_the_registry_again(chain: psibase::Chain) ->
     create(&chain, bob, "bobs")?;
     assert_eq!(step(&mut copies, "rooms made"), 6);
 
+    // The network's own room: its words, its admins and its bans change like any room's, by the same events.
+    Wrapper::push_from(&chain, CHAT)
+        .setAdmins(room_name(DEFAULT), vec![CHAT, alice])
+        .get()?;
+    Wrapper::push_from(&chain, alice)
+        .editRoom(
+            room_name(DEFAULT),
+            "Unseen".into(),
+            "Everybody who is here".into(),
+            vec![],
+            99,
+            None,
+        )
+        .get()?;
+    Wrapper::push_from(&chain, alice)
+        .ban(room_name(DEFAULT), mallory)
+        .get()?;
+    Wrapper::push_from(&chain, alice)
+        .ban(room_name(DEFAULT), bob)
+        .get()?;
+    Wrapper::push_from(&chain, CHAT)
+        .unban(room_name(DEFAULT), bob)
+        .get()?;
+    assert!(Wrapper::push_from(&chain, bob)
+        .joinRoom(room_name(DEFAULT))
+        .get()
+        .is_err());
+    assert_eq!(step(&mut copies, "the network's own room"), 5);
+
     for account in [bob, carol, more[0], more[1]] {
         join(&chain, account, "lobby")?;
     }
@@ -4451,48 +5043,65 @@ fn the_registry_and_its_events_give_the_registry_again(chain: psibase::Chain) ->
     assert_eq!(step(&mut copies, "joins"), 10);
 
     Wrapper::push_from(&chain, alice)
-        .editRoom(lobby, "A new title".into(), String::new(), vec![], 15, None)
+        .editRoom(
+            lobby.clone(),
+            "A new title".into(),
+            String::new(),
+            vec![],
+            15,
+            None,
+        )
         .get()?;
     Wrapper::push_from(&chain, alice)
-        .setAdmins(lobby, vec![alice, bob, more[0]])
+        .setAdmins(lobby.clone(), vec![alice, bob, more[0]])
         .get()?;
     assert_eq!(step(&mut copies, "an edit and new admins"), 2);
 
     // A member leaves; an admin leaves (the row changes too).
-    Wrapper::push_from(&chain, more[1]).leaveRoom(lobby).get()?;
-    Wrapper::push_from(&chain, more[0]).leaveRoom(lobby).get()?;
+    Wrapper::push_from(&chain, more[1])
+        .leaveRoom(lobby.clone())
+        .get()?;
+    Wrapper::push_from(&chain, more[0])
+        .leaveRoom(lobby.clone())
+        .get()?;
     assert_eq!(step(&mut copies, "leavings"), 5);
 
     // Bans: of a member, of an account that never joined; one lifted; the account joins again.
-    Wrapper::push_from(&chain, bob).ban(lobby, carol).get()?;
-    Wrapper::push_from(&chain, bob).ban(lobby, more[2]).get()?;
+    Wrapper::push_from(&chain, bob)
+        .ban(lobby.clone(), carol)
+        .get()?;
+    Wrapper::push_from(&chain, bob)
+        .ban(lobby.clone(), more[2])
+        .get()?;
     assert_eq!(step(&mut copies, "bans"), 3);
     Wrapper::push_from(&chain, alice)
-        .unban(lobby, carol)
+        .unban(lobby.clone(), carol)
         .get()?;
     join(&chain, carol, "lobby")?;
     assert_eq!(step(&mut copies, "a ban lifted"), 3);
 
     Wrapper::push_from(&chain, alice)
-        .handOver(lobby, bob)
+        .handOver(lobby.clone(), bob)
         .get()?;
     Wrapper::push_from(&chain, bob)
-        .setAdmins(lobby, vec![bob])
+        .setAdmins(lobby.clone(), vec![bob])
         .get()?;
-    Wrapper::push_from(&chain, alice).leaveRoom(lobby).get()?;
+    Wrapper::push_from(&chain, alice)
+        .leaveRoom(lobby.clone())
+        .get()?;
     assert_eq!(step(&mut copies, "handed over"), 4);
 
     // What is refused tells nothing and changes nothing.
     assert!(Wrapper::push_from(&chain, alice)
-        .closeRoom(lobby)
+        .closeRoom(lobby.clone())
         .get()
         .is_err());
     assert!(Wrapper::push_from(&chain, mallory)
-        .joinRoom(lobby)
+        .joinRoom(lobby.clone())
         .get()
         .is_err());
     assert!(Wrapper::push_from(&chain, carol)
-        .ban(lobby, alice)
+        .ban(lobby.clone(), alice)
         .get()
         .is_err());
     assert_eq!(step(&mut copies, "refusals"), 0);
@@ -4500,27 +5109,26 @@ fn the_registry_and_its_events_give_the_registry_again(chain: psibase::Chain) ->
     // A room with more rows than a closing removes: gone to every query at once, by one event.
     for n in 0..80u64 {
         Wrapper::push_from(&chain, bob)
-            .ban(
-                lobby,
-                AccountNumber::new(room_name("banned").value + ((n + 1) << 8)),
-            )
+            .ban(lobby.clone(), banned(n))
             .get()?;
     }
     assert_eq!(step(&mut copies, "80 bans"), 80);
-    Wrapper::push_from(&chain, bob).closeRoom(lobby).get()?;
+    Wrapper::push_from(&chain, bob)
+        .closeRoom(lobby.clone())
+        .get()?;
     assert!(!ban_rows(&chain, "lobby").is_empty(), "rows are left");
     assert_eq!(step(&mut copies, "a room closed"), 1);
     Wrapper::push_from(&chain, mallory)
-        .sweepRoom(lobby, 10)
+        .sweepRoom(lobby.clone(), 10)
         .get()?;
     assert_eq!(step(&mut copies, "a sweep"), 0);
     Wrapper::push_from(&chain, mallory)
-        .sweepRoom(lobby, MAX_ROOM_SWEEP)
+        .sweepRoom(lobby.clone(), MAX_ROOM_SWEEP)
         .get()?;
     create(&chain, carol, "lobby")?;
     assert_eq!(step(&mut copies, "the name used again"), 3);
 
-    assert_eq!(copies[0].rooms.len(), 3);
+    assert_eq!(copies[0].rooms.len(), 4);
     assert!(
         copies.iter().all(|copy| copy.rooms == copies[0].rooms
             && copy.members == copies[0].members

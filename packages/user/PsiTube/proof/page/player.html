@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <title>PsiTube proof</title>
+        <script type="importmap">
+            { "imports": { "hls.js": "/vendor/hls.mjs", "p2p-media-loader-hlsjs": "/vendor/p2p-hlsjs.mjs", "p2p-media-loader-core": "/vendor/p2p-core.mjs", "p2p-media-loader-core/hls": "/vendor/p2p-core.mjs" } }
+        </script>
+    </head>
+    <body>
+        <video id="video" muted playsinline width="640" height="360"></video>
+        <p id="cost"></p>
+        <script type="module" src="/player.mjs"></script>
+    </body>
+</html>

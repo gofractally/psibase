@@ -356,7 +356,11 @@ fn bytes_that_are_not_what_the_signed_operation_names_are_refused() {
     // as bob (a member's device that lies: nobody else could seal as him).
     let (me, him) = (account("alice"), account("bob"));
     let (mine, his) = (identity("alice"), identity("bob"));
-    let sealed: Sealed = wire::unpack(&honest.body).unwrap();
+    let Ok((chat_core::schema::ChatWire::Mail(sealed), None)) =
+        chat_core::schema::open(chat_core::schema::Carrier::Mailbox, &honest.body)
+    else {
+        panic!("mail travels in its envelope")
+    };
     let message = seal::open(&mine, me, 1, &sealed, &his.pinned(him, 1)).unwrap();
     let Body::Picture(GroupPicture { op, bytes }) = message.body.clone() else {
         panic!("a picture travels as Body::Picture")
@@ -371,8 +375,10 @@ fn bytes_that_are_not_what_the_signed_operation_names_are_refused() {
             }),
             ..message.clone()
         };
-        wire::pack(&seal::seal(&his, him, 1, &[mine.pinned(me, 1)], &forged, &[id; 64]).unwrap())
-            .unwrap()
+        chat_core::schema::pack(&chat_core::schema::ChatWire::Mail(
+            seal::seal(&his, him, 1, &[mine.pinned(me, 1)], &forged, &[id; 64]).unwrap(),
+        ))
+        .unwrap()
     };
     let mut other = real.clone();
     other[100] ^= 1;
@@ -431,7 +437,10 @@ fn somebody_who_is_not_a_member_cannot_change_it() {
         identity("alice").pinned(account("alice"), 1),
         identity("bob").pinned(account("bob"), 1),
     ];
-    let body = wire::pack(&seal::seal(&hers, her, 1, &pins, &forged, &[6; 64]).unwrap()).unwrap();
+    let body = chat_core::schema::pack(&chat_core::schema::ChatWire::Mail(
+        seal::seal(&hers, her, 1, &pins, &forged, &[6; 64]).unwrap(),
+    ))
+    .unwrap();
     world.chain(|chain| {
         chain
             .send(her, vec![account("alice"), account("bob")], body)

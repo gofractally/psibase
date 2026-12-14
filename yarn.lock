@@ -2297,6 +2297,17 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@psibase/host-stores@workspace:*, @psibase/host-stores@workspace:packages/local/XFiles/stores":
+  version: 0.0.0-use.local
+  resolution: "@psibase/host-stores@workspace:packages/local/XFiles/stores"
+  dependencies:
+    "@psibase/common-lib": "workspace:*"
+    "@types/node": "npm:^22.15.0"
+    typescript: "npm:^5.7.3"
+    vitest: "npm:2.1.9"
+  languageName: unknown
+  linkType: soft
+
 "@psibase/identity-ui@workspace:packages/user/Identity/ui":
   version: 0.0.0-use.local
   resolution: "@psibase/identity-ui@workspace:packages/user/Identity/ui"
@@ -2333,6 +2344,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@psibase/ipfs-ui@workspace:packages/user/Ipfs/ui"
   dependencies:
+    "@psibase/host-stores": "workspace:*"
     "@tanstack/react-query": "npm:^5.90.6"
     "@types/node": "npm:^22.15.0"
     "@types/react": "npm:^19.1.0"
@@ -2419,6 +2431,14 @@ __metadata:
     eslint: "npm:^9.15.0"
     typescript: "npm:^5.7.3"
     vite: "npm:^5.4.1"
+  languageName: unknown
+  linkType: soft
+
+"@psibase/psitube-ui@workspace:packages/user/PsiTube/ui":
+  version: 0.0.0-use.local
+  resolution: "@psibase/psitube-ui@workspace:packages/user/PsiTube/ui"
+  dependencies:
+    mp4box: "npm:2.6.0"
   languageName: unknown
   linkType: soft
 
@@ -10751,6 +10771,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"mp4box@npm:2.6.0":
+  version: 2.6.0
+  resolution: "mp4box@npm:2.6.0"
+  checksum: 10c0/1c0b1af57c4a7208c098ce70bcf5fa9a2e298ea471f60d4692214e5d62e3a8110c375c094912fe82af6ea1907c609c55558f1f9f55314d37f4898a4273038ec5
+  languageName: node
+  linkType: hard
+
 "mrmime@npm:^2.0.1":
   version: 2.0.1
   resolution: "mrmime@npm:2.0.1"
@@ -12370,6 +12397,8 @@ __metadata:
   dependenciesMeta:
     "@trivago/prettier-plugin-sort-imports@5.2.2":
       unplugged: true
+    mp4box@2.6.0:
+      built: false
     prettier-plugin-tailwindcss@0.5.14:
       unplugged: true
   languageName: unknown
