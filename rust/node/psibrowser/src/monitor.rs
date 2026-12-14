@@ -28,7 +28,9 @@ use std::time::Instant;
 
 /// `segment_meta::segment_flags`
 const READ_ONLY: u32 = 1;
-/// Kept in RAM by the store (`mlock`): it is not paged out.
+/// Pinned: where the store puts what is new and what the read cache found
+/// hot, while it has a pinned cache. (Locked in RAM, `mlock`, only in a
+/// store that is told to lock them: the node's is not.)
 const PINNED: u32 = 2;
 const ACTIVE: u32 = 4;
 const PENDING: u32 = 8;
@@ -505,7 +507,9 @@ fn ratio_text(value: Option<f32>) -> String {
 }
 
 /// How long promotions at `promoted_pinned` bytes a second take to write as
-/// much as is pinned.
+/// much as is pinned. Not how often the pinned set is rewritten: while there
+/// is a pinned cache every session allocates into pinned segments, so the
+/// set turns over at the rate of all that is allocated.
 fn rewritten_text(pinned_live: u64, promoted_pinned: f32) -> String {
     if promoted_pinned > 0.0 && pinned_live > 0 {
         match pinned_live as f32 / promoted_pinned / 60.0 {
@@ -653,7 +657,7 @@ fn figures(shown: &Said, read_counted: bool) -> [Vec<Figure>; 3] {
             ratio_text(lift(hot_share, live, pinned_live)),
             "0000.0",
         ),
-        ("Pinned set rewritten every", rewritten, "00000.0 min"),
+        ("Promotions refill pinned in", rewritten, "00000.0 min"),
     ];
     [fields.into(), through.into(), cache.into()]
 }
@@ -1063,7 +1067,7 @@ impl View {
             (PENDING_COLOUR, "Pending", said.segments_pending),
             (QUEUED_COLOUR, "Queued", said.segments_queued),
             (FREE_COLOUR, "Free", said.segments_free),
-            (PINNED_COLOUR, "Pinned in RAM", said.segments_pinned),
+            (PINNED_COLOUR, "Pinned", said.segments_pinned),
         ];
         let all: String = legend
             .iter()
@@ -1814,7 +1818,7 @@ mod tests {
                 ("Pinned", "25.0 % of live bytes"),
                 ("Lift", "3.0"),
                 // 64 MiB pinned, half a MiB a second into pinned segments
-                ("Pinned set rewritten every", "2.1 min"),
+                ("Promotions refill pinned in", "2.1 min"),
             ]
         );
         // Every value has the room it is given, in letters of one width for
@@ -1860,7 +1864,7 @@ mod tests {
             "Hot share",
             "Pinned",
             "Lift",
-            "Pinned set rewritten every",
+            "Promotions refill pinned in",
         ] {
             dash(label);
         }
@@ -1896,9 +1900,9 @@ mod tests {
         let written = "Store of Reclaimable Segments Compactor running, idle cannot grow \
             Sessions read write background Read by users not counted Written by users Allocated \
             Write amp Background Sync padding Hot share % of object reads Samples /s \
-            Pinned % of live bytes Lift Promoted Pinned set rewritten every min - > \
+            Pinned % of live bytes Lift Promoted Promotions refill pinned in min - > \
             Operations / s Synced / s Oldest reader behind emptied Active Read-only \
-            Compactable Pending Queued Free Pinned in RAM Reads / s by segment, most \
+            Compactable Pending Queued Free Pinned Reads / s by segment, most \
             Freed / s by segment, most B KiB MiB GiB TiB 0123456789.";
         for c in written
             .chars()

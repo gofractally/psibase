@@ -53,15 +53,17 @@ Usage: psibrowser [options] [-- <psinode options>]
                      policies over it)
   --engine-compact-mb <n>
                      An experiment's setting, not the node's: the freed
-                     space (MiB) at which the store's compactor takes a
-                     segment while this program runs. 32, the size of a
-                     segment, leaves it only the wholly freed ones, which
-                     is what a recording that is to judge compaction
+                     space (MiB, 0 to 32) at which the store's compactor
+                     takes a segment while this program runs. 32, the size
+                     of a segment, leaves it only the wholly freed ones,
+                     which is what a recording that is to judge compaction
                      policies needs
   --engine-read-cache-mb <n>
                      The same kind: the store's read cache on, with a
-                     pinned cache of this size (MiB, 32 a segment), while
-                     this program runs. The node runs with it off
+                     pinned cache of this size (MiB, a multiple of 32:
+                     whole segments), while this program runs. The node
+                     runs with it off. If the store does not take one of
+                     the two, this program stops and fails
   --headless         No window: the node only; prints where it serves
   --no-wait          Show the network's pages at once, not when the head
                      block is recent
@@ -147,6 +149,7 @@ fn parse(mut argv: impl Iterator<Item = String>) -> Result<Option<Args>, String>
             other => return Err(format!("unknown option {other}")),
         }
     }
+    engine.check()?;
     let data = match data {
         Some(data) => data,
         None => default_data_dir()?,
@@ -210,5 +213,9 @@ fn main() -> ExitCode {
     } else {
         shell::window(args.config, args.no_wait, args.record)
     };
+    if code == 0 && node::engine_settings_failed() {
+        // (said when it happened; the node was asked to stop for it)
+        return ExitCode::FAILURE;
+    }
     ExitCode::from(code)
 }

@@ -29,7 +29,7 @@
 //!
 //! Before the policies, the report says what the store was doing while it
 //! was recorded, from the engine's counters in the first frame and in the
-//! last (a recording of version 2): what users read and wrote, what the
+//! last (a recording of version 2 or later): what users read and wrote, what the
 //! sessions allocated and what part of that the background sessions and
 //! the syncs' padding were, and how well the read cache had parted what is
 //! read from what is not: the share of the reads of objects that found
@@ -48,8 +48,20 @@
 //! shorter-lived than it was. A recording made with the compactor taking
 //! only wholly freed segments (threshold = segment size) has no such
 //! lives; the report counts the lives that ended with data in them so that
-//! one can tell. The compactor is also taken to be instant and unlimited,
-//! and a sealed segment is taken to be full.
+//! one can tell. (The option that sets the threshold is put on a store
+//! that is already running: a pass the compactor had begun ends under the
+//! thresholds it began with, so the first seconds of such a recording can
+//! still have one.) The compactor is also taken to be instant and
+//! unlimited, and a sealed segment is taken to be full: what a session left
+//! unwritten of a segment it gave up is freed bytes in the recording, and
+//! dead bytes here, from the frame the segment is sealed in.
+//!
+//! With the read cache on, an object the cache moves is freed where it was
+//! and written where it goes: here that is a death and a new write like any
+//! other. What a policy is said to copy is still what a compactor would
+//! have copied; but what was "written" then includes what the cache wrote,
+//! and some of what looks like data dying is data moving. Compare policies
+//! on a recording made with the cache off first.
 
 #[path = "../trace.rs"]
 mod trace;
@@ -260,10 +272,21 @@ struct Recording {
     through: Option<Through>,
 }
 
+/// The most the segments' curves of one recording may take in memory: a
+/// value (four bytes) for every frame of every life. A day at four frames a
+/// second of a store of 3000 segments is this much; a damaged or made-up
+/// file can ask for any amount in a few megabytes, and is refused here.
+const MOST_CURVE_VALUES: usize = 1 << 30;
+
 fn read(path: &str) -> Result<Recording, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
-    let mut reader = Reader::new(std::io::BufReader::with_capacity(1 << 20, file))
-        .map_err(|e| format!("{path}: {e}"))?;
+    let input = std::io::BufReader::with_capacity(1 << 20, file);
+    read_within(path, input, MOST_CURVE_VALUES)
+}
+
+fn read_within(path: &str, input: impl std::io::Read, most: usize) -> Result<Recording, String> {
+    let mut reader = Reader::new(input).map_err(|e| format!("{path}: {e}"))?;
+    let mut values = 0usize;
     let segment_bytes = reader.header.segment_bytes as f64;
     let mut times_ms = Vec::new();
     let mut lives: Vec<Life> = Vec::new();
@@ -360,6 +383,13 @@ fn read(path: &str) -> Result<Recording, String> {
                 let last = *life.freed.last().expect("a life has a first value");
                 life.freed.push(last);
             }
+            values += 1;
+        }
+        if values > most {
+            return Err(format!(
+                "{path}: too much for this program: more than {most} values of segments' \
+                 curves by frame {frame} (cut the recording, or record a shorter time)"
+            ));
         }
     }
     // A life the recording ended in the middle of holds its last value.
@@ -425,8 +455,14 @@ struct Outcome {
     frames: usize,
 }
 
+/// The engine's footer of a segment (`sal::SEGMENT_FOOTER_SIZE`): never data
+/// and never freed, so the freed bytes of a wholly freed segment are its
+/// size less this.
+const FOOTER_BYTES: f64 = 64.0;
+
 fn simulate(recording: &Recording, policy: Policy, rates: Rates) -> Outcome {
-    let size = recording.segment_bytes;
+    // What a segment can hold: all of it but the footer.
+    let size = (recording.segment_bytes - FOOTER_BYTES).max(1.0);
     let live_of = |part: &Part, frame: usize| {
         part.share * (size - recording.lives[part.life].freed_at(frame, size)).max(0.0)
     };
@@ -485,8 +521,10 @@ fn simulate(recording: &Recording, policy: Policy, rates: Rates) -> Outcome {
             let Some(sealed_at) = segment.sealed_at else {
                 return true;
             };
+            // (wall clock times again: set back, a time is 0 s, not a panic
+            // or eighteen thousand billion seconds)
             let seconds = |from: usize| {
-                (recording.times_ms[frame] - recording.times_ms[from]) as f64 / 1000.0
+                recording.times_ms[frame].saturating_sub(recording.times_ms[from]) as f64 / 1000.0
             };
             let seen = Seen {
                 dead,
@@ -654,8 +692,9 @@ fn through_text(through: &Through, seconds: f64) -> String {
     let promoted = (moved(|io| io.promoted_bytes) - moved(|io| io.promoted_to_cold_bytes)).max(0.0);
     if promoted > 0.0 && through.pinned > 0.0 {
         out.push_str(&format!(
-            "  the pinned set is rewritten every {:.1} min (its live bytes over the rate of \
-             promotion into pinned segments)\n",
+            "  promotions would refill the pinned set in {:.1} min (its live bytes over the rate \
+             of promotion into pinned segments; while there is a pinned cache all that is \
+             allocated goes into pinned segments too)\n",
             through.pinned / (promoted / seconds.max(0.001)) / 60.0,
         ));
     }
@@ -686,8 +725,13 @@ fn report(recording: &Recording, policies: &[(String, Policy)], rates: Rates) ->
         sealed,
         mib((recording.bytes_written.1.saturating_sub(recording.bytes_written.0)) as f64),
     );
-    if let Some(through) = &recording.through {
-        out.push_str(&through_text(through, seconds));
+    match &recording.through {
+        Some(through) if seconds > 0.0 => out.push_str(&through_text(through, seconds)),
+        Some(_) => out.push_str(
+            "through the store while recorded: the last frame's time is not after the first's \
+             (the clock was set back): no rates\n",
+        ),
+        None => {}
     }
     if ended_live > 0 {
         out.push_str(&format!(
@@ -825,6 +869,16 @@ mod tests {
     /// freed bytes are `freed(segment, seconds)`; all are sealed from the
     /// second frame on.
     fn recording(frames: usize, segments: usize, freed: impl Fn(usize, f64) -> u32) -> Recording {
+        let times: Vec<u64> = (0..frames as u64).map(|frame| frame * 250).collect();
+        read_back(
+            &recorded(&times, segments, freed),
+            &format!("{frames}-{segments}"),
+        )
+    }
+
+    /// The same, as the file's bytes, with the frames at `times_ms` (a wall
+    /// clock's, which need not go forward).
+    fn recorded(times_ms: &[u64], segments: usize, freed: impl Fn(usize, f64) -> u32) -> Vec<u8> {
         let mut file = Vec::new();
         let mut writer = Writer::new(
             &mut file,
@@ -835,7 +889,7 @@ mod tests {
             },
         )
         .unwrap();
-        for frame in 0..frames {
+        for (frame, time_ms) in times_ms.iter().enumerate() {
             let now: Vec<Segment> = (0..segments)
                 .map(|s| Segment {
                     freed: freed(s, frame as f64 / 4.0).min(SIZE),
@@ -850,7 +904,7 @@ mod tests {
             writer
                 .frame(
                     Store {
-                        time_ms: frame as u64 * 250,
+                        time_ms: *time_ms,
                         bytes_written: frame as u64,
                         ..Default::default()
                     },
@@ -860,7 +914,7 @@ mod tests {
                 .unwrap();
         }
         drop(writer);
-        read_back(&file, &format!("{frames}-{segments}"))
+        file
     }
 
     /// Reads a recording, by way of a file of its own.
@@ -876,6 +930,74 @@ mod tests {
         fast_s: 5.0,
         slow_s: 60.0,
     };
+
+    #[test]
+    fn a_clock_that_was_set_back_is_no_time_passed() {
+        // A segment a quarter dead from the first second on, sealed in the
+        // second frame; at the fourth frame the wall clock is behind the
+        // second's, and stays an hour's worth of frames near there.
+        let mut times: Vec<u64> = vec![100_000, 100_250, 100_500];
+        times.extend((0..40u64).map(|frame| 1_000 + frame * 250));
+        let file = recorded(&times, 1, |_, s| if s < 0.5 { 0 } else { SIZE / 4 });
+        let r = read_back(&file, "clock-back");
+        // The quiet rule moves a segment a quarter dead only after its
+        // seconds of quiet: there were ten here, not 2^64 milliseconds.
+        let quiet = Policy::Quiet {
+            from: 0.5,
+            to: 0.05,
+            over_s: 3600.0,
+        };
+        let outcome = simulate(&r, quiet, RATES);
+        assert_eq!((outcome.moves, outcome.copied), (0, 0.0));
+        assert_eq!(outcome.held_end, 1);
+        // And where the last frame is not after the first, no rate is said.
+        let text = report(&r, &[("quiet".to_string(), quiet)], RATES);
+        assert!(text.contains("the clock was set back"), "{text}");
+        assert!(!text.contains("/s"), "{text}");
+        // (the same recording with a clock that goes forward says rates)
+        let times: Vec<u64> = (0..43u64).map(|frame| frame * 250).collect();
+        let forward = read_back(&recorded(&times, 1, |_, _| 0), "clock-forward");
+        assert!(report(&forward, &[], RATES).contains("KiB/s"));
+    }
+
+    #[test]
+    fn a_wholly_freed_segment_is_released_at_no_cost() {
+        // As the engine counts it: all of a segment but its footer. It stays
+        // sealed in the recording (the recorded compactor did not take it).
+        let wholly = SIZE - 64;
+        let r = recording(4 * 20, 2, |segment, s| match (segment, s < 5.0) {
+            (_, true) => 0,
+            (0, false) => wholly,
+            (_, false) => SIZE / 8,
+        });
+        // A rule that never moves anything holds the other one alone.
+        let never = Policy::Fixed { share: 2.0 };
+        let outcome = simulate(&r, never, RATES);
+        assert_eq!((outcome.moves, outcome.copied), (0, 0.0));
+        assert_eq!((outcome.held_peak, outcome.held_end), (2, 1));
+        // And a rule that would move it has nothing to copy for it.
+        let outcome = simulate(&r, Policy::Fixed { share: 0.5 }, RATES);
+        assert_eq!((outcome.moves, outcome.copied), (0, 0.0));
+        assert_eq!(outcome.held_end, 1);
+    }
+
+    #[test]
+    fn a_recording_too_long_to_hold_is_refused() {
+        // Three segments, eight frames: 24 values of their curves.
+        let times: Vec<u64> = (0..8u64).map(|frame| frame * 250).collect();
+        let file = recorded(&times, 3, |_, _| 0);
+        assert_eq!(
+            read_within("f", file.as_slice(), 24).unwrap().lives.len(),
+            3
+        );
+        let refused = read_within("f", file.as_slice(), 23)
+            .err()
+            .expect("refused");
+        assert!(
+            refused.contains("too much for this program") && refused.contains("frame 7"),
+            "{refused}"
+        );
+    }
 
     #[test]
     fn a_segment_that_is_emptying_is_left_to_empty() {
@@ -1091,7 +1213,7 @@ mod tests {
              took 75.0 %",
             // 27 MiB at the 2304 bytes a second that went into pinned
             // segments (of 3072 promoted).
-            "the pinned set is rewritten every 204.8 min",
+            "promotions would refill the pinned set in 204.8 min",
         ] {
             assert!(text.contains(part), "{part}\n{text}");
         }
