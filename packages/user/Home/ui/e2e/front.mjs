@@ -24,6 +24,7 @@
 // NODE_EXTRA_CA_CERTS for https. The chain must have sign-up open (the development provider).
 // Prints `ok` / `FAIL` a line a check and a count last; exits 1 if any failed. It changes nothing of the chain but
 // the account it makes.
+import { carryOn } from "../../../Supervisor/ui/e2e/signup-steps.mjs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -61,10 +62,10 @@ const hold = (ok, what, seen = "") => {
 
 const browser = await chromium.launch({ executablePath: exe, headless: true });
 const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-const page = await context.newPage();
-const cdp = await context.newCDPSession(page);
+let page = await context.newPage();
+let cdp = await context.newCDPSession(page);
 await cdp.send("WebAuthn.enable");
-await cdp.send("WebAuthn.addVirtualAuthenticator", {
+let { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
     options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, hasLargeBlob: true, automaticPresenceSimulation: true },
 });
 const visible = (loc) => loc.first().isVisible().catch(() => false);
@@ -75,37 +76,16 @@ const signUp = async (name) => {
     await page.locator('#welcome button[data-do="sign-in"]').click({ timeout: T });
     await page.waitForURL((u) => u.host === `supervisor.${root}`, { timeout: T });
     await sleep(800);
-    const end = Date.now() + 150000;
-    let started = false, how = false, named = false, kept = false, continued = 0;
-    for (;;) {
-        if (Date.now() > end) throw new Error(`the sign-up did not end; at ${page.url()}`);
-        const host = new URL(page.url()).host;
-        if (host === `home.${root}` && named) break;
-        const signup = host.startsWith("x-signup.");
-        const go = page.locator("button.si-btn", { hasText: `Continue as ${name}` });
-        if (host === `supervisor.${root}` && named && continued < 3 && (await visible(go))) {
-            await go.click().catch(() => {});
-            continued++;
-        } else if (!started && !signup && (await visible(page.locator("#view-welcome:not([hidden]) #start-providers button")))) {
-            await page.locator("#start-providers button >> nth=0").click();
-            started = true;
-            await sleep(800);
-        } else if (!how && signup && (await visible(page.locator("#providers button")))) {
-            await page.locator("#providers button >> nth=0").click();
-            how = true;
-            await sleep(800);
-        } else if (!named && signup && (await visible(page.locator("#form:not([hidden]) #create")))) {
-            if ((await page.inputValue("#handle")) !== name) await page.fill("#handle", name);
-            await page.waitForSelector("#create:not([disabled])", { timeout: T });
-            await page.locator("#create").click();
-            named = true;
-            await sleep(1200);
-        } else if (!kept && (await visible(page.locator("#fb-keep:not([hidden]) #fb-kept")))) {
-            await page.click("#fb-kept");
-            kept = true;
-        }
-        await sleep(300);
-    }
+    // The sign-in page's first screen: its way for somebody new. From there on as every walk goes (signup-steps.mjs
+    // `carryOn`; gofractally/psibase#2532): the sign-up service's page, the invite's own page, where the name is
+    // chosen, and the vault's window, where the passkey is made and which goes on to Home.
+    await page.locator("#view-welcome:not([hidden]) #start-providers button >> nth=0").click({ timeout: T });
+    const visitor = { context, page, cdp, authenticatorId, log: [], visited: [], hasPrf: true, handle: name };
+    await carryOn(visitor, name, { host: `home.${root}` });
+    // THE PERSON'S PAGE IS THE VAULT'S WINDOW FROM HERE (the passkey is on that window's device); the invite's page is closed.
+    await visitor.invitePage?.close().catch(() => {});
+    ({ page, cdp, authenticatorId } = visitor);
+    await page.bringToFront().catch(() => {});
     await sleep(1500);
 };
 
