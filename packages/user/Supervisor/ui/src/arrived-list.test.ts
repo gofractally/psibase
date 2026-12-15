@@ -14,16 +14,8 @@ const later = () => Math.floor(Date.now() / 1000) + 100;
 const proof = () => ({ key: "3036", exp: later(), sig: "00" });
 const device = () => JSON.parse(window.localStorage.getItem(DEVICE) ?? "null") as { accounts: { name: string }[]; apps: Record<string, string>; current: string } | null;
 
-/** The node: its chain id, and a guest's session for a guest login. */
-const node = (chain: string | undefined = THIS) =>
-    vi.stubGlobal(
-        "fetch",
-        vi.fn(async (url: string) =>
-            String(url).endsWith("/common/chainid")
-                ? { ok: chain !== undefined, json: async () => chain?.toUpperCase() }
-                : { ok: true, json: async () => ({ access_token: "token-of-the-guest", guest: "g", exp: later() }) },
-        ),
-    );
+/** The node: a guest's session for a guest login. */
+const node = () => vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ access_token: "token-of-the-guest", guest: "g", exp: later() }) })));
 
 /** What a sign-in page does of records that name another network, or none (sign-in/main.ts `forgetOtherNetwork`). */
 const forget = async () => {
@@ -75,37 +67,22 @@ describe("an account that arrived, taken up by the first sign-in page of a brows
         expect(first).not.toHaveBeenCalled();
     });
 
-    it("a page that forgets nothing marks a browser with no records and no network as this chain's (as the node says it, lower case)", async () => {
+    it("a page that forgets nothing (the switching page) records the arrival and judges no network", async () => {
         node();
         noteArrival({ app: "home", account: "bob", credentialId: "" });
         await settleArrivals("/guest-login");
-        expect(window.localStorage.getItem(NETWORK)).toBe(THIS);
+        expect(window.localStorage.getItem(NETWORK)).toBeNull();
         expect(device()?.current).toBe("bob");
     });
 });
 
 describe("the arriving frame, where its storage is the sign-in pages' own", () => {
-    it("marks a browser that kept neither accounts nor a network as this chain's: the first sign-in page keeps the account", async () => {
-        recordArrival({ app: "home", account: "bob", credentialId: "" }, undefined, THIS);
-        expect(window.localStorage.getItem(NETWORK)).toBe(THIS);
-        await forget();
-        expect(device()?.accounts.map((a) => a.name)).toEqual(["bob"]);
-    });
-
-    it("leaves a network that is named, and records with none, for the sign-in page to judge", () => {
-        window.localStorage.setItem(NETWORK, OTHER);
-        recordArrival({ app: "home", account: "bob", credentialId: "" }, undefined, THIS);
-        expect(window.localStorage.getItem(NETWORK)).toBe(OTHER);
-        window.localStorage.clear();
-        window.localStorage.setItem(DEVICE, JSON.stringify({ accounts: [{ name: "old" }] }));
-        recordArrival({ app: "home", account: "bob", credentialId: "" }, undefined, THIS);
+    it("records the account at once, with the guest's session, and says nothing of which network the records are about (the sign-in pages judge that)", () => {
+        recordArrival({ app: "home", account: "bob", credentialId: "cred" }, { token: "t", guest: "g", exp: later(), publicKey: "k" });
+        expect(device()?.apps).toEqual({ home: "bob" });
+        expect(JSON.parse(window.localStorage.getItem(SESSION)!).token).toBe("t");
         expect(window.localStorage.getItem(NETWORK)).toBeNull();
-    });
-
-    it("writes no network where the node did not say which", () => {
-        recordArrival({ app: "home", account: "bob", credentialId: "" }, undefined, undefined);
-        expect(window.localStorage.getItem(NETWORK)).toBeNull();
-        expect(device()?.current).toBe("bob");
+        expect(document.cookie).not.toContain("ARRIVED=e");
     });
 });
 

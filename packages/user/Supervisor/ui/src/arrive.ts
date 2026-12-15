@@ -35,7 +35,7 @@
 import { siblingUrl } from "@psibase/common-lib";
 
 import { ofThisNetwork, serviceFromOrigin } from "./host/origin";
-import { type GuestProof, networkId, noteArrival, recordArrival, redeem } from "./arrived-list";
+import { type GuestProof, noteArrival, recordArrival, redeem } from "./arrived-list";
 import { markSigned } from "./signed-mark";
 import { vaultRequest } from "./vault-client";
 
@@ -116,7 +116,7 @@ const finish = async (appOrigin: string, app: string): Promise<"done" | "nothing
             if (guest) window.localStorage.setItem("psibase.guest-session.v1", JSON.stringify({ ...guest, credentialId }));
         } else {
             // This frame's storage IS the sign-in pages': recorded at once, with the guest's session.
-            recordArrival({ app, account, credentialId }, guest, await networkId());
+            recordArrival({ app, account, credentialId }, guest);
         }
         markSigned(true);
         // (`keyless`.) The page is told `nothing`, and sends the visitor round by the sign-in page with a request of the
