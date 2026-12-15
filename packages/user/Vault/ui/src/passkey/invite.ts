@@ -50,7 +50,22 @@ export const readOutcome = (said: unknown): Outcome => {
     if (!said || typeof said !== "object") return { created: false, code: "refused" };
     const { created, code } = said as { created?: unknown; code?: unknown };
     if (created === true) return { created: true };
-    return { created: false, code: CODES.includes(code as FinaliseCode) ? (code as FinaliseCode) : "refused" };
+    if (CODES.includes(code as FinaliseCode)) return { created: false, code: code as FinaliseCode };
+    // (A refusal with no code: the chain's own words, if the opener kept them. Text, bounded here too.)
+    const detail = plainDetail((said as { detail?: unknown }).detail);
+    return { created: false, code: "refused", ...(detail ? { detail } : {}) };
+};
+
+/** The most of the chain's words that is shown. */
+export const MAX_DETAIL = 500;
+
+/** What the opener says the chain said, as one line of plain text of at most `MAX_DETAIL` characters; nothing if it is not text. */
+export const plainDetail = (said: unknown): string | undefined => {
+    if (typeof said !== "string") return undefined;
+    // eslint-disable-next-line no-control-regex
+    const text = said.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]+/g, " ").replace(/\s+/g, " ").trim();
+    if (!text) return undefined;
+    return text.length > MAX_DETAIL ? `${text.slice(0, MAX_DETAIL - 1)}…` : text;
 };
 
 export type ClaimAction = { method: string; rawData: string };

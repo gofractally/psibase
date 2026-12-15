@@ -4539,7 +4539,13 @@ fn waiting_now() -> Vec<(u32, String, String, bool)> {
 /// transaction's actions (method, packed arguments) with its request at
 /// the host; `None` where no transaction was made.
 fn accept_all(request: u64, token: u32) -> (Vec<Envelope>, Option<(u64, Vec<(String, Vec<u8>)>)>) {
-    broker::request(plugin, VIEW, request, "accept_all", psio::to_pssz(&(token,)));
+    broker::request(
+        plugin,
+        VIEW,
+        request,
+        "accept_all",
+        psio::to_pssz(&(token,)),
+    );
     let out = sent();
     let submit = out.iter().find(|e| e.method == "submit").map(|submit| {
         let actions = psio::from_pssz::<args::submit>(&submit.body)
@@ -4770,14 +4776,21 @@ fn accept_all_takes_the_first_sixteen_and_says_how_many_wait() {
         form.title,
         "Accept the first 16 of 18 transfers: 16.0000 PSI"
     );
-    assert!(form.caution.starts_with("2 more stay listed"), "{}", form.caution);
+    assert!(
+        form.caution.starts_with("2 more stay listed"),
+        "{}",
+        form.caution
+    );
     let (_, submit) = accept_all(64, 0);
     let (submit, actions) = submit.unwrap();
     assert_eq!(api::ACCEPT_ALL_MOST, 16);
     assert_eq!(
         actions,
         (0..16u128)
-            .map(|i| ("transfer".to_string(), accepting(1, "bob", 0x100 + i, 10_000)))
+            .map(|i| (
+                "transfer".to_string(),
+                accepting(1, "bob", 0x100 + i, 10_000)
+            ))
             .collect::<Vec<_>>()
     );
     applied(submit);
@@ -4851,6 +4864,9 @@ fn accept_all_takes_no_frozen_row_and_none_it_cannot_read() {
         ["a1", "a4"]
     );
     assert_eq!((taken.eligible, taken.sums.len()), (2, 1));
-    assert_eq!(ticket::claimable_words(&taken), format!("2 transfers: {}", taken.sums[0]));
+    assert_eq!(
+        ticket::claimable_words(&taken),
+        format!("2 transfers: {}", taken.sums[0])
+    );
     assert!(taken.sums[0].starts_with("1.5000"), "{}", taken.sums[0]);
 }
