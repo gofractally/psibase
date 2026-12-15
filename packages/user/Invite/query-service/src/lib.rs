@@ -809,8 +809,26 @@ mod service {
         HttpHeader::new(name, value)
     }
 
+    /// The invite service's own origin AS THIS REQUEST REACHED IT: the scheme
+    /// of the connection (TLS or not; or what a proxy says of its client),
+    /// the service's host and the port. It is `http-server`'s answer, the
+    /// one every redirect of the node is built from, and not a guess from
+    /// the host's name: the addresses the page gives of itself (`og:url`,
+    /// `og:image`, `twitter:image`) are fetched next by whoever read them.
+    fn origin_of(request: &HttpRequest, socket: Option<i32>) -> String {
+        http_server::Wrapper::call()
+            .getSiblingUrl(request.clone(), socket, invite::SERVICE, false)
+            .to_string_lossy()
+            .trim_end_matches('/')
+            .to_string()
+    }
+
     /// An invite's own address: its document and its picture.
-    fn serve_invite(request: &HttpRequest, user: Option<AccountNumber>) -> Option<HttpReply> {
+    fn serve_invite(
+        request: &HttpRequest,
+        socket: Option<i32>,
+        user: Option<AccountNumber>,
+    ) -> Option<HttpReply> {
         if request.method != "GET" && request.method != "HEAD" {
             return None;
         }
@@ -822,7 +840,9 @@ mod service {
                 Some(HttpReply {
                     status: 200,
                     contentType: "text/html".into(),
-                    body: crate::page::html(&shown, &host).into_bytes().into(),
+                    body: crate::page::html(&shown, &origin_of(request, socket))
+                        .into_bytes()
+                        .into(),
                     headers: vec![
                         header("Content-Security-Policy", &crate::page::policy(&host)),
                         // What it says changes when the invite is used: asked for anew each time.
@@ -900,7 +920,7 @@ mod service {
                 root.to_string_lossy()
             ))
         });
-        serve_pql(&request, &Query { user }).or_else(|| serve_invite(&request, user))
+        serve_pql(&request, &Query { user }).or_else(|| serve_invite(&request, socket, user))
     }
 }
 

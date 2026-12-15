@@ -174,8 +174,11 @@ namespace UserService
                // With who is signed in: one of its queries (`consumed`) is
                // answered to the inviter alone, and so is which account an
                // invite made, wherever it is said.
+               // And with the socket: the invite's page gives its own
+               // addresses in the scheme of the connection it was asked on,
+               // which `http-server` says of a socket.
                return Actor<ServerInterface>{service, pqlService}.serveSys(std::move(request),
-                                                                           std::nullopt, user);
+                                                                           socket, user);
             }
 
             if (auto result = serveSimpleUI<Invite, false>(request))
