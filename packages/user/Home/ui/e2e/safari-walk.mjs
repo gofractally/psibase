@@ -610,11 +610,12 @@ const walk = async (view) => {
             let continued = 0;
             while (!(await atHomeAs(page, A))) {
                 if (Date.now() > end) throw new Error(`the sign-in did not end in Home as ${A} (did: ${did.join(", ") || "nothing"}); the node refused: ${refused.join("; ") || "nothing"}`);
-                const go = page.locator("button.si-btn", { hasText: `Continue as ${A}` });
+                // (The account signed out of Home: it is still listed, and its row is "Log in as", the passkey's.)
+                const go = page.locator("button.si-btn", { hasText: `Log in as ${A}` });
                 if (continued < 2 && (await go.isVisible().catch(() => false))) {
                     await press(go).catch(() => {});
                     continued++;
-                    did.push(`pressed "Continue as ${A}"`);
+                    did.push(`pressed "Log in as ${A}"`);
                     await page.waitForTimeout(600);
                 } else if (!typed && (await visible(page, "#view-welcome:not([hidden]) #start-name"))) {
                     await page.fill("#start-name", A);
@@ -629,13 +630,13 @@ const walk = async (view) => {
                 await page.waitForTimeout(300);
             }
             const asks = device.asked.slice(before);
-            // (Whether the passkey is asked again is the vault's to say: where this browser's vault still holds the
-            // account's key, the person only says who they continue as. Which of the two happened is reported.)
+            // (Home's "Sign out" made the vault forget the account's key in this browser: the passkey is what gets back in.)
+            check(asks.some((a) => a.op === "get" && a.ok), `signed in again as ${A} and the passkey was not presented (did: ${did.join(", ")})`);
             check(asks.every((a) => new URL(a.top).host === `vault.${root}` && new URL(a.origin).host === `vault.${root}`), `the passkey was asked for at ${asks.map((a) => `${a.origin} under ${a.top}`).join(", ")}`);
             check(refused.length === 0, `the node refused: ${refused.join("; ")}`);
             await page.waitForTimeout(3000);
             check(!/cannot act as/i.test(await text(page)), "Home says this browser cannot act as them");
-            return `${keptSaid}; ${did.join(", ")}; ${asks.some((a) => a.op === "get" && a.ok) ? "the passkey was presented at the vault's page" : "the vault still held the key: no passkey was asked"}`;
+            return `${keptSaid}; ${did.join(", ")}; the passkey was presented at the vault's page`;
         });
 
         await step(`from that new session the wallet is ${A}'s again, and a second Send is taken`, async () => {

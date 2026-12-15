@@ -89,7 +89,7 @@ const writeOut = (accounts: string[]) => {
 
 /** For the frame under the dock's page: `account` signed out of the dock. */
 export const noteSignedOut = (account: string): void => {
-    if (!APP.test(account)) return;
+    // (`namesIn` keeps only names: anything else given here is not written.)
     writeOut(namesIn([...readOut().filter((each) => each !== account), account].join(".")));
 };
 
