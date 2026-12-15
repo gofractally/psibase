@@ -21,6 +21,12 @@
 //   STALL_LAST_PUSH=1  the answer to the boot's last transaction never
 //                  reaches the page (the node takes the transaction): the
 //                  page has to come to the boot's end all the same
+//   DELAY_MS       every request of the admin's browser to the node is held
+//                  this long before it is sent: a browser far from the node
+//   DROP_WATCH=1   while the boot runs, one of the page's questions "who am I
+//                  to this node" gets no answer, and one of its readings of
+//                  the vault is answered 503, as from a node too busy to
+//                  answer: the boot has to go on to its end all the same
 //   SIGNUP_GIFT    the gift to each new account, typed at the Sign-up settings
 //                  before they are saved (default: what the page has)
 //   SIGNUP_FUNDS   the amount "To hand out", typed before "Open sign-up"
@@ -644,8 +650,13 @@ export const partOne = async (options = {}) => {
             return route.fulfill({ status: 204, body: "" });
         },
     );
+    // (A browser far from the node: DELAY_MS. The handler before it, above, still sees its requests.)
+    const delay = Number(options.delayMs ?? 0);
+    if (delay > 0) await W.context.route("**/*", async (route) => (await new Promise((sent) => setTimeout(sent, delay)), route.fallback().catch(() => undefined)));
     W.page = await W.context.newPage();
     W.page.setDefaultTimeout(T);
+    // (Where the page went, for `keepWhatThePageShowed`: its addresses are in the fragment.)
+    W.page.on("framenavigated", (frame) => frame === W.page.mainFrame() && W.seen?.console.push(`${new Date().toISOString().slice(11, 23)} [went to] ${frame.url()}`));
     // (For `keepWhatThePageShowed`.)
     W.seen = { console: [], requests: [] };
     const at = () => new Date().toISOString().slice(11, 23);
@@ -708,6 +719,24 @@ export const partOne = async (options = {}) => {
         // transaction and the page is never given its answer, as on a connection that went quiet. The boot is whole
         // on the node, and the page has to come to its end all the same.
         // (The fault: the page waiting for ever on a boot the node finished, with no screen and nothing to press.)
+        // ONE OF THE PAGE'S OWN QUESTIONS IS NOT ANSWERED WHILE THE BOOT RUNS (asked for with DROP_WATCH=1). The admin
+        // pages ask the node every few seconds who the visitor is and whether the vault is open. From the boot's
+        // second transaction on, one such question is cut off; from its fourth, one reading of the vault is
+        // answered 503. The boot's transactions exist only in this page.
+        // (The fault: the pages taken away for one unanswered question, and the boot's transactions with them:
+        // a chain left part-way that has to be started over, or a boot whose end nobody is told.)
+        const dropped = { pushes: 0, state: 0, vault: 0 };
+        if (options.dropWatch) {
+            W.page.on("request", (r) => r.method() === "POST" && new URL(r.url()).pathname.endsWith("/push_transaction") && (dropped.pushes += 1));
+            await W.context.route(
+                (url) => url.pathname === "/admin-login/state",
+                (route) => (dropped.pushes >= 2 && dropped.state === 0 ? ((dropped.state = 1), route.abort("connectionreset")) : route.fallback()),
+            );
+            await W.context.route(
+                (url) => url.pathname === "/vault",
+                (route) => (dropped.pushes >= 4 && dropped.vault === 0 && route.request().method() === "GET" ? ((dropped.vault = 1), route.fulfill({ status: 503, body: "busy" })) : route.fallback()),
+            );
+        }
         if (options.stallLastPush)
             await W.page.evaluate(() => {
                 const real = window.fetch;
@@ -728,6 +757,10 @@ export const partOne = async (options = {}) => {
         // (The fault: a key for the account made in the page, shown to be saved, and typed back.)
         // (The boot's end, or a failure with "Try again". A step that is only late says so and goes on waiting: that is not an end.)
         await W.page.waitForSelector('[data-testid="boot-installed"], :text("Private Key"), :text("Secure your block producer account"), [data-testid="boot-failure"] button:has-text("Try again")', { timeout: options.createWait ?? 15 * 60 * 1000 });
+        if (options.dropWatch) {
+            expect(dropped.state === 1 && dropped.vault === 1, `the walk did not cut off the page's questions: ${JSON.stringify(dropped)}`);
+            console.log(`     one question of who the visitor is was cut off and one reading of the vault answered 503, during the boot's ${dropped.pushes} transactions`);
+        }
         if (options.stallLastPush) {
             const stalled = await W.page.evaluate(() => window.__stalled);
             expect(stalled, "the walk did not hold back the answer to the boot's last transaction: the node never said the boot was finished after a push");
@@ -738,15 +771,26 @@ export const partOne = async (options = {}) => {
         // (The fault: a second touch asked for by the boot.)
         same(touches(), { create: 1, get: 0 }, "touches of the passkey after the boot");
     });
-    await step("the node says the boot ran to its end, and the page loaded again is the admin pages, not Create", async () => {
+    await step("the node says the boot ran to its end; the page loaded again shows the boot's end until the admin leaves it, and then the admin pages, not Create", async () => {
         // (The faults: a page that knows the boot's end only from its own memory, so that a reload cannot tell a whole
         // chain from one left part-way; a node that says a whole chain is part-way.)
         const boot = await pageGet("/boot");
         same([boot.status, boot.status === 200 ? JSON.parse(boot.text) : boot.text.slice(0, 80)], [200, { chain: true, finished: true, left: 0 }], "GET /boot");
+        // THE ADMIN WHO PRESSED CREATE IS TOLD, even by a page that was loaded again before they left the end screen.
+        // (The fault: the dashboard with nothing said, for somebody whose page was drawn again while the boot ended.)
+        const told = (await W.page.locator('[data-testid="boot-installed"]').innerText()).replace(/\s+/g, " ");
         await W.page.reload();
+        await W.page.waitForSelector('[data-testid="boot-installed"]', { timeout: T });
+        same((await W.page.locator('[data-testid="boot-installed"]').innerText()).replace(/\s+/g, " "), told, "the boot's end, on the page loaded again");
+        await W.page.click('button:has-text("Admin Dashboard")');
         await adminPages();
         same(await W.page.locator('[data-testid="boot-unfinished"]').count(), 0, "the notice of an unfinished boot, on a chain that is whole");
-        expect(!W.page.url().includes("#/setup"), `the page loaded again is at ${W.page.url()}`);
+        // Having left it, Create's address is the admin pages': the boot's end is not shown twice, and Create never.
+        await W.page.goto(adminUrl("#/setup/create"));
+        await W.page.reload();
+        await adminPages();
+        expect(!W.page.url().includes("#/setup"), `Create's address, loaded on a chain, is at ${W.page.url()}`);
+        same(await W.page.locator('[data-testid="boot-installed"]').count(), 0, "the boot's end, shown again after the admin left it");
     });
 
     await step("a chain booted from the page asks visitors to sign in: somebody signed in to nothing is refused at an app's address", async () => {
@@ -1240,7 +1284,7 @@ const main = async () => {
     const keep = process.env.KEEP_RUNNING === "1";
     let handoff;
     try {
-        handoff = await partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: process.env.PACKAGE_SET ?? "prod", openSignup: process.env.OPEN_SIGNUP === "1", stallLastPush: process.env.STALL_LAST_PUSH === "1", createWait: process.env.STALL_LAST_PUSH === "1" ? 6 * 60 * 1000 : undefined, node: process.env.PSINODE_BIN || undefined, extraArgs: (process.env.PSINODE_ARGS ?? "").split(" ").filter(Boolean) });
+        handoff = await partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: process.env.PACKAGE_SET ?? "prod", openSignup: process.env.OPEN_SIGNUP === "1", stallLastPush: process.env.STALL_LAST_PUSH === "1", delayMs: process.env.DELAY_MS, dropWatch: process.env.DROP_WATCH === "1", createWait: process.env.STALL_LAST_PUSH === "1" || process.env.DROP_WATCH === "1" ? 6 * 60 * 1000 : undefined, node: process.env.PSINODE_BIN || undefined, extraArgs: (process.env.PSINODE_ARGS ?? "").split(" ").filter(Boolean) });
         console.log(JSON.stringify(handoff, null, 2));
         if (keep) {
             const file = `${W.chainDir}.handoff.json`;
