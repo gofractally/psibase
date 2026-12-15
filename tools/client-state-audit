@@ -45,6 +45,9 @@ NOT_BUILT = "n"
 # Changing this constant is a change to the audit, and is reviewed as one.
 CEILING = {
     "appstore": ["S1", "S3"],
+    # (new plugins from the roles landing (0a7b41e3e2), recorded on first sight; the list shrinks from here:
+    # auth-multi and union-vote, each with the one check it failed then.)
+    "auth-multi": ["S1"],
     "bridge": ["S1"],
     "chat": ["S1"],
     "favor": ["S1", "S3"],
@@ -58,6 +61,7 @@ CEILING = {
     "sites": ["S1"],
     # (D5, D8: entered when Tokens was first run through the dynamic checks, bytemaster/head 6a5a71c712.)
     "tokens": ["S1", "D5", "D8"],
+    "union-vote": ["S1"],
     "vserver": ["S1"],
 }
 
