@@ -42,7 +42,7 @@
 // nothing and shows nothing; what it keeps, it keeps in this origin's
 // storage, which no app's script reads.
 import * as store from "../store";
-import { isAppName, keysFor, putFor, take } from "../transit";
+import { isAppName, keysFor, leaveOtk, take } from "../transit";
 import { decodeGrant } from "./grant";
 import { epochs } from "./epoch";
 import { dropPending, newRequest, pendingRequest } from "./request";
@@ -93,8 +93,8 @@ const begin = async (app: string): Promise<object> => {
         // (A hint, said as it is seen: the vault's own page decides nothing on it that it could not undo.)
         const shared = await store.seesOwnPage();
         const request = await newRequest(shared, shared ? [] : await heldHere(app).catch(() => []));
-        // (Not waited for: the request goes in the address as well.)
-        void putFor("otk", app, request);
+        // (Waited for, a moment at most: the page above leaves as soon as it is answered. transit.ts `leaveOtk`.)
+        await leaveOtk(app, request);
         return { type: "enter/begun", request };
     } catch {
         return { type: "enter/failed", reason: "storage" };

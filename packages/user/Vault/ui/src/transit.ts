@@ -155,6 +155,16 @@ export const waitingOtk = async (app: string): Promise<{ request: string | undef
 };
 
 /**
+ * Leaves the request of the vault's frame for `app` (`otk`) and WAITS until the node has it, at most `ms`. The page
+ * above goes on to another host as soon as the frame answers it, and a browser drops a request of a frame that is
+ * still on its way then. Where the visitor goes on to make an account (the node's sign-up service: nothing carries
+ * the request in an address) the vault's page then found no request and made the app's pages no keys. Whether the
+ * node has it.
+ */
+export const leaveOtk = (app: string, request: string, ms = 1500): Promise<boolean> =>
+    Promise.race([putFor("otk", app, request), new Promise<boolean>((over) => setTimeout(() => over(false), ms))]);
+
+/**
  * The sealed keys left for `app`, for the vault's frame under its pages: asked for only where that frame `holdsKey`,
  * the one-time key of a request it made. They are sealed to that key and are left only for a request, so a frame
  * that made none has nothing to take and could open nothing.
