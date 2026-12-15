@@ -32,6 +32,7 @@ import {
     type View,
 } from "./context";
 import { clearHostState } from "../host/storage-keys";
+import { type HandoverRequest, NOT_FROM_ADMIN, REQUEST as HANDOVER_REQUEST, forgetRequest, isPending, keepRequest, mentionsHandover, readHandoverRequest } from "./handover-request";
 import { ACCOUNT_NAME, readDestination, resolveAppOrigin, siblingOrigin } from "./destination";
 import { enterParams, enteringAgain, fromEnteringPage, lastStep, vaultPageAddress, viaEnteringPage } from "./enter";
 import { clearFast } from "./fast-switch";
@@ -101,6 +102,24 @@ const rootName = root.replace(/:\d+$/, "");
 
 // The app and path come from the URL, and are checked (destination.ts).
 const query = new URLSearchParams(window.location.search);
+
+// A REQUEST FROM THE NODE'S ADMIN PAGE for this passkey's public keys for an account (handover-request.ts):
+// `handover`, `return`, `state`. It is read once, here, and taken out of the address at once, so that a reload, a
+// copied link and whatever this page does next (a provider's sign-in also comes back with a `state`) never see it.
+// One that is not whole and exactly as that file says is dropped the same way, and the page is its ordinary self.
+//
+// What a request that is taken leads to is in `start`: the Recover step (account.ts) for that account, which the
+// node must first say its admin page asked for. A request that is not taken is said in one line on the page's
+// ordinary first screen.
+let handoverArrived: { request?: HandoverRequest } | undefined;
+if (mentionsHandover(query)) {
+    const request = window.top === window ? readHandoverRequest(query, window.location.protocol, rootHost()) : undefined;
+    for (const name of Object.values(HANDOVER_REQUEST)) query.delete(name);
+    const rest = query.toString();
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${rest ? `?${rest}` : ""}`);
+    forgetRequest(window.sessionStorage);
+    handoverArrived = { ...(request ? { request } : {}) };
+}
 
 const destination = readDestination(query);
 
@@ -1773,6 +1792,24 @@ const start = async () => {
             for (const name of ["account", "convert"]) query.delete(name);
             window.history.replaceState(window.history.state, "", `${window.location.pathname}?${query}`);
         }
+    }
+    // THE NODE'S ADMIN PAGE SENT THE VISITOR HERE for this passkey's keys for an account (handover-request.ts). It
+    // is taken only if the node says so, asked on the admin page's host of this network. Then it is the Recover step
+    // for that account: reached with the passkey this browser has, or, where it has none, with one made now (as
+    // "Recover it" does). The step offers the keys only for an account no key controls, and asks the node again.
+    // Not taken: the first screen, and one line.
+    if (handoverArrived) {
+        const request = handoverArrived.request;
+        handoverArrived = undefined;
+        if (!request || !(await isPending(request, rootHost(), (url, init) => fetch(url, init)))) {
+            renderWelcome();
+            setNotice(NOT_FROM_ADMIN);
+            return;
+        }
+        keepRequest(window.sessionStorage, request, Date.now());
+        if (session) go("account", { intent: "recover", account: request.account });
+        else await takeOverWith(request.account, "recover");
+        return;
     }
     if (back?.resume.kind === "signup") {
         // The sign-up it was for is gone (its session ran out).
