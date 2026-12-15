@@ -10,6 +10,7 @@
 #include <services/system/commonErrors.hpp>
 #include <services/user/Events.hpp>
 #include <services/user/Invite.hpp>
+#include <services/user/NameMarket.hpp>
 #include <services/user/Nft.hpp>
 #include <services/user/REvents.hpp>
 #include <services/user/Tokens.hpp>
@@ -434,6 +435,34 @@ namespace
       self.emit().history().updated(inviteId, sender, InviteEventType::created);
       return inviteId;
    }
+
+   // A name that is not free is bought at the name market (`namemarket`,
+   // packages/user/NameMarket) out of the invite's gift, and the gift is less
+   // by its price. Nothing happens here on a chain without the market, for a
+   // free name, or for a name the market does not sell: `accounts` refuses a
+   // name that is neither free nor bought, in its own words.
+   void buyName(const InviteRecord& invite, optional<GiftRecord>& gift, const string& name)
+   {
+      if (!to<Accounts>().exists(NameMarket::service))
+         return;
+      auto quote = to<NameMarket>().quote(name);
+      if (quote.free || !quote.forSale)
+         return;
+      check(gift.has_value() && gift->state == GiftState::open, nameNeedsGift.data());
+      check(gift->token == quote.token, nameGiftToken.data());
+      check(gift->gift.value >= quote.price, nameGiftTooSmall.data());
+      // The market takes the price from what its buyer paid in to it. This
+      // service is the buyer: it pays in the price out of what the invite
+      // holds and buys for at most that. The quote and the purchase are in
+      // one transaction with nothing between them, so the price taken is the
+      // price quoted; anything else is refused, which undoes the payment.
+      auto price = Quantity{quote.price};
+      moveFunds(gift->token, heldFor(invite.inviter, invite.id),
+                TokensAddress::held(NameMarket::service, Invite::service, NameMarket::payment),
+                price, "");
+      check(to<NameMarket>().buy(name, price) == price, namePriceMismatch.data());
+      gift->gift = Quantity{gift->gift.value - quote.price};
+   }
 }  // namespace
 
 void Invite::createAccount(AccountNumber newAccount, Spki newAccountKey)
@@ -472,6 +501,11 @@ void Invite::redeem(AccountNumber newAccount, optional<string> spelling,
    auto credential_key = to<Credentials>().getFingerprint(cid);
    check(credential_key != keyFingerprint(owner.key) && credential_key != keyFingerprint(active.key),
          needUniquePubkey.data());
+   auto giftTable = Tables().open<GiftTable>();
+   auto gift      = giftTable.get(invite->id);
+   // What is left of the gift after a name that is sold is handed on below.
+   buyName(*invite, gift, spelling ? *spelling : newAccount.str());
+
    // `auth-sig` refuses a name that exists: the account below is new, made here.
    // Its recovery partner is the account that made the invite: this service's
    // own record of it, and nothing whoever holds the invite's key sends could
@@ -486,8 +520,6 @@ void Invite::redeem(AccountNumber newAccount, optional<string> spelling,
    // that made the invite, so it exists and is never `vserver` itself.
    to<VirtualServer>().set_inviter(newAccount, invite->inviter);
 
-   auto giftTable = Tables().open<GiftTable>();
-   auto gift      = giftTable.get(invite->id);
    if (gift.has_value() && gift->state == GiftState::open)
    {
       auto held = heldFor(invite->inviter, invite->id);

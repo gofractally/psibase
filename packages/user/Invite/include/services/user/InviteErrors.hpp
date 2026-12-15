@@ -38,5 +38,13 @@ namespace UserService
           "The favor service is not installed: a gift invite's favor is recorded there";
       constexpr std::string_view notExpired = "The invite has not expired: only its inviter can delete it";
       constexpr std::string_view notGiftInvite = "Not a gift invite";
+      constexpr std::string_view nameNeedsGift =
+          "This name is sold at the name market and this invite carries no gift to buy it with";
+      constexpr std::string_view nameGiftToken =
+          "This name is sold at the name market for another token than this invite's gift";
+      constexpr std::string_view nameGiftTooSmall =
+          "This name is sold at the name market and this invite's gift does not cover its price";
+      constexpr std::string_view namePriceMismatch =
+          "The name market took another amount than the price it quoted";
    }  // namespace Errors
 }  // namespace UserService

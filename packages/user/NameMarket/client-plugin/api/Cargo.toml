@@ -1,0 +1,11 @@
+[package]
+name = "namemarket-client-api"
+description = "The interface of the name market's client plugin: what a name costs, and buying it as an account"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }

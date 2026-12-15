@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="Name Market">
+<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a77bf0"/><stop offset="1" stop-color="#6a35c4"/></linearGradient></defs>
+<rect width="120" height="120" fill="url(#g)"/>
+<circle cx="56" cy="60" r="13" fill="none" stroke="#fff" stroke-width="9"/>
+<path d="M69 47v19a9 9 0 0 0 18 0v-6a31 31 0 1 0 -13 25" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

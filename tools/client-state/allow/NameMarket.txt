@@ -1,0 +1,7 @@
+# NameMarket: members that are real text. An account's SPELLING: a name whose number is a hash of it cannot
+# be read back from the number (rust/psibase/src/account_number.rs, `AccountName`), so the name is given, and
+# recorded, as it is written.
+namemarket action buy name
+namemarket action buyAccount name
+namemarket action quote name
+namemarket event bought name

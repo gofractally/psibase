@@ -1,0 +1,9 @@
+{
+  "name": "psibase-namemarket-ui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

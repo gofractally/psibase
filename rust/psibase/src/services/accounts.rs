@@ -2,7 +2,34 @@
 
 use crate::AccountNumber;
 
-pub const MIN_ALLOWED_ACCOUNT_LENGTH: u8 = 8;
+/// The fewest characters of a name anybody may register without buying it.
+pub const MIN_ALLOWED_ACCOUNT_LENGTH: u8 = 4;
+
+/// The prefix of the names kept for infrastructure providers: neither free
+/// nor for sale.
+pub const RESERVED_PREFIX: &str = "x-";
+
+/// Whether `name` (a primary account's spelling) may be registered by
+/// anybody without buying it: at least `MIN_ALLOWED_ACCOUNT_LENGTH`
+/// characters with at least one digit among them, and not a reserved
+/// name. Every other name is sold at the name market (`namemarket`).
+///
+/// The one statement of the rule: the accounts service refuses by it, the
+/// name market sells by it, and a page asks the market (`quote`).
+pub fn is_free_account_name(name: &str) -> bool {
+    crate::is_account_name(name)
+        && !name.starts_with(RESERVED_PREFIX)
+        && name.len() >= MIN_ALLOWED_ACCOUNT_LENGTH as usize
+        && name.bytes().any(|c| c.is_ascii_digit())
+}
+
+/// Whether `name` is sold at the name market: a name that is not free and
+/// not reserved.
+pub fn is_premium_account_name(name: &str) -> bool {
+    crate::is_account_name(name)
+        && !name.starts_with(RESERVED_PREFIX)
+        && !is_free_account_name(name)
+}
 // TODO: tables
 #[derive(
     Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde,
@@ -135,6 +162,39 @@ mod service {
 
     #[event(history)]
     fn unfroze(account: AccountNumber, memo: Option<String>) {}
+}
+
+#[test]
+fn free_names_have_four_characters_and_a_digit() {
+    for free in [
+        "abc1",
+        "1abc",
+        "alice1",
+        "a-b-1",
+        "0000",
+        "abcdefghijklmnopqrstuvw1",
+    ] {
+        assert!(is_free_account_name(free), "{free}");
+        assert!(!is_premium_account_name(free), "{free}");
+    }
+    for premium in [
+        "a",
+        "ab1",
+        "alice",
+        "abcdefgh",
+        "a-b-c-d",
+        "abcdefghijklmnopqrstuvwx",
+    ] {
+        assert!(!is_free_account_name(premium), "{premium}");
+        assert!(is_premium_account_name(premium), "{premium}");
+    }
+    // Neither: reserved names, and text that is no account name.
+    for neither in [
+        "x-admin", "x-1234", "", "Alice1", "a--b1", "-abc1", "abc1+1",
+    ] {
+        assert!(!is_free_account_name(neither), "{neither}");
+        assert!(!is_premium_account_name(neither), "{neither}");
+    }
 }
 
 #[test]
