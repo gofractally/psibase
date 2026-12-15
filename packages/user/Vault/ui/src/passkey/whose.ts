@@ -58,3 +58,15 @@ export const whoseIs = (passkey: Passkey, account: string, chain: Pick<ChainReco
     if (says === account) return { its: true, by: "label" };
     return { its: false, why: "label", ...(says ? { says } : {}) };
 };
+
+/**
+ * WHETHER THE ACCOUNT'S VAULT MAY BE MADE HERE WITH `passkey` (the vault's own unlock, page.ts `openVault`, where
+ * this browser keeps none). WIDER than `whoseIs`, never narrower: the passkey derives the account's key on the chain,
+ * OR it says the account. A vault gives no power to sign that the chain does not grant, and an account's own passkey
+ * need not make the chain's key at every moment: the keys may have been set another way, replaced elsewhere, or not
+ * yet set to the passkey's (an account about to be handed over to it). Refused only where neither holds.
+ */
+export const mayMakeVault = (passkey: Passkey, account: string, chain: Pick<ChainRecord, "owner" | "active"> | undefined): boolean => {
+    const whose = whoseIs(passkey, account, chain);
+    return whose.its || whose.says === account;
+};

@@ -64,7 +64,7 @@ import { noteChosen } from "../enter/chosen";
 import { decodeRequest, sealFor } from "../enter/transport";
 import { NOTED, takeIntent } from "./intent";
 import { wayOn } from "./way-on";
-import { whoseIs } from "./whose";
+import { mayMakeVault } from "./whose";
 import { forgetAccountKey, keepsAccountKey } from "../keystore";
 import { put, putFor, putOwnLogin, waitingOtk } from "../transit";
 import { sealedGrantFor } from "../enter/make-grant";
@@ -791,12 +791,10 @@ const openVault = async () => {
                 // from its file): it is made for the account's passkey.
                 // An existing vault needs no such test: only its own
                 // passkey opens it.
-                // WHOSE IT IS (whose.ts): where the chain's record can be read, by the key the passkey makes for the
-                // account, whatever name it was made for; where it cannot, by what the passkey says of itself.
-                const whose = whoseIs(unlocked, account, await readRecord(account).catch(() => undefined));
-                if (!whose.its && whose.why === "key")
-                    return await stop("Not a key this passkey makes", `The signing key ${account} has on the network is not one this passkey makes.`, true);
-                if (!whose.its) return await stop("Not this account's passkey", `That passkey is not ${account}'s.`, true);
+                // WHOSE IT IS (whose.ts `mayMakeVault`): the passkey makes the account's key on the chain, where its
+                // record can be read, or it says the account. Refused only where neither holds.
+                if (!mayMakeVault(unlocked, account, await readRecord(account).catch(() => undefined)))
+                    return await stop("Not this account's passkey", `That passkey is not ${account}'s.`, true);
             }
             try {
                 await openVaultWith(unlocked, account, fresh);
