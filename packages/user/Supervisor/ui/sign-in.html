@@ -1010,6 +1010,10 @@
                 border-top: 1px solid var(--si-card-border);
             }
 
+            #signin:has(#view-manage:not([hidden])) .si-foot .si-link {
+                min-height: 44px;
+            }
+
             /* (In Home's frame there is no card: the foot has the page's own ground.) */
             #signin[data-layout="dock"]:has(#view-manage:not([hidden])) .si-foot {
                 background: var(--si-bg);
