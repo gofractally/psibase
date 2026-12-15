@@ -52,6 +52,7 @@ BANK = schema("bank", {"Amount": record(units=U64), "@0": record(to=U64, amount=
               history={"paid": record(amount=named("Amount"))}, rows={"Balances": record(owner=U64, amount=named("Amount"))})
 SHOP = schema("shop", {"Amount": record(count=U32, each=U32)}, {"buy": {"params": record(amount=named("Amount")), "result": None}})
 QUERY = schema("bank+1", {}, {"serveSys": {"params": record(), "result": None}})
+QUERY_OF_AUTH = schema("auth-0+1", {}, {"serveSys": {"params": record(), "result": None}})
 
 
 def build(packages):
@@ -90,9 +91,9 @@ class Documents(unittest.TestCase):
         # (The fault: an action left out; an argument left out; a result dropped.)
         self.assertIn("### `pay(to, amount, memo)` returns `Amount`", self.bank)
         self.assertIn("### `close()`", self.bank)
-        self.assertIn("| `to` | u64 | fixed, 8 bytes |", self.bank)
-        self.assertIn("| `amount` | `Amount` | fixed, 8 bytes |", self.bank)
-        self.assertIn("| `memo` | text | variable, no bound declared |", self.bank)
+        self.assertIn("- `to`: u64. Size: fixed, 8 bytes.", self.bank)
+        self.assertIn("- `amount`: `Amount`. Size: fixed, 8 bytes.", self.bank)
+        self.assertIn("- `memo`: text. Size: variable, no bound declared.", self.bank)
         self.assertEqual(self.results["bank"].facts["actions"], 2)
         actions = self.bank.split("## 2. Actions", 1)[1].split("## 3. Queries", 1)[0]
         self.assertEqual(actions.count("\n### `"), 2)
@@ -113,12 +114,12 @@ class Documents(unittest.TestCase):
         self.assertIn("`Elsewhere` (a name this schema does not define)", text)
 
     def test_the_header_is_the_packages_meta_and_dependents_are_the_packages_that_name_it(self):
-        self.assertIn("| version | 1.2.3 |", self.bank)
-        self.assertIn("| the package depends on | `Shop` |", self.bank)
-        self.assertIn("| packages that depend on it | `Bank` |", self.shop)
-        self.assertIn("| packages that depend on it | none |", self.bank)
+        self.assertIn("- version: 1.2.3", self.bank)
+        self.assertIn("- the package depends on: `Shop`", self.bank)
+        self.assertIn("- packages that depend on it: `Bank`", self.shop)
+        self.assertIn("- packages that depend on it: none", self.bank)
         # (No Rust build output names it, and the package does not say: not declared, not guessed.)
-        self.assertIn("| language | not declared", self.bank)
+        self.assertIn("- language: not declared", self.bank)
 
     def test_events_and_tables_are_the_schemas_and_what_it_does_not_declare_is_said(self):
         self.assertIn("#### `paid`", self.bank)
@@ -168,6 +169,14 @@ class Documents(unittest.TestCase):
         self.assertIn("{ cents: u32 }. Packed: fixed, 4 bytes.", text)
         self.assertNotIn("Undeclared", text)
         self.assertEqual(result.facts["events"]["ui"], 2)
+        # A service that answers its own queries has the file beside ITS schema: the name follows the schema file.
+        own = dict(BUILD)
+        own["Shop"] = {**BUILD["Shop"], "service/shop.query.graphql": b"type Query {\n  shelf: Int\n}\n"}
+        self.assertIn("Source: `service/shop.query.graphql` in `Shop.psi`", "\n".join(generate(build(own))["shop"].lines))
+        # (The fault: a file of another service's name taken for this one's.)
+        other = dict(BUILD)
+        other["Shop"] = {**BUILD["Shop"], "service/bank.query.graphql": b"type Query {\n  wrong: Int\n}\n"}
+        self.assertNotIn("wrong: Int", "\n".join(generate(build(other))["shop"].lines))
         # Without them: the tester's answer, said to be that.
         fallback = "\n".join(generate(build(BUILD), **{"--queries": queries})["bank"].lines)
         self.assertIn("under the tester", fallback)
@@ -219,6 +228,54 @@ class Documents(unittest.TestCase):
         self.assertIn("## Sections that could not be generated", text)
         self.assertIn("query schema: not yet extracted", text)
         self.assertIn("`bank`, `shop`", text)
+
+    def test_the_index_groups_by_family_and_no_table_of_it_is_wider_than_five_short_columns(self):
+        auth = {name: {"params": record(), "result": None} for name in ("checkAuthSys", "canAuthUserSys", "isAuthSys")}
+        packages = dict(BUILD)
+        packages["Tokens"] = {"meta.json": {"name": "Tokens"}, "service/tokens.json": schema("tokens", {}, {})}
+        packages["XLocal"] = {"meta.json": {"name": "XLocal", "scope": "local"}, "service/x-local.json": schema("x-local", {}, {})}
+        packages["TestThings"] = {"meta.json": {"name": "TestThings"}, "service/t-things.json": schema("t-things", {}, {})}
+        for n, extra in enumerate(({"setKey": {"params": record(), "result": None}}, {}, {}, {}, {})):
+            packages["Auth%d" % n] = {"meta.json": {"name": "Auth%d" % n}, "service/auth-%d.json" % n: schema("auth-%d" % n, {}, {**auth, **extra}),
+                                      **({"site/auth-0/index.html.br": b"", "site/auth-0/appstore/listing.md.br": b"", "service/auth-0/1.json": QUERY_OF_AUTH} if n == 0 else {})}
+        top = build(packages)
+        results = list(generate(top).values())
+        for r in results:
+            r.file = r.service.account + ".md"
+        lines = docs.index(results, docs.Build(top))
+        text = "\n".join(lines)
+        family = {}
+        heading = None
+        for line in lines:
+            if line.startswith("## "):
+                heading = line[3:]
+            elif line.startswith("| [`"):
+                family.setdefault(heading, []).append(line.split("`")[1])
+        self.assertEqual(family["Tokens"], ["tokens"])
+        # (The fault: an auth service filed by its name and not by the interface it declares.)
+        self.assertEqual(family["Auth services"], ["auth-0", "auth-1", "auth-2", "auth-3", "auth-4"])
+        self.assertEqual(family["User apps"], ["bank", "shop"])
+        self.assertEqual(family["Node-local `x-` services"], ["x-local"])
+        self.assertEqual(family["Test and fixture services"], ["t-things"])
+        # The matrix: the interface's actions against the services, yes or no, from each schema.
+        self.assertIn("| checkAuthSys | yes | yes | yes | yes |", text)
+        self.assertIn("| getDlgsSys | no | no | no | no |", text)
+        self.assertIn("| setKey | yes | no | no | no |", text)
+        self.assertIn("| query service | yes | no | no | no |", text)
+        self.assertIn("| UI pages | yes | no | no | no |", text)
+        self.assertIn("| store listing | yes | no | no | no |", text)
+        # (Five services: two matrices, the fifth in the second.)
+        self.assertIn("| auth interface | `auth-4` |", text)
+        # (The fault: a table a Markdown viewer has to scroll sideways.)
+        for line in lines:
+            if line.startswith("|"):
+                self.assertLessEqual(line.count("|") - 1, 5, line)
+                self.assertLessEqual(len(line), 100, line)
+
+    def test_no_document_of_a_service_holds_a_table(self):
+        # (The fault: a type signature in a table cell.)
+        for text in (self.bank, self.shop):
+            self.assertFalse([line for line in text.splitlines() if line.startswith("|")])
 
     def test_the_two_spellings_of_a_type_node_are_one(self):
         # (A plugin's schema, as the JavaScript library decodes it, writes a node `{type, value}`.)
@@ -301,7 +358,7 @@ class SourceReading(unittest.TestCase):
         text = "\n".join(result.lines)
         self.assertIn("> Moves the amount.", text)
         self.assertIn("(from source: `packages/Bank/service/src/lib.rs:5`)", text)
-        self.assertIn("| language | Rust (`packages/Bank/service/src/lib.rs:1`; shipped: `cargo_psibase_package(PATH packages/Bank)`", text)
+        self.assertIn("  - Rust (`packages/Bank/service/src/lib.rs:1`; shipped: `cargo_psibase_package(PATH packages/Bank)`", text)
         self.assertEqual(result.facts["language"], "Rust")
         self.assertIn("comments", result.facts["gaps"])
         # `close` is in the schema and not in this source; `gone` in the source and not in the schema.
