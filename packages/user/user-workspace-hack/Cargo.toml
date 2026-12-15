@@ -18,42 +18,167 @@ publish.workspace = true
 
 ### BEGIN HAKARI SECTION
 [dependencies]
+aead = { version = "0.5", default-features = false, features = ["alloc"] }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+async-graphql = { version = "7" }
+base16ct = { version = "0.2", default-features = false, features = ["alloc"] }
+chrono = { version = "0.4" }
+cipher = { version = "0.4", default-features = false, features = ["zeroize"] }
+crypto-common = { version = "0.1", default-features = false, features = ["std"] }
+der = { version = "0.7", default-features = false, features = ["oid", "pem", "std"] }
+digest = { version = "0.10", features = ["mac", "oid", "std"] }
+ecdsa = { version = "0.16", default-features = false, features = ["pem", "signing", "std", "verifying"] }
+either = { version = "1", default-features = false, features = ["use_std"] }
+elliptic-curve = { version = "0.13", default-features = false, features = ["ecdh", "hazmat", "pem", "std"] }
+ff = { version = "0.13", default-features = false, features = ["alloc"] }
+futures-channel = { version = "0.3", default-features = false, features = ["sink", "std"] }
+futures-sink = { version = "0.3", default-features = false, features = ["std"] }
+futures-util = { version = "0.3", default-features = false, features = ["async-await-macro", "channel", "io", "sink"] }
 generic-array = { version = "0.14", default-features = false, features = ["more_lengths", "zeroize"] }
+getrandom-6f8ce4dd05d13bba = { package = "getrandom", version = "0.2", default-features = false, features = ["js", "std"] }
+group = { version = "0.13", default-features = false, features = ["alloc"] }
+hashbrown = { version = "0.14", default-features = false, features = ["ahash", "serde"] }
 indexmap = { version = "2", features = ["serde"] }
+k256 = { version = "0.13", default-features = false, features = ["alloc", "ecdsa"] }
 libsecp256k1-core = { version = "0.3" }
 memchr = { version = "2" }
 num-traits = { version = "0.2", features = ["libm"] }
 once_cell = { version = "1", default-features = false, features = ["critical-section", "std"] }
+p256 = { version = "0.13", features = ["ecdh"] }
+percent-encoding = { version = "2" }
+pkcs8 = { version = "0.10", default-features = false, features = ["pem", "std"] }
+psibase_client_plugin = { path = "../../../rust/psibase_client_plugin", features = ["test-host", "view"] }
+psio = { path = "../../../external/psio/rust/psio", features = ["async-graphql", "chrono", "pjson"] }
+rand_core = { version = "0.6", default-features = false, features = ["std"] }
+sec1 = { version = "0.7", features = ["pem", "std", "subtle"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_core = { version = "1", default-features = false, features = ["alloc", "rc", "result", "std"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+sha2 = { version = "0.10" }
+signature = { version = "2", default-features = false, features = ["digest", "rand_core", "std"] }
+smallvec = { version = "1", default-features = false, features = ["const_generics"] }
+spki = { version = "0.7", default-features = false, features = ["pem", "std"] }
 subtle = { version = "2", default-features = false, features = ["i128", "std"] }
-zeroize = { version = "1", default-features = false, features = ["alloc"] }
+wasmparser = { version = "0.215" }
 
 [build-dependencies]
+aead = { version = "0.5", default-features = false, features = ["alloc"] }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+async-graphql = { version = "7" }
+base16ct = { version = "0.2", default-features = false, features = ["alloc"] }
+chrono = { version = "0.4" }
+cipher = { version = "0.4", default-features = false, features = ["zeroize"] }
+crypto-common = { version = "0.1", default-features = false, features = ["std"] }
+der = { version = "0.7", default-features = false, features = ["oid", "pem", "std"] }
+digest = { version = "0.10", features = ["mac", "oid", "std"] }
+ecdsa = { version = "0.16", default-features = false, features = ["pem", "signing", "std", "verifying"] }
+either = { version = "1", default-features = false, features = ["use_std"] }
+elliptic-curve = { version = "0.13", default-features = false, features = ["ecdh", "hazmat", "pem", "std"] }
+ff = { version = "0.13", default-features = false, features = ["alloc"] }
+futures-channel = { version = "0.3", default-features = false, features = ["sink", "std"] }
+futures-sink = { version = "0.3", default-features = false, features = ["std"] }
+futures-util = { version = "0.3", default-features = false, features = ["async-await-macro", "channel", "io", "sink"] }
 generic-array = { version = "0.14", default-features = false, features = ["more_lengths", "zeroize"] }
+getrandom-6f8ce4dd05d13bba = { package = "getrandom", version = "0.2", default-features = false, features = ["js", "std"] }
+group = { version = "0.13", default-features = false, features = ["alloc"] }
+hashbrown = { version = "0.14", default-features = false, features = ["ahash", "serde"] }
 indexmap = { version = "2", features = ["serde"] }
+k256 = { version = "0.13", default-features = false, features = ["alloc", "ecdsa"] }
 libsecp256k1-core = { version = "0.3" }
 memchr = { version = "2" }
-proc-macro2 = { version = "1" }
-quote = { version = "1" }
+num-traits = { version = "0.2", features = ["libm"] }
+once_cell = { version = "1", default-features = false, features = ["critical-section", "std"] }
+p256 = { version = "0.13", features = ["ecdh"] }
+percent-encoding = { version = "2" }
+pkcs8 = { version = "0.10", default-features = false, features = ["pem", "std"] }
+psibase_client_plugin = { path = "../../../rust/psibase_client_plugin", features = ["test-host", "view"] }
+psio = { path = "../../../external/psio/rust/psio", features = ["async-graphql", "chrono", "pjson"] }
+rand_core = { version = "0.6", default-features = false, features = ["std"] }
+sec1 = { version = "0.7", features = ["pem", "std", "subtle"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_core = { version = "1", default-features = false, features = ["alloc", "rc", "result", "std"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+sha2 = { version = "0.10" }
+signature = { version = "2", default-features = false, features = ["digest", "rand_core", "std"] }
+smallvec = { version = "1", default-features = false, features = ["const_generics"] }
+spki = { version = "0.7", default-features = false, features = ["pem", "std"] }
 subtle = { version = "2", default-features = false, features = ["i128", "std"] }
-syn = { version = "2", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
-zeroize = { version = "1", default-features = false, features = ["alloc"] }
+syn-dff4ba8e3ae991db = { package = "syn", version = "1", features = ["extra-traits", "full", "visit", "visit-mut"] }
+syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
+wasmparser = { version = "0.215" }
 
 [target.x86_64-unknown-linux-gnu.dependencies]
-getrandom = { version = "0.3", default-features = false, features = ["std"] }
+bitflags = { version = "2", default-features = false, features = ["std"] }
+futures-channel = { version = "0.3" }
+futures-sink = { version = "0.3" }
+getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
+libc = { version = "0.2" }
+once_cell = { version = "1" }
+portable-atomic = { version = "1" }
+smallvec = { version = "1", default-features = false, features = ["const_new"] }
+zeroize = { version = "1" }
+
+[target.x86_64-unknown-linux-gnu.build-dependencies]
+bitflags = { version = "2", default-features = false, features = ["std"] }
+futures-channel = { version = "0.3" }
+futures-sink = { version = "0.3" }
+getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
+libc = { version = "0.2" }
+once_cell = { version = "1" }
+portable-atomic = { version = "1" }
+smallvec = { version = "1", default-features = false, features = ["const_new"] }
+zeroize = { version = "1" }
 
 [target.aarch64-unknown-linux-gnu.dependencies]
-getrandom = { version = "0.3", default-features = false, features = ["std"] }
+bitflags = { version = "2", default-features = false, features = ["std"] }
+futures-channel = { version = "0.3" }
+futures-sink = { version = "0.3" }
+getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
+libc = { version = "0.2" }
+once_cell = { version = "1" }
+portable-atomic = { version = "1" }
+smallvec = { version = "1", default-features = false, features = ["const_new"] }
+zeroize = { version = "1" }
+
+[target.aarch64-unknown-linux-gnu.build-dependencies]
+bitflags = { version = "2", default-features = false, features = ["std"] }
+futures-channel = { version = "0.3" }
+futures-sink = { version = "0.3" }
+getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
+libc = { version = "0.2" }
+once_cell = { version = "1" }
+portable-atomic = { version = "1" }
+smallvec = { version = "1", default-features = false, features = ["const_new"] }
+zeroize = { version = "1" }
 
 [target.wasm32-wasip1.dependencies]
-getrandom = { version = "0.3", default-features = false, features = ["std"] }
+bitflags = { version = "2", default-features = false, features = ["std"] }
+getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
+
+[target.wasm32-wasip1.build-dependencies]
+bitflags = { version = "2", default-features = false, features = ["std"] }
+getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 
 [target.aarch64-apple-darwin.dependencies]
-getrandom = { version = "0.3", default-features = false, features = ["std"] }
+bitflags = { version = "2", default-features = false, features = ["std"] }
+futures-channel = { version = "0.3" }
+futures-sink = { version = "0.3" }
+getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
+libc = { version = "0.2", features = ["extra_traits"] }
+once_cell = { version = "1" }
+portable-atomic = { version = "1" }
+smallvec = { version = "1", default-features = false, features = ["const_new"] }
+zeroize = { version = "1" }
+
+[target.aarch64-apple-darwin.build-dependencies]
+bitflags = { version = "2", default-features = false, features = ["std"] }
+futures-channel = { version = "0.3" }
+futures-sink = { version = "0.3" }
+getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
+libc = { version = "0.2", features = ["extra_traits"] }
+once_cell = { version = "1" }
+portable-atomic = { version = "1" }
+smallvec = { version = "1", default-features = false, features = ["const_new"] }
+zeroize = { version = "1" }
 
 ### END HAKARI SECTION

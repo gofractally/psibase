@@ -29,6 +29,7 @@ hmac = "0.12"
 sha2 = { version = "0.10", default-features = false }
 # The account's key in every app, from its key roots: the same pure Rust.
 psibase_app_keys = { path = "../psibase_app_keys" }
+psibase-rust-workspace-hack.workspace = true
 
 [dev-dependencies]
 # An account's name as its number, as every other program computes it: the tests hold the module's own to it.
