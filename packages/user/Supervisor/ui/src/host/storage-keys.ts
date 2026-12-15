@@ -301,10 +301,11 @@ const dropTables = (idb: IDBFactory) =>
 
 /**
  * EACH THING THE HOST KEEPS, and how all of it is removed (for every app, user and network). Two groups:
- *   WHAT GOES WHEN THE PERSON SIGNS OUT OF THE BROWSER (`forgetHostSession`): `identity`, `floors`, `habits`,
- *     `outside`: records of the host's own running and of who was here.
- *   WHAT THE APPS SAVED ON THE DEVICE (`eraseHostKept`): `rows` (the plugins' tables), `vouches` (the host's side of
- *     the standing permissions whose terms those rows hold), `tables` (the tables' database itself). SIGNING OUT
+ *   WHAT GOES WHEN THE PERSON SIGNS OUT OF THE BROWSER (`forgetHostSession`): `identity`, `floors`, `habits`:
+ *     records of the host's own running and of who was here.
+ *   WHAT THE PERSON AND THEIR APPS SAVED ON THE DEVICE (`eraseHostKept`): `rows` (the plugins' tables), `vouches`
+ *     (the host's side of the standing permissions whose terms those rows hold), `outside` (the person's list of
+ *     outside hosts: their own setting, not a key), `tables` (the tables' database itself). SIGNING OUT
  *     LEAVES THESE: signing out removes keys, and erasing what is kept on the device is the person's own, explicit
  *     act (the sign-in page's "Erase what this browser kept").
  */
@@ -334,7 +335,6 @@ export const forgetHostSession = async (kept: HostKept = browserKept()): Promise
     kept.identity();
     kept.floors();
     await kept.habits();
-    await kept.outside();
 };
 
 /**
@@ -345,6 +345,7 @@ export const forgetHostSession = async (kept: HostKept = browserKept()): Promise
 export const eraseHostKept = async (kept: HostKept = browserKept()): Promise<void> => {
     await kept.rows();
     await kept.vouches();
+    await kept.outside();
     await kept.tables();
 };
 

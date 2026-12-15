@@ -19,12 +19,12 @@ describe("signing out of the browser, and erasing what it kept, are two acts", (
     it("SIGN OUT LEAVES WHAT THE APPS SAVED: the plugins' rows, the record of standing permissions and the tables' database are not touched; the host's own records go", async () => {
         const { kept, removed } = parts();
         await forgetHostSession(kept);
-        expect(removed).toEqual(["identity", "floors", "habits", "outside"]);
+        expect(removed).toEqual(["identity", "floors", "habits"]);
     });
     it("ERASE LEAVES NO TABLE: the rows first, then the record of standing permissions, then the database itself; and nothing of the sign-out's", async () => {
         const { kept, removed } = parts();
         await eraseHostKept(kept);
-        expect(removed).toEqual(["rows", "vouches", "tables"]);
+        expect(removed).toEqual(["rows", "vouches", "outside", "tables"]);
     });
     it("a network that is another chain now: everything, both groups", async () => {
         const { kept, removed } = parts();
@@ -43,6 +43,9 @@ describe("the sign-in page (sign-in/main.ts)", () => {
         const out = body("signOutEverywhere");
         expect(out).toMatch(/await forgetHostSession\(\);\s*$/);
         expect(out).not.toMatch(/clearHostState|eraseHostKept/);
+    });
+    it("the erase control is offered only where the page is framed by Home: there its erasing reaches what the person's apps read (a page of its own may be given storage of its own by the browser)", () => {
+        expect(main).toMatch(/\$\("mg-kept"\)\.hidden = !inDock;/);
     });
     it("a network that is another chain still removes everything", () => {
         expect(body("forgetOtherNetwork")).toMatch(/await clearHostState\(\);/);

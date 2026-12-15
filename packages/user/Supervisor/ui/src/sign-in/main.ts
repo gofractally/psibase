@@ -1956,6 +1956,10 @@ const start = async () => {
 
     // "Erase what this browser kept", on the accounts screen: asked first, done on the second press.
     wireErase({ ask: $("btn-erase"), confirm: $("erase-confirm"), yes: $("btn-erase-yes"), no: $("btn-erase-no"), said: $("erase-said") }, eraseHostKept);
+    // OFFERED ONLY IN HOME'S FRAME ("Account & keys"): what the apps saved is kept by the documents under Home's
+    // page, and a browser may give a page of its own other storage than theirs (measured: WebKit keeps IndexedDB
+    // apart per top-level page). Erasing here is erasing what the person's apps read; "Erased" is never said of a copy.
+    $("mg-kept").hidden = !inDock;
 
     const forget = $("btn-forget");
     forget.addEventListener("click", async () => {
