@@ -301,7 +301,7 @@ await step(p, "THE PASTE FIELD still takes the block, as in a browser where the 
 await step(p, `Hand over, with ONE touch of the ADMIN's passkey: the admin page reads from the chain that ${PRODUCER} is handed over`, async () => {
     // (The faults: a hand-over signed by anything but the admin's touch; "handed over" said from memory.)
     const said = await one.pressHandOver();
-    check(said === `${PRODUCER} is handed over to your passkey. Sign in to Home as ${PRODUCER}: Log in → Recover an account.`, `the admin page said: ${said}`);
+    check(said === `${PRODUCER} is handed over to your passkey. To enter Home as ${PRODUCER}: open Home, press "Sign in", type ${PRODUCER}, press "Log in" and use that passkey.`, `the admin page said: ${said}`);
     const chain = JSON.parse((await one.askChain(`accounts.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: `{ getAccount(accountName: "${PRODUCER}") { authService } }` })).text).data;
     check(chain.getAccount?.authService === "auth-sig", `the chain's auth service for ${PRODUCER}: ${JSON.stringify(chain)}`);
     return said;
@@ -329,13 +329,14 @@ await step(p, `A RETURN IS TAKEN ONCE, AND ONLY THIS TAB'S OWN: the same link ag
     return "the same return again; another value; no value; the entry link again, in another browser";
 });
 
-await step(p, `in the same browser the operator signs in to Home: Log in as ${PRODUCER}, the passkey: they are in Home AS ${PRODUCER}`, async () => {
+await step(p, `in the same browser the operator enters Home AS THE ADMIN PAGE SAYS after the hand-over: Home, "Sign in", ${PRODUCER} typed, "Log in", the passkey: they are in Home AS ${PRODUCER}, and nothing else was pressed`, async () => {
     // (The faults: keys set on the chain that are not the ones the passkey derives again, so that the account
     // was handed to nobody; a sign-in that ends as another account, or as nobody.)
     const did = [];
     await page.goto(`${HOME}/`);
     const atHome = async () => hostOf() === `home.${root}` && (await page.evaluate(() => window.__home?.account).catch(() => undefined)) === PRODUCER;
     let typed = false, started = false;
+    const labels = [];
     for (const end = Date.now() + 180000; !(await atHome()); ) {
         if (Date.now() > end) await stuck(`the sign-in did not end in Home as ${PRODUCER}; the sign-in page's notice: "${await noticeOf(page)}"`, did);
         const once = async (what, selector) => {
@@ -345,12 +346,14 @@ await step(p, `in the same browser the operator signs in to Home: Log in as ${PR
             return true;
         };
         if (!started && hostOf() === `home.${root}` && (await seen('#welcome [data-do="sign-in"]:visible'))) {
+            labels.push((await page.locator('#welcome [data-do="sign-in"]:visible').first().innerText().catch(() => "")).trim());
             await page.locator('#welcome [data-do="sign-in"]:visible').first().click().catch(() => {});
             started = true;
             did.push("Sign in");
         } else if (!typed && (await seen("#view-welcome:not([hidden]) #start-name"))) {
             await page.fill("#start-name", PRODUCER);
             await page.waitForSelector("#btn-create:not([disabled])", { timeout: T });
+            labels.push((await page.locator("#btn-create").innerText().catch(() => "")).trim());
             await page.click("#btn-create");
             typed = true;
             did.push("typed the name, Log in");
@@ -366,6 +369,10 @@ await step(p, `in the same browser the operator signs in to Home: Log in as ${PR
         }
         await page.waitForTimeout(300);
     }
+    // THE ROUTE IS THE ONE THE ADMIN PAGE NAMED AFTER THE HAND-OVER, by the buttons' own words, and no other press
+    // was needed. (The fault: words that send a person by a route the pages do not have, or to "Recover".)
+    check(labels.join(" > ") === "Sign in > Log in", `the buttons on the way are named "${labels.join('", "')}", and the admin page says "Sign in" and "Log in"`);
+    check(!did.some((d) => /Recover|Continue as/.test(d)), `the way into Home as ${PRODUCER} needed more than the admin page says: ${did.join(", ")}`);
     await shot("handover-4-home-as-producer");
     return `${did.join(", ")}; the dock's account: ${await page.evaluate(() => window.__home.account)}`;
 });
@@ -396,42 +403,9 @@ await step(p, `SIGNED IN, and sent links: one nobody registered leaves the perso
     return `both end in Home as ${PRODUCER}, with nothing offered on the way`;
 });
 
-await step(v, `IN ANOTHER BROWSER PROFILE THAT HOLDS ONLY THE PASSKEY (nothing this browser remembers): Log in as ${PRODUCER} with it ends in Home AS ${PRODUCER}`, async () => {
-    // (THE FAULT: an account handed to keys that only this browser's memory can find again: the passkey alone,
-    // on a device that has never been here, must be enough.)
-    if (W.soft) return "NOT WALKED in WebKit: the software passkey is one browser context's and gives its passkeys to no other";
-    const mine = await networkPasskeys();
-    check(mine.length === 1, `the operator's device holds ${mine.length} passkeys for the network`);
-    const cold = await person();
-    await cold.cdp.send("WebAuthn.addCredential", { authenticatorId: cold.authenticatorId, credential: mine[0] });
-    const did = [];
-    await cold.page.goto(`${HOME}/`);
-    const atHome = async () => hostOf(cold.page) === `home.${root}` && (await cold.page.evaluate(() => window.__home?.account).catch(() => undefined)) === PRODUCER;
-    let typed = false, started = false;
-    for (const end = Date.now() + 180000; !(await atHome()); ) {
-        if (Date.now() > end) await stuck(`with the passkey alone the sign-in did not end in Home as ${PRODUCER}; the sign-in page's notice: "${await noticeOf(cold.page)}"`, did, cold.page);
-        if (!started && hostOf(cold.page) === `home.${root}` && (await seen('#welcome [data-do="sign-in"]:visible', cold.page))) {
-            await cold.page.locator('#welcome [data-do="sign-in"]:visible').first().click().catch(() => {});
-            started = true;
-            did.push("Sign in");
-        } else if (!typed && (await seen("#view-welcome:not([hidden]) #start-name", cold.page))) {
-            await cold.page.fill("#start-name", PRODUCER);
-            await cold.page.waitForSelector("#btn-create:not([disabled])", { timeout: T });
-            await cold.page.click("#btn-create");
-            typed = true;
-            did.push("typed the name, Log in");
-        } else if (hostOf(cold.page) === `vault.${root}` && (await seen("#act:not([hidden])", cold.page))) {
-            await cold.page.click("#act").catch(() => {});
-            if (!did.includes("the vault's button")) did.push("the vault's button");
-        } else if (await seen("#fb-keep:not([hidden]) #fb-kept", cold.page)) {
-            await cold.page.click("#fb-kept").catch(() => {});
-            if (!did.includes("kept")) did.push("kept");
-        }
-        await cold.page.waitForTimeout(300);
-    }
-    await cold.context.close().catch(() => {});
-    return `${did.join(", ")}; the dock's account there: ${PRODUCER}`;
-});
+// NOT WALKED: signing in from ANOTHER browser profile that holds only the passkey. Chromium's virtual device hands a
+// credential over by CDP without the secret the vault derives keys from (the vault's page then asks for the passkey's
+// password), and the software passkey of the WebKit mode is one browser context's.
 
 await step(p, `AS ${PRODUCER}, FROM THE WALLET IN HOME: 5 of the network's token sent to the miner's pot, ONE transaction signed in the person's browser, which the chain took (the pot holds 5 more)`, async () => {
     // (The fault: Home signing with a key the chain does not hold for the account: the page would say "Sent" to
@@ -574,9 +548,10 @@ if (UPGRADED) {
     });
 }
 
-await step(p, `AT THE END, still signed in: a link nobody registered, to the sign-in page itself, shows the person's own page with the one line "${NOT_FROM_ADMIN}", and "Sign out of this browser" on it signs them out`, async () => {
+await step(p, `AT THE END, still signed in: a link nobody registered, to the sign-in page's accounts screen, shows that screen with the one line "${NOT_FROM_ADMIN}", and "Sign out of this browser" on it signs them out`, async () => {
     // (The fault: a refused link that leaves the sign-in page half started, where its own buttons do nothing.)
-    await page.goto(entry());
+    // (To the person's accounts screen, `step=manage`: with no screen named, a signed-in person is sent on to an app.)
+    await page.goto(entry({ step: "manage", app: "home", path: "/" }));
     await refusedEntry(page, "signed in, a link nobody registered");
     const said = (await page.locator("section, main").first().innerText()).replace(/\s+/g, " ").trim();
     check(await seen("#btn-forget:not([hidden])"), `the page does not offer to sign out; it says: ${said.slice(0, 300)}`);
