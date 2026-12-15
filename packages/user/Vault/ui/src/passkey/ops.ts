@@ -17,6 +17,16 @@ import { type TerminalRecord, deleteRecord, getRecord, putRecord, seesOwnPage, t
 import { peekOtk, put as put_, take as take_ } from "../transit";
 import { noteIntent } from "./intent";
 
+/** Leaves the passkey page its note; says `not-kept`, as the sign-in page reads it, where the note is not there afterwards. */
+const noted = async (params: Record<string, string>): Promise<void> => {
+    try {
+        await noteIntent(params);
+    } catch (e) {
+        console.warn("The vault's page was not told what is asked:", e);
+        throw new PasskeyError("not-kept", "This browser did not keep what the vault needs to continue.");
+    }
+};
+
 /** An address's parameters as a request names them: names to texts, and nothing else (`to` is this frame's own to add). */
 const paramsOf = (given: unknown): Record<string, string> => {
     if (typeof given !== "object" || given === null || Array.isArray(given)) throw new PasskeyError("invalid-input", "not an address's parameters");
@@ -63,7 +73,7 @@ import { type Adopted, type Capabilities, type Described, GUEST_TEXTS, type KeyS
 /** A refusal with a name Supervisor's page can act on. */
 export class PasskeyError extends Error {
     constructor(
-        public code: "cancelled" | "needs-page" | "unsupported" | "gone" | "invalid-input",
+        public code: "cancelled" | "needs-page" | "unsupported" | "gone" | "invalid-input" | "not-kept",
         message: string,
     ) {
         super(message);
@@ -337,14 +347,13 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             }
             // (Said before the visitor is sent: the vault's own page does what it is asked for that very address and
             // for nothing else. intent.ts. With `to` as this frame adds it: the address the page will be opened with.)
-            if (request.intent)
-                await noteIntent({ ...paramsOf(request.intent.params), ...(answer.request ? { to: answer.request } : {}) }).catch((e) =>
-                    console.warn("The vault's page was not told what is asked:", e),
-                );
+            // NOT BELIEVED UNSEEN: where the note is not there to be taken (intent.ts `noteIntent`), the sign-in page
+            // is told so and keeps the visitor; the vault's page would do nothing for them.
+            if (request.intent) await noted({ ...paramsOf(request.intent.params), ...(answer.request ? { to: answer.request } : {}) });
             return answer;
         }
         case "pk/intend":
-            await noteIntent(paramsOf(request.params));
+            await noted(paramsOf(request.params));
             return {};
         case "pk/hop-finish": {
             const pending = await getRecord<{ id: string; privateKey: CryptoKey; publicHalf: Uint8Array; nonce: Uint8Array }>("pk-key");

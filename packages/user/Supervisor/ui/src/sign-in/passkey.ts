@@ -180,10 +180,25 @@ const ask = async <T>(request: PasskeyOp, waitMs?: number): Promise<T> => {
     if (answer.code === "unsupported") throw new Unsupported(message);
     if (answer.code === "gone") throw new Gone(message);
     if (answer.code === "needs-page") throw new NeedsPage();
+    if (answer.code === "not-kept") throw new NotKept();
     throw new Error(message);
 };
 
 class NeedsPage extends Error {}
+
+/**
+ * The vault's frame could not leave the vault's page its word of what is
+ * asked (it looked, and the word was not there): the visitor stays on this
+ * page and is told, instead of being sent to a page that would do nothing
+ * for them. What they pressed is still there to press again.
+ */
+export class NotKept extends Error {
+    constructor() {
+        super(NOT_KEPT_WORDS);
+    }
+}
+export const NOT_KEPT_WORDS =
+    "This browser did not keep what the vault needs to continue, so nothing was started. Try again. If it happens again, check that this browser allows cookies for this site, or use another browser.";
 
 // ----------------------------------------------------- what was unlocked
 
@@ -340,7 +355,11 @@ const toVaultPage = async (params: Record<string, string>, resume: Resume, grant
     // (And the vault's own page is told, by its frame here, the very address the visitor is sent to, every parameter
     // of it: it makes or uses a passkey for that address and never on an address alone, nor for one that differs
     // from it in anything. Vault passkey/intent.ts. The frame adds `to` to what it notes, as it is added here.)
-    const carry = await ask<{ request?: string }>({ op: "pk/hop-begin", intent: { params } }).catch(() => ({}) as { request?: string });
+    const carry = await ask<{ request?: string }>({ op: "pk/hop-begin", intent: { params } }).catch((e) => {
+        // (The word was not kept: the visitor is not sent. Anything else: the vault's page says what is wrong.)
+        if (e instanceof NotKept) throw e;
+        return {} as { request?: string };
+    });
     if (typeof carry.request === "string") params = { ...params, to: carry.request };
     window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state, resume, ...(grantFor ? { grantFor } : {}) } satisfies Hop));
     // (In place of this page: the vault's page has its own way back, and Back from the app is not to land here.)
