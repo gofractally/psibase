@@ -445,7 +445,7 @@ namespace
    {
       // (Whether the market RUNS here, not whether its name is an account:
       // the name is reserved on every chain, with or without the market.)
-      auto market = kvGet<CodeRow>(CodeRow::db, codeKey(NameMarket::service));
+      auto market = Native::tables(KvMode::read).open<CodeTable>().get(NameMarket::service);
       if (!market || market->codeHash == Checksum256{})
          return;
       auto quote = to<NameMarket>().quote(name);
