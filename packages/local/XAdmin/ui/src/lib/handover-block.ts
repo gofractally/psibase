@@ -1,14 +1,11 @@
-// THE BLOCK A PERSON PASTES TO TAKE THE PRODUCER'S ACCOUNT: what the
-// sign-in page gives them for "this passkey's keys for <account>", one line
-// of text, and what this page makes of it. The shape is said HERE and
-// nowhere else:
+// THE BLOCK THE SIGN-IN PAGE HANDS BACK for "this passkey's keys for <account>" (lib/handover-return.ts), and what
+// this page makes of it. The shape is said HERE and nowhere else on this page:
 //
-//   {"account":"X","owner":{"key":"<hex>","seq":"0"},"active":{"key":"<hex>","seq":"0"}}
+//   {"account":"X","owner":{"key":"<hex>","seq":"0"},"active":{"key":"<hex>","seq":"0"},"proof":{"owner":"<hex>","active":"<hex>"}}
 //
-// `key`: lowercase hex of a DER SubjectPublicKeyInfo, P-256 or secp256k1.
-// `seq`: a string of decimal digits (what the key was derived with).
-// Nothing in it is a secret. Inside this page a key is its bytes; hex is
-// what is pasted and what is shown.
+// `key`: lowercase hex of a DER SubjectPublicKeyInfo, secp256k1 with a compressed point. `seq`: "0". `proof`: each
+// key's signature that somebody holds it, 128 lowercase hex digits, which the node checks. Nothing in it is a
+// secret. Inside this page a key is its bytes; hex is what travels and what is shown.
 
 export interface HandoverKey {
     /** The DER SubjectPublicKeyInfo. */
@@ -49,15 +46,12 @@ export const curveOf = (der: Uint8Array): string | undefined => {
 const fromHex = (hex: string): Uint8Array => Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16));
 
 const keyOf = (which: string, said: unknown): HandoverKey => {
-    if (typeof said !== "object" || said === null) throw new Error(`The pasted text has no ${which} key.`);
     const { key, seq } = said as { key?: unknown; seq?: unknown };
-    if (typeof key !== "string" || !/^([0-9a-f]{2})+$/.test(key))
-        throw new Error(`The ${which} key is not written as lowercase hex.`);
-    if (typeof seq !== "string" || !/^[0-9]{1,19}$/.test(seq))
-        throw new Error(`The ${which} key's number ("seq") is not a string of digits.`);
+    if (typeof key !== "string" || !/^([0-9a-f]{2})+$/.test(key)) throw new Error(`the ${which} key is not lowercase hex`);
+    if (seq !== "0") throw new Error(`the ${which} key is not a passkey's first key`);
     const der = fromHex(key);
-    if (!curveOf(der)) throw new Error(`The ${which} key is not a P-256 or secp256k1 public key.`);
-    return { key: der, seq: BigInt(seq) };
+    if (curveOf(der) !== "secp256k1" || der.length !== 56) throw new Error(`the ${which} key is not a key a hand-over takes`);
+    return { key: der, seq: 0n };
 };
 
 /** The members of `said`, exactly `names` and no other. */
@@ -94,34 +88,10 @@ export const parseReturnedBlock = (text: string, account: string): ReturnedBlock
     const signed = proof as { owner: unknown; active: unknown };
     if (typeof signed.owner !== "string" || typeof signed.active !== "string" || !PROOF.test(signed.owner) || !PROOF.test(signed.active))
         throw new Error("not a proof");
-    const block = parseHandoverBlock(text, account);
-    for (const key of [block.owner, block.active]) {
-        if (key.seq !== 0n) throw new Error("not a passkey's first key");
-        if (curveOf(key.key) !== "secp256k1" || key.key.length !== 56) throw new Error("not a key a hand-over takes");
-    }
+    if ((said as { account: unknown }).account !== account) throw new Error("keys for another account");
+    const block: HandoverBlock = { account, owner: keyOf("owner", owner), active: keyOf("active", active) };
     if (block.owner.key.every((b, i) => b === block.active.key[i])) throw new Error("one key twice");
     return { ...block, proof: { owner: signed.owner, active: signed.active } };
-};
-
-/**
- * The pasted text as a block, for the producer's account `producer` of
- * this node. Refuses, in words, text that is not the one shape, and a
- * block for another account.
- */
-export const parseHandoverBlock = (text: string, producer: string): HandoverBlock => {
-    let said: unknown;
-    try {
-        said = JSON.parse(text.trim());
-    } catch {
-        throw new Error("This is not the text the sign-in page gives: copy the whole block again.");
-    }
-    if (typeof said !== "object" || said === null || Array.isArray(said))
-        throw new Error("This is not the text the sign-in page gives: copy the whole block again.");
-    const { account, owner, active } = said as { account?: unknown; owner?: unknown; active?: unknown };
-    if (typeof account !== "string" || account === "") throw new Error("The pasted text names no account.");
-    if (account !== producer)
-        throw new Error(`These keys are for the account ${account}. This node's producer account is ${producer}: on the sign-in page, ask for the keys for ${producer}.`);
-    return { account, owner: keyOf("owner", owner), active: keyOf("active", active) };
 };
 
 /**

@@ -140,3 +140,70 @@ test("Cancel: the tab keeps nothing of the hand-over, and the node is told the r
     await cancelHandover({ post: async () => Promise.reject(new Error("Failed to fetch")), store, state: STATE });
     assert.deepEqual([...held.keys()], ["something-else"]);
 });
+
+// THE HAND-OVER WENT THROUGH AND THE PAGE WAS TOLD OTHERWISE (the transaction was applied and its answer was lost;
+// the tab was loaded again after it): the chain is asked before anything is said or offered.
+// FAULTS: "not handed over" said after a success; the passkey taken again and a transaction signed that the chain
+// can only refuse; the hand-over called done on the chain's silence.
+test("a hand-over the chain already has is done, whatever the page was told: nothing is said to have failed, and no touch is taken again", async () => {
+    const yes = async () => true;
+    // The push's answer was lost.
+    let n = node({ "/handover/complete": signedAnswer(), push: new Error("Failed to fetch") });
+    assert.deepEqual(await completeHandover({ post: n.post, push: n.push, state: STATE, block: BLOCK, already: yes }), { is: "done" });
+    assert.deepEqual(n.asked.map(([path]) => path), ["/handover/complete", "/handover/finish"]);
+    // The chain's own refusal of a second sending.
+    n = node({ "/handover/complete": signedAnswer(), push: { error: "transaction was already applied" } });
+    assert.deepEqual(await completeHandover({ post: n.post, push: n.push, state: STATE, block: BLOCK, already: yes }), { is: "done" });
+    // The tab loaded again: the node says the consent was used.
+    n = node({ "/handover/complete": json(410, { error: "used" }) });
+    assert.deepEqual(await completeHandover({ post: n.post, push: n.push, state: STATE, block: BLOCK, already: yes }), { is: "done" });
+    assert.equal(n.pushed.length, 0);
+    assert.deepEqual(n.asked.at(-1), ["/handover/finish", { state: STATE }]);
+    // The chain does not have the keys, or cannot be asked: as the page was told.
+    for (const already of [async () => false, async () => Promise.reject(new Error("the chain did not answer"))]) {
+        n = node({ "/handover/complete": json(410, { error: "used" }) });
+        assert.deepEqual(await completeHandover({ post: n.post, push: n.push, state: STATE, block: BLOCK, already }), { is: "lapsed" });
+        n = node({ "/handover/complete": signedAnswer(), push: { error: "transaction has expired" } });
+        assert.deepEqual(await completeHandover({ post: n.post, push: n.push, state: STATE, block: BLOCK, already }), { is: "failed", words: "transaction has expired" });
+        assert.deepEqual(n.asked.map(([path]) => path), ["/handover/complete"]);
+    }
+    // A hand-over that went through is not asked about.
+    let asked = 0;
+    n = node({ "/handover/complete": signedAnswer() });
+    await completeHandover({ post: n.post, push: n.push, state: STATE, block: BLOCK, already: async () => (++asked, true) });
+    assert.equal(asked, 0);
+    // THE ONE PRESS, where the chain has the keys by then: done, with no touch, no request begun, nothing signed.
+    let touched = 0;
+    n = node({ "/handover/complete": signedAnswer() });
+    assert.deepEqual(await beginAgain({ post: n.post, push: n.push, state: STATE, account: "prod", block: BLOCK, touch: async () => (++touched, { nonce: "n", box: "b" }), already: yes }), { is: "done" });
+    assert.equal(touched, 0);
+    assert.equal(n.pushed.length, 0);
+    assert.deepEqual(n.asked, [["/handover/finish", { state: STATE }]]);
+});
+
+// WHAT "the chain has the keys" IS: the account on auth-sig, its owner key and its active key exactly the two that
+// came back, each in its place, at their numbers.
+// FAULTS: "is yours" said of an account on other keys (one key right, the two swapped, another account's service).
+test("the keys are on the chain only where the account is on them exactly", async () => {
+    const { keysOnChain: keysAreOnChain } = await import("../src/lib/producer-standing.ts");
+    const owner = Uint8Array.from({ length: 56 }, (_, i) => i);
+    const active = Uint8Array.from({ length: 56 }, (_, i) => 255 - i);
+    const pem = (der) => `-----BEGIN PUBLIC KEY-----\n${Buffer.from(der).toString("base64")}\n-----END PUBLIC KEY-----\n`;
+    const block = { account: "prod", owner: { key: owner, seq: 0n }, active: { key: active, seq: 0n } };
+    const chain = (authService, keys) => async (query, { service }) => {
+        assert.match(query, /"prod"/);
+        return service === "accounts" ? { getAccount: authService === null ? null : { authService } } : { account: keys };
+    };
+    const on = (o, a, seqs = ["0", "0"]) => ({ owner: { key: pem(o), seq: seqs[0] }, active: { key: pem(a), seq: seqs[1] } });
+    assert.equal(await keysAreOnChain(block, chain("auth-sig", on(owner, active))), true);
+    assert.equal(await keysAreOnChain(block, chain("auth-sig", on(owner, active, [0, 0]))), true);
+    const other = Uint8Array.from({ length: 56 }, () => 7);
+    assert.equal(await keysAreOnChain(block, chain("auth-sig", on(owner, other))), false, "another active key");
+    assert.equal(await keysAreOnChain(block, chain("auth-sig", on(other, active))), false, "another owner key");
+    assert.equal(await keysAreOnChain(block, chain("auth-sig", on(active, owner))), false, "the two swapped");
+    assert.equal(await keysAreOnChain(block, chain("auth-sig", on(owner, active, ["0", "1"]))), false, "another number");
+    assert.equal(await keysAreOnChain(block, chain("auth-delg", on(owner, active))), false, "held by the node still");
+    assert.equal(await keysAreOnChain(block, chain("auth-sig", null)), false, "no record");
+    assert.equal(await keysAreOnChain(block, chain(null, on(owner, active))), false, "no account");
+    assert.equal(await keysAreOnChain(block, chain("auth-sig", { owner: on(owner, active).owner, active: null })), false, "one key only");
+});

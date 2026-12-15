@@ -32,10 +32,22 @@ const wordsOf = async (reply: Response): Promise<string> => {
 };
 
 /**
- * Hands the node `block` (the text of the block as it came back, read as JSON) for the request `state`, pushes what
- * the node signed, and ends the request. `block` is passed on untouched: what the node takes is the node's to say.
+ * Whether the account is ALREADY on exactly the keys that came back, as the chain says (lib/producer-account.ts,
+ * `keysAreOnChain`). A hand-over can be done although the page was told otherwise: its transaction was applied and
+ * the answer was lost, or the tab was loaded again after it. Asked before the page says the hand-over failed, and
+ * before it takes the passkey again: where the chain has the keys, the hand-over is done, and nothing more is
+ * signed or sent. Where the chain cannot be asked, nothing is assumed.
  */
-export const completeHandover = async (how: { post: Post; push: Push; state: string; block: unknown }): Promise<Finished> => {
+type Already = () => Promise<boolean>;
+const isDone = async (how: { post: Post; state: string; already?: Already }): Promise<boolean> => {
+    if (!how.already) return false;
+    if (!(await how.already().catch(() => false))) return false;
+    // (No request for the keys is out any more.)
+    await how.post(FINISH_PATH, { state: how.state }).catch(() => undefined);
+    return true;
+};
+
+const once = async (how: { post: Post; push: Push; state: string; block: unknown }): Promise<Finished> => {
     let reply: Response;
     try {
         reply = await how.post(COMPLETE_PATH, { state: how.state, block: how.block });
@@ -66,6 +78,17 @@ export const completeHandover = async (how: { post: Post; push: Push; state: str
 };
 
 /**
+ * Hands the node `block` (the text of the block as it came back, read as JSON) for the request `state`, pushes what
+ * the node signed, and ends the request. `block` is passed on untouched: what the node takes is the node's to say.
+ * Whatever did not end as done is held against the chain first (`already`).
+ */
+export const completeHandover = async (how: { post: Post; push: Push; state: string; block: unknown; already?: Already }): Promise<Finished> => {
+    const finished = await once(how);
+    if (finished.is !== "done" && (await isDone(how))) return { is: "done" };
+    return finished;
+};
+
+/**
  * THE ONE PRESS, "Hand over": the admin's passkey is touched again (`touch`; a test node asks for none and gives
  * `undefined`), the node is given the touch for the SAME request and account (the proof that came back names that
  * request), and the hand-over is finished with the keys already here. The touch goes to the node and is kept
@@ -78,7 +101,10 @@ export const beginAgain = async (how: {
     account: string;
     block: unknown;
     touch: () => Promise<{ nonce: string; box: string } | undefined>;
+    already?: Already;
 }): Promise<Finished> => {
+    // (Done since the button was offered: no touch, nothing signed, nothing sent.)
+    if (await isDone(how)) return { is: "done" };
     const touch = await how.touch();
     let reply: Response;
     try {

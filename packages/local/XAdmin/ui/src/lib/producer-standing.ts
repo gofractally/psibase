@@ -40,3 +40,33 @@ export const standingWords = (standing: ProducerStanding, producer: string): str
         : standing === "handed-over"
           ? `${producer} is handed over to your passkey. To enter Home as ${producer}: open Home, press "Sign in", type ${producer}, press "Log in" and use that passkey.`
           : `${producer} is neither held by this node nor on keys of its own: this page does nothing for it.`;
+
+/** The account and its two keys (DER bytes), each with the number it was derived with. */
+interface Keys {
+    account: string;
+    owner: { key: Uint8Array; seq: bigint };
+    active: { key: Uint8Array; seq: bigint };
+}
+/** One question to a service of the chain, in its query language: the answer's data (lib/admin-graphql.ts). */
+type AskChain = <T>(query: string, to: { service: string }) => Promise<T | undefined | null>;
+
+/** The DER bytes a key service's PEM says. */
+const derOf = (pem: string): Uint8Array => Uint8Array.from(atob(pem.replace(/-----[^-]+-----|\s/g, "")), (c) => c.charCodeAt(0));
+const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, i) => byte === b[i]);
+
+/**
+ * WHETHER THE ACCOUNT IS ALREADY ON EXACTLY THESE KEYS, as the chain says: on auth-sig, its owner key and its active
+ * key the block's two, each at the block's number. (A hand-over whose answer was lost is done all the same: the
+ * page asks this before it says "not handed over" or offers to send it again.)
+ */
+export const keysOnChain = async (block: Keys, ask: AskChain): Promise<boolean> => {
+    const account = await ask<{ getAccount: { authService: string } | null }>(`{ getAccount(accountName: "${block.account}") { authService } }`, { service: "accounts" });
+    if (account?.getAccount?.authService !== AUTH_SIG) return false;
+    const keys = await ask<{ account: { owner: { key: string; seq: string | number } | null; active: { key: string; seq: string | number } | null } | null }>(
+        `{ account(name: "${block.account}") { owner { key seq } active { key seq } } }`,
+        { service: "auth-sig" },
+    );
+    const { owner, active } = keys?.account ?? {};
+    if (!owner || !active) return false;
+    return sameBytes(derOf(owner.key), block.owner.key) && sameBytes(derOf(active.key), block.active.key) && BigInt(owner.seq) === block.owner.seq && BigInt(active.seq) === block.active.seq;
+};

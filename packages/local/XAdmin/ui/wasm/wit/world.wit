@@ -68,22 +68,6 @@ interface transactions {
     // `amount` of the token paid from the producer's account to `account`.
     pay: func(producer: string, producer-key: string, account: string, token: u32, amount: u64, memo: string, at: head) -> result<list<u8>, string>;
 
-    // THE HAND-OVER of the producer's account to keys of the person's own:
-    // ONE transaction, sent as `producer` and (its last action) as the
-    // account that holds the node's key for it, whose key (PEM) is the one
-    // claim. `auth-sig::setKeys(owner, active)`, then
-    // `accounts::setAuthServ(auth-sig)`: the producer's account answers to
-    // those two keys from then on and to the node's no longer. Then the
-    // account that held the node's key (`fndrkey`) is put on `auth-none`,
-    // which authorizes nothing: the node's key then acts as no account.
-    // A key is the bytes of a DER SubjectPublicKeyInfo (P-256 or secp256k1);
-    // its `seq` is what its holder derived it with, kept beside it.
-    record account-key {
-        key: list<u8>,
-        seq: u64,
-    }
-    hand-over: func(producer: string, producer-key: string, owner: account-key, active: account-key, at: head) -> result<list<u8>, string>;
-
     // The transaction with its signatures, as the chain takes a pushed one.
     signed: func(transaction: list<u8>, proofs: list<list<u8>>) -> result<list<u8>, string>;
 }

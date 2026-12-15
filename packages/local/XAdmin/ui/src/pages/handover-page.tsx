@@ -24,6 +24,7 @@ import { shortId } from "../lib/handover-block";
 import { adminFetch } from "../lib/admin-fetch";
 import { type Finished, beginAgain, cancelHandover, completeHandover } from "../lib/handover-finish";
 import { type Returned, forgetKeys, homeAs, mayFinish, returned } from "../lib/handover-return";
+import { keysAreOnChain } from "../lib/producer-account";
 import { pushToBlock } from "../lib/push-to-block";
 import { vaultAdmin } from "../lib/vault-admin";
 import { SetupWrapper } from "./setup-wrapper";
@@ -104,7 +105,8 @@ export const HandoverPage = () => {
     /** The block as it came back, for the node: passed on untouched. */
     const given = useCallback(() => {
         if (back.is !== "keys") throw new Error("no keys");
-        return { post, push, state: back.state, block: JSON.parse(back.text) as unknown };
+        const block = back.block;
+        return { post, push, state: back.state, block: JSON.parse(back.text) as unknown, already: () => keysAreOnChain(block) };
     }, [back]);
 
     // THE ONE PRESS: the admin's passkey again, for the same request, and the keys already here.
