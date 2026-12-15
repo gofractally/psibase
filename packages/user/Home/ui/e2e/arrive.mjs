@@ -47,13 +47,24 @@
 //   - the store's pre-added list set to symbol, invite, vserver, appstore (appstore.setPreAdded, as `appstore`):
 //     none of the apps named above, and not tokens.
 //
+// THE WALK SETS THAT LIST ITSELF when it is given the chain's command line: PSIBASE (<build>/rust/release/psibase)
+// and CHAIN_DIR (the chain's directory: its socket, and psi-token). It first GIVES THE STORE'S ACCOUNT FUEL from the
+// producer's own tokens, because a booted chain fuels only its first accounts and `appstore` is refused its own
+// action without it ("appstore has insufficient resource balance"); then sets the list, and puts back the list it
+// found when it ends. Both are chain-tool.mjs's, beside this file (home.mjs prepares its chain with the same).
+// Without PSIBASE and CHAIN_DIR the list must have been set by whoever runs the walk.
+//
 // Environment as for front.mjs: PSIBASE_HOST, PSIBASE_SCHEME, PLAYWRIGHT_CORE, CHROME, SHOTS. The chain must have
 // sign-up open (the development provider) and the App Store with the apps listed and NOT pre-added. Headless
-// Chromium only. It changes nothing of the chain but the two accounts it makes and the apps they add and remove.
+// Chromium only. It changes nothing of the chain but the two accounts it makes and the apps they add and remove
+// (and, given the command line, the store's fuel).
 import { createRequire } from "node:module";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+
+import { chainTool } from "./chain-tool.mjs";
 
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "agents/psibase-page-load/tools/page-load");
 const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
@@ -241,6 +252,49 @@ const signUp = async (name, tab) => {
     await sleep(1500);
     return { tab, landed: landed ?? tab.url() };
 };
+
+// THE CHAIN'S PRE-ADDED LIST, set by the walk where it has the chain's command line (see the header).
+const PRE_ADDED = ["symbol", "invite", "vserver", "appstore"];
+if (process.env.PSIBASE && process.env.CHAIN_DIR) {
+    const { fuel, setPreAdded } = chainTool({ cli: process.env.PSIBASE, chainDir: process.env.CHAIN_DIR, host: HOST });
+    /** The store's answer at the node's own socket (nobody is signed in yet). */
+    const preAdded = () =>
+        new Promise((ok, no) => {
+            const request = http.request({ socketPath: path.join(process.env.CHAIN_DIR, "socket"), path: "/graphql", method: "POST", headers: { Host: `appstore.${HOST}`, "Content-Type": "application/graphql" } }, (reply) => {
+                let text = "";
+                reply.on("data", (chunk) => (text += chunk));
+                reply.on("end", () => {
+                    try {
+                        ok(JSON.parse(text).data.preAdded);
+                    } catch {
+                        no(new Error(`the store answered ${reply.statusCode}: ${text.slice(0, 200)}`));
+                    }
+                });
+            });
+            request.on("error", no);
+            request.end("{ preAdded }");
+        });
+    try {
+        const before = await preAdded();
+        // (The store's account pays for its own action.)
+        fuel("appstore");
+        setPreAdded(PRE_ADDED);
+        const now = await preAdded();
+        hold(JSON.stringify(now) === JSON.stringify(PRE_ADDED), `the chain's pre-added list is set for the walk (it was ${before.join(", ")})`, now);
+        // (Put back however the walk ends.)
+        process.on("exit", () => {
+            try {
+                setPreAdded(before);
+            } catch (e) {
+                console.log(`THE CHAIN'S PRE-ADDED LIST WAS NOT PUT BACK (${String(e.message).split("\n")[0]}); it was: ${JSON.stringify(before)}`);
+            }
+        });
+    } catch (e) {
+        hold(false, `the chain's pre-added list could not be set: ${e.message.split("\n")[0]}`);
+        await browser.close();
+        process.exit(1);
+    }
+}
 
 try {
     const name = `arr${rand()}`;

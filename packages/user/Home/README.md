@@ -1868,7 +1868,7 @@ cd packages/user/CommonApi/common/packages/common-lib && yarn test
 # environment; SHOTS for its pictures). ITS CHAIN must be branded (a Branding profile named Psinet with a 128 px
 # logo) and have a download published at @home/downloads (ui/downloads/publish.sh).
 # a browser against a chain booted by tools/tokens-demo/demo-chain.sh with the Home package installed;
-# from a directory that holds lib.mjs, home.mjs and node_modules/playwright-core:
+# from a directory that holds lib.mjs, chain-tool.mjs, home.mjs and node_modules/playwright-core:
 PSIBASE_HOST=<name>.lvh.me NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca-lvh/ca.pem PSIBASE=<build>/rust/release/psibase \
 CHAIN_DIR=<the chain's directory> SHOP_PLUGIN=<echo_plugin.wasm> VERIFY_WASM=<build>/VerifyMirror.wasm \
 VERIFY_SCHEMA=<build>/VerifyMirror-schema.json node home.mjs <port>
