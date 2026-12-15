@@ -26,10 +26,19 @@ describe("who invited an account", () => {
         };
         return { ids, made };
     };
+    it("says when a HOST's sign-up made the invite, by the record's own word and nothing else (fault caught: the record's fromHost is not asked for, or not passed on)", async () => {
+        const asked = answering({ giftInvite: { ...record, inviter: "signupsvc", favor: "0.00000000", fromHost: true } });
+        expect((await invitedBy("signupsvc", "7", "sat", plugin(true).made))?.fromHost).toBe(true);
+        expect(/giftInvite\(id: 7\) \{([^}]*)\}/.exec(asked[0])![1].split(/\s+/)).toContain("fromHost");
+        for (const word of [undefined, null, "true", 1, false]) {
+            answering({ giftInvite: { ...record, fromHost: word } });
+            expect((await invitedBy("dan", "7", "sat", plugin(true).made))?.fromHost).toBe(false);
+        }
+    });
     it("is the payer of a used invite the plugin says made this account (fault caught: the plugin is not asked, or about another invite)", async () => {
         const asked = answering({ giftInvite: record });
         const { ids, made } = plugin(true);
-        expect(await invitedBy("dan", "7", "sat", made)).toEqual({ inviter: "dan", fuel: "100 PSI", gift: "100 PSI", favor: "200 PSI" });
+        expect(await invitedBy("dan", "7", "sat", made)).toEqual({ inviter: "dan", fuel: "100 PSI", gift: "100 PSI", favor: "200 PSI", fromHost: false });
         expect(ids).toEqual([7]);
         expect(asked.length).toEqual(1);
     });

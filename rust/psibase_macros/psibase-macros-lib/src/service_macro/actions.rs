@@ -25,6 +25,8 @@ pub struct Options {
     pub psibase_mod: String,
     pub gql: bool,
     pub tables: Option<String>,
+    /// The enum of the service's UI events (`#[psibase::ui_events]`).
+    pub ui_events: Option<String>,
 }
 
 impl Default for Options {
@@ -44,6 +46,7 @@ impl Default for Options {
             psibase_mod: "psibase".into(),
             gql: true,
             tables: None,
+            ui_events: None,
         }
     }
 }

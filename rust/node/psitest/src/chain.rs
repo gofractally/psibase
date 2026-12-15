@@ -434,9 +434,37 @@ pub struct TestChain {
     pub name: String,
     /// The events of the blocks finished since `takeEvents` was last called.
     pub emitted_events: Vec<EmittedEvent>,
+    /// The state as of each of the last blocks this chain finished or
+    /// applied, oldest first (`httpRequestAt`: a query answered as of an
+    /// earlier block). At most `KEPT_BLOCKS`.
+    kept: std::collections::VecDeque<(u32, ConstRevisionPtr)>,
 }
 
+/// How many blocks back a test can ask as of (`httpRequestAt`).
+pub const KEPT_BLOCKS: usize = 256;
+
 impl TestChain {
+    /// The state as of block `num` is `revision` from here on: what was
+    /// kept of that block and of any after it (another fork's) goes.
+    fn keep(&mut self, num: u32, revision: &ConstRevisionPtr) {
+        while self.kept.back().is_some_and(|(kept, _)| *kept >= num) {
+            self.kept.pop_back();
+        }
+        self.kept.push_back((num, revision.clone()));
+        while self.kept.len() > KEPT_BLOCKS {
+            self.kept.pop_front();
+        }
+    }
+
+    /// The state as of block `num`, if it is one of the last
+    /// `KEPT_BLOCKS` this chain finished or applied.
+    pub fn as_of(&self, num: u32) -> Option<ConstRevisionPtr> {
+        self.kept
+            .iter()
+            .find(|(kept, _)| *kept == num)
+            .map(|(_, revision)| revision.clone())
+    }
+
     /// `testerVault`: the chain's vault (`psinode/VAULT.md`, section 9).
     /// A new chain has none, as a node that nobody signed in to. Mode 1
     /// makes it (the first time) and unlocks it with the fixed test
@@ -589,6 +617,7 @@ impl TestChain {
             native: None,
             name: "testchain".into(),
             emitted_events: Vec::new(),
+            kept: Default::default(),
         })
     }
 
@@ -648,6 +677,8 @@ impl TestChain {
                 self.alt_block_context = None;
                 self.revision_at_block_start = None;
                 self.head = new_head;
+                // (what was kept is of the fork that is left)
+                self.kept.clear();
                 Ok(true)
             }
             None => Ok(false),
@@ -741,6 +772,7 @@ impl TestChain {
             }
         }
         self.head = revision.clone();
+        self.keep(header.blockNum, &revision);
         // (the delta thread is waited for: the head's entry names its delta)
         psinode_native::fork_db::set_head_executed(&self.sys, &self.writer, revision)?;
         // temp rule: head is now irreversible
@@ -831,6 +863,7 @@ impl TestChain {
             .clone()
             .ok_or_else(|| Error::msg("the block was not executed"))?;
         self.head = revision.clone();
+        self.keep(executed.state.block_num(), &revision);
         psinode_native::fork_db::set_head_executed(&self.sys, &self.writer, revision)?;
         self.db.remove_revisions(&self.writer, &id)?;
         Ok(id)
@@ -888,6 +921,8 @@ impl TestChain {
             let revision = alt.write_session_revision(&head.blockId)?;
             self.alt_block_context = None;
             self.head = revision.clone();
+            // (what a test wrote between blocks is the head block's state)
+            self.keep(head.header.blockNum, &revision);
             match delta {
                 Some(delta) => self.db.set_head_with_delta(&self.writer, revision, delta)?,
                 None => self.db.set_head(&self.writer, revision)?,

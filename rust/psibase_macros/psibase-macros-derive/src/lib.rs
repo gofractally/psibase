@@ -10,6 +10,7 @@ use proc_macro::TokenStream;
 use proc_macro_error::proc_macro_error;
 use psibase_macros_lib::service_macro::service_macro_impl;
 use psibase_macros_lib::service_tables_macro::service_tables_macro_impl;
+use psibase_macros_lib::ui_events_macro::ui_events_macro_impl;
 use test_case_macro::test_case_macro_impl;
 
 mod authorized_macro;
@@ -355,6 +356,51 @@ pub fn service(attr: TokenStream, item: TokenStream) -> TokenStream {
         proc_macro2::TokenStream::from(attr),
         proc_macro2::TokenStream::from(item),
         &psio::compress_name::method_to_number,
+    )
+    .into()
+}
+
+/// Declares the UI events of a service as one enum: each variant is an
+/// event, a small operation the service sends to the signed-in accounts
+/// it concerns and the client plugin applies to what it holds.
+///
+/// ```ignore
+/// #[psibase::ui_events]
+/// pub enum TokensUi {
+///     /// `amount` of `token_id` moved from `from` to `to`.
+///     #[bit(0)]
+///     Transferred { token_id: u32, from: AccountNumber, to: AccountNumber, amount: u64 },
+/// }
+/// // the service, once, to both accounts it concerns:
+/// TokensUi::Transferred { token_id, from, to, amount }.emit(&[from, to]);
+/// // the client plugin:
+/// TokensUi::decode(body.r#type, &body.data)
+/// ```
+///
+/// Every variant carries `#[bit(n)]`, 0 to 55: the event's number, which
+/// deployed plugins know it by. It is never changed or used again. An
+/// event's data is the PSSZ record of its named fields; a variant grows
+/// only by an optional field at its end.
+///
+/// The enum implements `psibase::UiEvents` (`emit`, `emit_public`,
+/// `decode`, `MASK`). A service names it, `#[psibase::service(name =
+/// "tokens", ui_events = "TokensUi")]`, and `Wrapper::ui_events_schema()`
+/// then lists the events (`psibase::UiEventsSchema`).
+///
+/// **Put the enum in a crate of declarations only**: the enum and the
+/// plain types its fields need. That crate is compiled into the service,
+/// which emits and does nothing else with an event. What the plugin does
+/// with one (its fold, its picture of the state) is the plugin's own code
+/// and belongs in the plugin's crate, not beside the enum.
+///
+/// `psibase_mod = "crate"` names the psibase crate where it is not
+/// `psibase`.
+#[proc_macro_error]
+#[proc_macro_attribute]
+pub fn ui_events(attr: TokenStream, item: TokenStream) -> TokenStream {
+    ui_events_macro_impl(
+        proc_macro2::TokenStream::from(attr),
+        proc_macro2::TokenStream::from(item),
     )
     .into()
 }

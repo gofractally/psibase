@@ -32,7 +32,7 @@ import { arrivalPath, askNext } from "./arrival";
 import { NOT_IN_TIME, type Node, OUT_OF_FUEL, refusalOf, sendFresh } from "./create";
 import { identiconElement } from "./identicon";
 import { fromB64url, open, sign, toHex } from "./link";
-import { FAVOR_AT_ACCEPT } from "./rows";
+import { giveRows, headOf, hostGives, hostNameOf } from "./rows";
 
 type Record = {
     id: string;
@@ -111,14 +111,24 @@ const node = (key: CryptoKey): Node => ({
 
 // ------------------------------------------------------------ the page
 
+/**
+ * WHETHER A HOST'S SIGN-UP MADE THIS INVITE, and not a person (rows.ts): the invite service's word, asked before
+ * anything is drawn. Then the page names the host, as this page's own address shows it, and no account and no favor.
+ */
+let fromHost = false;
+/** Until the service has said which: nobody is named (a page that could not ask names no account either). */
+let kindKnown = false;
+const HOST = hostNameOf(location.host);
+
 const head = (title: string) => {
     main.replaceChildren();
-    if (record.inviter) main.append(identiconElement(record.inviter, 72));
+    const { account, words } = headOf(fromHost || !kindKnown, record.inviter, record.state, title, record.network);
+    if (account) main.append(identiconElement(account, 72));
     const line = el("h1");
-    if (record.inviter && record.state !== "unknown") {
-        line.append(el("b", `@${record.inviter}`), ` ${title}`);
-    } else line.textContent = title;
+    if (account) line.append(el("b", `@${account}`), ` ${words}`);
+    else line.textContent = words;
     main.append(line);
+    if (fromHost) document.title = words;
 };
 
 /** A state in which there is nothing to do here: what it is, and one way on. */
@@ -137,9 +147,7 @@ const rows = () => {
         if (note) term.append(el("small", note));
         list.append(term, el("dd", amount));
     };
-    if (record.fuel) row("Fuel to get started", "", record.fuel);
-    if (record.gift) row("Welcome gift", "", record.gift);
-    row(`Favor from @${record.inviter}`, FAVOR_AT_ACCEPT, record.favor);
+    for (const given of giveRows(fromHost, record)) row(given.name, given.note, given.amount);
     return list;
 };
 
@@ -160,6 +168,8 @@ let next: string | undefined;
 
 const start = async () => {
     if (record.state === "unknown" || !record.state) return over("No such invitation", "This link does not lead to an invitation. Check that you have all of it.");
+    fromHost = (await ask<{ giftInvite: { fromHost: boolean } | null }>(`{ giftInvite(id: ${parseInt(record.id, 36)}) { fromHost } }`)).giftInvite?.fromHost === true;
+    kindKnown = true;
     if (record.state !== "open") return over(...OVER[record.state] ?? ["invited you", "This invitation cannot be used."]);
 
     // The link's secret: all of it, and the one that opens this invite's key.
@@ -169,7 +179,10 @@ const start = async () => {
     if (!key) return over("invited you", "This link is damaged: the part after # is not the one this invitation was made with. Open the whole link you were sent, or ask for it again.");
 
     head(`has invited you to ${record.network}`);
-    main.append(rows());
+    if (fromHost) {
+        const given = hostGives(HOST, record.gift, record.fuel);
+        if (given) main.append(el("p", given, "lede host-gives"));
+    } else main.append(rows());
     // (Asked while the person chooses a name; the page does not wait for it.)
     void askNext(hostOf("x-signup"), record.id).then((told) => (next = told));
 
@@ -371,7 +384,7 @@ const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; pu
             case "failed":
                 finished = true;
                 if (created) return void arrived(name, false);
-                fail(fuelShort ? outOfFuel(record.inviter) : (FAILED[String(said.code)] ?? FAILED.failed));
+                fail(fuelShort ? outOfFuel(fromHost ? "" : record.inviter) : (FAILED[String(said.code)] ?? FAILED.failed));
                 return undefined;
             case "done":
                 finished = true;

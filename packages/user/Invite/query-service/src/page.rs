@@ -18,6 +18,9 @@ pub struct Shown {
     pub id: String,
     pub network: String,
     pub inviter: String,
+    /// A host's sign-up made it, not a person: `inviter` is then the
+    /// account that host signs people up as, and is named to nobody.
+    pub from_host: bool,
     /// The amounts with the token's label (`100 PSI`); the favor likewise.
     pub fuel: String,
     pub gift: String,
@@ -39,6 +42,7 @@ impl Shown {
         card::Card {
             network: self.network.clone(),
             inviter: self.inviter.clone(),
+            from_host: self.from_host,
             fuel: self.fuel.clone(),
             gift: self.gift.clone(),
             state: self.state.clone(),
@@ -49,11 +53,12 @@ impl Shown {
     /// the version its address carries. It changes exactly when the
     /// picture does.
     pub fn version(&self) -> String {
+        // (A host's picture has nothing of the account in it: `card.rs`.)
         let said = format!(
             "{}\n{}\n{}\n{}\n{}\n{}",
             card::VERSION,
             self.network,
-            self.inviter,
+            if self.from_host { "" } else { &self.inviter },
             self.fuel,
             self.gift,
             self.state
@@ -67,6 +72,7 @@ impl Shown {
     pub fn title(&self) -> String {
         match self.state.as_str() {
             "unknown" => format!("An invitation to {}", self.network),
+            _ if self.from_host => format!("An invitation to {}", self.network),
             _ => format!("@{} invited you to {}", self.inviter, self.network),
         }
     }
@@ -237,6 +243,7 @@ mod tests {
             id: "8f3k2a".into(),
             network: "psibase".into(),
             inviter: "dantheman".into(),
+            from_host: false,
             fuel: "100 PSI".into(),
             gift: "100 PSI".into(),
             favor: "200 PSI".into(),
@@ -245,6 +252,33 @@ mod tests {
             expires: 1_797_465_600,
             secret: "c2VjcmV0".into(),
         }
+    }
+
+    #[test]
+    fn a_hosts_invite_names_no_account_in_the_head() {
+        let host = Shown {
+            inviter: "signupsvc".into(),
+            from_host: true,
+            ..shown("open")
+        };
+        let html = html(&host, "https://invite.psibase.io");
+        assert!(
+            html.contains("<title>An invitation to psibase</title>"),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<meta property="og:title" content="An invitation to psibase">"#),
+            "{html}"
+        );
+        let head = html.split("</head>").next().unwrap();
+        assert!(!head.contains("@signupsvc"), "{head}");
+        // The picture has nothing of the account in it, and neither has its version.
+        let other = Shown {
+            inviter: "another".into(),
+            ..host.clone()
+        };
+        assert_eq!(other.version(), host.version());
+        assert_ne!(host.version(), shown("open").version());
     }
 
     #[test]

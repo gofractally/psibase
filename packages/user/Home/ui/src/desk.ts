@@ -138,6 +138,14 @@ export const welcomeSteps = (inviter: string, installed: readonly string[], invi
     }));
 };
 
+/**
+ * THE WELCOME OF AN ACCOUNT WHOSE INVITE WAS BORNE OUT. A person's invite: the one the address asked for, which
+ * names them (Contacts asks about them, Favor about good will to them). A HOST's sign-up (`fromHost`, the invite's
+ * record): the account that host signs people up as is nobody to add as a contact or to show good will, and no
+ * favor came of the invite, so the welcome is the one that names nobody: no Contacts step, no Favor step.
+ */
+export const welcomeBorneOut = (asked: Welcome, fromHost: boolean): Welcome => (fromHost ? { inviter: "", at: 0 } : asked);
+
 /** Whether `path` is an app's welcome page: not a place the dock opens that app at again afterwards. */
 export const isWelcomeRoute = (path: string | undefined): boolean => path === WELCOME_PATH || !!path?.startsWith(`${WELCOME_PATH}?`);
 

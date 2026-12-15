@@ -205,6 +205,16 @@ fn gives_of(fuel: &str, gift: &str, label: &str) -> String {
 /// What became of an invite, as the page says it.
 fn about(invite: &api::Invite) -> String {
     match invite.state.as_str() {
+        // (A favor is said only where one came of the invite: a host's
+        // sign-up records none, "0" or "0.00000000".)
+        "used"
+            if invite
+                .favor
+                .parse::<f64>()
+                .map_or(true, |favor| favor <= 0.0) =>
+        {
+            format!("Made @{}.", invite.account)
+        }
         "used" => format!(
             "Made @{}. A favor of {} {} is on record.",
             invite.account, invite.favor, invite.favor_symbol
@@ -780,6 +790,28 @@ psibase_client_plugin::export! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_favor_is_said_of_a_used_invite_only_where_one_came_of_it() {
+        let used = |favor: &str| api::Invite {
+            state: "used".into(),
+            account: "bob".into(),
+            favor: favor.into(),
+            favor_symbol: "PSI".into(),
+            ..api::Invite::default()
+        };
+        // A person's invite: the favor on record.
+        assert_eq!(
+            about(&used("200")),
+            "Made @bob. A favor of 200 PSI is on record."
+        );
+        // A host's sign-up: no favor came of it, and none is spoken of.
+        for none in ["0", "0.00000000", ""] {
+            let said = about(&used(none));
+            assert_eq!(said, "Made @bob.", "{none:?}");
+            assert!(!said.to_lowercase().contains("favor"));
+        }
+    }
 
     #[test]
     fn amounts_go_both_ways() {
