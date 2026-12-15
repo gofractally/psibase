@@ -48,7 +48,7 @@
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { askUntilAnswered, unreachedWords } from "./reach";
-import { type Carried, accountControl, knownWho, welcomeShown, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore } from "./arrive";
+import { type Carried, accountControl, knownWho, welcomeShown, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore } from "./arrive";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { mayAskApps, throughHome } from "./asks";
 import { introLink } from "./intro-link";
@@ -837,6 +837,22 @@ const draw = () => {
  * moved down by its height, so that nothing of the store's page is under it. The deciding is in the store's page
  * (its own "Add"); "Not now" lets the place go and leaves the person in the store.
  */
+/**
+ * THE ACCOUNT'S KEYS WERE NOT PUBLISHED with something the person did (the supervisor's word, by the carrier): said
+ * once in the dock's own corner, with why and what happens next, until they press OK or the keys ride. Nothing of
+ * an app's page is covered.
+ */
+let unpublished: string | undefined;
+const drawUnpublished = () => {
+    const line = $("unpublished");
+    const on = !!who && unpublished !== undefined;
+    line.hidden = !on;
+    if (!on) return void line.replaceChildren();
+    const words = unpublishedWords(unpublished!);
+    line.dataset.why = unpublished!;
+    line.replaceChildren(el("p", {}, el("b", {}, words.said), " ", words.hint), el("button", { class: "press quiet", type: "button", "data-do": "unpublished-ok" }, words.ok));
+};
+
 const drawCarried = () => {
     const line = $("carried");
     const on = !!who && !!carried && active === STORE_APP && apart === undefined;
@@ -2322,6 +2338,9 @@ document.addEventListener("click", (event) => {
             settings.set({ hostsRefused: withoutApproval(settings.get().hostsRefused, app, domain) });
             return drawPanels();
         }
+        case "unpublished-ok":
+            unpublished = undefined;
+            return drawUnpublished();
         case "carried-no":
             // (The place is let go; the person stays where they are, in the store.)
             carried = undefined;
@@ -3190,6 +3209,8 @@ const start = (account_: string | null) => {
     // (What the supervisor's frame said was said of the dock as it was: it is asked again, below.)
     device = undefined;
     apart = undefined;
+    unpublished = undefined;
+    drawUnpublished();
     desk = who ? deskOf(stored, who) : { open: [], routes: {} };
     takeSettings();
     draw();
@@ -3207,6 +3228,10 @@ const start = (account_: string | null) => {
         },
         who: () => who,
         present: (asked) => ask(asked),
+        unpublished: (why) => {
+            unpublished = why === "" ? undefined : why;
+            drawUnpublished();
+        },
         dismiss: (app, request) => {
             if (asking && asking.app === app && asking.request === request) endAsking(false);
         },
@@ -3215,7 +3240,8 @@ const start = (account_: string | null) => {
         // (The dock itself is one of them: its own plugin keeps its settings file.)
         // A PAGE is spoken for by the rule its frame is made by (`mayShow`: installed, or the dock's own two): an app
         // the store lists that the account has not added has nothing carried, whatever frame of it there were.
-        serves: (app) => apart === undefined && (mayShow(app) || app === DOCK_APP),
+        serves: (app) => mayShow(app) || app === DOCK_APP,
+        parted: () => apart !== undefined,
         // THE DOCK'S OWN QUESTIONS go to any app the store lists (the fuel, the balance, the store itself).
         // So is the Hosts registry, LISTED IN THE STORE OR NOT: the question about a host is put only after the registry
         // is read (`askHost`), and a network whose store does not list Hosts must not thereby answer every such

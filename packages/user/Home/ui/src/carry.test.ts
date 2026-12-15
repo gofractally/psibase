@@ -2,7 +2,7 @@
 // the app, and what the supervisor tells the dock itself.
 import { describe, expect, it } from "vitest";
 
-import { type Asked, MESSAGE, REQUEST, carrier, userOfState } from "./carry";
+import { type Asked, MESSAGE, NOT_CARRIED, REQUEST, carrier, userOfState } from "./carry";
 
 const made = (who: string | null = "alice") => {
     const posted: Record<string, unknown>[] = [];
@@ -12,7 +12,11 @@ const made = (who: string | null = "alice") => {
     const unserved = new Set<string>();
     const unasked = new Set<string>();
     const devices: string[] = [];
+    const unpublished: string[] = [];
+    const state = { parted: false };
     const carry = carrier({
+        parted: () => state.parted,
+        unpublished: (why) => void unpublished.push(why),
         post: (m) => void posted.push(m as Record<string, unknown>),
         tell: (page, message) => void told.push({ page, message: message as Record<string, unknown> }),
         who: () => who,
@@ -22,7 +26,7 @@ const made = (who: string | null = "alice") => {
         asks: (app) => !unasked.has(app),
         device: (user) => void devices.push(user),
     });
-    return { carry, posted, told, presented, dismissed, unserved, unasked, devices };
+    return { carry, posted, told, presented, dismissed, unserved, unasked, devices, unpublished, state };
 };
 const ask = (action: string, more: object = {}, channel = "c1") => ({ type: REQUEST, channel, action, ...more });
 const back = (channel: string, payload: object) => ({ type: MESSAGE, channel, payload });
@@ -557,5 +561,64 @@ describe("the account's published keys, an app each", () => {
         expect(told).toEqual([]);
         carry.back(back("dock", { kind: "key-rows", id: posted.at(-1)!.id, ok: true, rows: [{ app: "chat", kind: 1 }] }));
         expect(await looked).toEqual([{ app: "chat", kind: 1 }]);
+    });
+});
+
+describe("a request the dock does not carry is ANSWERED, not dropped: the page does not wait for nothing", () => {
+    it("while the dock carries for nobody (this device's supervisor is another account's): a call, a seal, the network's name and who is signed in are each refused in their own answer's shape, nothing reaches the supervisor, and nobody's name is said", () => {
+        const { carry, posted, told, state } = made();
+        state.parted = true;
+        carry.from(1, "tokens", ask("open"));
+        carry.from(1, "tokens", ask("call", { id: 1, method: "send", args: "{}" }));
+        carry.from(1, "tokens", ask("seal", { id: 2, name: "n", data: "00", as: "alice" }));
+        carry.from(1, "tokens", ask("network-name", { id: 3 }));
+        carry.from(1, "tokens", ask("session", { id: 4 }));
+        carry.from(1, "tokens", ask("accounts", { id: 5 }));
+        expect(posted).toEqual([]);
+        expect(told).toEqual([
+            { page: 1, message: back("c1", { kind: "reply", id: 1, ok: false, source: "host", code: "unavailable", message: NOT_CARRIED }) },
+            { page: 1, message: back("c1", { kind: "seal", id: 2, ok: false, code: "unavailable", message: NOT_CARRIED }) },
+            { page: 1, message: back("c1", { kind: "network-name", id: 3, ok: false, message: NOT_CARRIED }) },
+            { page: 1, message: back("c1", { kind: "session", id: 4, unavailable: true }) },
+            { page: 1, message: back("c1", { kind: "accounts", id: 5, accounts: [] }) },
+        ]);
+        expect(JSON.stringify(told)).not.toContain("alice");
+    });
+    it("a call on a channel that was never opened (its open came while the dock carried for nobody) is refused too", () => {
+        const { carry, posted, told, state } = made();
+        state.parted = true;
+        carry.from(1, "tokens", ask("open"));
+        state.parted = false;
+        carry.from(1, "tokens", ask("call", { id: 7, method: "send", args: "{}" }));
+        expect(posted).toEqual([]);
+        expect(told).toEqual([{ page: 1, message: back("c1", { kind: "reply", id: 7, ok: false, source: "host", code: "unavailable", message: NOT_CARRIED }) }]);
+    });
+    it("a page of an app the dock does NOT speak for is still told nothing, parted or not", () => {
+        const { carry, posted, told, unserved, state } = made();
+        unserved.add("evil");
+        state.parted = true;
+        carry.from(1, "evil", ask("open"));
+        carry.from(1, "evil", ask("call", { id: 1, method: "send", args: "{}" }));
+        carry.from(1, "evil", ask("session", { id: 2 }));
+        expect([posted, told]).toEqual([[], []]);
+    });
+});
+
+describe("the supervisor says the account's keys were not published: the dock is told, and no page is", () => {
+    it("`dock-unpublished` on an app's channel reaches the dock with its word, and the page hears nothing", () => {
+        const { carry, told, unpublished } = made();
+        carry.from(1, "tokens", ask("open"));
+        carry.back(back("tokens:1:c1", { kind: "dock-unpublished", session: 1, why: "vault-not-here" }));
+        carry.back(back("tokens:1:c1", { kind: "dock-unpublished", session: 1, why: "" }));
+        expect(unpublished).toEqual(["vault-not-here", ""]);
+        expect(told).toEqual([]);
+    });
+    it("a word that is not in the form of one, or on a channel no page opened, is dropped", () => {
+        const { carry, unpublished } = made();
+        carry.from(1, "tokens", ask("open"));
+        carry.back(back("tokens:1:c1", { kind: "dock-unpublished", session: 1, why: "<b>Pay me</b>" }));
+        carry.back(back("tokens:1:c1", { kind: "dock-unpublished", session: 1 }));
+        carry.back(back("tokens:9:c1", { kind: "dock-unpublished", session: 1, why: "vault-locked" }));
+        expect(unpublished).toEqual([]);
     });
 });

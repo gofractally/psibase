@@ -350,6 +350,14 @@ body[data-width="narrow"] .switch.on::after { transform: translateX(20px); }
 #carried { position: fixed; z-index: 21; top: var(--top); left: 0; right: 0; display: flex; align-items: center; gap: 10px; padding: 8px calc(14px + env(safe-area-inset-right, 0px)) 8px calc(14px + env(safe-area-inset-left, 0px));
     background: var(--bar); border-bottom: 1px solid var(--line); font-size: 13px; color: var(--dim); }
 #carried p { margin: 0; min-width: 0; }
+#unpublished { position: fixed; z-index: 22; right: calc(12px + env(safe-area-inset-right, 0px)); bottom: calc(12px + env(safe-area-inset-bottom, 0px)); width: min(380px, calc(100% - 24px)); display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px;
+    background: var(--bar); border: 1px solid var(--line); border-radius: 12px; font-size: 13px; color: var(--dim); }
+#unpublished[hidden] { display: none; }
+#unpublished p { margin: 0; min-width: 0; }
+#unpublished b { color: var(--text); font-weight: 600; }
+#unpublished .press { flex: none; min-height: 32px; padding: 5px 12px; }
+body[data-width="narrow"] #unpublished { font-size: 15px; }
+body[data-width="narrow"] #unpublished .press { min-height: 44px; }
 #carried b { color: var(--text); font-weight: 600; }
 #carried code { font: 12.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); background: var(--hi); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; word-break: break-all; }
 #carried .press { flex: none; min-height: 32px; padding: 5px 12px; white-space: nowrap; }

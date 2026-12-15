@@ -101,6 +101,8 @@ export class SealError extends Error {
 }
 /** The dock's own account (common-lib `DOCK_APP`): a question of the dock's OWN plugin is the dock's page asking as any app's page does, and names no view. */
 export const DOCK = "home";
+/** What a page is told of a request the dock does not carry (`notCarried`). */
+export const NOT_CARRIED = "Home does not carry this app's requests now";
 /** The network's terminal page: the one app whose frame may name the app a channel speaks for. */
 export const TERMINAL_APP = "cli";
 const CARRIED_FOR_TERMINAL: ReadonlySet<string> = new Set(["view-module", "views", "host-answer"]);
@@ -237,14 +239,44 @@ export const carrier = (deps: {
      * lists). Wider than `serves`, and no page can reach it: these channels are the dock's own (`dock/<app>`).
      */
     asks(app: string): boolean;
+    /** Whether the dock carries for no page now: this device's supervisor is not entered as the dock's account (main.ts `apart`). */
+    parted(): boolean;
     /**
      * The supervisor's frame says who the dock is entered as ON THIS DEVICE ("": nobody), each time it says so. Where
      * that is not the dock's account the page whose channel said it is not told, and the dock puts it right.
      */
     device(user: string): void;
+    /**
+     * The supervisor says that the account's keys which were due to be published with a transaction made here WERE
+     * NOT, and why (its own short word); "": they ride one now. The dock says it to the person.
+     */
+    unpublished(why: string): void;
 }): Carrier => {
     /** The channel as the supervisor's frame knows it → the page it was opened by and the page's own name for it. */
     const channels = new Map<string, { page: PageId; app: string; own: string; terminal: boolean }>();
+    /**
+     * A REQUEST OF A PAGE THE DOCK SPEAKS FOR THAT IT DOES NOT CARRY NOW IS ANSWERED, where it is one that waits for
+     * an answer: the page is told at once that there is none, in that answer's own shape, and does not wait for
+     * nothing. It is told NOTHING ELSE: not who is signed in (`session`: "cannot be said"; `accounts`: none), and
+     * nothing reaches the supervisor. (A page the dock does NOT speak for is told nothing at all: `serves`.)
+     */
+    const notCarried = (page: PageId, m: { channel?: unknown; action?: unknown; id?: unknown }) => {
+        if (typeof m.id !== "number" || typeof m.channel !== "string") return;
+        const [id, message] = [m.id, NOT_CARRIED];
+        const payload =
+            m.action === "call"
+                ? { kind: "reply", id, ok: false, source: "host", code: "unavailable", message }
+                : m.action === "seal" || m.action === "unseal"
+                  ? { kind: "seal", id, ok: false, code: "unavailable", message }
+                  : m.action === "network-name"
+                    ? { kind: "network-name", id, ok: false, message }
+                    : m.action === "session"
+                      ? { kind: "session", id, unavailable: true }
+                      : m.action === "accounts"
+                        ? { kind: "accounts", id, accounts: [] }
+                        : undefined;
+        if (payload) deps.tell(page, { type: MESSAGE, channel: m.channel, payload });
+    };
     const closeAll = (page: PageId) => {
         for (const [channel, of] of [...channels])
             if (of.page === page) {
@@ -388,6 +420,9 @@ export const carrier = (deps: {
             // NOTHING FOR A PAGE THE DOCK DOES NOT SPEAK FOR: not who is signed in, not a channel, not a call. (The dock
             // makes a frame only for such an app; this holds it here too, where the account's name and the calls go out.)
             if (!deps.serves(app)) return true;
+            // THE DOCK CARRIES FOR NOBODY NOW (this device's supervisor is not entered as its account): a page it
+            // does speak for is not left waiting. It is answered that there is no answer, and is told nothing else.
+            if (deps.parted()) return notCarried(page, m), true;
             // The dock's own answers: who is signed in here, for every app.
             if ((m.action === "session" || m.action === "accounts") && typeof m.id === "number") {
                 const user = deps.who();
@@ -406,7 +441,7 @@ export const carrier = (deps: {
                 if (typeof view !== "string" || !APP.test(view)) return true;
                 channels.set(channel, { page, app, own: m.channel, terminal });
                 deps.post({ type: REQUEST, channel, action: "open", view, ...(terminal ? { terminal: true } : {}) });
-            } else if (!channels.has(channel)) return true;
+            } else if (!channels.has(channel)) return notCarried(page, m), true;
             else if (m.action === "view-module") {
                 if (typeof m.id === "number") deps.post({ type: REQUEST, channel, action: "view-module", id: m.id });
             } else if (m.action === "views") {
@@ -534,6 +569,12 @@ export const carrier = (deps: {
                 if (channel.terminal) return;
                 if (kind === "dock-present") deps.present({ app, request, asker: channel.page, askerApp: channel.app, channel: m.channel });
                 else deps.dismiss(app, request);
+                return;
+            }
+            // (For the dock alone, as those two: no page is told. A word of the supervisor's own, in the form of one.)
+            if (kind === "dock-unpublished") {
+                const why = (m.payload as { why?: unknown }).why;
+                if (!channel.terminal && typeof why === "string" && /^[a-z-]{0,48}$/.test(why)) deps.unpublished(why);
                 return;
             }
             if (BACK.has(kind) || (channel.terminal && BACK_TO_TERMINAL.has(kind))) deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: m.payload });
