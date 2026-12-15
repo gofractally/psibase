@@ -249,6 +249,13 @@ what it signs. So `sign-granted` and `grant-signature` are never passed
 through to a browser by name: the service makes the grant in its own
 handler and redeems it in its own.
 
+A grant carries no session of its own: the vault knows the labels, the
+purpose and the binding, not which admin's session asked. WHICH session
+may redeem a grant is the caller's check (x-admin keeps the session with
+its own record of the act). That holds while x-admin is the only caller
+of the vault's admin methods; a second caller would need the vault to
+keep the asker with the grant.
+
 x-admin adds what the page needs to say: whether THIS session's
 credential is sealed, waiting or unknown, and why it cannot unlock.
 
