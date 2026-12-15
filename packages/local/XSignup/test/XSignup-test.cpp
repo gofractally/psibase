@@ -55,7 +55,7 @@ namespace
 {
    // The account that invites, and the tester's producer, which holds the
    // network's treasury on a chain with the network's token
-   const auto inviter  = AccountNumber{"signupsvc"};
+   const auto inviter  = AccountNumber{"signup01"};
    const auto producer = AccountNumber{"firstprod"};
    // One PSI, in the token's smallest unit (4 decimal places)
    constexpr std::uint64_t psi = 10000;
@@ -384,7 +384,7 @@ namespace
       {
          auto reply = t.http(XSignup::service)
                           .put<HttpReply>("/config",
-                                          RawJson{R"({"inviter":"signupsvc",)" + members + "}"});
+                                          RawJson{R"({"inviter":"signup01",)" + members + "}"});
          INFO(textOf(reply));
          REQUIRE(reply.status == HttpStatus::ok);
       }
@@ -667,7 +667,7 @@ TEST_CASE("x-signup: the node makes the invite of a ticket, and the account it m
    CHECK(status.open);
    CHECK(status.inviter == inviter);
    // The host's own name, as its visitors reach it: who a person signed up through.
-   // (The fault: a page left with an account's name, `signupsvc`, to show for it.)
+   // (The fault: a page left with an account's name, `signup01`, to show for it.)
    CHECK(status.host == "psibase.io");
    CHECK(status.gift == "100");
    CHECK(status.unit == "PSI");
@@ -1122,7 +1122,7 @@ TEST_CASE("x-signup: the inviting account acts as recovery partner for a user wh
 {
    Fixture f{true};
    Key     owner, active;
-   auto    name = AccountNumber{"recoverme"};
+   auto    name = AccountNumber{"recover01"};
    f.signUp(name, owner, active);
    transactor<AuthSig::AuthSig> as{name, AuthSig::AuthSig::service};
 
@@ -1147,7 +1147,7 @@ TEST_CASE("x-signup: the inviting account acts as recovery partner for a user wh
 
    // A sign-in for an account that was not invited with it earns nothing.
    Key stranger;
-   auto notOurs = AccountNumber{"notsignup"};
+   auto notOurs = AccountNumber{"notours01"};
    REQUIRE(f.t.from(producer)
                .to<AuthSig::AuthSig>()
                .newAccount(notOurs, KeySpec::of(stranger.pub), KeySpec::of(stranger.pub),
@@ -1270,6 +1270,32 @@ TEST_CASE("x-signup: the inviting account acts as recovery partner for a user wh
       CHECK(errorOf(reply).find("not that account's recovery partner") != std::string::npos);
    }
    CHECK(f.record(name).state == AccountState::paused);
+}
+
+TEST_CASE("x-signup: only a free name is offered: four characters or more and a digit")
+{
+   Fixture f;
+   auto    problem = [&](const std::string& name)
+   { return f.t.http(XSignup::service).get<NameReply>("/check_name?name=" + name).problem; };
+   const std::string notFree = "Free names need at least 4 characters and a digit.";
+
+   for (auto name : {"bob1", "carol-22", "abcdefghijklmnopqrstuvw1"})
+   {
+      INFO(name);
+      CHECK(problem(name) == "");
+   }
+   // Short, or without a digit however long: sold at the name market.
+   for (auto name : {"", "ab1", "carol", "invitedone", "abcdefghijklmnopqrstuvwx"})
+   {
+      INFO(name);
+      CHECK(problem(name) == notFree);
+   }
+   CHECK(problem("abcdefghijklmnopqrstuvwx1") == "Names can have at most 24 characters.");
+   for (auto name : {"1abc", "x-abc1", "abc1-", "Carol1"})
+   {
+      INFO(name);
+      CHECK(problem(name) == "That is not a valid account name.");
+   }
 }
 
 TEST_CASE("x-signup: the service's own pages")
@@ -1475,7 +1501,7 @@ TEST_CASE("x-signup: a provider's secret is the node's vault's, and without it t
       auto reply = f.t.http(XSignup::service)
                        .put<HttpReply>(
                            "/config",
-                           RawJson{R"({"inviter":"signupsvc","open":true,"dev_provider":true,)"
+                           RawJson{R"({"inviter":"signup01","open":true,"dev_provider":true,)"
                                    R"("providers":[{"name":"x","client_id":"cid",)"
                                    R"("client_secret":"in-the-config"}]})"});
       if (reply.status == HttpStatus::ok)
@@ -2286,7 +2312,7 @@ TEST_CASE("x-signup: the configuration says the callback address a provider is t
    {
       auto reply = f.t.http(XSignup::service)
                        .put<HttpReply>("/config",
-                                       RawJson{R"({"inviter":"signupsvc","oauth_callback":)"
+                                       RawJson{R"({"inviter":"signup01","oauth_callback":)"
                                                R"("https://elsewhere.example/oauth/callback"})"});
       CHECK(reply.status == HttpStatus::ok);
       CHECK(*said(true).find("oauth_callback")->as_string() ==
@@ -2337,5 +2363,5 @@ TEST_CASE("x-signup: a configuration that is not one is refused with the name of
       CHECK(textOf(reply).find("typed-by-mistake") == std::string::npos);
    }
    // A name that is one is taken as before
-   CHECK(put(R"({"inviter":"signupsvc"})").status == HttpStatus::ok);
+   CHECK(put(R"({"inviter":"signup01"})").status == HttpStatus::ok);
 }

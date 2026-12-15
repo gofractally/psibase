@@ -79,9 +79,14 @@ namespace
    // signature checks one identity can ask for to one every thirty seconds.
    constexpr std::uint32_t maxListWritesPerWindow = 20;
    constexpr auto          listWriteWindow        = std::chrono::minutes(10);
-   // Shorter names are sold by the name market; the accounts service
-   // refuses them here (MIN_ALLOWED_ACCOUNT_LENGTH in Accounts.cpp).
-   constexpr std::size_t minAccountNameLength = 8;
+   // A sign-up is for somebody with no funds, so it offers only the names
+   // that are free: at least this many characters and a digit. Every other
+   // name is sold at the name market. The one statement of the rule is
+   // psibase::services::accounts::is_free_account_name
+   // (rust/psibase/src/services/accounts.rs), which the accounts service
+   // refuses by (its twin in Accounts.cpp, MIN_ALLOWED_ACCOUNT_LENGTH): keep
+   // this in step with it.
+   constexpr std::size_t minAccountNameLength = 4;
 
    // A ticket lives this long after the last step of its sign-up.
    constexpr auto ticketTtl = std::chrono::minutes(60);
@@ -1231,12 +1236,16 @@ namespace
    // accounts, or nothing if it can.
    std::optional<std::string> nameShapeProblem(std::string_view text)
    {
+      constexpr auto notFree = "Free names need at least 4 characters and a digit.";
+      static_assert(minAccountNameLength == 4, "the sentence names the length");
       if (text.size() < minAccountNameLength)
-         return "Names need at least " + std::to_string(minAccountNameLength) + " characters.";
+         return notFree;
       if (text.size() > 24)
          return "Names can have at most 24 characters.";
       if (!isAccountName(text) || text.front() < 'a' || text.front() > 'z' || text.starts_with("x-"))
          return "That is not a valid account name.";
+      if (std::ranges::none_of(text, [](char c) { return c >= '0' && c <= '9'; }))
+         return notFree;
       return std::nullopt;
    }
 
