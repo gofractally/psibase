@@ -80,6 +80,9 @@ pub struct GiftRecord {
     pub state: u8,
     /// The account it created; the null account while there is none
     pub account: AccountNumber,
+    /// Made by a host's sign-up (`hostInvite`) and not by a person: no favor
+    /// is recorded when it is used, and `favor` is 0
+    pub fromHost: bool,
 }
 
 #[derive(
@@ -196,6 +199,14 @@ mod service {
     /// by `delInvite`, or, once it has expired, by anybody's `reclaim`.
     #[action]
     fn giftInvite(inviteId: u32, payload: Vec<u8>, fuel: Quantity, gift: Quantity) -> u32 {
+        unimplemented!()
+    }
+
+    /// The invite a host's sign-up makes: `giftInvite` in everything but
+    /// the favor. None is recorded when the invite is used, and its record
+    /// says `fromHost`.
+    #[action]
+    fn hostInvite(inviteId: u32, payload: Vec<u8>, fuel: Quantity, gift: Quantity) -> u32 {
         unimplemented!()
     }
 

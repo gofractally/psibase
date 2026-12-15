@@ -96,9 +96,14 @@ namespace UserService
          /// The account it created; the null account while there is none
          psibase::AccountNumber account;
 
+         /// Made by a host's sign-up (`hostInvite`) and not by a person: no
+         /// favor is recorded when it is used, and `favor` is 0. What a page
+         /// reads to know it, with no account's name to compare.
+         bool fromHost = false;
+
          using ByInviter = psibase::CompositeKey<&GiftRecord::inviter, &GiftRecord::id>;
       };
-      PSIO_REFLECT(GiftRecord, id, inviter, token, fuel, gift, favor, expires, state, account);
+      PSIO_REFLECT(GiftRecord, id, inviter, token, fuel, gift, favor, expires, state, account, fromHost);
       using GiftTable = psibase::Table<GiftRecord, &GiftRecord::id, GiftRecord::ByInviter{}>;
       PSIO_REFLECT_TYPENAME(GiftTable)
 
