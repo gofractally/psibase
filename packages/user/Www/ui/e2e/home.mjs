@@ -349,8 +349,16 @@ if (
         const first = await api.get(`${HOME}/`, { maxRedirects: 0, headers: { Accept: "text/html" } });
         check(first.status() === 200 && (await first.text()).includes('id="landing"'), `a signed-out GET answered ${first.status()} ${first.headers()["location"] ?? ""}`);
         await visit(page, `${HOME}/`);
-        const signIn = await page.locator("#landing .lp-hero [data-sign-in]").first().getAttribute("href");
-        check(signIn?.includes(`${SUPERVISOR_HOST}/sign-in.html`), `the landing page's call to action goes to ${signIn}`);
+        // (The bar's "Sign in": the one that is in the window as the page loads, nothing scrolled. The hero's buttons
+        // are further down the page than this window is tall.)
+        const signIn = await page.locator("#landing nav [data-sign-in]").first().getAttribute("href");
+        const box = await page.locator("#landing nav [data-sign-in]").first().boundingBox();
+        const size = page.viewportSize();
+        check(box && (await page.evaluate(() => window.scrollY)) === 0 && box.y >= 0 && box.x >= 0 && box.x + box.width <= size.width && box.y + box.height <= size.height, `the bar's "Sign in" is at ${JSON.stringify(box)}: not in the window without scrolling`);
+        // IT IS THE SIGN-IN FOR HOME (app `home`): the sign-up ends in Home, the dock. This walk is of www's own
+        // signed-in view, which is still reached by a visit to www from a browser that is signed in (the account
+        // module enters www as them): `enter` goes on to this host after the sign-up. THAT VIEW IS DUE TO BE CUT.
+        check(signIn?.includes(`${SUPERVISOR_HOST}/sign-in.html`) && new URL(signIn).searchParams.get("app") === "home", `the bar's "Sign in" goes to ${signIn}`);
         await enter(page, signIn, B, new URL(HOME).host, b);
         await b.page.locator("#h-apps").waitFor({ timeout: T });
         return `the node answered ${first.status()} with the landing page`;
@@ -738,7 +746,7 @@ const setGate = async (required) => {
     const status = execFileSync("curl", ["-sS", "--unix-socket", socket, "-X", "PUT", `http://x-http.${host}/identity_gate`, "-H", "Content-Type: application/json", "-d", JSON.stringify({ required }), "-o", "/dev/null", "-w", "%{http_code}"], { encoding: "utf8" });
     check(status === "200", `the identity gate answered ${status}`);
 };
-await step("g", "with the identity gate off too, a signed-out visitor gets the landing page, whose Sign in leads to the standard sign-in for this app; its featured apps link to their hosts", null, async () => {
+await step("g", "with the identity gate off too, a signed-out visitor gets the landing page, whose Sign in leads to the standard sign-in for Home; its featured apps link to their hosts", null, async () => {
     const context = await browser.newContext({ viewport: { width: 1200, height: 900 }, colorScheme: "light" });
     try {
         await setGate(false);
@@ -760,7 +768,8 @@ await step("g", "with the identity gate off too, a signed-out visitor gets the l
         await page.locator("#landing .lp-nav").getByRole("link", { name: "Sign in" }).click();
         await page.waitForURL((u) => u.host === SUPERVISOR_HOST && u.pathname === "/sign-in.html", { timeout: T });
         const at = new URL(page.url());
-        check(at.searchParams.get("app") === "www" && at.searchParams.get("path") === "/", `sign-in was opened as ${at.search}`);
+        // (The sign-in FOR HOME: the person is in Home as their account afterwards. Www ui/src/sign-in-home.ts)
+        check(at.searchParams.get("app") === "home" && at.searchParams.get("path") === "/", `sign-in was opened as ${at.search}`);
         return `Sign in leads to ${at.pathname}${at.search}; features: ${served.map(([app]) => app).join(", ")}; ${file}`;
     } finally {
         await setGate(true).catch((e) => console.log(`     THE IDENTITY GATE WAS NOT TURNED BACK ON: ${e.message}`));

@@ -316,17 +316,40 @@ export const carryOn = async (p, name, until, ms = 90000, to) => {
     return did;
 };
 
-/** Signs `name` up at the landing page and waits for its signed-in view. */
-export const signUpAtWww = async (p, name) => {
-    const { page } = p;
+/**
+ * The front page's "Sign in", pressed as a visitor finds it: the first one that is drawn inside the window as the
+ * page loads, with nothing scrolled. It is the sign-in FOR HOME (Www ui/src/sign-in-home.ts): the tab leaves www.
+ */
+export const pressSignInAtWww = async (page) => {
     await page.goto(`${WWW}/`);
-    await page.locator("[data-sign-in]").first().click();
+    await page.waitForFunction(() => [...document.querySelectorAll("[data-sign-in]")].some((a) => a.href.includes("/sign-in.html?")), null, { timeout: T });
+    const size = page.viewportSize();
+    const links = await page.locator("[data-sign-in]").evaluateAll(
+        (all, size) =>
+            all.map((a) => {
+                const box = a.getBoundingClientRect();
+                return { href: a.href, shown: a.checkVisibility() && box.width > 0 && window.scrollY === 0 && box.top >= 0 && box.left >= 0 && box.bottom <= size.height && box.right <= size.width };
+            }),
+        size,
+    );
+    const first = links.findIndex((link) => link.shown);
+    check(first >= 0, `the front page has no "Sign in" inside the window (${size.width}x${size.height}) without scrolling`);
+    const to = new URL(links[first].href);
+    check(to.host === `supervisor.${root}` && to.searchParams.get("app") === "home" && to.searchParams.get("path") === "/", `the front page's "Sign in" goes to ${links[first].href}`);
+    await page.locator("[data-sign-in]").nth(first).click();
     await page.waitForURL((u) => u.host !== `www.${root}`, { timeout: T });
-    // (The sign-up ends in Home; the visitor then goes back to the landing page, as the account they now are.)
+};
+
+/**
+ * Signs `name` up from the front page. THE SIGN-UP ENDS IN HOME, as the account (the front page's "Sign in" is the
+ * sign-in for Home), and that is where this leaves the visitor: nothing goes back to www. A walk that wants another
+ * page goes there next, as the account it now is.
+ */
+export const signUpAtWww = async (p, name) => {
+    await pressSignInAtWww(p.page);
     p.arrived = undefined;
-    await carryOn(p, name, async () => p.arrived !== undefined && hostOf(page) === `www.${root}`, 90000, `${WWW}/`);
-    await page.waitForFunction(() => document.documentElement.dataset.view === "home", null, { timeout: T });
-    await page.waitForSelector(`#account-button[data-user="${name}"]`, { timeout: T });
+    // (`p.page` follows the visitor into the vault's window, which is the one that ends in Home: carryOn.)
+    await carryOn(p, name, async () => p.arrived !== undefined && hostOf(p.page) === `home.${root}` && (await p.page.evaluate(() => window.__home?.account)) === name, 90000);
 };
 
 /** The frame of `app` in the dock (a Playwright Frame), or undefined. */

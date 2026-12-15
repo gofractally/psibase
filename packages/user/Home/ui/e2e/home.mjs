@@ -49,7 +49,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { chainTool } from "./chain-tool.mjs";
-import { HOME, SHIM, T, carryOn, check, done, dockState, frameOf, needsNewAccounts, originOf, person, rand, root, shots, step } from "./lib.mjs";
+import { HOME, SHIM, T, carryOn, check, done, dockState, frameOf, needsNewAccounts, originOf, person, pressSignInAtWww, rand, root, shots, step } from "./lib.mjs";
 
 const A = `dk${rand()}`;
 // THE ASKING APP STANDS AT THE ACCOUNT `bridge`. The dock shows only the apps of its list, so the test's asking app
@@ -193,12 +193,10 @@ const atHome = (who) => async () => new URL(page.url()).host === `home.${root}` 
 /**
  * A NEW ACCOUNT, AND WHERE ITS SIGN-UP ENDS. Every new account enters by an invite (gofractally/psibase#2532): the
  * vault's window ends in Home at `/?welcome=<inviter>&invite=<id>`, signed in, and the visitor STAYS there (lib.mjs
- * `signUpAtWww` takes them on to the landing page at once, and so never sees the welcome). The address they arrived at.
+ * `signUpAtWww` ends there too, and its walks go on to another page at once). The address they arrived at.
  */
 const signUp = async (q, name) => {
-    await q.page.goto(`${originOf("www")}/`);
-    await q.page.locator("[data-sign-in]").first().click();
-    await q.page.waitForURL((u) => u.host !== `www.${root}`, { timeout: T });
+    await pressSignInAtWww(q.page);
     q.arrived = undefined;
     const from = q.navigations.length;
     await carryOn(q, name, async () => q.arrived !== undefined, 90000);
@@ -394,12 +392,12 @@ const saidByAHost = async (context, said, who) => {
 let inviter = "";
 let invite = "";
 
-await step(p, `${A} signs up and ARRIVES IN THE WELCOME: the sign-up ends in Home at /?welcome=<inviter>&invite=<id>&next=www/; Profile's welcome page is in front and no other frame; it greets ${A}, asks for a name and a picture, and says nothing of the invite (nobody it is from, no amount, no favor); ON THE WAY IN THE INVITE'S PAGE said a welcome gift from the host, by the host's name, named no account and spoke of no favor, and the picture a link to it is shown with draws no account; the welcome names nobody (a host's sign-up); the address's inviter is who the invite's record on the chain says paid for ${A}'s account`, async () => {
+await step(p, `${A} signs up and ARRIVES IN THE WELCOME: the sign-up ends in Home at /?welcome=<inviter>&invite=<id>&next=home/; Profile's welcome page is in front and no other frame; it greets ${A}, asks for a name and a picture, and says nothing of the invite (nobody it is from, no amount, no favor); ON THE WAY IN THE INVITE'S PAGE said a welcome gift from the host, by the host's name, named no account and spoke of no favor, and the picture a link to it is shown with draws no account; the welcome names nobody (a host's sign-up); the address's inviter is who the invite's record on the chain says paid for ${A}'s account`, async () => {
     const arrived = new URL(await signUp(p, A));
     // (`next`: where the visitor was going when they chose to sign up, carried through the sign-up: this one started
-    // at the network's front page, `www/`. Written with every byte but letters, digits and -._~/ percent-encoded.)
+    // at the network's front page, whose "Sign in" is the sign-in FOR HOME: `home/`. Written with every byte but letters, digits and -._~/ percent-encoded.)
     check(arrived.origin === HOME && arrived.pathname === "/" && [...arrived.searchParams.keys()].join() === "welcome,invite,next", `the sign-up ended at ${arrived}`);
-    check(arrived.searchParams.get("next") === "www/" && arrived.search.endsWith("&next=www/"), `the sign-up started at the front page, and its arrival carries next=${arrived.searchParams.get("next")} (${arrived.search})`);
+    check(arrived.searchParams.get("next") === "home/" && arrived.search.endsWith("&next=home/"), `the sign-up started at the front page, whose "Sign in" is the sign-in for Home, and its arrival carries next=${arrived.searchParams.get("next")} (${arrived.search})`);
     inviter = arrived.searchParams.get("welcome");
     invite = arrived.searchParams.get("invite");
     // (A dock that does not take the invite's record for its account's starts no welcome: said, not waited out.)
