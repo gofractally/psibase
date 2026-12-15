@@ -225,6 +225,28 @@ namespace LocalService::Handover
                           .headers = std::move(headers)};
       }
 
+      // THE ACCOUNT THIS NODE PRODUCES AS: the producer's name of the node's
+      // own configuration (what GET /config says as `producer`). Empty
+      // where none is set.
+      std::string producerOfNode()
+      {
+         std::optional<HostConfigRow> config;
+         PSIBASE_SUBJECTIVE_TX
+         {
+            config = Native::session().open<HostConfigTable>().get({});
+         }
+         psio::json_value value;
+         if (!config ||
+             !psio::decode_json_checked(
+                  psio::ijson{},
+                  std::span<const char>{config->config.data(), config->config.size()}, value)
+                  .ok())
+            return {};
+         const auto* host = value.find("host");
+         const auto* name = host && host->as_object() ? host->find("producer") : nullptr;
+         return name && name->as_string() ? *name->as_string() : std::string{};
+      }
+
       // -------------------------------------------------------------- begin
 
       HttpReply begin(const HttpRequest& req, const AdminLogin::VaultActor& actor)
@@ -244,6 +266,16 @@ namespace LocalService::Handover
             return refusal(HttpStatus::badRequest,
                            "a request names an account and a value of 16 to 64 characters of A-Z "
                            "a-z 0-9 _ -");
+         // ONLY THIS NODE'S PRODUCER ACCOUNT is handed over: the key the
+         // grant is for signs for that account and no other, so a request
+         // for another name could never be finished. Said before the
+         // touch is spent.
+         if (auto producer = producerOfNode(); producer.empty() || !same(producer, *account))
+            return refusal(HttpStatus::forbidden,
+                           producer.empty()
+                               ? "This node has no producer account set."
+                               : *account + " is not this node's producer account, which is " +
+                                     producer + ".");
          // A VALUE THAT IS HELD is begun again only by the admin session
          // that holds it, for the account it holds it for: the proof that
          // comes back names the value, and whoever could begin it again
@@ -409,6 +441,12 @@ namespace LocalService::Handover
          auto active = keyOf(*block, "active", why);
          if (!active)
             return refusal(HttpStatus::badRequest, why);
+         // TWO KEYS: one key shown twice is not an owner key and an active
+         // key. (An account whose two keys are one has no key to fall
+         // back on when the one it uses every day is lost.)
+         if (owner->spki == active->spki)
+            return refusal(HttpStatus::badRequest,
+                           "The owner key and the active key are one key: an account needs two.");
 
          auto mode   = KvMode::read;
          auto prefix = std::span<const char>();
@@ -494,10 +532,11 @@ namespace LocalService::Handover
 
       // ------------------------------------------------------------- finish
 
-      HttpReply finish(const HttpRequest& req)
+      HttpReply finish(const HttpRequest& req, const AdminLogin::VaultActor& actor)
       {
-         // ONLY THE REQUEST IT NAMES: a page that finishes an old request
-         // does not end the one that is out now.
+         // ONLY THE REQUEST IT NAMES, AND ONLY ITS OWN: a page that
+         // finishes an old request does not end the one that is out now,
+         // and one admin session does not end another's.
          psio::json_value   body;
          const std::string* state = nullptr;
          if (!parse(req.body, body) || !body.as_object() || body.as_object()->size() != 1 ||
@@ -506,7 +545,8 @@ namespace LocalService::Handover
          PSIBASE_SUBJECTIVE_TX
          {
             auto table = XAdmin{}.open<HandoverRequestTable>();
-            if (auto held = table.get({}); held && same(held->state, *state))
+            if (auto held = table.get({});
+                held && same(held->state, *state) && same(held->session, actor.session))
                table.remove(*held);
          }
          return HttpReply{.status = HttpStatus::noContent};
@@ -533,16 +573,17 @@ namespace LocalService::Handover
                           .contentType = "text/html",
                           .body        = std::vector<char>(said.begin(), said.end())};
       }
-      if (target == "/handover/finish")
-         return finish(req);
       // THE VAULT ACTS FOR AN ADMIN'S PASSKEY SESSION, from the admin
       // host's own pages, and for nobody else: not a chain account that
       // was appointed admin, not a token, not a socket (but a test node's,
-      // whose vault asks for no touch).
+      // whose vault asks for no touch). The same for all three: a request
+      // is begun, completed and ended by the session that began it.
       auto actor = AdminLogin::vaultActor(req);
       if (!actor)
          return refusal(HttpStatus::forbidden,
                         "Only an admin signed in with a passkey hands the producer's account over");
+      if (target == "/handover/finish")
+         return finish(req, *actor);
       return target == "/handover/begin" ? begin(req, *actor) : complete(req, *actor);
    }
 }  // namespace LocalService::Handover

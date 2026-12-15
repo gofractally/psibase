@@ -385,6 +385,17 @@ namespace
       {
          setEnv("PSIBASE_ADMIN_ENROLL_PASSWORD", enrollPassword);
       }
+      // The node's own configuration names the account it produces as
+      // (what GET /config says as `producer`); an empty name: none
+      void setProducer(const std::string& name)
+      {
+         HostConfigRow config{
+             "psitest", std::format(R"({{"host":{{"hosts":["psibase.io"]{}}}}})",
+                                    name.empty() ? "" : std::format(R"(,"producer":"{}")", name))};
+         tester::raw::checkoutSubjective(t.nativeHandle());
+         t.kvPut(config.db, config.key(), config);
+         check(tester::raw::commitSubjective(t.nativeHandle()), "Failed to commit changes");
+      }
       void setEnv(const std::string& name, const std::string& value)
       {
          EnvRow env{name, value};
@@ -2700,6 +2711,7 @@ TEST_CASE("x-admin: the admin page's request for a person's keys is the node's t
    // (A test node: its socket is the admin, and its vault asks for no touch.)
    Fixture f;
    f.start(password);
+   f.setProducer("prod");
    // The node's key for the producer's account, made as a boot makes it
    REQUIRE(f.post("/vault/account-key", R"({"label":"node.account.producer"})").status ==
            HttpStatus::ok);
@@ -2841,13 +2853,23 @@ TEST_CASE("x-admin: the admin page's request for a person's keys is the node's t
                 .status == HttpStatus::badRequest);
       CHECK(pending("prod", state).status == HttpStatus::notFound);
    }
-   SECTION("a value that is held is begun again only for the account it is held for")
+   SECTION("only this node's producer account is begun, and a value that is held is begun again for it")
    {
+      // (The fault: a request for an account the node's key does not sign
+      // for registered, and on a node a passkey unlocks a touch spent on
+      // it: it could never be finished.)
+      for (const std::string other : {"mallory", "alice", "produ", "prod1"})
+      {
+         auto reply = begin(other, state);
+         INFO(text(reply));
+         CHECK(reply.status == HttpStatus::forbidden);
+         CHECK(said(reply) == other + " is not this node's producer account, which is prod.");
+         CHECK(pending(other, state).status == HttpStatus::notFound);
+      }
       CHECK(begin("prod", state).status == HttpStatus::noContent);
-      // (The fault: the value of a request that is out taken over for
-      // another account: the proof that comes back names the value.)
+      // (And not for another account once a value is held.)
       auto reply = begin("mallory", state);
-      CHECK(reply.status == HttpStatus::conflict);
+      CHECK(reply.status == HttpStatus::forbidden);
       CHECK(pending("prod", state).status == HttpStatus::noContent);
       CHECK(pending("mallory", state).status == HttpStatus::notFound);
       // The same account: begun again, with ten minutes from now
@@ -2863,12 +2885,19 @@ TEST_CASE("x-admin: the admin page's request for a person's keys is the node's t
       CHECK(again->expires > row->expires + std::int64_t{4} * 60 * 1'000'000);
       CHECK(!again->used);
       CHECK(pending("prod", state).status == HttpStatus::noContent);
+      // A node that names no producer begins nothing.
+      f.setProducer("");
+      auto none = begin("prod", otherState);
+      CHECK(none.status == HttpStatus::forbidden);
+      CHECK(said(none) == "This node has no producer account set.");
+      CHECK(pending("prod", otherState).status == HttpStatus::notFound);
    }
    SECTION("no key for the producer's account in the vault: nothing is begun")
    {
       // (The fault: a row kept for a grant the vault did not make.)
       Fixture bare;
       bare.start(password);
+      bare.setProducer("prod");
       auto reply = bare.post("/handover/begin", beginBody("prod", state));
       INFO(text(reply));
       CHECK(reply.status == HttpStatus::forbidden);
@@ -2922,6 +2951,7 @@ TEST_CASE("x-admin hand-over: the touch is spent at the begin, and the keys are 
    // the node's key for it
    auto prod = chain.addAccount("prod");
    chain.addAccount("fndrkey");
+   f.setProducer("prod");
    const std::string& state = handoverState;
 
    // The node's key for the producer's account, made as a boot makes it
@@ -2977,6 +3007,7 @@ TEST_CASE("x-admin hand-over: the touch is spent at the begin, and the keys are 
    // fault: the test node's rule, "no session, no touch", applied to a
    // node a passkey unlocks: anybody the node calls an admin by some other
    // way beginning a hand-over.)
+   std::optional<HttpHeader> appointed;
    {
       // The node's socket: no admin at all here
       CHECK(f.post("/handover/begin", beginBody("prod", state)).status == HttpStatus::unauthorized);
@@ -2987,6 +3018,7 @@ TEST_CASE("x-admin hand-over: the touch is spent at the begin, and the keys are 
                   .status == HttpStatus::ok);
       const HttpHeader byBearer{"Authorization",
                                 "Bearer " + chain.login(alice, SystemService::Accounts::service)};
+      appointed = byBearer;
       for (const auto& body : {beginBody("prod", state), beginBody("prod", state, f.touch(session, u))})
       {
          auto reply = f.post("/handover/begin", body, {remote, byBearer});
@@ -3038,11 +3070,34 @@ TEST_CASE("x-admin hand-over: the touch is spent at the begin, and the keys are 
       REQUIRE(kept.has_value());
       CHECK(kept->session == mySession);
    }
-   CHECK(begin("alice", state, f.touch(session, u), mine).status == HttpStatus::conflict);
+   // ANOTHER ACCOUNT THAN THE NODE'S PRODUCER is not begun, and the touch
+   // that came with it is not spent: it then begins the true request.
+   // (The fault: a wrong name costing the admin a touch, and leaving a
+   // grant nothing can use.)
    {
+      const auto touch = f.touch(session, u);
+      auto       reply = begin("alice", state, touch, mine);
+      INFO(text(reply));
+      CHECK(reply.status == HttpStatus::forbidden);
+      CHECK(said(reply) == "alice is not this node's producer account, which is prod.");
       auto kept = row();
       REQUIRE(kept.has_value());
       CHECK(kept->account == "prod");
+      CHECK(begin("prod", state, touch, mine).status == HttpStatus::noContent);
+   }
+   // ONLY THE SESSION THAT BEGAN A REQUEST ENDS IT. (The fault: another
+   // admin session, or an admin that is no passkey's, ending a request
+   // that is out, under the person who is making its keys.)
+   {
+      CHECK(f.post("/handover/finish", finishBody(state), theirs).status == HttpStatus::noContent);
+      CHECK(pendingStatus(f, "prod", state) == HttpStatus::noContent);
+      REQUIRE(appointed.has_value());
+      CHECK(f.post("/handover/finish", finishBody(state), {remote, *appointed}).status ==
+            HttpStatus::forbidden);
+      CHECK(pendingStatus(f, "prod", state) == HttpStatus::noContent);
+      CHECK(f.post("/handover/finish", finishBody(state), mine).status == HttpStatus::noContent);
+      CHECK(pendingStatus(f, "prod", state) == HttpStatus::notFound);
+      REQUIRE(begin("prod", state, f.touch(session, u), mine).status == HttpStatus::noContent);
    }
    // (Whatever became of it above, the request is this session's for prod from here.)
    if (auto kept = row(); kept->session != mySession || kept->account != "prod")
@@ -3121,6 +3176,11 @@ TEST_CASE("x-admin hand-over: the touch is spent at the begin, and the keys are 
                            mine),
                   HttpStatus::badRequest, "not of the kind a hand-over takes");
    }
+   // ONE KEY FOR BOTH, with its true proof given twice. (The fault: an
+   // account whose owner key and active key are one key.)
+   refusedWith(complete(block("prod", ownerHex, owner.proof(digest), ownerHex, owner.proof(digest)),
+                        mine),
+               HttpStatus::badRequest, "are one key");
    // A KEY THAT IS NOT ITS PASSKEY'S FIRST
    refusedWith(complete(block("prod", ownerHex, owner.proof(digest), activeHex, active.proof(digest),
                               "1"),
