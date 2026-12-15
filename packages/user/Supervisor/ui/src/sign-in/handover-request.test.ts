@@ -106,7 +106,7 @@ describe("a request from the node's admin page for this passkey's keys for an ac
     });
 
     it("the words: who asked, once, and where the button goes", () => {
-        expect(handoverWords("prod", ROOT)).toEqual({ asked: "The node's admin page asked for prod's public keys", back: `Return to x-admin.${ROOT}` });
+        expect(handoverWords("prod", ROOT)).toEqual({ asked: "The node's admin page asked for prod's public keys", back: `Return to x-admin.${ROOT}`, start: "Continue with your passkey" });
     });
 });
 

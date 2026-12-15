@@ -32,7 +32,7 @@ import {
     type View,
 } from "./context";
 import { clearHostState } from "../host/storage-keys";
-import { type HandoverRequest, NOT_FROM_ADMIN, REQUEST as HANDOVER_REQUEST, forgetRequest, isPending, keepRequest, mentionsHandover, readHandoverRequest } from "./handover-request";
+import { type HandoverRequest, NOT_FROM_ADMIN, REQUEST as HANDOVER_REQUEST, forgetRequest, handoverWords, isPending, keepRequest, mentionsHandover, readHandoverRequest } from "./handover-request";
 import { ACCOUNT_NAME, readDestination, resolveAppOrigin, siblingOrigin } from "./destination";
 import { enterParams, enteringAgain, fromEnteringPage, lastStep, vaultPageAddress, viaEnteringPage } from "./enter";
 import { clearFast } from "./fast-switch";
@@ -1807,8 +1807,16 @@ const start = async () => {
             return;
         }
         keepRequest(window.sessionStorage, request, Date.now());
-        if (session) go("account", { intent: "recover", account: request.account });
-        else await takeOverWith(request.account, "recover");
+        if (session) {
+            go("account", { intent: "recover", account: request.account });
+            return;
+        }
+        // (No passkey of this network's here yet: one is made, as "Recover it" makes one, ON THE VISITOR'S PRESS and
+        // not on arriving. A browser begins the visit to the vault's page only for a visitor who pressed something.)
+        const words = handoverWords(request.account, rootHost());
+        renderWelcome();
+        setNotice(words.asked);
+        setBelow("", { label: words.start, run: () => void takeOverWith(request.account, "recover") });
         return;
     }
     if (back?.resume.kind === "signup") {

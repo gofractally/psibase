@@ -126,6 +126,8 @@ export const returnAddress = (request: HandoverRequest, block: string): string =
 export const handoverWords = (account: string, root: string) => ({
     asked: `The node's admin page asked for ${account}'s public keys`,
     back: `Return to ${ADMIN_HOST}.${root}`,
+    /** Where this browser has no passkey of the network's yet: the press that makes one, on the way to the keys. */
+    start: "Continue with your passkey",
 });
 
 // THE REQUEST IS KEPT FOR THIS TAB while the step it asks for is reached, and no longer. The step is not one page
