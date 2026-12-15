@@ -44,6 +44,8 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
+import { carryOn } from "../../../Supervisor/ui/e2e/signup-steps.mjs";
+
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
 const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
 
@@ -83,24 +85,28 @@ const cli = (args, input) =>
     });
 
 const log = [];
-const enter = async (viewport) => {
-    const context = await browser.newContext({ viewport });
-    const page = await context.newPage();
+/** This script's ears on a page (the one a context starts with, and the vault's window a sign-up goes on in). */
+const listen = (page) => {
     page.on("console", (m) => log.push(`[console.${m.type()}] ${m.text().slice(0, 300)}`));
     page.on("pageerror", (e) => log.push(`[pageerror] ${e.message.slice(0, 300)}`));
     page.on("response", (r) => {
         if (r.status() >= 400) log.push(`[http ${r.status()}] ${r.request().method()} ${r.url().slice(0, 150)}`);
     });
+};
+const enter = async (viewport) => {
+    const context = await browser.newContext({ viewport });
+    const page = await context.newPage();
+    listen(page);
     const cdp = await context.newCDPSession(page);
     await cdp.send("WebAuthn.enable");
-    await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
         options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, hasLargeBlob: true, automaticPresenceSimulation: true },
     });
-    return { context, page };
+    return { context, page, device: { cdp, authenticatorId } };
 };
 
-// `page` is whoever the step at hand is about: the visitor, then the account.
-let { context, page } = await enter(DESKTOP);
+// `page` is whoever the step at hand is about: the visitor, then the account. `device`: the passkeys of that page.
+let { context, page, device } = await enter(DESKTOP);
 let passed = 0;
 const notWalked = [];
 const step = async (label, fn) => {
@@ -183,36 +189,17 @@ const signUp = async (name) => {
     await page.goto(`${WWW}/`);
     await page.locator("[data-sign-in]").first().click();
     await page.waitForURL((u) => u.host !== `www.${root}`, { timeout: T });
-    const visible = (sel) => page.locator(sel).isVisible().catch(() => false);
-    const end = Date.now() + 90000;
-    let started = false, approved = false, created = false, how = false, named = false, kept = false;
-    while (hostOf() !== `www.${root}`) {
-        if (Date.now() > end) throw new Error("sign-up did not come back to www");
-        const signup = hostOf().startsWith("x-signup.");
-        if (!started && !signup && (await visible("#view-welcome:not([hidden]) #start-providers button"))) {
-            await page.click("#start-providers button >> nth=0");
-            started = true;
-        } else if (!approved && (await visible("#login"))) {
-            await page.fill("#login", name);
-            await page.click("#approve");
-            approved = true;
-        } else if (!created && (await visible("#acct-create:not([disabled])"))) {
-            await page.click("#acct-create");
-            created = true;
-        } else if (!how && signup && (await visible("#providers button"))) {
-            await page.click("#providers button >> nth=0");
-            how = true;
-        } else if (!named && signup && (await visible("#form:not([hidden]) #create"))) {
-            if ((await page.inputValue("#handle")) !== name) await page.fill("#handle", name);
-            await page.waitForSelector("#create:not([disabled])", { timeout: T });
-            await page.click("#create");
-            named = true;
-        } else if (!kept && (await visible("#fb-keep:not([hidden]) #fb-kept"))) {
-            await page.click("#fb-kept");
-            kept = true;
-        }
-        await page.waitForTimeout(250);
-    }
+    // The sign-in page's "Create an account", under "New here?".
+    await page.waitForSelector("#view-welcome:not([hidden]) #start-providers button", { timeout: T });
+    await page.click("#start-providers button >> nth=0");
+    // The sign-up service's first page, its provider, the invite's own page, where the name is chosen, the vault's
+    // window, where the passkey is made, Home, and on to www (signup-steps.mjs; gofractally/psibase#2532).
+    const visitor = { context, page, ...device, log: [], visited: [], hasPrf: true, handle: name };
+    await carryOn(visitor, name, { host: `www.${root}` });
+    // THE ACCOUNT'S PAGE IS THE VAULT'S WINDOW FROM HERE, and the passkey is on that window's device.
+    page = visitor.page;
+    device = { cdp: visitor.cdp, authenticatorId: visitor.authenticatorId };
+    listen(page);
     await page.waitForSelector(`#account-button[data-user="${name}"]`, { timeout: T });
 };
 /**
@@ -301,7 +288,7 @@ else skip("1b a visitor's queries for a block's body are refused", "a visitor is
 // 2  An account, payments to it, and a late block
 
 const visitor = { context, page };
-({ context, page } = await enter(DESKTOP));
+({ context, page, device } = await enter(DESKTOP));
 await step(`2a ${A} signs up at www and opens Explorer`, async () => {
     await signUp(A);
     const asked = await openAs(A);
@@ -528,7 +515,11 @@ await step("4d Merkle events: the block with an event root, and the list of its 
 // 5  Nothing of what accounts do, on any page
 
 // Words a page that listed transactions would have as a heading or a
-// column. ("Transaction root" is a member of the header: a hash.)
+// column. ("Transactions hash" is a member of the header, a hash, which a
+// block's page shows under that name and step 3b asks for: the name is
+// taken out before a page is looked at, as the disclaimer is. It was
+// "Transaction root", which no word here matched.)
+const HEADER_MEMBER = /\bTransactions hash\b/gi;
 const COLUMNS = [/\btransactions\b/i, /\bsender\b/i, /\bactions?\b/i, /\bsigned by\b/i, /\bmemo\b/i, /\bamount\b/i];
 // The one sentence that names them, to say that they are not shown.
 const DISCLAIMER = "It does not show the transactions inside a block.";
@@ -537,7 +528,7 @@ const DISCLAIMER = "It does not show the transactions inside a block.";
 // on them only what the payments said is looked for.
 const DESCRIBES = ["/services", "/network", "/providers"];
 const clean = async (who, at, p) => {
-    const all = (await shown(p)).replaceAll(DISCLAIMER, "");
+    const all = (await shown(p)).replaceAll(DISCLAIMER, "").replace(HEADER_MEMBER, "");
     for (const secret of SECRETS) check(!all.includes(secret), `${who}, ${at}: the page shows "${secret}"`);
     if (DESCRIBES.some((d) => at.startsWith(d))) return all;
     for (const column of COLUMNS) check(!column.test(all), `${who}, ${at}: the page has ${column}: …${all.slice(Math.max(0, all.search(column) - 60), all.search(column) + 60)}…`);
