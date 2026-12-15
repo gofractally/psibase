@@ -60,5 +60,28 @@ add_custom_command(
 )
 add_custom_target(RolesUiAuthMultiPlugin DEPENDS ${ROLES_UI_AUTH_MULTI_PLUGIN})
 
+# Union Vote (packages/user/UnionVote), the demonstration auth service with rules of its own: its plugin (a
+# component, in packages/user's workspace), its client plugin and its terminal side, put where its package
+# takes its site's files from (the service crate's `data`: ../plugin/dist and ../client-plugin/dist).
+set(UNION_VOTE_UI ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/UnionVote)
+set(UNION_VOTE_PLUGIN ${UNION_VOTE_UI}/plugin/dist/plugin.wasm)
+set(UNION_VOTE_CLIENT ${UNION_VOTE_UI}/client-plugin/dist/client/client-plugin.wasm)
+set(UNION_VOTE_CLI ${UNION_VOTE_UI}/client-plugin/dist/cli/cli.wasm)
+ExternalProject_Add(UnionVoteUi
+    SOURCE_DIR          ${CMAKE_CURRENT_SOURCE_DIR}/packages/user
+    CONFIGURE_COMMAND   ""
+    BUILD_COMMAND       cargo component build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p union-vote-plugin
+    COMMAND             ${CMAKE_COMMAND} -E make_directory ${UNION_VOTE_UI}/plugin/dist ${UNION_VOTE_UI}/client-plugin/dist/client ${UNION_VOTE_UI}/client-plugin/dist/cli
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/union_vote_plugin.wasm ${UNION_VOTE_PLUGIN}
+    COMMAND             ${ROLES_UI_CARGO} --target wasm32-unknown-unknown -p union-vote-client-plugin -p union-vote-cli-view
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/union_vote_client_plugin.wasm ${UNION_VOTE_CLIENT}
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/union_vote_cli_view.wasm ${UNION_VOTE_CLI}
+    BUILD_BYPRODUCTS    ${UNION_VOTE_PLUGIN} ${UNION_VOTE_CLIENT} ${UNION_VOTE_CLI}
+    BUILD_ALWAYS        1
+    INSTALL_COMMAND     ""
+)
+# (One cargo at a time in packages/user's target directory.)
+add_dependencies(UnionVoteUi RolesUiClientPlugins)
+
 set(ROLES_UI_FILES ${ROLES_UI_AUTH_MULTI_PLUGIN} ${ROLES_UI_AUTH_MULTI_CLI} ${ROLES_UI_AUTH_MULTI_CLIENT} ${ROLES_UI_ROLES_CLIENT} ${ROLES_UI_AUTH_SIG_CLIENT} ${ROLES_UI_AUTH_SIG_CLI})
 set(ROLES_UI_DEP RolesUiClientPlugins RolesUiAuthMultiPlugin)

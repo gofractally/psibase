@@ -1328,6 +1328,17 @@ add_dependencies(Roles_ext RolesUiClientPlugins)
 add_dependencies(MultiAuth_ext RolesUiClientPlugins RolesUiAuthMultiPlugin)
 add_dependencies(MultiAuth RolesUiAuthMultiPlugin)
 
+# Union Vote (packages/user/UnionVote): built and in the package index, so that a chain can install it and
+# the App Store can list it (its postinstall and postboot: `appstore.listIfReady`). Its site's modules are
+# built by packages/system/MultiAuth/ui/roles-ui.cmake (UnionVoteUi).
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/UnionVote.psi
+    PATH packages/user/UnionVote
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS UnionVoteUi
+)
+add_dependencies(UnionVote_ext UnionVoteUi)
+
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/TestDefiner.psi
     PATH packages/system/MultiAuth/test-definer
@@ -2438,7 +2449,7 @@ endfunction()
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
     Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Forum Chat KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions Producers Profiles Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry Roles
-    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage TestDefiner Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault Config
+    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage TestDefiner UnionVote Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault Config
     XAdmin XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
