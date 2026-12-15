@@ -262,6 +262,8 @@ const ADMIN = `https://x-admin.${root}`;
 const SIGN_IN = `https://supervisor.${root}/sign-in.html`;
 const NOT_FROM_ADMIN = "This request did not come from this node's admin page.";
 const NOT_ASKED_HERE = "This link did not come from a request made on this page.";
+/** This tab's own request answered with one key for both: said as what it is (src/lib/handover-return.ts). */
+const SAME_KEY_TWICE = "The passkey returned the same key twice, so nothing was handed over.";
 /** What the sign-in page says in its notice. */
 const noticeOf = (of) => textNow(of, "#acct-notice:not([hidden]), #mg-notice:not([hidden]), #notice:not([hidden])");
 /** An entry link as the admin page writes one. */
@@ -389,7 +391,7 @@ if (BRANCHES) {
         return `${standing.said}; one button: "${buttons[0]}"`;
     });
 
-    await step(p, `A RETURN THAT IS NOT THE ANSWER TO THIS TAB'S OWN REQUEST, WHOLE AND EXACT, DOES NOTHING: it comes to a page that says "${NOT_ASKED_HERE}" and the account stays the node's: keys of another kind, keys for another account, a value nobody registered, no value; and this tab's own value in a browser with no admin session`, async () => {
+    await step(p, `A RETURN THAT IS NOT THE ANSWER TO THIS TAB'S OWN REQUEST, WHOLE AND EXACT, DOES NOTHING: it comes to a page that says "${NOT_ASKED_HERE}" (one key given for both: "${SAME_KEY_TWICE}") and the account stays the node's: keys of another kind, keys for another account, a value nobody registered, no value; and this tab's own value in a browser with no admin session`, async () => {
         // (Nobody compares short ids before the keys are set: the page finishes by itself. So everything but the one
         // return is refused. The faults: keys a link carries set on the account; a request used by another browser.)
         // (The tab is still kept from the sign-in page here, as in part 1: a press of Take registers a request, takes
@@ -398,13 +400,13 @@ if (BRANCHES) {
         const chain = await chainId();
         /** A return's link for this tab's value: true keys with true proofs, but for what `change` makes of the block. */
         const linkOf = (state, change = (b) => b, account = PRODUCER) => `${ADMIN}/#keys=${encodeURIComponent(JSON.stringify(change(JSON.parse(provenBlock(chain, account, state, heldKey(), heldKey())))))}&state=${state}`;
-        const refused = async (link, how, of = page) => {
+        const refused = async (link, how, of = page, words = NOT_ASKED_HERE) => {
             await of.goto("about:blank");
             await of.goto(link);
             await of.waitForSelector(HANDOVER, { timeout: T });
             await of.waitForTimeout(1500);
             const at = await handoverPage(of);
-            check(at.phase === "refused" && at.title === "Nothing was done" && at.refused === NOT_ASKED_HERE && at.owner === "" && at.active === "", `${how}: the page is "${at.phase}" and says "${at.title}": "${at.refused}" ${at.owner}`);
+            check(at.phase === "refused" && at.title === "Nothing was done" && at.refused === words && at.owner === "" && at.active === "", `${how}: the page is "${at.phase}" and says "${at.title}": "${at.refused}" ${at.owner}`);
             check(of.url() === `${ADMIN}/#/handover`, `${how}: the address bar: ${of.url().slice(0, 160)}`);
             const record = await keyRecord();
             check(record === null, `${how}: a key now controls ${PRODUCER}: ${JSON.stringify(record).slice(0, 160)}`);
@@ -413,7 +415,8 @@ if (BRANCHES) {
         await refused(linkOf(await ask(), (b) => ({ ...b, owner: { key: madeKey("secp384r1"), seq: "0" } })), "this tab's value, with a key of a curve the chain does not verify");
         await refused(linkOf(await ask(), (b) => ({ ...b, owner: { key: madeKey(), seq: "0" } })), "this tab's value, with a key of the chain's other curve");
         did.push("a key of another kind");
-        await refused(linkOf(await ask(), (b) => ({ ...b, active: b.owner, proof: { owner: b.proof.owner, active: b.proof.owner } })), "this tab's value, with one key given twice");
+        await refused(linkOf(await ask(), (b) => ({ ...b, active: b.owner, proof: { owner: b.proof.owner, active: b.proof.owner } })), "this tab's value, with one key given twice", page, SAME_KEY_TWICE);
+        // (The fault: that return told "This link did not come from a request made on this page", which is not true of it.)
         did.push("one key twice");
         await refused(linkOf(await ask(), (b) => ({ account: b.account, owner: b.owner, active: b.active })), "this tab's value, with keys and no proof");
         await refused(linkOf(await ask(), (b) => ({ ...b, proof: { ...b.proof, owner: b.proof.owner.slice(2) } })), "this tab's value, with a proof one byte short");
