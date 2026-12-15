@@ -8,6 +8,8 @@ use errors::ErrorType::*;
 #[path = "../../shared/open_tx_table.rs"]
 mod open_tx_table;
 use open_tx_table::OpenTx;
+#[path = "../../shared/user_auth.rs"]
+mod user_auth;
 
 use transact::plugin::hook_handlers::*;
 use transact::plugin::types::{Action as ImportAction, Claim as ImportClaim};
@@ -150,23 +152,40 @@ fn flush_propose_latch() -> Result<(), HostTypes::Error> {
         .map_err(|_| NotLoggedIn("flush_propose_latch").into())
 }
 
-fn user_auth_claim(user: &str) -> Result<Option<ImportClaim>, HostTypes::Error> {
-    let auth_service_acc = accounts::query::api::get_account(&user.to_string())?
-        .unwrap()
-        .auth_service;
-    let plugin_ref = PluginRef::new(&auth_service_acc, "plugin", "transact-hook-user-auth");
-    on_user_auth_claim(plugin_ref, user)
-}
+/// The asks of `user_auth`, as this plugin makes them: `accounts` for the
+/// auth service, and that service's plugin's hooks.
+struct Chain;
 
-fn user_auth_proof(
-    user: &str,
-    tx_hash: &[u8; 32],
-) -> Result<Option<transact::plugin::types::Proof>, HostTypes::Error> {
-    let auth_service_acc = accounts::query::api::get_account(&user.to_string())?
-        .unwrap()
-        .auth_service;
-    let plugin_ref = PluginRef::new(&auth_service_acc, "plugin", "transact-hook-user-auth");
-    on_user_auth_proof(plugin_ref, user, tx_hash)
+impl user_auth::Asks for Chain {
+    type Claim = ImportClaim;
+    type Proof = transact::plugin::types::Proof;
+    type Error = HostTypes::Error;
+
+    fn auth_service(&mut self, user: &str) -> Result<String, HostTypes::Error> {
+        Ok(accounts::query::api::get_account(&user.to_string())?
+            .unwrap()
+            .auth_service)
+    }
+
+    fn claim(
+        &mut self,
+        auth_service: &str,
+        user: &str,
+    ) -> Result<Option<ImportClaim>, HostTypes::Error> {
+        let plugin_ref = PluginRef::new(auth_service, "plugin", "transact-hook-user-auth");
+        on_user_auth_claim(plugin_ref, user)
+    }
+
+    fn proof(
+        &mut self,
+        auth_service: &str,
+        user: &str,
+        tx_hash: &[u8; 32],
+        claim: Option<&ImportClaim>,
+    ) -> Result<Option<transact::plugin::types::Proof>, HostTypes::Error> {
+        let plugin_ref = PluginRef::new(auth_service, "plugin", "transact-hook-user-auth");
+        on_user_auth_proof(plugin_ref, user, tx_hash, claim)
+    }
 }
 
 impl From<ImportAction> for psibase::Action {
@@ -324,7 +343,8 @@ impl Auth for TransactPlugin {
             raw_data: psio::to_pssz(&(root_host,)),
         }];
 
-        let claims: Vec<ImportClaim> = user_auth_claim(&user)?.into_iter().collect();
+        let user_auth = user_auth::UserAuth::of(&mut Chain, &user)?;
+        let claims: Vec<ImportClaim> = user_auth.claim().cloned().into_iter().collect();
 
         let claims: Vec<psibase::Claim> = claims.into_iter().map(Into::into).collect();
         let actions: Vec<psibase::Action> = actions.into_iter().map(Into::into).collect();
@@ -357,11 +377,11 @@ impl Auth for TransactPlugin {
             actions,
             claims,
         };
-        let proofs: Vec<Vec<u8>> =
-            user_auth_proof(&user, &Sha256::digest(&psio::to_pssz(&tx)).into())?
-                .into_iter()
-                .map(|proof| proof.signature)
-                .collect();
+        let proofs: Vec<Vec<u8>> = user_auth
+            .proof(&mut Chain, &Sha256::digest(&psio::to_pssz(&tx)).into())?
+            .into_iter()
+            .map(|proof| proof.signature)
+            .collect();
         let signed_tx = SignedTransaction {
             transaction: psio::pssz::Nested::new(&tx).unwrap(),
             proofs,

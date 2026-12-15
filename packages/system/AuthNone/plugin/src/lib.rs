@@ -22,7 +22,11 @@ impl HookUserAuth for AuthNone {
         Err(denied())
     }
 
-    fn on_user_auth_proof(_: String, _: Vec<u8>) -> Result<Option<Proof>, CommonTypes::Error> {
+    fn on_user_auth_proof(
+        _: String,
+        _: Vec<u8>,
+        _: Option<Claim>,
+    ) -> Result<Option<Proof>, CommonTypes::Error> {
         Err(denied())
     }
 }

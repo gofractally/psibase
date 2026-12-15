@@ -51,12 +51,18 @@ impl HookUserAuth for AuthRecoverPlugin {
     fn on_user_auth_proof(
         account_name: String,
         transaction_hash: Vec<u8>,
+        claim: Option<Claim>,
     ) -> Result<Option<Proof>, HostTypes::Error> {
         if !from_transact() {
             return Err(ErrorType::Unauthorized("get_proofs").into());
         }
 
-        let public_key = HostCrypto::to_der(&get_pubkey(&account_name)?)?;
+        // The key the claim was made from, which the transact plugin hands
+        // back: it is not asked of the chain a second time.
+        let public_key = match claim {
+            Some(claim) => claim.raw_data,
+            None => HostCrypto::to_der(&get_pubkey(&account_name)?)?,
+        };
         let signature = HostCrypto::sign(&transaction_hash, &public_key)?;
         Ok(Some(Proof { signature }))
     }

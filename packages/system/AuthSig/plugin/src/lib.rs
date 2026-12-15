@@ -5,6 +5,7 @@ use errors::ErrorType::*;
 mod helpers;
 use helpers::*;
 mod keys;
+mod signer;
 mod types;
 
 use trust::*;
@@ -53,30 +54,52 @@ psibase::define_trust! {
 
 struct AuthSig;
 
+/// The reads of `signer`, as this plugin makes them.
+struct Chain;
+
+impl signer::Keys for Chain {
+    type Error = Error;
+
+    fn key_record(&mut self, account: &str) -> Result<(String, String), Error> {
+        let record = get_key_record(account)?;
+        Ok((record.key, record.verifier))
+    }
+
+    fn claim_der(&mut self, key: String) -> Result<Vec<u8>, Error> {
+        AuthSig::to_der(key)
+    }
+
+    fn proof_der(&mut self, key: String) -> Result<Vec<u8>, Error> {
+        HostCrypto::to_der(&key)
+    }
+}
+
 impl HookUserAuth for AuthSig {
     fn on_user_auth_claim(account_name: String) -> Result<Option<Claim>, Error> {
         if !from_transact() {
             return Err(Unauthorized("on_user_auth_claim".to_string()).into());
         }
 
-        // The verifier is the one the account stored with its key, which
-        // need not be the default for the key's type.
-        let record = get_key_record(&account_name)?;
+        let (verify_service, raw_data) = signer::claim_of(&mut Chain, &account_name)?;
         Ok(Some(Claim {
-            verify_service: record.verifier,
-            raw_data: AuthSig::to_der(record.key)?,
+            verify_service,
+            raw_data,
         }))
     }
 
     fn on_user_auth_proof(
         account_name: String,
         transaction_hash: Vec<u8>,
+        claim: Option<Claim>,
     ) -> Result<Option<Proof>, Error> {
         if !from_transact() {
             return Err(Unauthorized("get_proofs".to_string()).into());
         }
 
-        let public_key = HostCrypto::to_der(&get_pubkey(&account_name)?)?;
+        // The key is the claim's, which the transact plugin hands back: the
+        // account's key record is not read a second time (see `signer`).
+        let public_key =
+            signer::proof_key(&mut Chain, &account_name, claim.map(|claim| claim.raw_data))?;
         let signature = AuthSig::sign(transaction_hash, public_key)?;
         Ok(Some(Proof { signature }))
     }
