@@ -82,29 +82,34 @@ describe("the invite's page (accept.ts)", () => {
         expect(accept).toContain('said.code === "refused" && !fuelShort ? detail : undefined);');
     });
     it("draws through drawFailure, and its own sentence for a refusal has no word of the chain's", () => {
-        expect(accept).toContain("drawFailure(alert, text, detail, (tag) => document.createElement(tag));");
+        expect(accept).toContain("drawFailure<HTMLElement>(alert, text, detail, (tag) => document.createElement(tag), (into, ...parts) => into.append(...parts));");
         expect(accept).not.toMatch(/innerHTML/);
         expect(accept).toContain('refused: "The account was not created. Press again, or ask for a new invitation.",');
     });
 });
 
 describe("how a failure is drawn (failure.ts)", () => {
-    type Fake = Drawn & { tag: string; kids: Fake[]; open?: boolean; innerHTML?: string };
+    interface Fake extends Drawn {
+        tag: string;
+        kids: Fake[];
+        open?: boolean;
+        innerHTML?: string;
+    }
+    const put = (into: Fake, ...parts: Fake[]) => void into.kids.push(...parts);
     const fake = (tag: string): Fake => {
-        const kids: Fake[] = [];
-        return { tag, kids, id: "", textContent: null, append: (...nodes) => void kids.push(...(nodes as Fake[])) };
+        return { tag, kids: [], id: "", textContent: null };
     };
     const SENTENCE = "The account was not created. Press again, or ask for a new invitation.";
     const WORDS = "trial_failed: <b>service</b> said no";
     it("the sentence alone when the chain said nothing", () => {
         const alert = fake("div");
-        drawFailure(alert, SENTENCE, undefined, fake);
+        drawFailure(alert, SENTENCE, undefined, fake, put);
         expect(alert.textContent).toBe(SENTENCE);
         expect(alert.kids).toEqual([]);
     });
     it("the chain's words as TEXT behind a Details nothing opened, and not in the sentence", () => {
         const alert = fake("div");
-        drawFailure(alert, SENTENCE, WORDS, fake);
+        drawFailure(alert, SENTENCE, WORDS, fake, put);
         expect(alert.textContent).toBe(SENTENCE);
         expect(alert.kids.length).toBe(1);
         const why = alert.kids[0];
