@@ -167,6 +167,22 @@ P boot $API -p prod ${BOOT_KEY_ARGS[@]+"${BOOT_KEY_ARGS[@]}"} $SRC ${BOOT_PACKAG
 sleep 5
 P install $API $SRC --local -y XSignup > "$DIR/signup-install.log" 2>&1 || { echo "XSignup install failed" >&2; kill $PID; exit 1; }
 
+# The network's token (made by the boot), in <chain-dir>/psi-token, as
+# tools/apps-demo/demo-chain.sh writes it: the walks that fund an account
+# from the treasury read it there (packages/user/Supervisor/ui/e2e/signin-lib.mjs,
+# packages/user/Home/ui/e2e/home.mjs).
+echo '[{"sender":"prod","service":"genesis","method":"get_token","data":{}}]' | P push $API ${SIGN[@]+"${SIGN[@]}"} --trace json - 2>/dev/null | python3 -c '
+import json, sys
+def walk(x):
+    if isinstance(x, dict):
+        a = x.get("action")
+        if isinstance(a, dict) and a.get("method") == "get_token" and x.get("retval") is not None:
+            print(x["retval"]); sys.exit(0)
+        for v in x.values(): walk(v)
+    elif isinstance(x, list):
+        for v in x: walk(v)
+walk(json.load(sys.stdin))' > "$DIR/psi-token" || true
+
 # What only the node's admin may ask goes over the node's own socket, which on
 # a test node (and on no other) is an admin's by itself: no connection to a
 # port is, from this machine or any other. Over the socket the request is
