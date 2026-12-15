@@ -1061,5 +1061,8 @@ pub(crate) mod stored {
 
 #[cfg(test)]
 mod issuer_tests;
+/// The wallet's client plugin against this service on a chain.
+#[cfg(test)]
+mod picture_tests;
 #[cfg(test)]
 mod tests;
