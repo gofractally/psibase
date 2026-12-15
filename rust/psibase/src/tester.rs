@@ -1086,6 +1086,19 @@ impl Chain {
         account: AccountNumber,
         target: &str,
     ) -> Result<HttpReply, anyhow::Error> {
+        self.get_at_auth(block_num, account, target, "")
+    }
+
+    /// `get_auth`, as of block `block_num` (see [Chain::http_at]). The
+    /// token is checked against that block's state too (one from
+    /// [Chain::login] made at the head is taken as of an earlier block).
+    pub fn get_at_auth(
+        &self,
+        block_num: u32,
+        account: AccountNumber,
+        target: &str,
+        token: &str,
+    ) -> Result<HttpReply, anyhow::Error> {
         self.http_at(
             block_num,
             &HttpRequest {
@@ -1094,7 +1107,7 @@ impl Chain {
                 target: target.into(),
                 contentType: "".into(),
                 body: <Vec<u8>>::new().into(),
-                headers: Vec::new(),
+                headers: Self::bearer(token),
             },
         )
     }
@@ -1106,6 +1119,19 @@ impl Chain {
         account: AccountNumber,
         query: &str,
     ) -> Result<T, anyhow::Error> {
+        self.graphql_at_auth(block_num, account, query, "")
+    }
+
+    /// `graphql_auth`, as of block `block_num`: what the query said to
+    /// the account the token is of when that block was the head (see
+    /// [Chain::http_at] and [Chain::get_at_auth]).
+    pub fn graphql_at_auth<T: DeserializeOwned>(
+        &self,
+        block_num: u32,
+        account: AccountNumber,
+        query: &str,
+        token: &str,
+    ) -> Result<T, anyhow::Error> {
         let data = HttpBody::graphql(query);
         self.http_at(
             block_num,
@@ -1115,10 +1141,21 @@ impl Chain {
                 target: "/graphql".into(),
                 contentType: data.contentType,
                 body: data.body,
-                headers: Vec::new(),
+                headers: Self::bearer(token),
             },
         )?
         .json()
+    }
+
+    fn bearer(token: &str) -> Vec<HttpHeader> {
+        if token.is_empty() {
+            Vec::new()
+        } else {
+            vec![HttpHeader::new(
+                "Authorization",
+                &format!("Bearer {}", token),
+            )]
+        }
     }
 
     pub fn get(&self, account: AccountNumber, target: &str) -> Result<HttpReply, anyhow::Error> {

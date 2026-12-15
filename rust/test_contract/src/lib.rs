@@ -366,6 +366,14 @@ fn a_query_as_of_an_earlier_block(chain: psibase::Chain) -> Result<(), psibase::
     let now: Value = chain.graphql(service, query)?;
     assert!(held(&now), "{now}");
 
+    // The same as a signed-in account: its token goes with the request.
+    let token = chain.login(account!("asofalice"), service)?;
+    let since: Value = chain.graphql_at_auth(after, service, query, &token)?;
+    assert!(held(&since), "as of block {after}, signed in: {since}");
+    let then: Value = chain.graphql_at_auth(before, service, query, &token)?;
+    assert!(then["errors"].is_null(), "{then}");
+    assert!(!held(&then), "as of block {before}, signed in: {then}");
+
     // A block the chain has not reached is refused, not answered from
     // another one.
     let refused = chain
