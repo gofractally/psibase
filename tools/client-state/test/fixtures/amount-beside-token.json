@@ -1,0 +1,70 @@
+{
+ "schema": {
+  "service": "pair",
+  "types": {
+   "types": [
+    {
+     "name": "Quantity",
+     "type": {
+      "value": {
+       "Custom": {
+        "type": {
+         "value": {
+          "Int": {
+           "bits": 64,
+           "isSigned": false
+          }
+         }
+        },
+        "id": "Quantity"
+       }
+      }
+     },
+     "attributes": []
+    }
+   ]
+  },
+  "actions": {
+   "transfer": {
+    "params": {
+     "value": {
+      "Object": {
+       "members": [
+        {
+         "name": "token_id",
+         "type": {
+          "value": {
+           "Int": {
+            "bits": 32,
+            "isSigned": false
+           }
+          }
+         },
+         "attributes": []
+        },
+        {
+         "name": "amount",
+         "type": {
+          "value": {
+           "Type": {
+            "type": "Quantity"
+           }
+          }
+         },
+         "attributes": []
+        }
+       ],
+       "attributes": []
+      }
+     }
+    }
+   }
+  },
+  "ui": {},
+  "history": {},
+  "merkle": {},
+  "database": {
+   "service": []
+  }
+ }
+}

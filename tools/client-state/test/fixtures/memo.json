@@ -1,0 +1,102 @@
+{
+ "schema": {
+  "service": "memo",
+  "types": {
+   "types": [
+    {
+     "name": "Quantity",
+     "type": {
+      "value": {
+       "Custom": {
+        "type": {
+         "value": {
+          "Int": {
+           "bits": 64,
+           "isSigned": false
+          }
+         }
+        },
+        "id": "Quantity"
+       }
+      }
+     },
+     "attributes": []
+    }
+   ]
+  },
+  "actions": {
+   "pay": {
+    "params": {
+     "value": {
+      "Object": {
+       "members": [
+        {
+         "name": "to",
+         "type": {
+          "value": {
+           "Custom": {
+            "type": {
+             "value": {
+              "Int": {
+               "bits": 64,
+               "isSigned": false
+              }
+             }
+            },
+            "id": "AccountNumber"
+           }
+          }
+         },
+         "attributes": []
+        },
+        {
+         "name": "amount",
+         "type": {
+          "value": {
+           "Type": {
+            "type": "Quantity"
+           }
+          }
+         },
+         "attributes": []
+        },
+        {
+         "name": "memo",
+         "type": {
+          "value": {
+           "Custom": {
+            "type": {
+             "value": {
+              "List": {
+               "type": {
+                "value": {
+                 "Int": {
+                  "bits": 8,
+                  "isSigned": false
+                 }
+                }
+               }
+              }
+             }
+            },
+            "id": "utf8"
+           }
+          }
+         },
+         "attributes": []
+        }
+       ],
+       "attributes": []
+      }
+     }
+    }
+   }
+  },
+  "ui": {},
+  "history": {},
+  "merkle": {},
+  "database": {
+   "service": []
+  }
+ }
+}

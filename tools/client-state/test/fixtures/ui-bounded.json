@@ -1,0 +1,64 @@
+{
+ "schema": {
+  "service": "uiok",
+  "types": {
+   "types": [
+    {
+     "name": "Quantity",
+     "type": {
+      "value": {
+       "Custom": {
+        "type": {
+         "value": {
+          "Int": {
+           "bits": 64,
+           "isSigned": false
+          }
+         }
+        },
+        "id": "Quantity"
+       }
+      }
+     },
+     "attributes": []
+    }
+   ]
+  },
+  "actions": {},
+  "ui": {
+   "batch": {
+    "value": {
+     "Object": {
+      "members": [
+       {
+        "name": "amounts",
+        "type": {
+         "value": {
+          "BoundedList": {
+           "type": {
+            "value": {
+             "Int": {
+              "bits": 64,
+              "isSigned": false
+             }
+            }
+           },
+           "maxCount": 64
+          }
+         }
+        },
+        "attributes": []
+       }
+      ],
+      "attributes": []
+     }
+    }
+   }
+  },
+  "history": {},
+  "merkle": {},
+  "database": {
+   "service": []
+  }
+ }
+}
