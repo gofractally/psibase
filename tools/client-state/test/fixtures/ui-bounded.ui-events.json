@@ -1,0 +1,60 @@
+{
+ "service": "uiok",
+ "types": {
+  "types": [
+   {
+    "name": "Ui.Amount",
+    "type": {
+     "value": {
+      "Custom": {
+       "type": {
+        "value": {
+         "Int": {
+          "bits": 64,
+          "isSigned": false
+         }
+        }
+       },
+       "id": "Quantity"
+      }
+     }
+    },
+    "attributes": []
+   }
+  ]
+ },
+ "events": [
+  {
+   "bit": 0,
+   "name": "batch",
+   "type": {
+    "value": {
+     "Object": {
+      "members": [
+       {
+        "name": "amounts",
+        "type": {
+         "value": {
+          "BoundedList": {
+           "type": {
+            "value": {
+             "Int": {
+              "bits": 64,
+              "isSigned": false
+             }
+            }
+           },
+           "maxCount": 64
+          }
+         }
+        },
+        "attributes": []
+       }
+      ],
+      "attributes": []
+     }
+    }
+   }
+  }
+ ]
+}

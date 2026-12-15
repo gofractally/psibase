@@ -25,36 +25,6 @@
    ]
   },
   "actions": {},
-  "ui": {
-   "batch": {
-    "value": {
-     "Object": {
-      "members": [
-       {
-        "name": "amounts",
-        "type": {
-         "value": {
-          "BoundedList": {
-           "type": {
-            "value": {
-             "Int": {
-              "bits": 64,
-              "isSigned": false
-             }
-            }
-           },
-           "maxCount": 64
-          }
-         }
-        },
-        "attributes": []
-       }
-      ],
-      "attributes": []
-     }
-    }
-   }
-  },
   "history": {},
   "merkle": {},
   "database": {

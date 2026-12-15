@@ -632,6 +632,146 @@
                 text-align: right;
             }
 
+            /* The account's keys (sign-in/keys-view.ts): a caption, then each key a row of the panel, its id at the right edge;
+               the whole key opens under its own row. The panel's width, where the facts are laid in two columns. */
+            #signin .si-mkeys {
+                display: grid;
+                grid-column: 1 / -1;
+                min-width: 0;
+            }
+
+            /* (The one fact above the keys, where the facts are laid in two columns: the panel's width as the keys are,
+               its value at the right edge above their ids.) */
+            #signin .si-facts .si-row:first-child:has(+ .si-mkeys) {
+                grid-column: 1 / -1;
+            }
+
+            #signin .si-mkeys-head,
+            #signin .si-mkey {
+                display: grid;
+                grid-template-columns: minmax(0, 1fr) auto;
+                column-gap: 14px;
+                align-items: center;
+            }
+
+            #signin .si-mkeys-head {
+                padding: 0 0 6px;
+                font-size: 11px;
+                letter-spacing: 0.06em;
+                text-transform: uppercase;
+                color: var(--si-muted);
+            }
+
+            #signin .si-mkeys-head span:last-child {
+                text-align: right;
+            }
+
+            #signin .si-mkey {
+                padding: 9px 0;
+                border-top: 1px solid var(--si-card-border);
+                font-size: 13.5px;
+            }
+
+            #signin .si-mkey-name {
+                color: var(--si-text);
+                font-weight: 600;
+            }
+
+            #signin .si-mkey-name small {
+                display: block;
+                font-weight: 400;
+                font-size: 12px;
+                color: var(--si-muted);
+            }
+
+            #signin .si-mkey-id {
+                position: relative;
+                display: inline-flex;
+                align-items: center;
+                gap: 8px;
+                padding: 7px 10px;
+                border: 1px solid var(--si-card-border);
+                border-radius: 8px;
+                background: color-mix(in srgb, var(--si-accent) 9%, transparent);
+                color: var(--si-accent);
+                font: 600 13px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+                white-space: nowrap;
+                cursor: pointer;
+            }
+
+            #signin .si-mkey-id::after {
+                content: "\25BE";
+                font-size: 10px;
+                opacity: 0.7;
+            }
+
+            #signin .si-mkey-id[aria-expanded="true"]::after {
+                content: "\25B4";
+            }
+
+            /* (A finger's reach around the two small buttons, with nothing of them drawn larger.) */
+            #signin .si-mkey-id::before,
+            #signin .si-mkey-copy::before {
+                content: "";
+                position: absolute;
+                inset: 50% 0 auto;
+                height: 44px;
+                transform: translateY(-50%);
+            }
+
+            #signin .si-mkey-full {
+                grid-column: 1 / -1;
+                display: grid;
+                gap: 8px;
+                min-width: 0;
+                margin-top: 9px;
+                padding: 10px 12px;
+                border: 1px solid var(--si-card-border);
+                border-radius: 10px;
+                background: color-mix(in srgb, var(--si-accent) 4%, transparent);
+            }
+
+            #signin .si-mkey-full pre {
+                margin: 0;
+                min-width: 0;
+                font: 11.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+                white-space: pre-wrap;
+                word-break: break-all;
+                user-select: all;
+                -webkit-user-select: all;
+                color: var(--si-text);
+            }
+
+            #signin .si-mkey-foot {
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                gap: 14px;
+                font-size: 12px;
+                color: var(--si-muted);
+            }
+
+            #signin .si-mkey-copy {
+                position: relative;
+                min-width: 44px;
+                padding: 4px 0;
+                border: 0;
+                background: none;
+                color: var(--si-accent);
+                font-family: inherit;
+                font-size: 12px;
+                font-weight: 600;
+                line-height: 1;
+                text-align: right;
+                cursor: pointer;
+            }
+
+            #signin .si-mkey-id:focus-visible,
+            #signin .si-mkey-copy:focus-visible {
+                outline: 2px solid var(--si-accent);
+                outline-offset: 3px;
+            }
+
             #signin .si-action {
                 display: grid;
                 gap: 5px;

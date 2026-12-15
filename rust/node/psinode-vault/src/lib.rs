@@ -72,6 +72,9 @@ const LOCKED: &str = "the node's vault is locked";
 /// A challenge is good for this long, once.
 const CHALLENGE_LIFE: Duration = Duration::from_secs(300);
 const MAX_CHALLENGES: usize = 16;
+/// A grant ([`NodeVault::grant_signature`]) is good for this long, once.
+const GRANT_LIFE: Duration = Duration::from_secs(600);
+const MAX_GRANTS: usize = 8;
 /// Wrong secrets before the vault makes the next one wait.
 const FREE_TRIES: u32 = 3;
 
@@ -348,6 +351,17 @@ struct Outstanding {
     made: Instant,
 }
 
+/// An admin's touch, spent on one signing to come: of one digest, by the
+/// keys of the accounts named, for one purpose, bound to one value the
+/// asker chose. See [`NodeVault::grant_signature`].
+struct Grant {
+    /// The labels as they were given: separated by commas, in order.
+    label: String,
+    purpose: String,
+    binding: [u8; 32],
+    made: Instant,
+}
+
 pub struct NodeVault {
     path: PathBuf,
     file: Option<File>,
@@ -358,6 +372,8 @@ pub struct NodeVault {
     /// is asked for by anybody, and must not push out the challenge of an
     /// admin's touch.
     challenges: [Vec<Outstanding>; 2],
+    /// In memory only: a restart or a lock leaves none.
+    grants: Vec<Grant>,
     failures: u32,
     not_before: Option<Instant>,
     /// Unlocked without a passkey since this process started.
@@ -429,6 +445,7 @@ impl NodeVault {
             master: None,
             module: psibase_vault::Vault::new(),
             challenges: Default::default(),
+            grants: Vec::new(),
             failures: 0,
             not_before: None,
             development: false,
@@ -450,6 +467,7 @@ impl NodeVault {
                     master: None,
                     module: psibase_vault::Vault::new(),
                     challenges: Default::default(),
+                    grants: Vec::new(),
                     failures: 0,
                     not_before: None,
                     development: false,
@@ -704,8 +722,13 @@ impl NodeVault {
         Ok(unlocked)
     }
 
-    /// Forgets everything in memory.
+    /// Forgets everything in memory: the keys, every grant, and every
+    /// challenge an admin's touch could still be presented for (a touch
+    /// made before the lock does nothing after the next unlock). A
+    /// sign-in's challenges stay: one is what unlocks the vault again.
     pub fn lock(&mut self) {
+        self.grants.clear();
+        self.challenges[Pool::Touch as usize].clear();
         if let Some(master) = &mut self.master {
             master.fill(0);
         }
@@ -943,6 +966,97 @@ impl NodeVault {
             signatures.extend(self.sign(label, None, digest)?);
         }
         Ok(signatures)
+    }
+
+    /// An admin's touch, spent now on ONE signing to come: of one digest,
+    /// by the key of each account of `labels` (`node.account.<name>`,
+    /// separated by commas; the grant is for exactly this list in this
+    /// order), for `purpose`, bound to `binding` (a value of the asker's:
+    /// the hash of what it will have signed, or of its own record of the
+    /// act). Whoever holds the touch afterwards holds
+    /// nothing: it is used up here. The grant is kept in memory for
+    /// [`GRANT_LIFE`], and is gone at a lock. Another grant of the same
+    /// three replaces the first.
+    pub fn grant_signature(
+        &mut self,
+        touch: &Touch,
+        label: &str,
+        purpose: &str,
+        binding: &[u8],
+    ) -> Result<()> {
+        // (what is asked is checked first: a touch is used up by its use)
+        for one in label.split(',') {
+            account_label(one)?;
+        }
+        if !valid_purpose(purpose) {
+            return Err(
+                "a grant's purpose is 1 to 64 lower-case letters, digits and -".to_string(),
+            );
+        }
+        let binding = <[u8; 32]>::try_from(binding)
+            .map_err(|_| "a grant's binding is 32 bytes".to_string())?;
+        self.master()?;
+        for one in label.split(',') {
+            self.entry(one)?;
+        }
+        self.proven(touch)?;
+        let now = Instant::now();
+        self.grants.retain(|g| {
+            now.duration_since(g.made) < GRANT_LIFE
+                && !(g.label == label && g.purpose == purpose && g.binding == binding)
+        });
+        if self.grants.len() >= MAX_GRANTS {
+            self.grants.remove(0);
+        }
+        self.grants.push(Grant {
+            label: label.to_string(),
+            purpose: purpose.to_string(),
+            binding,
+            made: now,
+        });
+        Ok(())
+    }
+
+    /// The one signing of a grant: `digest` signed by each of `label` (the
+    /// signatures one after the other, in that order), if an admin
+    /// granted exactly this list, purpose and binding less than
+    /// [`GRANT_LIFE`] ago and it has not been used. The grant is used up.
+    /// No touch: the grant is the touch. That `digest` is what the grant
+    /// was made for is the asker's to see to (x-admin's service, which
+    /// builds what it signs); the vault holds it to the three it was told.
+    pub fn sign_granted(
+        &mut self,
+        label: &str,
+        purpose: &str,
+        binding: &[u8],
+        digest: &[u8],
+    ) -> Result<Vec<u8>> {
+        self.master()?;
+        if digest.len() != 32 {
+            return Err("a digest is 32 bytes".to_string());
+        }
+        let now = Instant::now();
+        self.grants
+            .retain(|g| now.duration_since(g.made) < GRANT_LIFE);
+        let index = self
+            .grants
+            .iter()
+            .position(|g| g.label == label && g.purpose == purpose && g.binding[..] == *binding)
+            .ok_or("no admin granted this signature, or the grant was used or is too old")?;
+        let grant = self.grants.remove(index);
+        let mut signatures = Vec::new();
+        for one in grant.label.split(',') {
+            signatures.extend(self.sign(one, None, digest)?);
+        }
+        Ok(signatures)
+    }
+
+    /// For a test of a grant's life: every grant is `by` older.
+    #[cfg(test)]
+    fn age_grants(&mut self, by: Duration) {
+        for grant in &mut self.grants {
+            grant.made = grant.made.checked_sub(by).expect("a clock that old");
+        }
     }
 
     /// HMAC-SHA256 of `data` under the MAC key of `label` (made from `M`;
@@ -1279,6 +1393,8 @@ pub mod node_method {
     pub const ACTIVATE: &str = "activate";
     pub const ACCOUNT_KEY: &str = "account-key";
     pub const SIGN_AS_ACCOUNTS: &str = "sign-as-accounts";
+    pub const GRANT_SIGNATURE: &str = "grant-signature";
+    pub const SIGN_GRANTED: &str = "sign-granted";
 }
 
 /// The labels of the keys that sign for an account: `node.account.<name>`.
@@ -1291,6 +1407,13 @@ fn account_label(label: &str) -> Result<()> {
             "{label} is not an account's key: those are {ACCOUNT_KEYS}<name>"
         )),
     }
+}
+
+fn valid_purpose(purpose: &str) -> bool {
+    (1..=64).contains(&purpose.len())
+        && purpose
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// What a service is told on a node that has no vault object at all.
@@ -1471,6 +1594,16 @@ impl NodeVault {
             }),
             m::SIGN_AS_ACCOUNTS => Ok(Reply {
                 bytes: self.sign_as_accounts(&touch, &r.name, &r.bytes)?,
+                ..reply
+            }),
+            // `name` the labels, `text` the purpose, `bytes` the binding.
+            m::GRANT_SIGNATURE => self
+                .grant_signature(&touch, &r.name, &r.text, &r.bytes)
+                .map(|()| reply),
+            // No touch: `name` the labels, `text` the purpose, `entropy`
+            // the binding, `bytes` the digest.
+            m::SIGN_GRANTED => Ok(Reply {
+                bytes: self.sign_granted(&r.name, &r.text, &r.entropy, &r.bytes)?,
                 ..reply
             }),
             other => Err(format!("{other} is not a method of the node's vault")),
