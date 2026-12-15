@@ -27,6 +27,8 @@ pub mod logic;
 #[path = "../../plugin/src/standing.rs"]
 pub mod standing;
 
+#[cfg(feature = "audit-faults")]
+pub mod faults;
 pub mod pages;
 pub mod picture;
 pub mod plugin;

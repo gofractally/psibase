@@ -13,9 +13,13 @@
 //!   the account may read (the audience each event names, or public), one
 //!   update per block, in order ([`Host::deliver`]).
 //!
-//! Nothing here knows the token service: the plugin is a dispatcher and a
-//! service's name. (It is written for the first such test and lives with
-//! it; a second service's test would move it to a crate of its own.)
+//! Nothing here knows a service: the plugin is a dispatcher and a
+//! service's name.
+//!
+//! WHAT THE PLUGIN ASKED OF THE NODE is kept, in order ([`Host::asked`]):
+//! every `query`, `read`, `read_at` and `subscribe`, with its content type.
+//! The plugin's persistent tables are kept too ([`Tables`]), and can be
+//! handed to the next host, as a client keeps them across a reload.
 //!
 //! It needs the runtime's test host on wasm32
 //! (`psibase_client_plugin/test-host`): a chain test is a wasm program.
@@ -26,7 +30,36 @@ use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, NEXT, OK};
 use psibase_client_plugin::host::{self, api::args};
 use psibase_client_plugin::rt::{testing as broker, Dispatcher};
 use psibase_client_plugin::stamp::{Stamp, Stamped};
-use psibase_client_plugin::Connection;
+use psibase_client_plugin::store::Store;
+
+/// The plugin's persistent tables, as a client keeps them for it.
+pub type Tables = Store;
+
+/// One thing the plugin asked its host about its service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asked {
+    /// `query`, `read`, `read_at` or `subscribe`.
+    pub how: &'static str,
+    pub content_type: String,
+}
+
+impl Asked {
+    /// A request of the node for an answer (not the subscription).
+    pub fn is_read(&self) -> bool {
+        self.how != "subscribe"
+    }
+}
+
+/// One UI event of the service in a delivered block.
+#[derive(Debug, Clone)]
+pub struct Emitted {
+    pub block: u32,
+    pub audience: Audience,
+    /// The body a subscriber is sent.
+    pub body: Vec<u8>,
+    /// The packed record the service emitted (readers and body).
+    pub packed: usize,
+}
 
 pub struct Host<'a> {
     chain: &'a Chain,
@@ -37,9 +70,15 @@ pub struct Host<'a> {
     /// The plugin's subscription: its request.
     subscription: Option<u64>,
     next: u64,
-    /// Every `query` / `read` / `read_at` the plugin asked of its host,
-    /// by content type, in order: what would have been a request to the node.
-    pub asked: Vec<String>,
+    /// What the plugin asked of the node, in order.
+    pub asked: Vec<Asked>,
+    /// How many subscriptions the plugin has made.
+    pub subscriptions: usize,
+    tables: Tables,
+    /// A FAULT, for the audit's own negative tests: events addressed to
+    /// this account are not delivered (as if the service had left it out
+    /// of their audience).
+    pub withhold_from: Option<AccountNumber>,
 }
 
 fn head(chain: &Chain) -> u32 {
@@ -59,6 +98,17 @@ impl<'a> Host<'a> {
         service: AccountNumber,
         user: AccountNumber,
     ) -> Host<'a> {
+        Host::start_with(chain, plugin, service, user, Tables::default())
+    }
+
+    /// [`Host::start`], with the persistent tables an earlier instance left.
+    pub fn start_with(
+        chain: &'a Chain,
+        plugin: Dispatcher,
+        service: AccountNumber,
+        user: AccountNumber,
+        tables: Tables,
+    ) -> Host<'a> {
         broker::reset();
         let token = chain.login(user, service).expect("a login");
         let mut host = Host {
@@ -70,6 +120,9 @@ impl<'a> Host<'a> {
             subscription: None,
             next: 1000,
             asked: Vec::new(),
+            subscriptions: 0,
+            tables,
+            withhold_from: None,
         };
         broker::login(plugin, &user.to_string(), &service.to_string(), "c0ffee");
         host.serve(None);
@@ -77,8 +130,11 @@ impl<'a> Host<'a> {
     }
 
     /// One request to the plugin's service, as the signed-in account.
-    fn ask(&mut self, request: &host::Query) -> Result<Vec<u8>, String> {
-        self.asked.push(request.content_type.clone());
+    fn ask(&mut self, how: &'static str, request: &host::Query) -> Result<Vec<u8>, String> {
+        self.asked.push(Asked {
+            how,
+            content_type: request.content_type.clone(),
+        });
         let reply = match host::door(&request.content_type) {
             Some(door) if door.method == "GET" => {
                 self.chain.get_auth(self.service, door.path, &self.token)
@@ -159,17 +215,23 @@ impl<'a> Host<'a> {
                 match envelope.method.as_str() {
                     "query" => {
                         let asked = psio::from_pssz::<args::query>(&envelope.body).unwrap();
-                        let result = self.ask(&asked.request).map(|body| psio::to_pssz(&body));
+                        let result = self
+                            .ask("query", &asked.request)
+                            .map(|body| psio::to_pssz(&body));
                         self.answer(to, result);
                     }
                     "read" => {
                         let asked = psio::from_pssz::<args::read>(&envelope.body).unwrap();
-                        let result = self.ask(&asked.request).map(|b| stamped(b, self.chain));
+                        let result = self
+                            .ask("read", &asked.request)
+                            .map(|b| stamped(b, self.chain));
                         self.answer(to, result);
                     }
                     "read_at" => {
                         let asked = psio::from_pssz::<args::read_at>(&envelope.body).unwrap();
-                        let result = self.ask(&asked.request).map(|b| stamped(b, self.chain));
+                        let result = self
+                            .ask("read_at", &asked.request)
+                            .map(|b| stamped(b, self.chain));
                         self.answer(to, result);
                     }
                     "subscribe" => {
@@ -179,9 +241,9 @@ impl<'a> Host<'a> {
                         self.chain.finish_block();
                         self.chain.take_events();
                         let block = head(self.chain);
-                        match self.ask(&asked.request) {
+                        match self.ask("subscribe", &asked.request) {
                             Ok(answer) => {
-                                self.asked.pop();
+                                self.subscriptions += 1;
                                 self.subscription = Some(to);
                                 let update = host::Update {
                                     block,
@@ -193,11 +255,26 @@ impl<'a> Host<'a> {
                             Err(why) => self.answer(to, Err(why)),
                         }
                     }
-                    // The plugin's persistent tables: this host keeps none.
+                    // The plugin's persistent tables, kept here.
                     "table_range" => {
-                        self.answer(to, Ok(psio::to_pssz(&Connection::<Vec<u8>>::default())))
+                        let asked = psio::from_pssz::<args::table_range>(&envelope.body).unwrap();
+                        let result = self
+                            .tables
+                            .range(&asked.table, &asked.page)
+                            .map(|rows| psio::to_pssz(&rows))
+                            .map_err(|e| e.to_string());
+                        self.answer(to, result);
                     }
-                    "table_get" => self.answer(to, Ok(psio::to_pssz(&None::<Vec<u8>>))),
+                    "table_get" => {
+                        let asked = psio::from_pssz::<args::table_get>(&envelope.body).unwrap();
+                        let row = self.tables.get(&asked.table, &asked.key);
+                        self.answer(to, Ok(psio::to_pssz(&row)));
+                    }
+                    "table_apply" => {
+                        let asked = psio::from_pssz::<args::table_apply>(&envelope.body).unwrap();
+                        let applied = self.tables.apply(&asked.writes);
+                        self.answer(to, Ok(psio::to_pssz(&applied)));
+                    }
                     // A wait is not answered: no time passes here.
                     "sleep" => {}
                     other => self.answer(to, Err(format!("the test's host has no {other}"))),
@@ -210,11 +287,13 @@ impl<'a> Host<'a> {
     /// THE BLOCKS SINCE THE LAST DELIVERY, to the plugin: for each, the
     /// events of its service that the signed-in account may read, in the
     /// order they were emitted. A block with none of them is told too
-    /// (the block moved on).
-    pub fn deliver(&mut self) {
+    /// (the block moved on). Returns every UI event the service emitted in
+    /// them, whoever it was for.
+    pub fn deliver(&mut self) -> Vec<Emitted> {
         self.chain.finish_block();
-        let subscription = self.subscription.expect("the plugin subscribed");
         let reader = Some(self.user.value);
+        let withheld = self.withhold_from == Some(self.user);
+        let mut emitted_all = Vec::new();
         let mut blocks: Vec<(u32, Vec<Vec<u8>>)> = Vec::new();
         for emitted in self.chain.take_events() {
             if blocks.last().map(|(block, _)| *block) != Some(emitted.blockNum) {
@@ -226,15 +305,25 @@ impl<'a> Host<'a> {
             }
             let (audience, body): (Audience, &[u8]) =
                 event_wire::unpack(&emitted.event).expect("a packed event");
-            if audience.includes(reader) {
+            let addressed = audience != Audience::Public;
+            if audience.includes(reader) && !(withheld && addressed) {
                 blocks.last_mut().unwrap().1.push(body.to_vec());
             }
+            emitted_all.push(Emitted {
+                block: emitted.blockNum,
+                audience,
+                body: body.to_vec(),
+                packed: emitted.event.len(),
+            });
         }
         let last = head(self.chain);
         if blocks.last().map(|(block, _)| *block) != Some(last) {
             blocks.push((last, Vec::new()));
         }
         for (block, events) in blocks {
+            let Some(subscription) = self.subscription else {
+                break;
+            };
             let update = host::Update {
                 block,
                 answer: None,
@@ -243,6 +332,12 @@ impl<'a> Host<'a> {
             broker::reply(self.plugin, subscription, NEXT, psio::to_pssz(&update));
             self.serve(None);
         }
+        emitted_all
+    }
+
+    /// The persistent tables, for the host of the next instance.
+    pub fn into_tables(self) -> Tables {
+        self.tables
     }
 
     /// A call of the plugin by its own app's view.
@@ -255,9 +350,9 @@ impl<'a> Host<'a> {
         let request = self.next;
         let view = format!("{}/view", self.service);
         broker::request(self.plugin, &view, request, method, args);
-        let reply = self
-            .serve(Some(request))
-            .unwrap_or_else(|| panic!("{method} was not answered"));
+        let Some(reply) = self.serve(Some(request)) else {
+            return Err(format!("{method} was not answered"));
+        };
         if reply.method != OK {
             return Err(psio::from_pssz::<String>(&reply.body).unwrap_or_default());
         }

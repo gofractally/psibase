@@ -28,3 +28,9 @@ serde_json.workspace = true
 thiserror.workspace = true
 # errors.rs (included by path from ../plugin) names psibase_plugin::ErrorEnum on wasm.
 psibase_plugin = { package = "tokens-error-enum-shim", path = "error-enum-shim" }
+
+[features]
+# FOR THE AUDIT'S NEGATIVE TESTS ONLY (`faults`): faults that a test turns
+# on to see a check fail. Never on in a build that is shipped; off, the
+# plugin has no such code.
+audit-faults = []
