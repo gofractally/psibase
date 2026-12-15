@@ -21,7 +21,9 @@
 //
 //   page  -> arrive/finish
 //   frame -> arrive/done { }      the host has its session
-//   frame -> arrive/nothing       nothing waited, or it was not accepted: sign in the usual way
+//   frame -> arrive/nothing       nothing waited, or it was not accepted: sign in the usual way;
+//                                 or the host has its session and this app's pages have no keys
+//                                 of the account (`keyless`): the same round places them
 //
 // Every message carries `v: 1` and the page's `id`.
 //
@@ -43,6 +45,18 @@ const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
 const fromB64Url = (value: string): Uint8Array => {
     const b64 = value.replace(/-/g, "+").replace(/_/g, "/");
     return Uint8Array.from(atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4)), (c) => c.charCodeAt(0));
+};
+
+/**
+ * THE ACCOUNT'S KEYS ARE NOT UNDER THIS APP'S PAGES: the vault's frame here keeps its storage apart (`ks/held` says
+ * `partition`) and holds no grant of `account`, because nothing of this app's pages had asked for one before the
+ * account was made (the visitor began at a page of another host: a person's invite link). The host has its session,
+ * and nothing could be signed as the account here.
+ */
+export const keyless = (held: unknown, account: string): boolean => {
+    const said = held as { partition?: unknown; accounts?: unknown } | undefined;
+    if (said?.partition !== true) return false;
+    return !(Array.isArray(said.accounts) && said.accounts.includes(account));
 };
 
 const finish = async (appOrigin: string, app: string): Promise<"done" | "nothing"> => {
@@ -105,6 +119,10 @@ const finish = async (appOrigin: string, app: string): Promise<"done" | "nothing
             recordArrival({ app, account, credentialId }, guest);
         }
         markSigned(true);
+        // (`keyless`.) The page is told `nothing`, and sends the visitor round by the sign-in page with a request of the
+        // vault's frame, as for any sign-in: that page takes the arrival up, makes no second sign-in, and has the
+        // vault's own page give this app's pages their keys (arrived-list.ts `arrivedAt`). No passkey is asked for.
+        if (held.ok && keyless(held.value, account)) return "nothing";
         const { startLegacySupervisor } = await import("./legacy-start");
         await (await startLegacySupervisor()).arrivedAs(appOrigin, account);
     } catch (e) {

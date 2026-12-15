@@ -69,7 +69,7 @@ import { noteKeyMissing, noteVaultLocked } from "./vault-locked";
 import { aboutTo, progressFor, progressOver, waitingOn } from "./progress";
 import { namedApps, refused, warmApps, whyNot } from "./warm";
 import { type VaultAnswer, vaultPage, vaultRequest } from "./vault-client";
-import { signedButApart } from "./signed-mark";
+import { asksVault, signed, signedButApart } from "./signed-mark";
 import { DOCK_APP, underDock } from "./host/origin";
 
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -1218,7 +1218,9 @@ export class Supervisor implements AppInterface {
      * find nobody signed in, though the visitor was just entered and the
      * vault's own page placed the account's keys for this app with the
      * vault's frame beside this one. So, once for a page: if this browser
-     * is signed in and this frame is kept apart (signed-mark.ts), and the
+     * is signed in and this frame is kept apart, or sees the sign-in pages'
+     * record name an account for the app of which the plugins here know
+     * nothing (signed-mark.ts `asksVault`), the
      * vault's frame is asked which account's keys were placed here for the
      * app last; if the plugins do not already say that account, and those
      * keys were placed since this frame last took a sign-in up (so: a first
@@ -1230,7 +1232,7 @@ export class Supervisor implements AppInterface {
      * What it rests on: the vault's frame names an account only for a grant
      * that the vault's own page made for THIS app after the visitor chose
      * the account, and that still stands (its epoch). Nothing a page says
-     * is used. A browser that shares storage never gets here.
+     * is used. A browser that shares storage hears from the vault's frame that it keeps no grants, and nothing follows.
      *
      * The vault's frame keeps the grants of every account the app was
      * entered as here, side by side: this frame says nothing to it of who
@@ -1249,7 +1251,9 @@ export class Supervisor implements AppInterface {
         if (callerOrigin === window.origin) return;
         await this.seedFromDock(callerOrigin).catch((e) => console.debug(`Supervisor: ${(e as Error)?.message ?? e}`));
         if (this.seedTried.has(callerOrigin)) return;
-        if (!signedButApart()) return;
+        const apart = signedButApart();
+        // (Not signed in: nothing is read and nobody is asked.)
+        if (!apart && !signed()) return;
         this.seedTried.add(callerOrigin);
         /** The page's app, and who the plugins here say it is entered as. */
         const read = async (): Promise<{ app: string | undefined; user: string | undefined } | undefined> => {
@@ -1272,6 +1276,8 @@ export class Supervisor implements AppInterface {
         const before = await read();
         const app = before?.app;
         if (!before || !app) return;
+        // (Where the sign-in pages' record is seen: only if it names an account for the app and the plugins here say nobody. signed-mark.ts `asksVault`.)
+        if (!asksVault(apart, apart ? undefined : (await import("./sign-in/device")).accountFor(app) || undefined, before.user)) return;
         const answer = await vaultRequest("host", "host", { op: "ks/held", app });
         const held = answer.ok ? (answer.value as { partition?: boolean; accounts?: unknown; at?: unknown }) : undefined;
         const accounts = held?.partition === true && Array.isArray(held.accounts) ? held.accounts.filter((a): a is string => typeof a === "string") : [];

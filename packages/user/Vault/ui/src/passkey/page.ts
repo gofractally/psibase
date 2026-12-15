@@ -55,7 +55,7 @@ import * as store from "../store";
 import { idOf } from "../session";
 import { bytesToHex, signText } from "./account-keys";
 import { looksLikeWif, wifDecode } from "./common-lib";
-import { fromB64Url, accountOfUserId, userIdFor } from "./labels";
+import { fromB64Url, userIdFor } from "./labels";
 import { exportedKeyPem } from "./account-keys";
 import { wifEncode } from "./common-lib";
 import { readRecord } from "../cli-login/chain-record";
@@ -64,8 +64,9 @@ import { noteChosen } from "../enter/chosen";
 import { decodeRequest, sealFor } from "../enter/transport";
 import { NOTED, takeIntent } from "./intent";
 import { wayOn } from "./way-on";
+import { mayMakeVault } from "./whose";
 import { forgetAccountKey, keepsAccountKey } from "../keystore";
-import { peekOtk, put, putFor, putOwnLogin, takeFor } from "../transit";
+import { put, putFor, putOwnLogin, waitingOtk } from "../transit";
 import { sealedGrantFor } from "../enter/make-grant";
 import { LOGIN_SECONDS, type FinaliseCode, type Outcome, createAccount, signedLogin } from "./signup";
 import { type Channel, inviteAddress, inviteOrigin, openChannel, readClaim, readOutcome, signedClaim } from "./invite";
@@ -527,7 +528,8 @@ const signUp = async (via: Channel) => {
     // The one-time key of the vault's frame under the app's page: where
     // that frame left it (it stays there until the account exists), or, in
     // a browser that kept no cookie for it, as the address carries it.
-    const request = decodeRequest((await peekOtk(app)) ?? query.get("enter"));
+    const waited = await waitingOtk(app);
+    const request = decodeRequest(waited.request ?? query.get("enter"));
 
     screen("Creating your passkey", "Follow the prompt from your device.", true);
     const chain = bytesToHex(await fetchChainId());
@@ -651,7 +653,7 @@ const signUp = async (via: Channel) => {
     // one-time key, and the sign-in, if it is still good when it gets
     // there. Without either, the app's entering page takes the visitor
     // through signing in, which their new passkey does.
-    await takeFor("otk", app);
+    await waited.clear();
     // (Making an account on the way into an app is the visitor's choice of it for that app: enter/chosen.ts.)
     await noteChosen(app, account).catch(() => undefined);
     const keysLeft = !sealed || (await putFor("keys", app, `${sealed.message}.${sealed.key}`));
@@ -786,11 +788,12 @@ const openVault = async () => {
             );
             if (!record) {
                 // No vault here yet (a new browser, or one being restored
-                // from its file): it is made for the passkey that says it
-                // is this account's. An existing vault needs no such word:
-                // only its own passkey opens it.
-                const says = accountOfUserId(unlocked.userId, bytesToHex(unlocked.chainId));
-                if (!says || says.account !== account)
+                // from its file): it is made for the account's passkey.
+                // An existing vault needs no such test: only its own
+                // passkey opens it.
+                // WHOSE IT IS (whose.ts `mayMakeVault`): the passkey makes the account's key on the chain, where its
+                // record can be read, or it says the account. Refused only where neither holds.
+                if (!mayMakeVault(unlocked, account, await readRecord(account).catch(() => undefined)))
                     return await stop("Not this account's passkey", `That passkey is not ${account}'s.`, true);
             }
             try {

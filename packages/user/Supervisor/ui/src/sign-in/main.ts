@@ -13,7 +13,7 @@
 // account's active key, for the supervisor's key store.
 import { type SignupProvider, type StatusAnswer, answerOf, newHereOf } from "./new-here";
 import { noteRelogin, noteTakeover, takeRelogin, takeTakeover } from "./switch-sent";
-import { settleArrivals } from "../arrived-list";
+import { type Arrival, arrivedAt, settleArrivals } from "../arrived-list";
 import { dropHostSession } from "../host/sign-out";
 import { takeLeft } from "../left-list";
 import { type HandOver, keepForVaultReturn, leaveBy, submitting } from "./last-step";
@@ -976,6 +976,9 @@ const toAccountStep = async (session: GuestSession) => {
     await runAccountStep(pageContext(session));
 };
 
+/** The accounts that arrived at an app without passing these pages, taken up on this load (arrived-list.ts). */
+let arrivedNow: Arrival[] = [];
+
 const goToDestination = async (session: GuestSession, celebrate: boolean) => {
     // An app is entered as the account chosen for it. A visitor who has not
     // chosen for this app is asked, so an app never learns of an account
@@ -999,7 +1002,8 @@ const goToDestination = async (session: GuestSession, celebrate: boolean) => {
         await new Promise((r) => setTimeout(r, 900));
     }
     try {
-        await enterApp(session, account);
+        // (An account that arrived at this app a moment ago is signed in there already: arrived-list.ts `arrivedAt`.)
+        await enterApp(session, account, arrivedAt(arrivedNow, destination.app, account));
         window.sessionStorage.removeItem(`psibase.sign-in.key-again.${account}`);
     } catch (e) {
         // The account could not be signed in (paused, frozen, its key was
@@ -1667,7 +1671,8 @@ const start = async () => {
         document.body.dataset.layout = "dock";
     }
     // An account made on the vault's own page, which came by none of these pages: taken up, and the passkey's guest login exchanged here (arrived-list.ts).
-    if (window.top === window) await settleArrivals(`${siblingOrigin("transact")}/guest-login`);
+    // (Which network this browser's records are about is settled first: an arrival is not among what that forgets.)
+    if (window.top === window) arrivedNow = await settleArrivals(`${siblingOrigin("transact")}/guest-login`, forgetOtherNetwork);
     // This load is the round's last step and has already left for the app (last-step.ts).
     if (submitting) return;
     // Apps the visitor logged out of on the app's own page, where the supervisor's frame there could not write this
