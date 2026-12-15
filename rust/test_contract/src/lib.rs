@@ -2,12 +2,57 @@
 //! doc strings to test the [psibase::service] macro's
 //! handling of them.
 
+/// The UI events of the service: declarations only (see
+/// `psibase::ui_events`). In an app this enum is in a crate of its own,
+/// which the service and its client plugin both use.
+pub mod ui {
+    use psibase::AccountNumber;
+
+    #[psibase::ui_events]
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum ExampleUi {
+        /// The service stopped taking moves.
+        #[bit(0)]
+        Paused,
+        /// `amount` of `token_id` moved from `from` to `to`: one
+        /// operation, sent once to both accounts.
+        #[bit(3)]
+        Transferred {
+            token_id: u32,
+            from: AccountNumber,
+            to: AccountNumber,
+            amount: u64,
+            /// (added later: an older plugin skips it)
+            memo: Option<String>,
+        },
+    }
+}
+
 /// This service adds and multiplies `i32` numbers.
 ///
 /// This is where a detailed description would go.
-#[psibase::service(name = "example")]
+#[psibase::service(name = "example", ui_events = "crate::ui::ExampleUi")]
 mod service {
     use psibase::*;
+
+    /// Tells both accounts of a move, as one UI event.
+    #[action]
+    fn moved(token_id: u32, from: AccountNumber, to: AccountNumber, amount: u64) {
+        crate::ui::ExampleUi::Transferred {
+            token_id,
+            from,
+            to,
+            amount,
+            memo: None,
+        }
+        .emit(&[from, to]);
+    }
+
+    /// Tells everybody that the service is paused.
+    #[action]
+    fn pause() {
+        crate::ui::ExampleUi::Paused.emit_public();
+    }
 
     /// Add two numbers together.
     ///
@@ -225,6 +270,58 @@ fn wide_arithmetic(chain: psibase::Chain) -> Result<(), psibase::Error> {
         assert_eq!(add(mul(quotient[i], b), remainder[i]), a, "div/rem, {case}");
         assert!(!less(a, mul(quotient[i], b)), "quotient too large, {case}");
     }
+    Ok(())
+}
+
+/// A service emits a declared UI event and a reader decodes the same
+/// value from what the node holds; the schema lists the events.
+#[psibase::test_case(packages("test_contract"))]
+fn ui_events_declared_once(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    use crate::ui::ExampleUi;
+    use psibase::*;
+    let (alice, bob) = (account!("alice"), account!("bob"));
+    Wrapper::push(&chain).moved(7, alice, bob, 5).get()?;
+    Wrapper::push(&chain).pause().get()?;
+    chain.start_block();
+    let events: Vec<UnpackedEvent> = chain
+        .take_events()
+        .iter()
+        .filter(|e| e.service == SERVICE && e.kind == 0)
+        .map(|e| unpack_event(&e.event).expect("a UI event"))
+        .collect();
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(events[0].readers, Some(vec![alice, bob]));
+    assert_eq!(events[0].service, SERVICE);
+    assert_eq!(events[0].r#type & UI_EVENT_TYPE_BITS, 1 << 3);
+    assert_eq!(
+        ExampleUi::decode(events[0].r#type, &events[0].data),
+        Some(ExampleUi::Transferred {
+            token_id: 7,
+            from: alice,
+            to: bob,
+            amount: 5,
+            memo: None
+        })
+    );
+    assert_eq!(events[1].readers, None);
+    assert_eq!(
+        ExampleUi::decode(events[1].r#type, &events[1].data),
+        Some(ExampleUi::Paused)
+    );
+    // A bit the declaration does not have, and data that is not the record
+    assert_eq!(ExampleUi::decode(1 << 4, &events[0].data), None);
+    assert_eq!(ExampleUi::decode(1 << 3, b"x"), None);
+    assert_eq!(ExampleUi::MASK, 1 | 1 << 3);
+
+    let ui = Wrapper::ui_events_schema().expect("the service names its UI events");
+    assert_eq!(ui.service, SERVICE);
+    assert_eq!(
+        ui.events
+            .iter()
+            .map(|e| (e.bit, e.name.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(0, "Paused"), (3, "Transferred")]
+    );
     Ok(())
 }
 
