@@ -13,7 +13,9 @@ import { Textarea } from "@shared/shadcn/ui/textarea";
 
 import { producerStandingKey, useProducerStanding } from "../hooks/use-producer-standing";
 import { wasCancelled } from "../lib/admin-login";
+import { TakeProducerAccount } from "../components/take-producer-account";
 import { type HandoverBlock, parseHandoverBlock, shortId } from "../lib/handover-block";
+import { FINISH_PATH, forgetReturned, returned } from "../lib/handover-return";
 import { handOver } from "../lib/producer-account";
 import { standingWords } from "../lib/producer-standing";
 import { vaultAdmin } from "../lib/vault-admin";
@@ -29,7 +31,12 @@ export const ProducerAccountContent = () => {
         queryKey: vaultContentsKey,
         queryFn: () => vault.contents(),
     });
-    const [pasted, setPasted] = useState("");
+    // (Back from the sign-in page with the keys this tab asked for: they are
+    // what a paste would be, and are shown as one. A link this tab did not
+    // ask for is said, and nothing of it is shown.)
+    const [back] = useState(returned);
+    const [pasted, setPasted] = useState(back.is === "keys" ? back.text : "");
+    useEffect(() => forgetReturned(), []);
     const [block, setBlock] = useState<HandoverBlock>();
     const [ids, setIds] = useState<{ owner: string; active: string }>();
     const [refused, setRefused] = useState("");
@@ -75,6 +82,8 @@ export const ProducerAccountContent = () => {
             });
             setSaid("");
             setPasted("");
+            // (No request for the keys is out any more, whichever way they came.)
+            void fetch(FINISH_PATH, { method: "POST" }).catch(() => undefined);
             await client.invalidateQueries({ queryKey: producerStandingKey });
         } catch (e) {
             setSaid(words(e));
@@ -84,13 +93,18 @@ export const ProducerAccountContent = () => {
     };
 
     return (
-        <div className="space-y-4" data-testid="producer-account" data-standing={standing}>
+        <div className="space-y-4" data-testid="producer-account" data-standing={standing} data-returned={back.is}>
             <div>
                 <h3 className="text-lg font-semibold tracking-tight">Producer account</h3>
                 <p className="text-sm" data-testid="producer-standing">
                     {standingWords(standing, producer)}
                 </p>
             </div>
+            {back.is === "refused" && (
+                <p className="text-sm" data-testid="producer-return-refused">
+                    {back.words}
+                </p>
+            )}
             {standing === "held" && (
                 <div className="grid max-w-xl gap-3 rounded-md border p-3">
                     <p className="text-muted-foreground text-sm">
@@ -101,11 +115,21 @@ export const ProducerAccountContent = () => {
                         first; afterwards you send as the producer account
                         from your Wallet.
                     </p>
+                    <div>
+                        <TakeProducerAccount producer={producer} size="sm" />
+                    </div>
                     <p className="text-muted-foreground text-xs">
-                        On the sign-in page: Log in, Recover an account, type{" "}
-                        {producer}, and choose &quot;Show this passkey&apos;s
-                        keys for {producer}&quot;. Copy the block it shows and
-                        paste it here.
+                        It takes you to the sign-in page, which shows your
+                        passkey&apos;s keys for {producer}, and back here
+                        with them. Nothing changes until you press Hand
+                        over.
+                    </p>
+                    <p className="text-muted-foreground text-xs">
+                        Or by hand, in any browser: on the sign-in page,
+                        Log in, Recover an account, type {producer}, and
+                        choose &quot;Show this passkey&apos;s keys for{" "}
+                        {producer}&quot;. Copy the block it shows and paste
+                        it here.
                     </p>
                     <div className="grid gap-1">
                         <Label htmlFor="producer-keys">Your passkey&apos;s keys for {producer}</Label>

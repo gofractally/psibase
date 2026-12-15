@@ -1,3 +1,5 @@
+import { TakeProducerAccount } from "@/components/take-producer-account";
+import { useProducerStanding } from "@/hooks/use-producer-standing";
 import { tabBootMark } from "@/lib/boot-mark";
 import { CircleCheck } from "lucide-react";
 import ConfettiExplosion from "react-confetti-explosion";
@@ -17,6 +19,8 @@ import {
 /** `installed`: the packages of the boot, every one of them installed (a boot is all of them or not finished: src/lib/boot-run.ts). */
 export const BootSuccess = ({ installed = [] }: { installed?: string[] }) => {
     const navigate = useNavigate();
+    // The chain this page just made starts with its producer account held by this node.
+    const { producer, standing } = useProducerStanding();
 
     const onClickDashboard = () => {
         // (The person has been shown the boot's end: src/lib/boot-mark.ts.)
@@ -49,6 +53,19 @@ export const BootSuccess = ({ installed = [] }: { installed?: string[] }) => {
                     )}
                 </CardHeader>
                 <CardFooter className="flex flex-col items-center gap-2">
+                    {producer !== "" && standing === "held" && (
+                        <div className="grid gap-1 text-center" data-testid="boot-take-producer">
+                            <TakeProducerAccount producer={producer} />
+                            <p className="text-muted-foreground text-xs">
+                                {producer} owns this network&apos;s accounts
+                                and is held by this node for now. This
+                                shows your passkey&apos;s keys for it on the
+                                sign-in page and brings you back to hand
+                                it over. It can also be done later, under
+                                Setup, Sign-up.
+                            </p>
+                        </div>
+                    )}
                     <Button asChild variant="link">
                         <a href={siblingUrl("")} onClick={() => tabBootMark().clear()}>
                             Home

@@ -34,6 +34,7 @@ import { Logger } from "../log/logger";
 import { PsinodeConfigUI, PsinodeConfigUpdate } from "./interfaces";
 import { MinerPotContent } from "./miner-pot";
 import { NodeAdminsContent } from "./node-admins";
+import { returned } from "../lib/handover-return";
 import { ProducerAccountContent } from "./producer-account";
 import { ServiceSecretsContent } from "./service-secrets";
 import { SignupSettingsContent } from "./signup-settings";
@@ -169,7 +170,8 @@ export const ConfigurationForm = ({
     onSubmit: (config: PsinodeConfigUpdate) => Promise<PsinodeConfigUpdate>;
 }) => {
     const chainReady = useChainReady();
-    const [selectedTab, setSelectedTab] = useState("connections");
+    // (A return with the keys for the producer's account is shown where that account is: Sign-up.)
+    const [selectedTab, setSelectedTab] = useState(returned().is === "nothing" ? "connections" : "sign-up");
     const activeTab =
         !chainReady && selectedTab === "node-admins"
             ? "connections"
