@@ -91,7 +91,7 @@ impl Side {
         let args = NodeArgs {
             api: session.api.clone().ok_or_else(|| anyhow!("no node"))?,
             proxy: session.proxy.clone(),
-            cacert: session.cacert.clone(),
+            ca: session.ca.clone(),
             local: setup.local,
             token: session.token.clone(),
         };
@@ -262,7 +262,7 @@ async fn renewed(setup: &Setup, place: &Place) -> Place {
     let args = NodeArgs {
         api: place.session.api.clone().unwrap_or_default(),
         proxy: place.session.proxy.clone(),
-        cacert: place.session.cacert.clone(),
+        ca: place.session.ca.clone(),
         local: setup.local,
         token: None,
     };
@@ -888,7 +888,7 @@ pub fn asked(
     let session = Session {
         api: Some(node.api.clone()),
         proxy: node.proxy.clone(),
-        cacert: node.cacert.clone(),
+        ca: node.ca.clone(),
         chain: Some(driver.chain.clone()),
         user: Some(driver.user.clone()),
         token: node.token.clone(),

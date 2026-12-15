@@ -230,9 +230,9 @@ pub struct Client {
 }
 
 impl Client {
-    /// `cacert`: a certificate authority to trust besides the system's (a
+    /// `authority`: a certificate authority to trust besides the system's (a
     /// development network's), as for the node.
-    pub fn new(cacert: Option<&[u8]>) -> Result<Client> {
+    pub fn new(authority: Option<&[u8]>) -> Result<Client> {
         let mut builder = reqwest::Client::builder()
             // Not followed: the answer is then the redirect itself, which is refused below.
             .redirect(reqwest::redirect::Policy::none())
@@ -241,8 +241,10 @@ impl Client {
             // What the body IS is what the cap counts: nothing is unpacked here.
             .gzip(false)
             .dns_resolver(std::sync::Arc::new(crate::node::LocalhostResolver));
-        if let Some(pem) = cacert {
-            builder = builder.add_root_certificate(reqwest::Certificate::from_pem(pem)?);
+        if let Some(pem) = authority {
+            for certificate in reqwest::Certificate::from_pem_bundle(pem)? {
+                builder = builder.add_root_certificate(certificate);
+            }
         }
         Ok(Client {
             client: builder.build()?,

@@ -1389,7 +1389,7 @@ impl Driver {
         Driver {
             broker,
             apps,
-            outside: crate::outside::Client::new(node.cacert()).ok(),
+            outside: crate::outside::Client::new(node.authority()).ok(),
             node,
             vault: VaultClient::new(&home),
             home,
@@ -4045,7 +4045,7 @@ pub(crate) mod tests {
             node: crate::apps::NodeArgs {
                 api: api.to_string(),
                 proxy: None,
-                cacert: None,
+                ca: None,
                 local: false,
                 token: None,
             },

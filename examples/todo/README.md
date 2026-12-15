@@ -389,7 +389,7 @@ be handed to the terminal, by `clpsi` and "Sign in" there; that way was
 ```sh
 export CLPSI_HOME=/tmp/mynet-walt CLPSI_PASSPHRASE=demo CLPSI_PASSPHRASE_STORE=file
 mkdir -p $CLPSI_HOME
-alias clpsi="$PSIBASE_BUILD/rust/release/clpsi -a https://mynet.localhost:8911 --cacert $HOME/.psibase-dev-ca/ca.pem"
+alias clpsi="$PSIBASE_BUILD/rust/release/clpsi -a https://mynet.localhost:8911 --ca $HOME/.psibase-dev-ca"
 
 clpsi key generate walt > $CLPSI_HOME/walt.pub
 psibase create -k $CLPSI_HOME/walt.pub walt $NODE

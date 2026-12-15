@@ -478,13 +478,14 @@ Short names used below:
 
 ```sh
 NODE="-a https://<network>/ --ca <DIRECTORY that holds the network's ca.pem>"
-CLNODE="-a https://<network> --cacert <the network's ca.pem, the FILE>"
+CLNODE="-a https://<network> --ca <the same DIRECTORY>"
 ```
 
-`--ca` and `--cacert` are only for a network whose certificate is signed
-by an authority of its own; a network with a public certificate needs
-neither. The two tools take it in two forms: `psibase --ca` a DIRECTORY,
-`clpsi --cacert` a PEM FILE. Without it `clpsi` says, of such a network:
+`--ca` is only for a network whose certificate is signed by an authority
+of its own; a network with a public certificate does not need it. Both
+tools take it in one form, the DIRECTORY that holds the authority's
+`ca.pem`, and both read it from `PSIBASE_CA` when the option is not
+given. Without it `clpsi` says, of such a network:
 
 ```
 clpsi: asking the node which network it is: error sending request … invalid peer certificate: UnknownIssuer

@@ -24,7 +24,7 @@ WORK=${WORK:-/tmp/cli-web/both-hosts}
 NAME=${NAME:-bh$(python3 -c "import random,string;print(''.join(random.choice(string.ascii_lowercase) for _ in range(6)))")}
 export CLPSI_HOME="$WORK/home-$NAME" CLPSI_PASSPHRASE=demo CLPSI_PASSPHRASE_STORE=file CLPSI_PRIVATE=1
 mkdir -p "$WORK"
-NODE=(-a "https://$HOST:$PORT" --cacert "$CA/ca.pem")
+NODE=(-a "https://$HOST:$PORT" --ca "$CA")
 P() { "$BUILD/rust/release/psibase" "$@" -a "http://$HOST/" --proxy "unix:$DIR/socket"; }
 
 "$CLPSI" "${NODE[@]}" key generate "$NAME" > "$WORK/$NAME.pub"

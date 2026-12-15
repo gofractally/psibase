@@ -85,8 +85,9 @@ try {
     await step(`${alice} is signed in in another`, async () => `dock says ${(await signIn(A, alice), await dockAccount(A))}`);
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "key-roots-clpsi-"));
     const env = { ...process.env, CLPSI_HOME: home, CLPSI_PASSPHRASE: "walk", CLPSI_PASSPHRASE_STORE: "file", CLPSI_NO_BROWSER: "1" };
-    // (The chain listens with TLS on loopback: clpsi is told the scratch CA, as node is by NODE_EXTRA_CA_CERTS.)
-    const node = ["-a", `https://${HOST}:${PORT}`, ...(process.env.NODE_EXTRA_CA_CERTS ? ["--cacert", process.env.NODE_EXTRA_CA_CERTS] : [])];
+    // (The chain listens with TLS on loopback: clpsi is told the scratch CA's directory, the one that holds the
+    // ca.pem node is given by NODE_EXTRA_CA_CERTS.)
+    const node = ["-a", `https://${HOST}:${PORT}`, ...(process.env.NODE_EXTRA_CA_CERTS ? ["--ca", path.dirname(process.env.NODE_EXTRA_CA_CERTS)] : [])];
     /** One clpsi command: { code, out, err }. */
     const clpsi = (args, over = {}) =>
         new Promise((done) => execFile(CLPSI, [...node, ...args], { env: { ...env, ...over }, timeout: 90000 }, (error, out, err) => done({ code: error ? (error.code ?? 1) : 0, out, err })));

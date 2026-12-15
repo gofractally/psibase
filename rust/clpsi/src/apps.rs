@@ -37,7 +37,7 @@ pub const VIEW_FILE: &str = "cli/cli.wasm";
 pub struct NodeArgs {
     pub api: String,
     pub proxy: Option<String>,
-    pub cacert: Option<String>,
+    pub ca: Option<String>,
     pub local: bool,
     pub token: Option<String>,
 }
@@ -47,7 +47,7 @@ impl NodeArgs {
         let mut node = Node::new(
             &self.api,
             self.proxy.as_deref(),
-            self.cacert.as_deref(),
+            self.ca.as_deref(),
             self.local,
         )?;
         node.token = self.token.clone();

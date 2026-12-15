@@ -23,10 +23,10 @@ clpsi key generate|import|export [--pem|--wif]|public|list ;  clpsi whoami ;  cl
 ```
 
 The first network a home is used with is remembered (`clpsi -a https://<node>` once, then `clpsi`
-alone); a node whose certificate the system's trust store accepts needs no `--cacert`.
+alone); a node whose certificate the system's trust store accepts needs no `--ca`.
 
 Options, before or after the command: `-a <node>`, `--proxy unix:<socket>`,
-`--cacert <pem>`, `--dev <service>=<dir>` (load `client/client-plugin.wasm` and
+`--ca <directory>` (the directory that holds the authority's `ca.pem`; or `PSIBASE_CA`), `--dev <service>=<dir>` (load `client/client-plugin.wasm` and
 `cli/cli.wasm` from a directory instead of the app's site), `--local`.
 State is under `~/.clpsi` (`$CLPSI_HOME`): `session.json`, `keys/` (each key
 encrypted under the passphrase, 0600), `cache/`, and a plugin's persistent
