@@ -50,6 +50,7 @@ impl HookUserAuth for AuthDelegate {
     fn on_user_auth_proof(
         _account_name: String,
         _transaction_hash: Vec<u8>,
+        _claim: Option<Claim>,
     ) -> Result<Option<Proof>, Error> {
         Err(NotYetImplemented("get_proofs"))?
     }

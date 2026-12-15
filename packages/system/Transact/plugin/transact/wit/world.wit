@@ -163,7 +163,14 @@ world hook-user-auth {
         on-user-auth-claim: func(account-name: string) -> result<option<claim>, error>;
 
         /// Provides proof of the user claim.
-        on-user-auth-proof: func(account-name: string, transaction-hash: list<u8>) -> result<option<proof>, error>;
+        ///
+        /// `claim`: what `on-user-auth-claim` answered for this same
+        /// transaction, handed back by the transact plugin, so that the
+        /// auth plugin does not ask the chain a second time for what the
+        /// claim was made from (the account's key). None: the caller has
+        /// no claim of this plugin's for the transaction; the plugin then
+        /// finds what it needs itself.
+        on-user-auth-proof: func(account-name: string, transaction-hash: list<u8>, claim: option<claim>) -> result<option<proof>, error>;
     }
 }
 

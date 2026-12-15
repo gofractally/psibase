@@ -9,6 +9,7 @@ use crate::errors::ErrorType::*;
 use crate::open_tx_table::OpenTx;
 use crate::replay;
 use crate::types::Head;
+use crate::user_auth::{self, Asks};
 
 use psibase::{SignedTransaction, Transaction};
 use serde::Serialize;
@@ -26,28 +27,50 @@ impl From<Claim> for psibase::Claim {
     }
 }
 
-fn user_auth_claim(user: &str) -> Result<Option<Claim>, HostTypes::Error> {
-    let auth_service_acc = get_account(&user.to_string())?.unwrap().auth_service;
-    let plugin_ref = PluginRef::new(&auth_service_acc, "plugin", "transact-hook-user-auth");
-    on_user_auth_claim(plugin_ref, user)
+/// The asks of `user_auth`, as this plugin makes them: `accounts` for the
+/// auth service, and that service's plugin's hooks.
+struct Chain;
+
+impl Asks for Chain {
+    type Claim = Claim;
+    type Proof = Proof;
+    type Error = HostTypes::Error;
+
+    fn auth_service(&mut self, user: &str) -> Result<String, HostTypes::Error> {
+        Ok(get_account(&user.to_string())?.unwrap().auth_service)
+    }
+
+    fn claim(&mut self, auth_service: &str, user: &str) -> Result<Option<Claim>, HostTypes::Error> {
+        let plugin_ref = PluginRef::new(auth_service, "plugin", "transact-hook-user-auth");
+        on_user_auth_claim(plugin_ref, user)
+    }
+
+    fn proof(
+        &mut self,
+        auth_service: &str,
+        user: &str,
+        tx_hash: &[u8; 32],
+        claim: Option<&Claim>,
+    ) -> Result<Option<Proof>, HostTypes::Error> {
+        let plugin_ref = PluginRef::new(auth_service, "plugin", "transact-hook-user-auth");
+        on_user_auth_proof(plugin_ref, user, tx_hash, claim)
+    }
 }
 
-fn user_auth_proof(user: &str, tx_hash: &[u8; 32]) -> Result<Option<Proof>, HostTypes::Error> {
-    let auth_service_acc = get_account(&user.to_string())?.unwrap().auth_service;
-    let plugin_ref = PluginRef::new(&auth_service_acc, "plugin", "transact-hook-user-auth");
-    on_user_auth_proof(plugin_ref, user, tx_hash)
-}
+/// Who signs for the signed-in user of one transaction (see `user_auth`).
+pub type UserAuth = user_auth::UserAuth<Claim>;
 
 pub fn get_proofs(
     tx_hash: &[u8; 32],
     extra_claims: &[psibase::Claim],
+    user_auth: Option<&UserAuth>,
 ) -> Result<Vec<Vec<u8>>, HostTypes::Error> {
     // User auth claims come from hook-user-auth. Extra signatures added via
     // add-signature (e.g. invite credentials) are appended after.
     let mut proofs = vec![];
 
-    if let Some(user) = OpenTx::connection_user() {
-        if let Some(proof) = user_auth_proof(&user, tx_hash)? {
+    if let Some(auth) = user_auth {
+        if let Some(proof) = auth.proof(&mut Chain, tx_hash)? {
             proofs.push(proof.signature);
         }
     }
@@ -134,6 +157,7 @@ pub fn make_transaction(
         Vec<psibase::Claim>,
         Vec<Vec<u8>>,
         Option<(String, u32)>,
+        Option<UserAuth>,
     ),
     HostTypes::Error,
 > {
@@ -142,10 +166,11 @@ pub fn make_transaction(
     let mut claims = Vec::new();
 
     let signed_in = OpenTx::connection_user();
-    if let Some(user) = &signed_in {
-        if let Some(claim) = user_auth_claim(user).expect("Failed to retrieve user auth claim") {
-            claims.push(psibase::Claim::from(claim));
-        }
+    let user_auth = signed_in
+        .as_deref()
+        .map(|user| UserAuth::of(&mut Chain, user).expect("Failed to retrieve user auth claim"));
+    if let Some(claim) = user_auth.as_ref().and_then(|auth| auth.claim().cloned()) {
+        claims.push(psibase::Claim::from(claim));
     }
 
     claims.extend(extra_claims.iter().cloned());
@@ -181,6 +206,7 @@ pub fn make_transaction(
         extra_claims,
         evidence.into_iter().map(|(_, proof)| proof).collect(),
         sequence,
+        user_auth,
     ))
 }
 
