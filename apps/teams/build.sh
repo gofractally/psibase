@@ -16,9 +16,16 @@
 #   psibase files upload ./teams.app -S <account> -s <its key>   the folder, into the account's files
 #   psibase files deploy ./teams.app -S <account> -s <its key>   its site/ becomes the account's site
 #   psibase files list   ./teams.app -S <account> -s <its key>   listed in the App Store, by the account itself
+# (`list` is needed the first time only where the CLI is of head 2d2e36ff17 or
+# later: there `files deploy` sends the store's listing in the same
+# transaction when the app is listed, so a listed app stays listed across a
+# deploy and a roll-back; a release with no profile.json leaves the store, and
+# the tool says so. packages/user/AppStore/STORE.md. An older CLI, as on the
+# demo chains (14dfb04090), needs all three every time.)
 #
 # After that anybody finds it in the App Store, adds it, and opens it from
-# their dock. A new release: the folder under a new name, the same three.
+# their dock. A new release: the folder under a new name, then upload and
+# deploy (and `list` again only with a CLI older than the note above names).
 #
 # WHERE THE DATA COMES FROM IS CHOSEN HERE, ONCE, AT BUILD TIME: the page
 # loads js/data.js and nothing else, and this script decides which file
