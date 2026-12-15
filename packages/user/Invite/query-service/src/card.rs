@@ -29,6 +29,11 @@ pub const VERSION: u32 = 1;
 pub struct Card {
     pub network: String,
     pub inviter: String,
+    /// A host's sign-up made the invite, not a person: the picture then
+    /// says the host's gift, by the network's own name, and draws and
+    /// letters no account (`inviter` is the account that host signs people
+    /// up as: nobody to the one who is shown the picture).
+    pub from_host: bool,
     /// The amounts with their token's label, as a person reads them: `100 PSI`.
     pub fuel: String,
     pub gift: String,
@@ -437,7 +442,12 @@ pub fn over_words(state: &str) -> Option<&'static str> {
 /// The picture's pixels (palette indexes) and its palette.
 pub fn draw(card: &Card) -> (Vec<[u8; 3]>, Vec<u8>) {
     let open = card.state == "open";
-    let (hue, cells) = identicon(&card.inviter);
+    // (A host's invite takes its colour from the network's name: no account's.)
+    let (hue, cells) = identicon(if card.from_host {
+        &card.network
+    } else {
+        &card.inviter
+    });
     let fill = if open {
         identicon_colour(hue)
     } else {
@@ -468,9 +478,37 @@ pub fn draw(card: &Card) -> (Vec<[u8; 3]>, Vec<u8>) {
     );
     canvas.text(MARGIN + 80, 66 + 46, &network, 46, Ink::White);
 
-    // The inviter: the identicon the apps show for the account, and its name.
-    const FACE: i32 = 168;
     let (face_left, face_top) = (MARGIN, 226);
+    if card.from_host {
+        // A HOST'S GIFT, in the words of the invite's page: "A welcome gift
+        // from <host>". No identicon and no account's name.
+        let from = format!("from {network}");
+        let room = WIDTH as i32 - 2 * MARGIN;
+        // As large as fits the line.
+        let size = (ATLAS_PX * room as u32 / text_width(&from, ATLAS_PX).max(1))
+            .min(ATLAS_PX)
+            .max(24);
+        canvas.text(MARGIN, face_top + 74, HOST_GIFT, ATLAS_PX, Ink::White);
+        canvas.text(MARGIN, face_top + 74 + 84, &from, size, Ink::Name);
+    } else {
+        draw_inviter(&mut canvas, &card.inviter, &cells, face_left, face_top);
+    }
+    draw_chips(&mut canvas, card);
+    (colours, canvas.pixels)
+}
+
+/// The first line of a host's picture: the page's own words for it.
+pub const HOST_GIFT: &str = "A welcome gift";
+
+/// The inviter: the identicon the apps show for the account, and its name.
+fn draw_inviter(
+    canvas: &mut Canvas,
+    inviter: &str,
+    cells: &[[bool; 5]; 5],
+    face_left: i32,
+    face_top: i32,
+) {
+    const FACE: i32 = 168;
     canvas.block(face_left, face_top, FACE, 36, IDENT_BACK);
     let cell = FACE / 7;
     let inset = (FACE - cell * 7) / 2;
@@ -491,7 +529,7 @@ pub fn draw(card: &Card) -> (Vec<[u8; 3]>, Vec<u8>) {
     }
     let text_left = face_left + FACE + 36;
     let room = WIDTH as i32 - MARGIN - text_left;
-    let name = format!("@{}", card.inviter);
+    let name = format!("@{inviter}");
     // As large as fits beside the identicon.
     let size = (ATLAS_PX * room as u32 / text_width(&name, ATLAS_PX).max(1))
         .min(ATLAS_PX)
@@ -504,8 +542,10 @@ pub fn draw(card: &Card) -> (Vec<[u8; 3]>, Vec<u8>) {
         ATLAS_PX,
         Ink::White,
     );
+}
 
-    // What comes with it, or what became of it.
+/// What comes with it, or what became of it.
+fn draw_chips(canvas: &mut Canvas, card: &Card) {
     let chips: Vec<String> = match over_words(&card.state) {
         Some(words) => vec![words.to_string()],
         None => [(&card.fuel, "fuel"), (&card.gift, "gift")]
@@ -524,7 +564,6 @@ pub fn draw(card: &Card) -> (Vec<[u8; 3]>, Vec<u8>) {
         canvas.text(left + 28, top + 46, &words, size, Ink::White);
         left += width + 18;
     }
-    (colours, canvas.pixels)
 }
 
 /// The picture as a PNG file.
@@ -542,10 +581,61 @@ mod tests {
         Card {
             network: "psibase".into(),
             inviter: "dantheman".into(),
+            from_host: false,
             fuel: "100 PSI".into(),
             gift: "100 PSI".into(),
             state: state.into(),
         }
+    }
+
+    /// A HOST'S INVITE: the picture says the host's gift and draws no
+    /// account. Whichever account the host signs people up as, the picture
+    /// is the same, byte for byte; where a person's invite has the
+    /// identicon's block there is background, and the two lines are
+    /// lettered from the left margin.
+    #[test]
+    fn a_hosts_picture_says_the_hosts_gift_and_draws_no_account() {
+        let host = |account: &str| Card {
+            inviter: account.into(),
+            from_host: true,
+            ..card("open")
+        };
+        assert_eq!(png(&host("signupsvc")), png(&host("dantheman")));
+        assert_ne!(png(&host("dantheman")), png(&card("open")));
+        let picture = read::decode(&png(&host("dantheman")));
+        // The identicon's block (a person's invite: `[0x27, 0x27, 0x2a]` there) is not drawn.
+        assert_eq!(
+            read::decode(&png(&card("open"))).at(MARGIN as u32 + 84, 226 + 4),
+            [0x27, 0x27, 0x2a]
+        );
+        assert!(
+            (226..226 + 168).all(|y| (MARGIN as u32..MARGIN as u32 + 168)
+                .all(|x| picture.at(x, y) != [0x27, 0x27, 0x2a])),
+            "the identicon's block is drawn"
+        );
+        // "A welcome gift" in white and "from psibase" in the name's colour, both beginning where the block was.
+        let on_line = |y: u32, colour: [u8; 3]| {
+            (MARGIN as u32..MARGIN as u32 + 168).any(|x| picture.at(x, y) == colour)
+        };
+        assert!(
+            on_line(226 + 74 - 30, [0xff, 0xff, 0xff]),
+            "the gift's line"
+        );
+        assert!(
+            on_line(226 + 74 + 84 - 30, [0xc9, 0xe2, 0x65]),
+            "the host's line"
+        );
+        // The first line is as wide as its words and no wider.
+        let end = MARGIN as u32 + text_width(HOST_GIFT, ATLAS_PX);
+        assert!(
+            (end + 8..1200).all(|x| picture.at(x, 226 + 74 - 30) != [0xff, 0xff, 0xff]),
+            "lettering after the gift's line"
+        );
+        // What comes with it is still said, and a host's invite that is over still looks over.
+        assert_eq!(picture.at(MARGIN as u32 + 12, 478 + 34), [0x3a, 0x3f, 0x7a]);
+        let mut used = host("dantheman");
+        used.state = "used".into();
+        assert_ne!(png(&used), png(&host("dantheman")));
     }
 
     /// The identicon is the apps' own: these values are what
@@ -725,6 +815,12 @@ mod tests {
             println!("{state}: {} bytes, {:?}", file.len(), started.elapsed());
             std::fs::write(format!("{out}/{state}.png"), file).unwrap();
         }
+        let host = Card {
+            network: "psibase.io".into(),
+            from_host: true,
+            ..card("open")
+        };
+        std::fs::write(format!("{out}/host.png"), png(&host)).unwrap();
     }
 
     #[test]

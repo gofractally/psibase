@@ -547,6 +547,7 @@ mod service {
             id: written.to_string(),
             network,
             inviter: gift.inviter.to_string(),
+            from_host: gift.from_host,
             fuel: amount(&gift.fuel, &gift.fuel_units),
             gift: amount(&gift.gift, &gift.gift_units),
             favor: format!("{} {}", crate::plain(&gift.favor), gift.favor_symbol),

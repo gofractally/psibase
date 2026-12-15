@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { FAVOR_AT_ACCEPT, type Invite, cleanWhom, contactAddress, rowOf } from "./rows";
+import { FAVOR_AT_ACCEPT, type Invite, cleanWhom, contactAddress, giveRows, hasFavor, headOf, hostGives, hostNameOf, rowOf } from "./rows";
 
 const day = () => "17 December";
 const invite = (over: Partial<Invite>): Invite => ({ id: 7, address: "7", fuel: "100", gift: "100", label: "PSI", favor: "0", favor_symbol: "", state: "open", account: "", expires: 1, reclaimable: false, secret: "s", whom: "", in_contacts: false, ...over });
@@ -77,5 +77,61 @@ describe("the acceptance page's line under the inviter's favor", () => {
 describe("In contacts", () => {
     it("leads to that contact in the Contacts app of this network", () => {
         expect(contactAddress("newaccount", { protocol: "https:", host: "invite.example.net:8443" })).toBe("https://contacts.example.net:8443/?contact=newaccount");
+    });
+});
+
+describe("the acceptance page of a HOST's invite (a network's own sign-up made it)", () => {
+    const record = { inviter: "signupsvc", fuel: "10.25 PSI", gift: "100 PSI", favor: "0 PSI" };
+    it("names the host as the visitor's address shows it, the port left out", () => {
+        expect(hostNameOf("invite.example.net")).toBe("example.net");
+        expect(hostNameOf("invite.example.net:8443")).toBe("example.net");
+        expect(hostNameOf("invite.psibase.localhost:8180")).toBe("psibase.localhost");
+    });
+    it("says what it gives in one sentence, with the record's amounts and the host's name", () => {
+        expect(hostGives("example.net", "100 PSI", "10.25 PSI")).toBe("A welcome gift from example.net: 100 PSI, and 10.25 PSI of fuel to get started.");
+        expect(hostGives("example.net", "100 PSI", "")).toBe("A welcome gift from example.net: 100 PSI.");
+        expect(hostGives("example.net", "", "10.25 PSI")).toBe("From example.net: 10.25 PSI of fuel to get started.");
+        expect(hostGives("example.net", "", "")).toBe("");
+    });
+    it("names no account and speaks of no favor: no @, no favor row, no favor sentence", () => {
+        const said = [
+            headOf(true, record.inviter, "open", "has invited you to example", "example"),
+            headOf(true, record.inviter, "used", "invited you", "example"),
+        ];
+        expect(said).toEqual([
+            { account: "", words: "Welcome to example" },
+            { account: "", words: "An invitation to example" },
+        ]);
+        expect(giveRows(true, record)).toEqual([]);
+        const everything = JSON.stringify([said, giveRows(true, record), hostGives("example.net", record.gift, record.fuel)]);
+        expect(everything).not.toMatch(/@|favor|signupsvc/i);
+    });
+});
+
+describe("the acceptance page of a PERSON's invite", () => {
+    const record = { inviter: "dan", fuel: "100 PSI", gift: "100 PSI", favor: "200 PSI" };
+    it("is led by the inviter's @name, and lists the fuel, the gift and the favor from them", () => {
+        expect(headOf(false, "dan", "open", "has invited you to example", "example")).toEqual({ account: "dan", words: "has invited you to example" });
+        expect(giveRows(false, record)).toEqual([
+            { name: "Fuel to get started", note: "", amount: "100 PSI" },
+            { name: "Welcome gift", note: "", amount: "100 PSI" },
+            { name: "Favor from @dan", note: FAVOR_AT_ACCEPT, amount: "200 PSI" },
+        ]);
+    });
+    it("an invite nobody has a record of names nobody", () => {
+        expect(headOf(false, "", "unknown", "No such invitation", "example")).toEqual({ account: "", words: "No such invitation" });
+        expect(headOf(true, "dan", "unknown", "No such invitation", "example")).toEqual({ account: "", words: "No such invitation" });
+    });
+});
+
+describe("the list of one's own invites", () => {
+    it("says a favor is on record only where one is: a host's invite records none", () => {
+        expect(hasFavor("200")).toBe(true);
+        expect(hasFavor("0")).toBe(false);
+        expect(hasFavor("0.00000000")).toBe(false);
+        const used = rowOf(invite({ state: "used", account: "newaccount", favor: "0.00000000", favor_symbol: "PSI", secret: "" }), day);
+        expect(used.about).toBe("Made @newaccount.");
+        expect(used.about).not.toMatch(/favor/i);
+        expect(rowOf(invite({ state: "used", account: "newaccount", favor: "200", favor_symbol: "PSI", secret: "" }), day).about).toBe("Made @newaccount. A favor of 200 PSI is on record.");
     });
 });

@@ -64,6 +64,54 @@ export type Row = {
  */
 export const FAVOR_AT_ACCEPT = "A record of good will. It binds nobody; good will should balance out in time.";
 
+// ------------------------------------------------- the acceptance page
+//
+// AN INVITE IS A PERSON'S OR A HOST'S (the invite's record: `fromHost`, read from the invite service). A person's
+// names them, and a favor comes of it. A HOST'S is what a network's own sign-up gives everyone it lets in: it names
+// THE HOST, as the visitor's address shows it, never the account that host signs people up as, and nothing is said
+// of a favor, because there is none (the person may not even have the Favor app).
+
+/**
+ * The host's name as the visitor reaches it: the network's own host name, from this page's address
+ * (`invite.<network>[:port]`), the port left out of the words.
+ * (If Hosts comes to keep a listing or display name for a host, that is the source: read it here.)
+ */
+export const hostNameOf = (pageHost: string): string =>
+    pageHost
+        .replace(/:\d+$/, "")
+        .split(".")
+        .slice(1)
+        .join(".");
+
+/** What a HOST's invite gives, in one sentence; the amounts as the record writes them ("100 PSI"; "": none). */
+export const hostGives = (host: string, gift: string, fuel: string): string =>
+    gift && fuel
+        ? `A welcome gift from ${host}: ${gift}, and ${fuel} of fuel to get started.`
+        : gift
+          ? `A welcome gift from ${host}: ${gift}.`
+          : fuel
+            ? `From ${host}: ${fuel} of fuel to get started.`
+            : "";
+
+/** The page's first line. `account`: whose picture and @name lead it ("": nobody's). `title`: what the page says of the invite's state. */
+export const headOf = (fromHost: boolean, inviter: string, state: string, title: string, network: string): { account: string; words: string } => {
+    if (fromHost && state !== "unknown") return { account: "", words: title.startsWith("has invited you") ? `Welcome to ${network}` : title === "invited you" ? `An invitation to ${network}` : title };
+    return inviter && state !== "unknown" ? { account: inviter, words: title } : { account: "", words: title };
+};
+
+/** The rows under the first line: what the invite gives, and for a person's invite the favor that comes of it. A host's has none: `hostGives` says it. */
+export const giveRows = (fromHost: boolean, record: { inviter: string; fuel: string; gift: string; favor: string }): { name: string; note: string; amount: string }[] =>
+    fromHost
+        ? []
+        : [
+              ...(record.fuel ? [{ name: "Fuel to get started", note: "", amount: record.fuel }] : []),
+              ...(record.gift ? [{ name: "Welcome gift", note: "", amount: record.gift }] : []),
+              { name: `Favor from @${record.inviter}`, note: FAVOR_AT_ACCEPT, amount: record.favor },
+          ];
+
+/** Whether a favor came of an invite, for the list of one's own invites: a host's invite records none ("0", "0.00000000"). */
+export const hasFavor = (favor: string): boolean => Number(favor) > 0;
+
 /** One row of "Your invites". `day`: how a time (seconds since 1970) is said. */
 export const rowOf = (invite: Invite, day: (seconds: number) => string): Row => {
     const { whom, state, account } = invite;
@@ -76,7 +124,7 @@ export const rowOf = (invite: Invite, day: (seconds: number) => string): Row => 
     const lead = whom && given ? `${given}. ` : "";
     const about =
         state === "used"
-            ? `${whom ? lead : `Made @${account}. `}A favor of ${invite.favor} ${invite.favor_symbol} is on record.`
+            ? `${whom ? lead : `Made @${account}. `}${hasFavor(invite.favor) ? `A favor of ${invite.favor} ${invite.favor_symbol} is on record.` : ""}`.trim()
             : state === "open"
               ? `${lead}Good until ${day(invite.expires)}${invite.secret ? "" : ". Its link was made on another device."}`
               : invite.reclaimable
