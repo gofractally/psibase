@@ -32,6 +32,7 @@ import {
     type View,
 } from "./context";
 import { clearHostState } from "../host/storage-keys";
+import { settleNetwork } from "./network-record";
 import {
     type HandoverRequest,
     type KeyRecord,
@@ -1616,11 +1617,9 @@ const forgetOtherNetwork = async () => {
     } catch {
         return; // The node is unreachable; nothing to compare.
     }
-    const known = window.localStorage.getItem(NETWORK_KEY);
-    // A browser that has data but no record of its network is one that
-    // last signed in before this check existed; it starts clean too.
-    networkChanged = known !== null && known !== id;
-    if (known !== id) {
+    // A DIFFERENT chain recorded, and only then (network-record.ts: no record is not another network; it is
+    // recorded and nothing is forgotten).
+    networkChanged = await settleNetwork(window.localStorage, NETWORK_KEY, id, async () => {
         // Everything this browser remembered about accounts is about
         // another chain and goes. The passkey is not about any chain: it
         // still works and derives new keys here. So when the chain was
@@ -1630,7 +1629,7 @@ const forgetOtherNetwork = async () => {
         // it only if it is free on this chain).
         const before = loadDevice();
         const went = before.current ?? before.pendingName;
-        const carry = networkChanged && !!window.localStorage.getItem(HAS_PASSKEY_KEY);
+        const carry = !!window.localStorage.getItem(HAS_PASSKEY_KEY);
         clearDevice();
         if (carry) carryPasskey(went && NAME_RULE.test(went) && !went.endsWith("-") ? went : undefined);
         clearGuestSession();
@@ -1638,8 +1637,7 @@ const forgetOtherNetwork = async () => {
         window.localStorage.removeItem(APPS_KEY);
         // What client plugins kept on this device is about that chain too.
         await clearHostState();
-        window.localStorage.setItem(NETWORK_KEY, id);
-    }
+    });
 };
 
 /**
