@@ -39,7 +39,7 @@ pub(super) fn sent(chain: &Chain) -> Vec<Sent> {
         let args = &data[8..];
         let Some(event) = Event::unpack(&name, args) else {
             assert!(
-                name.starts_with("candle") || name == "auctionwork",
+                name.starts_with("candle") || number == MethodNumber::from("auctionwork").value,
                 "an event the shared crate does not know: {name}"
             );
             assert_eq!(

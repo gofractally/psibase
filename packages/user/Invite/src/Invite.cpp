@@ -443,7 +443,10 @@ namespace
    // name that is neither free nor bought, in its own words.
    void buyName(const InviteRecord& invite, optional<GiftRecord>& gift, const string& name)
    {
-      if (!to<Accounts>().exists(NameMarket::service))
+      // (Whether the market RUNS here, not whether its name is an account:
+      // the name is reserved on every chain, with or without the market.)
+      auto market = kvGet<CodeRow>(CodeRow::db, codeKey(NameMarket::service));
+      if (!market || market->codeHash == Checksum256{})
          return;
       auto quote = to<NameMarket>().quote(name);
       if (quote.free || !quote.forSale)
