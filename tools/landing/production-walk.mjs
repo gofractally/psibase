@@ -75,9 +75,49 @@ const operator = async (service, target) => {
 const the = faultsOf?.(handOff)[fault];
 if (the) console.log(`\nPLANTED: ${planted}\n`);
 if (plantedIn === "person") the.before?.();
-const { people, accounts, lib, done } = await personWalk(handOff, { operator, plant: plantedIn === "person" ? the.plant : undefined }).catch((e) => {
+// (The invite each person's browser is handed by the sign-up service, kept as the browser goes to it: for the step after
+// the person walk. The walk's own hook for its two people is where their browsers are first in hand.)
+const handed = new Map();
+const keepInvites = ({ a, b }) => {
+    for (const person of [a, b]) {
+        handed.set(person.context, []);
+        // (The page that is handed the invite goes to the invitation's own address at once, `invite.<host>/i/<id in
+        // base 36>`: the id is read from that address. The answer that handed it over is gone with the page.)
+        person.context.on("request", (request) => {
+            const url = new URL(request.url());
+            const id = url.hostname === `invite.${handOff.network.host}` && request.isNavigationRequest() ? /^\/i\/([0-9a-z]{1,7})$/.exec(url.pathname)?.[1] : undefined;
+            if (id && !handed.get(person.context).includes(parseInt(id, 36))) handed.get(person.context).push(parseInt(id, 36));
+        });
+    }
+};
+const { people, accounts, lib, done } = await personWalk(handOff, { operator, plant: async (two) => (keepInvites(two), plantedIn === "person" ? the.plant?.(two) : undefined) }).catch((e) => {
     console.log(`REFUSED: ${e.message}`);
     process.exit(1);
 });
+// NO FAVOR COMES OF SIGNING UP THROUGH THE HOST. The two people came in by the host's own invite (x-signup sends
+// invite.hostInvite): each has the gift and the fuel (the person walk's steps above: the wallet shows the gift, and
+// they pay). The invite each used is the one their own browser was handed by the sign-up service and went to
+// (kept above, from the invitation's address); its record, which the welcome pages read, says of itself that it is the host's
+// and carries no favor.
+// (The fault: "Favor from @signupsvc", good will toward a service's account, for somebody who invited nobody.)
+for (const [i, person] of people.entries()) {
+    await lib.step(person, `${accounts[i]} signed up through the host: the invite they used says it is the host's, and no favor comes of it`, async () => {
+        const ids = handed.get(person.context) ?? [];
+        lib.check(ids.length > 0, "the walk saw no invite handed to this person's browser by the sign-up service");
+        const said = [];
+        for (const id of ids) {
+            const reply = await one.askChain(`invite.${handOff.network.host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: `{ giftInvite(id: ${id}) { state inviter fromHost favorUnits fuelUnits giftUnits } }` });
+            lib.check(reply.status === 200, `the invite service answered ${reply.status}: ${reply.text.slice(0, 200)}`);
+            const record = JSON.parse(reply.text).data?.giftInvite;
+            lib.check(record, `the invite ${id} has no record: ${reply.text.slice(0, 200)}`);
+            lib.check(record.state === "used" && record.inviter === handOff.signup.inviter, `the invite ${id}: ${JSON.stringify(record)}`);
+            lib.check(record.fromHost === true, `the invite ${id} does not say it is the host's: ${JSON.stringify(record)}`);
+            lib.check(record.favorUnits === "0", `the invite ${id} carries a favor: ${JSON.stringify(record)}`);
+            lib.check(Number(record.fuelUnits) > 0 && Number(record.giftUnits) > 0, `the invite ${id} carried no fuel or no gift: ${JSON.stringify(record)}`);
+            said.push(`invite ${id}: fromHost, favor 0, fuel ${record.fuelUnits}, gift ${record.giftUnits}`);
+        }
+        return said.join("; ");
+    });
+}
 await terminalWalk(handOff, { person: people[0], name: accounts[0], other: people[1], otherName: accounts[1], lib, plant: plantedIn === "terminal" ? the : undefined });
 await done();
