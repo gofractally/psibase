@@ -860,6 +860,19 @@ figcaption {
     color: var(--danger) !important;
     min-height: 1em;
 }
+.behind {
+    margin-top: 6px;
+    font-size: 13px;
+    color: var(--dim);
+}
+.behind summary {
+    cursor: pointer;
+    min-height: 28px;
+}
+#notice .behind {
+    color: inherit;
+    opacity: 0.8;
+}
 .problem:empty {
     display: none;
 }

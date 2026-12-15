@@ -8,6 +8,15 @@
 // and how far each conversation was read.
 (function () {
     "use strict";
+    // TEAMS IS AN APP OF HOME: it runs in Home's frame and nowhere else. At its own address there is nothing to
+    // use: the person is sent to Home with Teams open, at the same place in it. (No call is made, no library read.)
+    if (window.top === window) {
+        const [app, ...network] = location.host.split(".");
+        location.replace(`${location.protocol}//home.${network.join(".")}/@${app}${location.pathname}${location.search}${location.hash}`);
+        const waits = () => new Promise(() => {});
+        window.TeamsData = new Proxy({}, { get: () => waits });
+        return;
+    }
     const library = import("/common/common-lib.js");
     const plugin = library.then((lib) => lib.clientPlugin());
     const handlers = {};
@@ -26,7 +35,11 @@
         } catch (error) {
             const need = lib.needsUser(error);
             if (need) tell("needs", { sentence: need.sentence, go: () => p.proceed(need) });
-            throw new Error(error && error.sentence ? error.sentence : String((error && error.message) || error).replace(/^[a-z-]+: /, ""));
+            const words = error && error.sentence ? error.sentence : String((error && error.message) || error).replace(/^[a-z-]+: /, "");
+            // The person's keys could not be asked of their vault from here (seen in Safari: the vault's frame is
+            // kept apart from the page it is in). Said plainly; what the host said is under Details.
+            if (/keeps your vault apart|your key in this app cannot be used here/.test(words)) throw Object.assign(new Error("Teams cannot reach your keys in this browser yet."), { detail: words });
+            throw new Error(words);
         }
     };
 

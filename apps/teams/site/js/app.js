@@ -62,7 +62,7 @@
     const dot = (here) => (here == null ? null : h("span", { class: `dot ${here ? "here" : "away"}`, title: here ? "Here now" : "Away" }));
     const presence = (here) => (here == null ? "" : here ? "Here now" : "Away");
     // Something the person did that the data layer refused: said in words, never thrown away.
-    const said = (promise) => Promise.resolve(promise).catch((error) => notice(error.message));
+    const said = (promise) => Promise.resolve(promise).catch((error) => notice(error.message, error.detail));
     const clockOf = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
     const dayOf = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" });
     const startOfDay = (ms) => new Date(new Date(ms).setHours(0, 0, 0, 0)).getTime();
@@ -279,7 +279,7 @@
             try {
                 await data.send(state.team.id, where, { text, mentions, pictures: sending, parent: options.parent || null, also: !!(also && also.checked) });
             } catch (error) {
-                return notice(error.message);
+                return notice(error.message, error.detail);
             }
             pictures.splice(0, sending.length);
             if (field.value.trim() === text) field.value = "";
@@ -379,7 +379,7 @@
                         try {
                             await submit(Object.fromEntries(new FormData(form)), close);
                         } catch (error) {
-                            problem.textContent = error.message;
+                            problem.replaceChildren(...wordsOf(error));
                         }
                     },
                 },
@@ -465,7 +465,7 @@
                 notice(sentence);
                 await refresh();
             } catch (error) {
-                show(h("p", { class: "problem", role: "alert" }, error.message));
+                show(h("p", { class: "problem", role: "alert" }, ...wordsOf(error)));
             }
         };
         const draw = (now) => {
@@ -488,7 +488,7 @@
                 now.pastLimit ? h("button", { type: "button", class: "quiet", id: "free-space", onclick: () => done(data.freeSpace(state.team.id, c.id)) }, `Free up space: ${now.pastLimit} ${now.pastLimit === 1 ? "message" : "messages"} past the limit`) : null,
             );
         };
-        data.history(state.team.id, c.id).then(draw, (error) => show(h("p", { class: "problem" }, error.message)));
+        data.history(state.team.id, c.id).then(draw, (error) => show(h("p", { class: "problem" }, ...wordsOf(error))));
         return box;
     };
     const details = (c) =>
@@ -515,15 +515,19 @@
             const field = h("textarea", { rows: "4" }, line.text);
             return h("form", { onsubmit: async (e) => (e.preventDefault(), await data.edit(state.team.id, where, line.id, field.value.trim()), close()) }, field, h("footer", {}, h("button", { type: "button", class: "quiet", onclick: close }, "Cancel"), h("button", { type: "submit", class: "primary" }, "Save")));
         });
-    const notice = (text) => {
+    // What a refusal says: its sentence, and what lies behind it (the words of the machinery) only under "Details".
+    const wordsOf = (error) => [error.message, error.detail ? h("details", { class: "behind" }, h("summary", {}, "Details"), h("p", {}, error.detail)) : null].filter(Boolean);
+    const notice = (text, detail) => {
         state.notice = text;
+        state.noticeDetail = detail || "";
         drawNotice();
-        setTimeout(() => state.notice === text && ((state.notice = ""), drawNotice()), 5000);
+        // (One with Details stays long enough to open them.)
+        setTimeout(() => state.notice === text && ((state.notice = ""), drawNotice()), detail ? 20000 : 5000);
     };
     const drawNotice = () => {
         const old = document.getElementById("notice");
         if (old) old.remove();
-        if (state.notice) document.body.append(h("div", { id: "notice", role: "status" }, state.notice));
+        if (state.notice) document.body.append(h("div", { id: "notice", role: "status" }, ...wordsOf({ message: state.notice, detail: state.noticeDetail })));
     };
 
     // ---- the panes ----
@@ -779,7 +783,7 @@
     document.addEventListener("keydown", (e) => e.key === "Escape" && (closePopover(), state.thread && !state.dialog && closeThread()));
     // A press whose reading was refused (a conversation that cannot be opened, say): said in words here, wherever
     // the press was, so that nothing fails silently with the old picture left on screen.
-    window.addEventListener("unhandledrejection", (e) => (e.preventDefault(), notice(String((e.reason && e.reason.message) || e.reason))));
+    window.addEventListener("unhandledrejection", (e) => (e.preventDefault(), notice(String((e.reason && e.reason.message) || e.reason), e.reason && e.reason.detail)));
 
     (async () => {
         try {
@@ -787,7 +791,7 @@
             state.teams = await data.teams();
         } catch (error) {
             root.removeAttribute("aria-busy");
-            return root.replaceChildren(h("p", { class: "empty", id: "cannot-start" }, error.message));
+            return root.replaceChildren(h("p", { class: "empty", id: "cannot-start" }, ...wordsOf(error)));
         }
         if (!state.teams.length) return draw(), createTeam();
         pane("side");

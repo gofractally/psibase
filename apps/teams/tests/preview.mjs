@@ -343,6 +343,24 @@ const texts = (page, selector) => page.locator(selector).allInnerTexts();
     await close();
 }
 
+// ---- a refusal says a plain sentence; the machinery's words are under Details ----
+{
+    const { page, close } = await open("light", 1280, 860);
+    await page.evaluate(() => {
+        window.TeamsData.createTeam = () => Promise.reject(Object.assign(new Error("Teams cannot reach your keys in this browser yet."), { detail: "this browser keeps your vault apart from this page: your key in this app cannot be used here" }));
+        window.TeamsPage.createTeam();
+    });
+    await page.fill('.card input[name="name"]', "Probe");
+    await page.click(".card .primary");
+    await page.waitForSelector(".card .problem details");
+    const shown = await page.evaluate(() => ({ says: document.querySelector(".card .problem").firstChild.textContent, open: document.querySelector(".card .problem details").open, visible: document.querySelector(".card .problem details p").checkVisibility({ contentVisibilityAuto: true, visibilityProperty: true }) && document.querySelector(".card .problem").innerText.includes("vault") }));
+    check("a refusal about keys says one plain sentence, and the machinery's words are not shown", shown.says === "Teams cannot reach your keys in this browser yet." && !shown.open && !shown.visible, shown);
+    await page.click(".card .problem summary");
+    check("they are there under Details", (await page.locator(".card .problem details p").innerText()).includes("keeps your vault apart"), null);
+    await shot(page, "11-refusal-details");
+    await close();
+}
+
 // ---- on a phone's home screen ----
 {
     const { page, close } = await open("light", 390, 844);
