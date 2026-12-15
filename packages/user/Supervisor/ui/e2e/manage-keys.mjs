@@ -441,7 +441,16 @@ const sendOne = async (p) => {
 const acceptWaiting = async (p) => {
     await p.page.goto(`${S}://${wallet}.${root}/`);
     const row = p.page.locator('a[href^="/token/"]').filter({ has: p.page.locator('[data-testid="token-waiting"]') });
-    await row.first().waitFor({ timeout: T });
+    // ON A CHAIN WHOSE SIGN-UP PUTS ITS GIFT STRAIGHT INTO THE BALANCE nothing waits, and there is nothing to accept:
+    // the person has something to send already, which is all this is for.
+    const held = p.page.locator('main [data-testid="token-row"] [data-testid="token-amount"]').first();
+    for (const end = Date.now() + T; ; ) {
+        if (await row.first().isVisible().catch(() => false)) break;
+        const has = Number(((await held.innerText().catch(() => "")) || "0").replace(/,/g, ""));
+        if (has > 0) return `nothing waits for a new account on this chain: ${has} is in its balance already`;
+        if (Date.now() > end) throw new Error("a new account has nothing in its wallet, waiting or held");
+        await p.page.waitForTimeout(300);
+    }
     check((await row.count()) === 1, `${await row.count()} tokens wait for a new account`);
     const psi = (await row.getAttribute("href")).slice("/token/".length);
     return `${await claimWelcome(p.page, { root, psi })} (token ${psi})`;
@@ -451,36 +460,43 @@ let c;
 let d;
 let stale;
 await step(a, `${C} is made in a first browser and signed in to in a second with the same passkey; in the SECOND, "Sign out other devices" replaces ${C}'s signing key`, async () => {
-    // The first browser signs up at the wallet.
-    c = await person("C", false);
-    await c.page.goto(`${SIGN_IN}?app=${wallet}&path=%2F`);
-    await welcome(c.page);
-    await signUp(c, C, { host: `${wallet}.${root}` });
-    check(c.password, "the passkey's password was not shown");
-    const first = await chainKey(c, C);
-    const kept = await vaultKeys(c);
-    check(kept.length === 1 && xOf(kept[0].id) === xOf(first.key), `the first browser's vault keeps ${JSON.stringify(kept)}`);
-    stale = kept[0].id;
-    // While its key is the chain's: the person accepts the network's token
-    // and claims what the sign-up sent, so that there is something to send.
-    const claimed = await acceptWaiting(c);
-    // The second browser: the same passkey, and its password typed.
-    d = await person("D", false);
-    for (const credential of (await c.cdp.send("WebAuthn.getCredentials", { authenticatorId: c.authenticatorId })).credentials)
-        await d.cdp.send("WebAuthn.addCredential", { authenticatorId: d.authenticatorId, credential });
-    await d.page.goto(`${SIGN_IN}?app=${wallet}&path=%2F`);
-    await welcome(d.page);
-    await d.page.fill("#start-name", C);
-    await buttonSays(d.page, "Log in");
-    await d.page.click("#btn-create");
-    await carryOn(d, C, { host: `${wallet}.${root}`, password: c.password });
-    await manage(d.page, C);
-    await act(d.page, "Sign out other devices");
-    await withPassword(d, c.password, async () => ((await d.page.locator("#mg-notice").innerText().catch(() => "")) ?? "").includes("Other devices can no longer sign"));
-    const now = await chainKey(d, C);
-    check(String(now.seq) === "1" && xOf(now.key) !== xOf(first.key), `the chain's signing key is ${JSON.stringify(now)}`);
-    check(xOf((await vaultKeys(c))[0].id) === xOf(first.key), "the first browser's vault changed by itself");
-    return `${claimed}; signing key number ${now.seq} on the chain; the first browser's vault still keeps number 0`;
+    // (This step drives two other visitors: where THEY stood is said with a failure, which otherwise shows only the first's page.)
+    const stood = async (q) => (q ? `${q.label} at ${q.page.url().slice(0, 200)}: "${(await q.page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 400)}"` : "");
+    try {
+        // The first browser signs up at the wallet.
+        c = await person("C", false);
+        await c.page.goto(`${SIGN_IN}?app=${wallet}&path=%2F`);
+        await welcome(c.page);
+        await signUp(c, C, { host: `${wallet}.${root}` });
+        check(c.password, "the passkey's password was not shown");
+        const first = await chainKey(c, C);
+        const kept = await vaultKeys(c);
+        check(kept.length === 1 && xOf(kept[0].id) === xOf(first.key), `the first browser's vault keeps ${JSON.stringify(kept)}`);
+        stale = kept[0].id;
+        // While its key is the chain's: the person accepts the network's token
+        // and claims what the sign-up sent, so that there is something to send.
+        const claimed = await acceptWaiting(c);
+        // The second browser: the same passkey, and its password typed.
+        d = await person("D", false);
+        for (const credential of (await c.cdp.send("WebAuthn.getCredentials", { authenticatorId: c.authenticatorId })).credentials)
+            await d.cdp.send("WebAuthn.addCredential", { authenticatorId: d.authenticatorId, credential });
+        await d.page.goto(`${SIGN_IN}?app=${wallet}&path=%2F`);
+        await welcome(d.page);
+        await d.page.fill("#start-name", C);
+        await buttonSays(d.page, "Log in");
+        await d.page.click("#btn-create");
+        await carryOn(d, C, { host: `${wallet}.${root}`, password: c.password });
+        await manage(d.page, C);
+        await act(d.page, "Sign out other devices");
+        await withPassword(d, c.password, async () => ((await d.page.locator("#mg-notice").innerText().catch(() => "")) ?? "").includes("Other devices can no longer sign"));
+        const now = await chainKey(d, C);
+        check(String(now.seq) === "1" && xOf(now.key) !== xOf(first.key), `the chain's signing key is ${JSON.stringify(now)}`);
+        check(xOf((await vaultKeys(c))[0].id) === xOf(first.key), "the first browser's vault changed by itself");
+        return `${claimed}; signing key number ${now.seq} on the chain; the first browser's vault still keeps number 0`;
+    } catch (e) {
+        e.message = `${e.message.split("\n")[0]} || ${await stood(c)} || ${await stood(d)}`;
+        throw e;
+    }
 });
 
 await step(c, `the terminal sign-in page, in the first browser, which still keeps the OLD key: it reads ${C}'s present key from the chain, the passkey is used once, and the PRESENT key is handed over; the vault keeps the present key afterwards`, async () => {
