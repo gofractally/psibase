@@ -308,11 +308,8 @@ describe("WHEN IT GOES: the dock's grant, and P with it", () => {
             expect(await asked({ op: "ks/left", app: "home", account: "bob" })).toEqual({ dropped: 0, forgot: "bob" });
             expect(grantRow(plain.place)).toBeUndefined();
             const other = await placed(passkey(0x2b, "carol"), "home", true, "carol");
-            // ANOTHER ACCOUNT'S GRANT STAYS EVEN WHERE IT CARRIES P: carol did not sign out, and going back to her asks for no passkey.
-            expect(await asked({ op: "ks/left", app: "home", account: "bob" }, { bob: 4, carol: 3 })).toEqual({ dropped: 0, forgot: "bob" });
-            expect(grantRow(other.place, "carol")).toBeDefined();
-            // (The dock's Log out that names nobody takes every grant with a vault secret, as before.)
-            expect(await asked({ op: "ks/left", app: "home" }, { bob: 4, carol: 3 })).toEqual({ dropped: 1 });
+            expect(await asked({ op: "ks/left", app: "home", account: "bob" }, { bob: 4, carol: 3 })).toEqual({ dropped: 1, forgot: "bob" });
+            // (The dock's Log out takes every grant with a vault secret, as before; one without it is another account's to keep.)
             expect(grantRow(other.place, "carol")).toBeUndefined();
             const kept = await placed(passkey(0x2b, "carol"), "home", false, "carol");
             expect(await asked({ op: "ks/left", app: "home", account: "bob" }, { bob: 4, carol: 3 })).toEqual({ dropped: 0, forgot: "bob" });

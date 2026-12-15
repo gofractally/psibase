@@ -575,14 +575,12 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
         case "ks/left": {
             // The app's own "Log out" under its pages: what is kept there that carries the vault secret goes (enter/kept.ts).
             const app = appOf(request.app);
+            const dropped = direct ? 0 : await dropSecretGrants(app);
             // THE PERSON SIGNED OUT OF THE DOCK as `account`: nobody gets back in as it from this browser without its
             // passkey. Its signing key kept here goes, and every grant kept here for it. Another account's are not
-            // touched (its grant with the vault secret stays too), and another app's "Log out" forgets nothing: it
-            // leaves that app, not the person.
-            const out = request.account !== undefined && app === DOCK_APP ? request.account : undefined;
-            if (out !== undefined && !isAppName(out)) throw new VaultError("invalid-input", "the account is not an account's name");
-            const dropped = direct ? 0 : await dropSecretGrants(app, out);
+            // touched, and another app's "Log out" forgets nothing: it leaves that app, not the person.
             if (request.account === undefined || app !== DOCK_APP) return { dropped };
+            if (!isAppName(request.account)) throw new VaultError("invalid-input", "the account is not an account's name");
             await forgetAccountKey(request.account);
             await dropGrant(request.account);
             return { dropped, forgot: request.account };
