@@ -89,6 +89,16 @@ fn process_mod(
         Some(path) => proc_macro2::TokenStream::from_str(path).unwrap(),
         None => quote! { #psibase_mod::NoUiEvents },
     };
+    // (the declared root's schema text, for the package: never called by
+    // the service itself)
+    let query_sdl = options.query.as_ref().map(|path| {
+        let root = proc_macro2::TokenStream::from_str(path).unwrap();
+        quote! {
+            fn query_sdl() -> Option<String> {
+                Some(#psibase_mod::graphql_sdl::<#root>())
+            }
+        }
+    });
     let wrapper = proc_macro2::TokenStream::from_str(&options.wrapper).unwrap();
     let structs = proc_macro2::TokenStream::from_str(&options.structs).unwrap();
     let mut tables = options
@@ -460,6 +470,7 @@ fn process_mod(
                 type Database = #database_wrapper;
                 type UiEvents = #ui_events;
                 const SERVICE: #psibase_mod::AccountNumber = Self::#constant;
+                #query_sdl
             }
         });
 

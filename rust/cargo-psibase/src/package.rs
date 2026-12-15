@@ -515,6 +515,9 @@ impl<'a> PackageBuilder<'a> {
         service_wasms: Vec<(AccountNumber, ServiceSchema, PathBuf)>,
         // The UI-events document of each service that declares UI events.
         ui_events: Vec<(AccountNumber, PathBuf)>,
+        // The schema of the GraphQL queries of each service that declares
+        // a query root.
+        queries: Vec<(AccountNumber, PathBuf)>,
         args: &Args,
         metadata: &MetadataIndex<'_>,
         root: &PackageId,
@@ -663,6 +666,14 @@ impl<'a> PackageBuilder<'a> {
             for (service, path) in ui_events {
                 out.start_file(
                     format!("service/{}.ui-events.json", service).replace("+", "/"),
+                    options,
+                )?;
+                std::io::copy(&mut File::open(path)?, &mut out)?;
+            }
+            // And the schema of its GraphQL queries, as text.
+            for (service, path) in queries {
+                out.start_file(
+                    format!("service/{}.query.graphql", service).replace("+", "/"),
                     options,
                 )?;
                 std::io::copy(&mut File::open(path)?, &mut out)?;
@@ -899,6 +910,7 @@ async fn build_packages_together(
     for ((builder, paths), root) in builders.into_iter().zip(paths).zip(roots) {
         let mut service_wasms = Vec::new();
         let mut ui_events = Vec::new();
+        let mut queries = Vec::new();
         for paths in paths {
             let schema: ServiceSchema =
                 psio::from_ijson(&std::io::read_to_string(File::open(paths.schema)?)?)?;
@@ -906,9 +918,12 @@ async fn build_packages_together(
             if std::fs::metadata(&paths.ui_events)?.len() != 0 {
                 ui_events.push((service, paths.ui_events));
             }
+            if std::fs::metadata(&paths.query)?.len() != 0 {
+                queries.push((service, paths.query));
+            }
             service_wasms.push((service, schema, paths.service));
         }
-        result.push(builder.finish(service_wasms, ui_events, args, metadata, root)?)
+        result.push(builder.finish(service_wasms, ui_events, queries, args, metadata, root)?)
     }
     Ok(result)
 }

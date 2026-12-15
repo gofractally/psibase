@@ -1,4 +1,4 @@
-#[psibase::service(name = "tpack+1")]
+#[psibase::service(name = "tpack+1", query = "Query")]
 #[allow(non_snake_case)]
 mod service {
     use async_graphql::connection::Connection;
@@ -6,6 +6,7 @@ mod service {
     use tpack;
     use tpack::tables::{Owned, OwnedTable};
 
+    #[derive(Default)]
     struct Query;
 
     #[async_graphql::Object]

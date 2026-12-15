@@ -413,6 +413,12 @@ pub trait ToServiceSchema {
             events,
         })
     }
+    /// The schema of the service's GraphQL queries, as text (SDL): what
+    /// `GET /graphql` answers. `None`: the service declares no query root
+    /// (`#[psibase::service(query = "..")]`).
+    fn query_sdl() -> Option<String> {
+        None
+    }
     fn actions_schema() -> ServiceSchema {
         let mut builder = SchemaBuilder::new();
         let actions = Self::Actions::to_schema(&mut builder);
@@ -750,6 +756,16 @@ pub fn create_schema<T: ToServiceSchema>() -> ServiceSchema {
 
 pub fn print_schema_impl<T: ToServiceSchema>() {
     print!("{}", psio::to_ijson(&T::schema()))
+}
+
+/// Prints the schema of the service's GraphQL queries
+/// (`ToServiceSchema::query_sdl`), or nothing for a service that declares
+/// no query root. `cargo psibase` writes it beside the service's schema
+/// and packs it as `service/<account>.query.graphql`.
+pub fn print_query_schema_impl<T: ToServiceSchema>() {
+    if let Some(sdl) = T::query_sdl() {
+        print!("{sdl}")
+    }
 }
 
 /// Prints the service's UI-events document (`ToServiceSchema::ui_events_schema`),

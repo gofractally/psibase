@@ -1245,6 +1245,7 @@ async fn build_service(
     output_file: &Path,
     schema_file: &Path,
     ui_events_file: &Path,
+    query_file: &Path,
     dep_dirs: &HashSet<PathBuf>,
 ) -> Result<(), Error> {
     // WHICH LIBRARY THE SERVICE WAS MADE FROM, not which file is newer.
@@ -1265,6 +1266,7 @@ async fn build_service(
     if output_file.exists()
         && schema_file.exists()
         && ui_events_file.exists()
+        && query_file.exists()
         && fs::read_to_string(&made_from).is_ok_and(|recorded| recorded.trim() == lib_hash)
     {
         return Ok(());
@@ -1327,6 +1329,8 @@ async fn build_service(
         ui_events_file,
     )
     .await?;
+    // The same for the schema of its GraphQL queries: the third run.
+    generated(&args.psitest, &schema_gen[0], &["query"], query_file).await?;
     fs::write(&made_from, format!("{lib_hash}\n"))
         .with_context(|| format!("Failed to write {}", made_from.display()))?;
     Ok(())
@@ -1401,6 +1405,9 @@ struct ServicePaths {
     /// The service's UI-events document; an empty file when it declares
     /// no UI events.
     ui_events: PathBuf,
+    /// The schema of the service's GraphQL queries (SDL); an empty file
+    /// when it declares no query root.
+    query: PathBuf,
 }
 
 type ServiceArtifacts = PackageArtifact<ServicePaths>;
@@ -1443,10 +1450,12 @@ async fn build(
         let service = f.value.with_file_name(format!("{name}.wasm"));
         let schema = service.with_extension("schema.json");
         let ui_events = service.with_extension("ui-events.json");
+        let query = service.with_extension("query.graphql");
         {
             let service = service.clone();
             let schema = schema.clone();
             let ui_events = ui_events.clone();
+            let query = query.clone();
             let files = &files;
             running
                 .push(async move {
@@ -1456,6 +1465,7 @@ async fn build(
                         &service,
                         &schema,
                         &ui_events,
+                        &query,
                         &files.dep_dirs,
                     )
                     .await
@@ -1468,6 +1478,7 @@ async fn build(
                 service,
                 schema,
                 ui_events,
+                query,
             },
             package_index: f.package_index,
         });

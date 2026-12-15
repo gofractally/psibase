@@ -27,6 +27,9 @@ pub struct Options {
     pub tables: Option<String>,
     /// The enum of the service's UI events (`#[psibase::ui_events]`).
     pub ui_events: Option<String>,
+    /// The root of the service's GraphQL queries: the type its `serveSys`
+    /// gives `serve_graphql`, made by `Default`.
+    pub query: Option<String>,
 }
 
 impl Default for Options {
@@ -47,6 +50,7 @@ impl Default for Options {
             gql: true,
             tables: None,
             ui_events: None,
+            query: None,
         }
     }
 }

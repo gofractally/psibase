@@ -132,6 +132,14 @@ pub fn serve_pack_action<Wrapper: WithActionStruct>(request: &HttpRequest) -> Op
     }
 }
 
+/// The schema of the GraphQL queries with root `Query`, as text (SDL):
+/// what [serve_graphql] answers `GET /graphql` with. A service names its
+/// root once (`#[psibase::service(query = "Query")]`) and its package
+/// carries this text.
+pub fn graphql_sdl<Query: async_graphql::ObjectType + Default + 'static>() -> String {
+    async_graphql::Schema::new(Query::default(), EmptyMutation, EmptySubscription).sdl()
+}
+
 /// Handle `/graphql` request
 ///
 /// This handles graphql requests, including fetching the schema.

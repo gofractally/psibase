@@ -328,6 +328,13 @@ pub fn authorized(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// `name` defaults to the package name.
 ///
+/// `query = "Query"` names the root of the service's GraphQL queries: the
+/// type its `serveSys` gives `serve_graphql`, which has a `Default`. The
+/// service's package then carries the schema of those queries as text
+/// (`service/<account>.query.graphql`, from `Wrapper::query_sdl()`), so
+/// that what the service answers is declared beside its code. A path is
+/// read from inside the service module.
+///
 /// The module also holds `PsioActions`, a trait with one function per
 /// action, declared with `#[psio::interface]`, and `psio_actions`, the
 /// module that attribute generates: the interface (`psio_actions::Tag`), the
