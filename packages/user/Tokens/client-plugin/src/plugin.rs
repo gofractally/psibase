@@ -2140,6 +2140,11 @@ impl ApiHandler for Tokens {
         token(id).await
     }
 
+    async fn pql(&self, query: Vec<u8>) -> Result<Vec<u8>> {
+        own_view_only()?;
+        state::pql(query).await
+    }
+
     async fn token_stats(&self, id: u32) -> Result<Option<api::TokenStats>> {
         let answer = host::query(logic::token_stats_query(id)).await?;
         Ok(
