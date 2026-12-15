@@ -15,11 +15,11 @@
 import { noteRelogin, noteTakeover } from "./switch-sent";
 import { enterParams } from "./enter";
 import { takeSent } from "./switch-sent";
-import { tellVaultChosen } from "./passkey";
+import { lastHandle, tellVaultChosen, unlockedByHandle } from "./passkey";
 import { clearGuestSession, rootHost } from "../guest-session";
 import { signupFailed } from "./failed";
 import { RECOVER, SHOW_KEYS, carriedPress, carryOf, handedWords, idLine, keysBlock, standingOf } from "./handed-keys";
-import { type HandoverRequest, RETURNS_AFTER_MS, askedNow, forgetRequest, handoverWords, keptRequest, returnNow, takeChosen } from "./handover-request";
+import { type HandoverRequest, RETURNS_AFTER_MS, askedNow, forgetRequest, handoverWords, heldForKeys, keptRequest, returnNow, takeChosen } from "./handover-request";
 import { publicKeyPem, sha256Hex } from "./key-format";
 import {
     ANY_NAME_RULE,
@@ -623,12 +623,16 @@ export const runAccountStep = async (ctx: PageContext) => {
         list.hidden = false;
         links(backLink);
     };
-    const showHandedKeys = async (name: string, asked?: HandoverRequest) => {
+    /**
+     * `held`: what the passkey unlocked at the hand-over's press, where the vault still keeps it (`heldForKeys`): the
+     * keys are worked out from that, and the passkey is not asked for again.
+     */
+    const showHandedKeys = async (name: string, asked?: HandoverRequest, held?: Unlocked) => {
         notice();
-        let unlocked: Unlocked | undefined;
+        let unlocked: Unlocked | undefined = held;
         try {
-            // (The passkey is used on the vault's page: the press is carried there and back, `refresh`.)
-            unlocked = await ctx.unlock("Confirm with your passkey", `It shows this passkey's keys for ${name}.`, name, carryOf(SHOW_KEYS, name));
+            // (Otherwise the passkey is used on the vault's page: the press is carried there and back, `refresh`.)
+            unlocked ??= await ctx.unlock("Confirm with your passkey", `It shows this passkey's keys for ${name}.`, name, carryOf(SHOW_KEYS, name));
             const keys = await accountKeys(unlocked, name, 0n, 0n);
             const block = keysBlock(name, keys.owner, keys.active);
             if (asked) {
@@ -923,7 +927,12 @@ export const runAccountStep = async (ctx: PageContext) => {
                     // asked for, so that a prompt the person closes is not put before them again by this page.
                     // Otherwise the offer, and a press.)
                     const asked = await askedFor(name);
-                    if (asked && takeChosen(window.sessionStorage)) await showHandedKeys(name, asked);
+                    // THE KEYS COME FROM WHAT THE PASSKEY UNLOCKED AT THAT PRESS (the making, or the one use of a
+                    // passkey the device has), which the vault keeps for this tab: no second visit to the vault's
+                    // page and no second prompt. Only where it is gone, or is not the passkey this browser was just
+                    // signed in with, is the passkey asked for (handover-request.ts `heldForKeys`).
+                    if (asked && takeChosen(window.sessionStorage))
+                        await showHandedKeys(name, asked, await heldForKeys({ handle: lastHandle(), byHandle: unlockedByHandle, session: ctx.session.publicKey }));
                     else showHandedOffer(name, asked);
                     return;
                 }
