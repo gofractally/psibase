@@ -1797,6 +1797,8 @@ psibase_package(
 # theirs: `invite+1` hands it `/pql`, `/pql-schema` and `/i/`.
 set(INVITE_PQL_WASM ${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/r-invite-pql.wasm)
 set(INVITE_PQL_SCHEMA ${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/r-invite-pql.schema.json)
+# (the schema of its queries: it declares its root, `query = "Query"`)
+set(INVITE_PQL_QUERY ${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/r-invite-pql.query.graphql)
 # What it is built from: every file of its own crate and of every crate it
 # depends on by path (rust/psibase, psio, ...), with their workspaces'
 # manifests and lockfiles: listed as cargo_psibase_package lists a package's
@@ -1827,7 +1829,7 @@ foreach(line IN LISTS invite-pql-listed)
 endforeach()
 list(REMOVE_DUPLICATES INVITE_PQL_INPUTS)
 add_custom_command(
-    OUTPUT ${INVITE_PQL_WASM} ${INVITE_PQL_SCHEMA}
+    OUTPUT ${INVITE_PQL_WASM} ${INVITE_PQL_SCHEMA} ${INVITE_PQL_QUERY}
     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/rust/release/cargo-psibase build
         --manifest-path ${INVITE_PQL_MANIFEST}
         --target-dir ${USER_WORKSPACE_TARGET}
@@ -1835,7 +1837,7 @@ add_custom_command(
     DEPENDS cargo-psibase ${PSIBASE_TESTER_EXECUTABLE} psibase-tester ${INVITE_PQL_INPUTS}
     VERBATIM
 )
-add_custom_target(InvitePql DEPENDS ${INVITE_PQL_WASM} ${INVITE_PQL_SCHEMA})
+add_custom_target(InvitePql DEPENDS ${INVITE_PQL_WASM} ${INVITE_PQL_SCHEMA} ${INVITE_PQL_QUERY})
 
 psibase_package(
     OUTPUT ${SERVICE_DIR}/InviteService.psi
@@ -1857,6 +1859,7 @@ psibase_package(
     SERVICE invite+2
         WASM ${INVITE_PQL_WASM}
         SCHEMA ${INVITE_PQL_SCHEMA}
+        QUERY_SCHEMA ${INVITE_PQL_QUERY}
     DEPENDS wasm InvitePql
 )
 

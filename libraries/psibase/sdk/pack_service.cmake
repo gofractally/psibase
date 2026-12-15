@@ -156,6 +156,10 @@ endfunction()
 #   WASM <filename>         - The wasm file that will be deployed
 #   FLAGS <flags>...        - Flags to set on the service account (requires chain admin powers to install)
 #   SERVER <name>           - The service that handles HTTP requests
+#   QUERY_SCHEMA <filename> - The schema of the service's queries as text (cargo-psibase's <crate>.query.graphql
+#                             for a service that declares its query root): packed as service/<account>.query.graphql
+#   UI_EVENTS <filename>    - The document of the service's UI events (cargo-psibase's <crate>.ui-events.json
+#                             for a service that declares UI events): packed as service/<account>.ui-events.json
 #   DATA <path> <dest>      - Uploads a file or directory to the target location
 #   DATA GLOB <path>... <dir> - Uploads multiple files to a directory
 #   SITE <path> <dest>      - As DATA, but the file is part of the account's site KEPT IN FILES (the folder
@@ -177,7 +181,7 @@ endfunction()
 #                             an install on a running chain)
 #   EXPORT <name>           - Define a name that can be used to refer to the service
 function(psibase_package)
-    set(keywords NAME VERSION LOCAL NETWORK DESCRIPTION OUTPUT PACKAGE_DEPENDS DEPENDS ACCOUNTS SERVICE DATA SITE TARGET WASM FLAGS SERVER INIT POSTINSTALL POSTBOOT SCHEMA EXPORT)
+    set(keywords NAME VERSION LOCAL NETWORK DESCRIPTION OUTPUT PACKAGE_DEPENDS DEPENDS ACCOUNTS SERVICE DATA SITE TARGET WASM FLAGS SERVER INIT POSTINSTALL POSTBOOT SCHEMA QUERY_SCHEMA UI_EVENTS EXPORT)
     foreach(keyword IN LISTS keywords)
         set(_${keyword})
     endforeach()
@@ -230,6 +234,8 @@ function(psibase_package)
                 set(_FLAGS_${_SERVICE})
                 set(_SERVER_${_SERVICE})
                 set(_INIT_${_SERVICE})
+                set(_QUERY_SCHEMA_${_SERVICE})
+                set(_UI_EVENTS_${_SERVICE})
             elseif(current_keyword STREQUAL "DATA")
                 list(APPEND _DATA_${_SERVICE} ${arg})
             elseif(current_keyword STREQUAL "SITE")
@@ -244,6 +250,10 @@ function(psibase_package)
                 set(_SERVER_${_SERVICE} ${arg})
             elseif(current_keyword STREQUAL "SCHEMA")
                 set(_SCHEMA_${_SERVICE} ${arg})
+            elseif(current_keyword STREQUAL "QUERY_SCHEMA")
+                set(_QUERY_SCHEMA_${_SERVICE} ${arg})
+            elseif(current_keyword STREQUAL "UI_EVENTS")
+                set(_UI_EVENTS_${_SERVICE} ${arg})
             elseif(current_keyword STREQUAL "EXPORT")
                 list(APPEND _EXPORT_${_SERVICE} ${arg})
             elseif(current_keyword STREQUAL "POSTINSTALL")
@@ -315,6 +325,20 @@ function(psibase_package)
                 COMMAND ${CMAKE_COMMAND} -E rm -f ${outdir}/service/${service-basename}.wasm
                 COMMAND ln ${wasm} ${outdir}/service/${service-basename}.wasm)
             list(APPEND contents service/${service-basename}.wasm service/${service-basename}.json)
+            # Beside the schema, as cargo-psibase packs them for a package of its own: the
+            # schema of the service's queries, and the document of its UI events.
+            if(_QUERY_SCHEMA_${service})
+                list(APPEND zip-deps ${_QUERY_SCHEMA_${service}})
+                list(APPEND copy-contents
+                    COMMAND ${CMAKE_COMMAND} -E copy ${_QUERY_SCHEMA_${service}} ${outdir}/service/${service-basename}.query.graphql)
+                list(APPEND contents service/${service-basename}.query.graphql)
+            endif()
+            if(_UI_EVENTS_${service})
+                list(APPEND zip-deps ${_UI_EVENTS_${service}})
+                list(APPEND copy-contents
+                    COMMAND ${CMAKE_COMMAND} -E copy ${_UI_EVENTS_${service}} ${outdir}/service/${service-basename}.ui-events.json)
+                list(APPEND contents service/${service-basename}.ui-events.json)
+            endif()
         endif()
         # `data/<account>/`: the account's site in `sites`. `site/<account>/`: its site kept in Files.
         foreach(store IN ITEMS data site)
