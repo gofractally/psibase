@@ -40,6 +40,22 @@ export const parse = (pathname: string, search = "", hash = ""): Place | undefin
     return isRoute(path) ? { app: m[1], path } : undefined;
 };
 
+/**
+ * THE PLACE AN ADDRESS OF THE DOCK ITSELF NAMES, as an app's page hands it over (a link in the page to
+ * `https://home.<network>/@forum/c/x/t/1/3`, which the dock hears as "the dock, at `/@forum/c/x/t/1/3`"): that app, at
+ * that place. Undefined for the dock's own page (`/`), for anything that is not an app's place, and for the dock
+ * named inside its own address.
+ */
+export const placeInDock = (path: unknown): Place | undefined => {
+    if (!isRoute(path)) return undefined;
+    const cut = path.search(/[?#]/);
+    const pathname = cut < 0 ? path : path.slice(0, cut);
+    const rest = cut < 0 ? "" : path.slice(cut);
+    const mark = rest.indexOf("#");
+    const place = parse(pathname, mark < 0 ? rest : rest.slice(0, mark), mark < 0 ? "" : rest.slice(mark));
+    return place && place.app !== DOCK ? place : undefined;
+};
+
 /** The dock's address for an app's route. */
 export const address = (app: string, path = "/") => `/@${app}${isRoute(path) ? path : "/"}`;
 

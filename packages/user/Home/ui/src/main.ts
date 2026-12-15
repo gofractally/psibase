@@ -61,7 +61,7 @@ import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 
 import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
 import { forgetFragment, keptPlaceOf, placeForRound as roundPlace, takeFragment } from "./kept-fragment";
-import { type Desk, type HomeSettings, type Named, accountWays, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
+import { type Desk, type HomeSettings, type Named, accountWays, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
 import "./dock.css";
 import { sheetHeight } from "./ask-sheet";
 import "./roles.css";
@@ -3171,7 +3171,13 @@ window.addEventListener("message", (event: MessageEvent) => {
             // account's own site, an app the dock does not list) has a tab of its own.
             if (app !== active || !isApp(m.app)) return;
             // THE DOCK ITSELF: Home. (For the app a welcome stands at: that step is done. "The welcome", above.)
-            if (m.app === DOCK_APP) return homeAsked(app);
+            // (AN ADDRESS OF THE DOCK THAT NAMES AN APP'S PLACE, as a post's permalink does: that app, at that place.
+            // The asking app's own place is a move of its own; another app's is opened as any other is. desk.ts `placeInDock`.)
+            if (m.app === DOCK_APP) {
+                const place = placeInDock(m.path);
+                if (!place) return homeAsked(app);
+                return place.app === app ? show(app, place.path, true) : openFor(app, place.app, place.path);
+            }
             return openFor(app, m.app, isRoute(m.path) ? m.path : undefined);
         case "leave":
             // The app in front shows a page of its own at the top of the tab (desk.ts `appMayLeave`).
