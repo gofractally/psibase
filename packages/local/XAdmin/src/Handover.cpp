@@ -108,15 +108,18 @@ namespace LocalService::Handover
       {
          if (state.size() < 16 || state.size() > 64)
             return false;
-         return std::ranges::all_of(state, [](char c) {
-            return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-                   c == '_' || c == '-';
-         });
+         return std::ranges::all_of(state,
+                                    [](char c)
+                                    {
+                                       return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                                              (c >= '0' && c <= '9') || c == '_' || c == '-';
+                                    });
       }
 
       bool isAccount(std::string_view account)
       {
-         return AccountNumber{account} != AccountNumber{} && AccountNumber{account}.str() == account;
+         return AccountNumber{account} != AccountNumber{} &&
+                AccountNumber{account}.str() == account;
       }
 
       // Whether two values are the same, in a time that does not depend
@@ -226,9 +229,9 @@ namespace LocalService::Handover
 
       HttpReply begin(const HttpRequest& req, const AdminLogin::VaultActor& actor)
       {
-         const auto shape = std::string{"Expected {\"account\", \"state\""} +
-                            (actor.credential ? ", \"touch\": {\"nonce\", \"box\"}" : "") +
-                            "} and nothing else";
+         const auto       shape = std::string{"Expected {\"account\", \"state\""} +
+                                  (actor.credential ? ", \"touch\": {\"nonce\", \"box\"}" : "") +
+                                  "} and nothing else";
          psio::json_value body;
          if (!parse(req.body, body) || !body.as_object())
             return refusal(HttpStatus::badRequest, shape);
@@ -308,8 +311,8 @@ namespace LocalService::Handover
             why = "The keys that came back are not in the form this node takes.";
             return {};
          }
-         const auto* hex    = text(*key, "key");
-         const auto* seq    = text(*key, "seq");
+         const auto* hex     = text(*key, "key");
+         const auto* seq     = text(*key, "seq");
          const auto* signed_ = text(*proof, which);
          if (!hex || !seq || !signed_)
          {
@@ -371,7 +374,8 @@ namespace LocalService::Handover
       {
          const std::string_view shape =
              "Expected {\"state\", \"block\": {\"account\", \"owner\": {\"key\", \"seq\"}, "
-             "\"active\": {\"key\", \"seq\"}, \"proof\": {\"owner\", \"active\"}}} and nothing else";
+             "\"active\": {\"key\", \"seq\"}, \"proof\": {\"owner\", \"active\"}}} and nothing "
+             "else";
          psio::json_value body;
          if (!parse(req.body, body) || !body.as_object() || body.as_object()->size() != 2)
             return refusal(HttpStatus::badRequest, shape);
@@ -424,7 +428,8 @@ namespace LocalService::Handover
          // THE TRANSACTION, written here: the account's keys are set, the
          // account is put on them, and the account that held the node's
          // key for it is left able to do nothing.
-         auto claimKey = NodeVault::vaultCall({.method = "account-key", .name = std::string{producerKey}});
+         auto claimKey =
+             NodeVault::vaultCall({.method = "account-key", .name = std::string{producerKey}});
          if (claimKey.error)
             return refusal(HttpStatus::serviceUnavailable, *claimKey.error);
          const AccountNumber producer{held->account};
@@ -439,14 +444,14 @@ namespace LocalService::Handover
                                     psio::to_pssz(std::tuple{AuthNone::service})));
          auto head                            = to<Transact>().headBlock();
          auto [refBlockIndex, refBlockSuffix] = to<Transact>().headTapos();
-         Transaction trx{.tapos   = {.expiration     = hashExpiration(head.time),
-                                     .refBlockSuffix = refBlockSuffix,
-                                     .refBlockIndex  = refBlockIndex},
-                         .actions = std::move(actions),
-                         .claims  = {Claim{.service = requireVerifierFor(claimKey.bytes),
-                                           .rawData = claimKey.bytes}}};
+         Transaction       trx{.tapos   = {.expiration     = hashExpiration(head.time),
+                                           .refBlockSuffix = refBlockSuffix,
+                                           .refBlockIndex  = refBlockIndex},
+                               .actions = std::move(actions),
+                               .claims  = {Claim{.service = requireVerifierFor(claimKey.bytes),
+                                                 .rawData = claimKey.bytes}}};
          SignedTransaction signedTrx{.transaction{trx}};
-         auto id = sha256(signedTrx.transaction.data(), signedTrx.transaction.size());
+         auto              id = sha256(signedTrx.transaction.data(), signedTrx.transaction.size());
 
          // THE ROW IS USED UP before its signature is asked for: once.
          bool mine = false;
@@ -466,12 +471,12 @@ namespace LocalService::Handover
             return lapsed();
 
          auto binding = sha256(held->state.data(), held->state.size());
-         auto signed_ = NodeVault::vaultCall(
-             {.method  = "sign-granted",
-              .name    = std::string{producerKey},
-              .text    = std::string{purpose},
-              .bytes   = std::vector<char>(id.begin(), id.end()),
-              .entropy = std::vector<char>(binding.begin(), binding.end())});
+         auto signed_ =
+             NodeVault::vaultCall({.method  = "sign-granted",
+                                   .name    = std::string{producerKey},
+                                   .text    = std::string{purpose},
+                                   .bytes   = std::vector<char>(id.begin(), id.end()),
+                                   .entropy = std::vector<char>(binding.begin(), binding.end())});
          // (No grant, a grant that was used or ran out, a vault that was
          // locked since: the admin's touch is wanted again.)
          if (signed_.error || signed_.bytes.size() != 64)
@@ -479,8 +484,7 @@ namespace LocalService::Handover
          signedTrx.proofs.push_back(std::move(signed_.bytes));
 
          auto        packed = psio::to_pssz(signedTrx);
-         SignedReply reply{hexOf(id),
-                           toBase64Url(std::string_view{packed.data(), packed.size()})};
+         SignedReply reply{hexOf(id), toBase64Url(std::string_view{packed.data(), packed.size()})};
          HttpReply   result{.status      = HttpStatus::ok,
                             .contentType = "application/json",
                             .headers     = {{"Cache-Control", "no-store"}}};
@@ -494,7 +498,7 @@ namespace LocalService::Handover
       {
          // ONLY THE REQUEST IT NAMES: a page that finishes an old request
          // does not end the one that is out now.
-         psio::json_value body;
+         psio::json_value   body;
          const std::string* state = nullptr;
          if (!parse(req.body, body) || !body.as_object() || body.as_object()->size() != 1 ||
              !(state = text(body, "state")))
