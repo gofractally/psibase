@@ -105,9 +105,20 @@ const tiles = () =>
 // the vault's window where the passkey is made, Home, and back to www
 // (Supervisor e2e/signup-steps.mjs). THE VISITOR'S PAGE IS THE VAULT'S
 // WINDOW FROM THERE ON: the passkey is that window's.
+//
+// THE LANDING PAGE'S "Sign in" IS THE SIGN-IN FOR HOME: the sign-up ends in Home. This walk is of www's own
+// signed-in view, which is still reached by a visit to www from a browser that is signed in (the account module
+// enters www as them: `carryOn` goes there, `host`). THAT VIEW IS DUE TO BE CUT; this walk goes with it.
 const signUp = async (name) => {
     await page.goto(`${WWW}/`);
-    await page.locator("[data-sign-in]").first().click();
+    const link = page.locator("[data-sign-in]").first();
+    await page.waitForFunction(() => document.querySelector("[data-sign-in]")?.href.includes("/sign-in.html?"), null, { timeout: T });
+    // (The control pressed is in the window as the page loads, nothing scrolled.)
+    const box = await link.boundingBox();
+    const size = page.viewportSize();
+    check(box && (await page.evaluate(() => window.scrollY)) === 0 && box.x >= 0 && box.y >= 0 && box.x + box.width <= size.width && box.y + box.height <= size.height, `the landing page's "Sign in" is at ${JSON.stringify(box)}: not in the window without scrolling`);
+    check(new URL(await link.getAttribute("href")).searchParams.get("app") === "home", `the landing page's "Sign in" goes to ${await link.getAttribute("href")}`);
+    await link.click();
     await page.waitForSelector("#view-welcome:not([hidden]) #start-providers button", { timeout: T });
     await page.click("#start-providers button >> nth=0");
     // (What the window says and is refused goes to the same log.)

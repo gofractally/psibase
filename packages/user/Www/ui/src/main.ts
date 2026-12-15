@@ -15,6 +15,7 @@
 import { account, dock } from "@psibase/common-lib/account";
 
 import { landingPage } from "./landing";
+import { signInForHome } from "./sign-in-home";
 
 const ROOT = location.host.slice(location.host.indexOf(".") + 1);
 const originOf = (app: string) => `${location.protocol}//${app}.${ROOT}`;
@@ -39,17 +40,9 @@ const LANDING_TITLE = document.title;
 // in where its links go, and landing.ts moves what moves on it.
 
 const landing = () => {
-    // Sign in and sign up are one page: a name, then a passkey.
-    for (const a of document.querySelectorAll<HTMLAnchorElement>("[data-sign-in]")) {
-        a.href = account.links.signIn("/");
-        // Pressed: with the request the round needs, asked for now (the account module's part). A
-        // press that opens another tab, or one something else has dealt with, is the plain link.
-        a.addEventListener("click", (event) => {
-            if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-            event.preventDefault();
-            void account.signIn({ path: "/" });
-        });
-    }
+    // Sign in and sign up are one page: a name, then a passkey. It is the sign-in page FOR HOME: the person is in
+    // Home as their account afterwards (sign-in-home.ts). A plain link: this page starts no round of its own.
+    for (const a of document.querySelectorAll<HTMLAnchorElement>("[data-sign-in]")) a.href = signInForHome(location);
     for (const a of document.querySelectorAll<HTMLAnchorElement>("[data-app-link]"))
         a.href = `${originOf(a.dataset.appLink!)}/`;
     for (const el of document.querySelectorAll<HTMLElement>("[data-root]"))
