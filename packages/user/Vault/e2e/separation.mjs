@@ -246,29 +246,7 @@ const u64le = (v) => {
     return b;
 };
 const H = (chainId, purpose, ...fields) => sha256(Buffer.from([2, 0, 0, 0, purpose]), chainId, ...fields);
-/** As psibase::AccountNumber. */
-const accountNumber = (name) => {
-    const tail = [{ withSep: 1n, withoutSep: 0n }];
-    for (let i = 1; i < 10; ++i) {
-        const withoutSep = 36n * tail[i - 1].withSep;
-        tail.push({ withoutSep, withSep: tail[i - 1].withoutSep + withoutSep + 1n });
-    }
-    let result = 0n;
-    let maxlen = 10;
-    let allowsSep = false;
-    let allowsEnd = true;
-    for (const ch of name) {
-        const idx = ch === "-" ? 0n : ch <= "9" ? BigInt(ch.charCodeAt(0) - 48 + 1) : BigInt(ch.charCodeAt(0) - 97 + 11);
-        if (allowsEnd) result += 1n;
-        if (idx !== 0n) {
-            result += (idx - 1n) * tail[maxlen - 1].withSep;
-            if (allowsSep) result += tail[maxlen - 1].withoutSep;
-        }
-        allowsEnd = allowsSep = idx !== 0n;
-        --maxlen;
-    }
-    return result << 8n;
-};
+import { accountNumber } from "../../../shared-ui/lib/account-codec.ts";
 
 /** What the account's passkey gave when the account was made (hex). */
 let firstSecret = "";

@@ -47,6 +47,7 @@
 // Nothing else differs: the token, the key and every other app's data
 // stay where they are for every page.
 
+import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { DOCK_APP } from "./origin";
 
 /** The account of the network's terminal page. One name, said here only. */
@@ -76,8 +77,8 @@ export const SHELL_APP = "cli";
 /** The pages of the network's own that may name the app a channel is the view of. */
 const SHELLS: ReadonlySet<string> = new Set([SHELL_APP, DOCK_APP]);
 
-const APP = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
-const isApp = (name: unknown): name is string => typeof name === "string" && name.length <= 10 && APP.test(name) && !name.startsWith("x-");
+const APP = appNamePattern;
+const isApp = (name: unknown): name is string => typeof name === "string" && APP.test(name) && !name.startsWith("x-");
 
 /**
  * The app a channel is the view of: for a request that names none, the

@@ -7,6 +7,7 @@
 // payer's fuel up (see FUEL in ./consent.ts). They are verified against
 // bytes the Rust types packed (transaction.test.ts). Reading is STRICT:
 // bytes that are not exactly one such record are an error, never a part.
+import { accountNumber as encodeAccount } from "../account-number";
 import * as psio from "../../../../../../external/psio/js/src/index";
 
 const { record, field, list, optional, nested } = psio;
@@ -32,48 +33,10 @@ export type PackedAction = { sender: bigint; service: bigint; method: bigint; da
 export type PackedClaim = { service: bigint; data: Uint8Array };
 export type Tapos = { /** Seconds since the epoch. */ expiration: bigint; refBlockSuffix: number; flags: number; refBlockIndex: number };
 
-// An account's name as psibase::AccountNumber (rust/psibase_names:
-// NameEncoder<10> over 36 regular characters): the same arithmetic as
-// sign-in/account-keys.ts `accountNumber`, kept here so that this file
-// stands alone (it is to move with the check). Verified against numbers
-// the Rust type gave (transaction.fixture.json).
-const MAX_LEN = 10;
-const REGULAR = 36n;
-const tail = (() => {
-    const t = [{ withSep: 1n, withoutSep: 0n }];
-    for (let i = 1; i < MAX_LEN; ++i) {
-        const withoutSep = REGULAR * t[i - 1].withSep;
-        t.push({ withoutSep, withSep: t[i - 1].withoutSep + withoutSep + 1n });
-    }
-    return t;
-})();
-const charIndex = (ch: string): bigint => {
-    if (ch === "-") return 0n;
-    if (ch >= "0" && ch <= "9") return BigInt(ch.charCodeAt(0) - 48 + 1);
-    if (ch >= "a" && ch <= "z") return BigInt(ch.charCodeAt(0) - 97 + 11);
-    return -1n;
-};
-/** An account's name as its number; undefined: not an account's name (lowercase letters, digits, single hyphens inside, 10 at most). */
-export const accountNumber = (name: string): bigint | undefined => {
-    if (typeof name !== "string" || name.length === 0 || name.length > MAX_LEN) return undefined;
-    let result = 0n;
-    let maxlen = MAX_LEN;
-    let allowsSep = false;
-    let allowsEnd = true;
-    for (const ch of name) {
-        const idx = charIndex(ch);
-        if (maxlen === 0 || idx < 0n || (idx === 0n && !allowsSep)) return undefined;
-        if (allowsEnd) result += 1n;
-        if (idx !== 0n) {
-            result += (idx - 1n) * tail[maxlen - 1].withSep;
-            if (allowsSep) result += tail[maxlen - 1].withoutSep;
-        }
-        allowsEnd = allowsSep = idx !== 0n;
-        --maxlen;
-    }
-    if (!allowsEnd) return undefined;
-    return result << 8n;
-};
+
+/** Signing accepts a literal account name, never a debug ID. */
+export const accountNumber = (name: string): bigint | undefined => encodeAccount(name) || undefined;
+
 /** A method's name as its number (the chain's MethodNumber). */
 export const methodNumber = (name: string): bigint => psio.methodToNumber(name);
 

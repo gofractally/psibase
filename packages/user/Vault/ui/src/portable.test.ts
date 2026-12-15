@@ -75,7 +75,7 @@ describe("the vault secret from the passkey", () => {
     it("has this value (passkey secret = 2a x32, chain = 07 x32, account alice), and is one function in both places", () => {
         const k = passkey(0x2a, "alice");
         expect(bytesToHex(k.p)).toBe(bytesToHex(vaultSecretFrom(CHAIN, k.root, "alice")));
-        expect(bytesToHex(k.p)).toBe("224b4be969ab40fee98ce74050f742521a68521f72066ffc4dd9a923b87d8c11");
+        expect(bytesToHex(k.p)).toBe("941981cb9e1ad2c9287047bee785d5e32e9939e83a97caa8ef99e2db61dbfba3");
     });
     it("is another secret for another account, network and passkey; and is not the root or the wrap key", () => {
         const k = passkey(0x2a, "alice");
@@ -101,7 +101,7 @@ describe("a vault made by the passkey", () => {
         // (The settings key is the one the derivation always named, K(V_S, 6, service), with V = P.)
         const scope = { chainId: CHAIN, account: "alice" };
         expect(onA.settings).toBe(bytesToHex(settingsKey(serviceSecret(k.p, scope, "home"), scope, "home")));
-        expect(onA.settings).toBe("2a1c56e559492ec38aa2b8885d4df7026fad776effc61b06185b89f38dfe5ed8");
+        expect(onA.settings).toBe("006350d6392f06dcdd6d087419534fd821d2b2bbe7081a7891b9168fa3a46960");
     });
     it("another app and another account have other settings keys", async () => {
         browser().use();

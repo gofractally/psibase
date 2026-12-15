@@ -234,6 +234,13 @@ mod service {
         unimplemented!()
     }
 
+    /// Redeem the same invite for a hashed primary account. The spelling
+    /// travels to Accounts, and the inviter remains the recovery partner.
+    #[action]
+    fn newNamed(name: String, owner: KeySpec, active: KeySpec) {
+        unimplemented!()
+    }
+
     /// The sender accepts an invite.
     /// Calling this action also requires that the sender authorizes the transaction with the
     /// proof for the credential associated with the invite.

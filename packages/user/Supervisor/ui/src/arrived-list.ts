@@ -20,12 +20,13 @@
 // exchanged is kept where they keep theirs (`recordArrival`), and no cookie
 // is written. The cookie is this host's only (`__Host-`, SameSite=Strict),
 // lasts five minutes, and is removed when it is first taken up.
+import { accountNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { markSigned } from "./signed-mark";
 
 const secure = window.location.protocol === "https:";
 const NAME = secure ? "__Host-ARRIVED" : "ARRIVED";
 const attributes = `Path=/; SameSite=Strict${secure ? "; Secure" : ""}`;
-const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
+const ACCOUNT = accountNamePattern;
 const MOST = 3;
 const DEVICE_KEY = "psibase.accounts.v1";
 const SESSION_KEY = "psibase.guest-session.v1";

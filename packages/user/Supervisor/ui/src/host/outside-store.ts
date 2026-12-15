@@ -24,6 +24,7 @@
 // vouches.ts): a row is read under the page of the app it is for, which is
 // where it is used, but a screen on another site does not see it. Not found
 // is never allowed: it fails closed.
+import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { hostFault } from "./outside";
 import { HOST_OUTSIDE_DB, HOST_OUTSIDE_STORE } from "./storage-keys";
 
@@ -38,9 +39,9 @@ export type OutsideStore = {
     set(chain: string, user: string, app: string, via: string, host: string, allowed: boolean): Promise<void>;
 };
 
-const APP = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+const APP = appNamePattern;
 /** Whether `name` can be an app's (an account's) in a row of the list. */
-export const isApp = (name: unknown): name is string => typeof name === "string" && name.length <= 18 && APP.test(name);
+export const isApp = (name: unknown): name is string => typeof name === "string" && APP.test(name);
 const check = (app: string, via: string, host: string) => {
     for (const name of [app, via]) if (!isApp(name)) throw new Error(`${String(name)} is not an app`);
     const fault = hostFault(host);

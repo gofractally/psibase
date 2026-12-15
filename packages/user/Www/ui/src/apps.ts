@@ -1,3 +1,4 @@
+import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 // The landing page's apps section (gofractally/psibase#2438): the apps of
 // this network, for someone signed in, as tiles to open.
 //
@@ -22,7 +23,7 @@ export interface AppsPlugin {
 export type Where = { protocol: string; host: string };
 
 /** An account's name, and so a label of a host name: nothing else is made into an address. */
-const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
+const ACCOUNT = appNamePattern;
 
 /**
  * `https://<app>.<network host>/`: the network's host is this page's own

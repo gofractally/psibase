@@ -1,4 +1,5 @@
 // What the views of the sign-in page share.
+import { accountNamePattern, freeAccountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { type GuestSession } from "../guest-session";
 import { type Network } from "./device";
 import { type Carried, type Unlocked } from "./passkey";
@@ -119,5 +120,5 @@ export const pushPreparedToBlock = async (transactOrigin: string, hex: string) =
  */
 export const SAY_ONCE_KEY = "psibase.sign-in.say-once.v1";
 
-export const NAME_RULE = /^[a-z][a-z0-9-]{7,9}$/;
-export const ANY_NAME_RULE = /^[a-z][a-z0-9-]{0,9}$/;
+export const NAME_RULE = freeAccountNamePattern;
+export const ANY_NAME_RULE = accountNamePattern;

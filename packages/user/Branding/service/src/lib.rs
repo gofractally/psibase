@@ -199,11 +199,13 @@ mod service {
 
         let account = AccountNumber::from_exact(name.as_str()).expect("Network name invalid");
 
-        AuthDelegate::call().newAccount(
-            account,
-            SERVICE,
-            services::accounts::NewAccountMode::MatchExisting,
-        );
+        assert!(psibase::is_account_name(&name), "Network name invalid");
+        let mode = services::accounts::NewAccountMode::MatchExisting;
+        if account.is_hashed() {
+            AuthDelegate::call().newNamed(name.clone(), SERVICE, mode);
+        } else {
+            AuthDelegate::call().newAccount(account, SERVICE, mode);
+        }
         // (Written over whatever the name's host had: a name the network
         // had before was redirected to the name that replaced it.)
         HttpServer::call_as(account).setRedirect(account!("www"));

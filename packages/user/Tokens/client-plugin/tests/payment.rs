@@ -359,6 +359,33 @@ fn rows(store: &Store, table: &str) -> usize {
 const NO_REQUEST: &str = "no-request: there is no such request to decide here";
 
 #[test]
+fn a_payment_to_a_hashed_account_keeps_its_name_in_the_request_and_permission() {
+    let mut store = wallet_of_alice();
+    let app = "abcdefghijklmnopqrstuvwx";
+    assert!(account(app).is_hashed());
+    let order = buy("1", app);
+    let id = recorded(&mut store, app, &order);
+    let asked = request(&mut store, &id).unwrap();
+    assert_eq!(asked.asker, app);
+    assert_eq!(asked.to, Address::own(app));
+    decide_standing(&mut store, &id, "2", "5", 30).0.unwrap();
+    // The first payment consumes the explicit approval, then a new payment
+    // uses the standing permission under the same registered app spelling.
+    let (reply, out) = pays(&mut store, app, &order);
+    assert_eq!(reply, Ok(true));
+    assert_eq!(
+        added(&out, Allowed::Once),
+        transfer("alice", app, 10000, "tea")
+    );
+    let (reply, out) = pays(&mut store, app, &order);
+    assert_eq!(reply, Ok(true));
+    assert_eq!(
+        added(&out, Allowed::Standing),
+        transfer("alice", app, 10000, "tea")
+    );
+}
+
+#[test]
 fn a_payment_request_is_recorded_as_asked_under_an_id_that_cannot_be_guessed() {
     let mut store = wallet_of_alice();
     let id = recorded(&mut store, "shop", &buy("1.5", "bob"));

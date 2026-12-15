@@ -1,4 +1,5 @@
 #include <services/system/Accounts.hpp>
+#include <services/system/AccountIndex.hpp>
 
 #include <psibase/AccountNumber.hpp>
 #include <psibase/Table.hpp>
@@ -14,6 +15,18 @@ using namespace psibase;
 
 namespace SystemService
 {
+   namespace
+   {
+      void indexName(std::string_view base, std::uint8_t sub)
+      {
+         auto prefix = tablePrefix(Accounts::service, AccountIndex::table);
+         prefix.push_back(0);
+         auto handle = proxyKvOpen(DbId::service, prefix, KvMode::readWrite);
+         auto key = AccountIndex::key(base, sub);
+         raw::kvPut(handle, key.data(), key.size(), nullptr, 0, 0);
+      }
+   }
+
    void Accounts::init()
    {
       Tables tables{getReceiver()};
@@ -35,10 +48,15 @@ namespace SystemService
             writeConsole(code.codeNum.str());
             writeConsole(" ");
          }
+         auto base = code.codeNum.base().str();
+         check(isAccountName(base) && AccountNumber{base} == code.codeNum.base(),
+               "genesis service requires a directly encoded account name");
          accountTable.put({
              .accountNum  = code.codeNum,
              .authService = AuthDelegate::service,
+             .fullName    = packAccountName(base),
          });
+         indexName(base, code.codeNum.subaccount());
          ++totalAccounts;
       }
 
@@ -60,7 +78,9 @@ namespace SystemService
                                      name.base().str()));
          }
       }
-      else if (name.str().starts_with("x-"))
+      // A preapproval with no spelling cannot establish that a hashed
+      // primary is outside the reserved namespace.
+      else if (name.isHashed() || name.str().starts_with("x-"))
       {
          check(getSender() == getReceiver(),
                "The 'x-' account prefix is reserved for infrastructure providers");
@@ -76,6 +96,26 @@ namespace SystemService
 
    bool Accounts::newAccount(AccountNumber name, AccountNumber authService, NewAccountMode mode)
    {
+      auto base = name.base().str();
+      if (name.isHashed() && name.subaccount())
+      {
+         auto parent = getAccount(name.base());
+         check(parent.has_value(), "unknown primary account");
+         base = unpackAccountName(parent->fullName);
+      }
+      return createAccount(name, authService, mode, std::move(base));
+   }
+
+   bool Accounts::newNamed(std::string name, AccountNumber authService, NewAccountMode mode)
+   {
+      check(isAccountName(name), "invalid account name");
+      auto id = AccountNumber{name};
+      return createAccount(id, authService, mode, std::move(name));
+   }
+
+   bool Accounts::createAccount(AccountNumber name, AccountNumber authService, NewAccountMode mode,
+                                std::string strName)
+   {
       check(mode == NewAccountMode::requireNew || mode == NewAccountMode::matchExisting ||
                 mode == NewAccountMode::keepExisting,
             "invalid mode");
@@ -89,7 +129,8 @@ namespace SystemService
       auto status = statusIndex.get(std::tuple{});
       check(status.has_value(), "not started");
 
-      std::string strName = name.str();
+      auto fullName = packAccountName(strName);
+      check(fullName && AccountNumber{strName} == name.base(), "invalid account name");
       if (enable_print)
       {
          writeConsole("new acc: ");
@@ -98,8 +139,6 @@ namespace SystemService
          writeConsole(authService.str());
       }
 
-      check(name.value, "invalid account name");
-      check(strName.back() != '-', "account name must not end in a hyphen");
       if (!std::ranges::contains(preapprovedAccounts, name))
       {
          if (name.subaccount())
@@ -117,11 +156,9 @@ namespace SystemService
          }
       }
 
-      // Check compression roundtrip
-      check(AccountNumber{strName}.value, "invalid account name");
-
       if (auto existing = accountIndex.get(name))
       {
+         check(existing->fullName == fullName, "account number collision");
          if (mode == NewAccountMode::requireNew ||
              mode == NewAccountMode::matchExisting && existing->authService != authService)
             abortMessage("account already exists");
@@ -134,8 +171,10 @@ namespace SystemService
           .authService  = authService,
           .authSequence = 0,
           .txSequence   = 0,
+          .fullName     = fullName,
       };
       accountTable.put(account);
+      indexName(strName, name.subaccount());
 
       ++status->totalAccounts;
       statusTable.put(*status);

@@ -169,6 +169,7 @@
 // (`checked.evidence`); whoever signs compares the transaction it is about
 // to send with them (`whyNotSigned`): action for action, claim for claim,
 // proof for proof, byte for byte.
+import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import type { OwnKeys } from "./app-keys";
 import { failure } from "./failure";
 import { DOCK_APP } from "./origin";
@@ -401,8 +402,8 @@ const DENIED = new Set(["accounts", "setcode", "staged-tx", "packages", "transac
 export const denied = (service: string) => service.startsWith("auth-") || DENIED.has(service);
 
 /** A psibase account's name in the form an app has (host.ts `validApp`, the broker's `valid_app`). */
-const APP = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
-const isApp = (name: unknown): name is string => typeof name === "string" && name.length <= 10 && APP.test(name) && !name.startsWith("x-");
+const APP = appNamePattern;
+const isApp = (name: unknown): name is string => typeof name === "string" && APP.test(name) && !name.startsWith("x-");
 
 const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
 const no = (why: string): CheckResult => ({ ok: false, why });

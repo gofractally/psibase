@@ -6,6 +6,7 @@
 // goes back is a public key, a signature, ciphertext or a yes: never a
 // private key. The account's active key, which signs its transactions, is
 // put in the vault's key store from here (`adopt`).
+import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { forgetAccountKey, keepAccountKey, keepsAccountKey, signAsAccount } from "../keystore";
 import { openWith } from "../session";
 import { noteChosen } from "../enter/chosen";
@@ -265,7 +266,7 @@ const getInFrame = async (credentialId: string | undefined, silent: boolean): Pr
     }
 };
 
-const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
+const ACCOUNT = accountNamePattern;
 
 export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
     switch (request.op) {

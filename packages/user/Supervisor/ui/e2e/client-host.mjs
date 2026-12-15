@@ -283,29 +283,7 @@ const transferArgs = (d) => {
         terms: d[29],
     };
 };
-// An account's name as the chain's number (rust/psibase_names; the same arithmetic as the chain's).
-const accountNumber = (name) => {
-    const tail = [{ withSep: 1n, withoutSep: 0n }];
-    for (let i = 1; i < 10; ++i) {
-        const withoutSep = 36n * tail[i - 1].withSep;
-        tail.push({ withoutSep, withSep: tail[i - 1].withoutSep + withoutSep + 1n });
-    }
-    let result = 0n;
-    let maxlen = 10;
-    let allowsSep = false;
-    let allowsEnd = true;
-    for (const ch of name) {
-        const idx = ch === "-" ? 0n : ch <= "9" ? BigInt(ch.charCodeAt(0) - 48 + 1) : BigInt(ch.charCodeAt(0) - 97 + 11);
-        if (allowsEnd) result += 1n;
-        if (idx !== 0n) {
-            result += (idx - 1n) * tail[maxlen - 1].withSep;
-            if (allowsSep) result += tail[maxlen - 1].withoutSep;
-        }
-        allowsEnd = allowsSep = idx !== 0n;
-        --maxlen;
-    }
-    return result << 8n;
-};
+import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
 // Method numbers as the Rust type gave them (src/host/transaction.fixture.json).
 const METHOD = { transfer: 885881747009n, refresh_res: 67632748937170514n };
 const SERVICES = Object.fromEntries(["tokens", "vserver", "symbol", "transact", "accounts", "auth-sig"].map((name) => [accountNumber(name), name]));

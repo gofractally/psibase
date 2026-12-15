@@ -1,3 +1,4 @@
+import { accountNamePattern, appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 // What the bridge's page of one chain and the check window of another
 // say to each other (LANDING-FLOW.md; the design book's flow D). Both
 // sides use this file, so neither can drift from the other.
@@ -55,7 +56,7 @@ export type Fresh = { bridge: 1; type: "fresh"; id: string };
  * press delivered nothing.
  */
 export type Posted = { bridge: 1; type: "posted"; id: string; ok: boolean; by: string };
-const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
+const ACCOUNT = accountNamePattern;
 export type Message = Ask | Heard | Answer | Post | Want | Posted | Here | Fresh;
 /**
  * BYTES STAY BYTES between the pages: a proof
@@ -124,7 +125,7 @@ export const receiverAt = (text: string): { receiver: string; provider: string }
     if (at.length !== 2) return null;
     const receiver = at[0].trim().toLowerCase();
     const provider = providerOf(at[1]);
-    return /^[a-z][a-z0-9-]{0,17}$/.test(receiver) && provider ? { receiver, provider } : null;
+    return accountNamePattern.test(receiver) && provider ? { receiver, provider } : null;
 };
 
 /** The origin of a provider's bridge, and its check window's address. */
@@ -161,5 +162,5 @@ export const askerOfSite = (origin: string): { network: string; through: "bridge
 export const dockFrom = (data: unknown): string | null => {
     if (typeof data !== "object" || data === null || Array.isArray(data)) return null;
     const m = data as Record<string, unknown>;
-    return m.dock === 1 && m.type === "from" && typeof m.app === "string" && /^[a-z][a-z0-9-]{0,17}$/.test(m.app) && Object.keys(m).length === 3 ? m.app : null;
+    return m.dock === 1 && m.type === "from" && typeof m.app === "string" && appNamePattern.test(m.app) && Object.keys(m).length === 3 ? m.app : null;
 };

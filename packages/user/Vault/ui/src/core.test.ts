@@ -46,13 +46,13 @@ describe("account numbers", () => {
 describe("the per-service step", () => {
     const vs = serviceSecret(V, scope, "btcwallet");
     it("has these values (V = 2a x32, chain = 07 x32, account alice, service btcwallet)", () => {
-        expect(bytesToHex(stateKey(V, scope))).toBe("adaf40b7e673c7b3a010e21f8af40c76ed9a228ae22169a01f9390cb85d8a453");
-        expect(bytesToHex(vs)).toBe("1c5e74d45b37bb46e613266185f9154ff72ec7ae2ff4c0111cc9f4a8a504f1e5");
-        expect(bytesToHex(fixedSubSeed(vs, scope, "btcwallet", "bitcoin"))).toBe("acd6afdad235782d4d36302186f7b97505d8be883003fb92b25c6b99936ec732");
+        expect(bytesToHex(stateKey(V, scope))).toBe("109754a0878d926f627731f2d9291adba21d673899515eed6d1fafe33d438035");
+        expect(bytesToHex(vs)).toBe("2eeed7c8c611ee005d744d3558c2bc4d6bd0d7a4b16793dd6a66b159bccadd38");
+        expect(bytesToHex(fixedSubSeed(vs, scope, "btcwallet", "bitcoin"))).toBe("ad9d6d927d95b4e5353a880a3a72a6465a04d9ffe9f4bbb3e713fbc69555a0e1");
         expect(bytesToHex(erasableSubSeed(vs, scope, "btcwallet", "erasable/1", new Uint8Array(32).fill(1)))).toBe(
-            "575d1cdfc1500980d74ee4c417d08375ecaae532fdda488b28fc94c028e15ac5",
+            "02b6075eafe72bbb06409610ba7dd730adc237f788315cecec158c9ee7e9c81a",
         );
-        expect(bytesToHex(settingsKey(vs, scope, "btcwallet"))).toBe("598fbec887626b36085357a4c41c72e6c5351043d31dd961d55a2d05ad8b7e25");
+        expect(bytesToHex(settingsKey(vs, scope, "btcwallet"))).toBe("e43835a228ab65ac491b67b2ad6089aae97247c8dc18aa6315e605fc6294bca9");
     });
     it("is another secret for another service, account, network and V; and is not V, the state key or a sub-seed", () => {
         const all = [

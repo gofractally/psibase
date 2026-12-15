@@ -472,6 +472,7 @@ fn process_mod(
                 type Database = #database_wrapper;
                 type UiEvents = #ui_events;
                 const SERVICE: #psibase_mod::AccountNumber = Self::#constant;
+                const SERVICE_NAME: &'static str = #service_account;
                 #query_sdl
             }
         });

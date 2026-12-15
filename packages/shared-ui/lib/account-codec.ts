@@ -1,0 +1,132 @@
+// AccountNumber wire codec shared by the host, key derivation and browser apps.
+// The complete u64 must never pass through Number. Arithmetic coder intermediates
+// are exact in JS: the range is at most 2^32 and each model total at most 2^15.
+import { accountModel } from "./account-model.ts";
+
+import { isAccountName, MAX_ACCOUNT_NAME_LENGTH, MAX_SUBACCOUNT } from "./account-form.ts";
+export { isAccountName, MAX_ACCOUNT_NAME_LENGTH, MAX_SUBACCOUNT };
+
+const alphabet = "\0eaorintsldhmcuygbpkw-f12v0j3z9x47856q";
+const quarter = 0x40000000;
+const half = 0x80000000;
+const tag = 1n << 63n;
+const mask = (1n << 55n) - 1n;
+
+// Each row holds 38 four-bit exponents and a little-endian total. Row and
+// symbol zero mean start and end of name, respectively.
+const weight = (row: number, i: number) => 1 << ((accountModel[row + (i >> 1)] >> (4 * (i & 1))) & 15);
+const total = (row: number) => accountModel[row + 19] + 256 * accountModel[row + 20];
+
+function compress(name: string): bigint | undefined {
+    let row = 0, low = 0, high = 0xffffffff;
+    let bits = 0n, used = 0, pending = 0;
+    const emit = (bit: bigint) => {
+        bits = (bits << 1n) | bit;
+        while (pending > 0) {
+            bits = (bits << 1n) | (1n - bit);
+            --pending;
+        }
+    };
+    for (let pos = 0; pos <= name.length; ++pos) {
+        const symbol = pos === name.length ? 0 : alphabet.indexOf(name[pos]);
+        let start = 0;
+        for (let i = 0; i < symbol; ++i) start += weight(row, i);
+        const range = high - low + 1;
+        high = low + Math.floor(range * (start + weight(row, symbol)) / total(row)) - 1;
+        low += Math.floor(range * start / total(row));
+        row = symbol * 21;
+        for (;;) {
+            if (high < half) emit(0n);
+            else if (low >= half) emit(1n);
+            else if (low >= quarter && high < 3 * quarter) {
+                ++pending;
+                low -= quarter;
+                high -= quarter;
+            } else break;
+            // Every normalization emits one bit, possibly deferred. Reserve
+            // two more for termination, even if they would both be zero.
+            if (++used > 53) return undefined;
+            low = (low * 2) >>> 0;
+            high = (high * 2 + 1) >>> 0;
+        }
+    }
+    ++pending;
+    emit(low < quarter ? 0n : 1n);
+    return bits << BigInt(53 - used);
+}
+
+function decompress(payload: bigint): string {
+    let row = 0, low = 0, high = 0xffffffff;
+    let value = Number(payload >> 23n);
+    const tail = Number(payload & 0x7fffffn);
+    let remaining = 23;
+    let name = "";
+    while (name.length <= MAX_ACCOUNT_NAME_LENGTH) {
+        const range = high - low + 1;
+        const scaled = Math.floor(((value - low + 1) * total(row) - 1) / range);
+        let symbol = 0, start = 0;
+        while (start + weight(row, symbol) <= scaled) start += weight(row, symbol++);
+        // Reject non-canonical encodings including nonzero bits after termination.
+        if (!symbol) return isAccountName(name) && compress(name) === payload ? name : "";
+        name += alphabet[symbol];
+        high = low + Math.floor(range * (start + weight(row, symbol)) / total(row)) - 1;
+        low += Math.floor(range * start / total(row));
+        row = symbol * 21;
+        for (;;) {
+            if (high >= half && low < half) {
+                if (low < quarter || high >= 3 * quarter) break;
+                value -= quarter;
+                low -= quarter;
+                high -= quarter;
+            }
+            const bit = remaining ? (tail >> --remaining) & 1 : 0;
+            value = (value * 2 + bit) >>> 0;
+            low = (low * 2) >>> 0;
+            high = (high * 2 + 1) >>> 0;
+        }
+    }
+    return "";
+}
+
+// Raw SeaHash as in PSIO. Names are ASCII and occupy at most three words.
+function seaHash(name: string): bigint {
+    const p = 0x6eed0e9da4d94a4fn;
+    const diffuse = (n: bigint) => {
+        const v = BigInt.asUintN(64, n * p);
+        return BigInt.asUintN(64, (v ^ ((v >> 32n) >> (v >> 60n))) * p);
+    };
+    const state = [0x16f11fe89b0d677cn, 0xb480a793d8e6c86cn, 0x6fe2e5aaf078ebc9n, 0x14f994a4c5259381n];
+    for (let i = 0; i < name.length; i += 8) {
+        let word = 0n;
+        for (let j = Math.min(i + 8, name.length); j > i; --j) word = (word << 8n) | BigInt(name.charCodeAt(j - 1));
+        state[i >> 3] = diffuse(state[i >> 3] ^ word);
+    }
+    return diffuse(state[0] ^ state[1] ^ state[2] ^ state[3] ^ BigInt(name.length));
+}
+
+/** A literal base name for user input and key derivation. Zero means invalid. */
+export function accountNumber(name: string): bigint {
+    if (!isAccountName(name)) return 0n;
+    const payload = compress(name);
+    return payload === undefined ? tag | ((seaHash(name) & mask) << 8n) : payload << 8n;
+}
+
+/** Wire/debug syntax also permits a subaccount and an opaque tagged ID. */
+export function accountNumberFromString(text: string): bigint {
+    if (text.length > MAX_ACCOUNT_NAME_LENGTH + 4) return 0n;
+    const sep = text.indexOf("+");
+    const base = sep === -1 ? text : text.slice(0, sep);
+    const id = /^#[89a-f][0-9a-f]{13}00$/.test(base) ? BigInt("0x" + base.slice(1)) : accountNumber(base);
+    if (!id || sep === -1) return id;
+    const sub = text.slice(sep + 1);
+    return /^[1-9][0-9]{0,2}$/.test(sub) && Number(sub) <= MAX_SUBACCOUNT ? id | BigInt(sub) : 0n;
+}
+
+/** Context-free text. Resolve tagged IDs through Accounts before displaying a user name. */
+export function accountName(id: bigint): string {
+    if (id <= 0n || id >= 1n << 64n) return "";
+    const base = id & ~255n;
+    const name = base & tag ? "#" + base.toString(16) : decompress(base >> 8n);
+    const sub = id & 255n;
+    return name && sub ? name + "+" + sub : name;
+}

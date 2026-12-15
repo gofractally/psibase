@@ -102,6 +102,12 @@ mod service {
     fn newAccount(name: AccountNumber, owner: AccountNumber, mode: NewAccountMode) -> bool {
         unimplemented!()
     }
+
+    /// Create a hash-backed primary account with its full spelling.
+    #[action]
+    fn newNamed(name: String, owner: AccountNumber, mode: NewAccountMode) -> bool {
+        unimplemented!()
+    }
 }
 
 #[test]

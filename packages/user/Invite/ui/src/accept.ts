@@ -197,11 +197,11 @@ const start = async () => {
     input.autocomplete = "username";
     input.autocapitalize = "none";
     input.spellcheck = false;
-    input.maxLength = 18;
+    input.maxLength = 24;
     input.inputMode = "text";
     input.setAttribute("aria-describedby", "name-says");
     field.append(el("span", "@"), input);
-    const says = el("p", "8 to 10 lowercase letters, digits or hyphens.", "says");
+    const says = el("p", "8 to 24 lowercase letters, digits or hyphens.", "says");
     says.id = "name-says";
     says.setAttribute("role", "status");
     const go = el("button", "Create passkey", "button primary");
@@ -234,7 +234,7 @@ const start = async () => {
         checked = "";
         draw();
         says.className = "says";
-        if (!name) return void (says.textContent = "8 to 10 lowercase letters, digits or hyphens.");
+        if (!name) return void (says.textContent = "8 to 24 lowercase letters, digits or hyphens.");
         await new Promise((r) => setTimeout(r, 180));
         if (mine !== turn) return;
         try {

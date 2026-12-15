@@ -1,3 +1,4 @@
+import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 
@@ -12,7 +13,7 @@ import { Button } from "@shared/shadcn/ui/button";
 import { Input } from "@shared/shadcn/ui/input";
 import { Label } from "@shared/shadcn/ui/label";
 
-const NAME = /^[a-z][a-z0-9-]{0,17}$/;
+const NAME = accountNamePattern;
 
 /**
  * FUNDS SET ASIDE AND NOT OPENED. Opening here is one transaction, so

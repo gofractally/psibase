@@ -49,6 +49,26 @@ fn signed_session(s: Session, secret: &[u8; 32]) -> SessionRequest {
 }
 
 #[test]
+fn session_names_are_primary_spellings() {
+    let name = "abcdefghijklmnopqrstuvwx";
+    assert_eq!(number_of(name), Some(0x866c01c5bde3a700));
+    for bad in [
+        "",
+        "abc--def",
+        "alice+1",
+        "#866c01c5bde3a700",
+        "abcdefghijklmnopqrstuvwxy",
+    ] {
+        assert_eq!(number_of(bad), None);
+    }
+    let mut statement = session(name, "node.example", NOW + 1000);
+    statement.account = name.into();
+    let (secret, public) = vault(1, name, "ipfs");
+    let request = signed_session(statement, &secret);
+    assert!(check_session(&request, name, "node.example", &CHAIN, &public, NOW).is_ok());
+}
+
+#[test]
 fn content_ids() {
     let cid = cid_bytes(CODEC_RAW, &sha256(b"hello x-ipfs"));
     assert_eq!(

@@ -505,7 +505,7 @@ fn deposit_into(
     // it arrives: a custodian cannot have changed them in between. (For
     // somebody else's escrow the row is not this user's to read: that
     // deposit states nothing, and gets whatever the row has.)
-    if beneficiary == user && user.to_string() != custodian {
+    if beneficiary == user && user != to.trustee {
         let query = logic::custody_query(&user.to_string(), token_id, custodian, kind)?;
         if let Some(terms) =
             logic::custody_from_json(&server::post_graphql_get_json(&query)?)?.terms

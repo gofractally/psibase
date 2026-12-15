@@ -1,9 +1,9 @@
 use anyhow::{anyhow, Context};
 use clap::Parser;
-use psibase::{AccountNumber, Meta, PackageRef, PackagedService};
+use psibase::{is_account_name, Meta, PackageRef, PackagedService};
 use std::collections::BTreeSet;
 use std::fs::File;
-use std::io::{BufReader, Write};
+use std::io::BufReader;
 use std::path::PathBuf;
 use zip::write::{SimpleFileOptions, ZipWriter};
 
@@ -61,20 +61,28 @@ struct Args {
     output: Option<PathBuf>,
 }
 
+// A 24-character seed can generate 3^24 spellings. Bound work before
+// writing a package and never publish an incomplete reservation list.
+const MAX_VARIANTS_PER_SEED: usize = 100_000;
+
 /// All spellings of `name` obtained by substituting confusable spellings,
 /// including `name` itself.
-fn confusable_variants(name: &str) -> Vec<String> {
-    fn expand(rest: &str, prefix: &str, results: &mut BTreeSet<String>) {
+fn confusable_variants(name: &str) -> anyhow::Result<Vec<String>> {
+    fn expand(rest: &str, prefix: &str, results: &mut BTreeSet<String>) -> anyhow::Result<()> {
         let Some(first) = rest.chars().next() else {
             results.insert(prefix.to_string());
-            return;
+            anyhow::ensure!(
+                results.len() <= MAX_VARIANTS_PER_SEED,
+                "more than {MAX_VARIANTS_PER_SEED} variants for one seed"
+            );
+            return Ok(());
         };
         // Leave the next character as-is. For multi-character spellings this
         // branch is what allows overlapping matches to be found (e.g. both
         // occurrences of "vv" in "vvv").
         let mut literal = prefix.to_string();
         literal.push(first);
-        expand(&rest[first.len_utf8()..], &literal, results);
+        expand(&rest[first.len_utf8()..], &literal, results)?;
         // Replace any confusable spelling that starts here with each other
         // member of its class.
         for class in CONFUSABLE_CLASSES {
@@ -87,15 +95,16 @@ fn confusable_variants(name: &str) -> Vec<String> {
                         if replacement == spelling {
                             continue;
                         }
-                        expand(tail, &format!("{prefix}{replacement}"), results);
+                        expand(tail, &format!("{prefix}{replacement}"), results)?;
                     }
                 }
             }
         }
+        Ok(())
     }
     let mut results = BTreeSet::new();
-    expand(name, "", &mut results);
-    results.into_iter().collect()
+    expand(name, "", &mut results).with_context(|| format!("expanding account {name}"))?;
+    Ok(results.into_iter().collect())
 }
 
 /// NAMES THIS PACKAGE NEVER LISTS, whatever the seeds say: the names a boot
@@ -118,14 +127,13 @@ struct Generated {
 
 /// Generates the reserved name list: every confusable variant of `seeds`
 /// (including the seeds themselves), minus variants that aren't valid
-/// AccountNumbers (e.g. over-length after substitution, or names that
-/// don't round-trip through the encoding).
+/// primary account names (for example, over-length after substitution).
 ///
 /// Names that real packages create are reserved too. This doesn't prevent
 /// installing those packages later: account creation during installation
 /// uses auth-delegate's newAccount, which accepts an existing account as
 /// long as it is owned by the installer.
-fn generate(seeds: &BTreeSet<String>) -> Generated {
+fn generate(seeds: &BTreeSet<String>) -> anyhow::Result<Generated> {
     let mut reserved = BTreeSet::new();
     let mut unused_seeds = Vec::new();
     for seed in seeds {
@@ -133,8 +141,8 @@ fn generate(seeds: &BTreeSet<String>) -> Generated {
             continue;
         }
         let mut any_valid = false;
-        for variant in confusable_variants(seed) {
-            if AccountNumber::from_exact(&variant).is_ok() {
+        for variant in confusable_variants(seed)? {
+            if is_account_name(&variant) {
                 any_valid = true;
                 reserved.insert(variant);
             }
@@ -147,10 +155,10 @@ fn generate(seeds: &BTreeSet<String>) -> Generated {
     for name in NEVER_RESERVED {
         reserved.remove(name);
     }
-    Generated {
+    Ok(Generated {
         reserved: reserved.into_iter().collect(),
         unused_seeds,
-    }
+    })
 }
 
 fn read_names_file(path: &PathBuf) -> Result<Vec<String>, anyhow::Error> {
@@ -162,8 +170,13 @@ fn read_names_file(path: &PathBuf) -> Result<Vec<String>, anyhow::Error> {
         if name.is_empty() || name.starts_with('#') {
             continue;
         }
-        AccountNumber::from_exact(name)
-            .map_err(|_| anyhow!("Invalid account name {} in {}", name, path.display()))?;
+        if !is_account_name(name) {
+            return Err(anyhow!(
+                "Invalid account name {} in {}",
+                name,
+                path.display()
+            ));
+        }
         names.push(name.to_string());
     }
     Ok(names)
@@ -200,7 +213,11 @@ fn write_package(args: &Args, reserved: &[String]) -> Result<(), anyhow::Error> 
         File::create(path).with_context(|| format!("Failed to create {}", path.display()))?;
     let mut out = ZipWriter::new(file);
     out.start_file("meta.json", SimpleFileOptions::DEFAULT)?;
-    write!(out, "{}", psio::to_ijson(&meta))?;
+    // Keep the original strings. AccountNumber::Display can only print a
+    // diagnostic hash for the registration actions that most need a name.
+    let mut archive_meta = serde_json::to_value(&meta)?;
+    archive_meta["accounts"] = serde_json::to_value(reserved)?;
+    serde_json::to_writer(&mut out, &archive_meta)?;
     out.finish()?;
     Ok(())
 }
@@ -219,7 +236,7 @@ fn main() -> Result<(), anyhow::Error> {
             // Reserving the base account is sufficient for subaccounts,
             // since creating a subaccount requires the base account's
             // approval.
-            let name = account.base().to_string();
+            let name = package.account_name(*account).primary_name();
             // The 'x-' prefix is reserved for infrastructure providers and
             // cannot be claimed by ordinary users, so there is nothing to
             // protect. Confusable variants of an 'x-' name still start with
@@ -237,7 +254,7 @@ fn main() -> Result<(), anyhow::Error> {
         seeds.extend(read_names_file(names)?);
     }
 
-    let generated = generate(&seeds);
+    let generated = generate(&seeds)?;
 
     if !generated.unused_seeds.is_empty() {
         eprintln!(

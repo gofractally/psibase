@@ -42,6 +42,7 @@ pub mod tables {
         pub authService: AccountNumber,
         pub authSequence: u64,
         pub txSequence: u32,
+        pub fullName: u128,
     }
     impl Account {
         #[primary_key]
@@ -105,6 +106,31 @@ pub mod service {
         unsafe { &mut PREAPPROVED }
     }
 
+    // Keep in sync with AccountIndex.hpp. Write only at creation, so
+    // sequence and authorization updates never touch the name index.
+    fn index_name(base: &str, sub: u8) {
+        let prefix = psio::to_key(&(SERVICE, 3u16, 0u8));
+        let db = KvHandle::new(DbId::Service, &prefix, KvMode::ReadWrite);
+        let mut key = Vec::with_capacity(18);
+        for chunk in base.as_bytes().chunks(3) {
+            let mut word = 0u16;
+            for i in 0..3 {
+                word *= 38;
+                word += match chunk.get(i) {
+                    Some(b'-') => 1,
+                    Some(c @ b'0'..=b'9') => u16::from(c - b'0') + 2,
+                    Some(c @ b'a'..=b'z') => u16::from(c - b'a') + 12,
+                    _ => 0,
+                };
+            }
+            key.extend_from_slice(&word.to_be_bytes());
+        }
+        if sub != 0 {
+            key.extend_from_slice(&[0, sub]);
+        }
+        kv_put_bytes(&db, &key, &[]);
+    }
+
     #[action]
     fn init() {
         let status_table = AccountsStatusTable::read_write();
@@ -130,14 +156,23 @@ pub mod service {
                 );
                 let mut account = [0u8; 8];
                 account.copy_from_slice(&key.0[lower.len()..]);
+                let id = AccountNumber::new(u64::from_be_bytes(account));
+                let base = id.base().to_string();
+                check(
+                    is_account_name(&base)
+                        && AccountNumber::from_exact(&base).ok() == Some(id.base()),
+                    "genesis service requires a directly encoded account name",
+                );
                 account_table
                     .put(&Account {
-                        accountNum: AccountNumber::new(u64::from_be_bytes(account)),
+                        accountNum: id,
                         authService: AUTH_DELEGATE,
                         authSequence: 0,
                         txSequence: 0,
+                        fullName: pack_account_name(&base),
                     })
                     .unwrap();
+                index_name(&base, id.subaccount().0);
                 total += 1;
             }
             match found.keys.0.last() {
@@ -165,7 +200,7 @@ pub mod service {
                     name.base()
                 ));
             }
-        } else if name.to_string().starts_with("x-") {
+        } else if name.is_hashed() || name.to_string().starts_with("x-") {
             check(
                 get_sender() == get_service(),
                 "The 'x-' account prefix is reserved for infrastructure providers",
@@ -181,6 +216,30 @@ pub mod service {
 
     #[action]
     fn newAccount(name: AccountNumber, authService: AccountNumber, mode: NewAccountMode) -> bool {
+        let base = if name.is_hashed() && name.is_subaccount() {
+            let Some(parent) = AccountTable::read().get_index_pk().get(&name.base()) else {
+                abort_message("unknown primary account")
+            };
+            unpack_account_name(parent.fullName)
+        } else {
+            name.base().to_string()
+        };
+        create_account(name, authService, mode, base)
+    }
+
+    #[action]
+    fn newNamed(name: String, authService: AccountNumber, mode: NewAccountMode) -> bool {
+        check(is_account_name(&name), "invalid account name");
+        let id = AccountNumber::from_exact(&name).unwrap();
+        create_account(id, authService, mode, name)
+    }
+
+    fn create_account(
+        name: AccountNumber,
+        authService: AccountNumber,
+        mode: NewAccountMode,
+        str_name: String,
+    ) -> bool {
         let status_table = AccountsStatusTable::read_write();
         let account_table = AccountTable::read_write();
         let account_index = account_table.get_index_pk();
@@ -189,11 +248,10 @@ pub mod service {
             abort_message("not started")
         };
 
-        let str_name = name.to_string();
-        check(name.value != 0, "invalid account name");
+        let full_name = pack_account_name(&str_name);
         check(
-            !str_name.ends_with('-'),
-            "account name must not end in a hyphen",
+            full_name != 0 && AccountNumber::from_exact(&str_name).ok() == Some(name.base()),
+            "invalid account name",
         );
         if !preapproved().contains(&name) {
             if name.is_subaccount() {
@@ -215,16 +273,8 @@ pub mod service {
             }
         }
 
-        // Check compression roundtrip
-        check(
-            str_name
-                .parse::<AccountNumber>()
-                .map_or(0, |again| again.value)
-                != 0,
-            "invalid account name",
-        );
-
         if let Some(existing) = account_index.get(&name) {
+            check(existing.fullName == full_name, "account number collision");
             if mode == NewAccountMode::RequireNew
                 || mode == NewAccountMode::MatchExisting && existing.authService != authService
             {
@@ -243,9 +293,11 @@ pub mod service {
                 authService,
                 authSequence: 0,
                 txSequence: 0,
+                fullName: full_name,
             })
             .unwrap();
 
+        index_name(&str_name, name.subaccount().0);
         status.totalAccounts += 1;
         status_table.put(&status).unwrap();
         true

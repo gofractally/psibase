@@ -13,7 +13,7 @@ describe("a packed transaction", () => {
     it("names accounts and methods by the chain's numbers", () => {
         for (const [name, number] of Object.entries(fixture.accounts)) expect(accountNumber(name)).toBe(BigInt(number));
         for (const [name, number] of Object.entries(fixture.methods)) expect(methodNumber(name)).toBe(BigInt(number));
-        for (const name of ["", "Alice", "a/b", "x".repeat(11), "-a", "a-", "a--b"]) expect(accountNumber(name)).toBeUndefined();
+        for (const name of ["", "Alice", "a/b", "x".repeat(25), "-a", "a-", "a--b"]) expect(accountNumber(name)).toBeUndefined();
     });
     it("is read from the bytes the Rust types packed: every action, in order", () => {
         const actions = actionsOf(fromHex(fixture.tx));

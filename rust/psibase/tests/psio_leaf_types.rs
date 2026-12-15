@@ -44,14 +44,14 @@ fn check_key_order<T: psio::key::KeyPack>(values: &mut Vec<(u64, T)>) {
 
 #[test]
 fn account_number_pssz_is_the_value_little_endian() {
-    assert_eq!(hex(&psio::to_pssz(&account("alice"))), "00b82a1b83aedf04");
+    assert_eq!(hex(&psio::to_pssz(&account("alice"))), "00000000008f1709");
     assert_eq!(
         hex(&psio::to_pssz(&AccountNumber::default())),
         "0000000000000000"
     );
     assert_eq!(
         hex(&psio::to_pssz(&account("alice").with_subaccount(7.into()))),
-        "07b82a1b83aedf04"
+        "07000000008f1709"
     );
     assert_eq!(
         hex(&psio::to_pssz(&AccountNumber::new(0x0102030405060708))),
@@ -60,11 +60,11 @@ fn account_number_pssz_is_the_value_little_endian() {
     assert_eq!(psio::pssz_size(&account("alice")), 8);
 
     assert_eq!(
-        psio::from_pssz::<AccountNumber>(&unhex("00b82a1b83aedf04")).unwrap(),
+        psio::from_pssz::<AccountNumber>(&unhex("00000000008f1709")).unwrap(),
         account("alice")
     );
-    assert!(psio::validate_pssz::<AccountNumber>(&unhex("00b82a1b83aedf04")).is_ok());
-    for bad in ["", "00b82a1b83aedf", "00b82a1b83aedf0400"] {
+    assert!(psio::validate_pssz::<AccountNumber>(&unhex("00000000008f1709")).is_ok());
+    for bad in ["", "00000000008f17", "00000000008f170900"] {
         assert!(psio::validate_pssz::<AccountNumber>(&unhex(bad)).is_err());
         assert!(psio::from_pssz::<AccountNumber>(&unhex(bad)).is_err());
     }
@@ -77,7 +77,7 @@ fn account_number_pssz_is_the_value_little_endian() {
 
 #[test]
 fn account_number_key_is_the_value_big_endian_and_sorts_like_it() {
-    assert_eq!(hex(&psio::to_key(&account("alice"))), "04dfae831b2ab800");
+    assert_eq!(hex(&psio::to_key(&account("alice"))), "09178f0000000000");
     assert_eq!(
         hex(&psio::to_key(&AccountNumber::default())),
         "0000000000000000"
@@ -87,11 +87,11 @@ fn account_number_key_is_the_value_big_endian_and_sorts_like_it() {
         "0102030405060708"
     );
     assert_eq!(
-        psio::from_key::<AccountNumber>(&unhex("04dfae831b2ab800")).unwrap(),
+        psio::from_key::<AccountNumber>(&unhex("09178f0000000000")).unwrap(),
         account("alice")
     );
-    assert!(psio::validate_key::<AccountNumber>(&unhex("04dfae831b2ab8")).is_err());
-    assert!(psio::validate_key::<AccountNumber>(&unhex("04dfae831b2ab80000")).is_err());
+    assert!(psio::validate_key::<AccountNumber>(&unhex("09178f00000000")).is_err());
+    assert!(psio::validate_key::<AccountNumber>(&unhex("09178f000000000000")).is_err());
 
     let mut accounts: Vec<(u64, AccountNumber)> = [
         "",
@@ -122,13 +122,13 @@ fn account_number_key_is_the_value_big_endian_and_sorts_like_it() {
     // A composite key starts with the account's own key.
     assert_eq!(
         hex(&psio::to_key(&(account("alice"), 7u32))),
-        "04dfae831b2ab80000000007"
+        "09178f000000000000000007"
     );
     assert_eq!(
         hex(&psio::key::key_prefix::<(AccountNumber, u32), _>(&(
             account("alice"),
         ))),
-        "04dfae831b2ab800"
+        "09178f0000000000"
     );
 }
 
@@ -158,6 +158,15 @@ fn account_number_ijson_is_the_name() {
             .0,
         7
     );
+    const LONG: AccountNumber = psibase::account!("abcdefghijklmnopqrstuvwx+255");
+    assert_eq!(LONG.value, 0x866c_01c5_bde3_a7ff);
+    assert_eq!(
+        psio::from_ijson::<AccountNumber>(r#""abcdefghijklmnopqrstuvwx+255""#).unwrap(),
+        LONG
+    );
+    let literal = psio::to_ijson(&LONG);
+    assert_eq!(literal, r##""#866c01c5bde3a700+255""##);
+    assert_eq!(psio::from_ijson::<AccountNumber>(&literal).unwrap(), LONG);
     // The same text in plain Json.
     assert_eq!(psio::to_json(&account("alice")), r#""alice""#);
 }
@@ -165,12 +174,12 @@ fn account_number_ijson_is_the_name() {
 #[test]
 fn account_number_text_that_is_not_exactly_a_name_is_rejected() {
     for text in [
-        r#""Alice""#,       // upper case
-        r#""-alice""#,      // leading separator
-        r#""alice-""#,      // trailing separator
-        r#""a--b""#,        // doubled separator
-        r#""abcdefghijk""#, // 11 characters
-        r#""al ice""#,      // outside the alphabet
+        r#""Alice""#,                     // upper case
+        r#""-alice""#,                    // leading separator
+        r#""alice-""#,                    // trailing separator
+        r#""a--b""#,                      // doubled separator
+        r#""abcdefghijklmnopqrstuvwxy""#, // 25 characters
+        r#""al ice""#,                    // outside the alphabet
         r#""al_ice""#,
         r#""alice+0""#,   // subaccount 0 is the account itself
         r#""alice+07""#,  // not the canonical subaccount
@@ -290,7 +299,7 @@ fn method_number_key_is_the_value_big_endian_and_sorts_like_it() {
     // (service, method): the key of a pair is the two keys in order.
     assert_eq!(
         hex(&psio::to_key(&(account("alice"), method("transfer")))),
-        "04dfae831b2ab800000000ce42aab641"
+        "09178f0000000000000000ce42aab641"
     );
 }
 

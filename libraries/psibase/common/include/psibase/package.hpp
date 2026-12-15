@@ -92,6 +92,9 @@ namespace psibase
       std::vector<char>                                                    buf;
       zip::ZipReader                                                       archive;
       PackageMeta                                                          meta;
+      // Spelling needed by the account registration action. The wire
+      // PackageMeta contains only numeric IDs.
+      std::map<AccountNumber, std::string>                                  accountNames;
       Checksum256                                                          sha256;
       std::vector<std::tuple<AccountNumber, zip::FileHeader, ServiceInfo>> services;
       std::vector<std::pair<AccountNumber, zip::FileHeader>>               data;

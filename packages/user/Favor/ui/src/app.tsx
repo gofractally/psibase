@@ -43,7 +43,7 @@ const PLACES: { place: Place; path: string; label: string }[] = [
 export type Route = { place: Place; person?: string };
 /** Where a path of this app is: `/`, `/person/<account>`, `/history`, `/requests`, `/settings`. Anything else: People. */
 export const routeOf = (pathname: string): Route => {
-    const person = /^\/person\/([a-z][a-z0-9-]{0,17})\/?$/.exec(pathname)?.[1];
+    const person = /^\/person\/((?=[a-z0-9-]{1,24}(?:\/|$))[a-z0-9]+(?:-[a-z0-9]+)*)\/?$/.exec(pathname)?.[1];
     if (person) return { place: "people", person };
     const place = PLACES.find(({ path }) => path !== "/" && (pathname === path || pathname === `${path}/`))?.place;
     return { place: place ?? "people" };

@@ -153,7 +153,7 @@ describe("what the vault says of an account's and an app's keys", () => {
         // AN APP IS AN ACCOUNT'S NAME AND NOTHING ELSE, in every operation that takes one: so no key is ever derived for
         // a label that is not an app (the platform's own, `psibase/...`, the coordinator's among them).
         const box = { eph: hex(publicKeyOf(sha256(utf8ToBytes("e")))), context: NOTE };
-        for (const app of ["psibase/coordinator", "psibase/", "psibase/key-ask/v1", "", "chat/x", "-chat", "chat-", "a--b", "Chat", "chat+1", "abcdefghijklmnopqrs", 7, undefined]) {
+        for (const app of ["psibase/coordinator", "psibase/", "psibase/key-ask/v1", "", "chat/x", "-chat", "chat-", "a--b", "Chat", "chat+1", "abcdefghijklmnopqrstuvwxy", 7, undefined]) {
             for (const request of [
                 { op: "ks/app-pub", account: "bob", app, label: "enc" },
                 { op: "ks/app-xpub", account: "bob", app, label: "in" },
