@@ -55,7 +55,7 @@ import * as store from "../store";
 import { idOf } from "../session";
 import { bytesToHex, signText } from "./account-keys";
 import { looksLikeWif, wifDecode } from "./common-lib";
-import { fromB64Url, accountOfUserId, userIdFor } from "./labels";
+import { fromB64Url, userIdFor } from "./labels";
 import { exportedKeyPem } from "./account-keys";
 import { wifEncode } from "./common-lib";
 import { readRecord } from "../cli-login/chain-record";
@@ -64,6 +64,7 @@ import { noteChosen } from "../enter/chosen";
 import { decodeRequest, sealFor } from "../enter/transport";
 import { NOTED, takeIntent } from "./intent";
 import { wayOn } from "./way-on";
+import { whoseIs } from "./whose";
 import { forgetAccountKey, keepsAccountKey } from "../keystore";
 import { put, putFor, putOwnLogin, waitingOtk } from "../transit";
 import { sealedGrantFor } from "../enter/make-grant";
@@ -787,12 +788,15 @@ const openVault = async () => {
             );
             if (!record) {
                 // No vault here yet (a new browser, or one being restored
-                // from its file): it is made for the passkey that says it
-                // is this account's. An existing vault needs no such word:
-                // only its own passkey opens it.
-                const says = accountOfUserId(unlocked.userId, bytesToHex(unlocked.chainId));
-                if (!says || says.account !== account)
-                    return await stop("Not this account's passkey", `That passkey is not ${account}'s.`, true);
+                // from its file): it is made for the account's passkey.
+                // An existing vault needs no such test: only its own
+                // passkey opens it.
+                // WHOSE IT IS (whose.ts): where the chain's record can be read, by the key the passkey makes for the
+                // account, whatever name it was made for; where it cannot, by what the passkey says of itself.
+                const whose = whoseIs(unlocked, account, await readRecord(account).catch(() => undefined));
+                if (!whose.its && whose.why === "key")
+                    return await stop("Not a key this passkey makes", `The signing key ${account} has on the network is not one this passkey makes.`, true);
+                if (!whose.its) return await stop("Not this account's passkey", `That passkey is not ${account}'s.`, true);
             }
             try {
                 await openVaultWith(unlocked, account, fresh);
