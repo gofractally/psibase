@@ -27,6 +27,14 @@
 // it, writes the transaction and signs it, and the page pushes the bytes
 // it is given (lib/handover-finish.ts).
 //
+// THE KEYS THAT CAME BACK ARE KEPT BY THE TAB UNTIL THE HAND-OVER IS DONE, for
+// ten minutes at most: the block as it came (public keys and their proofs)
+// with the request's value. A tab that is loaded again before the
+// hand-over went through (a reload, a browser that restores its tabs) is
+// then on the same page with the same keys, where one press finishes it,
+// and not back among the settings. Nothing in it can be used for anything
+// but that: the node signs for these keys only under an admin's touch.
+//
 // THE PATH OF THIS PAGE THAT A RETURN COMES TO is its root, "/", with no
 // query: the sign-in page returns nowhere else of this host. (This page's
 // own places are in the fragment, which the return replaces: main.tsx reads
@@ -61,6 +69,15 @@ export const NOT_ASKED_HERE = "This link did not come from a request made on thi
 
 type Store = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 const KEY = "x-admin.handover-request";
+/** The keys that came back, until the hand-over is done. */
+const BACK = "x-admin.handover-returned";
+interface KeptBack {
+    account: string;
+    state: string;
+    /** The block, as it came. */
+    text: string;
+    expires: number;
+}
 
 /** What the tab keeps of a request: nothing that can be used for anything but matching its return. */
 interface Kept {
@@ -91,6 +108,8 @@ export const requestKeys = (how: {
 }): string => {
     const state = base64url(how.random(new Uint8Array(32)));
     how.store.setItem(KEY, JSON.stringify({ account: how.account, state, expires: how.now + REQUEST_LASTS_MS } satisfies Kept));
+    // (A new request: keys that came back for an earlier one are not finished any more.)
+    how.store.removeItem(BACK);
     const query = new URLSearchParams({
         [REQUEST.account]: how.account,
         [REQUEST.back]: `${how.own}${RETURN_PATH}`,
@@ -145,7 +164,9 @@ export const takeReturn = (how: { store: Store; now: number; fragment: string })
     if (how.now > asked.expires || how.now < asked.expires - REQUEST_LASTS_MS) return refused;
     if (!keys) return refused;
     try {
-        return { is: "keys", text: keys, block: parseReturnedBlock(keys, asked.account), state: asked.state };
+        const block = parseReturnedBlock(keys, asked.account);
+        how.store.setItem(BACK, JSON.stringify({ account: asked.account, state: asked.state, text: keys, expires: how.now + REQUEST_LASTS_MS } satisfies KeptBack));
+        return { is: "keys", text: keys, block, state: asked.state };
     } catch {
         // (Not the block, or keys for another account than was asked for.)
         return refused;
@@ -155,6 +176,28 @@ export const takeReturn = (how: { store: Store; now: number; fragment: string })
 /** The page's own place a return comes to: a page of its own, with nothing else on it (pages/handover-page.tsx). */
 export const PLACE_AFTER_RETURN = "#/handover";
 export const HANDOVER_PLACE = "/handover";
+
+/**
+ * THE TAB LOADED AGAIN AT THE HAND-OVER'S PAGE before the hand-over was done: the keys that came back, as they were
+ * taken, for ten minutes from then. Nothing at any other place of the page, after that time, or once the hand-over
+ * is done ([`forgetKeys`]).
+ */
+export const keysTakenBefore = (how: { store: Store; now: number; fragment: string }): Returned => {
+    if (how.fragment !== PLACE_AFTER_RETURN) return { is: "nothing" };
+    try {
+        const said: unknown = JSON.parse(how.store.getItem(BACK) ?? "null");
+        if (typeof said !== "object" || said === null) return { is: "nothing" };
+        const { account, state, text, expires } = said as Partial<KeptBack>;
+        if (typeof account !== "string" || typeof state !== "string" || typeof text !== "string" || typeof expires !== "number") throw new Error("not what was kept");
+        if (how.now > expires || how.now < expires - REQUEST_LASTS_MS) throw new Error("too old");
+        return { is: "keys", text, block: parseReturnedBlock(text, account), state };
+    } catch {
+        how.store.removeItem(BACK);
+        return { is: "nothing" };
+    }
+};
+/** The hand-over is done: the keys that came back are kept no longer. */
+export const forgetKeys = (store: Store) => void store.removeItem(BACK);
 
 /**
  * THE HAND-OVER IS SENT AT MOST ONCE FOR A REQUEST: the page that finishes by itself asks here before it sends, and
@@ -186,6 +229,8 @@ export const takeReturnOnLoad = (how: {
 }): Returned => {
     const returned = takeReturn({ store: how.store, now: how.now, fragment: how.location.hash });
     if (returned.is !== "nothing") how.history.replaceState(null, "", `${how.location.pathname}${how.location.search}${PLACE_AFTER_RETURN}`);
+    // (Nothing in the address: the tab may be loaded again on the hand-over's page, with keys taken before.)
+    else return keysTakenBefore({ store: how.store, now: how.now, fragment: how.location.hash });
     return returned;
 };
 

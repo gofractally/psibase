@@ -495,7 +495,7 @@ if (BRANCHES) {
         return `${said.join("; ")}; the account is still held by the node`;
     });
 
-    await step(p, `THE RETURN COMES WHEN THE ADMIN'S CONSENT IS NO LONGER GOOD (it is good for ten minutes and for one signature; here it was used): a page with ONE button, "Hand over", and nothing sent by itself; pressed, the passkey is touched and THE HAND-OVER FAILS (the chain refuses a transaction that reached it too late): a page that says so in plain words with ONE button, "Hand over"; pressed, the passkey is touched again, the account is handed over to the keys that came back and the page says "${PRODUCER} is yours."`, async () => {
+    await step(p, `THE RETURN COMES WHEN THE ADMIN'S CONSENT IS NO LONGER GOOD (it is good for ten minutes and for one signature; here it was used): a page with ONE button, "Hand over", and nothing sent by itself; pressed, the passkey is touched and THE HAND-OVER FAILS (the chain refuses a transaction that reached it too late): a page that says so in plain words with ONE button, "Hand over"; THE TAB LOADED AGAIN is on the same page with the same keys and the one button; pressed, the passkey is touched again, the account is handed over to the keys that came back and the page says "${PRODUCER} is yours."`, async () => {
         // (The faults: a return that finds no consent and leaves the person among the settings, or asks them to
         // begin again from Take and make the keys again; a failure that cannot be tried again; anything of the
         // admin's touch kept in the tab between the presses.)
@@ -547,12 +547,22 @@ if (BRANCHES) {
         check(failed.title === `${PRODUCER} was not handed over` && failed.said !== "" && (await keyRecord()) === null, `the page says "${failed.title}": "${failed.said}"`);
         check(page.url() === `${ADMIN}/#/handover`, `after the failure the tab is at ${page.url()}`);
         check(W.touched.get - before.get === 1, `the passkey was asked for ${W.touched.get - before.get} times for the first try`);
-        // (Nothing of either touch is in the tab.)
-        const stored = await page.evaluate(() => JSON.stringify([{ ...window.sessionStorage }, { ...window.localStorage }]));
-        check(!/"(touch|nonce|box)\\?"/.test(stored) && !stored.includes(state), `the page's storage after the failed try: ${stored.slice(0, 300)}`);
+        // (Nothing of either touch is in the tab. What it keeps until the hand-over is done: the block that came back.)
+        const stored = await page.evaluate(() => ({ all: JSON.stringify([{ ...window.sessionStorage }, { ...window.localStorage }]), mine: Object.keys(window.sessionStorage).filter((k) => k.startsWith("x-admin.handover")), back: JSON.parse(window.sessionStorage.getItem("x-admin.handover-returned") ?? "null") }));
+        check(!/"(touch|nonce|box)\\?"/.test(stored.all), `the page's storage after the failed try: ${stored.all.slice(0, 300)}`);
+        check(stored.mine.join() === "x-admin.handover-returned" && Object.keys(stored.back ?? {}).sort().join() === "account,expires,state,text" && stored.back.text === block && stored.back.state === state, `what the tab keeps of the hand-over after the failed try: ${JSON.stringify(stored.mine)} ${JSON.stringify(Object.keys(stored.back ?? {}))}`);
         await shot("C-failed-hand-over");
+        // THE TAB IS LOADED AGAIN before the hand-over went through: the same page, the same keys, ONE button; not
+        // the dashboard or the settings, and nothing sent or asked for by itself.
+        // (The fault: a person whose push failed and whose tab was reloaded sent back to begin from "Take".)
+        await page.reload();
+        box = await one_button("Hand over", "ready");
+        const again = await handoverPage();
+        check(page.url() === `${ADMIN}/#/handover` && again.owner === `owner: ${shortIdOf(owner.key)}` && again.active === `active: ${shortIdOf(active.key)}`, `loaded again, the tab is at ${page.url()} and the page shows "${again.owner}; ${again.active}"`);
+        check(W.touched.get - before.get === 1 && (await keyRecord()) === null, "the tab loaded again asked for the passkey or sent something by itself");
         await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
         await page.waitForSelector(`${HANDOVER}[data-phase="done"]`, { timeout: T });
+        check((await page.evaluate(() => Object.keys(window.sessionStorage).filter((k) => k.startsWith("x-admin.handover")))).length === 0, "the tab still keeps something of the hand-over after it is done");
         await p.context.unroute((url) => url.pathname === "/push_transaction", holdOnce).catch(() => undefined);
         const done_ = await handoverPage();
         const record = await keyRecord();
@@ -562,7 +572,7 @@ if (BRANCHES) {
         check(W.touched.get - before.get === 2, `the passkey was asked for ${W.touched.get - before.get} times for the two tries`);
         const found = await page.evaluate(PRIMARY.admin);
         check(found.length === 1 && found[0].label === `Open Home as ${PRODUCER}`, `the Done page's primary buttons: ${found.map((f) => f.label).join(", ")}`);
-        return `"${ready.title}": "Hand over"; "${failed.title}": "${failed.said}": "Hand over"; "${done_.title}"; the chain has the keys that came back`;
+        return `"${ready.title}": "Hand over"; "${failed.title}": "${failed.said}": "Hand over"; loaded again: "${again.title}": "Hand over"; "${done_.title}"; the chain has the keys that came back`;
     });
     console.log("(The branches walk ends here: the account is handed to keys of the walk's own, so nobody enters Home as it.)");
     await one.close({ keep: process.env.KEEP_RUNNING === "1" }).catch(() => undefined);

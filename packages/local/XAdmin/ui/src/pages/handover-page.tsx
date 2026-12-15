@@ -4,7 +4,8 @@
 // with no further press (lib/handover-finish.ts: the node writes and signs it, the page pushes what it is given).
 // Then one thing is said and one button offered. If the admin's consent is no longer good, or anything was refused,
 // the page says so in plain words with ONE button, "Hand over", which takes the passkey again and finishes with
-// the keys already here; they are kept in this page's memory and nowhere else. Nothing here is a setting.
+// the keys already here. The tab keeps the block that came back (public keys and their proofs) until the hand-over
+// is done, so that a tab loaded again is on this page with the same keys. Nothing here is a setting.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleAlert, CircleCheck, KeyRound, Loader2 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
@@ -22,7 +23,7 @@ import { handoverWords } from "../lib/boot-end";
 import { shortId } from "../lib/handover-block";
 import { adminFetch } from "../lib/admin-fetch";
 import { type Finished, beginAgain, completeHandover } from "../lib/handover-finish";
-import { type Returned, homeAs, mayFinish, returned } from "../lib/handover-return";
+import { type Returned, forgetKeys, homeAs, mayFinish, returned } from "../lib/handover-return";
 import { pushToBlock } from "../lib/push-to-block";
 import { vaultAdmin } from "../lib/vault-admin";
 import { SetupWrapper } from "./setup-wrapper";
@@ -88,6 +89,8 @@ export const HandoverPage = () => {
     const settle = useCallback(
         async (finished: Finished) => {
             if (finished.is === "done") {
+                // (The keys that came back are kept by the tab no longer.)
+                forgetKeys(window.sessionStorage);
                 await client.invalidateQueries({ queryKey: producerStandingKey });
                 return setPhase("done");
             }

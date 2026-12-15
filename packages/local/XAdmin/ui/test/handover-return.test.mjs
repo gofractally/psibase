@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { createECDH, generateKeyPairSync } from "node:crypto";
 import test from "node:test";
 
-import { NOT_ASKED_HERE, REQUEST_LASTS_MS, forgetRequest, homeAs, mayFinish, requestKeys, takeReturn } from "../src/lib/handover-return.ts";
+import { NOT_ASKED_HERE, REQUEST_LASTS_MS, forgetKeys, forgetRequest, homeAs, keysTakenBefore, mayFinish, requestKeys, takeReturn, takeReturnOnLoad } from "../src/lib/handover-return.ts";
 
 const der = (curve) => generateKeyPairSync("ec", { namedCurve: curve }).publicKey.export({ type: "spki", format: "der" });
 const hex = (bytes) => Buffer.from(bytes).toString("hex");
@@ -28,6 +28,7 @@ const tab = () => {
 };
 let n = 0;
 const random = (bytes) => bytes.fill(++n);
+const takeReturnOnLoadOf = (store, hash, now, replaced) => takeReturnOnLoad({ store, now, location: { hash, pathname: "/", search: "" }, history: { replaceState: (...args) => replaced.push(args) } });
 const ask = (store, account = "prod", now = 1_000_000) =>
     new URL(requestKeys({ store, random, now, account, signIn: "https://supervisor.net.example:8090", own: "https://x-admin.net.example:8090" }));
 const back = (keys, state) => `#${new URLSearchParams({ keys, state })}`;
@@ -82,7 +83,7 @@ test("a return is taken once: the same link a second time is refused", () => {
     const fragment = back(blockFor("prod"), state);
     assert.equal(takeReturn({ store, now: 1_000_500, fragment }).is, "keys");
     assert.deepEqual(takeReturn({ store, now: 1_000_600, fragment }), { is: "refused", words: NOT_ASKED_HERE });
-    assert.equal(store.held.size, 0, "the request is still kept");
+    assert.equal(store.held.has("x-admin.handover-request"), false, "the request is still kept");
 });
 
 // FAULT: keys for another account than the one this page asked for, handed to the producer's account.
@@ -197,6 +198,53 @@ test("the tab keeps the account, the value and when the request runs out, and no
     assert.deepEqual(got.block.proof, PROOF);
     forgetRequest(other);
     assert.equal(other.held.size, 0);
+});
+
+// THE TAB LOADED AGAIN BEFORE THE HAND-OVER WENT THROUGH (a reload; a push that failed and a tab restored): it is on
+// the hand-over's page with the keys that came back, where one press finishes it.
+// FAULTS: the person back among the settings, to begin again from "Take" and make the keys again; keys kept for
+// good, or shown again at another place of the page, or after the hand-over is done; anything of a touch kept.
+test("the keys that came back are kept by the tab until the hand-over is done: a load at the hand-over's page gives them again, for ten minutes", () => {
+    const store = tab();
+    const state = ask(store, "prod", 1_000_000).searchParams.get("state");
+    const taken = takeReturn({ store, now: 1_000_500, fragment: back(blockFor("prod"), state) });
+    assert.equal(taken.is, "keys");
+    assert.deepEqual(JSON.parse(store.held.get("x-admin.handover-returned")), { account: "prod", state, text: blockFor("prod"), expires: 1_000_500 + REQUEST_LASTS_MS });
+    const again = keysTakenBefore({ store, now: 1_000_900, fragment: "#/handover" });
+    assert.deepEqual([again.is, again.text, again.state, again.block.proof], ["keys", blockFor("prod"), state, PROOF]);
+    // (And again: a load does not use them up.)
+    assert.equal(keysTakenBefore({ store, now: 1_001_000, fragment: "#/handover" }).is, "keys");
+    // At any other place of the page: nothing.
+    for (const fragment of ["", "#/dashboard", "#/configuration", "#/handover?x=1"]) assert.deepEqual(keysTakenBefore({ store, now: 1_000_900, fragment }), { is: "nothing" });
+    // As the page is loaded: the same, and the address is left alone.
+    const replaced = [];
+    const loaded = takeReturnOnLoadOf(store, "#/handover", 1_000_900, replaced);
+    assert.equal(loaded.is, "keys");
+    assert.deepEqual(replaced, []);
+    // Ten minutes after they came back: nothing, and they are kept no longer.
+    assert.equal(keysTakenBefore({ store, now: 1_000_500 + REQUEST_LASTS_MS, fragment: "#/handover" }).is, "keys");
+    assert.deepEqual(keysTakenBefore({ store, now: 1_000_500 + REQUEST_LASTS_MS + 1, fragment: "#/handover" }), { is: "nothing" });
+    assert.equal(store.held.has("x-admin.handover-returned"), false);
+    // Done: forgotten.
+    const done = tab();
+    const state2 = ask(done).searchParams.get("state");
+    takeReturn({ store: done, now: 1_000_500, fragment: back(blockFor("prod"), state2) });
+    forgetKeys(done);
+    assert.deepEqual(keysTakenBefore({ store: done, now: 1_000_600, fragment: "#/handover" }), { is: "nothing" });
+    assert.equal(done.held.size, 0);
+    // A new request: the keys of the one before are not finished any more.
+    const next = tab();
+    takeReturn({ store: next, now: 1_000_500, fragment: back(blockFor("prod"), ask(next).searchParams.get("state")) });
+    ask(next);
+    assert.deepEqual(keysTakenBefore({ store: next, now: 1_000_600, fragment: "#/handover" }), { is: "nothing" });
+    // A refused return keeps nothing; and what is kept that is not the block is thrown away.
+    const refusedTab = tab();
+    takeReturn({ store: refusedTab, now: 1_000_500, fragment: back(blockFor("mallory"), ask(refusedTab).searchParams.get("state")) });
+    assert.equal(refusedTab.held.has("x-admin.handover-returned"), false);
+    const forged = tab();
+    forged.setItem("x-admin.handover-returned", JSON.stringify({ account: "prod", state: "A".repeat(43), text: JSON.stringify({ account: "prod" }), expires: 1_000_500 + REQUEST_LASTS_MS }));
+    assert.deepEqual(keysTakenBefore({ store: forged, now: 1_000_600, fragment: "#/handover" }), { is: "nothing" });
+    assert.equal(forged.held.size, 0);
 });
 
 // FAULT: the hand-over sent twice for one request (a page drawn twice; a retry racing the first).
