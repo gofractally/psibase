@@ -194,6 +194,7 @@ describe("the host calls `vault_xpub` and `vault_sign`", () => {
         const sign = { items: [{ kind: 0, key: KEY, digest: DIGEST }] };
         expect((await wallet("bob", () => ({ ok: false, code: "locked", message: "x" })).ask(OWN, "vault_sign", sign))?.value).toMatch(/^vault-locked: /);
         expect((await wallet("bob", () => ({ ok: false, code: "not-here", detail: { partition: true } })).ask(OWN, "vault_xpub", { key: KEY }))?.value).toMatch(/^vault-apart: /);
+        expect((await wallet("bob", () => ({ ok: false, code: "no-secret", detail: { partition: true } })).ask(OWN, "vault_xpub", { key: KEY }))?.value).toBe("vault-apart: your keys are not set up on this page yet: sign out and sign in again to finish setting them up");
         expect((await wallet("bob", () => ({ ok: false, code: "invalid-input", message: "the vault's own words" })).ask(OWN, "vault_sign", sign))?.value).toBe("host: the vault refused the request");
         const nobody = wallet("");
         expect((await nobody.ask(OWN, "vault_sign", sign))?.value).toMatch(/^not-signed-in: /);

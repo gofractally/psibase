@@ -2,19 +2,25 @@
 // (host/sign-out.ts; gofractally/psibase#2390).
 import { describe, expect, it } from "vitest";
 
-import { leftIn, signOutOf } from "./sign-out";
+import { leftIn, signOutOf, vaultLeft } from "./sign-out";
 
 const NET = "https://tokens.net.test";
 const MINE = "https://supervisor.net.test";
 
-const doors = (record: string | null, logout: (origin: string) => Promise<void> = async () => undefined) => {
-    const done = { logout: [] as string[], written: [] as string[], noted: [] as string[] };
+const doors = (record: string | null, logout: (origin: string) => Promise<void> = async () => undefined, left: (app: string) => Promise<void> = async () => undefined) => {
+    const done = { logout: [] as string[], left: [] as string[], order: [] as string[], written: [] as string[], noted: [] as string[] };
     return {
         done,
         doors: {
             logout: async (origin: string) => {
                 done.logout.push(origin);
+                done.order.push("logout");
                 await logout(origin);
+            },
+            left: async (app: string) => {
+                done.left.push(app);
+                done.order.push("left");
+                await left(app);
             },
             record: () => record,
             write: (r: string) => void done.written.push(r),
@@ -55,6 +61,34 @@ describe("the frame's sign-out", () => {
         expect(await signOutOf(NET, d, MINE)).toBe(false);
         expect(done.written).toEqual([]);
         expect(done.noted).toEqual([]);
+    });
+
+    it("THE VAULT'S FRAME IS TOLD THE APP WAS LEFT, after the key store's part and before anything is recorded; where it does not say it was done, the sign-out is not done", async () => {
+        const { done, doors: d } = doors("{}");
+        expect(await signOutOf(NET, d, MINE)).toBe(true);
+        expect(done.left).toEqual(["tokens"]);
+        expect(done.order).toEqual(["logout", "left"]);
+        const failing = doors("{}", undefined, async () => {
+            throw new Error("no");
+        });
+        expect(await signOutOf(NET, failing.doors, MINE)).toBe(false);
+        expect(failing.done.written).toEqual([]);
+        expect(failing.done.noted).toEqual([]);
+        // And not told at all where the key store's part failed.
+        const refused = doors("{}", async () => {
+            throw new Error("no");
+        });
+        expect(await signOutOf(NET, refused.doors, MINE)).toBe(false);
+        expect(refused.done.left).toEqual([]);
+    });
+    it("the vault is asked `ks/left` for the app, and only its own word that it was done counts", async () => {
+        const asked: unknown[] = [];
+        await vaultLeft("home", async (request) => (asked.push(request), { ok: true, value: { dropped: 1 } }));
+        await vaultLeft("home", async () => ({ ok: true, value: { dropped: 0 } }));
+        expect(asked).toEqual([{ op: "ks/left", app: "home" }]);
+        await expect(vaultLeft("home", async () => ({ ok: false }))).rejects.toThrow();
+        await expect(vaultLeft("home", async () => ({ ok: true, value: {} }))).rejects.toThrow();
+        await expect(vaultLeft("home", async () => ({ ok: true }))).rejects.toThrow();
     });
 
     it("nothing for an origin that is no app's", async () => {

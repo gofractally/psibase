@@ -173,6 +173,8 @@ describe("the host calls `app_decap` and `app_sign`", () => {
         expect(await refusal({ ok: false, code: "locked", message: "THE VAULT'S OWN TEXT" })).toBe("vault-locked: your vault is locked on this device: open it with your passkey");
         expect(await refusal({ ok: false, code: "not-here", message: "x", detail: { account: "bob", partition: true } })).toMatch(/^vault-apart: this browser keeps your vault apart from this page/);
         expect(await refusal({ ok: false, code: "not-here" })).toMatch(/^vault-locked: your vault is not on this device/);
+        // (The dock's grant from before it carried what the keys are made from: the one thing that mends it is said.)
+        expect(await refusal({ ok: false, code: "no-secret", message: "x", detail: { account: "bob", partition: true } })).toBe("vault-apart: your keys are not set up on this page yet: sign out and sign in again to finish setting them up");
         expect(await refusal({ ok: false, code: "expected-public-key-mismatch" })).toMatch(/^other-passkey: this device's passkey is not the one/);
         expect(await refusal({ ok: false, code: "invalid-input", detail: { reason: "invalid-key" } })).toMatch(/^host: an item's one-time key is not a point of the curve/);
         expect(await refusal({ ok: false, code: "invalid-input" })).toBe("host: the vault refused the request as malformed");

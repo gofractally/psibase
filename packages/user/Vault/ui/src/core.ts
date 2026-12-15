@@ -52,6 +52,8 @@ export class VaultError extends Error {
             | "expected-public-key-mismatch"
             /** This place holds one app's keys, and another service's were asked for; or the vault's own storage is needed and this is not it. */
             | "not-here"
+            /** Under the dock's pages, the dock's grant is there and carries no vault secret (it was placed before one was carried, or from a vault P was not in): entering the dock again places one that does. */
+            | "no-secret"
             /** The account has published no key roots: there is no key of it, and nothing stands in for one. */
             | "no-roots",
         message: string,
