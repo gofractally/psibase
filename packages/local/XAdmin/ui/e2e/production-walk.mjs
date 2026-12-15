@@ -310,7 +310,7 @@ const pageGet = (target) => W.page.evaluate(async (t) => {
  * minutes (the node keeps only a few per session), and forgotten when the
  * node stops.
  */
-const adminToken = async (kind) => {
+export const adminToken = async (kind) => {
     W.tokens ??= {};
     const held = W.tokens[kind];
     if (held && Date.now() - held.since < 180000) return held.value;
@@ -1389,6 +1389,8 @@ export const partOne = async (options = {}) => {
             // (The fault: an account handed to keys that cannot act as it.)
             const file = path.join(chainDir, "walk-person-active.pem");
             fs.writeFileSync(file, person.active.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+            // (And the owner key, for a walk that goes on from here as the person: production-upgrade.mjs.)
+            fs.writeFileSync(path.join(chainDir, "walk-person-owner.pem"), person.owner.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
             const before = touches();
             const out = execFileSync(
                 W.tools.psibase,
