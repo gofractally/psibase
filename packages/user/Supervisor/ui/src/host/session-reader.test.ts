@@ -192,10 +192,20 @@ describe("the session reader fails closed", () => {
         expect(await why(readSession(app, chain, env))).toMatch(pattern);
         return trace;
     };
-    it("a WebKit browser, always (the key is in a cookie there): nothing is touched", async () => {
+    it("a WebKit browser with no key cookie (the key is in a cookie there): IndexedDB is not touched", async () => {
         expect(await fails({ local: (await made()).local, clientKey: KEY, userAgent: SAFARI }, /not in IndexedDB/)).toEqual([]);
         // Also with nothing stored: not "nobody", but no answer.
         expect(await fails({ local: {}, clientKey: undefined, noDatabase: true, userAgent: SAFARI }, /not in IndexedDB/)).toEqual([]);
+        expect(await fails({ local: {}, clientKey: undefined, noDatabase: true, userAgent: SAFARI, cookie: "" }, /not in this browser's cookie/)).toEqual([
+            "lock hostdb-client-key shared",
+            "cookie.read",
+        ]);
+    });
+    it("a WebKit browser with the key in its cookie answers who is signed in, and IndexedDB is not touched", async () => {
+        const { env, trace } = stores({ local: (await made()).local, clientKey: undefined, noDatabase: true, userAgent: SAFARI, cookie: `x=1; __Host-HOSTDB-KEY=${KEY}` });
+        expect(await readSession("tokens", CHAIN, env)).toMatchObject({ ok: true, session: { user: "alice", accounts: ["alice", "bob"] } });
+        expect(trace.filter((t) => t.startsWith("idb."))).toEqual([]);
+        expect(trace.slice(0, 2)).toEqual(["lock hostdb-client-key shared", "cookie.read"]);
     });
     it("no lock manager", async () => {
         expect(await fails({ local: (await made()).local, clientKey: KEY, locks: false }, /no lock manager/)).toEqual([]);

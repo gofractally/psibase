@@ -26,8 +26,8 @@
 //   a device the legacy path never ran on          the same: nobody and no accounts. The legacy path would
 //     (no key store, or none with a key): it         answer from an empty store; this file finds no key and
 //     makes a key and finds no record                MAKES NONE.
-//   WebKit                                         no answer, always: the client key is in a cookie there
-//                                                    (token-reader.ts)
+//   WebKit                                         the client key is read from its cookie (token-reader.ts);
+//                                                    no cookie, or no document: no answer, never "nobody"
 // No token is read here and none is returned.
 //
 // THE TABLE ABOVE IS THIS LINE'S: the records are items of this browser's

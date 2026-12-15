@@ -106,9 +106,13 @@ describe("the direct reader fails closed", () => {
         const trace = await fails({ local, clientKey: KEY, locks: false }, /no lock manager/);
         expect(trace).toEqual([]);
     });
-    it("a WebKit browser (the key is in a cookie there)", async () => {
+    it("a WebKit browser with no document or no key cookie (the key is in a cookie there, never IndexedDB)", async () => {
         const { local } = await made();
         expect(await fails({ local, clientKey: KEY, userAgent: SAFARI }, /not in IndexedDB/)).toEqual([]);
+        const trace = await fails({ local, clientKey: KEY, userAgent: SAFARI, cookie: "a=1; __Host-OTHER=2" }, /not in this browser's cookie/);
+        expect(trace).toEqual(["lock hostdb-client-key shared", "cookie.read"]);
+        // The same name twice is not a key.
+        await fails({ local, clientKey: KEY, userAgent: SAFARI, cookie: `__Host-HOSTDB-KEY=${KEY}; __Host-HOSTDB-KEY=${KEY}` }, /not in this browser's cookie/);
     });
     it("a key store of another version", async () => {
         const { local } = await made();

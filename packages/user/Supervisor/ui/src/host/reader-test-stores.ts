@@ -24,6 +24,8 @@ export const stores = (options: {
     store?: string;
     userAgent?: string;
     locks?: boolean;
+    /** The document's cookie text (WebKit keeps the client key there); absent, there is no document. */
+    cookie?: string;
 }) => {
     const trace: Trace = [];
     const local = new Proxy(
@@ -93,7 +95,15 @@ export const stores = (options: {
                       return run();
                   },
               };
-    const env: ReaderEnv = { local, idb: idb as unknown as IDBFactory, locks, subtle, userAgent: options.userAgent ?? CHROME };
+    const cookie = options.cookie;
+    const env: ReaderEnv = {
+        local,
+        idb: idb as unknown as IDBFactory,
+        locks,
+        subtle,
+        userAgent: options.userAgent ?? CHROME,
+        ...(cookie === undefined ? {} : { cookie: () => (trace.push("cookie.read"), cookie) }),
+    };
     return { env, trace };
 };
 
