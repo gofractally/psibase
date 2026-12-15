@@ -315,6 +315,7 @@ export const SignupSettingsContent = ({
                     <Input
                         id="signup-inviter"
                         data-testid="signup-inviter"
+                        autoComplete="off"
                         value={draft.inviter}
                         onChange={(e) => set({ inviter: e.target.value })}
                     />

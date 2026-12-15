@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { createECDH, generateKeyPairSync } from "node:crypto";
 import test from "node:test";
 
-import { NOT_ASKED_HERE, REQUEST_LASTS_MS, forgetHandover, forgetKeys, forgetOld, forgetRequest, homeAs, keysTakenBefore, mayFinish, requestKeys, signOutForgetting, takeReturn, takeReturnOnLoad } from "../src/lib/handover-return.ts";
+import { NOT_ASKED_HERE, REQUEST_LASTS_MS, SAME_KEY_TWICE, forgetHandover, forgetKeys, forgetOld, forgetRequest, homeAs, keysTakenBefore, mayFinish, requestKeys, signOutForgetting, takeReturn, takeReturnOnLoad } from "../src/lib/handover-return.ts";
 
 const der = (curve) => generateKeyPairSync("ec", { namedCurve: curve }).publicKey.export({ type: "spki", format: "der" });
 const hex = (bytes) => Buffer.from(bytes).toString("hex");
@@ -159,7 +159,6 @@ test("the keys of a return are read strictly: exactly the block, two first keys 
         "a proof one byte short": block({ proof: { ...PROOF, owner: PROOF.owner.slice(2) } }),
         "a proof one byte long": block({ proof: { ...PROOF, active: PROOF.active + "00" } }),
         "a proof in capitals": block({ proof: { ...PROOF, owner: PROOF.owner.toUpperCase() } }),
-        "one key twice": block({ active: { key: hex(OWNER), seq: "0" } }),
         "a member nobody asked for": block({ also: 1 }),
         "a key with a member nobody asked for": block({ owner: { key: hex(OWNER), seq: "0", note: "x" } }),
         "a key that is not DER": block({ owner: { key: hex(OWNER).slice(0, -2), seq: "0" } }),
@@ -177,6 +176,16 @@ test("the keys of a return are read strictly: exactly the block, two first keys 
         // (Used up: the true block after it is refused too.)
         assert.equal(takeReturn({ store, now: 1_000_600, fragment: back(blockFor("prod"), state) }).is, "refused", what);
     }
+    // ONE KEY GIVEN TWICE, in answer to this tab's own request: refused, used up, and told what happened.
+    // (The fault: "This link did not come from a request made on this page", which is not true of it.)
+    const twice = block({ active: { key: hex(OWNER), seq: "0" } });
+    const store = tab();
+    const state = ask(store).searchParams.get("state");
+    assert.equal(SAME_KEY_TWICE, "The passkey returned the same key twice, so nothing was handed over.");
+    assert.deepEqual(takeReturn({ store, now: 1_000_500, fragment: back(twice, state) }), { is: "refused", words: SAME_KEY_TWICE });
+    assert.equal(takeReturn({ store, now: 1_000_600, fragment: back(blockFor("prod"), state) }).is, "refused");
+    // (The same block on a link this tab did not ask for is told nothing of what it carries.)
+    assert.deepEqual(takeReturn({ store: tab(), now: 1_000_500, fragment: back(twice, "A".repeat(43)) }), { is: "refused", words: NOT_ASKED_HERE });
 });
 
 // WHAT THE TAB KEEPS OF A REQUEST: the account, the value and when it runs out. The admin's touch is given to the

@@ -174,8 +174,23 @@ namespace SystemService
       //
       // The page runs with the app origin's authority, so it is the node's
       // bytes only: one script, served here; nothing inline, nothing of the
-      // app's; nothing kept in the app origin's storage. Its content policy
-      // is set here and is not the app's or the site's.
+      // app's. Its content policy is set here and is not the app's or the
+      // site's.
+      //
+      // ONE THING IS KEPT IN THE APP ORIGIN'S STORAGE: the fragment the
+      // visitor's address came with, when it is not this page's own carrier
+      // (an app's link such as `/c/<slug>/join#<secret>`). The page is left
+      // for the sign-in page and loaded again on the way back, and a
+      // fragment does not travel with either step; so it is put in this
+      // tab's sessionStorage on this origin, under one key, with the path
+      // it came with and for ten minutes, and put back on that same path
+      // when the page goes on to it. It is the app's own value: the app's
+      // script would have read it from the address had the visitor been
+      // signed in, and can read this origin's storage in any case. It is
+      // never put in a query, sent to the sign-in page, the vault or the
+      // node, or written to a log. NOT CARRIED: a new person who goes on
+      // from here to sign up (`signup=1`) arrives in Home, not back here;
+      // what was kept for them is never used and expires.
 
       // A path on this host and nowhere else.
       bool isLocalPath(std::string_view path)
@@ -323,9 +338,48 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
   const signIn = scheme + "supervisor." + d.root + "/sign-in.html";
   const returning = d.returning === "1";
   // The fragment is read once and removed before anything else runs.
-  const fragment = new URLSearchParams(location.hash.slice(1));
+  const arrivedWith = location.hash.slice(1);
+  const fragment = new URLSearchParams(arrivedWith);
   history.replaceState(null, "", location.pathname + location.search);
   const grant = fragment.get("grant");
+
+  // AN APP'S OWN FRAGMENT (its link was `<path>#<something>`) is kept for
+  // the way back: see the node's note above this script. This page's own
+  // carrier is `grant=<sealed>` and nothing else, on the returning page;
+  // a fragment of exactly that shape is never the app's. Kept: in this
+  // tab's storage on this origin, with the path it came with, for ten
+  // minutes, at most 4096 characters. It goes nowhere else.
+  const KEPT = "psibase.enter.fragment";
+  const KEPT_MS = 10 * 60 * 1000;
+  const KEPT_MAX = 4096;
+  const OWN = /^grant=[A-Za-z0-9._-]{1,16384}$/;
+  if (!returning && arrivedWith && !OWN.test(arrivedWith) && arrivedWith.length <= KEPT_MAX) {
+    try {
+      sessionStorage.setItem(KEPT, JSON.stringify({ path: d.path, fragment: arrivedWith, until: Date.now() + KEPT_MS }));
+    } catch {
+      // (A browser that refuses the storage: the visitor signs in, without it.)
+    }
+  }
+  // What goes after `d.path` when the visitor goes on to it: "#" and the
+  // kept fragment, or nothing. Taken ONCE, and the record is removed
+  // whatever it says: one for another path, an old one, or a path that
+  // has a fragment of its own puts nothing on the address.
+  let taken;
+  const kept = () => {
+    if (taken !== undefined) return taken;
+    taken = "";
+    try {
+      const text = sessionStorage.getItem(KEPT);
+      if (text === null) return taken;
+      sessionStorage.removeItem(KEPT);
+      const was = JSON.parse(text);
+      if (was && was.path === d.path && typeof was.fragment === "string" && was.fragment.length <= KEPT_MAX && !OWN.test(was.fragment) &&
+          typeof was.until === "number" && Date.now() <= was.until && !d.path.includes("#")) taken = "#" + was.fragment;
+    } catch {
+      // (No storage, or a record that is not one: nothing is put back.)
+    }
+    return taken;
+  };
 
   const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
   // A hidden frame of another origin of this network, and when it has loaded.
@@ -387,9 +441,10 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
   const stop = () => {
     clearTimeout(slow);
     status.textContent = "You are signed in, but this browser did not get your key for this app, so nothing can be sent from it yet.";
-    document.getElementById("again").href = "/common/enter?path=" + encodeURIComponent(d.path);
+    // (An app's fragment goes with both: once more round, it is kept anew.)
+    document.getElementById("again").href = "/common/enter?path=" + encodeURIComponent(d.path) + kept();
     // The path was checked by the node before it was put in this page.
-    document.getElementById("on").href = d.path;
+    document.getElementById("on").href = d.path + kept();
     document.getElementById("ways").hidden = false;
   };
 
@@ -404,13 +459,13 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
   // slow to come replaces this one when it comes, whatever is shown.
   const LANDED_MS = 4000;
   const enterApp = () => {
-    location.replace(d.path);
+    location.replace(d.path + kept());
     setTimeout(() => {
       clearTimeout(slow);
       status.textContent = "You are signed in. What you asked for did not open as a page: if it is a file, your browser has downloaded it.";
       const again = document.getElementById("again");
       again.textContent = "Ask for it again";
-      again.href = d.path;
+      again.href = d.path + kept();
       const on = document.getElementById("on");
       on.textContent = "Go to this app\u2019s front page";
       on.href = "/";

@@ -4,7 +4,7 @@ import { PackageInfo } from "@/types";
 
 import { queryClient } from "@shared/lib/query-client";
 
-import { SIGNUP_ACCOUNT, canBeMade, openingFor } from "./boot-opening";
+import { type Choices, SIGNUP_ACCOUNT, canBeMade, openingFor, settingForBoot } from "./boot-opening";
 import { signupAccountOfBoot, signupAccountRefusal } from "./chain-packages";
 import { type BootPlan, type BootSender } from "./boot-run";
 import { within } from "./boot-state";
@@ -20,6 +20,8 @@ type BootChainParams = {
     blockSigningPubKey: CryptoKey | undefined;
     txSigningPubKeyPem: string | undefined;
     compression: number;
+    /** The sign-up choices of Create's summary (src/lib/boot-opening.ts); left out, the amounts the page has always given. */
+    choices?: Choices;
 };
 
 const words = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -45,6 +47,7 @@ export const prepareBoot = async ({
     blockSigningPubKey,
     txSigningPubKeyPem,
     compression,
+    choices,
 }: BootChainParams): Promise<BootPlan> => {
     // Before anything is set, fetched or built (src/lib/chain-packages.ts).
     refuseNodeServices(packages);
@@ -107,13 +110,16 @@ export const prepareBoot = async ({
         "asking which account signs people up",
         (async () => {
             // (The setting's first value, `signup`, is an account every chain has: a name of this node's own instead.)
+            // (And the gift to each new person, as chosen on the summary: the node's own setting, kept before the
+            // chain exists, so that the first invitation already gives it.)
             const config = await signup.config();
-            if (!canBeMade(config.inviter)) await signup.save({ ...config, inviter: SIGNUP_ACCOUNT });
+            const setting = settingForBoot(config, choices?.gift);
+            if (setting) await signup.save(setting);
             const info = await signup.inviter();
             return { account: info.account, key: info.key };
         })(),
     ).catch(() => undefined);
-    const { opening, why } = openingFor(packages.map((pack) => pack.name), inviter);
+    const { opening, why } = openingFor(packages.map((pack) => pack.name), inviter, choices);
     if (!opening) console.warn(`The boot does not open sign-up by itself: ${why}.`);
 
     try {

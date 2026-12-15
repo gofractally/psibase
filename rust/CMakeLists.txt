@@ -73,6 +73,20 @@ add_test(
 )
 set_tests_properties(client-state-audit client-state-audit-unit PROPERTIES TIMEOUT 300)
 
+# The entering page's script (`/common/enter.js`, a string in
+# packages/user/CommonApi/src/CommonApi.cpp), run as it is served in a
+# stand-in for the browser: an app's own fragment survives the round by the
+# sign-in page. No build is needed. (Named as the landing set's tests are,
+# so that it runs with them.)
+find_program(ENTER_PAGE_TEST_NODE node)
+if(ENTER_PAGE_TEST_NODE)
+    add_test(
+        NAME t-CommonApi-enter-page-test
+        COMMAND ${ENTER_PAGE_TEST_NODE} --test ${CMAKE_SOURCE_DIR}/packages/user/CommonApi/test/enter-page.test.mjs
+    )
+    set_tests_properties(t-CommonApi-enter-page-test PROPERTIES TIMEOUT 300)
+endif()
+
 # The tests of tools/schema-docs (the documents of every service's existing
 # interface, from its declared schemas: tools/schema-docs/README.md), on a
 # made-up package: no build is needed.

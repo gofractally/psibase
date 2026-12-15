@@ -29,6 +29,8 @@ export const BlockProducerForm = ({ form, next }: Props) => (
                         <FormControl>
                             <Input
                                 placeholder="Block producer name"
+                                // (A name being made, not a sign-in: a browser's saved passwords are not offered.)
+                                autoComplete="off"
                                 {...field}
                             />
                         </FormControl>
