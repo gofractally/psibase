@@ -1,7 +1,7 @@
 // The mark "signed out of the dock" on ONE account of this browser's record (device.ts), and how it is cleared.
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { loadDevice, markSignedOut, withSignedOut } from "./device";
+import { loadDevice, markSignedOut, signedOutHere, withSignedOut } from "./device";
 
 const KEY = "psibase.accounts.v1";
 const keep = (record: unknown) => window.localStorage.setItem(KEY, JSON.stringify(record));
@@ -37,6 +37,15 @@ describe("the mark of an account that signed out of the dock", () => {
         (expected.accounts[1] as Record<string, unknown>).signedOut = true;
         expect(kept()).toEqual(expected);
         expect("signedOut" in kept().accounts[0]).toBe(false);
+    });
+
+    it("IS WHAT THE FRAME ASKS BEFORE IT TAKES ANYTHING UP (`signedOutHere`): true for that account only, false again after a log-in, false for a name not listed", () => {
+        keep(two());
+        expect([signedOutHere("alice1"), signedOutHere("bobby2")]).toEqual([false, false]);
+        markSignedOut("alice1", true);
+        expect([signedOutHere("alice1"), signedOutHere("bobby2"), signedOutHere("carol3")]).toEqual([true, false, false]);
+        markSignedOut("alice1", false);
+        expect(signedOutHere("alice1")).toBe(false);
     });
 
     it("is not `held === false`: an account that signed out keeps what the record says of its key", () => {

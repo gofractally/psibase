@@ -185,6 +185,9 @@ export const markSignedOut = (name: string, out: boolean) => {
     saveDevice(withSignedOut(device, name, out));
 };
 
+/** Whether this browser's record marks `name` as signed out of the dock: its passkey is the way back. False where it is not listed. */
+export const signedOutHere = (name: string): boolean => loadDevice().accounts.some((a) => a.name === name && a.signedOut === true);
+
 /** Notes which passkey opened `name` here. Nothing if the account is not on this browser. */
 export const noteCredential = (name: string, credentialId: string) => {
     const device = loadDevice();

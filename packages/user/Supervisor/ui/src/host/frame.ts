@@ -53,7 +53,7 @@ import { siblingUrl } from "@psibase/common-lib/rpc";
 
 import { noteAsked } from "../asked-list";
 import { loadGuestSession } from "../guest-session";
-import { accountFor } from "../sign-in/device";
+import { accountFor, signedOutHere } from "../sign-in/device";
 import type { ConsentStores, HostTransaction } from "./consent";
 import { enteredAs, takeUpFor } from "./entered-as";
 import { failure } from "./failure";
@@ -474,7 +474,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
      */
     const seeds = new Map<string, Promise<void>>();
     /** `legacy.seed`, told whether the key store's record is behind the sign-in pages' for the origin's app (./entered-as.ts `takeUpFor`). */
-    const takeUp = (origin: string, again: boolean): Promise<void> => takeUpFor(legacy.seed, origin, again, serviceFromOrigin(origin), accountFor, sessionOf);
+    const takeUp = (origin: string, again: boolean): Promise<void> => takeUpFor(legacy.seed, origin, again, serviceFromOrigin(origin), accountFor, sessionOf, signedOutHere);
     const seeded = (origin: string): Promise<void> => {
         if (!legacy.seed) return Promise.resolve();
         let seed = seeds.get(origin);
