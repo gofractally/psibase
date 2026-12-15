@@ -164,7 +164,7 @@ namespace psibase::detail
 
    // The caller checks grammar and canonical re-encoding before publishing
    // the result. Invalid integers cannot force a scan beyond the name limit.
-   inline std::string_view decompressAccount(std::uint64_t base, char (&out)[maxAccountLength])
+   constexpr std::string_view decompressAccount(std::uint64_t base, char (&out)[maxAccountLength])
    {
       AccountInterval range;
       std::uint32_t   code     = static_cast<std::uint32_t>(base >> 31);

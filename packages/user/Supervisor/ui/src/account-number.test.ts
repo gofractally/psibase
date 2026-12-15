@@ -32,7 +32,21 @@ describe("AccountNumber", () => {
         }
         expect(accountNumber("alice+1")).toBe(0n);
         expect(accountNumber("#8000000000000000")).toBe(0n);
-        for (const bad of [-1n, 0n, 1n, 1n << 64n, accountNumber("accounts") | 256n]) expect(accountName(bad)).toBe("");
+        for (const bad of [-1n, 0n, 1n << 64n]) expect(accountName(bad)).toBe("");
+    });
+
+    it("writes a malformed ID in hex, which parses back, and refuses the hex of a spelled ID", () => {
+        const cases: [bigint, string][] = [
+            [1n, "#0000000000000000+1"],
+            [256n, "#0000000000000100"],
+            [0x09178f0000000107n, "#09178f0000000100+7"],
+            [(1n << 63n) - 1n, "#7fffffffffffff00+255"],
+        ];
+        for (const [id, text] of cases) {
+            expect(accountName(id)).toBe(text);
+            expect(accountNumberFromString(text)).toBe(id);
+        }
+        for (const text of ["#09178f0000000000", "#09178f0000000000+7", "#0b1f639e7d000000"]) expect(accountNumberFromString(text)).toBe(0n);
     });
 });
 

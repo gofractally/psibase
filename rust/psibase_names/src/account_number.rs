@@ -16,7 +16,7 @@ const fn digit(c: u8) -> u8 {
     }
 }
 
-const fn valid_base(bytes: &[u8], len: usize) -> bool {
+pub(crate) const fn valid_base(bytes: &[u8], len: usize) -> bool {
     if len == 0 || len > MAX_ACCOUNT_NAME_LENGTH as usize || bytes[len - 1] == b'-' {
         return false;
     }
@@ -106,11 +106,13 @@ const fn seahash(bytes: &[u8], len: usize) -> u64 {
     mix(state[0] ^ state[1] ^ state[2] ^ state[3] ^ len as u64)
 }
 
-// The diagnostic form spells the entire tagged primary (including the
-// low zero byte). The numbered suffix always remains outside the hex.
-const fn hash_literal(bytes: &[u8], len: usize) -> u64 {
+// The diagnostic form spells the entire primary (including the low zero
+// byte). The numbered suffix always remains outside the hex. An ID has one
+// text form: a primary that has a spelling is never written in hex, so the
+// literal of an arithmetic code that decodes is refused.
+const fn hash_literal(bytes: &[u8], len: usize) -> Option<u64> {
     if len != 17 {
-        return 0;
+        return None;
     }
     let mut i = 1;
     let mut value = 0u64;
@@ -118,16 +120,18 @@ const fn hash_literal(bytes: &[u8], len: usize) -> u64 {
         let d = match bytes[i] {
             b'0'..=b'9' => bytes[i] - b'0',
             b'a'..=b'f' => bytes[i] - b'a' + 10,
-            _ => return 0,
+            _ => return None,
         };
         value = (value << 4) | d as u64;
         i += 1;
     }
-    if value & (HASH_FLAG | 255) == HASH_FLAG {
-        value
-    } else {
-        0
+    if value & 255 != 0 {
+        return None;
     }
+    if value & HASH_FLAG == 0 && name_encoder::decode_bytes(value >> 8).is_some() {
+        return None;
+    }
+    Some(value)
 }
 
 /// Compute the 64-bit account ID from a canonical spelling or a tagged
@@ -159,34 +163,36 @@ pub const fn account_number_from_str(s: &str) -> u64 {
             i += 1;
         }
     }
-    let base = if bytes[0] == b'#' {
-        hash_literal(bytes, len)
-    } else if valid_base(bytes, len) {
-        match name_encoder::encode(bytes, len) {
-            Some(code) => code << 8,
-            None => HASH_FLAG | ((seahash(bytes, len) & PAYLOAD_MASK) << 8),
-        }
-    } else {
-        0
-    };
-    if base == 0 {
-        0
-    } else {
-        base | sub
+    if bytes[0] == b'#' {
+        // The null primary has no spelling: its subaccounts are written
+        // with the literal, and the literal alone stays the null account.
+        return match hash_literal(bytes, len) {
+            Some(base) => base | sub,
+            None => 0,
+        };
     }
+    if !valid_base(bytes, len) {
+        return 0;
+    }
+    let base = match name_encoder::encode(bytes, len) {
+        Some(code) => code << 8,
+        None => HASH_FLAG | ((seahash(bytes, len) & PAYLOAD_MASK) << 8),
+    };
+    base | sub
 }
 
 /// Render an ID without consulting the account table. Return its canonical
-/// spelling when reversible, the tagged hex form for hashed IDs, and the
-/// empty string for the null sentinel or a noncanonical arithmetic payload.
+/// spelling when reversible and the hex form otherwise: for hashed IDs and
+/// for an arithmetic payload that is no spelling's code. Only the null
+/// sentinel is the empty string, so every other ID has text that parses back.
 pub fn account_number_to_string(value: u64) -> String {
-    let base = value & !255;
-    let mut name = if base & HASH_FLAG != 0 {
-        format!("#{base:016x}")
-    } else if let Some(decoded) = name_encoder::decode(base >> 8) {
-        decoded
-    } else {
+    if value == 0 {
         return String::new();
+    }
+    let base = value & !255;
+    let mut name = match name_encoder::decode(base >> 8) {
+        Some(decoded) if base & HASH_FLAG == 0 => decoded,
+        _ => format!("#{base:016x}"),
     };
     let sub = value & 255;
     if sub != 0 {

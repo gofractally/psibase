@@ -24,6 +24,8 @@ The arithmetic encoder uses an inclusive 32-bit interval. It emits the final dec
 
 Without a database, the diagnostic form of a hashed ID is `#` and 16 lowercase hex digits of the primary ID, followed by the optional suffix. For example, `abcdefghijk+7` prints as `#a1be8b7143eea400+7`. This form round trips through the numeric parser. It is never a spelling for registration.
 
+A direct ID whose payload is no spelling's code has the same form: `#09178f0000000100` is `alice` with a nonzero padding bit, and `#0000000000000000+5` is subaccount 5 of the null account. So every ID but 0 has text, and that text parses back to it. The parser refuses the hex form of a direct ID that has a spelling, and `#0000000000000000` without a suffix: an ID has one context-free text form.
+
 ## Registration and lookup
 
 The Accounts service stores the full primary spelling in every account row. The 128-bit field packs 24 base-38 digits from left to right. Characters in `-0123456789abcdefghijklmnopqrstuvwxyz` map to 1 through 37. Unused trailing digits are zero. Subaccounts use their parent's spelling and their own low byte.

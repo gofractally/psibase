@@ -116,8 +116,13 @@ export function accountNumberFromString(text: string): bigint {
     if (text.length > MAX_ACCOUNT_NAME_LENGTH + 4) return 0n;
     const sep = text.indexOf("+");
     const base = sep === -1 ? text : text.slice(0, sep);
-    const id = /^#[89a-f][0-9a-f]{13}00$/.test(base) ? BigInt("0x" + base.slice(1)) : accountNumber(base);
-    if (!id || sep === -1) return id;
+    // An ID has one text form: the hex form of a primary that has a spelling
+    // is refused. The null primary has none, so its subaccounts are in hex.
+    const literal = /^#[0-9a-f]{14}00$/.test(base);
+    const id = literal ? BigInt("0x" + base.slice(1)) : accountNumber(base);
+    if (literal && !(id & tag) && decompress(id >> 8n)) return 0n;
+    if (sep === -1) return id;
+    if (!id && !literal) return 0n;
     const sub = text.slice(sep + 1);
     return /^[1-9][0-9]{0,2}$/.test(sub) && Number(sub) <= MAX_SUBACCOUNT ? id | BigInt(sub) : 0n;
 }
@@ -126,7 +131,9 @@ export function accountNumberFromString(text: string): bigint {
 export function accountName(id: bigint): string {
     if (id <= 0n || id >= 1n << 64n) return "";
     const base = id & ~255n;
-    const name = base & tag ? "#" + base.toString(16) : decompress(base >> 8n);
+    // A primary with a clear tag that is no spelling's code is written in hex
+    // too: only the null account is the empty string.
+    const name = (base & tag ? "" : decompress(base >> 8n)) || "#" + base.toString(16).padStart(16, "0");
     const sub = id & 255n;
-    return name && sub ? name + "+" + sub : name;
+    return sub ? name + "+" + sub : name;
 }

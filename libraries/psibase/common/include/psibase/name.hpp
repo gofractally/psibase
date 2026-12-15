@@ -69,9 +69,19 @@ namespace psibase
       struct ParsedAccount
       {
          std::string_view name;
-         std::uint64_t    hash = 0;
-         std::uint8_t     sub  = 0;
+         std::uint64_t    hash    = 0;
+         std::uint8_t     sub     = 0;
+         bool             literal = false;
       };
+
+      // Whether a primary with a clear hash flag is a spelling's code.
+      // Malformed streams and aliases with nonzero padding are not.
+      constexpr bool isAccountCode(std::uint64_t base)
+      {
+         char buf[maxAccountLength] = {};
+         auto name                  = decompressAccount(base, buf);
+         return isAccountName(name) && compressAccount(name) == base;
+      }
 
       constexpr ParsedAccount parseAccount(std::string_view s, std::string_view sep)
       {
@@ -99,8 +109,10 @@ namespace psibase
 
          if (s.starts_with('#'))
          {
-            // A literal represents the tagged primary number only. The low
-            // byte stays clear even when the caller supplies a suffix.
+            // A literal represents the primary number only. The low byte
+            // stays clear even when the caller supplies a suffix. An ID has
+            // one text form: the literal of a primary that has a spelling
+            // is refused, and so is the null account's without a suffix.
             if (s.size() != 17)
                return {};
             std::uint64_t value = 0;
@@ -111,9 +123,11 @@ namespace psibase
                   return {};
                value = (value << 4) | digit;
             }
-            if (!(value & accountHashFlag) || (value & 255))
+            if ((value & 255) || !(value | sub))
                return {};
-            return {s, value, sub};
+            if (!(value & accountHashFlag) && isAccountCode(value))
+               return {};
+            return {s, value, sub, true};
          }
 
          if (!isAccountName(s))
@@ -122,7 +136,8 @@ namespace psibase
       }
    }  // namespace detail
 
-   /// Validate an AccountNumber's text without running the arithmetic coder.
+   /// Validate an AccountNumber's text. Only the hex form of an ID with a
+   /// clear hash flag runs the arithmetic coder.
    constexpr bool isAccountNumberText(std::string_view text)
    {
       return text.empty() || !detail::parseAccount(text, detail::subaccountSeparator).name.empty();
@@ -134,7 +149,7 @@ namespace psibase
       const auto parsed = detail::parseAccount(name, sep);
       if (parsed.name.empty())
          return 0;
-      if (parsed.hash)
+      if (parsed.literal)
          return parsed.hash | parsed.sub;
       if (auto base = detail::compressAccount(parsed.name))
          return base | parsed.sub;
@@ -144,28 +159,29 @@ namespace psibase
    }
 
    /// Render an account number without a database. Only a registered
-   /// account's full row can supply the spelling behind a hash.
+   /// account's full row can supply the spelling behind a hash. A primary
+   /// with a clear hash flag that is no spelling's code is written in hex
+   /// too: only the null account is the empty string.
    inline std::string number_to_name(std::uint64_t    input,
                                      std::string_view sep = detail::subaccountSeparator)
    {
       const auto base = input & ~std::uint64_t{255};
-      if (!base)
+      if (!input)
          return {};
       std::string result;
-      if (base & detail::accountHashFlag)
-      {
-         result = '#';
-         for (int i = 60; i >= 0; i -= 4)
-            result += detail::accountHex[(base >> i) & 15];
-      }
-      else
+      if (!(base & detail::accountHashFlag))
       {
          char buf[detail::maxAccountLength];
          auto name = detail::decompressAccount(base, buf);
          // Reject malformed streams and aliases with nonzero padding.
-         if (!isAccountName(name) || detail::compressAccount(name) != base)
-            return {};
-         result = name;
+         if (isAccountName(name) && detail::compressAccount(name) == base)
+            result = name;
+      }
+      if (result.empty())
+      {
+         result = '#';
+         for (int i = 60; i >= 0; i -= 4)
+            result += detail::accountHex[(base >> i) & 15];
       }
       if (auto sub = input & 255)
       {

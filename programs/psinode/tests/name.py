@@ -22,8 +22,13 @@ def account_to_number(s):
     if sep and (not re.fullmatch("[1-9][0-9]{0,2}", suffix) or int(suffix) > 255):
         raise InvalidName(s)
     sub = int(suffix or "0")
-    if re.fullmatch("#[89a-f][0-9a-f]{13}00", base):
-        return int(base[1:], 16) | sub
+    if re.fullmatch("#[0-9a-f]{14}00", base):
+        # One text per ID: the hex form of a primary that has a spelling is
+        # refused, and so is the null account's without a suffix.
+        n = int(base[1:], 16)
+        if not n >> 63 and (_valid(decode(n >> 8)) or not n | sub):
+            raise InvalidName(s)
+        return n | sub
     if not _valid(base):
         raise InvalidName(s)
     payload = encode(base)
@@ -35,10 +40,9 @@ def account_to_number(s):
 def number_to_account(n):
     if not 0 <= n < 1 << 64:
         raise InvalidName(n)
-    if n >> 63:
+    if not n:
+        return ""
+    base = "" if n >> 63 else decode(n >> 8)
+    if not _valid(base):
         base = f"#{n & ~255:016x}"
-    else:
-        base = decode(n >> 8)
-        if not _valid(base):
-            return ""
     return base + (f"+{n & 255}" if n & 255 else "")
