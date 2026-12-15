@@ -122,7 +122,7 @@ class Documents(unittest.TestCase):
 
     def test_events_and_tables_are_the_schemas_and_what_it_does_not_declare_is_said(self):
         self.assertIn("#### `paid`", self.bank)
-        self.assertIn("Undeclared: the schema declares no UI event.", self.bank)
+        self.assertIn("Undeclared: the package carries no `ui-events.json` for this account and the schema declares no UI event.", self.bank)
         self.assertIn("### `Balances` (database `service`, table 0)", self.bank)
         self.assertIn("**Implementation detail, not a contract.**", self.bank)
         self.assertIn("The schema declares no table.", self.shop)
@@ -143,6 +143,41 @@ class Documents(unittest.TestCase):
         self.assertIn("balance(owner: String!): Amount", text)
         self.assertNotIn("not yet extracted", text)
         self.assertEqual(result.facts["queries"], 2)
+
+    def test_the_files_the_build_writes_into_the_package_are_preferred_and_the_document_says_its_source(self):
+        ui = {"service": "bank", "types": {"types": [{"name": "Amount", "type": record(cents=U32), "attributes": []}]},
+              "events": [{"bit": 0, "name": "Paid", "type": record(amount=named("Amount"))}, {"bit": 3, "name": "Closed", "type": record()}]}
+        packages = dict(BUILD)
+        packages["Bank"] = {**BUILD["Bank"], "service/bank/1.query.graphql": b"type Query {\n  fromPackage: Int\n}\n", "service/bank.ui-events.json": ui}
+        top = build(packages)
+        queries = os.path.join(top, "queries")
+        os.makedirs(queries)
+        with open(os.path.join(queries, "bank.graphql"), "w") as f:
+            f.write("type Query {\n  fromTester: Int\n  alsoFromTester: Int\n}\n")
+        result = generate(top, **{"--queries": queries})["bank"]
+        text = "\n".join(result.lines)
+        # (The fault: what was asked of a running service shown where the build's own declaration is in the package.)
+        self.assertIn("Source: `service/bank/1.query.graphql` in `Bank.psi`", text)
+        self.assertIn("fromPackage: Int", text)
+        self.assertNotIn("fromTester", text)
+        self.assertEqual(result.facts["queries"], 1)
+        # The UI events are the package's document, with their bits, and their types resolve in ITS types.
+        self.assertIn("Declared. Source: `service/bank.ui-events.json` in `Bank.psi`", text)
+        self.assertIn("#### `Paid` (bit 0)", text)
+        self.assertIn("#### `Closed` (bit 3)", text)
+        self.assertIn("{ cents: u32 }. Packed: fixed, 4 bytes.", text)
+        self.assertNotIn("Undeclared", text)
+        self.assertEqual(result.facts["events"]["ui"], 2)
+        # Without them: the tester's answer, said to be that.
+        fallback = "\n".join(generate(build(BUILD), **{"--queries": queries})["bank"].lines)
+        self.assertIn("under the tester", fallback)
+        self.assertIn("fromTester: Int", fallback)
+
+    def test_the_default_boot_is_every_network_package_by_name_and_no_other_set(self):
+        packages = dict(BUILD)
+        for name, scope in (("DevDefault", "network"), ("ProdDefault", "network"), ("XLocal", "local")):
+            packages[name] = {"meta.json": {"name": name, "scope": scope}}
+        self.assertEqual(docs.default_boot(docs.Build(build(packages))), ["DevDefault", "Bank", "Shop"])
 
     def test_the_root_fields_counted_are_those_of_the_type_the_schema_names_as_its_query_root(self):
         # (The fault: a schema whose root is not called `Query` read as "no query schema".)
