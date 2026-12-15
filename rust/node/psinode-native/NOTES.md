@@ -472,7 +472,7 @@ a block; the stack budget (`stack overflow`); traps (`wasm trap: wasm
 `unreachable` instruction executed`, a memory fault with its address);
 spans and pointers outside memory; and the 83 failing conformance cases.
 The two refusals with a text (status 500, no trace): an auth failure
-(`service 'transact' aborted with message: Authorization for davidc4pa ->
+(`service 'transact' aborted with message: Authorization for david1a ->
 tokens::credit failed`), which is also the error of this node's run, so it
 is equal; and
 

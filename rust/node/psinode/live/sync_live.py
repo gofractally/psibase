@@ -789,11 +789,8 @@ class Live(cc.Capture):
 
     def push_account(self, node, i, tag):
         # a free name: at least 4 characters and a digit
-        letters = ''
-        for _ in range(4):
-            letters = chr(ord('a') + i % 26) + letters
-            i //= 26
-        name = '%s1%s' % (tag, letters)   # 8 characters
+        # (short, so its number spells it: newAccount takes a number)
+        name = '%s%d' % (tag, i)
         return node.push_action('root', 'accounts', 'newAccount',
                                 {'name': name, 'authService': 'auth-any', 'mode': 2})
 
@@ -1341,7 +1338,7 @@ class Live(cc.Capture):
             # A transaction that never ends (plan T18, T23: setMaxCpuTime
             # in a producer): the node must answer and go on producing.
             self.loop_service(a)
-            self.raw_action(a, 'looperc4p', 'looperc4p', 'run', name='fails: an endless loop', fails=True)
+            self.raw_action(a, 'looper1', 'looper1', 'run', name='fails: an endless loop', fails=True)
             self.step('blocks after the endless loop', lambda: self.wait_blocks(a, 3, timeout=30))
         self.step('producer a changes its key', rotate)
         self.step('blocks after the key change', lambda: self.wait_blocks(a, 4))
@@ -2579,7 +2576,7 @@ class Live(cc.Capture):
         self.say('run-pool: an endless loop on a worker')
         looped = []
         head0 = self.head(a)['blockNum']
-        trx = psibase.Transaction(a.get_tapos(), [psibase.Action('looperc4p', 'looperc4p', 'run', rawData=b'')], [])
+        trx = psibase.Transaction(a.get_tapos(), [psibase.Action('looper1', 'looper1', 'run', rawData=b'')], [])
         loop = threading.Thread(target=push, args=(a, 'endless loop', a.pack_signed_transaction(trx, []), looped))
         loop.start()
         time.sleep(0.15)
@@ -2610,7 +2607,7 @@ class Live(cc.Capture):
         # ---- SIGTERM with a run in flight ----
         self.say('run-pool: SIGTERM with a run in flight')
         stopped = []
-        trx = psibase.Transaction(a.get_tapos(), [psibase.Action('looperc4p', 'looperc4p', 'run', rawData=b'')], [])
+        trx = psibase.Transaction(a.get_tapos(), [psibase.Action('looper1', 'looper1', 'run', rawData=b'')], [])
         loop = threading.Thread(target=push, args=(a, 'endless loop at the stop', a.pack_signed_transaction(trx, []), stopped, 20))
         loop.start()
         time.sleep(0.3)
@@ -4314,7 +4311,7 @@ class Live(cc.Capture):
         target = self.head(ca)['blockNum']
         synced = [name for _, name, n, _ in ref_followers if wait(n, target, timeout=120) is not None]
         self.check(len(synced) == 4, 'chain 2: the four nodes that dialled the C++ producer synced (%s)' % ', '.join(synced))
-        for key, node, name in (('C++ node -> C++ producer', cn, 'fwdccpp1aa'), ('Rust node -> C++ producer', rn2, 'fwdrcpp1aa')):
+        for key, node, name in (('C++ node -> C++ producer', cn, 'fwdccpp1'), ('Rust node -> C++ producer', rn2, 'fwdrcpp1')):
             status, error, took = self.push_new_account(node, name)
             pushed[key] = {'status': status, 'error': error, 'seconds': took, 'included': self.account_exists(ca, name) if error is None else False}
             self.note('d: %s: %s' % (key, pushed[key]))
@@ -4401,7 +4398,7 @@ class Live(cc.Capture):
 
         # ---- d: transactions pushed to nodes that do not produce ----
         self.say('produce-peers: transactions pushed to the nodes that do not produce')
-        for key, node, name in (('C++ node -> Rust producer', cu, 'fwdcrust1a'), ('Rust node -> Rust producer', rn, 'fwdrrust1a')):
+        for key, node, name in (('C++ node -> Rust producer', cu, 'fwdcrust1'), ('Rust node -> Rust producer', rn, 'fwdrrust1')):
             status, error, took = self.push_new_account(node, name)
             pushed[key] = {'status': status, 'error': error, 'seconds': took, 'included': self.account_exists(ra, name) if error is None else False}
             self.note('d: %s: %s' % (key, pushed[key]))
@@ -7677,7 +7674,7 @@ class Live(cc.Capture):
                 pass
             code = rs_aux.stop(signal.SIGTERM)
             self.check(code == 0, 'rs-aux stopped on SIGTERM with status %s' % code)
-        for name in ('alicec4p', 'bobbyc4p'):
+        for name in ('alice1', 'bobby1'):
             self.step('new account %s' % name,
                       lambda name=name: self.front.push_action('root', 'accounts', 'newAccount',
                                                                {'name': name, 'authService': 'auth-any', 'mode': 2}))
@@ -7712,9 +7709,9 @@ class Live(cc.Capture):
             self.wait_head(leader, self.head(self.front)['blockNum'], timeout=180)
         self.step('restart %s' % leader_name, restart)
         self.step('blocks (bft, all four)', lambda: blocks(5, 'bft-again', timeout=180))
-        self.step('new account carolc4p',
+        self.step('new account carol1',
                   lambda: self.front.push_action('root', 'accounts', 'newAccount',
-                                                 {'name': 'carolc4p', 'authService': 'auth-any', 'mode': 2}))
+                                                 {'name': 'carol1', 'authService': 'auth-any', 'mode': 2}))
         phase('cft with a, b, c again')
         self.step('cft with a, b, c again', lambda: producers(auth[0:3], 'cft', timeout=180), required=True)
         self.step('blocks (cft again)', lambda: blocks(6, 'cft-again', timeout=180))

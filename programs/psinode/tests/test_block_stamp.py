@@ -361,7 +361,7 @@ class TestBlockStamp(unittest.TestCase):
         # and so is one whose sender does not pass the first check
         (status, trace, first, _) = self.push(a, self.inc(a, 'alice-push1'))
         self.assertIsNone(trace['error'])
-        (status, trace, named, _) = self.push(user, self.inc(a, 'grace-push'), after=first + 1)
+        (status, trace, named, _) = self.push(user, self.inc(a, 'grace-push1'), after=first + 1)
         self.assertEqual(status, 200, trace)
         self.assertIsNotNone(trace['error'])
         print('held, then refused at the first check: %s' % trace['error'])
@@ -448,14 +448,14 @@ class TestBlockStamp(unittest.TestCase):
         a.install(sources=[testutil.test_packages()], packages=['Counter'])
         a.wait(new_block())
         names = ['holder1-%s' % (chr(ord('a') + i)) for i in range(17)]
-        self.accounts(a, names + ['sender-one'])
+        self.accounts(a, names + ['sender-1'])
         a.wait(new_block())
 
         # What frees room, first: a held transaction that is tried. One
         # account has 4 held, all are applied, and it can have 4 held again.
         user = self.session(a, names[0])
         for i in range(2):
-            packed = [self.inc(a, 'sender-one') for k in range(5)]
+            packed = [self.inc(a, 'sender-1') for k in range(5)]
             self.next_block(a)
             (status, trace, first, _) = self.push(a, packed.pop())
             self.assertIsNone(trace['error'])
@@ -476,9 +476,9 @@ class TestBlockStamp(unittest.TestCase):
         head = self.head(b)
         after = head + 1
         def small():
-            return self.inc(b, 'sender-one')
+            return self.inc(b, 'sender-1')
         def large(size=63000):
-            return self.inc(b, 'sender-one', key='k' * size)
+            return self.inc(b, 'sender-1', key='k' * size)
         GIVEN_UP = "Not tried: the transaction asked to be tried at or after block %d, and this node's head, block %d, did not reach it in 3 seconds." % (after, head)
         FULL = 'Not tried: this node already holds as much as it holds for a later block (64 transactions or 1048576 bytes).'
         def held(reply):

@@ -457,12 +457,12 @@ class Capture:
         """System activity (plan W1, in small): accounts, a signed transaction, a package, tokens."""
         work = os.path.dirname(a.dir)
         # Account names are at least 8 characters on this chain.
-        for name in ('alicec4p', 'bobbyc4p', 'carolc4p'):
+        for name in ('alice1', 'bobby1', 'carol1'):
             self.step('new account %s%s' % (name, suffix),
                       lambda name=name: a.push_action('root', 'accounts', 'newAccount',
                                                       {'name': name + suffix, 'authService': 'auth-any', 'mode': 2}))
         # An account with a key, and a transaction it signs (plan W3, in small).
-        dave = 'davidc4p' + suffix
+        dave = 'david1' + suffix
         keyfile = os.path.join(work, dave + '.key')
 
         def keyed():
@@ -472,7 +472,7 @@ class Capture:
             a.run_psibase(['create'] + a.node_args() + ['-k', keyfile, dave])
         self.step('account %s with a key' % dave, keyed)
         self.step('%s signs a transaction' % dave,
-                  lambda: a.run_psibase(['create'] + a.node_args() + ['-S', dave, '-s', keyfile, '-i', 'erinnc4p' + suffix]))
+                  lambda: a.run_psibase(['create'] + a.node_args() + ['-S', dave, '-s', keyfile, '-i', 'erinn1' + suffix]))
         if suffix == 'a':
             # A package install on the running chain: setCode (admission on
             # chain), sites data. The first of the candidates that the chain
@@ -516,17 +516,17 @@ class Capture:
         block; the node's answer to each is in traces.jsonl."""
         # An action on a service that does not exist.
         self.raw_action(a, 'alice', 'missingsvc', 'frob', name='fails: missing service', fails=True)
-        # The sender's auth service refuses: davidc4pa has a key (auth-sig)
+        # The sender's auth service refuses: david1a has a key (auth-sig)
         # and the transaction carries no claim.
         self.step('fails: auth', lambda: a.push_action(
-            'davidc4pa', SERVICE, 'transfer', transfer_args('davidc4pa', 'bob', 1, 1, 'unsigned')), fails=True)
+            'david1a', SERVICE, 'transfer', transfer_args('david1a', 'bob', 1, 1, 'unsigned')), fails=True)
         # A service called by transact aborts: carol has no tokens.
         self.step('fails: abort in a called service', lambda: a.push_action(
-            'carolc4pa', SERVICE, 'transfer', transfer_args('carolc4pa', 'bob', 1, 1000000000000, 'too much')), fails=True)
+            'carol1a', SERVICE, 'transfer', transfer_args('carol1a', 'bob', 1, 1000000000000, 'too much')), fails=True)
         # An account that exists already: accounts aborts, called by transact.
         self.step('fails: account exists', lambda: a.push_action(
             'root', 'accounts', 'newAccount',
-            {'name': 'alicec4pa', 'authService': 'auth-any', 'mode': 2}), fails=True)
+            {'name': 'alice1a', 'authService': 'auth-any', 'mode': 2}), fails=True)
         # A proof that is not a signature of the transaction, for a claim
         # that names a real key.
         self.raw_action(a, 'alice', SERVICE, 'nosuchmethod', claims=[producer_key], proofs=[bytes([0x11]) * 64],
@@ -550,8 +550,8 @@ class Capture:
                             '2b04066d656d6f727902000d707369626173655f616c6c6f63000005737461727400010663616c6c'
                             '656400020a0d0305004180080b02000b02000b')
         self.step('fails: code over max_pages', lambda: a.push_action(
-            'bobbyc4pa', 'setcode', 'setCode',
-            {'service': 'bobbyc4pa', 'vmType': 0, 'vmVersion': 0, 'code': big}), fails=True)
+            'bobby1a', 'setcode', 'setCode',
+            {'service': 'bobby1a', 'vmType': 0, 'vmVersion': 0, 'code': big}), fails=True)
 
     def conformance(self, a):
         """The native-function conformance service (rust/node/conformance):
@@ -604,7 +604,7 @@ class Capture:
         code = bytes.fromhex('0061736d0100000001120360017f017f60017e0060057e7e7e7f7f00030403000102050301000107'
                              '2b04066d656d6f727902000d707369626173655f616c6c6f63000005737461727400010663616c6c'
                              '656400020a120305004180080b02000b070003400c000b0b')
-        name = 'looperc4p'
+        name = 'looper1'
         self.step('new account %s' % name,
                   lambda: a.push_action('root', 'accounts', 'newAccount',
                                         {'name': name, 'authService': 'auth-any', 'mode': 2}), required=True)
@@ -711,7 +711,7 @@ class Capture:
         self.step('setSnapTime 2',
                   lambda: a.push_action('transact', 'transact', 'setSnapTime', {'seconds': 2}))
         self.step('blocks', lambda: self.wait_blocks(a, 4))
-        for name in ('alicec4p', 'bobbyc4p'):
+        for name in ('alice1', 'bobby1'):
             self.step('new account %s' % name,
                       lambda name=name: a.push_action('root', 'accounts', 'newAccount',
                                                       {'name': name, 'authService': 'auth-any', 'mode': 2}))
@@ -726,9 +726,9 @@ class Capture:
             self.connect_via(d, os.path.join(self.work, scenario, 'relay-d-c.sock'))
             self.wait_head(d, head_before['blockNum'], timeout=120)
         self.step('restart d', restart)
-        self.step('new account carolc4p',
+        self.step('new account carol1',
                   lambda: a.push_action('root', 'accounts', 'newAccount',
-                                        {'name': 'carolc4p', 'authService': 'auth-any', 'mode': 2}))
+                                        {'name': 'carol1', 'authService': 'auth-any', 'mode': 2}))
         self.step('cft with a, b, c again', lambda: producers(auth[0:3], 'cft', timeout=120))
         self.step('blocks', lambda: self.wait_blocks(a, 4, timeout=120))
         # A CFT election: stop whoever leads, the other two elect a leader.

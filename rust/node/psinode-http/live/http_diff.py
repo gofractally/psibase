@@ -173,7 +173,7 @@ SERVICES = ['accounts', 'auth-any', 'auth-sig', 'auth-delegate', SERVICE, 'symbo
             'transact', 'transact+1', 'setcode', 'packages', 'sites', 'explorer', 'events', 'invite',
             'staged-tx', 'common-api', 'homepage', 'supervisor', 'chainmail', 'cpu-limit', 'virtual-server',
             'x-admin', 'x-http', 'x-peers', 'x-packages', 'x-transact', 'x-run', 'x-db', 'x-sites', 'x-usage',
-            'alice', 'looperc4p', 'nosuchsvc']
+            'alice', 'looper1', 'nosuchsvc']
 
 GRAPHQL = {
     'accounts': ['{ getAccount(accountName: "alice") { accountNum authService } }',
@@ -551,8 +551,8 @@ def transactions(capture, b):
     cases.append(('action on a missing service', packed(trx([psibase.Action('alice', 'missingsvc', 'frob', rawData=b'')]))))
     cases.append(('missing method', packed(trx([nosuch]))))
     cases.append(('insufficient balance',
-                  packed(trx([psibase.Action('carolc4pa', SERVICE, 'transfer',
-                                             {'token_id': 1, 'from': own('carolc4pa'), 'to': own('bob'),
+                  packed(trx([psibase.Action('carol1a', SERVICE, 'transfer',
+                                             {'token_id': 1, 'from': own('carol1a'), 'to': own('bob'),
                                               'amount': {'value': 1000000000000}, 'memo': 'too much',
                                               'data': '', 'flags': 0, 'terms': 0})]))))
     cases.append(('unknown sender', packed(trx([psibase.Action('nobodyhere', SERVICE, 'transfer', rawData=b'')]))))
@@ -606,7 +606,7 @@ def run(capture, scenario, a, b, out, heads):
 
         if 'watchdog' in sections:
             import psibase
-            loop = psibase.Transaction(b.get_tapos(), [psibase.Action('looperc4p', 'looperc4p', 'run', rawData=b'')], [])
+            loop = psibase.Transaction(b.get_tapos(), [psibase.Action('looper1', 'looper1', 'run', rawData=b'')], [])
             raw = request('POST', '/push_transaction?wait_for=block', 'transact.' + ROOT,
                           [('Content-Type', 'application/octet-stream')], b.pack_signed_transaction(loop))
             for which, sock in (('cpp', cpp_sock), ('rust', rust_sock)):

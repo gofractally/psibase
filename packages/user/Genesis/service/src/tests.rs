@@ -227,7 +227,7 @@ fn what_is_left_is_released_by_a_producer_only(chain: Chain) -> Result<(), Error
         .get_token()
         .get()?
         .unwrap();
-    let operator = account!("signupsvc1");
+    let operator = account!("signup1");
     let carol = account!("carolcarol1");
     new_account(&chain, operator)?;
     new_account(&chain, carol)?;

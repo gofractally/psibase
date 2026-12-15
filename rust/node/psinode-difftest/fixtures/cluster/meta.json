@@ -114,12 +114,12 @@
   {
    "ok": true,
    "seconds": 0.953,
-   "step": "new account alicec4p"
+   "step": "new account alice1"
   },
   {
    "ok": true,
    "seconds": 0.996,
-   "step": "new account bobbyc4p"
+   "step": "new account bobby1"
   },
   {
    "ok": true,
@@ -139,7 +139,7 @@
   {
    "ok": true,
    "seconds": 0.141,
-   "step": "new account carolc4p"
+   "step": "new account carol1"
   },
   {
    "ok": true,
