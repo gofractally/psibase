@@ -65,3 +65,8 @@ tokens-pkg = { path = "../../Tokens", version = "0.29.0" }
 namemarket-client-plugin = { path = "../client-plugin", version = "0.29.0" }
 client-state-audit = { path = "../../ClientStateAudit", version = "0.29.0" }
 psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin", features = ["test-host"] }
+
+[target.'cfg(target_family = "wasm")'.dev-dependencies]
+# invite_tests.rs: the keys of an invite and of the account it creates
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8", "pem"] }
+pem = "3"

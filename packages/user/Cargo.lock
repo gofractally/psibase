@@ -3291,6 +3291,8 @@ dependencies = [
  "client-state-audit",
  "name-market-pkg",
  "namemarket-client-plugin",
+ "p256",
+ "pem",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_client_plugin",

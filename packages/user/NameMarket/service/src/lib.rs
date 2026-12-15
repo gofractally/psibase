@@ -506,6 +506,8 @@ pub mod service {
 }
 
 #[cfg(test)]
+mod invite_tests;
+#[cfg(test)]
 mod listing_tests;
 #[cfg(test)]
 mod picture_tests;
