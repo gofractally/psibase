@@ -29,12 +29,33 @@ export const markSigned = (signed: boolean): void => {
     }
 };
 
-/** For a frame: this browser is signed in, and this frame's storage is not the sign-in pages'. */
-export const signedButApart = (): boolean => {
+/** For a frame: this browser is signed in (the cookie's word). */
+export const signed = (): boolean => {
     try {
-        if (!document.cookie.split(/;\s*/).includes(`${NAME}=1`)) return false;
-        return window.localStorage.getItem(DEVICE_KEY) === null;
+        return document.cookie.split(/;\s*/).includes(`${NAME}=1`);
     } catch {
         return false;
     }
 };
+
+/** For a frame: this browser is signed in, and this frame's storage is not the sign-in pages'. */
+export const signedButApart = (): boolean => {
+    try {
+        return signed() && window.localStorage.getItem(DEVICE_KEY) === null;
+    } catch {
+        return false;
+    }
+};
+
+/**
+ * WHETHER A FRAME ASKS THE VAULT'S FRAME BESIDE IT WHO AN APP WAS ENTERED AS (supervisor.ts `seedFromVault`), in a
+ * signed-in browser. `apart`: `signedButApart()`. Seeing the sign-in pages' record does not prove that this frame
+ * has their DATABASES too: a browser may share this origin's localStorage among the pages of one site and still keep
+ * its databases apart under each top-level page (WebKit, on a network whose hosts are one site). There the record is
+ * seen and the plugins' rows are not. That state is known by its one sign: the sign-in pages' record names an
+ * account for the app (`device`), and the plugins here say nobody (`plugins`). The vault's frame is then asked, as
+ * where the frame is plainly apart; where storage is shared after all it answers that it keeps no grants, and
+ * nothing follows. A new account that arrived by an invite's link is entered this way: its keys were placed for the
+ * app by a round of the sign-in page, which recorded the account, and the plugins under the app were never told.
+ */
+export const asksVault = (apart: boolean, device: string | undefined, plugins: string | undefined): boolean => apart || (!!device && !plugins);

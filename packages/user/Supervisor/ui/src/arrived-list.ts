@@ -20,6 +20,17 @@
 // exchanged is kept where they keep theirs (`recordArrival`), and no cookie
 // is written. The cookie is this host's only (`__Host-`, SameSite=Strict),
 // lasts five minutes, and is removed when it is first taken up.
+//
+// WHICH NETWORK AN ARRIVAL IS OF. The sign-in pages keep, with their records,
+// the chain those are about, and forget records that name another chain or
+// none (sign-in/main.ts `forgetOtherNetwork`). An arrival is about the chain
+// it was made on a moment ago, so it is never among what is forgotten: a
+// sign-in page does that forgetting BEFORE it takes an arrival up
+// (`settleArrivals`' `first`), and whoever records an arrival marks a
+// browser that has neither records nor a network as this chain's (`record`'s
+// `network`). Without that, a
+// person whose first page of the network was an invite's link had their new
+// account forgotten by the first sign-in page they came to.
 import { markSigned } from "./signed-mark";
 
 const secure = window.location.protocol === "https:";
@@ -29,6 +40,19 @@ const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
 const MOST = 3;
 const DEVICE_KEY = "psibase.accounts.v1";
 const SESSION_KEY = "psibase.guest-session.v1";
+/** (sign-in/device.ts `NETWORK_KEY`.) */
+const NETWORK_KEY = "psibase.network.v1";
+
+/** This chain's id as the sign-in pages keep it (hex, lower case); nothing if the node did not say. */
+export const networkId = async (): Promise<string | undefined> => {
+    try {
+        const reply = await fetch("/common/chainid");
+        const id = reply.ok ? String(await reply.json()).toLowerCase() : "";
+        return /^[0-9a-f]{64}$/.test(id) ? id : undefined;
+    } catch {
+        return undefined;
+    }
+};
 
 export interface Arrival {
     app: string;
@@ -100,8 +124,14 @@ export const noteArrival = (arrival: Arrival): void => {
     write([...read().filter((a) => !(a.app === arrival.app && a.account === arrival.account)), arrival].slice(-MOST));
 };
 
-/** The accounts become the sign-in pages' own: listed with their passkey, chosen for their app, the last one current; and the guest's `session`, where the pages hold none that is still good. */
-const record = (arrived: Arrival[], session?: OwnSession): void => {
+/**
+ * The accounts become the sign-in pages' own: listed with their passkey, chosen for their app, the last one current;
+ * and the guest's `session`, where the pages hold none that is still good. `network`: this chain's id (`networkId`);
+ * a browser that keeps neither accounts nor a network is marked as this chain's.
+ */
+const record = (arrived: Arrival[], session?: OwnSession, network?: string): void => {
+    if (network && window.localStorage.getItem(NETWORK_KEY) === null && window.localStorage.getItem(DEVICE_KEY) === null)
+        window.localStorage.setItem(NETWORK_KEY, network);
     const device = JSON.parse(window.localStorage.getItem(DEVICE_KEY) ?? "{}") as {
         accounts?: { name: string; credentialId?: string }[];
         apps?: Record<string, string>;
@@ -135,10 +165,15 @@ const record = (arrived: Arrival[], session?: OwnSession): void => {
     markSigned(true);
 };
 
-/** For the arriving frame WHERE ITS STORAGE IS THE SIGN-IN PAGES' OWN: recorded at once, with the session it exchanged. No cookie. */
-export const recordArrival = (arrival: Arrival, session?: OwnSession): void => {
+/**
+ * For the arriving frame WHERE ITS STORAGE IS THE SIGN-IN PAGES' OWN: recorded at once, with the session it exchanged.
+ * No cookie. `network`: this chain's id (`networkId`). A browser that keeps neither accounts nor a network is marked
+ * as this chain's, so that the account is not forgotten by the first sign-in page; one that keeps either is left as
+ * it is, for that page to judge.
+ */
+export const recordArrival = (arrival: Arrival, session?: OwnSession, network?: string): void => {
     try {
-        record([arrival], session);
+        record([arrival], session, network);
     } catch {
         // No storage: the passkey says who this is.
     }
@@ -165,19 +200,35 @@ export const takeUpArrivals = (): void => {
 /**
  * For a sign-in page, as it starts: everything that was noted is taken up,
  * and the last arrival's guest login, if it may still be good, is exchanged
- * for the guest's session HERE, by the page that will keep it. `address`:
+ * for the guest's session HERE, by the page that will keep it; what was
+ * taken up is answered. `address`:
  * this network's guest-login address. The cookie is removed first: whatever
- * comes of the exchange, nothing is left in it.
+ * comes of the exchange, nothing is left in it. `first`: where the page
+ * forgets records of another network, that, done before an arrival is
+ * recorded (what it forgets must not be the arrival) and only where one
+ * waits.
  */
-export const settleArrivals = async (address: string): Promise<void> => {
+export const settleArrivals = async (address: string, first?: () => Promise<void>): Promise<Arrival[]> => {
     const arrived = read();
-    if (!arrived.length) return;
+    if (!arrived.length) return [];
     write([]);
+    await first?.().catch(() => undefined);
     const last = [...arrived].reverse().find((a) => a.proof);
     const session = last?.proof ? await redeem(address, last.proof) : undefined;
+    const network = await networkId();
     try {
-        record(arrived, session);
+        record(arrived, session, network);
     } catch {
         // No storage: nothing is taken up.
+        return [];
     }
+    return arrived;
 };
+
+/**
+ * Whether `account` arrived at `app` among `settled` (what `settleArrivals` answered on this load): the arriving frame
+ * set that host's session as the account a moment ago, so a sign-in page that is asked to enter the app as that very
+ * account has no sign-in to make for it, and asks for no key and no passkey: it only has the app's pages given their
+ * keys (the vault's own page, which made the account and holds them).
+ */
+export const arrivedAt = (settled: Arrival[], app: string, account: string): boolean => settled.some((a) => a.app === app && a.account === account);
