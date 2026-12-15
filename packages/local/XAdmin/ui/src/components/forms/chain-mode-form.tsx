@@ -90,7 +90,7 @@ const TemplateCard = ({
         disabled={disabled}
         onClick={onSelect}
         className={cn(
-            "bg-card group focus-visible:ring-ring flex h-full min-h-0 flex-1 basis-0 cursor-pointer flex-col items-start rounded-xl border p-6 text-left shadow-sm transition-[color,background-color,border-color,box-shadow,transform] duration-200 hover:-translate-y-0.5 hover:border-primary/50 hover:bg-accent hover:shadow-md focus-visible:outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:translate-y-0 disabled:hover:border-border disabled:hover:bg-card disabled:hover:shadow-sm",
+            "bg-card group focus-visible:ring-ring flex cursor-pointer flex-col lg:h-full lg:min-h-0 lg:flex-1 lg:basis-0 items-start rounded-xl border p-6 text-left shadow-sm transition-[color,background-color,border-color,box-shadow,transform] duration-200 hover:-translate-y-0.5 hover:border-primary/50 hover:bg-accent hover:shadow-md focus-visible:outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:translate-y-0 disabled:hover:border-border disabled:hover:bg-card disabled:hover:shadow-sm",
             selected && "border-primary border-2",
         )}
     >

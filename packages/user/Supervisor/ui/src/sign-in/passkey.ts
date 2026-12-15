@@ -313,7 +313,8 @@ const HOP_KEY = "psibase.sign-in.passkey-hop.v1";
 /** What the page was doing when it sent the visitor to the vault's page. */
 export type Resume =
     | { kind: "signin"; name: string }
-    | { kind: "takeover"; name: string; intent: "recover" | "import" }
+    /** `make`: the visitor pressed the button that says a passkey will be made (takeover-passkey.ts). */
+    | { kind: "takeover"; name: string; intent: "recover" | "import"; make?: boolean }
     /** A first account: the name was chosen, and the passkey is made for it (signup.ts). */
     | { kind: "signup"; name: string }
     /**

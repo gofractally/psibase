@@ -530,7 +530,8 @@ await step("armed: the screen asks for the one-time password", async () => {
     same(s.screen, "enroll", "the screen");
     same(s.title, `Set up the admin passkey for ${rootHost}`, "its heading");
     expect(await v.page.locator("#admin-login-password").isVisible(), "no field for the password");
-    same(await v.page.locator("#admin-login-password").getAttribute("type"), "password", "the field's type");
+    // (A one-time code to the browser, masked: a password field is offered to the password manager to keep.)
+    same(await v.page.locator("#admin-login-password").evaluate((input) => [input.type, input.autocomplete, getComputedStyle(input).webkitTextSecurity]), ["text", "one-time-code", "disc"], "the field's type, autocomplete and masking");
     expect(await v.page.locator('button:has-text("Enrol a passkey")').isDisabled(), "the button is active with no password typed");
     await v.page.waitForTimeout(1000);
     same(v.native, [], "requests to the admin pages' routes from a visitor who is not let in");

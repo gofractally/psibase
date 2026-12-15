@@ -668,8 +668,23 @@ export const partOne = async (options = {}) => {
     await step("before anybody signs in the node answers x-admin's host and no other; its front page goes to x-admin", () => lockedAnswers("before the vault is made"));
 
     const exe = process.env.CHROME ?? path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
-    W.browser = await chromium.launch({ executablePath: exe, headless: true, args: trustOnly(ca) });
-    W.context = await W.browser.newContext();
+    // WALK_BROWSER=webkit: the same walk in WebKit, with a software passkey in place of a virtual device (which
+    // WebKit has none of: Vault/e2e/soft-passkey.mjs, beside this file as soft-passkey.mjs). WebKit cannot be told
+    // one CA's key: there the node's certificate is not checked by the browser (the walk's own requests still are).
+    if (process.env.WALK_BROWSER === "webkit") {
+        const { webkit } = await import(process.env.PLAYWRIGHT_CORE ?? "playwright-core");
+        W.browser = await webkit.launch({ headless: true });
+        W.context = await W.browser.newContext({ ignoreHTTPSErrors: true });
+        W.soft = await (await import("./soft-passkey.mjs")).softPasskeys(W.context, { prf: true });
+        // (What the pages asked of the passkey is the software device's own record there.)
+        Object.defineProperty(W, "touched", {
+            configurable: true,
+            get: () => ({ create: W.soft.asked.filter((a) => a.op === "create").length, get: W.soft.asked.filter((a) => a.op === "get").length }),
+        });
+    } else {
+        W.browser = await chromium.launch({ executablePath: exe, headless: true, args: trustOnly(ca) });
+        W.context = await W.browser.newContext();
+    }
     await W.context.exposeBinding("__walkTouched", (_source, kind) => {
         W.touched[kind] += 1;
     });
@@ -706,12 +721,14 @@ export const partOne = async (options = {}) => {
     W.page.on("response", (r) => {
         if (r.status() >= 400) W.seen.requests.push(`${at()} ${r.status()}: ${r.request().method()} ${r.url().slice(0, 200)}`);
     });
-    W.cdp = await W.context.newCDPSession(W.page);
-    await W.cdp.send("WebAuthn.enable");
-    const { authenticatorId } = await W.cdp.send("WebAuthn.addVirtualAuthenticator", {
-        options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true },
-    });
-    W.authenticatorId = authenticatorId;
+    if (!W.soft) {
+        W.cdp = await W.context.newCDPSession(W.page);
+        await W.cdp.send("WebAuthn.enable");
+        const { authenticatorId } = await W.cdp.send("WebAuthn.addVirtualAuthenticator", {
+            options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true },
+        });
+        W.authenticatorId = authenticatorId;
+    }
 
     await step("a visitor to the network's own address lands on the admin page's enrolment, and nothing else is drawn", async () => {
         await W.page.goto(`https://${host}:${W.port}/`);
@@ -721,7 +738,30 @@ export const partOne = async (options = {}) => {
         same(await W.page.locator('[data-sidebar="sidebar"], [data-slot="sidebar"], [role="tablist"]').count(), 0, "elements of the admin pages");
     });
 
+    // ON A PHONE'S WIDTH (390), each screen of the set-up as it is drawn: a picture where SHOTS names a directory,
+    // and whether the page is wider than the window. `hold`: what must be so of the screen at that width.
+    const narrowSaid = (W.narrow = []);
+    const narrow = async (name, hold) => {
+        const was = W.page.viewportSize() ?? { width: 1280, height: 720 };
+        await W.page.setViewportSize({ width: 390, height: 844 });
+        await W.page.waitForTimeout(400);
+        try {
+            if (process.env.SHOTS) await W.page.screenshot({ path: `${process.env.SHOTS}/narrow-${name}.png`, fullPage: true }).catch(() => undefined);
+            const wide = await W.page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+            if (wide > 1) narrowSaid.push(`${name}: the page is ${wide}px wider than a 390px window`);
+            if (hold) await hold();
+        } finally {
+            await W.page.setViewportSize(was);
+            await W.page.waitForTimeout(200);
+        }
+    };
+
     await step("the one-time password enrols the passkey and unlocks the node with ONE touch", async () => {
+        await narrow("1-enrol");
+        // THE ONE-TIME PASSWORD'S FIELD IS A ONE-TIME CODE'S TO A BROWSER, with no user name beside it.
+        // (The fault: a password field, which a browser offers to save: a password that this form uses up.)
+        const field = await W.page.locator("#admin-login-password").evaluate((input) => ({ type: input.type, autocomplete: input.autocomplete, others: [...input.form.querySelectorAll("input")].length - 1, masked: getComputedStyle(input).webkitTextSecurity }));
+        same(field, { type: "text", autocomplete: "one-time-code", others: 0, masked: "disc" }, "the one-time password's field");
         await W.page.fill("#admin-login-password", password);
         await W.page.click('button:has-text("Enrol a passkey")');
         // A node with no chain shows the set-up's first screen, or the admin pages
@@ -737,8 +777,30 @@ export const partOne = async (options = {}) => {
 
     await step(`Create: a chain of the ${set === "dev" ? "Development" : "Production"} set is booted from the page, with no key chosen or typed for its blocks`, async () => {
         if (!W.page.url().includes("#/setup")) await W.page.goto(adminUrl("#/setup"));
+        await W.page.waitForSelector(':text("Create network")', { timeout: T });
+        await narrow("2-mode");
         await W.page.click(':text("Create network")');
+        await W.page.waitForSelector('button:has(h2:text-is("Production"))', { timeout: T });
+        // THE BOOT TEMPLATE'S CARDS ON A NARROW WINDOW, one under another: each is as tall as what it says, and
+        // none lies over the next or over the Back/Continue row.
+        // (The fault: cards that take no height of their own in a column, their text drawn over what follows.)
+        await narrow("3-template", async () => {
+            const drawn = await W.page.evaluate(() => {
+                const box = (el) => (({ top, bottom, left, right }) => ({ top, bottom, left, right }))(el.getBoundingClientRect());
+                const cards = [...document.querySelectorAll("button")].filter((b) => b.querySelector("h2"));
+                return { cards: cards.map((c) => ({ title: c.querySelector("h2").textContent, ...box(c), needs: c.scrollHeight, has: c.clientHeight })), row: ((row) => (row ? box(row) : null))(document.querySelector('[data-testid="setup-buttons"]')) };
+            });
+            expect(drawn.cards.length >= 2, `the template's cards: ${JSON.stringify(drawn.cards)}`);
+            const over = (a, b) => a.bottom > b.top + 1 && a.top < b.bottom - 1 && a.right > b.left + 1 && a.left < b.right - 1;
+            for (const [i, card] of drawn.cards.entries()) {
+                expect(card.has + 1 >= card.needs && card.bottom - card.top > 60, `at 390px the card "${card.title}" is ${Math.round(card.bottom - card.top)}px tall and its text needs ${card.needs}px`);
+                for (const next of drawn.cards.slice(i + 1)) expect(!over(card, next), `at 390px the card "${card.title}" lies over "${next.title}"`);
+                expect(drawn.row && !over(card, drawn.row), `at 390px the card "${card.title}" lies over the Back/Continue row`);
+            }
+        });
         await W.page.click(`button:has(h2:text-is("${set === "dev" ? "Development" : "Production"}"))`);
+        await W.page.waitForSelector('input[placeholder="Block producer name"]', { timeout: T });
+        await narrow("4-producer-name");
         // A PRODUCER NAME THE NETWORK RESERVES IS REFUSED BEFORE ANYTHING IS SENT.
         // (The fault: the boot sent with such a name, which stops in its last
         // step and leaves a chain that cannot be finished.)
@@ -752,6 +814,8 @@ export const partOne = async (options = {}) => {
         await W.page.click('[data-testid="setup-buttons"] button:has-text("Back")');
         await W.page.fill('input[placeholder="Block producer name"]', W.producer);
         await W.page.click('[data-testid="setup-buttons"] button:has-text("Continue")');
+        await W.page.waitForSelector('[data-testid="setup-buttons"] button:has-text("Boot")', { timeout: T });
+        await narrow("5-confirm");
         // (The fault: a step that asks for a security device, or offers to make a block key.)
         const words = await W.page.locator("body").innerText();
         expect(!/security device|PKCS|hardware key/i.test(words), "the Create flow speaks of a security device");
@@ -800,6 +864,7 @@ export const partOne = async (options = {}) => {
                 };
             });
         await W.page.click('[data-testid="setup-buttons"] button:has-text("Boot")');
+        if (!options.stallLastPush && !options.dropWatch) await W.page.waitForTimeout(1500).then(() => narrow("6-booting"));
         // (The fault: a key for the account made in the page, shown to be saved, and typed back.)
         // (The boot's end, or a failure with "Try again". A step that is only late says so and goes on waiting: that is not an end.)
         await W.page.waitForSelector('[data-testid="boot-installed"], :text("Private Key"), :text("Secure your block producer account"), [data-testid="boot-failure"] button:has-text("Try again")', { timeout: options.createWait ?? 15 * 60 * 1000 });
@@ -825,11 +890,38 @@ export const partOne = async (options = {}) => {
         // THE ADMIN WHO PRESSED CREATE IS TOLD, even by a page that was loaded again before they left the end screen.
         // (The fault: the dashboard with nothing said, for somebody whose page was drawn again while the boot ended.)
         const told = (await W.page.locator('[data-testid="boot-installed"]').innerText()).replace(/\s+/g, " ");
+        // THE BOOT'S END IN ONE LINE, the names behind "Details" (closed), and WHAT COMES NEXT, in order, by the
+        // chain's own producer's name. (The count is held against the names the page itself lists, and those against
+        // packages every chain has: the walk has no other reading of how many a set installs.)
+        // (The faults: a line of every package's name; an admin who tries the producer's name at Home first, for want
+        // of being told that the account is the node's until it is handed over.)
+        const end = await W.page.evaluate(() => {
+            const text = (testid) => (document.querySelector(`[data-testid="${testid}"]`)?.textContent ?? "").replace(/\s+/g, " ").trim();
+            const details = document.querySelector('[data-testid="boot-installed-details"]');
+            const names = document.querySelector('[data-testid="boot-installed-names"]');
+            return { open: details?.open, namesShown: !!names && names.getClientRects().length > 0 && names.getBoundingClientRect().height > 0, names: text("boot-installed-names"), steps: [...document.querySelectorAll('[data-testid="boot-next"] li')].map((li) => li.textContent.replace(/\s+/g, " ").trim()), heading: (document.querySelector('[data-testid="boot-next"] p')?.textContent ?? "").trim(), held: text("boot-next-held"), take: document.querySelectorAll('[data-testid="producer-take"]').length };
+        });
+        const names = end.names.replace(/\. More can be installed from the Packages page\.$/, "").split(", ");
+        same(told, `${names.length} packages installed. None failed, none skipped.`, "the boot's end, its one line");
+        expect(names.length > 20 && ["Accounts", "Tokens", "Packages"].every((name) => names.includes(name)), `the names behind Details: ${end.names.slice(0, 300)}`);
+        same([end.open, end.namesShown], [false, false], "Details: open, and its names drawn, before anybody pressed it");
+        await W.page.click('[data-testid="boot-installed-details"] summary');
+        expect(await W.page.locator('[data-testid="boot-installed-names"]').isVisible(), "Details, pressed, does not show the names");
+        await W.page.click('[data-testid="boot-installed-details"] summary');
+        same([end.heading, ...end.steps, end.held], ["What comes next", "Open sign-up and pay the sign-up account: Setup, Sign-up.", "Sign up your own account at Home.", `Hand ${W.producer} over to your passkey: Setup, Sign-up, "Producer account".`, `${W.producer} is held by this node until step 3: you cannot log in as it before then.`], "what comes next");
+        await narrow("7-end-screen");
+        if (narrowSaid.length) console.log(`     ON A 390px WINDOW: ${narrowSaid.join("; ")}`);
         await W.page.reload();
         await W.page.waitForSelector('[data-testid="boot-installed"]', { timeout: T });
         same((await W.page.locator('[data-testid="boot-installed"]').innerText()).replace(/\s+/g, " "), told, "the boot's end, on the page loaded again");
-        await W.page.click('button:has-text("Admin Dashboard")');
+        // "Go to Sign-up" IS SETUP WITH THE SIGN-UP TAB SELECTED. (The fault: the admin left at Setup's first tab.)
+        same((await W.page.locator('[data-testid="boot-go-signup"]').innerText()).trim(), "Go to Sign-up", "the end screen's button");
+        expect((await W.page.locator('button:has-text("Admin Dashboard")').count()) === 1 && (await W.page.locator('a:has-text("Home")').count()) >= 1, "the end screen's links to Home and the dashboard");
+        await W.page.click('[data-testid="boot-go-signup"]');
         await adminPages();
+        await W.page.waitForSelector('[role="tab"][data-state="active"]', { timeout: T });
+        same((await W.page.locator('[role="tab"][data-state="active"]').innerText()).trim(), "Sign-up", "the tab selected after Go to Sign-up");
+        expect(W.page.url().includes("#/configuration"), `Go to Sign-up went to ${W.page.url()}`);
         same(await W.page.locator('[data-testid="boot-unfinished"]').count(), 0, "the notice of an unfinished boot, on a chain that is whole");
         // Having left it, Create's address is the admin pages': the boot's end is not shown twice, and Create never.
         await W.page.goto(adminUrl("#/setup/create"));

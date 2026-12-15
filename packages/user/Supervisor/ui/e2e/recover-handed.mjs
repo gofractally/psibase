@@ -152,7 +152,7 @@ await step(p, `BEFORE THE KEYS ARE SET, "Recover ${X}" signs nobody in: the chai
 // the sign-in page goes to its Recover step FOR that account (its address names it, on this page's own word).
 const h = await person({ width: 1100, height: 900 });
 await h.context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: SUPERVISOR });
-await step(h, `A PERSON WITH NO ACCOUNT gives ${X}'s name on the first screen, has no passkey for it, and presses "Recover it": a passkey is made, and the Recover step, entered for ${X}, offers the keys`, async () => {
+await step(h, `A PERSON WITH NO ACCOUNT gives ${X}'s name on the first screen, has no passkey for it, and presses "Recover it": the device is asked first and has none, "Make a passkey for ${X}" makes one, and the Recover step, entered for ${X}, offers the keys`, async () => {
     await h.page.goto(`${SUPERVISOR}/sign-in.html?${new URLSearchParams({ app: "home", path: "/" })}`);
     await h.page.waitForSelector("#view-welcome:not([hidden]) #start-name", { timeout: T });
     await h.page.fill("#start-name", X);
@@ -160,7 +160,26 @@ await step(h, `A PERSON WITH NO ACCOUNT gives ${X}'s name on the first screen, h
     // (The vault's page asks for the passkey of ${X}; this device has none.)
     await h.page.locator("#cancel:not([hidden])").click({ timeout: T });
     await h.page.locator('#below button:has-text("Recover it")').waitFor({ timeout: T });
-    await pressAndTouch(h, () => h.page.click('#below button:has-text("Recover it")'), () => handed(h, "show").isVisible());
+    // THE DEVICE IS ASKED FOR A PASSKEY IT HAS, FIRST: it has none, the vault's page is left by its way back, and the
+    // sign-in page offers, by name, to make one. Nothing is made before that press.
+    // (The fault: a passkey made by "Recover it" itself, every time it is pressed.)
+    await h.page.click('#below button:has-text("Recover it")');
+    const make = h.page.locator('#below button:has-text("Make a passkey for")');
+    let asked = false;
+    for (const end = Date.now() + 90000; !(await make.isVisible().catch(() => false)); ) {
+        if (Date.now() > end) throw new Error(`"Recover it" on a device with no passkey did not come to the offer to make one: the person is at ${h.page.url().slice(0, 140)}`);
+        check(!(await handed(h, "show").isVisible().catch(() => false)), '"Recover it" went on with no passkey on the device and none asked for');
+        if (new URL(h.page.url()).host === `vault.${root}`) {
+            if (!asked && (await h.page.locator("#act:not([hidden])").isVisible().catch(() => false))) {
+                await h.page.click("#act").catch(() => {});
+                asked = true;
+                await h.page.waitForTimeout(2500);
+            } else if (asked && (await h.page.locator("#cancel:not([hidden])").isVisible().catch(() => false))) await h.page.click("#cancel").catch(() => {});
+        }
+        await h.page.waitForTimeout(250);
+    }
+    check((await words(make)) === `Make a passkey for ${X}`, `the button says "${await words(make)}"`);
+    await pressAndTouch(h, () => make.click(), () => handed(h, "show").isVisible());
     const at = new URL(h.page.url());
     check(at.searchParams.get("intent") === "recover" && at.searchParams.get("account") === X, `the step was entered at ${at.search.slice(0, 200)}`);
     check((await words(h.page.locator("#acct-title"))) === `No key controls ${X}`, `the title is "${await words(h.page.locator("#acct-title"))}"`);

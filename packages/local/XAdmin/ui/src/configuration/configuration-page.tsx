@@ -6,8 +6,10 @@ import {
     useFieldArray,
     useForm,
 } from "react-hook-form";
+import { useLocation } from "react-router-dom";
 
 import { PageHeading } from "@/components/page-heading";
+import { tabNamed } from "@/lib/boot-end";
 
 import { Button } from "@shared/shadcn/ui/button";
 import { Input } from "@shared/shadcn/ui/input";
@@ -169,7 +171,10 @@ export const ConfigurationForm = ({
     onSubmit: (config: PsinodeConfigUpdate) => Promise<PsinodeConfigUpdate>;
 }) => {
     const chainReady = useChainReady();
-    const [selectedTab, setSelectedTab] = useState("connections");
+    // (An address may name the Sign-up tab: the boot's end sends the admin there. src/lib/boot-end.ts.)
+    const [selectedTab, setSelectedTab] = useState<string>(
+        tabNamed(useLocation().search) ?? "connections",
+    );
     const activeTab =
         !chainReady && selectedTab === "node-admins"
             ? "connections"

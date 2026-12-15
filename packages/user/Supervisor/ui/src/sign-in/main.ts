@@ -11,6 +11,7 @@
 // handle for what a passkey unlocked and asks the vault for public keys
 // and signatures (passkey.ts), and is handed one private key, the
 // account's active key, for the supervisor's key store.
+import { NO_PASSKEY_USED, makePasskeyLabel, takeoverStep } from "./takeover-passkey";
 import { type SignupProvider, type StatusAnswer, answerOf, newHereOf } from "./new-here";
 import { noteRelogin, noteTakeover, takeRelogin, takeTakeover } from "./switch-sent";
 import { settleArrivals } from "../arrived-list";
@@ -1358,26 +1359,48 @@ const offerOwnAccount = (name: string) =>
         { label: "Sign in with a key file", run: () => void takeOverWith(name, "import") },
     );
 
+// No passkey was chosen for an account that is being recovered: one is made only on a press of a button that says
+// so (takeover-passkey.ts). Until then nothing is made.
+const offerMakePasskey = (name: string) => {
+    renderWelcome();
+    setNotice(NO_PASSKEY_USED);
+    setBelow("", { label: makePasskeyLabel(name), run: () => void takeOverWith(name, "recover", undefined, true) });
+};
+
 const takeOverWith = async (
     name: string,
     intent: "recover" | "import",
     back?: Returned,
+    make = back?.resume.kind === "takeover" && back.resume.make === true,
 ) => {
     setNotice();
     let unlocked: Unlocked | undefined;
     try {
-        const resume: Resume = { kind: "takeover", name, intent };
-        if (back?.error) throw back.error;
-        // Recovering an account is for someone whose passkey for it is
-        // gone: a new passkey is made for the account, one that replaces
-        // no other (`fresh`), and the recovery installs its keys. A key
+        const resume: Resume = { kind: "takeover", name, intent, ...(make ? { make } : {}) };
+        const noneChosen = back?.error instanceof Cancelled || back?.error instanceof NoPasskeyChosen;
+        const step = takeoverStep({ intent, make, unlocked: !!back?.unlocked, noneChosen });
+        if (back?.error && step !== "offer-make") throw back.error;
+        // Recovering an account brings it to a passkey of the person's: THE ONE
+        // THE DEVICE HAS, asked for first (whichever the device offers: no
+        // passkey this browser remembers is named to it), and a new one, which
+        // replaces no other (`fresh`), only when none was chosen and the person
+        // presses for it. The recovery installs that passkey's keys. A key
         // file needs no passkey of the account's: the passkey this browser
         // last used gives the session, and one is made only if there is none.
         chosenLabel = { account: name, name, displayName: name, fresh: true };
-        if (back?.unlocked) {
-            unlocked = back.unlocked;
-        } else if (intent === "recover") {
+        if (step === "use") {
+            unlocked = back!.unlocked!;
+        } else if (step === "offer-make") {
+            return offerMakePasskey(name);
+        } else if (step === "make") {
             unlocked = await newPasskey(resume, false);
+        } else if (step === "get") {
+            try {
+                unlocked = await obtainPasskey("existing", resume);
+            } catch (e) {
+                if (!(e instanceof Cancelled || e instanceof NoPasskeyChosen)) throw e;
+                return offerMakePasskey(name);
+            }
         } else {
             try {
                 unlocked = await obtainPasskey("auto", resume);
