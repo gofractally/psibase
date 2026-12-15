@@ -2,6 +2,9 @@
 <html lang="en">
     <head>
         <meta charset="UTF-8" />
+        <!-- This frame asks hosts outside the network: they are told nothing of where it was asked from. Said here,
+             because a framed document that states no policy takes its parent's in some browsers. -->
+        <meta name="referrer" content="no-referrer" />
         <title>Outside hosts</title>
         <!-- The ONE page of the supervisor's whose policy allows a connection to a host outside the network
              (gofractally/psibase#2456). It runs src/outside-frame.ts and nothing else: no plugin, no broker,

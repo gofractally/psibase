@@ -82,6 +82,8 @@ const finish = async (appOrigin: string, app: string): Promise<"done" | "nothing
         await fetch(`${appOrigin}/common/accept-session`, {
             method: "POST",
             mode: "no-cors",
+            // (Said with the request too: see arrive.html. The node takes this from this origin alone.)
+            referrerPolicy: "strict-origin-when-cross-origin",
             credentials: "include",
             headers: { "Content-Type": "application/x-www-form-urlencoded" },
             body: new URLSearchParams({ token: guest.token, maxAge: String(Math.max(0, guest.exp - Math.floor(Date.now() / 1000))), path: "/", visitorOnly: "1" }),
