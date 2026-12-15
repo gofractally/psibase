@@ -2088,6 +2088,84 @@ struct AppFolder {
     node_local: bool,
     /// The folder has a `terms-of-service.md`.
     terms: bool,
+    /// The folder's `profile.json`, as the store lists the app. None: it
+    /// has none. `Err`: it has one the store would not take, and why.
+    profile: Option<Result<psibase::app_profile::AppProfile, String>>,
+}
+
+/// A folder's `profile.json`, read.
+fn profile_of(bytes: &[u8]) -> Result<psibase::app_profile::AppProfile, String> {
+    use psibase::app_profile::{AppProfile, APP_PROFILE};
+    let text = std::str::from_utf8(bytes).map_err(|_| format!("{APP_PROFILE} is not text"))?;
+    AppProfile::parse(text).map_err(|e| e.to_string())
+}
+
+/// The id of the folder the store shows `account` from now. None: the
+/// store does not show it (it is not listed, its listing is no longer
+/// true, or this chain has no store).
+async fn listed_version(
+    base_url: &Url,
+    client: &mut reqwest::Client,
+    account: AccountNumber,
+) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Card {
+        version: String,
+    }
+    #[derive(Deserialize)]
+    struct Page {
+        card: Card,
+    }
+    #[derive(Deserialize)]
+    struct Answer {
+        app: Option<Page>,
+    }
+    let answer: Answer = psibase::gql_query(
+        base_url,
+        client,
+        psibase::services::appstore::SERVICE,
+        format!("query {{ app(account: \"{account}\") {{ card {{ version }} }} }}"),
+    )
+    .await
+    .ok()?;
+    answer.app.map(|page| page.card.version)
+}
+
+/// What a deploy does about the app's place in the store.
+#[derive(Debug, PartialEq)]
+enum Relist {
+    /// Nothing: the store does not show the app from its site, or the
+    /// site stays the folder it is.
+    No,
+    /// The listing is sent again in the deploy's own transaction, with
+    /// these words: the store shows the app from the new site.
+    With(psibase::app_profile::AppProfile),
+    /// The app leaves the store with this deploy, and why.
+    Leaves(String),
+}
+
+/// A store row of an app folder names the site by its id, and the store
+/// shows the app only while the site still is that folder. So a deploy
+/// that makes another folder the site takes the app out of the store
+/// unless the same transaction lists it again.
+fn relist(
+    listed: Option<&str>,
+    site_before: Option<&str>,
+    deployed: &str,
+    profile: &Option<Result<psibase::app_profile::AppProfile, String>>,
+) -> Relist {
+    use psibase::app_profile::APP_PROFILE;
+    let from_site = listed.is_some() && listed == site_before;
+    if !from_site || site_before == Some(deployed) {
+        return Relist::No;
+    }
+    match profile {
+        Some(Ok(profile)) => Relist::With(profile.clone()),
+        Some(Err(why)) => Relist::Leaves(format!(
+            "the folder's {APP_PROFILE} is not one the store takes ({why})"
+        )),
+        None => Relist::Leaves(format!("the folder has no {APP_PROFILE}")),
+    }
 }
 
 /// An app folder that is in the account's files already, read from the chain.
@@ -2161,6 +2239,24 @@ async fn stored_app_folder(
     )
     .await?
     .is_some();
+    let profile = match stored_entry(
+        api,
+        client,
+        account,
+        &path,
+        psibase::app_profile::APP_PROFILE,
+    )
+    .await?
+    {
+        Some((kind, handle)) if kind == "file" => {
+            Some(profile_of(&stored_bytes(api, client, &handle).await?))
+        }
+        Some(_) => Some(Err(format!(
+            "{} is not a file",
+            psibase::app_profile::APP_PROFILE
+        ))),
+        None => None,
+    };
     Ok(AppFolder {
         path,
         id,
@@ -2168,6 +2264,7 @@ async fn stored_app_folder(
         code,
         node_local,
         terms,
+        profile,
     })
 }
 
@@ -2226,6 +2323,11 @@ async fn local_app_folder(
         .files
         .iter()
         .any(|(path, _)| path[1..] == *psibase::files_format::APP_TERMS);
+    let profile = folder
+        .files
+        .iter()
+        .find(|(path, _)| path[1..] == *psibase::app_profile::APP_PROFILE)
+        .map(|(_, bytes)| profile_of(bytes));
     Ok(AppFolder {
         path: folder.path,
         id,
@@ -2233,6 +2335,7 @@ async fn local_app_folder(
         code,
         node_local,
         terms,
+        profile,
     })
 }
 
@@ -2259,7 +2362,27 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
     }
     let site_before = folder_at(api, &mut client, account, "/site").await?;
 
-    let actions = deploy_actions(account, &folder.path, manifest, &code);
+    let listed = listed_version(api, &mut client, account).await;
+    let relist = relist(
+        listed.as_deref(),
+        site_before.as_deref(),
+        &id,
+        &folder.profile,
+    );
+
+    let mut actions = deploy_actions(account, &folder.path, manifest, &code);
+    if let Relist::With(profile) = &relist {
+        // In the deploy's own transaction: the store never shows the app
+        // from a site it no longer has, and never stops showing it.
+        actions.push(
+            psibase::services::appstore::Wrapper::pack_from(account).list(
+                "/site".to_string(),
+                profile.name.clone(),
+                profile.summary.clone(),
+                profile.category.clone(),
+            ),
+        );
+    }
     if let Err(error) = send_actions(args, &client, actions).await {
         eprintln!(
             "NOT DEPLOYED. Nothing changed: the code and the site of {account} are as they were."
@@ -2287,6 +2410,16 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
         println!("  site   unchanged, skipped (this folder is the account's site already)");
     } else {
         println!("  site   {account}/site is now this folder: its pages are under site/, the rest is served from its own place");
+    }
+    match &relist {
+        Relist::No => {}
+        Relist::With(profile) => println!(
+            "  store  {}: {account} is listed in the app store from {account}/site ({}), with this release",
+            profile.name, profile.category
+        ),
+        Relist::Leaves(why) => println!(
+            "  STORE  {account} HAS LEFT THE APP STORE with this release: it was listed from the site it had, and {why}. Add one and list it again (psibase files list)"
+        ),
     }
     if code
         .iter()
@@ -4023,4 +4156,55 @@ async fn main() -> Result<(), anyhow::Error> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod relist_tests {
+    use super::{relist, Relist};
+    use psibase::app_profile::AppProfile;
+
+    fn profile() -> AppProfile {
+        AppProfile::parse(r#"{"name":"Notes","summary":"Keep notes","category":"tools"}"#).unwrap()
+    }
+
+    #[test]
+    fn a_deploy_that_changes_the_site_of_a_listed_app_lists_it_again() {
+        let good = Some(Ok(profile()));
+        // Listed from its site, and the site becomes another folder
+        assert_eq!(
+            relist(Some("old"), Some("old"), "new", &good),
+            Relist::With(profile())
+        );
+        // The same folder again: the listing stays true by itself
+        assert_eq!(relist(Some("old"), Some("old"), "old", &good), Relist::No);
+        // Not shown by the store: a deploy lists nothing on its own
+        assert_eq!(relist(None, Some("old"), "new", &good), Relist::No);
+        assert_eq!(relist(None, None, "new", &good), Relist::No);
+        // Listed from a folder of its own (an app installed as a
+        // package): the site's change does not touch the listing
+        assert_eq!(
+            relist(Some("listing"), Some("old"), "new", &good),
+            Relist::No
+        );
+    }
+
+    #[test]
+    fn without_a_profile_the_app_leaves_the_store_and_the_deploy_says_so() {
+        assert_eq!(
+            relist(Some("old"), Some("old"), "new", &None),
+            Relist::Leaves("the folder has no profile.json".to_string())
+        );
+        let Relist::Leaves(why) = relist(
+            Some("old"),
+            Some("old"),
+            "new",
+            &Some(Err("no such category".to_string())),
+        ) else {
+            panic!()
+        };
+        assert_eq!(
+            why,
+            "the folder's profile.json is not one the store takes (no such category)"
+        );
+    }
 }
