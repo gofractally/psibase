@@ -1,9 +1,11 @@
-// THE PRODUCER'S ACCOUNT, read from the chain, and its hand-over to keys of
-// the person's own (lib/handover-block.ts is what they paste). The
-// hand-over is ONE transaction as the producer's account, built by the
-// page's wasm (`transactions.handOver`), signed by the node's vault after
-// one touch (the path of open-signup.ts) and waited for until it is in a
-// block. It is the last thing the node's key signs as that account.
+// THE PRODUCER'S ACCOUNT, read from the chain, and its hand-over BY HAND
+// to keys the person pastes (lib/handover-block.ts; Setup, configuration/
+// producer-account.tsx). That hand-over is ONE transaction as the
+// producer's account, built by the page's wasm (`transactions.handOver`),
+// signed by the node's vault after a touch taken at that press (the path
+// of open-signup.ts) and waited for until it is in a block. (The way by a
+// visit to the sign-in page builds and signs nothing in the page:
+// lib/handover-finish.ts.)
 import { transactions } from "wasm-transpiled";
 
 import { adminGraphql } from "./admin-graphql";
@@ -25,7 +27,7 @@ export const readProducerStanding = async (producer: string): Promise<ProducerSt
 };
 
 /** Hands the producer's account to the keys of `block`: one touch. */
-export const handOver = async (how: AsProducer & { block: HandoverBlock; touch?: { nonce: string; box: string } }): Promise<void> => {
+export const handOver = async (how: AsProducer & { block: HandoverBlock }): Promise<void> => {
     if (how.block.account !== how.producer) throw new Error(`These keys are for ${how.block.account}, not for ${how.producer}.`);
     const { send, producerKey } = await asProducer(how);
     await send(`Handing ${how.producer} to your passkey`, (at) =>
@@ -36,7 +38,6 @@ export const handOver = async (how: AsProducer & { block: HandoverBlock; touch?:
             { key: how.block.active.key, seq: how.block.active.seq },
             at,
         ),
-        how.touch,
     );
     how.progress("Done.");
 };

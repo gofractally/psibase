@@ -1,0 +1,91 @@
+// FINISHING THE HAND-OVER AT THE RETURN (pages/handover-page.tsx): the page gives the node the block that came back,
+// as it came, with the request's value; the node checks it against what the admin consented to at the Take press,
+// writes the transaction itself and signs it (x-admin, POST /handover/complete); the page PUSHES THE BYTES IT IS
+// GIVEN, and nothing else, and waits until they are in a block. The page builds nothing and signs nothing here.
+//
+// What can go wrong is one of two things for the person: the admin's consent is no longer good (it lasts ten
+// minutes and is good for one signature), or something was refused, in words. Either way the page offers ONE press,
+// "Hand over", which takes the admin's passkey again and finishes with the keys already here ([`beginAgain`]).
+//
+// Nothing here reads `window`: the page gives its `fetch`, its push and its passkey (test/handover-finish.test.mjs
+// gives its own).
+import { BEGIN_PATH, COMPLETE_PATH, FINISH_PATH } from "./handover-return.ts";
+
+export type Finished =
+    | { is: "done" }
+    /** The admin's consent ran out or was used: one press takes it again. */
+    | { is: "lapsed" }
+    | { is: "failed"; words: string };
+
+type Post = (path: string, body: unknown) => Promise<Response>;
+/** Pushes one signed transaction and waits for its block: the trace, with `error` in words if it is in none. */
+type Push = (transaction: Uint8Array) => Promise<{ error?: string }>;
+
+const fromBase64Url = (text: string): Uint8Array => {
+    const plain = text.replace(/-/g, "+").replace(/_/g, "/");
+    return Uint8Array.from(atob(plain), (c) => c.charCodeAt(0));
+};
+
+const wordsOf = async (reply: Response): Promise<string> => {
+    const said = await reply.json().catch(() => undefined);
+    return typeof said?.error === "string" && said.error !== "" ? said.error : `The node refused the request (${reply.status}).`;
+};
+
+/**
+ * Hands the node `block` (the text of the block as it came back, read as JSON) for the request `state`, pushes what
+ * the node signed, and ends the request. `block` is passed on untouched: what the node takes is the node's to say.
+ */
+export const completeHandover = async (how: { post: Post; push: Push; state: string; block: unknown }): Promise<Finished> => {
+    let reply: Response;
+    try {
+        reply = await how.post(COMPLETE_PATH, { state: how.state, block: how.block });
+    } catch (e) {
+        return { is: "failed", words: e instanceof Error ? e.message : String(e) };
+    }
+    // (410: no request for these keys is waiting any more, or the node's vault holds no consent for it.)
+    if (reply.status === 410) return { is: "lapsed" };
+    if (!reply.ok) return { is: "failed", words: await wordsOf(reply) };
+    let transaction: Uint8Array;
+    try {
+        const said = (await reply.json()) as { transaction?: unknown };
+        if (typeof said.transaction !== "string" || !/^[A-Za-z0-9_-]+$/.test(said.transaction)) throw new Error("no transaction");
+        transaction = fromBase64Url(said.transaction);
+    } catch {
+        return { is: "failed", words: "The node's answer was not a transaction." };
+    }
+    try {
+        // THE BYTES THE NODE GAVE, AS THEY ARE.
+        const trace = await how.push(transaction);
+        if (trace.error) return { is: "failed", words: trace.error };
+    } catch (e) {
+        return { is: "failed", words: e instanceof Error ? e.message : String(e) };
+    }
+    // (No request for the keys is out any more.)
+    await how.post(FINISH_PATH, { state: how.state }).catch(() => undefined);
+    return { is: "done" };
+};
+
+/**
+ * THE ONE PRESS, "Hand over": the admin's passkey is touched again (`touch`; a test node asks for none and gives
+ * `undefined`), the node is given the touch for the SAME request and account (the proof that came back names that
+ * request), and the hand-over is finished with the keys already here. The touch goes to the node and is kept
+ * nowhere.
+ */
+export const beginAgain = async (how: {
+    post: Post;
+    push: Push;
+    state: string;
+    account: string;
+    block: unknown;
+    touch: () => Promise<{ nonce: string; box: string } | undefined>;
+}): Promise<Finished> => {
+    const touch = await how.touch();
+    let reply: Response;
+    try {
+        reply = await how.post(BEGIN_PATH, { account: how.account, state: how.state, ...(touch ? { touch } : {}) });
+    } catch (e) {
+        return { is: "failed", words: e instanceof Error ? e.message : String(e) };
+    }
+    if (!reply.ok) return { is: "failed", words: await wordsOf(reply) };
+    return completeHandover(how);
+};

@@ -64,26 +64,43 @@ const keyOf = (which: string, said: unknown): HandoverKey => {
 const only = (said: unknown, names: string[]): boolean =>
     typeof said === "object" && said !== null && !Array.isArray(said) && Object.keys(said).sort().join() === [...names].sort().join();
 
+/** The block a return carries: the keys, and each key's proof that somebody holds it (128 lowercase hex digits). */
+export interface ReturnedBlock extends HandoverBlock {
+    proof: { owner: string; active: string };
+}
+
+const PROOF = /^[0-9a-f]{128}$/;
+
 /**
  * THE BLOCK AS A RETURN FROM THE SIGN-IN PAGE CARRIES IT (lib/handover-return.ts), read STRICTLY: nobody compares
- * short ids before these keys are set, so nothing but the one shape is taken. Exactly `{account, owner, active}`,
- * each key exactly `{key, seq}`; the account is the one that was asked for; both keys are public keys in DER of a
- * curve the chain verifies (P-256 or secp256k1: the network's Vault makes secp256k1 keys for an account), and they
- * are two keys. Anything else throws.
+ * short ids before these keys are set, so nothing but the one shape is taken. Exactly
+ * `{account, owner, active, proof}`, each key exactly `{key, seq}` with `seq` "0", the proof exactly
+ * `{owner, active}`, each a signature as 128 lowercase hex digits; the account is the one that was asked for; both
+ * keys are secp256k1 public keys in DER with a compressed point (what the network's Vault makes for an account),
+ * and they are two keys. Anything else throws. WHETHER THE PROOF HOLDS IS THE NODE'S TO SAY (x-admin,
+ * src/HandoverProof.hpp), not this page's: the page passes the block on as it came.
  */
-export const parseReturnedBlock = (text: string, account: string): HandoverBlock => {
+export const parseReturnedBlock = (text: string, account: string): ReturnedBlock => {
     let said: unknown;
     try {
         said = JSON.parse(text);
     } catch {
         throw new Error("not the block");
     }
-    if (!only(said, ["account", "owner", "active"])) throw new Error("not the block's members");
-    const { owner, active } = said as { owner: unknown; active: unknown };
+    if (!only(said, ["account", "owner", "active", "proof"])) throw new Error("not the block's members");
+    const { owner, active, proof } = said as { owner: unknown; active: unknown; proof: unknown };
     if (!only(owner, ["key", "seq"]) || !only(active, ["key", "seq"])) throw new Error("not a key's members");
+    if (!only(proof, ["owner", "active"])) throw new Error("not a proof's members");
+    const signed = proof as { owner: unknown; active: unknown };
+    if (typeof signed.owner !== "string" || typeof signed.active !== "string" || !PROOF.test(signed.owner) || !PROOF.test(signed.active))
+        throw new Error("not a proof");
     const block = parseHandoverBlock(text, account);
-    if (block.owner.key.length === block.active.key.length && block.owner.key.every((b, i) => b === block.active.key[i])) throw new Error("one key twice");
-    return block;
+    for (const key of [block.owner, block.active]) {
+        if (key.seq !== 0n) throw new Error("not a passkey's first key");
+        if (curveOf(key.key) !== "secp256k1" || key.key.length !== 56) throw new Error("not a key a hand-over takes");
+    }
+    if (block.owner.key.every((b, i) => b === block.active.key[i])) throw new Error("one key twice");
+    return { ...block, proof: { owner: signed.owner, active: signed.active } };
 };
 
 /**

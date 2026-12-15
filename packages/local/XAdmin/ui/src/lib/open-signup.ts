@@ -90,15 +90,14 @@ export interface AsProducer {
 export const asProducer = async (how: AsProducer) => {
     const vault = vaultAdmin();
     const producerKey = await accountKeyPem(post, PRODUCER_ACCOUNT_KEY);
-    /** `touch`: one the admin already gave for this (taken at an earlier press); otherwise the passkey is asked now. */
-    const send = async (what: string, build: (at: Awaited<ReturnType<typeof head>>) => Uint8Array, touch?: { nonce: string; box: string }) => {
-        how.progress(touch || how.development ? `${what}.` : `${what}: touch your passkey to sign as ${how.producer}.`);
+    const send = async (what: string, build: (at: Awaited<ReturnType<typeof head>>) => Uint8Array) => {
+        how.progress(how.development ? `${what}.` : `${what}: touch your passkey to sign as ${how.producer}.`);
         const transaction = build(await head());
         const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", transaction as BufferSource));
         const body = {
             label: PRODUCER_ACCOUNT_KEY,
             value: toBase64Url(digest),
-            ...(how.development ? {} : { touch: touch ?? (await vault.touch(how.passkeys)) }),
+            ...(how.development ? {} : { touch: await vault.touch(how.passkeys) }),
         };
         const answer = await (await post("/vault/sign-as-accounts", body)).json();
         const proofs = (Array.isArray(answer?.signatures) ? answer.signatures : []).map((s: string) => fromBase64Url(s));

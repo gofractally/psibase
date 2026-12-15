@@ -1,7 +1,10 @@
 // THE RETURN FROM THE SIGN-IN PAGE with the person's keys for the producer's account (lib/handover-return.ts) comes
 // HERE, to a page with nothing else on it, and the page FINISHES BY ITSELF: the admin's consent was the Take press,
-// where the passkey was touched for it, so the hand-over is sent now with no further press. Then one thing is said
-// and one button offered. Whatever goes wrong is said in plain words with one button. Nothing here is a setting.
+// where the passkey was touched and the node took the touch for this one thing, so the hand-over is finished now
+// with no further press (lib/handover-finish.ts: the node writes and signs it, the page pushes what it is given).
+// Then one thing is said and one button offered. If the admin's consent is no longer good, or anything was refused,
+// the page says so in plain words with ONE button, "Hand over", which takes the passkey again and finishes with
+// the keys already here; they are kept in this page's memory and nowhere else. Nothing here is a setting.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleAlert, CircleCheck, KeyRound, Loader2 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
@@ -17,17 +20,25 @@ import { vaultContentsKey } from "../configuration/service-secrets";
 import { producerStandingKey, useProducerStanding } from "../hooks/use-producer-standing";
 import { handoverWords } from "../lib/boot-end";
 import { shortId } from "../lib/handover-block";
-import { FINISH_PATH, type HeldTouch, type Returned, homeAs, mayFinish, returned } from "../lib/handover-return";
-import { handOver } from "../lib/producer-account";
+import { adminFetch } from "../lib/admin-fetch";
+import { type Finished, beginAgain, completeHandover } from "../lib/handover-finish";
+import { type Returned, homeAs, mayFinish, returned } from "../lib/handover-return";
+import { pushToBlock } from "../lib/push-to-block";
 import { vaultAdmin } from "../lib/vault-admin";
 import { SetupWrapper } from "./setup-wrapper";
 
 const vault = vaultAdmin();
 
+const post = (path: string, body: unknown): Promise<Response> =>
+    fetch(path, { method: "POST", credentials: "same-origin", cache: "no-store", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+/** The signed transaction the node gave, pushed as it is and waited for until it is in a block. */
+const push = (transaction: Uint8Array) =>
+    pushToBlock((address, init) => adminFetch(address, init as never), siblingUrl(null, "transact", "/push_transaction?wait_for=block"), transaction);
+
 type Phase =
     /** The keys are back and the hand-over is being sent. */
     | "sending"
-    /** The keys are back and the node's vault wants the admin's passkey now: one press. */
+    /** The keys are back and the admin's consent is no longer good: one press takes the passkey again. */
     | "ready"
     | "done"
     | "failed"
@@ -74,32 +85,49 @@ export const HandoverPage = () => {
         void Promise.all([shortId(back.block.owner.key), shortId(back.block.active.key)]).then(([owner, active]) => setIds({ owner, active }));
     }, [back]);
 
-    const send = useCallback(
-        async (touch?: HeldTouch) => {
-            if (back.is !== "keys" || !contents) return;
-            setPhase("sending");
-            setSaid("");
-            try {
-                await handOver({ producer: back.block.account, block: back.block, passkeys: navigator.credentials, development: contents.development, progress: () => undefined, touch });
-                // (No request for the keys is out any more.)
-                void fetch(FINISH_PATH, { method: "POST" }).catch(() => undefined);
+    const settle = useCallback(
+        async (finished: Finished) => {
+            if (finished.is === "done") {
                 await client.invalidateQueries({ queryKey: producerStandingKey });
-                setPhase("done");
-            } catch (e) {
-                setSaid(wasCancelled(e) ? "The passkey was not touched, so nothing was sent." : e instanceof Error ? e.message : String(e));
-                setPhase("failed");
+                return setPhase("done");
             }
+            if (finished.is === "lapsed") return setPhase("ready");
+            setSaid(finished.words);
+            setPhase("failed");
         },
-        [back, contents, client],
+        [client],
     );
 
-    // BY ITSELF, ONCE: with the touch the admin gave at the Take press (or on a test node, which asks for none).
-    // Without one that is still good, the page waits for one press.
-    useEffect(() => {
+    /** The block as it came back, for the node: passed on untouched. */
+    const given = useCallback(() => {
+        if (back.is !== "keys") throw new Error("no keys");
+        return { post, push, state: back.state, block: JSON.parse(back.text) as unknown };
+    }, [back]);
+
+    // THE ONE PRESS: the admin's passkey again, for the same request, and the keys already here.
+    const handOver = useCallback(async () => {
         if (back.is !== "keys" || !contents) return;
-        if (!contents.development && !back.touch) return void setPhase((now) => (now === "sending" ? "ready" : now));
-        if (mayFinish(back.state)) void send(back.touch);
-    }, [back, contents, send]);
+        setPhase("sending");
+        setSaid("");
+        try {
+            await settle(
+                await beginAgain({
+                    ...given(),
+                    account: back.block.account,
+                    touch: async () => (contents.development ? undefined : await vault.touch(navigator.credentials)),
+                }),
+            );
+        } catch (e) {
+            setSaid(wasCancelled(e) ? "The passkey was not touched, so nothing was sent." : e instanceof Error ? e.message : String(e));
+            setPhase("failed");
+        }
+    }, [back, contents, given, settle]);
+
+    // BY ITSELF, ONCE: under the consent the admin gave at the Take press.
+    useEffect(() => {
+        if (back.is !== "keys") return;
+        if (mayFinish(back.state)) void completeHandover(given()).then(settle);
+    }, [back, given, settle]);
 
     const words = handoverWords(back.is === "keys" ? back.block.account : producer);
     const dashboard = (
@@ -133,7 +161,7 @@ export const HandoverPage = () => {
                 icon={<KeyRound className="h-12 w-12" />}
                 title={words.ready}
                 footer={
-                    <Button className="w-full" data-testid="handover-hand-over" onClick={() => void send()}>
+                    <Button className="w-full" data-testid="handover-hand-over" disabled={!contents} onClick={() => void handOver()}>
                         Hand over
                     </Button>
                 }
@@ -148,8 +176,8 @@ export const HandoverPage = () => {
                 icon={<CircleAlert className="h-12 w-12" />}
                 title={words.failed}
                 footer={
-                    <Button className="w-full" data-testid="handover-try-again" onClick={() => void send()}>
-                        Try again
+                    <Button className="w-full" data-testid="handover-hand-over" disabled={!contents} onClick={() => void handOver()}>
+                        Hand over
                     </Button>
                 }
             >

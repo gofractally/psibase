@@ -15,9 +15,17 @@
 // request (32 random bytes), kept in the tab's own storage with the
 // account's name and the time, and a return is taken only if it carries
 // exactly that value, within ten minutes, for that account. It is taken
-// ONCE: the value is forgotten when it is matched. Taking it sets nothing
-// on the chain: the page shows the keys' short ids, which it works out
-// itself from the keys, and the hand-over is the admin's own press.
+// ONCE: the value is forgotten when it is matched.
+//
+// WHAT THIS TAB KEEPS IS THE ACCOUNT, THE VALUE AND WHEN THE REQUEST RUNS
+// OUT, AND NOTHING ELSE. The admin's consent (a touch of their passkey at
+// the Take press) is given to the node at that press and spent there
+// (x-admin, POST /handover/begin): nothing of it is kept in this page, its
+// storage or its address, so nothing a script or another tab finds here
+// can have the node's vault do anything. At the return the page hands the
+// node the block as it came (POST /handover/complete); the node checks
+// it, writes the transaction and signs it, and the page pushes the bytes
+// it is given (lib/handover-finish.ts).
 //
 // THE PATH OF THIS PAGE THAT A RETURN COMES TO is its root, "/", with no
 // query: the sign-in page returns nowhere else of this host. (This page's
@@ -26,7 +34,7 @@
 //
 // Nothing here reads `window`: the page gives its storage, its clock and
 // its random bytes (test/handover-return.test.mjs gives its own).
-import { type HandoverBlock, parseReturnedBlock } from "./handover-block.ts";
+import { type ReturnedBlock, parseReturnedBlock } from "./handover-block.ts";
 
 /** The sign-in page's parameters of the request. */
 export const REQUEST = { account: "handover", back: "return", state: "state" } as const;
@@ -41,6 +49,7 @@ export const RETURN_PATH = "/";
  * return is taken.
  */
 export const BEGIN_PATH = "/handover/begin";
+export const COMPLETE_PATH = "/handover/complete";
 export const FINISH_PATH = "/handover/finish";
 /** The sign-in page, on the supervisor's host. */
 export const SIGN_IN_PATH = "/sign-in.html";
@@ -53,26 +62,12 @@ export const NOT_ASKED_HERE = "This link did not come from a request made on thi
 type Store = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 const KEY = "x-admin.handover-request";
 
-/**
- * THE ADMIN'S TOUCH, TAKEN AT THE TAKE PRESS (the press is the admin's consent to the hand-over): the node's vault
- * signs as the producer's account only after a touch of the admin's passkey, each time (rust/node/psinode/VAULT.md,
- * sections 2 and 4), and a touch is a challenge of the node's with the passkey's unlock secret in a box only the
- * node can open. It is good ONCE and for five minutes (the vault's rule, unchanged). What is kept here is that
- * nonce and box, with the request, in this tab's session storage on the admin page's own origin, until the return
- * uses it or the request is replaced; a touch older than [`TOUCH_LASTS_MS`] is not used.
- */
-export interface HeldTouch {
-    nonce: string;
-    box: string;
-}
-/** (The vault keeps a challenge five minutes; a touch is not offered to it in its last half minute.) */
-export const TOUCH_LASTS_MS = 4.5 * 60 * 1000;
-
+/** What the tab keeps of a request: nothing that can be used for anything but matching its return. */
 interface Kept {
     account: string;
     state: string;
-    at: number;
-    touch?: HeldTouch;
+    /** When the request runs out (milliseconds since 1970). */
+    expires: number;
 }
 
 const base64url = (bytes: Uint8Array): string =>
@@ -93,11 +88,9 @@ export const requestKeys = (how: {
     account: string;
     signIn: string;
     own: string;
-    /** The admin's touch, taken at this press, where the node's vault wants one. */
-    touch?: HeldTouch;
 }): string => {
     const state = base64url(how.random(new Uint8Array(32)));
-    how.store.setItem(KEY, JSON.stringify({ account: how.account, state, at: how.now, ...(how.touch ? { touch: how.touch } : {}) } satisfies Kept));
+    how.store.setItem(KEY, JSON.stringify({ account: how.account, state, expires: how.now + REQUEST_LASTS_MS } satisfies Kept));
     const query = new URLSearchParams({
         [REQUEST.account]: how.account,
         [REQUEST.back]: `${how.own}${RETURN_PATH}`,
@@ -111,20 +104,19 @@ export type Returned =
     | { is: "nothing" }
     /** A return this tab did not ask for, or asked for too long ago, or for another account: nothing of it is shown. */
     | { is: "refused"; words: string }
-    /**
-     * The keys this tab asked for: the block, as text and as read; the request's own value; and the admin's touch
-     * taken when it was asked, if it is still good.
-     */
-    | { is: "keys"; text: string; block: HandoverBlock; state: string; touch?: HeldTouch };
+    /** The keys this tab asked for: the block, as text and as read; and the request's own value. */
+    | { is: "keys"; text: string; block: ReturnedBlock; state: string };
+
+/** A request that was not started after all (the node refused it, the passkey was not touched): forgotten. */
+export const forgetRequest = (store: Store) => void store.removeItem(KEY);
 
 const kept = (store: Store): Kept | undefined => {
     try {
         const said: unknown = JSON.parse(store.getItem(KEY) ?? "null");
         if (typeof said !== "object" || said === null) return undefined;
-        const { account, state, at, touch } = said as Partial<Kept>;
-        if (typeof account !== "string" || typeof state !== "string" || state === "" || typeof at !== "number") return undefined;
-        const held = touch && typeof touch.nonce === "string" && typeof touch.box === "string" ? { nonce: touch.nonce, box: touch.box } : undefined;
-        return { account, state, at, ...(held ? { touch: held } : {}) };
+        const { account, state, expires } = said as Partial<Kept>;
+        if (typeof account !== "string" || typeof state !== "string" || state === "" || typeof expires !== "number") return undefined;
+        return { account, state, expires };
     } catch {
         return undefined;
     }
@@ -150,11 +142,10 @@ export const takeReturn = (how: { store: Store; now: number; fragment: string })
     if (!asked || !state || state !== asked.state) return refused;
     // It is this tab's request, and this is its one use.
     how.store.removeItem(KEY);
-    if (how.now - asked.at > REQUEST_LASTS_MS || how.now < asked.at) return refused;
+    if (how.now > asked.expires || how.now < asked.expires - REQUEST_LASTS_MS) return refused;
     if (!keys) return refused;
     try {
-        const touch = asked.touch && how.now - asked.at <= TOUCH_LASTS_MS ? asked.touch : undefined;
-        return { is: "keys", text: keys, block: parseReturnedBlock(keys, asked.account), state: asked.state, ...(touch ? { touch } : {}) };
+        return { is: "keys", text: keys, block: parseReturnedBlock(keys, asked.account), state: asked.state };
     } catch {
         // (Not the block, or keys for another account than was asked for.)
         return refused;

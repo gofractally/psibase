@@ -15,7 +15,6 @@ import { producerStandingKey, useProducerStanding } from "../hooks/use-producer-
 import { wasCancelled } from "../lib/admin-login";
 import { TakeProducerAccount } from "../components/take-producer-account";
 import { type HandoverBlock, parseHandoverBlock, shortId } from "../lib/handover-block";
-import { FINISH_PATH } from "../lib/handover-return";
 import { handOver } from "../lib/producer-account";
 import { standingWords } from "../lib/producer-standing";
 import { vaultAdmin } from "../lib/vault-admin";
@@ -79,8 +78,6 @@ export const ProducerAccountContent = () => {
             });
             setSaid("");
             setPasted("");
-            // (No request for the keys is out any more, whichever way they came.)
-            void fetch(FINISH_PATH, { method: "POST" }).catch(() => undefined);
             await client.invalidateQueries({ queryKey: producerStandingKey });
         } catch (e) {
             setSaid(words(e));

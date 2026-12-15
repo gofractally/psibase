@@ -10,7 +10,7 @@ import { queryClient } from "@shared/lib/query-client";
 import "@shared/styles/globals.css";
 
 import { AdminLoginGate } from "./admin-login/gate";
-import { FINISH_PATH, setReturned, takeReturnOnLoad } from "./lib/handover-return";
+import { setReturned, takeReturnOnLoad } from "./lib/handover-return";
 import { Routing } from "./routing";
 
 // A RETURN FROM THE SIGN-IN PAGE with the person's keys for the producer's
@@ -26,10 +26,9 @@ const tabStore = (() => {
 })();
 if (tabStore) {
     const back = takeReturnOnLoad({ store: tabStore, now: Date.now(), location: window.location, history: window.history });
+    // (The node's record of the request stays until the hand-over is
+    // finished with it: pages/handover-page.tsx.)
     setReturned(back);
-    // The request is used: the node is told, so that the link that began it
-    // offers nothing a second time. (Said again when the hand-over is sent.)
-    if (back.is === "keys") void fetch(FINISH_PATH, { method: "POST" }).catch(() => undefined);
 }
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(

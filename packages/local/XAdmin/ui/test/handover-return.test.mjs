@@ -3,16 +3,24 @@
 //
 // yarn test (from packages/local/XAdmin/ui)
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
+import { createECDH, generateKeyPairSync } from "node:crypto";
 import test from "node:test";
 
-import { NOT_ASKED_HERE, REQUEST_LASTS_MS, TOUCH_LASTS_MS, homeAs, mayFinish, requestKeys, takeReturn } from "../src/lib/handover-return.ts";
+import { NOT_ASKED_HERE, REQUEST_LASTS_MS, forgetRequest, homeAs, mayFinish, requestKeys, takeReturn } from "../src/lib/handover-return.ts";
 
 const der = (curve) => generateKeyPairSync("ec", { namedCurve: curve }).publicKey.export({ type: "spki", format: "der" });
 const hex = (bytes) => Buffer.from(bytes).toString("hex");
-const OWNER = der("prime256v1");
-const ACTIVE = der("prime256v1");
-const blockFor = (account) => JSON.stringify({ account, owner: { key: hex(OWNER), seq: "0" }, active: { key: hex(ACTIVE), seq: "0" } });
+/** A secp256k1 public key as the network's Vault gives one: DER, with its point compressed. */
+const k1 = () => {
+    const pair = createECDH("secp256k1");
+    pair.generateKeys();
+    return Buffer.concat([Buffer.from("3036301006072a8648ce3d020106052b8104000a032200", "hex"), pair.getPublicKey(null, "compressed")]);
+};
+const OWNER = k1();
+const ACTIVE = k1();
+/** (Whether a proof holds is the node's to say: here it is 64 bytes in lowercase hex.) */
+const PROOF = { owner: "1a".repeat(64), active: "2b".repeat(64) };
+const blockFor = (account) => JSON.stringify({ account, owner: { key: hex(OWNER), seq: "0" }, active: { key: hex(ACTIVE), seq: "0" }, proof: PROOF });
 
 const tab = () => {
     const held = new Map();
@@ -136,18 +144,27 @@ test("as the page is loaded a return is taken out of the address, taken or refus
 // NOBODY COMPARES SHORT IDS BEFORE THESE KEYS ARE SET (the page finishes by itself): what a return carries is read
 // strictly, and anything but the one shape is refused, the request used up.
 // FAULTS: keys of another kind, one key given twice, members nobody asked for, text that is nearly the block.
-test("the keys of a return are read strictly: exactly the block, two keys in DER of a curve the chain verifies, for the account asked for", () => {
+test("the keys of a return are read strictly: exactly the block, two first keys of the one kind a hand-over takes, each with a proof, for the account asked for", () => {
     const OTHER = der("secp384r1");
-    const block = (change) => JSON.stringify({ account: "prod", owner: { key: hex(OWNER), seq: "0" }, active: { key: hex(ACTIVE), seq: "0" }, ...change });
+    const block = (change) => JSON.stringify({ account: "prod", owner: { key: hex(OWNER), seq: "0" }, active: { key: hex(ACTIVE), seq: "0" }, proof: PROOF, ...change });
     const bad = {
         "a key of a curve the chain does not verify": block({ owner: { key: hex(OTHER), seq: "0" } }),
+        "a key of the chain's other curve": block({ owner: { key: hex(der("prime256v1")), seq: "0" } }),
+        "a key whose point is not compressed": block({ owner: { key: hex(der("secp256k1")), seq: "0" } }),
+        "a key that is not its passkey's first": block({ owner: { key: hex(OWNER), seq: "1" } }),
+        "no proof": JSON.stringify({ account: "prod", owner: { key: hex(OWNER), seq: "0" }, active: { key: hex(ACTIVE), seq: "0" } }),
+        "a proof for one key only": block({ proof: { owner: PROOF.owner } }),
+        "a proof with a member nobody asked for": block({ proof: { ...PROOF, also: "x" } }),
+        "a proof one byte short": block({ proof: { ...PROOF, owner: PROOF.owner.slice(2) } }),
+        "a proof one byte long": block({ proof: { ...PROOF, active: PROOF.active + "00" } }),
+        "a proof in capitals": block({ proof: { ...PROOF, owner: PROOF.owner.toUpperCase() } }),
         "one key twice": block({ active: { key: hex(OWNER), seq: "0" } }),
         "a member nobody asked for": block({ also: 1 }),
         "a key with a member nobody asked for": block({ owner: { key: hex(OWNER), seq: "0", note: "x" } }),
         "a key that is not DER": block({ owner: { key: hex(OWNER).slice(0, -2), seq: "0" } }),
         "a key in capitals": block({ owner: { key: hex(OWNER).toUpperCase(), seq: "0" } }),
         "a number that is not digits": block({ owner: { key: hex(OWNER), seq: "0x0" } }),
-        "no owner": JSON.stringify({ account: "prod", active: { key: hex(ACTIVE), seq: "0" } }),
+        "no owner": JSON.stringify({ account: "prod", active: { key: hex(ACTIVE), seq: "0" }, proof: PROOF }),
         "a list": JSON.stringify([blockFor("prod")]),
         "text that is not JSON": "{account:prod}",
         "nothing": "",
@@ -161,29 +178,25 @@ test("the keys of a return are read strictly: exactly the block, two keys in DER
     }
 });
 
-// THE ADMIN'S TOUCH, taken at the Take press, comes back with the keys while it is good, and only then.
-// FAULTS: a touch offered to the vault after its time (the vault refuses, and the person is told the hand-over
-// failed); a touch that outlives the request it was taken for.
-test("the touch taken at the press is given with the return while it is still good, and is gone with the request", () => {
-    const touch = { nonce: "n", box: "b" };
-    const asked = (store) => new URL(requestKeys({ store, random, now: 1_000_000, account: "prod", signIn: "https://supervisor.net.example", own: "https://x-admin.net.example", touch })).searchParams.get("state");
-    let store = tab();
-    let state = asked(store);
-    const got = takeReturn({ store, now: 1_000_000 + TOUCH_LASTS_MS, fragment: back(blockFor("prod"), state) });
-    assert.deepEqual([got.is, got.touch, got.state], ["keys", touch, state]);
-    assert.equal(store.held.size, 0, "the touch is still in the tab's storage after the return");
-    // (Later than the touch is good, within the request's ten minutes: the keys, and no touch.)
-    store = tab();
-    state = asked(store);
-    const late = takeReturn({ store, now: 1_000_000 + TOUCH_LASTS_MS + 1, fragment: back(blockFor("prod"), state) });
-    assert.deepEqual([late.is, late.touch], ["keys", undefined]);
-    // (A request made with no touch, on a test node: none.)
-    store = tab();
-    assert.equal(takeReturn({ store, now: 1_000_500, fragment: back(blockFor("prod"), ask(store).searchParams.get("state")) }).touch, undefined);
-    // (A refused return gives none, whatever the tab holds.)
-    store = tab();
-    asked(store);
-    assert.deepEqual(takeReturn({ store, now: 1_000_500, fragment: back(blockFor("prod"), "A".repeat(43)) }), { is: "refused", words: NOT_ASKED_HERE });
+// WHAT THE TAB KEEPS OF A REQUEST: the account, the value and when it runs out. The admin's touch is given to the
+// node at the press and is kept nowhere in the page.
+// FAULT: anything else kept with the request (a touch, a nonce, a box): whatever reads the tab's storage could have
+// the node's vault act with it.
+test("the tab keeps the account, the value and when the request runs out, and nothing else; a request that was not started is forgotten", () => {
+    const store = tab();
+    const state = ask(store, "prod", 1_000_000).searchParams.get("state");
+    assert.deepEqual([...store.held.keys()], ["x-admin.handover-request"]);
+    assert.deepEqual(JSON.parse(store.held.get("x-admin.handover-request")), { account: "prod", state, expires: 1_000_000 + REQUEST_LASTS_MS });
+    // (What a caller hands over beside what is asked for is not kept either.)
+    const other = tab();
+    requestKeys({ store: other, random, now: 1, account: "prod", signIn: "https://supervisor.net.example", own: "https://x-admin.net.example", touch: { nonce: "n", box: "b" } });
+    assert.deepEqual(Object.keys(JSON.parse(other.held.get("x-admin.handover-request"))).sort(), ["account", "expires", "state"]);
+    // (And what comes back with the keys is the block and the value.)
+    const got = takeReturn({ store, now: 1_000_500, fragment: back(blockFor("prod"), state) });
+    assert.deepEqual(Object.keys(got).sort(), ["block", "is", "state", "text"]);
+    assert.deepEqual(got.block.proof, PROOF);
+    forgetRequest(other);
+    assert.equal(other.held.size, 0);
 });
 
 // FAULT: the hand-over sent twice for one request (a page drawn twice; a retry racing the first).
@@ -197,11 +210,4 @@ test("Open Home as the account: the network's sign-in page, for Home, with the n
     const to = new URL(homeAs("https://supervisor.net.example:8090", "prod"));
     assert.equal(`${to.origin}${to.pathname}`, "https://supervisor.net.example:8090/sign-in.html");
     assert.deepEqual(Object.fromEntries(to.searchParams), { app: "home", path: "/", step: "account", intent: "login", name: "prod" });
-});
-
-test("a return with two secp256k1 keys, as the network's Vault makes for an account, is taken", () => {
-    const store = tab();
-    const state = ask(store).searchParams.get("state");
-    const keys = JSON.stringify({ account: "prod", owner: { key: hex(der("secp256k1")), seq: "0" }, active: { key: hex(der("secp256k1")), seq: "0" } });
-    assert.equal(takeReturn({ store, now: 1_000_500, fragment: back(keys, state) }).is, "keys");
 });
