@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { FAVOR_AT_ACCEPT, type Invite, cleanWhom, contactAddress, giveRows, hasFavor, headOf, hostGives, hostNameOf, rowOf } from "./rows";
+import { cleanWhom, contactAddress, FAVOR_AT_ACCEPT, giveRows, hasFavor, headOf, hostGives, hostNameOf, outOfFuel, rowOf, type Invite } from "./rows";
 
 const day = () => "17 December";
 const invite = (over: Partial<Invite>): Invite => ({ id: 7, address: "7", fuel: "100", gift: "100", label: "PSI", favor: "0", favor_symbol: "", state: "open", account: "", expires: 1, reclaimable: false, secret: "s", whom: "", in_contacts: false, ...over });
@@ -133,5 +133,17 @@ describe("the list of one's own invites", () => {
         expect(used.about).toBe("Made @newaccount.");
         expect(used.about).not.toMatch(/favor/i);
         expect(rowOf(invite({ state: "used", account: "newaccount", favor: "200", favor_symbol: "PSI", secret: "" }), day).about).toBe("Made @newaccount. A favor of 200 PSI is on record.");
+    });
+});
+
+describe("the refusal when an invitation's fuel did not cover the account", () => {
+    it("names the person to ask for a person's invite, and for a HOST's names nobody and asks nobody: the sign-up is started again", () => {
+        const person = outOfFuel(false, "dan");
+        expect(person).toContain("Ask @dan for a new invitation.");
+        const host = outOfFuel(true, "signupsvc");
+        expect(host).toBe("The account was not created: the fuel that comes with this sign-up did not cover the cost. Start the sign-up again.");
+        expect(host).not.toMatch(/@|invited|Ask /);
+        // (A person's invite whose maker is not known still has somebody to ask.)
+        expect(outOfFuel(false, "")).toContain("Ask whoever invited you for a new invitation.");
     });
 });

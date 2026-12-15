@@ -109,6 +109,16 @@ export const giveRows = (fromHost: boolean, record: { inviter: string; fuel: str
               { name: `Favor from @${record.inviter}`, note: FAVOR_AT_ACCEPT, amount: record.favor },
           ];
 
+/**
+ * THE INVITATION'S PREPAID FUEL DID NOT COVER CREATING THE ACCOUNT, twice. A person's invite: only its maker can do
+ * anything about it, and they are named. A HOST's: nobody invited, and there is nobody to ask; the sign-up is started
+ * again, which makes a new invitation.
+ */
+export const outOfFuel = (fromHost: boolean, inviter: string): string =>
+    fromHost
+        ? "The account was not created: the fuel that comes with this sign-up did not cover the cost. Start the sign-up again."
+        : `The account was not created: the fuel this invitation carries for creating it did not cover the cost. Ask ${inviter ? `@${inviter}` : "whoever invited you"} for a new invitation.`;
+
 /** Whether a favor came of an invite, for the list of one's own invites: a host's invite records none ("0", "0.00000000"). */
 export const hasFavor = (favor: string): boolean => Number(favor) > 0;
 
