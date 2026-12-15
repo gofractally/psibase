@@ -129,11 +129,15 @@ export const dropFallenApart = async (epochs: Epochs): Promise<void> => {
  * every grant kept here for `app` THAT CARRIES THE VAULT SECRET is deleted, whoever's it is. (A grant without it
  * stays, as it did: it signs as the account in that app and nothing more, and going back to the account fetches
  * nothing. statement.ts.) Returns how many went.
+ *
+ * `account`: THE PERSON SIGNED OUT OF THE DOCK AS THAT ACCOUNT, and only that account's go. Another account of this
+ * browser did not leave: its grant stays, and going back to it asks for no passkey.
  */
-export const dropSecretGrants = async (app: string): Promise<number> => {
+export const dropSecretGrants = async (app: string, account?: string): Promise<number> => {
     let dropped = 0;
     for (const each of await all()) {
         if (each.app !== app || each.until === undefined) continue;
+        if (account !== undefined && each.account !== account) continue;
         await store.deleteRecord(each.id);
         ++dropped;
     }
