@@ -678,6 +678,11 @@ export const partOne = async (options = {}) => {
         W.browser = await webkit.launch({ headless: true });
         W.context = await W.browser.newContext({ ignoreHTTPSErrors: true });
         W.soft = await (await import("./soft-passkey.mjs")).softPasskeys(W.context, { prf: true });
+        // (What the pages asked of the passkey is the software device's own record there.)
+        Object.defineProperty(W, "touched", {
+            configurable: true,
+            get: () => ({ create: W.soft.asked.filter((a) => a.op === "create").length, get: W.soft.asked.filter((a) => a.op === "get").length }),
+        });
     } else {
         W.browser = await chromium.launch({ executablePath: exe, headless: true, args: trustOnly(ca) });
         W.context = await W.browser.newContext();

@@ -158,10 +158,17 @@ const takeToKeys = async (where) => {
     const from = p.navigations.length;
     await page.click(where);
     did.push('"Take the producer account with your passkey"');
-    let pressed = false;
+    let pressed = false, begun = false;
     for (const end = Date.now() + 150000; !(await seen('li[data-handed="owner"]')); ) {
         if (Date.now() > end) await stuck(`the sign-in page did not show the keys; the tab went by ${p.navigations.slice(from).filter((n) => n.top).map((n) => `${new URL(n.url).host.split(".")[0]}${new URL(n.url).pathname}`).join(" > ") || "nowhere"}; its notice: "${await noticeOf(page)}"`, did);
-        if (!pressed && hostOf() === `supervisor.${root}` && (await seen('[data-handed="show"]'))) {
+        if (!begun && hostOf() === `supervisor.${root}` && (await seen('#below button:has-text("Continue with your passkey")'))) {
+            // (No passkey of the network's in this browser yet: the sign-in page says who asked and waits for a press.)
+            shown.first = await noticeOf(page);
+            await shot("handover-0-sign-in-arrival");
+            await page.click('#below button:has-text("Continue with your passkey")');
+            begun = true;
+            did.push('"Continue with your passkey"');
+        } else if (!pressed && hostOf() === `supervisor.${root}` && (await seen('[data-handed="show"]'))) {
             shown.asked = (await page.locator('[data-handed="asked"]').first().innerText().catch(() => "")).trim();
             shown.offerAt = page.url();
             await shot("handover-1-sign-in-offer");
