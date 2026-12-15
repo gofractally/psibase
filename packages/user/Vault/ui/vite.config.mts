@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs";
 import path from "path";
 import { defineConfig } from "vite";
 
@@ -36,6 +38,45 @@ export default defineConfig((config) => ({
                 if (!ops || !frame || frame.type !== "chunk" || !frame.code.includes("/passkey-ops.js"))
                     throw new Error("the frame's address for passkey-ops was not found in the build");
                 frame.code = frame.code.replace("/passkey-ops.js", `/${ops.fileName}`);
+            },
+        },
+        {
+            // THE FRAME'S FILE IS NAMED FOR WHAT IT SAYS. Its name was given before the address above was written
+            // into it, so a build in which only passkey-ops changed kept the frame's name with new contents. The
+            // node serves a named file as one that never changes: a browser that had the frame from before kept
+            // it, asked for a passkey-ops file the network no longer has, and the frame never answered. So, when
+            // the build is written, the frame's file is named again from its own bytes, and every file that
+            // names it (the frame's page, the lists) is given the new name.
+            name: "vault-frame-is-named-for-its-contents",
+            enforce: "post",
+            closeBundle: {
+                order: "post",
+                sequential: true,
+                handler() {
+                    const dist = path.resolve(appDirectory, "dist");
+                    const assets = path.join(dist, "assets");
+                    const frames = fs.readdirSync(assets).filter((name) => /^frame-[\w-]+\.js$/.test(name));
+                    if (frames.length !== 1) throw new Error(`the build has ${frames.length} files of the frame's: one was expected`);
+                    const old = frames[0];
+                    const named = `frame-${createHash("sha256").update(fs.readFileSync(path.join(assets, old))).digest("hex").slice(0, 12)}.js`;
+                    fs.renameSync(path.join(assets, old), path.join(assets, named));
+                    let told = 0;
+                    const tell = (dir: string) => {
+                        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                            const file = path.join(dir, entry.name);
+                            if (entry.isDirectory()) tell(file);
+                            else if (/\.(html|js|json|txt)$/.test(entry.name)) {
+                                const text = fs.readFileSync(file, "utf8");
+                                if (!text.includes(old)) continue;
+                                fs.writeFileSync(file, text.split(old).join(named));
+                                told++;
+                            }
+                        }
+                    };
+                    tell(dist);
+                    if (!fs.readFileSync(path.join(dist, "frame.html"), "utf8").includes(named)) throw new Error("the frame's page does not name the frame's file");
+                    console.log(`vault: the frame's file is ${named} (${told} files name it)`);
+                },
             },
         },
         {
