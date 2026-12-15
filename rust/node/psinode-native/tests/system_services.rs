@@ -950,17 +950,20 @@ fn a_hash_is_not_a_registration_and_a_child_inherits_the_spelling() {
     assert_eq!(page["edges"][0]["node"]["accountNum"], name);
     assert_eq!(page["pageInfo"]["hasNextPage"], true);
     let cursor = &page["pageInfo"]["endCursor"];
+    assert!(cursor.is_string());
     let second = query(&format!(
-        r#"{{accountsByPre(prefix:"abcde",first:1,after:{cursor}){{edges{{node{{accountNum}}}} pageInfo{{hasNextPage}}}}}}"#
+        r#"{{accountsByPre(prefix:"abcde",first:1,after:{cursor}){{edges{{node{{accountNum}}}} pageInfo{{endCursor hasNextPage}}}}}}"#
     ));
     assert_eq!(
         second["accountsByPre"]["edges"][0]["node"]["accountNum"],
         child
     );
     assert_eq!(second["accountsByPre"]["pageInfo"]["hasNextPage"], true);
-    let cursor = &second["accountsByPre"]["pageInfo"]["endCursor"];
+    let next_cursor = &second["accountsByPre"]["pageInfo"]["endCursor"];
+    assert!(next_cursor.is_string());
+    assert_ne!(cursor, next_cursor);
     let third = query(&format!(
-        r#"{{accountsByPre(prefix:"abcde",first:1,after:{cursor}){{edges{{node{{accountNum}}}} pageInfo{{hasNextPage}}}}}}"#
+        r#"{{accountsByPre(prefix:"abcde",first:1,after:{next_cursor}){{edges{{node{{accountNum}}}} pageInfo{{hasNextPage}}}}}}"#
     ));
     assert_eq!(
         third["accountsByPre"]["edges"][0]["node"]["accountNum"],

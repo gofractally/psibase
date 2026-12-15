@@ -62,11 +62,14 @@ node_fixture_tests() {
     cargo test --manifest-path rust/node/Cargo.toml -p psinode-native --release --locked "$@"
 }
 node_fixture_tests --test system_services
+python3 tools/methods/refresh-host-scripts.py --write
 PSINODE_WRITE_INDEX_VECTORS=1 node_fixture_tests --test index_vectors
 PSINODE_WRITE_INDEX_VECTORS=1 node_fixture_tests --test index_threads -- recorded_blocks_vectors index_refusal_vectors
 PSIBASE_WRITE_VECTORS=1 node_fixture_tests --test native_functions -- every_case_ends_as_recorded
 PSIBASE_WRITE_STATE_DELTA_VECTORS=1 node_fixture_tests --test state_deltas -- a_node_loaded_from_a_snapshot_refuses
 ```
+
+Refresh the host script inputs before recording answers. The scripts contain nested calls, database prefixes and a native code key. An old sender or callee ID can turn a successful call into an authorization or missing-service error. Compare each case's success, cause and error against the previous release, including the privileged calls and handle transfers. Run `python3 tools/methods/refresh-host-scripts.py` without `--write` to check the inputs.
 
 Review the changes to the recorded bytes and hashes. Keep empty tab-separated fields in the index vectors. Rerun without write flags and verify the same data with the C++ node.
 
