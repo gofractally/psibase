@@ -10,17 +10,32 @@
 //
 //   node production-handover.mjs <build-dir> <https-port> <chain-dir>
 //   PSIBASE_HOST, PSIBASE_CA   as production-walk.mjs (part 1, which this runs first, in this process)
+//   TWO_PRESSES=1              where a press is lost across the visit to the vault's page (the sign-in page's
+//                              open fault, 2026-12-14), press again and say so, instead of failing there
+//   EXPORT_UPGRADE=<dir>       then, as the producer in their own browser: "Export signing key" at the keys
+//                              screen, the key file the Vault's page gives SAVED TO DISK, and with it and the
+//                              command line an upgrade of Mining from <dir> (index.json and a Mining.psi whose
+//                              page says "(Upgraded.)" and whose faucet rule `freshness` is 24). THE EXPORTED
+//                              KEY IS ON DISK DURING THAT RUN; the walk deletes it at its end.
 // Run from a directory that holds node_modules/playwright-core, part 1 as production-walk-node.mjs, Home's
 // e2e/lib.mjs and apps.txt, as tools/landing/production-walk.sh lays them out.
 //
 // NOT SHOWN: a real passkey device (Chromium's virtual one, with PRF); Safari; an act of `root`'s from a page.
 // Each step names the fault it catches.
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
 const [build, port, chainDir] = process.argv.slice(2);
 if (!build || !/^\d+$/.test(port ?? "") || !chainDir || !process.env.PSIBASE_CA) {
     console.error("usage: PSIBASE_CA=<the CA's directory> node production-handover.mjs <build-dir> <https-port> <chain-dir>");
+    process.exit(2);
+}
+const TWO_PRESSES = process.env.TWO_PRESSES === "1";
+const UPGRADED = process.env.EXPORT_UPGRADE;
+if (UPGRADED && !fs.existsSync(path.join(UPGRADED, "Mining.psi"))) {
+    console.error(`EXPORT_UPGRADE names ${UPGRADED}, which holds no Mining.psi`);
     process.exit(2);
 }
 const one = await import("./production-walk-node.mjs");
@@ -104,12 +119,13 @@ await step(p, `A PERSON, on a device of their own with no passkey yet: the netwo
     return `${did.join("; ")}; "${title}"; the button: "${(await page.locator('[data-handed="show"]').innerText()).trim()}"`;
 });
 
-await step(p, "the person presses it ONCE and touches their passkey: the page shows the two keys by number and short id, and one block, which Copy puts on the clipboard", async () => {
+await step(p, `the person presses it${TWO_PRESSES ? "" : " ONCE"} and touches their passkey: the page shows the two keys by number and short id, and one block, which Copy puts on the clipboard`, async () => {
     // (The faults: keys shown without the passkey; a block that is not the keys listed.)
     const did = [];
     const from = p.navigations.length;
     await page.click('[data-handed="show"]');
     let said = "";
+    let lost = false;
     for (const end = Date.now() + 120000; !(await seen('li[data-handed="owner"]')); ) {
         // (What the page says while it does not show them is kept: it is the finding if this step fails.)
         const notice = (await page.locator("#acct-notice:not([hidden]), #notice:not([hidden])").first().innerText().catch(() => "")).replace(/\s+/g, " ").trim();
@@ -122,7 +138,12 @@ await step(p, "the person presses it ONCE and touches their passkey: the page sh
             // BACK FROM THE VAULT'S PAGE WITH THE OFFER SHOWN AGAIN and not the keys: THE PRESS WAS LOST across the
             // visit (seen 2026-12-14, before the page carried it). One press is all a person makes.
             await page.waitForTimeout(3000);
-            if (!(await seen('li[data-handed="owner"]'))) await stuck("ONE press of \"Show this passkey's keys\" did not show them: back from the vault's page the offer is there again", did);
+            if (!(await seen('li[data-handed="owner"]'))) {
+                if (!TWO_PRESSES || lost) await stuck("ONE press of \"Show this passkey's keys\" did not show them: back from the vault's page the offer is there again", did);
+                lost = true;
+                await page.click('[data-handed="show"]').catch(() => {});
+                did.push("THE PRESS WAS LOST across the visit to the vault's page: pressed a second time");
+            }
         }
         await page.waitForTimeout(300);
     }
@@ -144,7 +165,7 @@ await step(p, "the person presses it ONCE and touches their passkey: the page sh
     }
     check(shown.copied === shown.block, `Copy put on the clipboard: ${String(shown.copied).slice(0, 200)}`);
     await shot("handover-2-keys");
-    return `${shown.owner}; ${shown.active}; a block of ${shown.block.length} characters for ${block.account}; ONE press of "Show" (${did.join("; ") || "nothing else pressed"}); Copy put ${shown.copied === shown.block ? "the same block" : "NOT the block"} on the clipboard`;
+    return `${shown.owner}; ${shown.active}; a block of ${shown.block.length} characters for ${block.account}; ${lost ? "TWO presses" : "ONE press"} of "Show" (${did.join("; ") || "nothing else pressed"}); Copy put ${shown.copied === shown.block ? "the same block" : "NOT the block"} on the clipboard`;
 });
 
 await step(p, "THE OPERATOR pastes the block into the admin page, Producer account: the two short ids there EQUAL the two the sign-in page showed", async () => {
@@ -190,13 +211,17 @@ await step(p, `the person presses "Recover ${PRODUCER}", ONCE: they are signed i
         } else if (hostOf() === `supervisor.${root}` && p.navigations.slice(from).some((n) => n.top && new URL(n.url).host === `vault.${root}`) && (await seen('[data-handed="again"]'))) {
             // (The same fault at this press: back from the vault's page with "Recover" to be pressed again.)
             await page.waitForTimeout(3000);
-            if ((await seen('[data-handed="again"]')) && hostOf() === `supervisor.${root}`) await stuck(`ONE press of "Recover ${PRODUCER}" did not sign in: back from the vault's page it is there to be pressed again`, did);
+            if ((await seen('[data-handed="again"]')) && hostOf() === `supervisor.${root}`) {
+                if (!TWO_PRESSES || did.some((d) => d.startsWith("THE PRESS WAS LOST"))) await stuck(`ONE press of "Recover ${PRODUCER}" did not sign in: back from the vault's page it is there to be pressed again`, did);
+                await page.click('[data-handed="again"]').catch(() => {});
+                did.push("THE PRESS WAS LOST across the visit to the vault's page: pressed a second time");
+            }
         }
         await page.waitForTimeout(300);
     }
     check(!did.includes("Continue as"), `the sign-in asked for a second choice: ${did.join(", ")}`);
     await shot("handover-3-home-as-producer");
-    return `ONE press (${did.join(", ") || "nothing else pressed"}); the dock's account: ${await page.evaluate(() => window.__home.account)}`;
+    return `${did.some((d) => d.startsWith("THE PRESS WAS LOST")) ? "TWO presses" : "ONE press"} (${did.join(", ") || "nothing else pressed"}); the dock's account: ${await page.evaluate(() => window.__home.account)}`;
 });
 
 await step(p, `AS ${PRODUCER}, FROM THE WALLET IN HOME: 5 of the network's token sent to the miner's pot, ONE transaction signed in the person's browser, which the chain took (the pot holds 5 more)`, async () => {
@@ -246,6 +271,99 @@ await step(p, "nothing of this run was a stand-in: no key file was written, and 
     check((await w.page.locator('[data-testid="miner-pot-pay"], [data-testid="signup-open-chain"]').count()) === 0, "a bootstrap button is still offered");
     return `the chain directory holds no key but the TLS listener's; the admin page: "${sentence}"`;
 });
+
+if (UPGRADED) {
+    const exported = path.join(chainDir, `${PRODUCER}.active.pem`);
+    const tool = handOff.tools.psibase;
+    const node = ["-a", `https://${host}:${handOff.network.httpsPort}/`, "--ca", handOff.network.caCert];
+    const P = (args) => new Promise((resolve) => execFile(tool, args, { encoding: "utf8", timeout: 600000, maxBuffer: 64 << 20 }, (error, out, err) => resolve({ code: error ? (error.code ?? 1) : 0, out: String(out), said: `${out}${err}` })));
+    const lastWords = (said) => said.split("\n").map((l) => l.trim()).filter(Boolean).slice(-3).join(" | ").slice(0, 400);
+    const seenNow = async () => {
+        const [pageOf, rules] = await Promise.all([
+            one.ask(`mining.${host}`, "/", { headers: { Accept: "text/html", "Accept-Encoding": "br" } }),
+            one.ask(`mining.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: "{ rules { freshness } }" }) }),
+        ]);
+        return { page: createHash("sha256").update(pageOf.text).digest("hex").slice(0, 8), freshness: JSON.parse(rules.text).data.rules.freshness };
+    };
+
+    await step(p, `AS ${PRODUCER}, AT THE KEYS SCREEN: "Export signing key", the passkey touched at the Vault's page, and the key file the page gives is SAVED (a key is on disk from here to the end of this walk)`, async () => {
+        // (The faults: an export with no touch of the passkey; a file that is not the account's signing key.)
+        const used = (await passkeys())[0].signCount;
+        await page.goto(`https://supervisor.${root}/sign-in.html?step=manage&app=home&path=%2F`);
+        const did = [];
+        let pressed = false;
+        for (const end = Date.now() + 120000; !(await seen("#export-download")); ) {
+            if (Date.now() > end) await stuck("the Vault's page did not show the signing key", did);
+            const button = page.getByRole("button", { name: /Export signing key/ }).first();
+            if (!pressed && hostOf() === `supervisor.${root}` && (await button.isVisible().catch(() => false))) {
+                await button.click();
+                pressed = true;
+                did.push('"Export signing key"');
+            } else if (hostOf() === `vault.${root}` && (await seen("#act:not([hidden])"))) {
+                await page.click("#act").catch(() => {});
+                did.push(`the vault's button ("${(await page.locator("#act").innerText().catch(() => "")).trim()}")`);
+            }
+            await page.waitForTimeout(300);
+        }
+        check(hostOf() === `vault.${root}`, `the key is shown at ${hostOf()}, not at the Vault's page`);
+        check((await passkeys())[0].signCount > used, "the key was shown without the passkey");
+        const warn = (await page.locator("#export-warn").innerText()).replace(/\s+/g, " ").trim();
+        const [download] = await Promise.all([page.waitForEvent("download", { timeout: T }), page.click("#export-download")]);
+        check(download.suggestedFilename() === `${PRODUCER}.active.pem`, `the file is named ${download.suggestedFilename()}`);
+        await download.saveAs(exported);
+        fs.chmodSync(exported, 0o600);
+        const text = fs.readFileSync(exported, "utf8");
+        check(/^-----BEGIN PRIVATE KEY-----\n[A-Za-z0-9+/=\n]+-----END PRIVATE KEY-----\n$/.test(text), "the file is not a PEM private key in the clear");
+        return `${did.join("; ")}; the page warns: "${warn.slice(0, 150)}"; saved ${path.basename(exported)}, ${text.length} bytes, a PEM private key with no password`;
+    });
+
+    let token = "";
+    await step(p, "the command line signs in to the node as the producer with that file (`psibase login`): the node, which asks visitors to sign in, gives it a token", async () => {
+        // (The faults: a key file the tool does not take as it is; a gated node the command line cannot get past.)
+        const r = await P(["login", ...node, "--sign", exported, PRODUCER]);
+        check(r.code === 0, `psibase login was refused: ${lastWords(r.said)}`);
+        token = r.out.trim().split("\n").filter(Boolean).pop() ?? "";
+        check(token.length > 20, `psibase login printed no token: ${lastWords(r.said)}`);
+        return `a token of ${token.length} characters`;
+    });
+
+    await step(p, "THE UPGRADE of Mining, sent by the command line signed with the EXPORTED key: taken; the page and the faucet's rule change together, never one without the other", async () => {
+        // (The faults: the exported key not an authority for the network's packages; code and pages in two steps.)
+        const before = await seenNow();
+        check(before.freshness === 30, `the faucet's freshness before the upgrade: ${before.freshness}`);
+        const samples = [];
+        let watching = true;
+        const watch = (async () => {
+            while (watching) {
+                samples.push(await seenNow().catch(() => undefined));
+                await new Promise((again) => setTimeout(again, 120));
+            }
+        })();
+        const r = await P(["install", ...node, "--token", token, "--package-source", UPGRADED, "--reinstall", "-y", "--sign", exported, "Mining"]);
+        let after = before;
+        for (const end = Date.now() + 20000; r.code === 0 && Date.now() < end; ) {
+            after = await seenNow();
+            if (after.page !== before.page && after.freshness !== before.freshness) break;
+            await new Promise((again) => setTimeout(again, 300));
+        }
+        await new Promise((more) => setTimeout(more, 1500));
+        watching = false;
+        await watch;
+        check(r.code === 0, `the upgrade was refused: ${lastWords(r.said)}`);
+        check(after.page !== before.page && after.freshness === 24, `after the upgrade: page ${after.page} (before: ${before.page}), freshness ${after.freshness}`);
+        const pairs = samples.filter(Boolean).map((x) => `${x.page}/${x.freshness}`);
+        const old = `${before.page}/${before.freshness}`, fresh = `${after.page}/${after.freshness}`;
+        check(pairs.every((k) => k === old || k === fresh), `somebody was served a mix: ${[...new Set(pairs)].join(", ")}`);
+        check(pairs.includes(old) && pairs.includes(fresh) && pairs.lastIndexOf(old) < pairs.indexOf(fresh), `the readings do not go from the old pair to the new once: ${[...new Set(pairs)].join(", ")}`);
+        return `${pairs.length} readings: ${pairs.filter((x) => x === old).length} of the old pair (${old}), then ${pairs.filter((x) => x === fresh).length} of the new (${fresh}), no other`;
+    });
+
+    await step(p, "the exported key file is deleted", async () => {
+        fs.rmSync(exported);
+        check(!fs.existsSync(exported), "the key file is still there");
+        return `${exported} is gone; it was on disk from the export to here`;
+    });
+}
 
 await one.close({ keep: process.env.KEEP_RUNNING === "1" }).catch(() => undefined);
 await done();
