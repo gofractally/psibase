@@ -1714,7 +1714,8 @@
           "memo": "for lunch, thanks @carol",
           "tag": "000000000000000000000000000000a7",
           "incoming": true,
-          "frozen": false
+          "frozen": false,
+          "settling": null
         },
         "shown": {
           "what": "@bob sent you",
@@ -1834,7 +1835,8 @@
           "memo": "for lunch, thanks @carol",
           "tag": "000000000000000000000000000000a7",
           "incoming": true,
-          "frozen": false
+          "frozen": false,
+          "settling": null
         },
         "shown": {
           "what": "@bob sent you",
@@ -1955,7 +1957,8 @@
           "memo": "for lunch, thanks @carol",
           "tag": "000000000000000000000000000000a7",
           "incoming": true,
-          "frozen": false
+          "frozen": false,
+          "settling": null
         },
         "shown": {
           "what": "@bob sent you",
@@ -2116,7 +2119,8 @@
           "memo": "for lunch, thanks @carol",
           "tag": "000000000000000000000000000000a7",
           "incoming": false,
-          "frozen": false
+          "frozen": false,
+          "settling": null
         },
         "shown": {
           "what": "You sent @bob",
@@ -2196,7 +2200,8 @@
           "memo": "for lunch, thanks @carol",
           "tag": "000000000000000000000000000000a7",
           "incoming": true,
-          "frozen": true
+          "frozen": true,
+          "settling": null
         },
         "shown": {
           "what": "@bob sent you",
@@ -16237,6 +16242,294 @@
         "Accept",
         "Accept",
         "Always accept PSI"
+      ]
+    },
+    {
+      "name": "accepting every transfer that waits",
+      "asked": {
+        "kind": "accept-all",
+        "token": 0,
+        "token_text": "",
+        "account": "",
+        "beneficiary": "",
+        "amount": "",
+        "memo": "",
+        "name": "",
+        "other": "",
+        "type_text": "",
+        "tag": "",
+        "each": "",
+        "total": "",
+        "days": "",
+        "option": "",
+        "second": "",
+        "from": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "to": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "require_ack": false,
+        "from_now_on": false,
+        "fixed": null
+      },
+      "form": {
+        "kind": "accept-all",
+        "title": "Accept 5 transfers: 5.0000 PSI, 3.00 CAT",
+        "fields": [],
+        "note": "Each goes into your balance, in one transaction: all of them or none. A payment of a token you have not accepted yet is not among them: it is accepted with the token's terms, on that token's own screen.",
+        "caution": "",
+        "problem": "",
+        "confirm": [],
+        "action": "Accept all",
+        "doing": "Accepting",
+        "done": "They are in your balance",
+        "failed": "Could not accept",
+        "ready": true,
+        "draft": {
+          "kind": "accept-all",
+          "token": 0,
+          "token_text": "",
+          "account": "",
+          "beneficiary": "",
+          "amount": "",
+          "memo": "",
+          "name": "",
+          "other": "",
+          "type_text": "",
+          "tag": "",
+          "each": "",
+          "total": "",
+          "days": "",
+          "option": "",
+          "second": "",
+          "from": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "to": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "require_ack": false,
+          "from_now_on": false,
+          "fixed": null
+        },
+        "offers": [],
+        "names": [],
+        "asks": null,
+        "decline": null
+      },
+      "says": [
+        "Accept 5 transfers: 5.0000 PSI, 3.00 CAT",
+        "Each goes into your balance, in one transaction: all of them or none. A payment of a token you have not accepted yet is not among them: it is accepted with the token's terms, on that token's own screen.",
+        "Accept all"
+      ]
+    },
+    {
+      "name": "accepting the first of more transfers than one transaction takes",
+      "asked": {
+        "kind": "accept-all",
+        "token": 0,
+        "token_text": "",
+        "account": "",
+        "beneficiary": "",
+        "amount": "",
+        "memo": "",
+        "name": "",
+        "other": "",
+        "type_text": "",
+        "tag": "",
+        "each": "",
+        "total": "",
+        "days": "",
+        "option": "",
+        "second": "",
+        "from": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "to": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "require_ack": false,
+        "from_now_on": false,
+        "fixed": null
+      },
+      "form": {
+        "kind": "accept-all",
+        "title": "Accept the first 16 of 20 transfers: 16.0000 PSI, 3.00 CAT",
+        "fields": [],
+        "note": "Each goes into your balance, in one transaction: all of them or none. A payment of a token you have not accepted yet is not among them: it is accepted with the token's terms, on that token's own screen.",
+        "caution": "4 more stay listed: one transaction takes 16 at most. Accept again for the next.",
+        "problem": "",
+        "confirm": [],
+        "action": "Accept all",
+        "doing": "Accepting",
+        "done": "They are in your balance",
+        "failed": "Could not accept",
+        "ready": true,
+        "draft": {
+          "kind": "accept-all",
+          "token": 0,
+          "token_text": "",
+          "account": "",
+          "beneficiary": "",
+          "amount": "",
+          "memo": "",
+          "name": "",
+          "other": "",
+          "type_text": "",
+          "tag": "",
+          "each": "",
+          "total": "",
+          "days": "",
+          "option": "",
+          "second": "",
+          "from": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "to": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "require_ack": false,
+          "from_now_on": false,
+          "fixed": null
+        },
+        "offers": [],
+        "names": [],
+        "asks": null,
+        "decline": null
+      },
+      "says": [
+        "Accept the first 16 of 20 transfers: 16.0000 PSI, 3.00 CAT",
+        "Each goes into your balance, in one transaction: all of them or none. A payment of a token you have not accepted yet is not among them: it is accepted with the token's terms, on that token's own screen.",
+        "4 more stay listed: one transaction takes 16 at most. Accept again for the next.",
+        "Accept all"
+      ]
+    },
+    {
+      "name": "accepting every transfer where none can be accepted",
+      "asked": {
+        "kind": "accept-all",
+        "token": 0,
+        "token_text": "",
+        "account": "",
+        "beneficiary": "",
+        "amount": "",
+        "memo": "",
+        "name": "",
+        "other": "",
+        "type_text": "",
+        "tag": "",
+        "each": "",
+        "total": "",
+        "days": "",
+        "option": "",
+        "second": "",
+        "from": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "to": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "require_ack": false,
+        "from_now_on": false,
+        "fixed": null
+      },
+      "form": {
+        "kind": "accept-all",
+        "title": "Accept all",
+        "fields": [],
+        "note": "",
+        "caution": "",
+        "problem": "Nothing that waits for you can be accepted here now.",
+        "confirm": [],
+        "action": "Accept all",
+        "doing": "Accepting",
+        "done": "They are in your balance",
+        "failed": "Could not accept",
+        "ready": false,
+        "draft": {
+          "kind": "accept-all",
+          "token": 0,
+          "token_text": "",
+          "account": "",
+          "beneficiary": "",
+          "amount": "",
+          "memo": "",
+          "name": "",
+          "other": "",
+          "type_text": "",
+          "tag": "",
+          "each": "",
+          "total": "",
+          "days": "",
+          "option": "",
+          "second": "",
+          "from": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "to": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "require_ack": false,
+          "from_now_on": false,
+          "fixed": null
+        },
+        "offers": [],
+        "names": [],
+        "asks": null,
+        "decline": null
+      },
+      "says": [
+        "Accept all",
+        "Nothing that waits for you can be accepted here now."
       ]
     },
     {

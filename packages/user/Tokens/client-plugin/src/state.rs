@@ -315,6 +315,13 @@ struct State {
     synced: Signal,
     open_requests: u32,
     next_request: u64,
+    /// THE WAITING TRANSFERS IN A TRANSACTION THIS PLUGIN SENT (`accept_all`)
+    /// that the picture still holds: (token, sender, receiver, tag). A row
+    /// is said `settling` while it is here ([`is_settling`]); it leaves
+    /// when its transaction was not applied ([`settling_over`]) or when the
+    /// events take the row away (the mark is then never read again, and is
+    /// dropped with the next marks).
+    settling: std::collections::BTreeSet<(u32, String, String, String)>,
     /// The tokens the user issues are to be read again.
     issued_stale: bool,
     /// They were read at least once.
@@ -1199,6 +1206,49 @@ pub async fn watch(token: u32, on: bool) -> Result<()> {
         publish(block()).await?;
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------
+// The pending state of waiting transfers
+
+/// These waiting transfers are in a transaction that was just sent: each
+/// is `settling` from now, and the views are told (they read the list
+/// again from the plugin; nothing is asked of the node).
+pub fn settling_begins(rows: &[(u32, String, String, String)]) {
+    STATE.with(|s| s.borrow_mut().settling.extend(rows.iter().cloned()));
+    told_of(rows);
+}
+
+/// Their transaction was not applied: they are as they were.
+pub fn settling_over(rows: &[(u32, String, String, String)]) {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        for row in rows {
+            s.settling.remove(row);
+        }
+    });
+    told_of(rows);
+}
+
+/// Whether this waiting transfer is in a transaction this plugin sent.
+pub fn is_settling(row: &Waiting) -> bool {
+    STATE.with(|s| {
+        s.borrow().settling.contains(&(
+            row.token_id,
+            row.creditor.clone(),
+            row.debitor.clone(),
+            row.tag.clone(),
+        ))
+    })
+}
+
+fn told_of(rows: &[(u32, String, String, String)]) {
+    let mut tokens: Vec<u32> = rows.iter().map(|row| row.0).collect();
+    tokens.sort_unstable();
+    tokens.dedup();
+    for token in tokens {
+        emit().escrow_changed(token);
+    }
 }
 
 // ---------------------------------------------------------------------
