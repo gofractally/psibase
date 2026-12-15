@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Writes the made-up artefacts of fixtures/ (run once; the files are checked in): service schemas in the
-form a built package holds them (service/<account>.json), and wasm modules of a few bytes.
+form a built package holds them (service/<account>.json), and wasm modules of a few bytes (plugin-*.bin).
 
     python3 -I make-fixtures.py
 """
@@ -90,5 +90,6 @@ for file, content in SCHEMAS.items():
         json.dump(content, f, indent=1)
         f.write("\n")
 for file, content in WASM.items():
-    with open(os.path.join(HERE, file + ".wasm"), "wb") as f:
+    # (`.bin`: the tree's .gitignore leaves every .wasm out, as a build's output.)
+    with open(os.path.join(HERE, file + ".bin"), "wb") as f:
         f.write(content)
