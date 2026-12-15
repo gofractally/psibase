@@ -490,6 +490,19 @@ if (BRANCHES) {
             said.push(`${how}: "${at.said}"`);
         }
         await shot("C-refused-proof");
+        // "CANCEL", under the one button: the admin is at the dashboard, where the account can be taken again; the
+        // tab keeps nothing of the hand-over; and a load of the hand-over's page offers no keys.
+        // (The fault: keys that came back left in the tab after the admin said to stop.)
+        check((await page.evaluate(() => Object.keys(window.sessionStorage).filter((k) => k.startsWith("x-admin.handover")))).join() === "x-admin.handover-returned", "the tab did not keep the keys that came back while the page offered the one press");
+        await page.click('[data-testid="handover-cancel"]');
+        await page.waitForSelector(BANNER_TAKE, { timeout: T });
+        check(page.url() === `${ADMIN}/#/dashboard`, `after Cancel the tab is at ${page.url()}`);
+        check((await page.evaluate(() => Object.keys(window.sessionStorage).filter((k) => k.startsWith("x-admin.handover")))).length === 0, "after Cancel the tab still keeps something of the hand-over");
+        await page.goto(`${ADMIN}/#/handover`);
+        await page.reload();
+        await page.waitForSelector(BANNER_TAKE, { timeout: T });
+        check(!(await seen(HANDOVER)), "after Cancel a load of the hand-over's page still shows it");
+        said.push("Cancel: the dashboard, nothing kept");
         const standing = await one.producerStanding();
         check(standing.standing === "held", `after them the account is "${standing.standing}"`);
         return `${said.join("; ")}; the account is still held by the node`;
