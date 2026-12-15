@@ -163,6 +163,7 @@ pub fn get_initial_actions<
     compression_level: u32,
     builder: &mut TransactionBuilder<SignedTransaction, F>,
     schemas: &SchemaMap,
+    opening: Vec<Action>,
 ) -> Result<(), anyhow::Error> {
     let has_packages = true;
 
@@ -375,6 +376,21 @@ pub fn get_initial_actions<
         builder.push(act)?;
     }
 
+    // THE OPENING: what whoever makes the chain wants done on it from its
+    // first moment (an account made on a key of theirs and paid, say),
+    // which no package can carry because it differs from chain to chain.
+    // After every package's postboot, so it may rely on all of them, and
+    // before the boot is finished: sent as whoever each action names, with
+    // no authorization, as postboot is. Pushed to the one builder like the
+    // rest, so the ids `startBoot` is given cover it. One that fails
+    // leaves a chain that cannot be finished: the caller's to get right.
+    if !opening.is_empty() {
+        builder.set_label("Opening the network".to_string());
+        for act in opening {
+            builder.push(act)?;
+        }
+    }
+
     builder.push(transact::Wrapper::pack().finishBoot())?;
 
     Ok(())
@@ -453,6 +469,39 @@ pub fn create_boot_transactions_as<R: Read + Seek>(
     ),
     anyhow::Error,
 > {
+    create_boot_transactions_with(
+        block_signing_key,
+        producer_account,
+        initial_producer,
+        install_ui,
+        expiration,
+        service_packages,
+        essential_services,
+        compression_level,
+        Vec::new(),
+    )
+}
+
+/// [`create_boot_transactions_as`] with an OPENING: actions that are the
+/// boot's last before it is finished ([`get_initial_actions`]).
+#[allow(clippy::too_many_arguments)]
+pub fn create_boot_transactions_with<R: Read + Seek>(
+    block_signing_key: &Option<AnyPublicKey>,
+    producer_account: ProducerAccount,
+    initial_producer: AccountNumber,
+    install_ui: bool,
+    expiration: TimePointSec,
+    service_packages: &mut [PackagedService<R>],
+    essential_services: &EssentialServices,
+    compression_level: u32,
+    opening: Vec<Action>,
+) -> Result<
+    (
+        Vec<SignedTransaction>,
+        Vec<(String, Vec<SignedTransaction>, bool)>,
+    ),
+    anyhow::Error,
+> {
     // A node's own services (scope "local": x-admin, x-http, ...) are
     // installed on a node, not booted into a chain: the node refuses
     // their code in a transaction (they import what only node-local code
@@ -492,6 +541,7 @@ pub fn create_boot_transactions_as<R: Read + Seek>(
         compression_level,
         &mut builder,
         &schemas,
+        opening,
     )?;
 
     let transaction_groups = builder.finish()?;
@@ -712,6 +762,121 @@ mod tests {
         assert!(names(&key, auth_sig::SERVICE));
         assert!(!names(&key, auth_any::SERVICE));
         assert!(names(&None, auth_any::SERVICE));
+    }
+
+    /// THE OPENING is the boot's last before it is finished: after every
+    /// action the packages bring, immediately before `finishBoot`, under a
+    /// label of its own; and the ids `startBoot` is given are those of the
+    /// transactions as they are, the opening in them. Without one the boot
+    /// is as it was.
+    /// (The faults: an opening after `finishBoot`, where it would need an
+    /// authorization it has not; one added to a transaction after its id
+    /// was taken, or to no id at all: a boot that cannot be finished.)
+    #[test]
+    fn an_opening_is_the_boots_last_actions_and_startboot_names_them() {
+        let producer: AccountNumber = "prod".parse().unwrap();
+        let opening = vec![
+            Action {
+                sender: producer,
+                service: "tokens".parse().unwrap(),
+                method: "first-of-opening".into(),
+                rawData: vec![7, 7, 7].into(),
+            },
+            Action {
+                sender: "signupsvc".parse().unwrap(),
+                service: "tokens".parse().unwrap(),
+                method: "last-of-opening".into(),
+                rawData: vec![9, 9].into(),
+            },
+        ];
+        let boot = |opening: Vec<Action>| {
+            let mut packages = [package("Accounts", "network")];
+            create_boot_transactions_with(
+                &None,
+                ProducerAccount::Open,
+                producer,
+                false,
+                TimePointSec::default(),
+                &mut packages,
+                &EssentialServices::empty(),
+                0,
+                opening,
+            )
+            .unwrap()
+        };
+        let actions_of = |groups: &[(String, Vec<SignedTransaction>, bool)]| -> Vec<Action> {
+            groups
+                .iter()
+                .flat_map(|(_, transactions, _)| transactions.iter())
+                .flat_map(|trx| {
+                    psio::from_pssz::<Transaction>(trx.transaction.bytes())
+                        .unwrap()
+                        .actions
+                })
+                .collect()
+        };
+        let finish = transact::Wrapper::pack().finishBoot();
+
+        let (first_block, groups) = boot(opening.clone());
+        let actions = actions_of(&groups);
+        let n = actions.len();
+        assert!(n > 3);
+        assert_eq!(actions[n - 1].method, finish.method);
+        assert_eq!(actions[n - 1].service, finish.service);
+        assert_eq!(actions[n - 3].method, opening[0].method);
+        assert_eq!(actions[n - 3].sender, opening[0].sender);
+        assert_eq!(actions[n - 3].rawData, opening[0].rawData);
+        assert_eq!(actions[n - 2].method, opening[1].method);
+        assert_eq!(actions[n - 2].sender, opening[1].sender);
+        assert_eq!(
+            actions
+                .iter()
+                .filter(|a| a.method == finish.method && a.service == finish.service)
+                .count(),
+            1
+        );
+        assert!(groups
+            .iter()
+            .any(|(label, _, _)| label == "Opening the network"));
+
+        // What `startBoot` names is every later transaction, as it is.
+        let ids: Vec<crate::Checksum256> = groups
+            .iter()
+            .flat_map(|(_, transactions, _)| transactions.iter())
+            .map(|trx| {
+                crate::Checksum256::from(<[u8; 32]>::from(Sha256::digest(trx.transaction.bytes())))
+            })
+            .collect();
+        let start = psio::from_pssz::<Transaction>(first_block.last().unwrap().transaction.bytes())
+            .unwrap();
+        assert_eq!(start.actions.len(), 1);
+        assert_eq!(
+            start.actions[0].rawData,
+            transact::Wrapper::pack().startBoot(ids).rawData
+        );
+
+        // With no opening: the same boot without those two actions, and no such label.
+        let (_, plain) = boot(Vec::new());
+        let without = actions_of(&plain);
+        assert_eq!(without.len(), n - 2);
+        assert!(!plain
+            .iter()
+            .any(|(label, _, _)| label == "Opening the network"));
+        let (_, as_before) = {
+            let mut packages = [package("Accounts", "network")];
+            create_boot_transactions_as(
+                &None,
+                ProducerAccount::Open,
+                producer,
+                false,
+                TimePointSec::default(),
+                &mut packages,
+                &EssentialServices::empty(),
+                0,
+            )
+            .unwrap()
+        };
+        assert_eq!(actions_of(&as_before).len(), without.len());
     }
 
     /// A producer's account a node holds the key of: the account is on
