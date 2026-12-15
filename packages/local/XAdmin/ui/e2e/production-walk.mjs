@@ -725,7 +725,7 @@ export const partOne = async (options = {}) => {
         // answered 503. The boot's transactions exist only in this page.
         // (The fault: the pages taken away for one unanswered question, and the boot's transactions with them:
         // a chain left part-way that has to be started over, or a boot whose end nobody is told.)
-        const dropped = { pushes: 0, state: 0, vault: 0 };
+        const dropped = (W.dropped = { pushes: 0, state: 0, vault: 0, later: "" });
         if (options.dropWatch) {
             W.page.on("request", (r) => r.method() === "POST" && new URL(r.url()).pathname.endsWith("/push_transaction") && (dropped.pushes += 1));
             await W.context.route(
@@ -734,7 +734,13 @@ export const partOne = async (options = {}) => {
             );
             await W.context.route(
                 (url) => url.pathname === "/vault",
-                (route) => (dropped.pushes >= 4 && dropped.vault === 0 && route.request().method() === "GET" ? ((dropped.vault = 1), route.fulfill({ status: 503, body: "busy" })) : route.fallback()),
+                (route) => {
+                    if (route.request().method() !== "GET") return route.fallback();
+                    if (dropped.pushes >= 4 && dropped.vault === 0) return (dropped.vault = 1), route.fulfill({ status: 503, body: "busy" });
+                    // (And once more when a later step asks for it: on an ordinary page, after the boot.)
+                    if (dropped.later === "armed") return (dropped.later = "dropped"), route.fulfill({ status: 503, body: "busy" });
+                    return route.fallback();
+                },
             );
         }
         if (options.stallLastPush)
@@ -792,6 +798,29 @@ export const partOne = async (options = {}) => {
         expect(!W.page.url().includes("#/setup"), `Create's address, loaded on a chain, is at ${W.page.url()}`);
         same(await W.page.locator('[data-testid="boot-installed"]').count(), 0, "the boot's end, shown again after the admin left it");
     });
+
+    // NOT KNOWN IS NOT "LOCKED" (with DROP_WATCH=1): on an ordinary page, one of the page's readings of the vault is
+    // answered 503. The admin is signed in and the vault is open; the node only did not answer once.
+    if (options.dropWatch)
+        await step("one reading of the vault gets no answer on an ordinary page: the page keeps what it showed, no sign-in screen comes, and it goes on when the node answers", async () => {
+            await W.page.goto(adminUrl("#/dashboard"));
+            await adminPages();
+            await W.page.waitForSelector(':text("RAM usage")', { timeout: T });
+            W.dropped.later = "armed";
+            for (let i = 0; i < 80 && W.dropped.later !== "dropped"; i += 1) await pause(250);
+            same(W.dropped.later, "dropped", "the reading of the vault the walk was to cut off (the page reads it every few seconds)");
+            // (The fault: "This node is locked. Sign in with the passkey to unlock it.", and the page the admin was on gone.)
+            for (let i = 0; i < 24; i += 1) {
+                same(await W.page.locator('[data-testid="admin-login-sign-in"], [data-testid="admin-login-unreachable"]').count(), 0, "a screen in place of the admin pages");
+                expect(await W.page.locator(':text("RAM usage")').isVisible(), "the dashboard's content went away");
+                await pause(250);
+            }
+            // It goes on: the pages take presses again, and nothing says the node did not answer.
+            await W.page.waitForFunction(() => document.querySelector('[data-testid="admin-pages"]')?.inert === false, undefined, { timeout: 15000 });
+            same(await W.page.locator('[data-testid="gate-not-known"]').count(), 0, "the notice that the node did not answer, after it answered");
+            same((await vaultView()).state, "unlocked", "the vault, which nobody locked");
+            same(touches(), { create: 1, get: 0 }, "touches of the passkey: nobody signed in again");
+        });
 
     await step("a chain booted from the page asks visitors to sign in: somebody signed in to nothing is refused at an app's address", async () => {
         // (The fault: a new network that anybody can read until the operator finds a switch.)
