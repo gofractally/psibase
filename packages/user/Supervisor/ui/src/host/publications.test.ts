@@ -46,7 +46,10 @@ const made = (options: { vault?: "none" | string; passkey?: string; roots?: bool
         tables: {
             get: async (app: string, table: string, key: string) => rows.get(`${app}/${table}/${key}`) ?? null,
             apply: async (app: string, writes: { table: string; key: string; value: string | null }[]) => {
-                for (const w of writes) w.value === null ? rows.delete(`${app}/${w.table}/${w.key}`) : rows.set(`${app}/${w.table}/${w.key}`, w.value);
+                for (const w of writes) {
+                    if (w.value === null) rows.delete(`${app}/${w.table}/${w.key}`);
+                    else rows.set(`${app}/${w.table}/${w.key}`, w.value);
+                }
                 return true;
             },
         },
