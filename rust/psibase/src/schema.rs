@@ -751,3 +751,13 @@ pub fn create_schema<T: ToServiceSchema>() -> ServiceSchema {
 pub fn print_schema_impl<T: ToServiceSchema>() {
     print!("{}", psio::to_ijson(&T::schema()))
 }
+
+/// Prints the service's UI-events document (`ToServiceSchema::ui_events_schema`),
+/// or nothing for a service that declares no UI events. `cargo psibase`
+/// writes it beside the service's schema and packs it as
+/// `service/<account>.ui-events.json`.
+pub fn print_ui_events_schema_impl<T: ToServiceSchema>() {
+    if let Some(schema) = T::ui_events_schema() {
+        print!("{}", psio::to_ijson(&schema))
+    }
+}

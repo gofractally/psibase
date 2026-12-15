@@ -1,7 +1,15 @@
+// No argument: the service's schema. `ui-events`: its UI-events document
+// (nothing when it declares none).
 fn main() {
-    service::service_wasm_interface::psibase::print_schema_impl::<
-        service::service_wasm_interface::Wrapper,
-    >()
+    if std::env::args().nth(1).as_deref() == Some("ui-events") {
+        service::service_wasm_interface::psibase::print_ui_events_schema_impl::<
+            service::service_wasm_interface::Wrapper,
+        >()
+    } else {
+        service::service_wasm_interface::psibase::print_schema_impl::<
+            service::service_wasm_interface::Wrapper,
+        >()
+    }
 }
 
 mod psibase_tester_polyfill {

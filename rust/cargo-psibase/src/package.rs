@@ -513,6 +513,8 @@ impl<'a> PackageBuilder<'a> {
     fn finish(
         self,
         service_wasms: Vec<(AccountNumber, ServiceSchema, PathBuf)>,
+        // The UI-events document of each service that declares UI events.
+        ui_events: Vec<(AccountNumber, PathBuf)>,
         args: &Args,
         metadata: &MetadataIndex<'_>,
         root: &PackageId,
@@ -655,6 +657,15 @@ impl<'a> PackageBuilder<'a> {
                     options,
                 )?;
                 write!(out, "{}", psio::to_ijson(&info))?;
+            }
+            // Beside each service's schema, the document of its UI events
+            // (`psibase::UiEventsSchema`): what a client plugin decodes by.
+            for (service, path) in ui_events {
+                out.start_file(
+                    format!("service/{}.ui-events.json", service).replace("+", "/"),
+                    options,
+                )?;
+                std::io::copy(&mut File::open(path)?, &mut out)?;
             }
             for (service, dest, src) in data_files {
                 // `site/`: an account's site, kept in Files. `data/`: in `sites`.
@@ -887,13 +898,17 @@ async fn build_packages_together(
     let mut result = Vec::new();
     for ((builder, paths), root) in builders.into_iter().zip(paths).zip(roots) {
         let mut service_wasms = Vec::new();
+        let mut ui_events = Vec::new();
         for paths in paths {
             let schema: ServiceSchema =
                 psio::from_ijson(&std::io::read_to_string(File::open(paths.schema)?)?)?;
             let service = schema.service.clone();
+            if std::fs::metadata(&paths.ui_events)?.len() != 0 {
+                ui_events.push((service, paths.ui_events));
+            }
             service_wasms.push((service, schema, paths.service));
         }
-        result.push(builder.finish(service_wasms, args, metadata, root)?)
+        result.push(builder.finish(service_wasms, ui_events, args, metadata, root)?)
     }
     Ok(result)
 }

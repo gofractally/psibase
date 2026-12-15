@@ -1244,6 +1244,7 @@ async fn build_service(
     lib: &Path,
     output_file: &Path,
     schema_file: &Path,
+    ui_events_file: &Path,
     dep_dirs: &HashSet<PathBuf>,
 ) -> Result<(), Error> {
     // WHICH LIBRARY THE SERVICE WAS MADE FROM, not which file is newer.
@@ -1263,6 +1264,7 @@ async fn build_service(
     };
     if output_file.exists()
         && schema_file.exists()
+        && ui_events_file.exists()
         && fs::read_to_string(&made_from).is_ok_and(|recorded| recorded.trim() == lib_hash)
     {
         return Ok(());
@@ -1310,22 +1312,41 @@ async fn build_service(
         .await??;
 
     // The schema is newer than the service once it exists, and is then not
-    // generated again. Write it under another name until psitest has
-    // succeeded: a run that fails, or cannot start, must not leave an empty
-    // schema behind that every later build takes for the real one.
-    let mut partial = schema_file.as_os_str().to_owned();
+    // generated again. Each document is written under another name until
+    // psitest has succeeded: a run that fails, or cannot start, must not
+    // leave an empty schema behind that every later build takes for the
+    // real one.
+    //
+    // The UI-events document is the generator's second run: an empty
+    // file for a service that declares no UI events.
+    generated(&args.psitest, &schema_gen[0], &[], schema_file).await?;
+    generated(
+        &args.psitest,
+        &schema_gen[0],
+        &["ui-events"],
+        ui_events_file,
+    )
+    .await?;
+    fs::write(&made_from, format!("{lib_hash}\n"))
+        .with_context(|| format!("Failed to write {}", made_from.display()))?;
+    Ok(())
+}
+
+/// What the generator `module` prints when psitest runs it with `told`, in
+/// the file `to`; a run that fails ends this one and leaves no file.
+async fn generated(psitest: &Path, module: &Path, told: &[&str], to: &Path) -> Result<(), Error> {
+    let mut partial = to.as_os_str().to_owned();
     partial.push(".partial");
     let partial = PathBuf::from(partial);
-    let status = tokio::process::Command::new(&args.psitest)
-        .arg(&schema_gen[0])
+    let status = tokio::process::Command::new(psitest)
+        .arg(module)
+        .args(told)
         .stdout(File::create(&partial)?)
         .status()
         .await;
     match status {
         Ok(status) if status.success() => {
-            std::fs::rename(&partial, schema_file)?;
-            fs::write(&made_from, format!("{lib_hash}\n"))
-                .with_context(|| format!("Failed to write {}", made_from.display()))?;
+            std::fs::rename(&partial, to)?;
             Ok(())
         }
         Ok(status) => {
@@ -1334,7 +1355,7 @@ async fn build_service(
         }
         Err(e) => {
             let _ = std::fs::remove_file(&partial);
-            Err(e).with_context(|| format!("Failed to run {}", args.psitest.to_string_lossy()))
+            Err(e).with_context(|| format!("Failed to run {}", psitest.to_string_lossy()))
         }
     }
 }
@@ -1377,6 +1398,9 @@ fn file_sha256(path: &Path) -> Result<String, Error> {
 struct ServicePaths {
     service: PathBuf,
     schema: PathBuf,
+    /// The service's UI-events document; an empty file when it declares
+    /// no UI events.
+    ui_events: PathBuf,
 }
 
 type ServiceArtifacts = PackageArtifact<ServicePaths>;
@@ -1418,20 +1442,33 @@ async fn build(
         let name = &packages[f.package_index].name;
         let service = f.value.with_file_name(format!("{name}.wasm"));
         let schema = service.with_extension("schema.json");
+        let ui_events = service.with_extension("ui-events.json");
         {
             let service = service.clone();
             let schema = schema.clone();
+            let ui_events = ui_events.clone();
             let files = &files;
             running
                 .push(async move {
-                    build_service(args, &f.value, &service, &schema, &files.dep_dirs)
-                        .await
-                        .with_context(|| format!("Failed to build service {}", service.display()))
+                    build_service(
+                        args,
+                        &f.value,
+                        &service,
+                        &schema,
+                        &ui_events,
+                        &files.dep_dirs,
+                    )
+                    .await
+                    .with_context(|| format!("Failed to build service {}", service.display()))
                 })
                 .await?;
         }
         result.push(ServiceArtifacts {
-            value: ServicePaths { service, schema },
+            value: ServicePaths {
+                service,
+                schema,
+                ui_events,
+            },
             package_index: f.package_index,
         });
     }
