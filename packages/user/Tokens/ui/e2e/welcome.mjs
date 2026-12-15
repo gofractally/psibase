@@ -131,3 +131,31 @@ export const claimWelcome = async (page, { root, psi, always = true }) => {
     await offer.waitFor({ state: "detached", timeout: T });
     return `${WELCOME} PSI claimed; payments of PSI ${always ? "land from now on" : "wait to be accepted"}`;
 };
+
+/**
+ * SINCE THE SIGN-UP TAKES THE GIFT (gofractally/psibase#2532): the account's first transaction, signed in the
+ * vault's window, accepts the network's token and takes the invite's 100.0000. What is above (`welcomeWaits`,
+ * `claimWelcome`) is of an account for which nothing was accepted, which a sign-up through the pages no longer
+ * leaves.
+ *
+ * `giftIsOwn` asserts what the wallet shows of the new account on the token's screen: 100.0000 of its own, no
+ * acceptance asked, nothing waiting from genesis. The sign-up does NOT choose that later payments of the token land
+ * ("What others send waits for you"): with `always`, the person turns on "Take payments of this token in
+ * automatically" under the token's details, as `claimWelcome`'s "Always accept PSI" did for the suites that send
+ * the account more of the token and expect it in the balance.
+ */
+export const giftIsOwn = async (page, { root, psi, always = false }) => {
+    await toToken(page, root, psi);
+    const main = page.locator("main");
+    await main.locator('[data-testid="token-balance"]').getByText(WELCOME, { exact: true }).waitFor({ timeout: 60000 });
+    if (await main.locator(`[data-testid="accept-token"][data-token="${psi}"]`).count()) throw new Error("the wallet asks the new account to accept the network's token");
+    if (await main.locator('[data-testid="waiting-to-claim"]').count()) throw new Error("the wallet says something waits to be claimed");
+    if (await heldFor(main, "genesis", { what: "waiting" }).count()) throw new Error("a payment from genesis waits for the new account");
+    if (!always) return `${WELCOME} PSI of its own; nothing waits`;
+    if (!(await main.locator('[data-testid="token-details"]').count())) await main.getByRole("button", { name: "Details and settings" }).click();
+    const takeIn = page.locator("#token-auto-accept");
+    await takeIn.waitFor({ timeout: T });
+    if ((await takeIn.getAttribute("aria-checked")) !== "true") await takeIn.click();
+    await page.locator('#token-auto-accept[aria-checked="true"]').waitFor({ timeout: 60000 });
+    return `${WELCOME} PSI of its own; nothing waits; payments of PSI land from now on`;
+};
