@@ -26,6 +26,20 @@
 set -eu
 cd "$(dirname "$0")"
 
+# Rust builds go through sccache where there is one (the shared cache of
+# this machine's builds); without it they build as cargo builds. The build
+# folder is cargo's own (./target): one named by CARGO_TARGET_DIR was
+# measured to hit the cache never, so that variable is not honoured here.
+# (No `sccache --start-server` here: the first compile starts a server when
+# none is listening, and starting one beside a listening one takes its
+# socket away from every other build on the machine.)
+rust_cache() {
+    unset CARGO_TARGET_DIR
+    if command -v sccache > /dev/null 2>&1; then
+        export RUSTC_WRAPPER=sccache CARGO_INCREMENTAL=0 SCCACHE_SERVER_UDS="${SCCACHE_SERVER_UDS:-/tmp/sccache-$(id -un).sock}"
+    fi
+}
+
 # Puts the pages and one data layer into the directory named. EACH FILE IS
 # PUT IN PLACE WHOLE (written beside its place, then moved over it), so a
 # folder that is being served is never seen half-built, and nothing is
@@ -66,17 +80,19 @@ app)
     # The folder to deploy: the pages on the client plugin, the plugin, the
     # terminal view, and what the store reads. Needs cargo with the targets
     # wasm32-wasip1 and wasm32-unknown-unknown.
+    rust_cache
     cargo build --offline --release --target wasm32-wasip1 -p teams-client-plugin
     cargo build --offline --release --target wasm32-unknown-unknown -p teams-cli
     pages teams.app/site data/plugin.js
     # The app's live notes, as the dock reads them: /message-schema of the site.
     cargo run --offline --quiet -p teams-client-api --example message-schema > teams.app/site/message-schema.part
     mv -f teams.app/site/message-schema.part teams.app/site/message-schema
-    node tools/app-folder.mjs "${CARGO_TARGET_DIR:-target}/wasm32-wasip1/release/teams_client_plugin.wasm" "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/teams_cli.wasm" teams.app
+    node tools/app-folder.mjs target/wasm32-wasip1/release/teams_client_plugin.wasm target/wasm32-unknown-unknown/release/teams_cli.wasm teams.app
     echo "Built teams.app/:"
     find teams.app -type f | sort | sed 's|^|  |'
     ;;
 test)
+    rust_cache
     cargo test --offline -p teams-client-plugin -p teams-cli
     ;;
 *)
