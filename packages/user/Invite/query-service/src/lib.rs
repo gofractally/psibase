@@ -810,17 +810,34 @@ mod service {
     }
 
     /// The invite service's own origin AS THIS REQUEST REACHED IT: the scheme
-    /// of the connection (TLS or not; or what a proxy says of its client),
-    /// the service's host and the port. It is `http-server`'s answer, the
-    /// one every redirect of the node is built from, and not a guess from
-    /// the host's name: the addresses the page gives of itself (`og:url`,
-    /// `og:image`, `twitter:image`) are fetched next by whoever read them.
+    /// of the connection, the service's host and the port. It is
+    /// `http-server`'s answer, the one every redirect of the node is built
+    /// from: the addresses the page gives of itself (`og:url`, `og:image`,
+    /// `twitter:image`) are fetched next by whoever read them.
+    ///
+    /// What the connection says is taken: TLS is https, and so is what a
+    /// proxy says of its client, either way. Where it says nothing (a
+    /// connection without TLS and no proxy's word: the node's own socket, a
+    /// test node's plain port) the answer is `http-server`'s for a request
+    /// with no socket, which goes by the host's name.
     fn origin_of(request: &HttpRequest, socket: Option<i32>) -> String {
-        http_server::Wrapper::call()
-            .getSiblingUrl(request.clone(), socket, invite::SERVICE, false)
-            .to_string_lossy()
-            .trim_end_matches('/')
-            .to_string()
+        let origin = |socket: Option<i32>| {
+            http_server::Wrapper::call()
+                .getSiblingUrl(request.clone(), socket, invite::SERVICE, false)
+                .to_string_lossy()
+                .trim_end_matches('/')
+                .to_string()
+        };
+        let said = origin(socket);
+        let proxy_said = request
+            .headers
+            .iter()
+            .any(|header| header.matches("X-Forwarded-Proto") || header.matches("Forwarded"));
+        if socket.is_none() || said.starts_with("https://") || proxy_said {
+            said
+        } else {
+            origin(None)
+        }
     }
 
     /// An invite's own address: its document and its picture.
