@@ -618,6 +618,22 @@ set_tests_properties(rust-node-at-least-block PROPERTIES
     TIMEOUT 700
 )
 
+# What a reply is stamped with, and a transaction pushed again byte for
+# byte: answered from the record of its application, in the block it is in
+# (gofractally/psibase#2368, #2419; programs/psinode/tests/test_block_stamp.py,
+# the C++ node's test of the same, against the node's ordinary interface).
+# About five minutes on the Rust node.
+add_test(
+    NAME rust-node-block-stamp
+    COMMAND ${rust_node_python_test} --test test_block_stamp --time-limit 600
+)
+set_tests_properties(rust-node-block-stamp PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 700
+)
+
 # Clients that go away with a reset, and a client that reads a large reply
 # for longer than the idle time (gofractally/psibase#2440;
 # programs/psinode/tests/test_disconnect.py, the C++ node's test of the
