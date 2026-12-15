@@ -227,5 +227,99 @@ class Documents(unittest.TestCase):
         self.assertEqual(docs.normal(node("List", type=U8)), node("List", type=U8))
 
 
+TREE = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
+
+
+class SourceTable(unittest.TestCase):
+    """tools/schema-docs/source-sites.json against the tree it describes: the table cannot rot silently."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tree = docs.source_tree.Tree(TREE)
+        cls.sites = docs.source_tree.read_sites(docs.SITES)
+
+    def test_every_entry_names_a_line_that_still_holds_its_symbol(self):
+        # (The fault: a document quoting, as "the emit site", whatever now stands at a line the code moved from.)
+        for e in self.sites:
+            lines = self.tree.lines(e["path"])
+            self.assertTrue(0 < e["line"] <= len(lines), "%s:%d is past the end of the file" % (e["path"], e["line"]))
+            self.assertIn(e["symbol"], lines[e["line"] - 1], "%s:%d no longer holds `%s`" % (e["path"], e["line"], e["symbol"]))
+
+    def test_every_service_with_an_emit_call_in_its_source_is_in_the_table(self):
+        # (The fault: a service that began to emit UI events, written up as "emits no UI events".)
+        described = {e["service"] for e in self.sites}
+        for names in (self.tree.rust, self.tree.cpp):
+            for name in names:
+                for impl in self.tree.implementations(name, [name]):
+                    if impl.interface or "/test" in impl.dir or impl.dir.startswith(("rust/", "packages/psibase_tests", "packages/deprecated")):
+                        continue
+                    calls = self.tree.emit_calls(impl)
+                    self.assertTrue(not calls or name.split("+")[0] in described, "`%s` emits at %s and has no entry in source-sites.json" % (name, calls[:2]))
+
+
+class SourceReading(unittest.TestCase):
+    """What is read from source, on a made-up tree."""
+
+    def setUp(self):
+        self.top = tempfile.mkdtemp(prefix="schema-docs-src-")
+        atexit.register(shutil.rmtree, self.top, True)
+
+    def write(self, path, text):
+        full = os.path.join(self.top, path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w") as f:
+            f.write(text)
+
+    def test_both_implementations_are_found_and_the_build_files_say_which_is_shipped(self):
+        self.write("CMakeLists.txt", "psibase_package(\n  NAME Bank\n  SERVICE bank\n    WASM ${CMAKE_CURRENT_BINARY_DIR}/Bank.wasm\n)\n")
+        self.write("packages/Bank/include/services/Bank.hpp", "struct Bank {\n   static constexpr auto service = psibase::AccountNumber{\"bank\"};\n   /// Pays.\n   /// Twice.\n   void pay(int amount);\n   void close();\n};\nPSIO_REFLECT(Bank, method(pay, amount), method(close))\nstruct Events { void paid(); };\nPSIO_REFLECT(Events, method(paid))\n")
+        self.write("packages/Bank/src/Bank.cpp", "PSIBASE_DISPATCH(Bank)\n")
+        self.write("packages/Bank/service-rs/Cargo.toml", "[package]\nname = \"bank\"\n")
+        self.write("packages/Bank/service-rs/src/lib.rs", "#[psibase::service(name = \"bank\")]\nmod service {\n    /// Pays, in Rust.\n    #[action]\n    fn pay(amount: u32) {}\n    #[action]\n    fn close() {}\n    #[action]\n    fn extra() {}\n}\n")
+        self.write("rust/psibase/src/services/bank.rs", "#[crate::service(name = \"bank\", dispatch = false)]\nmod service {}\n")
+        tree = docs.source_tree.Tree(self.top)
+        impls = tree.implementations("bank", ["bank"])
+        real = [i for i in impls if not i.interface]
+        self.assertEqual(sorted((i.language, i.shipped) for i in real), [("C++", True), ("Rust", False)])
+        # (The fault: the calls other code makes, a `dispatch = false` module, counted as a second implementation.)
+        self.assertEqual([i.path for i in impls if i.interface], ["rust/psibase/src/services/bank.rs"])
+        cpp = next(i for i in real if i.language == "C++")
+        actions = tree.actions(cpp)
+        # (The fault: the events a header reflects taken for actions of the service.)
+        self.assertEqual(sorted(actions), ["close", "pay"])
+        self.assertEqual(actions["pay"], ("packages/Bank/include/services/Bank.hpp", 5, ["Pays.", "Twice."]))
+        self.assertEqual(actions["close"][2], [])
+        rust = next(i for i in real if i.language == "Rust")
+        self.assertEqual(sorted(tree.actions(rust)), ["close", "extra", "pay"])
+        self.assertEqual(tree.actions(rust)["pay"][2], ["Pays, in Rust."])
+
+    def test_a_document_quotes_the_comment_with_its_place_and_lists_what_source_and_schema_disagree_on(self):
+        self.write("CMakeLists.txt", "cargo_psibase_package(\n  OUTPUT x\n  PATH packages/Bank\n)\n")
+        self.write("packages/Bank/service/Cargo.toml", "[package]\nname = \"bank\"\n")
+        self.write("packages/Bank/service/src/lib.rs", "#[psibase::service(name = \"bank\")]\nmod service {\n    /// Moves the amount.\n    #[action]\n    fn pay(to: u64) {}\n    #[action]\n    fn gone() {}\n}\n")
+        result = generate(build(BUILD), **{"--source": self.top})["bank"]
+        text = "\n".join(result.lines)
+        self.assertIn("> Moves the amount.", text)
+        self.assertIn("(from source: `packages/Bank/service/src/lib.rs:5`)", text)
+        self.assertIn("| language | Rust (`packages/Bank/service/src/lib.rs:1`; shipped: `cargo_psibase_package(PATH packages/Bank)`", text)
+        self.assertEqual(result.facts["language"], "Rust")
+        self.assertIn("comments", result.facts["gaps"])
+        # `close` is in the schema and not in this source; `gone` in the source and not in the schema.
+        self.assertIn("In the schema and not in this source: `close`.", text)
+        self.assertIn("In this source and not in the schema: `gone`.", text)
+        self.assertEqual(len(result.facts["disagree"]), 1)
+        self.assertIn("Emits no UI events (no emit call in source", text)
+
+    def test_routes_are_the_path_texts_of_the_dispatcher_with_their_lines(self):
+        self.write("packages/Web/service/Cargo.toml", "[package]\nname = \"web\"\n")
+        self.write("packages/Web/service/src/lib.rs", "#[psibase::service(name = \"web\")]\nmod service {\n    fn serve(target: &str, method: &str) {\n        match (target, method) {\n            // The list of things.\n            (\"/things\", \"GET\") => {}\n            (\"/thing\", \"POST\") => {}\n            _ => {}\n        }\n    }\n}\n")
+        tree = docs.source_tree.Tree(self.top)
+        impl = tree.implementations("web", ["web"])[0]
+        self.assertEqual(tree.routes(impl), [
+            ("/things", ["GET", "POST"], "packages/Web/service/src/lib.rs", 6, ["The list of things."]),
+            ("/thing", ["POST"], "packages/Web/service/src/lib.rs", 7, []),
+        ])
+
+
 if __name__ == "__main__":
     unittest.main()
