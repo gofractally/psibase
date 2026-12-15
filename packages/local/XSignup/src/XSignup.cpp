@@ -812,6 +812,9 @@ namespace
       // the accounts it invited. Public: it is in every such account's
       // record.
       AccountNumber inviter;
+      // This host's name, as its visitors reach it: who a person signed up
+      // through, where an invite says it is a host's (invite's `fromHost`)
+      std::string host;
       // What an invite made now would carry, as decimals of the token
       // called `unit`; empty when that cannot be said
       std::string gift;
@@ -824,6 +827,7 @@ namespace
                    attr(guest, utf8),
                    recovery,
                    inviter,
+                   attr(host, utf8),
                    attr(gift, utf8),
                    attr(fuel, utf8),
                    attr(unit, utf8))
@@ -834,6 +838,7 @@ namespace
       auto   config = readConfig();
       Status status{.guest = session.guest};
       status.inviter = config.inviter;
+      status.host    = to<XHttp>().rootHost(req.host);
       if (chainIsBooted())
       {
          auto offered = offeredNow(config);
@@ -1649,7 +1654,7 @@ namespace
    //   tokens.transfer               the account's own balance -> its deposit:
    //                                 exactly what this invite takes beyond
    //                                 what came back, never a float
-   //   invite.giftInvite             the invite, with the fuel and the gift
+   //   invite.hostInvite             the invite, with the fuel and the gift
    //
    // `refund`: what `replaced` holds (its fuel and gift), nothing without it.
    // If more comes back than the new invite takes (the operator lowered what
@@ -1673,7 +1678,9 @@ namespace
                                 depositOf(inviter), takes - refund));
       auto                 packed = psio::to_pssz(UserService::InviteNs::InvPayload{fingerprint, sealed});
       std::vector<uint8_t> payload(packed.begin(), packed.end());
-      actions.push_back(actionAs(inviter, Invite::service, "giftInvite",
+      // (`hostInvite`: the invite of a host's sign-up. It says so of itself,
+      // and no favor toward the inviting account comes of it.)
+      actions.push_back(actionAs(inviter, Invite::service, "hostInvite",
                            psio::to_pssz(std::tuple{id, std::move(payload), Quantity{terms.fuel},
                                                     Quantity{terms.gift}})));
       if (refund > takes)

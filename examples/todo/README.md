@@ -189,6 +189,9 @@ host, and the page takes it from its own address.
 
 Rules for a name: lower-case letters, digits and `-`; it starts with a
 letter; at most 18 characters. Choose one nobody has taken on your chain.
+On a network where you are not the operator, an account a person makes has
+a name of 8 characters or more: `todo` is for the chain on your own
+computer.
 
 ## 3. Build
 
@@ -211,6 +214,15 @@ An app is deployed as a folder: you upload `todo.app/` to the files of the
 app's account, and one transaction sets the account's code from it and
 points the account's site at it. The folder keeps its name in the account's
 files, so an earlier one can be deployed again.
+
+THESE STEPS ARE FOR THE CHAIN OF STEP 1, on your own computer: they reach
+the node through its socket, make an account that needs no key (`-i`), and
+take fuel from that chain's treasury. On a network that asks everybody to
+sign in, where you have an account and no access to the node, the route is
+another: a key for the app's account, a token, fuel from your own tokens.
+It is written out, command by command, in the psibase checkout:
+`packages/user/Ipfs/APP.md`, "Publish and upgrade your own app on a
+production chain".
 
 Two short names for the commands below (step 1's host and directory):
 
@@ -280,8 +292,8 @@ NODE="-a http://mynet.localhost/ --proxy unix:/tmp/mynet/socket"
    one that answers requests to the app's host.
 
 6. **List it in the app store** (on a chain that has the store, the
-   package `AppStore`). The store shows an app only with the site it has
-   now, so send this after every deploy:
+   package `AppStore`). Once: a later deploy of a listed app carries its
+   listing by itself, and says so in a line that begins `store`.
 
    ```sh
    psibase files list ./todo-1 -S todo $NODE
@@ -377,7 +389,7 @@ be handed to the terminal, by `clpsi` and "Sign in" there; that way was
 ```sh
 export CLPSI_HOME=/tmp/mynet-walt CLPSI_PASSPHRASE=demo CLPSI_PASSPHRASE_STORE=file
 mkdir -p $CLPSI_HOME
-alias clpsi="$PSIBASE_BUILD/rust/release/clpsi -a https://mynet.localhost:8911 --cacert $HOME/.psibase-dev-ca/ca.pem"
+alias clpsi="$PSIBASE_BUILD/rust/release/clpsi -a https://mynet.localhost:8911 --ca $HOME/.psibase-dev-ca"
 
 clpsi key generate walt > $CLPSI_HOME/walt.pub
 psibase create -k $CLPSI_HOME/walt.pub walt $NODE

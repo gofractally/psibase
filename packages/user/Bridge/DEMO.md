@@ -173,7 +173,7 @@ were before the last two merges.
 CL=/Users/dlarimer/agents/app/bridge-build/clpsi-target/release/clpsi
 SRC=/Users/dlarimer/agents/app/bridge/packages/user
 export CLPSI_HOME=/tmp/bridge/try/clpsi-home CLPSI_PASSPHRASE=bridge-trial
-C() { "$CL" -a https://brgb.lvh.me:8833 --cacert $HOME/.psibase-dev-ca-lvh/ca.pem --dev "bridge=$SRC/Bridge/client-plugin/dist" --dev "relay=$SRC/Relay/client-plugin/dist" "$@"; }
+C() { "$CL" -a https://brgb.lvh.me:8833 --ca $HOME/.psibase-dev-ca-lvh --dev "bridge=$SRC/Bridge/client-plugin/dist" --dev "relay=$SRC/Relay/client-plugin/dist" "$@"; }
 C whoami          # carol on https://brgb.lvh.me:8833 (already signed in; `C login carol` if not)
 ```
 

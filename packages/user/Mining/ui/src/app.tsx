@@ -30,6 +30,7 @@ const stateWords: Record<Found["state"], string> = {
     paid: "paid",
     gone: "paid",
     refused: "not taken",
+    dropped: "dropped: found too late to send",
 };
 
 export const App = ({ plugin }: { plugin: MiningPlugin }) => {
@@ -38,7 +39,7 @@ export const App = ({ plugin }: { plugin: MiningPlugin }) => {
     const mining = m.phase === "mining" || m.phase === "paused" || m.phase === "starting";
     const token = m.work?.tokenName || "PSI";
     const precision = m.work?.precision ?? 0;
-    const taken = m.found.filter((f) => f.state !== "refused");
+    const taken = m.found.filter((f) => f.state !== "refused" && f.state !== "dropped");
     const usesGraphics = m.engine === "gpu" && m.graphics.state === "ready";
     const most = Math.max(1, navigator.hardwareConcurrency || 4);
 
@@ -103,8 +104,8 @@ export const App = ({ plugin }: { plugin: MiningPlugin }) => {
                         <Figure id="rate" label="Hashes a second" value={rateWords(m.rate)} note={usesGraphics ? "graphics processor" : `${m.threads} thread${m.threads === 1 ? "" : "s"}`} />
                         <Figure id="wait" label="A proof is expected" value={m.wait ? waitWords(m.wait) : "—"} note={m.wait ? "at this rate" : undefined} />
                         <Figure id="target" label="Target" value={m.work ? shortHex(m.work.target) : "—"} note={m.expected ? `one hash in ${rateWords(m.expected)}` : undefined} />
-                        <Figure id="proofs" label="Proofs found" value={String(taken.length)} />
-                        <Figure id="paid" label="Paid" value={`${amountWords(m.paid, precision)} ${token}`} />
+                        <Figure id="proofs" label="Proofs taken" value={String(taken.length)} note={m.notSent > 0 ? `${m.notSent} more found and not sent: one is sent at a time` : undefined} />
+                        <Figure id="paid" label="Paid to you" value={`${amountWords(m.paid, precision)} ${token}`} note="in your Wallet: held for you until you take it in, unless it takes this token in by itself" />
                         <Figure id="pot" label="A window's pot" value={m.work ? `${amountWords(m.work.pot, precision)} ${token}` : "Shown when you start"} note="shared by its proofs" />
                     </div>
 
@@ -166,8 +167,8 @@ export const App = ({ plugin }: { plugin: MiningPlugin }) => {
                         <ul id="found" className="flex flex-col gap-1 text-sm">
                             {m.found.slice(0, 12).map((f, i) => (
                                 <li key={i} data-state={f.state} className="flex items-baseline justify-between gap-3 border-b py-1 last:border-b-0">
-                                    <span className="font-mono text-xs">{f.state === "refused" ? "a proof" : shortHex(f.hash)}</span>
-                                    <span className={f.state === "refused" ? "text-muted-foreground" : ""}>
+                                    <span className="font-mono text-xs">{f.state === "refused" || f.state === "dropped" ? "a proof" : shortHex(f.hash)}</span>
+                                    <span className={f.state === "refused" || f.state === "dropped" ? "text-muted-foreground" : ""}>
                                         {f.state === "paid" && f.amount > 0n ? `paid ${amountWords(f.amount, precision)} ${token}` : stateWords[f.state]}
                                         {f.state === "refused" && f.note ? `: ${f.note}` : ""}
                                     </span>

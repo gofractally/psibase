@@ -5,13 +5,16 @@ import { type ClientPluginState, dock } from "@psibase/common-lib";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { oneAtATime } from "@/lib/one-at-a-time";
 import { type MiningPlugin, type Work, collect, readWork, submit, why } from "@/lib/plugin";
 import { pauseWhileHidden } from "@/lib/shown";
 import type { GpuMiner } from "@/miner/gpu";
 import { expectedHashes, headerFor } from "@/miner/header";
 import { type Engine, Miner, graphicsAgrees } from "@/miner/miner";
 
-export type Found = { hash: Uint8Array; state: "sent" | "waiting" | "paid" | "gone" | "refused"; amount: bigint; note?: string };
+export type Found = { hash: Uint8Array; state: "sent" | "waiting" | "paid" | "gone" | "refused" | "dropped"; amount: bigint; note?: string };
+
+export type Counts = { found: number; sent: number; taken: number; refused: number; dropped: number; landed: { age: number; ms: number; taken: boolean }[] };
 
 export type Phase = "idle" | "starting" | "mining" | "paused" | "not-started";
 
@@ -30,6 +33,8 @@ export const useMiner = (plugin: MiningPlugin) => {
     const [total, setTotal] = useState(0);
     const [found, setFound] = useState<Found[]>([]);
     const [paid, setPaid] = useState(0n);
+    /** Proofs found and not sent, because a newer one took their place while another was being sent. */
+    const [notSent, setUnsent] = useState(0);
     const [failure, setFailure] = useState<string | null>(null);
     const [threads, setThreads] = useState(() => Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)));
     const [effort, setEffort] = useState(0.5);
@@ -55,6 +60,47 @@ export const useMiner = (plugin: MiningPlugin) => {
         setFound(next);
     }, []);
 
+    // WHAT BECAME OF EVERY PROOF, counted since the page was opened (the list a person sees holds the newest
+    // few): found by the miner, sent to the chain, taken or refused by it, dropped unsent. And for each one that
+    // was sent, how old its block was, in blocks, when the chain answered, and how long the sending took. For a
+    // walk to read (`window.__mining`); nothing is decided by it.
+    const counts = useRef<Counts>({ found: 0, sent: 0, taken: 0, refused: 0, dropped: 0, landed: [] }).current;
+    useEffect(() => {
+        (window as unknown as { __mining?: Counts }).__mining = counts;
+    }, [counts]);
+    /** How many blocks behind the newest block the page knows of a job's block is. */
+    const ageOf = (job: Work) => Math.max(0, (current.current?.blockNum ?? job.blockNum) - job.blockNum);
+
+    // ONE PROOF IS SENT AT A TIME, the newest found meanwhile waits, and one that is late is not sent
+    // (lib/one-at-a-time.ts says why).
+    const line = useRef(
+        oneAtATime<{ header: Uint8Array; job: Work }>({
+            // LATE: its block is more than half the freshness limit behind the newest the page knows.
+            late: ({ job }) => ageOf(job) > Math.floor((job.freshThrough - job.blockNum) / 2),
+            dropped: ({ header }, why) => {
+                counts.dropped += 1;
+                // (One let go because a newer was found is counted, and not listed one by one.)
+                if (why === "replaced") setUnsent((n) => n + 1);
+                else update([{ hash: header.slice(0, 32), state: "dropped", amount: 0n }, ...foundRef.current]);
+            },
+            send: async ({ header, job }) => {
+                counts.sent += 1;
+                const began = performance.now();
+                try {
+                    const hash = await submit(plugin, header, job.blockId);
+                    counts.taken += 1;
+                    counts.landed.push({ age: ageOf(job), ms: Math.round(performance.now() - began), taken: true });
+                    update([{ hash, state: "waiting", amount: 0n }, ...foundRef.current]);
+                } catch (error) {
+                    // A proof the chain did not take (the target moved on, say) is said, and mining goes on.
+                    counts.refused += 1;
+                    counts.landed.push({ age: ageOf(job), ms: Math.round(performance.now() - began), taken: false });
+                    update([{ hash: header.slice(0, 32), state: "refused", amount: 0n, note: why(error) }, ...foundRef.current]);
+                }
+            },
+        }),
+    ).current;
+
     const miner = useRef<Miner | null>(null);
     if (!miner.current) {
         miner.current = new Miner({
@@ -65,15 +111,8 @@ export const useMiner = (plugin: MiningPlugin) => {
             found: (id, header) => {
                 const job = jobs.current.get(id);
                 if (!job) return;
-                void (async () => {
-                    try {
-                        const hash = await submit(plugin, header, job.blockId);
-                        update([{ hash, state: "waiting", amount: 0n }, ...foundRef.current]);
-                    } catch (error) {
-                        // A proof the chain did not take (its block had aged, or the target moved on) is said, and mining goes on.
-                        update([{ hash: header.slice(0, 32), state: "refused", amount: 0n, note: why(error) }, ...foundRef.current]);
-                    }
-                })();
+                counts.found += 1;
+                line.found({ header, job });
             },
             failed: (reason) => setFailure(reason),
         });
@@ -253,6 +292,8 @@ export const useMiner = (plugin: MiningPlugin) => {
                 current.current = null;
                 setWork(null);
                 update([]);
+                line.clear();
+                setUnsent(0);
                 setPaid(0n);
                 setTotal(0);
             }),
@@ -272,6 +313,7 @@ export const useMiner = (plugin: MiningPlugin) => {
         rate,
         total,
         found,
+        notSent,
         paid,
         failure,
         /** Seconds a proof is expected to take at the measured rate; 0: not known. */

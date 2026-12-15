@@ -33,7 +33,7 @@
 // "paid", in the dock and at the app's own host, and without a service
 // there the chain refuses the transaction ("unknown service account").
 //
-// Run from a directory that holds lib.mjs and node_modules/playwright-core.
+// Run from a directory that holds lib.mjs, chain-tool.mjs and node_modules/playwright-core.
 // As a browser that keeps a framed origin's storage apart for each top-level
 // page (Safari's rule), with Vault/e2e/partitioned.mjs beside it (NOT RUN
 // since the walk was moved to the one bar and the welcome, 2026-12-13):
@@ -45,10 +45,10 @@
 // its own and submits. Its page is a document the node serves at every
 // host (`/common/chainid`), with this script's harness run in it: it uses
 // `clientPlugin()` and `dock` from the node's common-lib, as any app's page.
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
+import { chainTool } from "./chain-tool.mjs";
 import { HOME, SHIM, T, carryOn, check, done, dockState, frameOf, needsNewAccounts, originOf, person, rand, root, shots, step } from "./lib.mjs";
 
 const A = `dk${rand()}`;
@@ -172,7 +172,6 @@ context.on("request", (request) => {
 const tops = () => p.navigations.filter((n) => n.top).map((n) => n.url);
 
 const cli = process.env.PSIBASE;
-const socket = process.env.CHAIN_DIR && path.join(process.env.CHAIN_DIR, "socket");
 const shopPlugin = process.env.SHOP_PLUGIN;
 const verify = [process.env.VERIFY_WASM, process.env.VERIFY_SCHEMA];
 const lacking = [
@@ -186,14 +185,8 @@ if (lacking.length) {
     console.error(`not started: the asking app is put on the chain by this walk, with a service of its own, and these are not given or are not files:\n  ${lacking.join("\n  ")}`);
     process.exit(2);
 }
-/** The chain's command line, as the node's own socket lets it act. A command that fails says what the node said. */
-const P = (args, input) => {
-    try {
-        return execFileSync(cli, [...args, "-a", `http://${process.env.PSIBASE_HOST ?? "psibase.localhost"}/`, "--proxy", `unix:${socket}`], { input, stdio: ["pipe", "pipe", "pipe"] }).toString();
-    } catch (e) {
-        throw new Error(`psibase ${args.slice(0, 3).join(" ")} failed: ${String(e.stderr ?? e.message).replace(/\s+/g, " ").trim().slice(-400)}`);
-    }
-};
+/** The chain's command line and what a walk prepares its chain with (chain-tool.mjs, beside this). */
+const { P, fuel, setPreAdded } = chainTool({ cli, chainDir: process.env.CHAIN_DIR, host: process.env.PSIBASE_HOST ?? "psibase.localhost" });
 
 const atHome = (who) => async () => new URL(page.url()).host === `home.${root}` && (await page.evaluate(() => window.__home?.account)) === who;
 
@@ -499,13 +492,6 @@ await step(p, `"Your apps" of ${A}, who added nothing, has Favor, the App Store 
 // the Exchange or Invite. The walk therefore PUTS WHAT IT OPENS IN THE NETWORK'S PRE-ADDED LIST for as long as it
 // runs (the store's own `setPreAdded`, as the store's account), and puts the list back as it was when it ends.
 const NEEDED = ["cli", SHOP, "symbol", "exchange", "favor", "invite"];
-/** Fuel for an account that is to act, from the treasury (the producer's own tokens), as boot-chain.sh gives it. */
-const fuel = (account) => {
-    const token = Number(fs.readFileSync(path.join(process.env.CHAIN_DIR, "psi-token"), "utf8").trim() || 1);
-    const own = { trustee: "prod", beneficiary: "prod", kind: 0, tag: "" };
-    P(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens", method: "transfer", data: { token_id: token, from: own, to: { trustee: "vserver", beneficiary: account, kind: 31, tag: "" }, amount: { value: 50000000 }, memo: "fuel from the treasury", data: "", flags: 0, terms: 0 } }]));
-};
-const setPreAdded = (apps) => P(["push", "-"], JSON.stringify([{ sender: "appstore", service: "appstore", method: "setPreAdded", data: { apps } }]));
 await step(p, `the apps this walk opens are put on the chain's pre-added list (${NEEDED.join(", ")}; the test's asking app is made first), and ${A}'s dock has them the next time it is loaded, with no welcome started by it`, async () => {
     try {
         P(["create", "-i", SHOP]);

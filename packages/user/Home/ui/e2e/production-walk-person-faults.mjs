@@ -5,6 +5,8 @@
 //   wrong-inviter  the hand-off names another inviting account           -> step 1
 //   push-lost      A's push is answered 200 and never reaches the node   -> the Send step
 //   elsewhere      A's payment goes to another account than B            -> the step where B reads the chain
+//   no-reason      the node's refusal of a push comes with no words      -> the step that sends to no account
+//                  (run with NODE_EXTRA_CA_CERTS=<PSIBASE_CA>/ca.pem: the plant asks the node from this process)
 //   no-passkey     A's device has no passkey after the first payment     -> the sign-in after the sign-out
 // (stale-read, B answered its old answers, does NOT fail the walk, and is no gap in it: the plant never fires,
 // because the walk opens B's wallet anew for each read and the wallet asks no question a second time in the words
@@ -57,6 +59,30 @@ export const personFaults = (handOff) => ({
             await a.cdp.send("WebAuthn.clearCredentials", { authenticatorId: a.authenticatorId }).catch(() => {});
         }, 200);
     } },
+    // The node refuses A's push and says nothing of why (as a node did that lost a refusal's words): the answer is the
+    // node's own, with every word of the reason taken out of it.
+    "no-reason": { plant: async ({ a }) =>
+        a.context.route(/push_transaction/, async (route) => {
+            // (Only the wallet's pushes: a sign-up's are left as they are.)
+            if (!a.page.url().includes("/@tokens/")) return route.continue();
+            // (The walk's own process asks the node here: it must trust the walk's CA, NODE_EXTRA_CA_CERTS=<PSIBASE_CA>/ca.pem.)
+            const response = await route.fetch().catch((e) => void console.log("     [plant] could not ask the node itself (NODE_EXTRA_CA_CERTS?): " + e.message.split("\n")[0]));
+            if (!response) return route.abort();
+            let reply;
+            try {
+                reply = JSON.parse(await response.text());
+            } catch {
+                return route.fulfill({ response });
+            }
+            if (reply?.outcome !== "trial_failed") return route.fulfill({ response });
+            const wordless = (x) => {
+                if (Array.isArray(x)) return x.map(wordless);
+                if (x === null || typeof x !== "object") return x;
+                return Object.fromEntries(Object.entries(x).map(([key, value]) => [key, typeof value === "string" && ["error", "text", "bytes"].includes(key) ? "" : wordless(value)]));
+            };
+            console.log("     [plant] a refusal's words were taken out: " + JSON.stringify(reply.error));
+            return route.fulfill({ response, body: JSON.stringify(wordless(reply)) });
+        }) },
     // The hand-off names an inviting account that is not the node's.
     "wrong-inviter": { before: () => void (handOff.signup.inviter = "nobody") },
     // The hand-off is a test chain's: its vault was unlocked for development.

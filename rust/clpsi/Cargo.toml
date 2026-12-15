@@ -10,7 +10,7 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-clap.workspace = true
+clap = { workspace = true, features = ["env"] }
 psibase.workspace = true
 psibase_client_plugin = { path = "../psibase_client_plugin" }
 psibase_broker = { path = "../psibase_broker" }

@@ -40,7 +40,7 @@ export const terminalWalk = async (handOff, { person, name, other, otherName, li
     };
     // (Where the terminal waits for the browser's hand-off, and for how long: the walker's to say, see above.)
     for (const k of ["CLPSI_SIGNIN_PORT", "CLPSI_SIGNIN_TIMEOUT_S"]) if (process.env[k]) env[k] = process.env[k];
-    const node = ["-a", `https://${network.host}:${network.httpsPort}`, "--cacert", network.caCert];
+    const node = ["-a", `https://${network.host}:${network.httpsPort}`, "--ca", path.dirname(network.caCert)];
     /** One command of the terminal client: `{ code, out, err }`. `input`: its standard input. */
     const clpsi = (args, input) =>
         new Promise((resolve) => {

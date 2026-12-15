@@ -436,6 +436,290 @@ psibase files deploy --stored /todo-1 -S todo -a <node> [-s <key>]
   uploaded, and a file named `<name>.br` is stored as the Brotli form of
   `<name>` (FORMAT.md, "Compressed files").
 
+## Publish and upgrade your own app on a production chain
+
+This is the whole route for a person with an account on a network that
+asks everybody to sign in, and no access to the node: from a signed-up
+account to an app that other people add from the store, and then to a new
+release of it. Every command below was run as written on such a chain
+(2026-12-14, this tree, with `examples/todo` built as the account
+`mytodoapp`); the outputs are from that run.
+
+**The folder you deploy.** `./todo-1` below is a build of `examples/todo`
+under the app's account name. In `examples/todo`: set `"account"` in
+`psibase.json` to `<app>` (examples/todo/README.md, step 2), build
+(step 3), and keep the build as a release under a name of its own
+(step 4.3):
+
+```sh
+./build.sh
+cp -R todo.app todo-1
+```
+
+Run the commands of steps 5 to 7 from that directory. An app of your own
+is the same: a folder with a `psibase.json` ("`psibase.json`" above).
+
+**What this route puts in files, and what each key can do.** Two private
+keys end up in files on your computer:
+
+- `dev.pem`: your own account's SIGNING key, written out of the terminal
+  client's vault. Anyone who has it can act as you (send your tokens, sign
+  in as you) until you replace it ("Sign out other devices" at the keys
+  screen). It cannot change your owner key or your recovery partner.
+- `app.key`: the app account's ONE key, owner and signing key both.
+  Anyone who has it can replace the app's code and pages and spend the
+  app's fuel.
+
+There is no route yet that deploys an app with no key in a file. Keep both
+where only you can read them, and delete `dev.pem` when you are done: the
+app is deployed and upgraded with `app.key` alone.
+
+Short names used below:
+
+```sh
+NODE="-a https://<network>/ --ca <DIRECTORY that holds the network's ca.pem>"
+CLNODE="-a https://<network> --ca <the same DIRECTORY>"
+```
+
+`--ca` is only for a network whose certificate is signed by an authority
+of its own; a network with a public certificate does not need it. Both
+tools take it in one form, the DIRECTORY that holds the authority's
+`ca.pem`, and both read it from `PSIBASE_CA` when the option is not
+given. Without it `clpsi` says, of such a network:
+
+```
+clpsi: asking the node which network it is: error sending request … invalid peer certificate: UnknownIssuer
+```
+
+### 1. Your account, and its signing key in a file
+
+1. **Sign up** in a browser, with a passkey, as the network's front page
+   offers. Your account's name is `<you>` below.
+2. **Hand your account to the terminal client.** `clpsi` needs
+   `vault.wasm` beside its own binary (or named by `CLPSI_VAULT_WASM`).
+   Its vault must have a password before it takes a key in:
+
+   ```sh
+   clpsi vault unlock   # the first time: asks you to choose the vault's password
+   clpsi $CLNODE        # opens the home screen
+   ```
+
+   On the home screen press Enter on "Sign in", Enter on "Sign in with
+   your browser", type your account's name and press Enter: the screen
+   then shows a link and a code. Open the link in the browser where your
+   passkey is (the page is the Vault's), TYPE your account's name and the
+   code into it, and approve with the passkey. The page then says "Look
+   at your terminal". Press `q` to leave `clpsi` before the next command.
+
+   **The browser must reach the terminal's own computer.** The page hands
+   the key to a port on 127.0.0.1 of the BROWSER's machine, where `clpsi`
+   listens. With `clpsi` on another machine, either set
+   `CLPSI_SIGNIN_PORT=<port>` for `clpsi` and forward that port from the
+   browser's machine to the terminal's, or use the other path the sign-in
+   screen offers (`p`: the page shows a text to paste into the terminal;
+   it exists, and was not run for this page).
+3. **Write the signing key to a file:**
+
+   ```sh
+   clpsi key list                         # the key is named as your account
+   clpsi key export <you> --pem > dev.pem # asks for the vault's password
+   chmod 600 dev.pem
+   ```
+
+   (The keys screen of the sign-in page, "Export signing key", gives the
+   same key as a file `<you>.active.pem`, with one touch of the passkey
+   and no terminal client.)
+
+### 2. A token, so that the node answers the command line
+
+A node that asks who is asking answers a command with no token like this:
+
+```
+401 Unauthorized: sign-in required
+This node answers only someone it knows. Sign in with `psibase login <ACCOUNT> --sign <KEY>` and give what it prints as --token, or in PSIBASE_TOKEN.
+```
+
+```sh
+export PSIBASE_TOKEN="$(psibase login <you> -s dev.pem $NODE)"
+```
+
+`psibase login` prints `bearer <token>`; `--token` and `PSIBASE_TOKEN`
+take it as printed. Every command below is asked with it.
+
+### 3. The app's account, with a key of its own
+
+```sh
+psibase key generate -o app.key
+psibase create -k app.key <app> -S <you> -s dev.pem $NODE
+```
+
+- `<app>` is the `"account"` of the folder's `psibase.json`, and the code
+  is compiled for that name (see "Code runs only as the account it was
+  compiled for").
+- **An account a person makes has a name of 8 characters or more.** A
+  shorter one is refused: `account name must be at least 8 characters:
+  todo`. (Shorter names are the network's own to give.)
+- You are the account's maker; it answers to `app.key` only.
+
+### 4. Fuel for the app's account
+
+Storing files and setting code is paid for by the app's account, and a new
+account has none. Without it the upload says:
+
+```
+UPLOAD FAILED. Nothing was uploaded, and there is no folder /todo-1 in the files of mytodoapp.
+Error: mytodoapp has no fuel: an account needs fuel before it can store files or set code, and this one has none (or not enough). Give mytodoapp fuel, then run this command again. (The network said: "mytodoapp has insufficient resource balance".)
+```
+
+Fuel is the network's token held for an account by the resource service.
+You give the app's account some of your own tokens as fuel with one
+transfer: from your balance, to what `vserver` holds for `<app>` under its
+fuel kind (31). `<token>` is the number of the network's token (your
+Wallet shows it; 1 on a network made with the default sets), and the
+amount is in the token's smallest units (10,000,000 is 1,000.0000):
+
+```sh
+cat > fuel.json <<JSON
+[{"sender":"<you>","service":"tokens","method":"transfer","data":{"token_id":<token>,
+  "from":{"trustee":"<you>","beneficiary":"<you>","kind":0,"tag":""},
+  "to":{"trustee":"vserver","beneficiary":"<app>","kind":31,"tag":""},
+  "amount":{"value":10000000},"memo":"fuel","data":"","flags":0,"terms":0}}]
+JSON
+psibase push -s dev.pem $NODE - < fuel.json
+```
+
+There is no shorter command for another account's fuel today; the
+Wallet's "Add fuel" is for your own account.
+
+WHAT IT COST, once, without promising prices: a 1.4 MB app's two uploads,
+two deploys and two listings took about 483 of the network's token in fuel
+at a new chain's default prices (figures from one rehearsal at default
+prices, on Linux, 2026-12-14): the first upload 298.30, the first deploy
+154.14 (a third of the total: setting code is paid for too), the listing
+0.08; then a second upload of 4 of 17 chunks 30.31, and a deploy that
+changes no code 0.04. A later release pays for what changed.
+
+### 5. Upload, deploy, list
+
+```sh
+psibase files upload ./todo-1 -S <app> -s app.key $NODE
+psibase files deploy ./todo-1 -S <app> -s app.key $NODE
+psibase files list   ./todo-1 -S <app> -s app.key $NODE
+```
+
+```
+./todo-1: 16 files, 1430739 bytes, folder id bafybeib2f3…
+psibase.json: an app folder of mytodoapp; code files, stored where a transaction can read them: server/service.wasm, server/query.wasm
+to upload (nothing is sent yet): 16 of 17 chunks (1430478 of 1430739 bytes), 1 file trees, 7 folders
+Uploaded. mytodoapp/todo-1 is now folder bafybeib2f3…
+
+mytodoapp deployed from mytodoapp/todo-1 (folder bafybeib2f3…), in one transaction
+  code   mytodoapp: set from server/service.wasm (5059032c…)
+  code   mytodoapp+1: set from server/query.wasm (8f5f840b…)
+  site   mytodoapp/site is now this folder: its pages are under site/, the rest is served from its own place
+  store  mytodoapp is not in the app store. To list this release: psibase files list ./todo-1
+  at     https://mytodoapp.<network>/
+         (a node that asks who is asking answers 401 to a fetch with no session: open it in a browser and sign in)
+  note   5 dependencies are listed in psibase.json; nothing checks them yet
+
+To do: mytodoapp is listed in the app store from mytodoapp/site (productivity)
+```
+
+- The deploy is ONE transaction: the code of the account and of its query
+  service, and the site.
+- Signed with a key that is not the app's, it is refused and nothing
+  changes: `Authorization for mytodoapp -> setcode::authcode failed`.
+- A deploy lists nothing by itself: for an app that is not in the store
+  it ends with the `store … is not in the app store` line, which names
+  the command that lists it.
+- `files list` reads the folder's `profile.json`. It is sent ONCE: from
+  then on every deploy carries the listing (step 6). Another person then
+  finds the app in Home, under the store's list, presses Add, and opens it
+  from their apps.
+
+### 6. A new release
+
+Change the app, build it again, keep the build under a new name
+(`./build.sh`, then `cp -R todo.app todo-2`: examples/todo/README.md,
+step 7), upload it and deploy it. That is all: an app that is listed
+STAYS LISTED.
+
+```sh
+psibase files upload ./todo-2 -S <app> -s app.key $NODE
+psibase files deploy ./todo-2 -S <app> -s app.key $NODE
+```
+
+```
+mytodoapp deployed from mytodoapp/todo-2 (folder bafybei…), in one transaction
+  code   mytodoapp: set from server/service.wasm (d57ef309…)
+  code   mytodoapp+1: unchanged, skipped (server/query.wasm)
+  site   mytodoapp/site is now this folder: …
+  store  To do 2: mytodoapp is listed in the app store from mytodoapp/site (productivity), with this release
+  at     https://mytodoapp.<network>/
+  …
+```
+
+- Only what changed is uploaded (a release that changes one page sends 1
+  chunk of 17), and code that did not change is not set again.
+- **The listing goes with the deploy.** For an app that is listed from its
+  site, `files deploy` reads the new folder's `profile.json` and sends the
+  listing in the deploy's own transaction: the `store` line says so. The
+  app is in the store before the deploy and after it, with the new
+  release's name, summary and category, and the people who added it keep
+  it. `files list` is only the FIRST act of listing (step 5).
+- **A release with no `profile.json` the store takes leaves the store**,
+  and the command says so, in capitals:
+
+  ```
+  STORE  mytodoapp HAS LEFT THE APP STORE with this release: it was listed from the site it had, and the folder has no profile.json. Add one and list it again (psibase files list)
+  ```
+
+  **Once the app has left the store, a deploy does not bring it back.**
+  The next release that has a `profile.json` is deployed and NOT listed
+  (to the tool, an app that left the store and one that was never listed
+  look the same), and the deploy ends with:
+
+  ```
+  store  mytodoapp is not in the app store. To list this release: psibase files list ./todo-4
+  ```
+
+  Send that `files list` yourself, once; the deploys after it carry the
+  listing again. (The other way back is step 7: a roll-back to the release
+  the store last listed.)
+
+- **A page that is open is not told.** It keeps showing the old release,
+  with no notice, until the person loads it again.
+
+### 7. Back to an earlier release
+
+Every release is still in the account's files:
+
+```sh
+psibase files ls -S <app> $NODE
+psibase files deploy --stored /todo-1 -S <app> -s app.key $NODE
+```
+
+```
+mytodoapp/: 3 entries, folder id bafybeieoh2…
+  folder      1432097  bafybeih7qz…  site/  (app folder)
+  folder      1432093  bafybeib2f3…  todo-1/  (app folder)
+  folder      1432097  bafybeih7qz…  todo-2/  (app folder; live)
+
+mytodoapp deployed from mytodoapp/todo-1 (folder bafybeib2f3…), in one transaction
+  …
+  store  To do: mytodoapp is listed in the app store from mytodoapp/site (productivity), with this release
+```
+
+`deploy --stored` needs no directory of your computer: the folder, and its
+`profile.json`, are read from the account's files, and the app stays
+listed, under that release's words. A roll-back changes code and pages,
+not data.
+
+A roll-back also brings back an app that has LEFT the store, with no
+`files list`, when it is to the release the store last listed: the store
+kept its row, which names that folder, and the row is true again. (The
+deploy prints no `store` line then; look at the store.)
+
 ## Not built (later steps of #2482)
 
 The Deploy button in Files; compressed code (#2480); the dependency check;
@@ -448,5 +732,7 @@ app's account (#2481).
 A folder may also hold what the app store shows of the app: `profile.json`
 (name, one line, category, links) and `appstore/` (`listing.md`,
 `img/icon.svg`, `img/screenshot-1.png` …). The format, and how an app gets
-listed after a deploy (`psibase files list`), are in
-`../AppStore/STORE.md`. Deploy does nothing with these files.
+listed (`psibase files list`, once), are in `../AppStore/STORE.md`. The
+action `ipfs.deploy` does nothing with these files; the command `psibase
+files deploy` reads `profile.json` to keep a listed app listed ("A new
+release", above).

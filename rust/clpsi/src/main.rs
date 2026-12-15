@@ -85,9 +85,11 @@ struct NodeOptions {
     /// Reach the node through a local socket: unix:/path/to/socket
     #[arg(long, global = true)]
     proxy: Option<String>,
-    /// A certificate authority to trust besides the system's (a PEM file)
-    #[arg(long, global = true)]
-    cacert: Option<String>,
+    /// A certificate authority to trust besides the system's: the
+    /// directory that holds its `ca.pem`, or a PEM file. For a network
+    /// whose certificate is signed by an authority of its own.
+    #[arg(long, global = true, value_name = "DIR_OR_FILE", env = "PSIBASE_CA")]
+    ca: Option<String>,
     /// Read no earlier than this block: an answer the node gives as of an
     /// earlier one is asked for again (for a moment) until it is of this
     /// block or later. What `clpsi call` prints as "applied in block N"
@@ -562,8 +564,8 @@ fn context(options: &NodeOptions) -> Result<Context_> {
     if options.proxy.is_some() {
         session.proxy = options.proxy.clone();
     }
-    if options.cacert.is_some() {
-        session.cacert = options.cacert.clone();
+    if options.ca.is_some() {
+        session.ca = options.ca.clone();
     }
     let api = session
         .api
@@ -586,7 +588,7 @@ fn context(options: &NodeOptions) -> Result<Context_> {
     let args = apps::NodeArgs {
         api,
         proxy: session.proxy.clone(),
-        cacert: session.cacert.clone(),
+        ca: session.ca.clone(),
         local: options.local,
         token: session.token.clone(),
     };
@@ -1247,7 +1249,7 @@ async fn sign_in_to(context: &mut Context_, account: &str, key: &str) -> Result<
 /// network than the home's own, and keeps that session beside it
 /// ([`networks`]). The home's own session is not touched. The node there
 /// is `https://<address>`, reached as the home's own is (its certificate
-/// authority, unless `--cacert` names one). What was done, in a line.
+/// authority, unless `--ca` names one). What was done, in a line.
 async fn sign_in_beside(
     options: &NodeOptions,
     home: &Home,
@@ -1262,13 +1264,13 @@ async fn sign_in_beside(
     let session = Session {
         api: Some(networks::api_of(network)),
         proxy: None,
-        cacert: options.cacert.clone().or_else(|| own.cacert.clone()),
+        ca: options.ca.clone().or_else(|| own.ca.clone()),
         ..Session::default()
     };
     let args = apps::NodeArgs {
         api: networks::api_of(network),
         proxy: None,
-        cacert: session.cacert.clone(),
+        ca: session.ca.clone(),
         local: options.local,
         token: None,
     };
@@ -1334,7 +1336,7 @@ fn settings(options: &NodeOptions, context: &Context_) -> Vec<brokerd::Setting> 
     };
     put("node (-a)", context.args.api.clone());
     put("--proxy", context.args.proxy.clone().unwrap_or_default());
-    put("--cacert", context.args.cacert.clone().unwrap_or_default());
+    put("--ca", context.args.ca.clone().unwrap_or_default());
     put("--local", options.local.to_string());
     put(
         "signed-in user",
@@ -1378,8 +1380,8 @@ fn start_broker(
     if let Some(proxy) = &context.args.proxy {
         command.args(["--proxy", proxy]);
     }
-    if let Some(cacert) = &context.args.cacert {
-        command.args(["--cacert", cacert]);
+    if let Some(ca) = &context.args.ca {
+        command.args(["--ca", ca]);
     }
     if options.local {
         command.arg("--local");
@@ -1740,6 +1742,22 @@ fn applied_line(applied: &driver::LastApplied) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_authority_is_given_as_ca_and_under_no_other_name() {
+        let cli = Cli::try_parse_from(["clpsi", "--ca", "/some/authority", "whoami"])
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(cli.node.ca.as_deref(), Some("/some/authority"));
+        // After the command too, as every option of the node's.
+        let cli = Cli::try_parse_from(["clpsi", "whoami", "--ca", "/some/authority"])
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(cli.node.ca.as_deref(), Some("/some/authority"));
+        // The spelling that was: no option of this tool.
+        assert!(
+            Cli::try_parse_from(["clpsi", "--cacert", "/some/ca.pem", "whoami"]).is_err(),
+            "--cacert is still taken"
+        );
+    }
 
     #[test]
     fn a_call_names_the_block_of_its_transaction() {

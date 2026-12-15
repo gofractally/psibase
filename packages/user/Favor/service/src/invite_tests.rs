@@ -287,6 +287,15 @@ impl World {
         });
         Invite::pack_from(INVITER).giftInvite(id, payload, Quantity::new(FUEL), Quantity::new(GIFT))
     }
+    /// The invite `id` as a host's sign-up makes it: `hostInvite`, the same
+    /// arguments. (By the action's name, as the sign-up service sends it.)
+    fn host_invite(&self, id: u32, key: &Key) {
+        self.pay_in(FUEL + GIFT + self.cost);
+        let mut action = self.gift_invite_action(id, key);
+        action.method = psibase::MethodNumber::from("hostInvite");
+        let trace = self.push(vec![action], &[]);
+        assert!(trace.error.is_none(), "{:?}", trace.error_text());
+    }
     /// The inviter pays for and makes the invite `id`, whose key is `key`.
     fn gift_invite(&self, id: u32, key: &Key) {
         self.pay_in(FUEL + GIFT + self.cost);
@@ -366,6 +375,10 @@ impl World {
     /// hands `/pql` and `/pql-schema` to `invite+2`): what a preview page
     /// reads, as nobody.
     fn preview(&self, id: u32) -> serde_json::Value {
+        self.preview_of(id, "id inviter token precision fuel fuelUnits gift giftUnits favor favorUnits favorSymbol expires state account")
+    }
+    /// The same, of these fields.
+    fn preview_of(&self, id: u32, fields: &str) -> serde_json::Value {
         let door = |post: psio::graphql::Post| -> Result<Vec<u8>, String> {
             let reply = match post {
                 psio::graphql::Post::Schema => self.chain.get(INVITE, "/pql-schema"),
@@ -388,9 +401,7 @@ impl World {
             }
             Ok(reply.body.to_vec())
         };
-        let query = format!(
-            "{{ giftInvite(id: {id}) {{ id inviter token precision fuel fuelUnits gift giftUnits favor favorUnits favorSymbol expires state account }} }}"
-        );
+        let query = format!("{{ giftInvite(id: {id}) {{ {fields} }} }}");
         let handlers = psibase::schema_handlers();
         let answer = psio::graphql::Client::plain_json()
             .graphql::<String>(
@@ -2078,6 +2089,172 @@ fn a_booted_default_set_signs_up_by_invite(set: &str) {
     );
     assert!(first.error.is_none(), "{:?}", first.error_text());
     assert_eq!(w.balance(newcomer), GIFT);
+}
+
+/// AN INVITE A HOST'S SIGN-UP MAKES (`hostInvite`) gives the new account
+/// what a gift invite gives, says of itself that it is a host's, and
+/// records NO favor: a favor is good will between people, and the account a
+/// host's sign-up invites as is not the other side of one.
+#[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
+fn a_host_invite_creates_a_funded_account_and_records_no_favor(chain: Chain) -> Result<(), Error> {
+    let w = World::new(chain);
+    let newcomer = account!("newcomer");
+    let (invite_key, owner, active) = (Key::new(), Key::new(), Key::new());
+
+    // It costs its maker what a gift invite costs.
+    let before = w.balance(INVITER);
+    w.host_invite(1, &invite_key);
+    assert_eq!(before - w.balance(INVITER), FUEL + GIFT + w.cost);
+
+    // WHAT A PAGE READS, with no account's name to compare: that the invite
+    // is a host's sign-up's, and that no favor comes with it.
+    // (The faults: a host's invite that reads as a person's; one that still
+    // promises a favor.)
+    let said = w.preview_of(1, "fromHost favor favorUnits fuel gift state");
+    println!("{said}");
+    assert_eq!(said["fromHost"], true);
+    assert_eq!(
+        (said["favor"].as_str(), said["favorUnits"].as_str()),
+        (Some("0.00000000"), Some("0"))
+    );
+    assert_eq!(
+        (said["fuel"].as_str(), said["gift"].as_str()),
+        (Some("100.0000"), Some("100.0000"))
+    );
+    // (The fault: every gift invite marked as a host's.)
+    w.gift_invite(2, &Key::new());
+    assert_eq!(w.preview_of(2, "fromHost")["fromHost"], false);
+
+    let created = w.push(
+        vec![w.new_account_action(newcomer, &owner, &active)],
+        &[&invite_key],
+    );
+    assert!(created.error.is_none(), "{:?}", created.error_text());
+    // The account has what the invite carried: the fuel, and the gift waiting.
+    assert_eq!(w.fuel(newcomer), FUEL);
+    let waits = w.waiting(newcomer);
+    assert_eq!(waits.len(), 1, "{waits:?}");
+    assert_eq!(
+        (waits[0].trustee, waits[0].beneficiary, waits[0].amount),
+        (INVITE, newcomer, GIFT)
+    );
+    // NO FAVOR: no line between the two at all.
+    // (The fault: a favor recorded toward the account the host signs people up as.)
+    assert!(
+        w.line(INVITER, newcomer).is_none(),
+        "a favor was recorded for a host's invite"
+    );
+    let after = w.preview_of(1, "fromHost state");
+    assert_eq!(
+        (after["fromHost"].as_bool(), after["state"].as_str()),
+        (Some(true), Some("used"))
+    );
+    Ok(())
+}
+
+/// THE ADDRESSES AN INVITE'S PAGE GIVES OF ITSELF (`og:url`, `og:image`,
+/// `twitter:image`) have the scheme the request came by, not one chosen by
+/// the host's name: they are what a messenger's preview fetches next. Asked
+/// as the fetchers of previews ask, with their own headers, behind a proxy
+/// that says which scheme its client used.
+#[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
+fn an_invites_page_gives_its_addresses_in_the_scheme_it_was_asked_by(
+    chain: Chain,
+) -> Result<(), Error> {
+    let w = World::new(chain);
+    w.gift_invite(46, &Key::new());
+    // A node whose operator serves plain http too (x-http's transport
+    // policy; by default a request a proxy says came by http is sent to
+    // https before any service sees it): both schemes reach the page.
+    // (Only a test node's own connection may say so: its vault is unlocked as a test node's is.)
+    w.chain.unlock_vault();
+    let policy = w
+        .chain
+        .http(&HttpRequest {
+            host: "x-http.psibase.io".into(),
+            method: "PUT".into(),
+            target: "/transport_policy".into(),
+            contentType: "application/json".into(),
+            body: br#"{"requireHttps":false}"#.to_vec().into(),
+            headers: vec![],
+        })
+        .unwrap();
+    assert_eq!(
+        policy.status,
+        200,
+        "{:?}",
+        String::from_utf8_lossy(&policy.body)
+    );
+    // What each fetcher sends (its user agent, and what it accepts).
+    let fetchers: [(&str, &[(&str, &str)]); 5] = [
+        (
+            "Facebook",
+            &[
+                ("User-Agent", "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)"),
+                ("Accept", "*/*"),
+                ("Accept-Encoding", "deflate, gzip"),
+                ("Range", "bytes=0-524287"),
+            ],
+        ),
+        ("X", &[("User-Agent", "Twitterbot/1.0"), ("Accept", "*/*")]),
+        (
+            "Slack",
+            &[
+                ("User-Agent", "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)"),
+                ("Accept", "*/*"),
+                ("Accept-Encoding", "gzip, deflate"),
+            ],
+        ),
+        (
+            "Messages",
+            &[
+                ("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_11_1) AppleWebKit/601.2.4 (KHTML, like Gecko) Version/9.0.1 Safari/601.2.4 facebookexternalhit/1.1 Facebot Twitterbot/1.0"),
+                ("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"),
+                ("Accept-Language", "en-US,en;q=0.9"),
+            ],
+        ),
+        (
+            "Discord",
+            &[
+                ("User-Agent", "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)"),
+                ("Accept", "*/*"),
+            ],
+        ),
+    ];
+    let addresses = |html: &str| -> Vec<String> {
+        [
+            r#"<meta property="og:url" content=""#,
+            r#"<meta property="og:image" content=""#,
+            r#"<meta name="twitter:image" content=""#,
+        ]
+        .iter()
+        .map(|tag| {
+            let start = html.find(tag).unwrap_or_else(|| panic!("{tag}")) + tag.len();
+            html[start..start + html[start..].find('"').unwrap()].to_string()
+        })
+        .collect()
+    };
+    for (fetcher, sends) in fetchers {
+        for scheme in ["https", "http"] {
+            let mut headers: Vec<HttpHeader> = sends
+                .iter()
+                .map(|(name, value)| HttpHeader::new(name, value))
+                .collect();
+            headers.push(HttpHeader::new("X-Forwarded-Proto", scheme));
+            let page = ask(&w.chain, "GET", "/i/1a", headers);
+            assert_eq!(page.status, 200, "{fetcher}, asked by {scheme}");
+            let html = String::from_utf8(page.body.to_vec()).unwrap();
+            // (The fault: the scheme chosen by the host's name, so that a
+            // preview is sent to an address the node does not answer at.)
+            for address in addresses(&html) {
+                assert!(
+                    address.starts_with(&format!("{scheme}://invite.psibase.io/i/1a")),
+                    "{fetcher}, asked by {scheme}: {address}"
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 #[test]

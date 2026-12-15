@@ -39,7 +39,7 @@ impl reqwest::dns::Resolve for LocalhostResolver {
 pub struct Node {
     pub api: Url,
     proxy: Option<Url>,
-    cacert: Option<Vec<u8>>,
+    authority: Option<Vec<u8>>,
     client: reqwest::Client,
     pub token: Option<String>,
     /// Which services take compiled queries, and their schemas: one for
@@ -301,11 +301,13 @@ async fn site_file(service: &str, path: &str, reply: reqwest::Response) -> Resul
 
 impl Node {
     /// The certificate authority trusted besides the system's, if one was given (a development network's).
-    pub fn cacert(&self) -> Option<&[u8]> {
-        self.cacert.as_deref()
+    pub fn authority(&self) -> Option<&[u8]> {
+        self.authority.as_deref()
     }
 
-    pub fn new(api: &str, proxy: Option<&str>, cacert: Option<&str>, local: bool) -> Result<Node> {
+    /// `ca`: what `--ca` names, read as the `psibase` command line reads it
+    /// ([`psibase::authority_pem`]: one rule, in one place, for both tools).
+    pub fn new(api: &str, proxy: Option<&str>, ca: Option<&str>, local: bool) -> Result<Node> {
         let api = Url::parse(api).with_context(|| format!("not a node address: {api}"))?;
         if api.domain().is_none() {
             bail!("the node's address must be a domain name (apps are its subdomains): {api}");
@@ -314,8 +316,8 @@ impl Node {
             .map(Url::parse)
             .transpose()
             .context("not a proxy address")?;
-        let cacert = cacert
-            .map(|path| std::fs::read(path).with_context(|| format!("reading {path}")))
+        let authority = ca
+            .map(|ca| psibase::authority_pem(std::path::Path::new(ca)))
             .transpose()?;
         let mut builder = psibase::apply_proxy(reqwest::Client::builder(), &proxy)?
             .gzip(true)
@@ -324,8 +326,10 @@ impl Node {
             // send twice on a guess: every request gets its own connection.
             .pool_max_idle_per_host(0)
             .dns_resolver(Arc::new(LocalhostResolver));
-        if let Some(pem) = &cacert {
-            builder = builder.add_root_certificate(reqwest::Certificate::from_pem(pem)?);
+        if let Some(pem) = &authority {
+            for certificate in reqwest::Certificate::from_pem_bundle(pem)? {
+                builder = builder.add_root_certificate(certificate);
+            }
         }
         if local {
             // An operator's allowance: a node that answers only the signed-in
@@ -340,7 +344,7 @@ impl Node {
         Ok(Node {
             api,
             proxy,
-            cacert,
+            authority,
             client: builder.build()?,
             token: None,
             doors: Default::default(),
@@ -905,7 +909,7 @@ impl Node {
         for certificate in rustls_native_certs::load_native_certs().certs {
             let _ = roots.add(certificate);
         }
-        if let Some(pem) = &self.cacert {
+        if let Some(pem) = &self.authority {
             use pki_types::pem::PemObject;
             for certificate in pki_types::CertificateDer::pem_slice_iter(pem) {
                 roots.add(certificate?)?;
@@ -951,6 +955,61 @@ fn stamp_of(headers: &reqwest::header::HeaderMap) -> Option<psibase_client_plugi
 mod tests {
     use super::*;
     use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+
+    /// A certificate of nobody's (self-signed, made for these tests).
+    const AUTHORITY: &str = "-----BEGIN CERTIFICATE-----\n\
+MIIBdTCCARqgAwIBAgIUT6aw3g/lobXYASdIHNisSJGwnEkwCgYIKoZIzj0EAwIw\n\
+HzEdMBsGA1UEAwwUY2xwc2kgdGVzdCBhdXRob3JpdHkwIBcNMjYxMjE1MDIyNjE0\n\
+WhgPMjEyNjExMjEwMjI2MTRaMB8xHTAbBgNVBAMMFGNscHNpIHRlc3QgYXV0aG9y\n\
+aXR5MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEivfUy/tpaP9tTj8Y5B8ruNla\n\
+tIT5yLZ15zzbt7aK0vzP3Dj6RZGTJ/93B1sGo/Xr9cPn2Al4hIgJsVQTqbZjL6My\n\
+MDAwHQYDVR0OBBYEFDPFWf+Wwuy3MZXXTxCwm7RpeN9pMA8GA1UdEwEB/wQFMAMB\n\
+Af8wCgYIKoZIzj0EAwIDSQAwRgIhAOjuxHAVm1LUusp7dYZvQ4oJv8cA2ahWq/u/\n\
+AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
+-----END CERTIFICATE-----\n\
+";
+
+    /// A directory of this test's own, under the system's temporary one.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("clpsi-ca-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_node_is_reached_with_the_authority_named_by_its_directory_or_by_a_pem_file() {
+        let dir = scratch("dir");
+        std::fs::write(dir.join("ca.pem"), AUTHORITY).unwrap();
+        for ca in [dir.clone(), dir.join("ca.pem")] {
+            let node = Node::new("https://psibase.example", None, ca.to_str(), false)
+                .unwrap_or_else(|e| panic!("{}: {e:#}", ca.display()));
+            // What the node's other connections (the event socket) trust is the same file's.
+            assert_eq!(node.authority(), Some(AUTHORITY.as_bytes()));
+        }
+        assert_eq!(
+            Node::new("https://psibase.example", None, None, false)
+                .unwrap()
+                .authority(),
+            None
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn no_node_is_made_with_an_authority_that_cannot_be_read_and_the_refusal_names_the_option() {
+        let dir = scratch("empty");
+        let refused = Node::new("https://psibase.example", None, dir.to_str(), false)
+            .err()
+            .expect("a node was made with a directory that has no ca.pem")
+            .to_string();
+        assert!(
+            refused.starts_with("--ca: cannot read ")
+                && refused.contains(dir.join("ca.pem").to_str().unwrap()),
+            "{refused}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
         pairs

@@ -65,6 +65,8 @@ import {
     useState,
 } from "react";
 
+import { onlineManager } from "@tanstack/react-query";
+
 import { queryClient } from "@shared/lib/query-client";
 
 import { Button } from "@shared/shadcn/ui/button";
@@ -85,7 +87,16 @@ import {
     setAdminSignedIn,
 } from "../lib/admin-fetch";
 import { oneAtATime } from "../lib/admin-watch";
-import { checkNewBuild, setNewBuildLocked } from "../lib/new-build-page";
+import {
+    afterRead,
+    notKnownWords,
+    pagesTakeNoPress,
+} from "../lib/gate-hold";
+import {
+    checkNewBuild,
+    setNewBuildLocked,
+    workHeld,
+} from "../lib/new-build-page";
 import { EnrollScreen, NotArmedScreen, Screen, SignInScreen } from "./screens";
 
 const node = adminLogin();
@@ -118,6 +129,10 @@ type Asked =
 
 /** How often the node is asked again while it does not answer. */
 const RETRY = 3000;
+/** How soon it is asked again while the pages are shown and its last answer is not known. */
+const QUIET_RETRY = 1500;
+/** What the page says of a node that answered who the visitor is and not whether its vault is open. */
+const VAULT_NOT_SAID = "The node did not say whether its vault is open.";
 /** How often the node is asked again while the admin pages are shown: a vault locked meanwhile takes them away. */
 const WATCH = 5000;
 
@@ -127,31 +142,50 @@ export const AdminLoginGate = ({ children }: { children: ReactNode }) => {
     const [outcome, setOutcome] = useState<VaultOutcome>();
     /** Whether the admin pages were what was last shown. */
     const inside = useRef(false);
+    /** The rounds of questions in a row that got no answer while the admin pages were shown: not known. */
+    const [quiet, setQuiet] = useState(0);
 
     const refresh = useCallback(async () => {
         let state: AdminLoginState | undefined;
+        /** Why the question got no answer, if it got none. */
+        let silent: string | undefined;
         try {
             state = await node.state();
         } catch (e) {
-            // No answer, or not one a node gives: the node is not there. The
-            // admin pages go (they would only ask a node that is not
-            // answering), and the question is put again until it is.
-            if (inside.current) closeAdminSockets();
-            inside.current = false;
-            const why = e instanceof Error ? e.message : String(e);
+            // No answer, or not one a node gives.
+            silent = e instanceof Error ? e.message : String(e);
+        }
+        // The vault is asked only for a visitor the sign-in's own rule lets
+        // in (anybody else is refused the answer, and is shown a screen
+        // whatever it is). No answer that is one: not known.
+        let vault: VaultKnown;
+        if (silent === undefined && screenFor(state) === "admin")
+            vault = await node.vault().catch(() => undefined);
+        // THREE ANSWERS (src/lib/gate-hold.ts): yes, no, and not known.
+        const next = afterRead(
+            inside.current,
+            silent !== undefined
+                ? "silent"
+                : { screen: screenFor(state), vaultKnown: vault !== undefined },
+        );
+        if (next === "keep") {
+            // Not known, on pages that are shown: they stay as they are,
+            // and the node is asked again soon (below).
+            setQuiet((rounds) => rounds + 1);
+            return;
+        }
+        setQuiet(0);
+        if (next === "unreachable") {
+            // Not known, with no pages shown: none is drawn on it, and no
+            // sign-in screen says the node is locked. The question is put
+            // again until it is answered.
             setAsked((was) => ({
                 status: "unreachable",
-                why,
+                why: silent ?? VAULT_NOT_SAID,
                 state: was.status === "asking" ? undefined : was.state,
             }));
             return;
         }
-        // The vault is asked only for a visitor the sign-in's own rule lets
-        // in (anybody else is refused the answer, and is shown a screen
-        // whatever it is). Not read, or no answer that is one: not open.
-        let vault: VaultKnown;
-        if (screenFor(state) === "admin")
-            vault = await node.vault().catch(() => undefined);
         const screen = gateScreen(state, vault);
         const admitted = screen === "admin" || screen === "open";
         if (!admitted && inside.current) {
@@ -205,6 +239,20 @@ export const AdminLoginGate = ({ children }: { children: ReactNode }) => {
         setNewBuildLocked(showing !== "pages");
         checkNewBuild();
     }, [showing]);
+
+    // NOT KNOWN: asked again soon, and meanwhile the pages ask nothing new
+    // of the node and send nothing (their queries and what they would send
+    // wait, as they do with no network: the query client's own pause).
+    const isQuiet = quiet > 0;
+    useEffect(() => {
+        if (!isQuiet) return;
+        onlineManager.setOnline(false);
+        const timer = setInterval(() => void recheck(), QUIET_RETRY);
+        return () => {
+            clearInterval(timer);
+            onlineManager.setOnline(true);
+        };
+    }, [isQuiet, recheck]);
 
     /** (A node without the sign-in's routes has no vault to watch.) */
     const watched = shown && !!state;
@@ -285,5 +333,26 @@ export const AdminLoginGate = ({ children }: { children: ReactNode }) => {
             />
         );
 
-    return <Context.Provider value={context}>{children}</Context.Provider>;
+    const notKnown = notKnownWords(quiet);
+    return (
+        <Context.Provider value={context}>
+            {notKnown && (
+                <div
+                    role="status"
+                    data-testid="gate-not-known"
+                    className="bg-destructive text-destructive-foreground fixed inset-x-0 top-0 z-50 px-4 py-2 text-center text-sm"
+                >
+                    {notKnown}
+                </div>
+            )}
+            {/* (The pages as they were: no press is taken while it is not known.) */}
+            <div
+                data-testid="admin-pages"
+                className="contents"
+                inert={pagesTakeNoPress(quiet, workHeld())}
+            >
+                {children}
+            </div>
+        </Context.Provider>
+    );
 };

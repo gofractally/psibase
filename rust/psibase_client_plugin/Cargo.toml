@@ -18,3 +18,9 @@ ratatui = { version = "0.29", default-features = false, optional = true }
 [features]
 default = []
 view = ["dep:ratatui"]
+# FOR TESTS ONLY, never for a module that is shipped: on wasm32 the runtime
+# sends to `rt::testing` (the played host a native build has) and not to the
+# `psi` imports, so that a test run inside the chain tester (a wasm32
+# program itself) can link a plugin and play its host. A module built with
+# it imports no `psi.send` and reaches no real host. Off: nothing changes.
+test-host = []

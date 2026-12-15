@@ -77,8 +77,9 @@ pub struct Session {
     pub api: Option<String>,
     /// `unix:/path/to/socket`, to reach the node through a local socket.
     pub proxy: Option<String>,
-    /// A certificate authority to trust besides the system's (a development chain's).
-    pub cacert: Option<String>,
+    /// A certificate authority to trust besides the system's (a development chain's): the directory that holds
+    /// its `ca.pem`, or a PEM file, as `--ca` was given.
+    pub ca: Option<String>,
     /// The network: its chain id, in hex.
     pub chain: Option<String>,
     pub user: Option<String>,

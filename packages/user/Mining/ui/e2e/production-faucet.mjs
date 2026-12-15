@@ -13,6 +13,8 @@
 //   PSIBASE_CA    the directory of the CA that signs it (ca.pem, ca.key); required
 //   POT           what the operator pays, in the network's token [1000000]
 //   MINE_SECONDS  how long the person mines after the first payment, for the figure "paid a minute" [60]
+//   NO_REFUSALS=1 in that time the chain must refuse NONE of the proofs the page sends it
+//   PAID_AT_LEAST what the person must be paid a minute in that time, at least (half the figure with no delay)
 //   DELAY_MS      every request of the person's browser to the node is held this long before it is sent,
 //                 from the press of Start on: a person far from the node [0]
 // Run from a directory that holds node_modules/playwright-core, part 1 as production-walk-node.mjs, Home's
@@ -171,7 +173,11 @@ await step(p, "the person presses Start: a proof is found and taken by the chain
 await step(p, `the window is paid from the pot: the Mining page shows the payment, and ${name}'s WALLET shows it, held for them by mining until they claim it`, async () => {
     // (The faults: a pot that pays nothing, because nobody filled it or the service does not hold the token; a
     // payment the page shows and the chain did not make; a payment the person's wallet never shows.)
-    await mining.waitForFunction(() => !!document.querySelector('#found li[data-state="paid"]'), null, { timeout: 180000 });
+    // (The page's own figure: its list holds only the newest few proofs, and a paid one may have left it.)
+    for (const end = Date.now() + 180000; !((await paidOf()) > 0); ) {
+        if (Date.now() > end) throw new Error(`nothing was paid in 180 s; the page: ${(await mining.locator("body").innerText()).replace(/\s+/g, " ").slice(0, 500)}`);
+        await page.waitForTimeout(500);
+    }
     measured.firstPaid = (Date.now() - measured.pressed) / 1000;
     const paid = await paidOf();
     check(paid > 0, `the page's Paid figure: ${await mining.locator("#paid").innerText()}`);
@@ -210,6 +216,8 @@ await step(p, "with the wallet in front the miner PAUSED (its page says so, and 
 await step(p, `mining for ${MINE_SECONDS} s more, in front: what one browser is paid in a minute`, async () => {
     const from = await paidOf();
     const at = Date.now();
+    const counted = () => mining.evaluate(() => { const c = window.__mining; return c ? { found: c.found, sent: c.sent, taken: c.taken, refused: c.refused, dropped: c.dropped, landed: c.landed.slice() } : null; });
+    const c0 = await counted();
     const states = () => mining.locator("#found li").evaluateAll((rows) => rows.reduce((n, r) => ((n[r.getAttribute("data-state")] = (n[r.getAttribute("data-state")] ?? 0) + 1), n), {}));
     await page.waitForTimeout(MINE_SECONDS * 1000);
     const to = await paidOf();
@@ -219,11 +227,25 @@ await step(p, `mining for ${MINE_SECONDS} s more, in front: what one browser is 
     measured.rate = (await mining.locator("#rate").innerText()).replace(/\s+/g, " ").trim();
     // (How the proofs in the page's list stand: one "refused" was not taken by the chain.)
     measured.states = await states();
+    const c1 = await counted();
+    if (c0 && c1) {
+        const d = (k) => c1[k] - c0[k];
+        const landed = c1.landed.slice(c0.landed.length);
+        const ages = landed.map((l) => l.age).sort((a, b) => a - b);
+        const ms = landed.map((l) => l.ms).sort((a, b) => a - b);
+        const mid = (list) => (list.length ? list[Math.floor(list.length / 2)] : "-");
+        measured.counts = { found: d("found"), sent: d("sent"), taken: d("taken"), refused: d("refused"), dropped: d("dropped") };
+        measured.perMinuteCounts = Object.fromEntries(Object.entries(measured.counts).map(([k, v]) => [k, Number((v / minutes).toFixed(1))]));
+        measured.ages = `age in blocks of the named block when the chain answered: median ${mid(ages)}, most ${ages.at(-1) ?? "-"}; of the refused: ${landed.filter((l) => !l.taken).map((l) => l.age).sort((a, b) => a - b).join(",").slice(0, 80) || "none"}; a submit took median ${mid(ms)} ms, most ${ms.at(-1) ?? "-"} ms`;
+    }
     // (The page lists its newest 12 proofs, and counts those the chain took.)
     const newest = Object.values(measured.states).reduce((a, b) => a + b, 0);
     measured.refusedShare = newest > 0 ? (measured.states.refused ?? 0) / newest : 0;
     measured.why = await mining.locator('#found li[data-state="refused"]').first().innerText().catch(() => "");
-    return `delay ${DELAY_MS} ms; of the newest ${newest} proofs ${measured.states.refused ?? 0} were refused${measured.why ? ` ("${measured.why.replace(/\s+/g, " ").slice(0, 110)}")` : ""}; all: ${JSON.stringify(measured.states)}; ${(to - from).toFixed(4)} in ${(minutes * 60).toFixed(0)} s: ${measured.perMinute.toFixed(1)} a minute; ${(await mining.locator("#proofs").innerText()).replace(/\s+/g, " ").trim()}; ${measured.rate}`;
+    // (Against the figure with no delay: a person far from the node is to be paid at least half of it.)
+    if (process.env.PAID_AT_LEAST) check(measured.perMinute >= Number(process.env.PAID_AT_LEAST), `paid ${measured.perMinute.toFixed(1)} a minute, under the ${process.env.PAID_AT_LEAST} asked for`);
+    if (process.env.NO_REFUSALS === "1") check((measured.counts?.refused ?? 1) === 0, `the chain refused ${measured.counts?.refused} of the ${measured.counts?.sent} proofs the page sent it in this time (${measured.ages})`);
+    return `delay ${DELAY_MS} ms; a minute: ${JSON.stringify(measured.perMinuteCounts ?? {})}; ${measured.ages ?? ""}; of the newest ${newest} proofs ${measured.states.refused ?? 0} were refused${measured.why ? ` ("${measured.why.replace(/\s+/g, " ").slice(0, 110)}")` : ""}; all: ${JSON.stringify(measured.states)}; ${(to - from).toFixed(4)} in ${(minutes * 60).toFixed(0)} s: ${measured.perMinute.toFixed(1)} a minute; ${(await mining.locator("#proofs").innerText()).replace(/\s+/g, " ").trim()}; ${measured.rate}`;
 });
 
 await step(p, `${name} tells the wallet ONCE to take the network's token in automatically (the wallet's own switch); mining's payments then LAND in the balance with no Claim pressed`, async () => {

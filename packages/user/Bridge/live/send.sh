@@ -21,7 +21,7 @@
 #                     sent and this says so plainly: it arrives when
 #                     somebody with an account there opens its link.
 #   CLPSI             the terminal client (default: clpsi on PATH)
-#   CLPSI_ARGS        more arguments for every clpsi call (--cacert …)
+#   CLPSI_ARGS        more arguments for every clpsi call (--ca <directory> …)
 #   YES=1             answer yes to what this script asks (the first send
 #                     to a network; the wallet's question): for scripts.
 #

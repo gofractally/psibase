@@ -29,7 +29,7 @@ export CLPSI_HOME=${CLPSI_HOME:-$W/clpsi-home} CLPSI_PASSPHRASE=${CLPSI_PASSPHRA
 DEV=()
 [ -n "${4:-}" ] && DEV+=(--dev "relay=$4")
 [ -n "${5:-}" ] && DEV+=(--dev "rly-echo=$5")
-C() { "$CL" -a "https://$B" --cacert "$CA" "${DEV[@]}" "$@"; }
+C() { "$CL" -a "https://$B" --ca "$(dirname "$CA")" "${DEV[@]}" "$@"; }
 run() { echo "\$ clpsi $*"; C "$@" 2>&1 | tail -5 || true; }
 q() { curl -sS --cacert "$CA" "https://$2.$1/graphql" -H 'Content-Type: application/graphql' -d "query { $3 }"; }
 field() { python3 -c "import json,sys;print(json.load(sys.stdin)['data']['$1'])"; }

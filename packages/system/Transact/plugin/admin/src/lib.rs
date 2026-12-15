@@ -13,6 +13,8 @@ use open_tx_table::OpenTx;
 mod refusal;
 mod replay;
 mod types;
+#[path = "../../shared/user_auth.rs"]
+mod user_auth;
 use types::SequenceMemory;
 
 use host::db::store as Store;
@@ -138,9 +140,9 @@ fn finish() -> Result<(), Failure> {
         OpenTx::validate_connection(host::accounts::api::get_current_user())
             .map_err(ConnectionChanged)?;
 
-        let (tx, extra_claims, evidence, sequence) = make_transaction(actions)?;
+        let (tx, extra_claims, evidence, sequence, user_auth) = make_transaction(actions)?;
         let id: [u8; 32] = Sha256::digest(&psio::to_pssz(&tx)).into();
-        let mut proofs = get_proofs(&id, &extra_claims)?;
+        let mut proofs = get_proofs(&id, &extra_claims, user_auth.as_ref())?;
         proofs.extend(evidence);
 
         let signed_tx = SignedTransaction {

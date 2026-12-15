@@ -77,7 +77,7 @@ echo "A's name events: $(emitted $A)"
 
 echo "== the relay app's plugin on chain B, from the terminal client (relay's own seat)"
 export CLPSI_HOME=${CLPSI_HOME:-$W/clpsi-home} CLPSI_PASSPHRASE=${CLPSI_PASSPHRASE:-relay-test}
-C() { "$CL" -a "https://$B" --cacert "$CADIR/ca.pem" "$@"; }
+C() { "$CL" -a "https://$B" --ca "$CADIR" "$@"; }
 run() { echo "\$ clpsi $*"; C "$@" 2>&1 | tail -6 || true; }
 (cd "$BUILD" && "$PSIBASE" key generate 2>/dev/null | head -1 > "$W/alice.key" && chmod 600 "$W/alice.key" &&
     "$PSIBASE" key show "$W/alice.key" > "$W/alice.pub.pem" &&
