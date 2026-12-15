@@ -20,6 +20,7 @@
                 --si-bg: #070b16;
                 --si-bg-2: #0d1326;
                 --si-card: rgba(18, 24, 44, 0.72);
+                --si-card-solid: #0f1426;
                 --si-card-border: rgba(148, 163, 255, 0.16);
                 --si-text: #eef1fb;
                 --si-muted: #9aa3bf;
@@ -35,6 +36,7 @@
                     --si-bg: #f3f5fc;
                     --si-bg-2: #e7ebfa;
                     --si-card: rgba(255, 255, 255, 0.82);
+                    --si-card-solid: #fdfdff;
                     --si-card-border: rgba(70, 86, 180, 0.14);
                     --si-text: #131a33;
                     --si-muted: #5b6482;
@@ -996,6 +998,64 @@
                 color: var(--si-muted);
             }
 
+            /* THE ACCOUNTS SCREEN IS LONG: its foot ("Sign out of this browser") stays at the window's lower edge while
+               the screen scrolls, so that it is in view without scrolling at any size. */
+            #signin:has(#view-manage:not([hidden])) .si-foot {
+                position: sticky;
+                bottom: 0;
+                margin-top: 12px;
+                padding: 12px 0;
+                min-height: 44px;
+                background: var(--si-card-solid);
+                border-top: 1px solid var(--si-card-border);
+            }
+
+            #signin .si-kept {
+                margin-top: 22px;
+                padding-top: 16px;
+                border-top: 1px solid var(--si-card-border);
+                text-align: left;
+            }
+
+            #signin .si-kept > .si-link {
+                min-height: 44px;
+                color: var(--si-danger);
+                font-size: 15px;
+            }
+
+            #signin .si-kept-line {
+                margin: 2px 0 0;
+                font-size: 13px;
+                line-height: 1.45;
+                color: var(--si-muted);
+            }
+
+            #signin .si-kept-ask {
+                margin-top: 12px;
+                display: flex;
+                flex-wrap: wrap;
+                align-items: center;
+                gap: 10px 14px;
+                font-size: 15px;
+            }
+
+            #signin .si-kept-ask > span {
+                flex: 1 1 100%;
+            }
+
+            #signin .si-kept-ask .si-btn.si-erase {
+                width: auto;
+                min-height: 44px;
+                padding: 0 22px;
+                color: #fff;
+                background: #c0392b;
+                border-color: transparent;
+            }
+
+            #signin .si-kept-ask .si-link {
+                min-height: 44px;
+            }
+
             #signin .si-link {
                 border: 0;
                 background: none;
@@ -1355,6 +1415,18 @@
                     <p class="si-notice" id="mg-notice" hidden></p>
                     <div id="mg-body"></div>
                     <p class="si-below" id="mg-below"></p>
+                    <!-- What the apps saved on this device stays when the person signs out; erasing it is asked for
+                         here, and is done only after a second press (src/sign-in/erase-kept.ts). -->
+                    <div class="si-kept" id="mg-kept">
+                        <button class="si-link" id="btn-erase" type="button">Erase what this browser kept</button>
+                        <p class="si-kept-line" id="erase-line">Contacts, approvals and other things apps saved on this device. This cannot be undone.</p>
+                        <div class="si-kept-ask" id="erase-confirm" hidden>
+                            <span id="erase-ask">Erase it for every account in this browser?</span>
+                            <button class="si-btn si-erase" id="btn-erase-yes" type="button">Erase</button>
+                            <button class="si-link" id="btn-erase-no" type="button">Cancel</button>
+                        </div>
+                        <p class="si-kept-line" id="erase-said" role="status" hidden></p>
+                    </div>
                 </div>
 
                 <!-- Working view -->

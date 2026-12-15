@@ -31,7 +31,8 @@ import {
     SAY_ONCE_KEY,
     type View,
 } from "./context";
-import { clearHostState } from "../host/storage-keys";
+import { clearHostState, eraseHostKept, forgetHostSession } from "../host/storage-keys";
+import { wireErase } from "./erase-kept";
 import { settleNetwork } from "./network-record";
 import {
     type HandoverRequest,
@@ -602,9 +603,12 @@ const signOutEverywhere = async () => {
     forgetPasskeyHint();
     clearDevice();
     clearGuestSession();
-    // Nor what the host of client plugins kept on this device: its rows
-    // are filed under the account's name (host/storage-keys.ts).
-    await clearHostState();
+    // The host of client plugins forgets its own records of who was here.
+    // WHAT THE APPS SAVED ON THIS DEVICE STAYS (contacts, approvals: the
+    // plugins' tables, filed under the account's name): signing out removes
+    // keys, and erasing is the person's own act, "Erase what this browser
+    // kept" on the accounts screen (host/storage-keys.ts).
+    await forgetHostSession();
 };
 
 /**
@@ -1949,6 +1953,9 @@ const start = async () => {
         back.unlocked?.wipe();
         window.sessionStorage.setItem(SAY_ONCE_KEY, "That sign-up took too long. Start again below.");
     }
+
+    // "Erase what this browser kept", on the accounts screen: asked first, done on the second press.
+    wireErase({ ask: $("btn-erase"), confirm: $("erase-confirm"), yes: $("btn-erase-yes"), no: $("btn-erase-no"), said: $("erase-said") }, eraseHostKept);
 
     const forget = $("btn-forget");
     forget.addEventListener("click", async () => {
