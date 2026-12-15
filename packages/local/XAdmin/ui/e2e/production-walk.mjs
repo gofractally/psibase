@@ -577,6 +577,90 @@ const cliRefused = (args, input) => {
 export const walk = () => W;
 export { step, results, expect, same, pause };
 
+/**
+ * WEBKIT UNDER PLAYWRIGHT ONLY, as Home's safari-walk.mjs has it (this is that walk's `firstContact`, word for word):
+ * the browser is told to accept the node's certificate (`ignoreHTTPSErrors`), and WebKit under Playwright does not
+ * extend that to a SHARED WORKER's first contact with a host. The host of client plugins runs in a shared worker, so
+ * on a fresh network name its first requests have no answer ("Load failed"; seen as Home saying "The App Store could
+ * not be read just now" for the producer, 2026-12-15). Here a request of the worker's that has no answer has a
+ * document of the same origin ask that host once, and is made again. A browser that trusts the certificate never
+ * takes this path; nothing of it is in the product.
+ */
+const firstContact = async (context) => {
+    const inWorker = () => {
+        const channel = new BroadcastChannel("walk-first-contact");
+        const waiting = new Map();
+        let n = 0;
+        channel.onmessage = (e) => waiting.get(e.data?.done)?.();
+        // (The host's socket, which the worker opens later: its host is asked now. And what becomes of each socket is said.)
+        channel.postMessage({ ask: ++n, origin: self.location.origin.replace("//supervisor.", "//x-events.") });
+        const Socket = self.WebSocket;
+        self.WebSocket = class extends Socket {
+            constructor(...args) {
+                super(...args);
+                this.addEventListener("error", () => channel.postMessage({ note: `the worker's socket to ${args[0]} failed` }));
+            }
+        };
+        const real = self.fetch;
+        self.fetch = async (...args) => {
+            try {
+                return await real(...args);
+            } catch (e) {
+                // (A request that failed, and not one the node refused: it has no answer at all.)
+                const url = String(args[0]?.url ?? args[0]);
+                const origin = new URL(url, self.location.href).origin;
+                const mine = ++n;
+                await new Promise((done) => {
+                    waiting.set(mine, done);
+                    setTimeout(done, 5000);
+                    channel.postMessage({ ask: mine, origin });
+                });
+                waiting.delete(mine);
+                return real(...args).catch((again) => {
+                    channel.postMessage({ note: `a request of the worker's failed again after a document asked its host: ${url.slice(0, 100)} (${again.message})` });
+                    throw again;
+                });
+            }
+        };
+    };
+    await context.route(/\/assets\/worker-[^/]*\.js$/, async (route) => {
+        const response = await route.fetch();
+        await route.fulfill({ response, body: `(${inWorker})();\n${await response.text()}` });
+    });
+    await context.addInitScript(() => {
+        if (!location.host.startsWith("supervisor.")) return;
+        const channel = new BroadcastChannel("walk-first-contact");
+        channel.onmessage = async (e) => {
+            if (e.data?.note) console.warn(`walk: ${e.data.note}`);
+            if (!e.data?.ask) return;
+            // (The events host is reached by a socket: a socket of the document's own is what lets the worker's through.)
+            if (new URL(e.data.origin).host.startsWith("x-events."))
+                await new Promise((done) => {
+                    try {
+                        const socket = new WebSocket(`${e.data.origin.replace("https:", "wss:")}/subscribe`);
+                        socket.onopen = () => (socket.close(), done());
+                        socket.onerror = done;
+                        setTimeout(done, 4000);
+                    } catch {
+                        done();
+                    }
+                });
+            // (A SYNCHRONOUS request: the worker reaches the host after this one, and not after a `fetch`. Seen, not explained.)
+            let how;
+            try {
+                const ask = new XMLHttpRequest();
+                ask.open("GET", `${e.data.origin}/common/chainid`, false);
+                ask.send();
+                how = `answered ${ask.status}`;
+            } catch (x) {
+                how = `could not be asked: ${x.message}`;
+            }
+            if (!how.startsWith("answered")) console.warn(`walk: ${e.data.origin} asked by a document for the worker: ${how}`);
+            channel.postMessage({ done: e.data.ask });
+        };
+    });
+};
+
 export const partOne = async (options = {}) => {
     const { chromium } = await import(process.env.PLAYWRIGHT_CORE ?? "playwright-core");
     const build = path.resolve(options.build);
@@ -678,6 +762,8 @@ export const partOne = async (options = {}) => {
         W.browser = await webkit.launch({ headless: true });
         W.context = await W.browser.newContext({ ignoreHTTPSErrors: true });
         W.soft = await (await import("./soft-passkey.mjs")).softPasskeys(W.context, { prf: true });
+        // (Playwright's WebKit only, and not the product: see `firstContact`.)
+        await firstContact(W.context);
         // (What the pages asked of the passkey is the software device's own record there.)
         Object.defineProperty(W, "touched", {
             configurable: true,
@@ -816,6 +902,9 @@ export const partOne = async (options = {}) => {
         await W.page.fill('input[placeholder="Block producer name"]', W.producer);
         await W.page.click('[data-testid="setup-buttons"] button:has-text("Continue")');
         await W.page.waitForSelector('[data-testid="setup-buttons"] button:has-text("Boot")', { timeout: T });
+        // THE REFUSAL WAS OF THE NAME THAT WAS REFUSED: with another name chosen, it is not said any more.
+        // (The fault: "admin is a name this network reserves" shown over a summary that names another producer.)
+        same(await W.page.locator('[data-testid="producer-name-refused"]').count(), 0, `the refusal of "admin", shown after the name was changed to ${W.producer}`);
         await narrow("5-confirm");
         // (The fault: a step that asks for a security device, or offers to make a block key.)
         const words = await W.page.locator("body").innerText();

@@ -99,7 +99,7 @@ const refusedEntry = async (of, how) => {
         if (Date.now() > end) await stuck(`${how}: the sign-in page did not say that the request is not the admin page's`, [`its notice: "${await noticeOf(of)}"`], of);
         await of.waitForTimeout(200);
     }
-    check(!(await seen("[data-handed]", of)), `${how}: the page offers the keys' step`);
+    check(!(await seen("[data-handed], #view-handover:not([hidden])", of)), `${how}: the page offers the keys' step`);
     const at = new URL(of.url());
     check(at.host === `supervisor.${root}` && !["handover", "return", "state"].some((name) => at.searchParams.has(name)), `${how}: the address still carries the request: ${of.url()}`);
 };
@@ -151,142 +151,207 @@ await step(v, "A LINK THAT IS NOT WHOLE AND EXACT is the same to the page: anoth
     return Object.keys(links).join("; ");
 });
 
-/**
- * THE OPERATOR PRESSES "Take the producer account with your passkey" on the admin page, and goes through the sign-in
- * page to its keys. Returns what was pressed, with the entry link the admin page sent the tab to.
- */
-const takeToKeys = async (where) => {
-    const did = [];
-    const from = p.navigations.length;
-    await page.click(where);
-    did.push('"Take the producer account with your passkey"');
-    let pressed = false, begun = false, made = false, acted = false, onVisit = -1;
-    for (const end = Date.now() + 180000; !(await seen('li[data-handed="owner"]')); ) {
-        if (Date.now() > end) await stuck(`the sign-in page did not show the keys; the tab went by ${p.navigations.slice(from).filter((n) => n.top).map((n) => `${new URL(n.url).host.split(".")[0]}${new URL(n.url).pathname}`).join(" > ") || "nowhere"}; its notice: "${await noticeOf(page)}"`, did);
-        if (!begun && hostOf() === `supervisor.${root}` && (await seen('#below button:has-text("Continue with your passkey")'))) {
-            // (No passkey of the network's in this browser yet: the sign-in page says who asked and waits for a press.)
-            shown.first = await noticeOf(page);
-            await shot("handover-0-sign-in-arrival");
-            await page.click('#below button:has-text("Continue with your passkey")');
-            begun = true;
-            did.push('"Continue with your passkey"');
-        } else if (!pressed && hostOf() === `supervisor.${root}` && (await seen('[data-handed="show"]'))) {
-            shown.asked = (await page.locator('[data-handed="asked"]').first().innerText().catch(() => "")).trim();
-            shown.offerAt = page.url();
-            await shot("handover-1-sign-in-offer");
-            await page.click('[data-handed="show"]');
-            pressed = true;
-            did.push(`"${`Show this passkey's keys for ${PRODUCER}`}", once`);
-        } else if (!made && hostOf() === `supervisor.${root}` && (await seen('#below button:has-text("Make a passkey for")'))) {
-            // (The device had no passkey for the network: the sign-in page says so by offering to make one.)
-            shown.make = (await page.locator('#below button:has-text("Make a passkey for")').innerText()).trim();
-            await page.click('#below button:has-text("Make a passkey for")');
-            made = true;
-            did.push(`"${shown.make}"`);
-        } else if (hostOf() === `vault.${root}`) {
-            // The Vault's page: its button (use the passkey, or make one), pressed once on each visit; and where
-            // the device has no passkey for the network, the page's way back.
-            const visit = p.navigations.filter((n) => n.top).length;
-            if (visit !== onVisit) {
-                onVisit = visit;
-                acted = false;
-            }
-            if (!acted && (await seen("#act:not([hidden])"))) {
-                const label = (await page.locator("#act").innerText().catch(() => "")).trim();
-                await page.click("#act").catch(() => {});
-                acted = true;
-                did.push(`the vault's button ("${label}")`);
-                await page.waitForTimeout(2500);
-            } else if (await seen("#cancel:not([hidden])")) {
-                await page.click("#cancel").catch(() => {});
-                did.push("the vault's page: no passkey here, back");
-                await page.waitForTimeout(1000);
-            }
-        }
-        await page.waitForTimeout(300);
-    }
-    const entered = p.navigations.slice(from).find((n) => n.top && new URL(n.url).host === `supervisor.${root}` && new URL(n.url).searchParams.has("handover"));
-    return { did, entered: entered?.url };
-};
+/** The passkeys this device holds for the network (the Vault's), not the admin page's own. */
+const networkPasskeys = async () => (await passkeys()).filter((k) => !heldBefore.has(k.credentialId));
 /** The confirmation the admin page shows for keys it holds: the account, and the two short ids it worked out. */
 const confirmation = async () => {
     const line = async (which) => (await page.locator(`[data-testid="producer-key-${which}"]`).innerText()).replace(/\s+/g, " ").trim();
     return { owner: await line("owner"), active: await line("active"), account: (await page.locator('[data-testid="producer-keys-read"] b').first().innerText()).trim() };
 };
-
-let first;
-await step(p, `THE OPERATOR presses "Take the producer account with your passkey" on the admin page: the SAME TAB is at the sign-in page, which says once who asked and offers this passkey's keys for ${PRODUCER}; one press and a touch of the passkey at the Vault's page, and the two keys are shown by number and short id, with a button back to the admin page`, async () => {
-    // (The faults: a request the node was not told of, so that the sign-in page refuses its own admin page; the
-    // request left in the address; keys shown without the passkey; a return that goes by itself.)
-    one.letSignInThrough();
-    await one.producerStanding();
-    check(await seen('[data-testid="producer-account"] [data-testid="producer-take"]'), "the admin page's Producer account has no button to take it");
-    check(await seen('[data-testid="producer-keys"]'), "the paste field is gone");
-    first = await takeToKeys('[data-testid="producer-account"] [data-testid="producer-take"]');
-    check(first.entered, "the tab was never at the sign-in page with a request");
-    const asked = new URL(first.entered);
-    check(asked.searchParams.get("handover") === PRODUCER && asked.searchParams.get("return") === `${ADMIN}/` && /^[A-Za-z0-9_-]{43}$/.test(asked.searchParams.get("state") ?? ""), `the entry link: ${first.entered}`);
-    check(shown.asked === `The node's admin page asked for ${PRODUCER}'s public keys`, `the sign-in page said who asked: "${shown.asked}"`);
-    check(!["handover", "return", "state"].some((name) => new URL(shown.offerAt).searchParams.has(name)), `the offer's address still carries the request: ${shown.offerAt}`);
-    shown.owner = (await page.locator('li[data-handed="owner"]').innerText()).replace(/\s+/g, " ").trim();
-    shown.active = (await page.locator('li[data-handed="active"]').innerText()).replace(/\s+/g, " ").trim();
-    shown.block = await page.locator('pre[data-handed="block"]').evaluate((pre) => pre.textContent);
-    check(/^owner #\d+: [0-9a-f]{4} [0-9a-f]{4}$/.test(shown.owner) && /^active #\d+: [0-9a-f]{4} [0-9a-f]{4}$/.test(shown.active), `the key lines: ${shown.owner}; ${shown.active}`);
-    check(JSON.parse(shown.block).account === PRODUCER, `the block: ${shown.block.slice(0, 200)}`);
-    const back = (await page.locator('[data-handed="return"]').innerText()).trim();
-    check(back === `Return to x-admin.${root}`, `the button back reads "${back}"`);
-    // NOTHING RETURNS BY ITSELF: the page stays where it is until the person presses.
-    await page.waitForTimeout(3000);
-    check(hostOf() === `supervisor.${root}` && (await seen('[data-handed="return"]')), `without a press the tab is at ${page.url().slice(0, 100)}`);
-    await shot("handover-2-sign-in-keys");
-    return `${first.did.join("; ")}; "${shown.asked}"; ${shown.owner}; ${shown.active}; "${back}"; 3 s later the tab is still at the sign-in page`;
-});
-
-let returned, second;
-await step(p, `the operator presses "Return to x-admin.${root}": the admin page shows ${PRODUCER} and the two short ids, which it worked out itself from the keys and which EQUAL the sign-in page's; the address bar holds no key and no value; nothing has been sent to the chain`, async () => {
-    // (The faults: short ids read from the link and not from the keys; the keys left in the address and the
-    // history; the hand-over sent on the return, without the admin's press.)
+const TAKE = '[data-testid="producer-account"] [data-testid="producer-take"]';
+// A MAKING THAT THE PERSON CLOSES (the device's own sheet, cancelled): the Vault's page is answered as a browser
+// answers it then, NotAllowedError, for ONE making that the walk names (`closing.next`). Chromium only.
+const closing = { next: false, used: false };
+if (!W.soft) {
+    await p.context.exposeBinding("__walkCloseMaking", () => {
+        if (!closing.next) return false;
+        closing.next = false;
+        closing.used = true;
+        return true;
+    });
+    await p.context.addInitScript(() => {
+        if (!window.location.host.startsWith("vault.") || !navigator.credentials) return;
+        const real = navigator.credentials.create.bind(navigator.credentials);
+        navigator.credentials.create = async (options) => {
+            if (await window.__walkCloseMaking()) throw new DOMException("The operation either timed out or was not allowed.", "NotAllowedError");
+            return real(options);
+        };
+    });
+}
+const BACK_WITH_KEYS = '[data-testid="producer-account"][data-returned="keys"] [data-testid="producer-keys-read"]';
+/**
+ * THE OPERATOR PRESSES "Take the producer account with your passkey" on the admin page, and is back at the admin
+ * page with the keys. `how`: the button pressed on the sign-in page's hand-over screen ("make" or "use");
+ * "cancel-make": Make, the making closed at the Vault's page, and then "Try again".
+ * Says everything that was pressed, and where: the walk holds the count.
+ */
+const take = async (how) => {
+    const did = [];
     const from = p.navigations.length;
     const touched = { ...W.touched };
-    await page.click('[data-handed="return"]');
-    await page.waitForSelector('[data-testid="producer-account"][data-returned="keys"] [data-testid="producer-keys-read"]', { timeout: T });
-    returned = p.navigations.slice(from).find((n) => n.top && new URL(n.url).host === `x-admin.${root}` && n.url.includes("#keys="))?.url;
-    check(returned, "the tab did not come back to the admin page with the keys");
-    const at = new URL(returned);
-    check(`${at.origin}${at.pathname}${at.search}` === `${ADMIN}/`, `the return went to ${returned.slice(0, 120)}`);
-    check(new URLSearchParams(at.hash.slice(1)).get("keys") === shown.block, "the keys that came back are not the block the sign-in page showed");
-    check(page.url() === `${ADMIN}/#/configuration`, `the address bar: ${page.url().slice(0, 160)}`);
-    const read = await confirmation();
-    check(read.owner === shown.owner && read.active === shown.active && read.account === PRODUCER, `the admin page shows "${read.account}: ${read.owner}; ${read.active}", the sign-in page "${shown.owner}; ${shown.active}"`);
-    check(W.touched.get === touched.get && W.touched.create === touched.create, "a passkey was asked for on the return");
+    const out = { did, signInPresses: 0, vaultPresses: 0, needed: [], screen: undefined, asksBeforePress: undefined, ids: undefined, again: undefined };
+    // (The first return's keys are forgotten by the admin page when it is loaded again: every take starts clean.)
+    await page.goto(`${ADMIN}/#/configuration?tab=sign-up`);
+    await page.reload();
+    await page.waitForSelector(TAKE, { timeout: T });
+    check(!(await seen(BACK_WITH_KEYS)), "the admin page, loaded again, still shows returned keys");
+    await page.click(TAKE);
+    did.push('"Take the producer account with your passkey"');
+    let chose = false, onVisit = -1, acted = false;
+    closing.used = false;
+    closing.next = how === "cancel-make";
+    for (const end = Date.now() + 180000; !(hostOf() === `x-admin.${root}` && (await seen(BACK_WITH_KEYS))); ) {
+        if (Date.now() > end) await stuck(`the tab did not come back to the admin page with the keys; it went by ${p.navigations.slice(from).filter((n) => n.top).map((n) => `${new URL(n.url).host.split(".")[0]}${new URL(n.url).pathname}`).join(" > ") || "nowhere"}`, did);
+        const at = hostOf();
+        if (at === `supervisor.${root}` && (await seen("#view-handover:not([hidden]) #handover-make"))) {
+            const screen = await page.evaluate(() => {
+                const text = (id) => (document.getElementById(id)?.hidden ? "" : (document.getElementById(id)?.textContent ?? "")).replace(/\s+/g, " ").trim();
+                return { title: text("handover-title"), detail: text("handover-detail"), notice: text("handover-notice"), make: text("handover-make"), use: text("handover-use"), others: [...document.querySelectorAll("#view-handover button")].length - 2, address: window.location.href };
+            });
+            if (!out.screen) {
+                // THE HAND-OVER'S FIRST SCREEN: who asked, two buttons, and NOTHING ASKED OF THE DEVICE YET.
+                out.screen = screen;
+                await page.waitForTimeout(1500);
+                out.asksBeforePress = { create: W.touched.create - touched.create, get: W.touched.get - touched.get };
+                await shot(`handover-1-sign-in-first-screen${how === "make" ? "" : `-${how}`}`);
+            }
+            if (!chose) {
+                await page.click(how === "use" ? "#handover-use" : "#handover-make");
+                chose = true;
+                out.signInPresses += 1;
+                did.push(`the sign-in page: "${how === "use" ? screen.use : screen.make}"`);
+            } else if (how === "cancel-make" && closing.used && !out.again && screen.notice) {
+                // BACK ON THE SAME SCREEN after the making was closed: it says so, and the making is there again.
+                out.again = screen;
+                await shot("handover-1c-sign-in-try-again");
+                await page.click("#handover-make");
+                out.signInPresses += 1;
+                did.push(`the sign-in page said "${screen.notice}": "${screen.make}"`);
+            }
+        } else if (at === `supervisor.${root}` && (await seen('[data-handed="returning"]')) && !out.ids) {
+            out.ids = { title: (await page.locator("#acct-title").innerText().catch(() => "")).trim(), owner: (await page.locator('li[data-handed="owner"]').innerText().catch(() => "")).replace(/\s+/g, " ").trim(), active: (await page.locator('li[data-handed="active"]').innerText().catch(() => "")).replace(/\s+/g, " ").trim(), at: Date.now(), address: page.url() };
+            await shot(`handover-2-sign-in-returning${how === "make" ? "" : `-${how}`}`);
+            did.push(`the sign-in page: "${out.ids.title}" ${out.ids.owner}; ${out.ids.active}`);
+        } else if (at === `supervisor.${root}` && (await seen('[data-handed="show"], [data-handed="return"]'))) {
+            // (A press the page should not need: it is made, so that the walk can say WHICH one was needed.)
+            const which = (await seen('[data-handed="return"]')) ? "return" : "show";
+            const label = (await page.locator(`[data-handed="${which}"]`).first().innerText().catch(() => which)).trim();
+            await page.locator(`[data-handed="${which}"]`).first().click().catch(() => {});
+            out.needed.push(label);
+            out.signInPresses += 1;
+            did.push(`the sign-in page NEEDED "${label}"`);
+        } else if (at === `vault.${root}`) {
+            const visit = p.navigations.filter((n) => n.top && new URL(n.url).host === `vault.${root}`).length;
+            if (visit !== onVisit) ((onVisit = visit), (acted = false));
+            if (how === "cancel-make" && closing.used && !out.again) {
+                // (The making was closed. Where the Vault's page stays and offers its own way back, that is pressed.)
+                if (!acted && (await seen("#cancel:not([hidden])"))) {
+                    const says = (await page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").trim().slice(0, 140);
+                    await page.click("#cancel").catch(() => {});
+                    acted = true;
+                    did.push(`the Vault's page, the making closed ("${says}"): its way back`);
+                }
+            } else if (!acted && (await seen("#act:not([hidden])"))) {
+                const label = (await page.locator("#act").innerText().catch(() => "")).trim();
+                await page.click("#act").catch(() => {});
+                acted = true;
+                out.vaultPresses += 1;
+                did.push(`the Vault's page: its button ("${label}")`);
+                await page.waitForTimeout(1500);
+            }
+        }
+        await page.waitForTimeout(150);
+    }
+    out.backAt = Date.now();
+    out.entered = p.navigations.slice(from).find((n) => n.top && new URL(n.url).host === `supervisor.${root}` && new URL(n.url).searchParams.has("handover"))?.url;
+    out.returned = p.navigations.slice(from).find((n) => n.top && new URL(n.url).host === `x-admin.${root}` && n.url.includes("#keys="))?.url;
+    out.touches = { create: W.touched.create - touched.create, get: W.touched.get - touched.get };
+    out.read = await confirmation();
+    return out;
+};
+/** What every take must be: the fixed return, the ids the same on both pages, nothing sent to the chain. */
+const whole = async (t, what) => {
+    check(t.entered, `${what}: the tab was never at the sign-in page with a request`);
+    const asked = new URL(t.entered);
+    check(asked.searchParams.get("handover") === PRODUCER && asked.searchParams.get("return") === `${ADMIN}/` && /^[A-Za-z0-9_-]{43}$/.test(asked.searchParams.get("state") ?? ""), `${what}: the entry link: ${t.entered}`);
+    check(t.screen && !["handover", "return", "state"].some((name) => new URL(t.screen.address).searchParams.has(name)), `${what}: the hand-over screen's address still carries the request: ${t.screen?.address}`);
+    check(t.needed.length === 0, `${what}: the sign-in page needed a press of ${t.needed.map((n) => `"${n}"`).join(", ")}`);
+    check(t.ids && /^owner #\d+: [0-9a-f]{4} [0-9a-f]{4}$/.test(t.ids.owner) && /^active #\d+: [0-9a-f]{4} [0-9a-f]{4}$/.test(t.ids.active), `${what}: the sign-in page did not show the two short ids on its way back: ${JSON.stringify(t.ids)}`);
+    check(t.ids.title === "Returning to the admin page…", `${what}: the sign-in page said "${t.ids.title}"`);
+    check(!["handover", "return", "state"].some((name) => new URL(t.ids.address).searchParams.has(name)), `${what}: the address still carries the request: ${t.ids.address}`);
+    // (The ids are there to be read: a second and more, as the page says; and not for ever.)
+    check(t.backAt - t.ids.at >= 1000 && t.backAt - t.ids.at < 15000, `${what}: the short ids were shown for ${t.backAt - t.ids.at} ms before the tab went back`);
+    check(t.returned, `${what}: the tab did not come back to the admin page with the keys`);
+    const at = new URL(t.returned);
+    check(`${at.origin}${at.pathname}${at.search}` === `${ADMIN}/`, `${what}: the return went to ${t.returned.slice(0, 120)}`);
+    t.block = new URLSearchParams(at.hash.slice(1)).get("keys");
+    check(JSON.parse(t.block).account === PRODUCER, `${what}: the block that came back: ${String(t.block).slice(0, 200)}`);
+    check(new URLSearchParams(at.hash.slice(1)).get("state") === asked.searchParams.get("state"), `${what}: the value that came back is not the one sent`);
+    check(page.url() === `${ADMIN}/#/configuration`, `${what}: the address bar: ${page.url().slice(0, 160)}`);
+    check(t.read.owner === t.ids.owner && t.read.active === t.ids.active && t.read.account === PRODUCER, `${what}: the admin page shows "${t.read.account}: ${t.read.owner}; ${t.read.active}", the sign-in page "${t.ids.owner}; ${t.ids.active}"`);
     const standing = await one.producerStanding();
-    check(standing.standing === "held", `the account is "${standing.standing}" before any press of Hand over`);
+    check(standing.standing === "held", `${what}: the account is "${standing.standing}" before any press of Hand over`);
+};
+
+let first, second, returned;
+await step(p, `THE OPERATOR presses "Take the producer account with your passkey": the SAME TAB is at the sign-in page, which says who asked and has TWO buttons, and asks nothing of the device; ONE press there, "Make a passkey for ${PRODUCER}"; the passkey is made, and the tab is BACK AT THE ADMIN PAGE BY ITSELF with ${PRODUCER} and the two short ids, which the admin page worked out itself and which EQUAL the ones the sign-in page showed on the way; nothing has been sent to the chain`, async () => {
+    // (The faults: a request the node was not told of; the device asked before the person chose, so that a browser
+    // with no passkey shows its own empty sheet; presses that do nothing but confirm ("Show", "Return"); the request
+    // or the keys left in an address; the hand-over sent on the return, without the admin's press.)
+    one.letSignInThrough();
+    await one.producerStanding();
+    check(await seen(TAKE), "the admin page's Producer account has no button to take it");
+    check(await seen('[data-testid="producer-keys"]'), "the paste field is gone");
+    first = await take("make");
+    await whole(first, "the first take");
+    check(first.screen.title === `The node's admin page asked for ${PRODUCER}'s public keys` && first.screen.make === `Make a passkey for ${PRODUCER}` && first.screen.use === "Use a passkey I already have" && first.screen.others === 0 && first.screen.notice === "", `the hand-over's first screen: ${JSON.stringify(first.screen)}`);
+    check(first.asksBeforePress.create === 0 && first.asksBeforePress.get === 0, `before any press the device was asked: ${JSON.stringify(first.asksBeforePress)}`);
+    // THE COUNT: one press on the sign-in page; the passkey made once, and asked for at most once more.
+    check(first.signInPresses === 1, `the sign-in page took ${first.signInPresses} presses: ${first.did.join("; ")}`);
+    check(first.touches.create === 1 && first.touches.get <= 1, `the passkey was made ${first.touches.create} times and asked for ${first.touches.get} times`);
+    check((await networkPasskeys()).length === 1, `the device holds ${(await networkPasskeys()).length} passkeys for the network`);
+    Object.assign(shown, { owner: first.ids.owner, active: first.ids.active, block: first.block });
+    returned = first.returned;
     await shot("handover-3-admin-confirmation");
-    return `both pages: ${read.owner}; ${read.active}; the address bar: ${page.url()}; the account is still held by the node`;
+    return `${first.did.join("; ")}; presses on the sign-in page: ${first.signInPresses}; on the Vault's page: ${first.vaultPresses}; the passkey made ${first.touches.create} time, asked for ${first.touches.get} more; shown ${first.backAt - first.ids.at} ms; the admin page: ${first.read.owner}; ${first.read.active}; the address bar: ${page.url()}; the account is still held by the node`;
 });
 
-/** The passkeys this device holds for the network (the Vault's), not the admin page's own. */
-const networkPasskeys = async () => (await passkeys()).filter((k) => !heldBefore.has(k.credentialId));
-
-await step(p, `TAKEN A SECOND TIME in the same browser, before anything is handed over: the device is asked for the passkey it has and makes none; the sign-in page shows THE SAME two short ids, and the admin page the same again`, async () => {
-    // (THE FAULT: a passkey made on every visit. The person who repeats the step would hand over the keys of one
-    // visit and sign in with the passkey of the other: the account handed to keys nobody can use again.)
-    const before = await networkPasskeys();
-    check(before.length === 1, `after the first visit the device holds ${before.length} passkeys for the network`);
-    const again = await takeToKeys('[data-testid="producer-account"] [data-testid="producer-take"]');
-    check(again.entered && new URL(again.entered).searchParams.get("state") !== new URL(first.entered).searchParams.get("state"), "the second request carries the first one's value");
-    const owner = (await page.locator('li[data-handed="owner"]').innerText()).replace(/\s+/g, " ").trim();
-    const active = (await page.locator('li[data-handed="active"]').innerText()).replace(/\s+/g, " ").trim();
-    const after = await networkPasskeys();
-    check(after.length === 1, `the second visit left the device with ${after.length} passkeys for the network: one was made`);
-    check(owner === shown.owner && active === shown.active, `the second visit shows "${owner}; ${active}", the first "${shown.owner}; ${shown.active}"`);
-    await page.click('[data-handed="return"]');
-    await page.waitForSelector('[data-testid="producer-account"][data-returned="keys"] [data-testid="producer-keys-read"]', { timeout: T });
-    const read = await confirmation();
-    check(read.owner === shown.owner && read.active === shown.active, `after the second return the admin page shows "${read.owner}; ${read.active}"`);
+await step(p, `ABANDONED before Hand over, and TAKEN AGAIN with "Use a passkey I already have": the device is asked for the passkey it has and none is made; THE SAME two short ids come back, on both pages`, async () => {
+    // (THE FAULT: other keys on a second visit: the person would hand over the keys of one visit and sign in with
+    // the passkey of the other.)
+    const again = await take("use");
+    await whole(again, "the second take");
+    check(new URL(again.entered).searchParams.get("state") !== new URL(first.entered).searchParams.get("state"), "the second request carries the first one's value");
+    check(again.signInPresses === 1 && again.touches.create === 0 && again.touches.get >= 1 && again.touches.get <= 2, `the second take: ${again.signInPresses} presses, the passkey made ${again.touches.create} times and asked for ${again.touches.get} times`);
+    check((await networkPasskeys()).length === 1, `the second take left the device with ${(await networkPasskeys()).length} passkeys for the network`);
+    check(again.ids.owner === shown.owner && again.ids.active === shown.active && again.block === shown.block, `the second take shows "${again.ids.owner}; ${again.ids.active}", the first "${shown.owner}; ${shown.active}"`);
     second = again.entered;
-    return `${again.did.join("; ")}; one passkey for the network before and after; both visits: ${owner}; ${active}`;
+    returned = again.returned;
+    return `${again.did.join("; ")}; one passkey for the network before and after; both takes: ${again.ids.owner}; ${again.ids.active}`;
 });
+
+if (W.soft) console.log("NOT WALKED in WebKit: a making that is closed at the Vault's page (the software passkey answers every request at once)");
+else
+    await step(p, `A MAKING THAT IS CLOSED at the Vault's page leaves the person ON THE HAND-OVER'S SCREEN, which says no passkey was made and offers "Try again"; pressed, a passkey is made and the tab is back at the admin page with ITS keys (a passkey of its own: other keys). That passkey deleted from the device, "Use a passkey I already have" brings the first one's keys back`, async () => {
+        // (The faults: a closed making that lands on the ordinary first screen with no way to go on; "Try again"
+        // that does nothing.)
+        const closed = await take("cancel-make");
+        check(closing.used, "the walk did not close a making");
+        await whole(closed, "the take with a closed making");
+        check(closed.again && closed.again.notice === "No passkey was made." && closed.again.make === "Try again" && closed.again.use === "Use a passkey I already have", `after the making was closed the screen is: ${JSON.stringify(closed.again)}`);
+        check(closed.signInPresses === 2 && closed.touches.create >= 1, `the take with a closed making: ${closed.signInPresses} presses, made ${closed.touches.create}`);
+        const made = (await networkPasskeys()).filter((k) => !k.replaced);
+        check(made.length === 2 && closed.ids.owner !== shown.owner, `"Try again" made a passkey: the device holds ${made.length} for the network, and the keys are ${closed.ids.owner === shown.owner ? "the first one's" : "its own"}`);
+        // (The person deletes the passkey they did not mean to keep; the first one is what the device has.)
+        const firstOne = (await networkPasskeys()).reduce((a, b) => (a.signCount >= b.signCount ? a : b));
+        for (const k of await networkPasskeys()) if (k.credentialId !== firstOne.credentialId) await p.cdp.send("WebAuthn.removeCredential", { authenticatorId: p.authenticatorId, credentialId: k.credentialId });
+        const back = await take("use");
+        await whole(back, "the take after the deleted passkey");
+        check(back.ids.owner === shown.owner && back.ids.active === shown.active && back.block === shown.block, `with the second passkey deleted the keys are "${back.ids.owner}; ${back.ids.active}", the first take's "${shown.owner}; ${shown.active}"`);
+        second = back.entered;
+        returned = back.returned;
+        return `${closed.did.join("; ")}; its keys: ${closed.ids.owner}; ${closed.ids.active}. Then, that passkey deleted: ${back.did.join("; ")}; ${back.ids.owner}; ${back.ids.active}`;
+    });
 
 await step(p, "THE PASTE FIELD still takes the block, as in a browser where the tab cannot be sent: emptied, the confirmation goes; the block pasted, it shows the same two short ids", async () => {
     // (The fault: the paste path lost with the new one.)
@@ -383,7 +448,7 @@ await step(p, `SIGNED IN, and sent links: one nobody registered leaves the perso
     const inHome = async (how) => {
         const end = Date.now() + T;
         while (!(hostOf() === `home.${root}` && (await page.evaluate(() => window.__home?.account).catch(() => undefined)) === PRODUCER)) {
-            check(!(await seen('[data-handed], #below button:has-text("Continue with your passkey"), #below button:has-text("Make a passkey for")')), `${how}: the sign-in page offers the keys' step`);
+            check(!(await seen('[data-handed], #view-handover:not([hidden])')), `${how}: the sign-in page offers the keys' step`);
             if (Date.now() > end) await stuck(`${how}: the person did not end in Home as ${PRODUCER}`, [`the sign-in page's notice: "${await noticeOf(page)}"`]);
             await page.waitForTimeout(300);
         }
