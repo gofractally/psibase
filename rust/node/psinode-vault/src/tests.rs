@@ -901,6 +901,180 @@ fn the_node_signs_as_an_account_only_after_a_touch() {
     assert!(untouched.error.is_some() && untouched.bytes.is_empty());
 }
 
+#[test]
+fn a_touch_is_spent_on_a_grant_of_one_bound_signature() {
+    const ACCOUNT: &str = "node.account.producer";
+    const PARTNER: &str = "node.account.partner";
+    const PURPOSE: &str = "hand-over";
+    let dir = tempfile::tempdir().unwrap();
+    let mut vault = NodeVault::open(dir.path()).unwrap();
+    vault.unlock_with_secret(ALICE, "alice", &U_ALICE).unwrap();
+    let account = vault.account_key(ACCOUNT).unwrap();
+    let partner = vault.account_key(PARTNER).unwrap();
+    vault.ensure_key(SIGNING).unwrap();
+    let binding = [7u8; 32];
+    let digest = [9u8; 32];
+
+    // Nothing is granted: nothing is signed
+    assert!(vault
+        .sign_granted(ACCOUNT, PURPOSE, &binding, &digest)
+        .is_err());
+
+    // What cannot be granted is refused before the touch is used: not
+    // the block-signing key, alone or in a list, not a loose purpose or
+    // binding
+    let alice = touch(&mut vault, ALICE, &U_ALICE);
+    let both = format!("{ACCOUNT},{PARTNER}");
+    let with_signing = format!("{ACCOUNT},{SIGNING}");
+    for (label, purpose, binding) in [
+        (SIGNING, PURPOSE, &binding[..]),
+        (with_signing.as_str(), PURPOSE, &binding[..]),
+        ("node.account.nobody", PURPOSE, &binding[..]),
+        (ACCOUNT, "", &binding[..]),
+        (ACCOUNT, "Hand over", &binding[..]),
+        (ACCOUNT, PURPOSE, &binding[..31]),
+    ] {
+        assert!(
+            vault
+                .grant_signature(&alice.touch(), label, purpose, binding)
+                .is_err(),
+            "{label} {purpose}"
+        );
+    }
+    vault
+        .grant_signature(&alice.touch(), ACCOUNT, PURPOSE, &binding)
+        .unwrap();
+    // The touch is used up: it does nothing else, here or elsewhere
+    assert!(vault
+        .grant_signature(&alice.touch(), PARTNER, PURPOSE, &binding)
+        .is_err());
+    assert!(vault
+        .sign_as_accounts(&alice.touch(), ACCOUNT, &digest)
+        .is_err());
+    assert!(vault
+        .set_secret(&alice.touch(), "x-signup.client-secret", b"s")
+        .is_err());
+
+    // Another label, purpose or binding is not this grant, and asking
+    // for one does not use it up
+    let other = [8u8; 32];
+    assert!(vault
+        .sign_granted(PARTNER, PURPOSE, &binding, &digest)
+        .is_err());
+    assert!(vault
+        .sign_granted(ACCOUNT, "export", &binding, &digest)
+        .is_err());
+    assert!(vault
+        .sign_granted(ACCOUNT, PURPOSE, &other, &digest)
+        .is_err());
+    assert!(vault
+        .sign_granted(ACCOUNT, PURPOSE, &binding, &digest[..31])
+        .is_err());
+
+    // The one signature, once
+    let signature = vault
+        .sign_granted(ACCOUNT, PURPOSE, &binding, &digest)
+        .unwrap();
+    assert!(verify(&account, &digest, &signature));
+    assert!(vault
+        .sign_granted(ACCOUNT, PURPOSE, &binding, &digest)
+        .is_err());
+
+    // A grant of a list is for that list in that order, one digest
+    // signed by each
+    let alice = touch(&mut vault, ALICE, &U_ALICE);
+    vault
+        .grant_signature(&alice.touch(), &both, PURPOSE, &binding)
+        .unwrap();
+    for labels in [ACCOUNT, PARTNER, &format!("{PARTNER},{ACCOUNT}")] {
+        assert!(vault
+            .sign_granted(labels, PURPOSE, &binding, &digest)
+            .is_err());
+    }
+    let signatures = vault
+        .sign_granted(&both, PURPOSE, &binding, &digest)
+        .unwrap();
+    assert_eq!(signatures.len(), 128);
+    assert!(verify(&account, &digest, &signatures[..64]));
+    assert!(verify(&partner, &digest, &signatures[64..]));
+    assert!(vault
+        .sign_granted(&both, PURPOSE, &binding, &digest)
+        .is_err());
+
+    // A grant is good for ten minutes and no longer
+    let alice = touch(&mut vault, ALICE, &U_ALICE);
+    vault
+        .grant_signature(&alice.touch(), ACCOUNT, PURPOSE, &binding)
+        .unwrap();
+    vault.age_grants(Duration::from_secs(599));
+    vault
+        .sign_granted(ACCOUNT, PURPOSE, &binding, &digest)
+        .unwrap();
+    let alice = touch(&mut vault, ALICE, &U_ALICE);
+    vault
+        .grant_signature(&alice.touch(), ACCOUNT, PURPOSE, &binding)
+        .unwrap();
+    vault.age_grants(Duration::from_secs(600));
+    assert!(vault
+        .sign_granted(ACCOUNT, PURPOSE, &binding, &digest)
+        .is_err());
+
+    // A lock takes every grant, and every challenge a touch could still
+    // be presented for: neither is there after the next unlock
+    let alice = touch(&mut vault, ALICE, &U_ALICE);
+    vault
+        .grant_signature(&alice.touch(), ACCOUNT, PURPOSE, &binding)
+        .unwrap();
+    let held = touch(&mut vault, ALICE, &U_ALICE);
+    vault.lock();
+    assert_eq!(
+        vault
+            .sign_granted(ACCOUNT, PURPOSE, &binding, &digest)
+            .unwrap_err(),
+        LOCKED
+    );
+    vault.unlock_with_secret(ALICE, "alice", &U_ALICE).unwrap();
+    assert!(vault
+        .sign_granted(ACCOUNT, PURPOSE, &binding, &digest)
+        .is_err());
+    assert!(vault
+        .sign_as_accounts(&held.touch(), ACCOUNT, &digest)
+        .is_err());
+    // (a touch made after the unlock is good)
+    let alice = touch(&mut vault, ALICE, &U_ALICE);
+    vault
+        .sign_as_accounts(&alice.touch(), ACCOUNT, &digest)
+        .unwrap();
+
+    // x-admin asks through the host function; a service cannot
+    let alice = touch(&mut vault, ALICE, &U_ALICE);
+    let grant = Request {
+        method: node_method::GRANT_SIGNATURE.into(),
+        name: ACCOUNT.into(),
+        text: PURPOSE.into(),
+        bytes: binding.to_vec(),
+        passphrase: hex(ALICE),
+        entropy: alice.nonce.to_vec(),
+        file: alice.sealed.clone(),
+        ..Request::default()
+    };
+    let redeem = Request {
+        method: node_method::SIGN_GRANTED.into(),
+        name: ACCOUNT.into(),
+        text: PURPOSE.into(),
+        entropy: binding.to_vec(),
+        bytes: digest.to_vec(),
+        ..Request::default()
+    };
+    assert!(vault.handle("x-files", false, &grant).error.is_some());
+    assert!(vault.handle("x-admin", true, &grant).error.is_none());
+    assert!(vault.handle("x-files", false, &redeem).error.is_some());
+    let signed = vault.handle("x-admin", true, &redeem);
+    assert_eq!(signed.error, None);
+    assert!(verify(&account, &digest, &signed.bytes));
+    assert!(vault.handle("x-admin", true, &redeem).error.is_some());
+}
+
 fn verify_any(spki: &[u8], digest: &[u8], signature: &[u8]) -> bool {
     signature.len() == 64 && verify(spki, digest, signature)
 }
