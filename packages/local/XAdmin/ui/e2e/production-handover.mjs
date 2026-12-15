@@ -161,12 +161,19 @@ const confirmation = async () => {
 const TAKE = '[data-testid="producer-account"] [data-testid="producer-take"]';
 // A MAKING THAT THE PERSON CLOSES (the device's own sheet, cancelled): the Vault's page is answered as a browser
 // answers it then, NotAllowedError, for ONE making that the walk names (`closing.next`). Chromium only.
-const closing = { next: false, used: false };
+const closing = { next: false, used: false, nextGet: false, usedGet: false };
 if (!W.soft) {
     await p.context.exposeBinding("__walkCloseMaking", () => {
         if (!closing.next) return false;
         closing.next = false;
         closing.used = true;
+        return true;
+    });
+    // (And one USE of a passkey, closed the same way.)
+    await p.context.exposeBinding("__walkCloseUse", () => {
+        if (!closing.nextGet) return false;
+        closing.nextGet = false;
+        closing.usedGet = true;
         return true;
     });
     await p.context.addInitScript(() => {
@@ -175,6 +182,11 @@ if (!W.soft) {
         navigator.credentials.create = async (options) => {
             if (await window.__walkCloseMaking()) throw new DOMException("The operation either timed out or was not allowed.", "NotAllowedError");
             return real(options);
+        };
+        const realGet = navigator.credentials.get.bind(navigator.credentials);
+        navigator.credentials.get = async (options) => {
+            if (options?.publicKey && (await window.__walkCloseUse())) throw new DOMException("The operation either timed out or was not allowed.", "NotAllowedError");
+            return realGet(options);
         };
     });
 }
@@ -200,6 +212,9 @@ const take = async (how) => {
     let chose = false, onVisit = -1, acted = false;
     closing.used = false;
     closing.next = how === "cancel-make";
+    // (In that take the READING of the keys after the making is closed too, once: the first use of the passkey.)
+    closing.usedGet = false;
+    closing.nextGet = how === "cancel-make";
     for (const end = Date.now() + 180000; !(hostOf() === `x-admin.${root}` && (await seen(BACK_WITH_KEYS))); ) {
         if (Date.now() > end) await stuck(`the tab did not come back to the admin page with the keys; it went by ${p.navigations.slice(from).filter((n) => n.top).map((n) => `${new URL(n.url).host.split(".")[0]}${new URL(n.url).pathname}`).join(" > ") || "nowhere"}`, did);
         const at = hostOf();
@@ -235,6 +250,14 @@ const take = async (how) => {
         } else if (at === `supervisor.${root}` && (await seen('[data-handed="show"], [data-handed="return"]'))) {
             // (A press the page should not need: it is made, so that the walk can say WHICH one was needed.)
             const which = (await seen('[data-handed="return"]')) ? "return" : "show";
+            if (closing.usedGet && !out.stayed) {
+                // THE READING WAS CLOSED: the page offers the press and BEGINS NOTHING AGAIN BY ITSELF.
+                const visits = () => p.navigations.filter((n) => n.top && new URL(n.url).host === `vault.${root}`).length;
+                const before = visits();
+                await page.waitForTimeout(4000);
+                out.stayed = { quiet: visits() === before && hostOf() === `supervisor.${root}` && (await seen('[data-handed="show"]')), at: page.url().slice(0, 120) };
+                await shot("handover-2c-sign-in-reading-closed");
+            }
             const label = (await page.locator(`[data-handed="${which}"]`).first().innerText().catch(() => which)).trim();
             await page.locator(`[data-handed="${which}"]`).first().click().catch(() => {});
             out.needed.push(label);
@@ -250,6 +273,16 @@ const take = async (how) => {
                     await page.click("#cancel").catch(() => {});
                     acted = true;
                     did.push(`the Vault's page, the making closed ("${says}"): its way back`);
+                }
+            } else if (closing.usedGet && !out.gaveUp) {
+                // (The reading of the keys was closed: the Vault's page stays, with its button and its way back.
+                // The person gives up there: its way back.)
+                if (!acted && (await seen("#cancel:not([hidden])"))) {
+                    const says = (await page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").trim().slice(0, 140);
+                    await page.click("#cancel").catch(() => {});
+                    acted = true;
+                    out.gaveUp = true;
+                    did.push(`the Vault's page, the passkey prompt closed ("${says}"): its way back`);
                 }
             } else if (!acted && (await seen("#act:not([hidden])"))) {
                 const label = (await page.locator("#act").innerText().catch(() => "")).trim();
@@ -270,12 +303,12 @@ const take = async (how) => {
     return out;
 };
 /** What every take must be: the fixed return, the ids the same on both pages, nothing sent to the chain. */
-const whole = async (t, what) => {
+const whole = async (t, what, needed = []) => {
     check(t.entered, `${what}: the tab was never at the sign-in page with a request`);
     const asked = new URL(t.entered);
     check(asked.searchParams.get("handover") === PRODUCER && asked.searchParams.get("return") === `${ADMIN}/` && /^[A-Za-z0-9_-]{43}$/.test(asked.searchParams.get("state") ?? ""), `${what}: the entry link: ${t.entered}`);
     check(t.screen && !["handover", "return", "state"].some((name) => new URL(t.screen.address).searchParams.has(name)), `${what}: the hand-over screen's address still carries the request: ${t.screen?.address}`);
-    check(t.needed.length === 0, `${what}: the sign-in page needed a press of ${t.needed.map((n) => `"${n}"`).join(", ")}`);
+    check(t.needed.join("|") === needed.join("|"), `${what}: the sign-in page needed a press of ${t.needed.map((n) => `"${n}"`).join(", ") || "nothing"}, and ${needed.map((n) => `"${n}"`).join(", ") || "none"} was to be needed (${t.did.join("; ")})`);
     check(t.ids && /^owner #\d+: [0-9a-f]{4} [0-9a-f]{4}$/.test(t.ids.owner) && /^active #\d+: [0-9a-f]{4} [0-9a-f]{4}$/.test(t.ids.active), `${what}: the sign-in page did not show the two short ids on its way back: ${JSON.stringify(t.ids)}`);
     check(t.ids.title === "Returning to the admin page…", `${what}: the sign-in page said "${t.ids.title}"`);
     check(!["handover", "return", "state"].some((name) => new URL(t.ids.address).searchParams.has(name)), `${what}: the address still carries the request: ${t.ids.address}`);
@@ -332,14 +365,17 @@ await step(p, `ABANDONED before Hand over, and TAKEN AGAIN with "Use a passkey I
 
 if (W.soft) console.log("NOT WALKED in WebKit: a making that is closed at the Vault's page (the software passkey answers every request at once)");
 else
-    await step(p, `A MAKING THAT IS CLOSED at the Vault's page leaves the person ON THE HAND-OVER'S SCREEN, which says no passkey was made and offers "Try again"; pressed, a passkey is made and the tab is back at the admin page with ITS keys (a passkey of its own: other keys). That passkey deleted from the device, "Use a passkey I already have" brings the first one's keys back`, async () => {
+    await step(p, `A MAKING THAT IS CLOSED at the Vault's page leaves the person ON THE HAND-OVER'S SCREEN, which says no passkey was made and offers "Try again"; pressed, a passkey is made; THE READING OF ITS KEYS, CLOSED TOO, is not begun again by the page: it offers "Show this passkey's keys" and waits; pressed, the tab is back at the admin page with ITS keys (a passkey of its own: other keys). That passkey deleted from the device, "Use a passkey I already have" brings the first one's keys back`, async () => {
         // (The faults: a closed making that lands on the ordinary first screen with no way to go on; "Try again"
-        // that does nothing.)
+        // that does nothing; a person who closes the passkey prompt sent to the Vault's page again and again.)
         const closed = await take("cancel-make");
         check(closing.used, "the walk did not close a making");
-        await whole(closed, "the take with a closed making");
+        // (After the reading of the keys was closed too, the one press that is then the person's: "Show…".)
+        await whole(closed, "the take with a closed making", [`Show this passkey's keys for ${PRODUCER}`]);
+        check(closing.usedGet, "the walk did not close a reading of the keys");
+        check(closed.stayed?.quiet === true, `after the reading was closed the page went on by itself: ${JSON.stringify(closed.stayed)}`);
         check(closed.again && closed.again.notice === "No passkey was made." && closed.again.make === "Try again" && closed.again.use === "Use a passkey I already have", `after the making was closed the screen is: ${JSON.stringify(closed.again)}`);
-        check(closed.signInPresses === 2 && closed.touches.create >= 1, `the take with a closed making: ${closed.signInPresses} presses, made ${closed.touches.create}`);
+        check(closed.signInPresses === 3 && closed.touches.create >= 1, `the take with a closed making: ${closed.signInPresses} presses, made ${closed.touches.create}`);
         const made = (await networkPasskeys()).filter((k) => !k.replaced);
         check(made.length === 2 && closed.ids.owner !== shown.owner, `"Try again" made a passkey: the device holds ${made.length} for the network, and the keys are ${closed.ids.owner === shown.owner ? "the first one's" : "its own"}`);
         // (The person deletes the passkey they did not mean to keep; the first one is what the device has.)
