@@ -54,6 +54,7 @@ function(add suffix)
         Events/include
         Explorer/include
         Invite/include
+        NameMarket/include
         Nft/include
         Nop/include
         Packages/include
@@ -81,6 +82,7 @@ if(DEFINED IS_WASM)
     add_subdirectory(Tokens)
 
     add_subdirectory(BrotliSvc/test)
+    add_subdirectory(NameMarket/test)
     add_subdirectory(Subgroups/service/cpp/test)
 endif()
 

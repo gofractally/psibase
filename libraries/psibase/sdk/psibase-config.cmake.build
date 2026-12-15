@@ -74,6 +74,7 @@ function(add_libs suffix)
         @ROOT_SOURCE_DIR@/packages/user/Events/include
         @ROOT_SOURCE_DIR@/packages/user/Explorer/include
         @ROOT_SOURCE_DIR@/packages/user/Invite/include
+        @ROOT_SOURCE_DIR@/packages/user/NameMarket/include
         @ROOT_SOURCE_DIR@/packages/user/Nft/include
         @ROOT_SOURCE_DIR@/packages/user/Nop/include
         @ROOT_SOURCE_DIR@/packages/user/Packages/include

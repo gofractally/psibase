@@ -285,7 +285,7 @@ SCENARIO("Accepting an invite")
          }
          THEN("An invite can be used to create a new account")
          {
-            CHECK(i.createAccount("alexandria"_a, userPub).succeeded());
+            CHECK(i.createAccount("alex01"_a, userPub).succeeded());
             AND_THEN(
                 "The invite can be accepted by the new account (tx also signed using credential)")
             {
@@ -294,7 +294,7 @@ SCENARIO("Accepting an invite")
             AND_THEN("The new account's inviter is the account that made the invite")
             {
                auto vserver = alice.to<VirtualServer>();
-               CHECK(vserver.get_inviter("alexandria"_a).returnVal() ==
+               CHECK(vserver.get_inviter("alex01"_a).returnVal() ==
                      std::optional<AccountNumber>{alice.id});
                // The inviter was invited by nobody.
                CHECK(vserver.get_inviter(alice.id).returnVal() == std::nullopt);
@@ -304,29 +304,29 @@ SCENARIO("Accepting an invite")
          }
          THEN("A hashed name requires the invite credential and its original recovery partner")
          {
-            constexpr auto hashed = "abcdefghijklmnopqrstuvwx"_a;
+            constexpr auto hashed = "abcdefghijklmnopqrstuvw1"_a;
             static_assert(hashed.isHashed());
             auto key     = AuthSig::KeySpec::of(userPub);
             auto invalid = AuthSig::KeySpec::of(invPub);
-            CHECK(b.newNamed("abcdefghijklmnopqrstuvwx", key, key)
+            CHECK(b.newNamed("abcdefghijklmnopqrstuvw1", key, key)
                       .failed("Only " + Credentials::CREDENTIAL_SENDER.str() + " can call newNamed"));
             CHECK(i.newNamed(hashed.str(), key, key).failed("expected a hashed account name"));
-            CHECK(i.newNamed("abcdefghijklmnopqrstuvwx", key, invalid).failed(needUniquePubkey));
-            REQUIRE(i.newNamed("abcdefghijklmnopqrstuvwx", key, key).succeeded());
+            CHECK(i.newNamed("abcdefghijklmnopqrstuvw1", key, invalid).failed(needUniquePubkey));
+            REQUIRE(i.newNamed("abcdefghijklmnopqrstuvw1", key, key).succeeded());
             auto account = alice.to<Accounts>().getAccount(hashed).returnVal();
             REQUIRE(account.has_value());
-            CHECK(account->displayName() == "abcdefghijklmnopqrstuvwx");
+            CHECK(account->displayName() == "abcdefghijklmnopqrstuvw1");
             auto record = alice.to<AuthSig::AuthSig>().getRecord(hashed).returnVal();
             REQUIRE(record.has_value());
             CHECK(record->partner == alice.id);
             CHECK(alice.to<VirtualServer>().get_inviter(hashed).returnVal() == alice.id);
-            CHECK(i.createAccount("alexandria"_a, userPub).failed(outOfNewAccounts));
+            CHECK(i.createAccount("alex01"_a, userPub).failed(outOfNewAccounts));
          }
          THEN("A normal user may not create a new account")
          {
             std::string error =
                 "Only " + Credentials::CREDENTIAL_SENDER.str() + " can call createAccount";
-            CHECK(b.createAccount("alexandria"_a, userPub).failed(error));
+            CHECK(b.createAccount("alex01"_a, userPub).failed(error));
          }
          THEN("Credential account may not accept an invite")
          {
@@ -342,7 +342,7 @@ SCENARIO("Accepting an invite")
             }
             THEN("An accepted invite can be accepted again with a created account")
             {
-               CHECK(i.createAccount("alexandria"_a, userPub).succeeded());
+               CHECK(i.createAccount("alex01"_a, userPub).succeeded());
                CHECK(r.accept(id).succeeded());
             }
          }
@@ -400,12 +400,12 @@ SCENARIO("Accepting an invite")
          }
          THEN("Accepting with create fails if the inviteKey matches the newAccountKey")
          {
-            CHECK(i.createAccount("alexandria"_a, invPub).failed(needUniquePubkey));
+            CHECK(i.createAccount("alex01"_a, invPub).failed(needUniquePubkey));
          }
          THEN("Accepting fails if it would attempt to create 2 accounts from the same invite")
          {
-            i.createAccount("alexandria"_a, userPub);
-            CHECK(i.createAccount("christophe"_a, userPub).failed(outOfNewAccounts));
+            i.createAccount("alex01"_a, userPub);
+            CHECK(i.createAccount("chris01"_a, userPub).failed(outOfNewAccounts));
          }
       }
    }
@@ -427,7 +427,7 @@ TEST_CASE("An invite's history is answered to its inviter alone")
 
    auto a  = alice.to<Invite>();
    auto id = createInvite(a, invPub).returnVal();
-   REQUIRE(i.createAccount("alexandria"_a, userPub).succeeded());
+   REQUIRE(i.createAccount("alex01"_a, userPub).succeeded());
    t.finishBlock();
 
    auto aliceToken = t.login(alice.id, Invite::service);
@@ -448,7 +448,7 @@ TEST_CASE("An invite's history is answered to its inviter alone")
    auto told = ask(aliceToken, false);
    INFO(told);
    CHECK(told.find(R"("actor":"alice","event":"created")") != std::string::npos);
-   CHECK(told.find(R"("actor":"alexandria","event":"accountRedeemed")") != std::string::npos);
+   CHECK(told.find(R"("actor":"alex01","event":"accountRedeemed")") != std::string::npos);
 
    // Anybody else: refused, and told no event.
    struct Asker
@@ -464,7 +464,7 @@ TEST_CASE("An invite's history is answered to its inviter alone")
       auto reply = ask(asker.token, asker.throughAnotherApp);
       INFO(asker.who << ": " << reply);
       CHECK(reply.find("permission denied") != std::string::npos);
-      CHECK(reply.find("alexandria") == std::string::npos);
+      CHECK(reply.find("alex01") == std::string::npos);
       CHECK(reply.find("\"event\"") == std::string::npos);
    }
 

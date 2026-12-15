@@ -207,6 +207,7 @@ function(add suffix)
             ../../packages/user/CommonApi/include
             ../../packages/user/Explorer/include
             ../../packages/user/Invite/include
+            ../../packages/user/NameMarket/include
             ../../packages/user/Nft/include
             ../../packages/user/Packages/include
             ../../packages/user/Sites/include
