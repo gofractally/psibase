@@ -168,7 +168,8 @@ class Types:
         if kind == "Type":
             return self.number(self.by_name[body["type"]], depth + 1) if body["type"] in self.by_name else None
         if kind == "Custom":
-            return None if body["id"] in TEXT_IDS or body["id"] == "hex" else self.number(body["type"], depth + 1)
+            # (An account, a method, a time are numbers on the wire and not amounts or token ids.)
+            return self.number(body["type"], depth + 1) if body["id"] == "Quantity" else None
         if kind in ("Object", "Struct") and len(body["members"]) == 1:
             return self.number(body["members"][0]["type"], depth + 1)
         return ("i" if body["isSigned"] else "u") + str(body["bits"]) if kind == "Int" else None
