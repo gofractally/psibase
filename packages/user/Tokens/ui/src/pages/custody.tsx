@@ -2,7 +2,7 @@ import { leaveTo, rootHost } from "@/lib/host";
 import type { Custody } from "@/lib/schemas";
 
 import { useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 
 import { siblingUrl } from "@psibase/common-lib";
 
@@ -25,12 +25,14 @@ import {
 import {
     type CustodyRequest,
     invoiceReturn,
+    openedByLink,
     parseCustody,
 } from "@/lib/request-link";
 import { balanceOf, tokenName, tokenOf } from "@/lib/wallet";
 
 import { Avatar } from "@shared/components/avatar";
 import { useProfile } from "@shared/hooks/use-profile";
+import { Alert, AlertDescription } from "@shared/shadcn/ui/alert";
 import { Button } from "@shared/shadcn/ui/button";
 import { Input } from "@shared/shadcn/ui/input";
 import { Label } from "@shared/shadcn/ui/label";
@@ -106,6 +108,8 @@ const Holding = ({ way, request }: { way: Way; request: CustodyRequest }) => {
     const { user, wallet } = useWallet();
     const words = WORDS[way];
     const { custodian, kind } = request;
+    // An address filled this page, unless the wallet's own press led here.
+    const byLink = openedByLink(useLocation().state);
 
     // The token, by its number or by a symbol in the address; from the
     // wallet if it mentions it, otherwise read once.
@@ -291,6 +295,16 @@ const Holding = ({ way, request }: { way: Way; request: CustodyRequest }) => {
                       : `Take back into your balance what ${custodian} holds for you. Nothing moves until you press Withdraw.`
             }
         >
+            {byLink && moved === undefined && (
+                <Alert data-testid="custody-by-link">
+                    <AlertDescription>
+                        The link you opened filled in this form.{" "}
+                        {way === "deposit"
+                            ? "Check who will hold it and how much before you deposit."
+                            : "Check who holds it and how much before you withdraw."}
+                    </AlertDescription>
+                </Alert>
+            )}
             <div
                 className="bg-muted/60 space-y-3 rounded-2xl p-4"
                 data-testid="custody"
