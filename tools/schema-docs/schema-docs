@@ -198,10 +198,8 @@ def cell(text):
 
 
 def members_table(types, members):
-    lines = ["| name | type | packed size |", "|---|---|---|"]
-    for name, node in members:
-        lines.append("| `%s` | %s | %s |" % (name, cell(types.text(node)), types.packed(node)))
-    return lines
+    """The members of a record, one a line (no table: a type is too wide for one). Each: name, type, size."""
+    return ["- `%s`: %s. Size: %s." % (name, types.text(node).replace("\n", " "), types.packed(node)) for name, node in members]
 
 
 def types_section(types, named, title):
@@ -395,10 +393,12 @@ def plugins_of(build, account):
     return new, old
 
 
-def declared_file(account, what):
-    """The name, in a package, of a file the build writes beside a service's schema: `service/<account>.<what>`,
-    a sub-account `a+1` as `service/a/1.<what>`."""
-    return "service/%s.%s" % (account.replace("+", "/"), what)
+def declared_file(service, what):
+    """The name, in its package, of a file the build writes for a service beside its schema: the schema
+    file's own name with `.json` replaced (`service/a.json` gives `service/a.<what>`; a sub-account's
+    `service/a/1.json` gives `service/a/1.<what>`). The rule is the package's layout, read from where the
+    service's schema file is; nothing about accounts is assumed."""
+    return service.file[:-len("json")] + what
 
 
 def root_fields(sdl):
@@ -489,7 +489,7 @@ def document(build, service, readers, dependents, plugin_rows):
             for i in everything:
                 state = "interface only" if i.interface else "shipped" if i.shipped else "not shipped" if i.shipped is False else "the build files do not say whether it is shipped"
                 said.append("%s (`%s:%d`%s; %s: %s)" % (i.language, i.path, i.line, "" if i.name == account else ", as `%s`" % i.name, state, i.why))
-            language = "<br>".join(said) + "<br>(from source and the build files)"
+            language = "(from source and the build files)<br>" + "<br>".join(said)
             langs = sorted({i.language for i in impls})
             r.facts["language"] = " and ".join(langs)
             r.facts["dual"] = len(langs) > 1
@@ -501,20 +501,22 @@ def document(build, service, readers, dependents, plugin_rows):
     out += ["# `%s`" % account, "", "The existing interface of the service at the account `%s`, generated from the declared schema in the built package `%s` (`%s` in `%s`). Nothing here is written by hand; where the artefacts do not say something, this says \"%s\"." % (account, package.name, service.file, package.file, NOT_DECLARED), ""]
 
     # 1 ------------------------------------------------------------------------------------------
-    out += ["## 1. Header", "", "| | |", "|---|---|",
-            "| package | `%s` |" % package.name,
-            "| service account | `%s` |" % account,
-            "| other services of the package | %s |" % (", ".join("`%s`" % s.account for s in package.services if s.schema and s.account != account) or "none"),
-            "| language | %s |" % language,
-            "| version | %s |" % (meta.get("version") or NOT_DECLARED),
-            "| scope | %s |" % meta.get("scope", NOT_DECLARED),
-            "| description (package meta) | %s |" % cell(meta.get("description") or NOT_DECLARED),
-            "| flags (service file) | %s |" % (", ".join("`%s`" % f for f in service.document.get("flags") or []) or "none"),
-            "| HTTP server registered (service file) | %s |" % ("`%s`" % service.document["server"] if service.document.get("server") else "none"),
-            "| service wasm | %s |" % ("%d bytes" % service.wasm_size if service.wasm_size is not None else NOT_DECLARED),
-            "| the package depends on | %s |" % (", ".join("`%s`" % d["name"] for d in meta.get("depends") or []) or "nothing"),
-            "| packages that depend on it | %s |" % (", ".join("`%s`" % d for d in dependents.get(package.name, [])) or "none"),
+    header_at = len(out) + 2
+    out += ["## 1. Header", "",
+            "- package: `%s`" % package.name,
+            "- service account: `%s`" % account,
+            "- other services of the package: %s" % (", ".join("`%s`" % s.account for s in package.services if s.schema and s.account != account) or "none"),
+            "- implementations: %s" % language.replace("<br>", "\n  - ") if "<br>" in language else "- language: %s" % language,
+            "- version: %s" % (meta.get("version") or NOT_DECLARED),
+            "- scope: %s" % meta.get("scope", NOT_DECLARED),
+            "- description (package meta): %s" % (meta.get("description") or NOT_DECLARED),
+            "- flags (service file): %s" % (", ".join("`%s`" % f for f in service.document.get("flags") or []) or "none"),
+            "- HTTP server registered (service file): %s" % ("`%s`" % service.document["server"] if service.document.get("server") else "none"),
+            "- service wasm: %s" % ("%d bytes" % service.wasm_size if service.wasm_size is not None else NOT_DECLARED),
+            "- the package depends on: %s" % (", ".join("`%s`" % d["name"] for d in meta.get("depends") or []) or "nothing"),
+            "- packages that depend on it: %s" % (", ".join("`%s`" % d for d in dependents.get(package.name, [])) or "none"),
             ""]
+    r.header_at = header_at
 
     # 2 ------------------------------------------------------------------------------------------
     actions = schema.get("actions") or {}
@@ -562,10 +564,10 @@ def document(build, service, readers, dependents, plugin_rows):
             path = os.path.join(directory, account + ext)
             if os.path.exists(path):
                 query_file = path
-    # What the build writes into the package for a service that declares its query root
-    # (`service/<account>.query.graphql`, a sub-account `a+1` as `service/a/1.query.graphql`) is preferred
-    # to anything asked of the running service.
-    in_package = [(s.package, declared_file(s.account, "query.graphql")) for s in [service] + subs]
+    # What the build writes into the package for a service that declares its query root (beside that
+    # service's schema file: `declared_file`), for the account or for a sub-account of it (the query
+    # service, `a+1`, whose files are `service/a/1.*`), is preferred to anything asked of the running service.
+    in_package = [(s.package, declared_file(s, "query.graphql")) for s in [service] + subs]
     in_package = [(p, n) for p, n in in_package if n in p.names]
     r.facts["queries"] = None
     if in_package:
@@ -602,10 +604,9 @@ def document(build, service, readers, dependents, plugin_rows):
                 routes = tree.routes(impl)
                 if not routes:
                     continue
-                out += ["Routes of `%s` (%s), found by pattern in the dispatcher's source (a path written as text beside `target`, `path` or a match arm; a route dispatched another way is not found). Each is **not in a schema**:" % (served.account, impl.language), "",
-                        "| path | method near it | what the comment above it says | from source |", "|---|---|---|---|"]
+                out += ["Routes of `%s` (%s), found by pattern in the dispatcher's source (a path written as text beside `target`, `path` or a match arm; a route dispatched another way is not found). Each is **not in a schema**:" % (served.account, impl.language), ""]
                 for route, methods, path, line, comment in routes:
-                    out += ["| `%s` | %s | %s | `%s:%d` |" % (route, ", ".join(methods) or "not stated near the line", cell(" ".join(comment)) if comment else "no comment above it", path, line)]
+                    out += ["- `%s`%s: %s (from source: `%s:%d`)" % (route, " (%s)" % ", ".join(methods) if methods else " (method not stated near the line)", " ".join(comment) if comment else "no comment above it", path, line)]
                 out += [""]
                 if "routes" not in r.facts["gaps"]:
                     r.facts["gaps"].append("routes")
@@ -616,7 +617,7 @@ def document(build, service, readers, dependents, plugin_rows):
     # 4 ------------------------------------------------------------------------------------------
     out += ["## 4. Events", ""]
     counts = {}
-    ui_files = [(s.package, declared_file(s.account, "ui-events.json")) for s in [service] + subs]
+    ui_files = [(s.package, declared_file(s, "ui-events.json")) for s in [service] + subs]
     ui_files = [(p, n) for p, n in ui_files if n in p.names]
     for kind, title in (("history", "History events"), ("merkle", "Merkle events"), ("ui", "UI events")):
         events = service.events(kind)
@@ -752,7 +753,7 @@ def document(build, service, readers, dependents, plugin_rows):
     r.facts["audit failures"] = []
     if row:
         out += ["The row of `tools/client-state-audit` for the client plugin at this account (P pass, F fail, - not run, . does not apply, r reported only):", "",
-                "| " + " | ".join(audit.CHECKS) + " |", "|" + "---|" * len(audit.CHECKS), "| " + " | ".join(row[c][0] for c in audit.CHECKS) + " |", ""]
+                ", ".join("%s %s" % (c, row[c][0]) for c in audit.CHECKS), ""]
         for c in audit.CHECKS:
             if row[c][0] in ("F", "r") and row[c][1]:
                 out += ["- %s: %s" % (c, cell(row[c][1]))]
@@ -787,6 +788,19 @@ def document(build, service, readers, dependents, plugin_rows):
 
     out += types_section(types, named, "## Types")
     out += [""]
+    # For the index, and into the header: what the package's files say of pages and a store listing.
+    files = [n for p in build.packages for n in p.names]
+    r.facts["pages"] = any(n in files for n in ("site/%s/index.html.br" % account, "site/%s/index.html" % account, "data/%s/index.html" % account, "data/%s/index.html.br" % account))
+    r.facts["listing"] = any(n.startswith(("site/%s/appstore/listing" % account, "data/%s/appstore/listing" % account)) for n in files)
+    r.facts["query service"] = bool(subs) or isinstance(r.facts["queries"], int)
+    r.facts["action names"] = sorted(actions)
+    r.facts["impl paths"] = [i.path for i in impls]
+    out[r.header_at:r.header_at] = [
+        "- owner (session): %s" % owner_of(r),
+        "- client-state audit failures: %s" % (" ".join(r.facts["audit failures"]) or ("none" if row else "no client plugin to audit")),
+        "- typed-API findings (section 7): %d" % r.facts["findings"],
+        "- taken from source because no schema carries it: %s" % (", ".join(r.facts["gaps"]) or "nothing"),
+    ]
     return r
 
 
@@ -809,20 +823,87 @@ def owner_of(result):
     return OWNER_ELSE
 
 
+# The auth interface, as `transact` calls an account's auth service (Transact.hpp, `AuthInterface`). A
+# service is of the AUTH family when its declared actions include the first two.
+AUTH_ACTIONS = ["checkAuthSys", "canAuthUserSys", "getDlgsSys", "isAuthSys", "isRejectSys"]
+FAMILIES = ["Tokens", "Auth services", "Accounts and Transact", "VirtualServer and billing",
+            "Invite, Packages, Sites and other system services", "User apps", "Node-local `x-` services", "Test and fixture services"]
+SYSTEM_BY_NAME = ("invite", "packages", "sites")
+
+
+def family_of(r):
+    """Which heading of the index a service is under: from its package, its declared actions and where its source is."""
+    account, package, names = r.service.account, r.service.package, r.facts["action names"]
+    paths = r.facts.get("impl paths") or []
+    if package.name == "Tokens":
+        return FAMILIES[0]
+    if "checkAuthSys" in names and "canAuthUserSys" in names and account != "transact":
+        return FAMILIES[1]
+    if account in ("accounts", "transact"):
+        return FAMILIES[2]
+    if account in ("vserver", "cpu-limit"):
+        return FAMILIES[3]
+    if package.meta.get("scope") == "local":
+        return FAMILIES[6]
+    if package.name.startswith("Test") or package.name in ("RelayTest", "Kvtests", "Nop") or any("/test-service/" in p or "/psibase_tests/" in p for p in paths):
+        return FAMILIES[7]
+    if account in SYSTEM_BY_NAME or any(p.startswith("packages/system/") for p in paths):
+        return FAMILIES[4]
+    return FAMILIES[5]
+
+
+SHORT = {"C++ and Rust": "C++ +Rs", "new and legacy": "new+legacy", "not found in source": "?", NOT_DECLARED: "?"}
+GAP_LETTER = {"comments": "C", "routes": "R", "UI events": "U"}
+
+
+def short_row(r):
+    f = r.facts
+    queries = f["queries"]
+    queries = str(queries) if isinstance(queries, int) else "x" if queries == "extracted" else "-" if queries == "none published" else "?"
+    return "| [`%s`](%s) | %s | %d/%s | %s | %s |" % (
+        r.service.account, r.file, SHORT.get(f["language"], f["language"]), f["actions"], queries,
+        SHORT.get(f["plugin"], f["plugin"]), "".join(GAP_LETTER[g] for g in ("comments", "routes", "UI events") if g in (f.get("gaps") or [])) or "-")
+
+
+def matrix(title, rows, columns, cell_of):
+    """A narrow matrix, split so that no table has more than five columns (the row's name and four services)."""
+    lines = []
+    for at in range(0, len(columns), 4):
+        part = columns[at:at + 4]
+        lines += ["", "| %s | %s |" % (title, " | ".join("`%s`" % c.service.account for c in part)), "|---|" + "---|" * len(part)]
+        for row in rows:
+            lines.append("| %s | %s |" % (row, " | ".join(cell_of(row, c) for c in part)))
+    return lines + [""]
+
+
 def index(results, build):
     lines = ["# Service schemas: index", "",
-             "Every service of the build, in the refactor order of gofractally/psibase#2546 (Tokens; Accounts, AuthSig, AuthDelegate; VirtualServer; Invite, Packages; then by account). Generated by `tools/schema-docs` from the built packages; each row's document is `<account>.md` beside this file.", "",
-             "| account | package | language | actions | queries | UI events | history / merkle events | plugin | audit failures | typed-API findings | schema gaps | owner |", "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+             "Every service of the build, by family. Generated by `tools/schema-docs` (gofractally/psibase#2546); each service's document is the link in its row, and holds its package, owner, audit failures and findings in its header.", "",
+             "Key. **lang**: `C++ +Rs` both implementations exist, `?` none found in source. **act/qry**: declared actions / root fields of the published query schema (`-` none published, `?` not extracted). **plugin**: the client plugin served at the account. **gaps**: what the document took from source because no schema carries it: `C` action comments, `R` HTTP routes, `U` UI events.", ""]
+    by_family = {}
     for r in ordered(results):
-        f = r.facts
-        lines.append("| [`%s`](%s) | %s | %s | %d | %s | %s | %d / %d | %s | %s | %d | %s | %s |" % (
-            r.service.account, r.file, r.service.package.name, f["language"], f["actions"],
-            f["queries"] if f["queries"] is not None else "not extracted",
-            "%d declared" % f["events"]["ui"] if f["events"]["ui"] else "undeclared, emitted (source)" if "UI events" in (f.get("gaps") or []) else "undeclared",
-            f["events"]["history"], f["events"]["merkle"], f["plugin"],
-            " ".join(f["audit failures"]) or ("-" if f["plugin"] in ("none", "legacy") else "none"), f["findings"],
-            ", ".join(f.get("gaps") or []) or "none", owner_of(r)))
-    lines += ["", "Columns: `queries` is the number of root fields of the published query schema, where one was extracted. `UI events`: \"undeclared\" means the schema declares none; it does not mean the service emits none. `audit failures` are the failed checks of `tools/client-state-audit` for the client plugin at the account (\"-\": no client plugin to audit). `typed-API findings` counts the entries of the document's section 7; it is a count of members, not a measure.", ""]
+        by_family.setdefault(family_of(r), []).append(r)
+    for family in FAMILIES:
+        members = by_family.get(family) or []
+        lines += ["## %s" % family, ""]
+        if not members:
+            lines += ["None.", ""]
+            continue
+        lines += ["| account | lang | act/qry | plugin | gaps |", "|---|---|---|---|---|"] + [short_row(r) for r in members] + [""]
+        noted = [r for r in members if r.facts["audit failures"] or r.facts["findings"]]
+        if noted:
+            lines += ["With audit failures or typed-API findings:", "", "| account | package | owner | audit | findings |", "|---|---|---|---|---|"]
+            lines += ["| `%s` | %s | %s | %s | %d |" % (r.service.account, r.service.package.name, owner_of(r), " ".join(r.facts["audit failures"]) or "-", r.facts["findings"]) for r in noted] + [""]
+        if family == FAMILIES[1]:
+            lines += ["### The auth interface, service by service", "",
+                      "Membership: a service whose declared actions include `checkAuthSys` and `canAuthUserSys` (the interface `transact` calls: `AuthInterface`). Rows: that interface's actions, then every other action any of them declares. Cells: yes or no, from each service's declared schema."]
+            others = sorted({a for r in members for a in r.facts["action names"]} - set(AUTH_ACTIONS))
+            lines += matrix("auth interface", AUTH_ACTIONS, members, lambda a, r: "yes" if a in r.facts["action names"] else "no")
+            lines += ["Their other declared actions:"] + matrix("other action", others, members, lambda a, r: "yes" if a in r.facts["action names"] else "no")
+            lines += ["What each has besides its actions (query service: a sub-account or a published query schema; pages and listing: from the packages' site files):"]
+            what = {"query service": lambda r: "yes" if r.facts["query service"] else "no", "client plugin": lambda r: SHORT.get(r.facts["plugin"], r.facts["plugin"]),
+                    "UI pages": lambda r: "yes" if r.facts["pages"] else "no", "store listing": lambda r: "yes" if r.facts["listing"] else "no"}
+            lines += matrix("has", list(what), members, lambda w, r: what[w](r))
     lines += ["## Sections that could not be generated", ""]
     missing = {}
     for r in ordered(results):
@@ -841,8 +922,7 @@ def index(results, build):
               "- **4. Events, UI events**: undeclared for: %s." % (", ".join("`%s`" % a for a in undeclared) or "none"),
               ""]
     dual = [r.service.account for r in ordered(results) if r.facts.get("dual")]
-    lines += ["`schema gaps` names what the document had to take from the source tree because no schema carries it (the actions' comments, UI events, HTTP routes): the gaps the refactor closes.", "",
-              "## Services with two implementations (C++ and Rust)", "", (", ".join("`%s`" % a for a in dual) or "None found.") + ("" if not dual else ". Each document's header names both, with paths, and which one the build ships."), "",
+    lines += ["## Services with two implementations (C++ and Rust)", "", (", ".join("`%s`" % a for a in dual) or "None found.") + ("" if not dual else ". Each document's header names both, with paths, and which one the build ships."), "",
               "## Where source and declared schema disagree", "", "By action name, for each implementation and each interface declaration found (section 7 of each document). A twin that is not shipped, and an interface other code calls through, are listed where they differ: by name only, so an action declared under another name in source shows as two differences.", ""]
     disagree = [d for r in ordered(results) for d in r.facts.get("disagree") or []]
     lines += (["- %s" % d for d in disagree] or ["None found."]) + [""]
