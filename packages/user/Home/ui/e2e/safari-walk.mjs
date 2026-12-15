@@ -38,8 +38,9 @@
 //   3. going to the wallet, which a new account does not have yet: the App Store's page for it, in Home's dock,
 //      adds it as them (their first transaction), and the wallet opens with their balance (a read the network
 //      answers only to them).
-//      THE ACCOUNT'S KEYS RIDE ITS FIRST TRANSACTIONS: by the Send (4) the chain's directory has the account's key
-//      roots and its first-contact key, where it had neither when they arrived; and Home says nothing of keys not published. In
+//      THE ACCOUNT'S KEYS RIDE ITS FIRST TRANSACTION (the App Store's add; the Send of 4 where the wallet is one of a
+//      new account's apps and nothing is added): the chain's directory then has the account's key roots and its
+//      first-contact key, where it had neither when they arrived; and Home says nothing of keys not published. In
 //      WebKit too (the vault's frame under Home makes them from the dock's grant).
 //   4. a Send from the wallet: one transaction, taken; the balance is one less.
 //   5. signing out ends in Home as nobody; signing in again ends in Home as the person (a passkey, where the vault
@@ -379,7 +380,25 @@ const walk = async (view) => {
         // (STEPS=sign-up: the first two only, for running the sign-up many times over.)
         if (process.env.STEPS === "sign-up") return;
         let had;
-        await step(`${A} goes to the wallet: the App Store's page, in Home, adds it AS THEM (a transaction of theirs), and the wallet opens with their own balance`, async () => {
+        /**
+         * THE ACCOUNT'S KEYS RIDE ITS FIRST TRANSACTION: once that one is taken the chain has the account's key roots
+         * (key-roots `set`) and its first-contact key (`publishAccount`), and had neither when they arrived. In
+         * WebKit too, where the vault's frame under Home makes them from the dock's grant. Which transaction is the
+         * first depends on the network: the App Store's add where the wallet is not one of a new account's apps,
+         * the wallet's Send where it is. (WHAT THIS DOES NOT READ: a transaction's own list of actions. The chain
+         * serves no block's body, and the host's pushes are a shared worker's, which the walk does not see. That
+         * they are appended to the person's transaction, and never sent as one of their own, is held by
+         * Supervisor's publications tests.)
+         */
+        let firstTaken = false;
+        const keysRode = async (which) => {
+            const after = await published();
+            const why = await page.evaluate(() => document.getElementById("unpublished")?.dataset.why ?? "").catch(() => "");
+            check(after.roots === "roots" && after.account === "first-contact", `after ${A}'s first transaction (${which}) the chain's directory of keys says ${JSON.stringify(after)}${why ? `; Home was told "${why}"` : ""}`);
+            firstTaken = true;
+            return `their first transaction (${which}) published the account's key roots and its first-contact key`;
+        };
+        await step(`${A} goes to the wallet: it opens with their own balance (where it is not one of their apps yet, the App Store's page, in Home, adds it AS THEM)`, async () => {
             await page.goto(`${HOME}/@tokens/`);
             // The wallet is not one of a new account's apps: Home shows the App Store's page for it, and its button
             // adds it. That is the App Store, an app in the dock, sending a transaction as the person.
@@ -396,11 +415,13 @@ const walk = async (view) => {
             const before = await published();
             check(before.roots === "no-roots" && before.account !== "first-contact", `before its first transaction the chain already has keys of ${A}: ${JSON.stringify(before)}`);
             const end = Date.now() + 60000;
+            let added = false;
             for (;;) {
                 const store = page.frames().find((f) => f.parentFrame() === page.mainFrame() && f.url().startsWith(originOf("appstore")));
                 const add = store?.locator('[data-testid="add-app"]');
                 if (add && (await add.isVisible().catch(() => false))) {
                     await press(add);
+                    added = true;
                     break;
                 }
                 if (page.frames().some((f) => f.url().startsWith(originOf("tokens")))) break;
@@ -411,10 +432,8 @@ const walk = async (view) => {
             const { row } = await wallet(A);
             had = await amountOf(row);
             check(Number.isFinite(had) && had >= 1, `the balance reads ${had}: the invitation's gift is not there`);
-            // (What the chain has of the account's keys after that transaction, which the App Store's page sent: said,
-            // and not held to. The host adds them to a transaction of the person's that it may end with them.)
-            const after = await published();
-            return `${had}; Home went on to the wallet by itself; the chain's directory of keys says ${JSON.stringify(after)}`;
+            if (!added) return `${had}; the wallet is one of a new account's apps on this network: nothing was added, and no transaction was made`;
+            return `${had}; the App Store's page added it and Home went on to the wallet by itself; ${await keysRode("the App Store's add")}`;
         });
 
         const send = async (memo) => {
@@ -440,19 +459,10 @@ const walk = async (view) => {
         await step(`${A} sends 1 from the wallet: a transaction the network took, and the balance is one less`, async () => {
             check(to, "nobody to send to: the arrival did not name who invited, and SEND_TO is not set");
             const sent = await send(`safari walk ${rand()}`);
-            // THE ACCOUNT'S KEYS RODE A TRANSACTION OF THEIRS, this one at the latest: the chain has the account's key
-            // roots (key-roots `set`) and its first-contact key (`publishAccount`), and had neither when they arrived.
-            // In WebKit too, where the vault's frame under Home makes them from the dock's grant. (WHAT THIS DOES NOT
-            // READ: a transaction's own list of actions. The chain serves no block's body, and the host's pushes are
-            // a shared worker's, which the walk does not see. That they are appended to the person's transaction,
-            // and never sent as one of their own, is held by Supervisor's publications tests.)
-            const after = await published();
-            const why = await page.evaluate(() => document.getElementById("unpublished")?.dataset.why ?? "").catch(() => "");
-            check(after.roots === "roots" && after.account === "first-contact", `after ${A}'s transactions the chain's directory of keys says ${JSON.stringify(after)}${why ? `; Home was told "${why}"` : ""}`);
-            return `to @${to}: ${sent}; the chain has the account's key roots and its first-contact key`;
+            return `to @${to}: ${sent}${firstTaken ? "" : `; ${await keysRode("the wallet's Send")}`}`;
         });
 
-        // THE ACCOUNT'S KEYS RODE ITS FIRST TRANSACTION (above), SO HOME SAYS NOTHING OF KEYS THAT WERE NOT PUBLISHED.
+        // THE ACCOUNT'S KEYS RODE ITS FIRST TRANSACTION (`keysRode`), SO HOME SAYS NOTHING OF KEYS THAT WERE NOT PUBLISHED.
         await step(`after those transactions Home says nothing of keys that were not published`, async () => {
             const now = await page.evaluate(() => { const line = document.getElementById("unpublished"); return { shown: !!line && !line.hidden && line.getBoundingClientRect().height > 0, why: line?.dataset.why ?? "", words: line?.innerText ?? "" }; });
             check(!now.shown, `Home says the keys were not published (${now.why}): "${now.words}"`);
