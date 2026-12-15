@@ -305,6 +305,8 @@ const texts = (page, selector) => page.locator(selector).allInnerTexts();
     await page.waitForSelector(".card");
     const card = await page.evaluate(() => { const b = document.querySelector(".card").getBoundingClientRect(); return { left: Math.round(b.left), right: Math.round(b.right), top: Math.round(b.top), bottom: Math.round(b.bottom) }; });
     check("the channel's details are wholly on the screen, with a Close a finger can press", card.left >= 0 && card.right <= 390 && card.top >= 0 && card.bottom <= 844 && (await smallOnes('.card button[aria-label="Close"]')).length === 0, [card, await smallOnes('.card button[aria-label="Close"]')]);
+    await page.waitForFunction(() => !["", "…"].includes(document.querySelector(".card .history .says").textContent));
+    check("the details say only what there is to say: no \"null\", no \"undefined\"", !/\b(null|undefined|NaN)\b/.test(await page.innerText(".card")), await page.innerText(".card"));
     await shot(page, "03-narrow-details");
     await page.tap('.card button[aria-label="Close"]');
     await page.waitForSelector(".card", { state: "detached" });

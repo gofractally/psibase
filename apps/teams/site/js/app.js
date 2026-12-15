@@ -456,7 +456,8 @@
     // Making it shorter removes messages for good, so that is asked once more before it is done.
     const historyOf = (c, close) => {
         const box = h("section", { class: "history" }, h("h3", {}, "History"), h("p", { class: "says" }, "…"));
-        const show = (...children) => box.replaceChildren(h("h3", {}, "History"), ...children);
+        // (What is not there is left out: `replaceChildren` would write the word "null" for it.)
+        const show = (...children) => box.replaceChildren(h("h3", {}, "History"), ...children.filter(Boolean));
         const done = async (promise) => {
             try {
                 const sentence = await promise;
