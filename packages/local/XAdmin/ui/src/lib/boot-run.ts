@@ -117,14 +117,19 @@ export interface BootView {
          * pass), nor where no answer came.
          */
         cannotFinish?: true;
+        /** With `cannotFinish`: it was sent again after that, and refused again ([`CANNOT_FINISH_AGAIN`]). */
+        again?: true;
     };
 }
 
 /** The label of the boot's own last step (rust/psibase/src/boot.rs, the opening's group). */
 export const OPENING_LABEL = "Opening the network";
 /** What the page says of a chain whose boot the chain itself refused to finish. */
-export const CANNOT_FINISH =
-    "This network cannot be finished. The chain refused the last part of its set-up, a part can only be sent again exactly as it was, and it would be refused again: nothing can be changed or left out now. Start over: stop this node, start it again with an empty data folder, and create the network again. What was refused is written above; put that right first. Nothing of value is lost: this network has no accounts or balances of anybody's yet.";
+const cannotFinish = (again: string) =>
+    `This network cannot be finished. The chain refused the last part of its set-up, a part can only be sent again exactly as it was${again}: nothing can be changed or left out now. Start over: stop this node, start it again with an empty data folder, and create the network again. What was refused is written above; put that right first. Nothing of value is lost: this network has no accounts or balances of anybody's yet.`;
+export const CANNOT_FINISH = cannotFinish(", and it would be refused again");
+/** The same, where it WAS sent again and the chain refused it again. */
+export const CANNOT_FINISH_AGAIN = cannotFinish(". It was sent again and refused again");
 
 export const FIRST_LABEL = "Initializing chain";
 /** What is said of a push that got no answer at all. */
@@ -270,8 +275,9 @@ export const bootRun = (
         const failed = labels.slice(done, Math.max(started, done + 1));
         phase = "failed";
         failedBefore = words;
+        const before = refusedForGood;
         refusedForGood = refused && failed.includes(OPENING_LABEL);
-        failure = { step: failed.join(", "), words, lines, controls: ["try-again"], ...(refusedForGood ? { cannotFinish: true as const } : {}) };
+        failure = { step: failed.join(", "), words, lines, controls: ["try-again"], ...(refusedForGood ? { cannotFinish: true as const, ...(before ? { again: true as const } : {}) } : {}) };
         show();
     };
 

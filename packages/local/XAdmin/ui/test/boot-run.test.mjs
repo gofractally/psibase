@@ -217,7 +217,7 @@ test("a node that has not yet taken the producer's name refuses the first block:
 // that the way on is to start over; the same said of a step that only got no answer, of one the node itself
 // refused (another try may pass), or of a package's step, sending somebody to throw away a chain for nothing.
 test("the chain refuses the boot's last step, the opening: the view says this boot cannot finish, and the page's words say to start over", async () => {
-    const { CANNOT_FINISH, OPENING_LABEL } = await import("../src/lib/boot-run.ts");
+    const { CANNOT_FINISH, CANNOT_FINISH_AGAIN, OPENING_LABEL } = await import("../src/lib/boot-run.ts");
     const opening = (answers) => {
         const views = [];
         const asked = [];
@@ -248,9 +248,15 @@ test("the chain refuses the boot's last step, the opening: the view says this bo
     assert.match(CANNOT_FINISH, /^This network cannot be finished\./);
     assert.match(CANNOT_FINISH, /Start over: stop this node, start it again with an empty data folder, and create the network again\./);
     // (Sent again all the same: the same bytes, the same refusal, the same view.)
+    assert.equal(view.failure.again, undefined, "said to have been sent again before it was");
     await w.run.tryAgain();
     assert.deepEqual(w.asked.slice(-2), [5, 5]);
     assert.equal(w.views.at(-1).failure.cannotFinish, true);
+    // SENT AGAIN AND REFUSED AGAIN: the note says that it was, not that it would be.
+    assert.equal(w.views.at(-1).failure.again, true);
+    assert.match(CANNOT_FINISH, /and it would be refused again: nothing can be changed/);
+    assert.match(CANNOT_FINISH_AGAIN, /exactly as it was\. It was sent again and refused again: nothing can be changed/);
+    assert.equal(CANNOT_FINISH_AGAIN.replace(". It was sent again and refused again", ", and it would be refused again"), CANNOT_FINISH);
     // The same, where the transaction ran and its trace says a service aborted it (cause 0), as a node answers a
     // boot's transaction; and not where the trace says the node stopped it (its cause code).
     const ran = (cause) => () => new Response(JSON.stringify({ outcome: "failed", error: "account already exists", trace: { actionTraces: [], error: "account already exists", cause } }), { status: 200 });
