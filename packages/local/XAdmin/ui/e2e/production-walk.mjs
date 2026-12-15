@@ -848,6 +848,13 @@ export const partOne = async (options = {}) => {
         const take = W.page.locator('[data-testid="boot-take-producer"]');
         await take.waitFor({ timeout: T });
         same((await take.locator('[data-testid="producer-take"]').innerText()).trim(), "Take the producer account with your passkey", "the button at the boot's end");
+        // AND THE ORDER, in plain words: what only this page can do is done before the hand-over.
+        // (The fault: an admin who hands the account over first, and finds sign-up closed and the pot empty with no button left.)
+        same(
+            (await take.locator('[data-testid="boot-take-order"]').innerText()).replace(/\s+/g, " ").trim(),
+            `First open sign-up, pay the sign-up account and pay the miner's pot under Setup, Sign-up: this page can do those only before the hand-over. Afterwards you send them from your Wallet as ${W.producer}.`,
+            "the order said at the boot's end",
+        );
         if (process.env.SHOTS) await W.page.screenshot({ path: `${process.env.SHOTS}/create-end-screen.png`, fullPage: true }).catch(() => undefined);
         await W.page.reload();
         await W.page.waitForSelector('[data-testid="boot-installed"]', { timeout: T });

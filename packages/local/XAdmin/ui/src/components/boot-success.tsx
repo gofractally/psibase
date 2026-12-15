@@ -56,13 +56,13 @@ export const BootSuccess = ({ installed = [] }: { installed?: string[] }) => {
                     {producer !== "" && standing === "held" && (
                         <div className="grid gap-1 text-center" data-testid="boot-take-producer">
                             <TakeProducerAccount producer={producer} />
-                            <p className="text-muted-foreground text-xs">
-                                {producer} owns this network&apos;s accounts
-                                and is held by this node for now. This
-                                shows your passkey&apos;s keys for it on the
-                                sign-in page and brings you back to hand
-                                it over. It can also be done later, under
-                                Setup, Sign-up.
+                            <p className="text-muted-foreground text-xs" data-testid="boot-take-order">
+                                First open sign-up, pay the sign-up
+                                account and pay the miner&apos;s pot
+                                under Setup, Sign-up: this page can do
+                                those only before the hand-over.
+                                Afterwards you send them from your
+                                Wallet as {producer}.
                             </p>
                         </div>
                     )}
