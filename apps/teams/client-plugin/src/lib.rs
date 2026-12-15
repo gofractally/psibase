@@ -7,17 +7,20 @@
 //!   own              the teams the person is in, each with its secret, and
 //!                    what they saved: a box to the person's own key in this
 //!                    app, which only their vault opens
-//!   t/<team>         what the person did in the team (channels made,
-//!                    people invited, messages, edits, reactions): sealed
-//!                    with the team's secret
-//!   d/<team>/<peer>  what the person wrote to one teammate: sealed with a
-//!                    secret of its own, which is boxed in the file for the
-//!                    teammate's key in this app and for the person's own
+//!   t/<team>/<n>     what the person did in the team (channels made,
+//!                    people invited, messages, edits, reactions), in parts
+//!                    0, 1, 2…: each sealed with the team's secret. Only
+//!                    the last part is ever stored again (`parts`), so a
+//!                    message costs the same however much was said before
+//!   d/<team>/<peer>/<n>  what the person wrote to one teammate, in parts
+//!                    the same way: sealed with a secret of its own, which
+//!                    is boxed in each part for the teammate's key in this
+//!                    app and for the person's own
 //!   f/<team>/<id>    a picture: sealed with the team's secret
 //!   i/<account>      invitations to that account: each a box only that
 //!                    account's vault opens (the team's id, name and secret)
 //!
-//! A member reads the other members' `t/<team>` (`app_read_of`). Nothing is
+//! A member reads the other members' `t/<team>/<n>` (`app_read_of`). Nothing is
 //! signed beyond the transaction that stores a file: a file is in its
 //! owner's files because its owner put it there.
 //!
@@ -26,6 +29,7 @@
 //! boxes (`host::app_decap`).
 
 pub mod fold;
+pub mod parts;
 
 pub use teams_client_api as api;
 
@@ -34,6 +38,7 @@ use fold::{Entry, Stored, StoredChannel, StoredDirect, StoredPicture};
 use ipfs_client_api::apps as files;
 use key_roots_client_api as keys;
 use psibase_client_plugin::{envelope, host, kind, Error, Notify, Remote, Result};
+use parts::Part;
 use psio::{PsszPack, PsszUnpack, ToPsszSchema};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -84,7 +89,7 @@ struct Boxed {
     sealed: Vec<u8>,
 }
 
-/// The file `d/<team>/<peer>`.
+/// A part of what a person wrote to one teammate: the file `d/<team>/<peer>/<n>`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
 struct DirectFile {
     v: u32,
@@ -95,15 +100,25 @@ struct DirectFile {
     body: Vec<u8>,
 }
 
+/// A part of a direct file, opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DirectPart {
+    for_peer: Boxed,
+    for_me: Boxed,
+    secret: [u8; 32],
+    entries: Vec<Entry>,
+}
+
 /// What is held of a team while the plugin runs: each member's file as it
 /// was last read.
 #[derive(Default)]
 struct Held {
+    /// Each member's parts, and all of them as one (`fold::whole`).
+    parts: BTreeMap<String, Vec<Part<Stored>>>,
     files: BTreeMap<String, Stored>,
-    /// (whose file, to whom) -> what it says.
+    /// (whose file, to whom) -> its parts, and what they say.
+    direct_parts: BTreeMap<(String, String), Vec<Part<DirectPart>>>,
     direct: BTreeMap<(String, String), Vec<Entry>>,
-    /// The secret of each of the person's own direct files.
-    direct_secret: BTreeMap<String, [u8; 32]>,
     unread_from: Vec<String>,
     read: bool,
 }
@@ -228,11 +243,12 @@ pub fn open_with(secret: &[u8; 32], context: &str, sealed: &[u8]) -> Option<Vec<
     let salt: [u8; 32] = sealed[..32].try_into().ok()?;
     psibase_app_keys::box_open(&one_time(secret, &salt), context.as_bytes(), &sealed[32..]).ok()
 }
-fn file_context(team: &str, account: &str) -> String {
-    format!("teams/1/file/{team}/{account}")
+// (A part is sealed for its place AND its number: a full part stored again under another number does not open.)
+fn file_context(team: &str, account: &str, part: usize) -> String {
+    format!("teams/1/file/{team}/{account}/{part}")
 }
-fn direct_context(team: &str, from: &str, to: &str) -> String {
-    format!("teams/1/direct/{team}/{from}/{to}")
+fn direct_context(team: &str, from: &str, to: &str, part: usize) -> String {
+    format!("teams/1/direct/{team}/{from}/{to}/{part}")
 }
 fn picture_context(team: &str, account: &str, file: &str) -> String {
     format!("teams/1/picture/{team}/{account}/{file}")
@@ -282,12 +298,36 @@ async fn joined(team: &str) -> Result<Joined> {
 
 // ---- reading a team ----
 
-async fn read_file(team: &Joined, account: &str) -> Result<Option<Stored>> {
-    let path = format!("t/{}", team.id);
-    let sealed = if account == host::user() { files().app_read(path).await? } else { files().app_read_of(account.to_string(), path).await? };
-    let Some(sealed) = sealed else { return Ok(None) };
-    // A file that does not open under the team's secret is not a member's word.
-    Ok(open_with(&secret_of(team)?, &file_context(&team.id, account), &sealed).and_then(|plain| psio::from_pssz::<Stored>(&plain).ok()))
+/// The parts of `account`'s file of the team, where they are kept.
+struct TeamFile<'a> {
+    team: &'a Joined,
+    account: &'a str,
+}
+impl parts::Store for TeamFile<'_> {
+    type What = Stored;
+    async fn get(&self, n: usize) -> Result<Option<(Stored, usize)>> {
+        let path = format!("t/{}/{n}", self.team.id);
+        let sealed = if self.account == host::user() { files().app_read(path).await? } else { files().app_read_of(self.account.to_string(), path).await? };
+        let Some(sealed) = sealed else { return Ok(None) };
+        // A part that does not open under the team's secret is not a member's word: the file ends before it.
+        let plain = open_with(&secret_of(self.team)?, &file_context(&self.team.id, self.account, n), &sealed);
+        Ok(plain.and_then(|plain| Some((psio::from_pssz::<Stored>(&plain).ok()?, plain.len()))))
+    }
+    async fn put(&self, n: usize, what: &Stored) -> Result<usize> {
+        let plain = psio::to_pssz(what);
+        let sealed = seal_with(&secret_of(self.team)?, &random()?, &file_context(&self.team.id, self.account, n), &plain)?;
+        files().app_write(format!("t/{}/{n}", self.team.id), sealed).await?;
+        Ok(plain.len())
+    }
+}
+
+/// `account`'s file of the team as it is now: the full parts already held are kept, the rest is read.
+async fn read_file(team: &Joined, account: &str) -> Result<Vec<Part<Stored>>> {
+    let held = with_held(&team.id, |held| held.parts.get(account).cloned().unwrap_or_default());
+    parts::read(&TeamFile { team, account }, &held).await
+}
+fn whole(parts: &[Part<Stored>]) -> Stored {
+    fold::whole(parts.iter().map(|part| &part.what))
 }
 
 /// Reads every member's file of the team. Members a file names are read
@@ -296,7 +336,7 @@ async fn read_team(team: &Joined) -> Result<bool> {
     let user = host::user();
     let mut known: BTreeSet<String> = team.members.iter().cloned().collect();
     known.insert(user.clone());
-    let mut read: BTreeMap<String, Stored> = BTreeMap::new();
+    let mut read: BTreeMap<String, Vec<Part<Stored>>> = BTreeMap::new();
     let mut failed = Vec::new();
     loop {
         let next: Vec<String> = known.iter().filter(|a| !read.contains_key(*a) && !failed.contains(*a)).take(api::MAX_MEMBERS).cloned().collect();
@@ -305,12 +345,9 @@ async fn read_team(team: &Joined) -> Result<bool> {
         }
         for account in next {
             match read_file(team, &account).await {
-                Ok(Some(file)) => {
-                    known.extend(file.members.iter().filter(|m| is_account(m)).cloned());
+                Ok(file) => {
+                    known.extend(file.iter().flat_map(|part| &part.what.members).filter(|m| is_account(m)).cloned());
                     read.insert(account, file);
-                }
-                Ok(None) => {
-                    read.insert(account, Stored::default());
                 }
                 Err(_) => failed.push(account),
             }
@@ -321,12 +358,13 @@ async fn read_team(team: &Joined) -> Result<bool> {
         let held = state.held.entry(team.id.clone()).or_default();
         // A member who could not be read keeps what was read before.
         for account in &failed {
-            if let Some(before) = held.files.get(account) {
+            if let Some(before) = held.parts.get(account) {
                 read.insert(account.clone(), before.clone());
             }
         }
-        let changed = held.files != read || !held.read;
-        held.files = read;
+        let changed = held.parts != read || !held.read;
+        held.files = read.iter().map(|(account, parts)| (account.clone(), whole(parts))).collect();
+        held.parts = read;
         held.unread_from = failed;
         held.read = true;
         changed
@@ -353,21 +391,24 @@ fn members_of(team: &Joined) -> Vec<String> {
     })
 }
 
-/// Changes the person's own file of the team and stores it: read again
+/// Adds to the person's own file of the team and stores the part it went
+/// in (`f` is given that part: the last one, or a new one). Read again
 /// first, so that what another device of theirs stored is not written over.
 async fn change(team: &Joined, f: impl FnOnce(&mut Stored) -> Result<()>) -> Result<()> {
     let user = host::user();
     room().await?;
-    let mut mine = read_file(team, &user).await?.unwrap_or_default();
-    f(&mut mine)?;
-    mine.v = 1;
-    let sealed = seal_with(&secret_of(team)?, &random()?, &file_context(&team.id, &user), &psio::to_pssz(&mine))?;
-    if sealed.len() > files::MAX_FILE {
-        return Err(Error::new("your messages in this team no longer fit in one file: older ones cannot be put away yet"));
-    }
-    files().app_write(format!("t/{}", team.id), sealed).await?;
+    let mine = read_file(team, &user).await?;
+    let mine = parts::write(&TeamFile { team, account: &user }, mine, Stored::default(), |part| {
+        f(part)?;
+        part.v = 1;
+        Ok(())
+    })
+    .await?;
     STATE.with(|s| {
-        s.borrow_mut().held.entry(team.id.clone()).or_default().files.insert(user.clone(), mine);
+        let mut state = s.borrow_mut();
+        let held = state.held.entry(team.id.clone()).or_default();
+        held.files.insert(user.clone(), whole(&mine));
+        held.parts.insert(user.clone(), mine);
     });
     emit().changed(team.id.clone());
     tell(members_of(team).into_iter().filter(|m| *m != user).collect());
@@ -415,22 +456,47 @@ async fn box_for_me(context: &[u8], plain: &[u8]) -> Result<Boxed> {
     Ok(Boxed { kind: keys::key_kind::PLAIN, key, sealed })
 }
 
-/// The file `from` keeps for `to`: what it says, if the signed-in person
-/// (one of the two) can open it.
-async fn read_direct(team: &Joined, from: &str, to: &str) -> Result<Option<(DirectFile, [u8; 32], Vec<Entry>)>> {
-    let user = host::user();
-    let path = format!("d/{}/{}", team.id, to);
-    let bytes = if from == user { files().app_read(path).await? } else { files().app_read_of(from.to_string(), path).await? };
-    let Some(bytes) = bytes else { return Ok(None) };
-    // A file that is there and does not open is said, never passed over: the person would otherwise
-    // see a conversation with lines missing and no word of it.
-    let whose = if from == user { format!("your messages to {to}") } else { format!("{from}'s messages to you") };
-    let unreadable = |why: &str| Error::new(format!("{whose} could not be opened ({why})"));
-    let file = psio::from_pssz::<DirectFile>(&bytes).map_err(|_| unreadable("the file is not in a form this version reads"))?;
-    let secret = unbox(if from == user { &file.for_me } else { &file.for_peer }, DIRECT_CONTEXT).await?;
-    let secret = secret.and_then(|s| <[u8; 32]>::try_from(&s[..]).ok()).ok_or_else(|| unreadable("your key does not open it"))?;
-    let entries = open_with(&secret, &direct_context(&team.id, from, to), &file.body).and_then(|p| psio::from_pssz::<StoredDirect>(&p).ok()).ok_or_else(|| unreadable("it was changed after it was locked"))?;
-    Ok(Some((file, secret, entries.entries)))
+/// The parts of the file `from` keeps for `to`, where they are kept. The signed-in person is one of the two.
+struct DirectFileOf<'a> {
+    team: &'a Joined,
+    from: &'a str,
+    to: &'a str,
+}
+impl parts::Store for DirectFileOf<'_> {
+    type What = DirectPart;
+    async fn get(&self, n: usize) -> Result<Option<(DirectPart, usize)>> {
+        let (team, from, to) = (self.team, self.from, self.to);
+        let user = host::user();
+        let path = format!("d/{}/{to}/{n}", team.id);
+        let bytes = if from == user { files().app_read(path).await? } else { files().app_read_of(from.to_string(), path).await? };
+        let Some(bytes) = bytes else { return Ok(None) };
+        // A part that is there and does not open is said, never passed over: the person would otherwise
+        // see a conversation with lines missing and no word of it.
+        let whose = if from == user { format!("your messages to {to}") } else { format!("{from}'s messages to you") };
+        let unreadable = |why: &str| Error::new(format!("{whose} could not be opened ({why})"));
+        let file = psio::from_pssz::<DirectFile>(&bytes).map_err(|_| unreadable("the file is not in a form this version reads"))?;
+        let secret = unbox(if from == user { &file.for_me } else { &file.for_peer }, DIRECT_CONTEXT).await?;
+        let secret = secret.and_then(|s| <[u8; 32]>::try_from(&s[..]).ok()).ok_or_else(|| unreadable("your key does not open it"))?;
+        let plain = open_with(&secret, &direct_context(&team.id, from, to, n), &file.body);
+        let (stored, size) = plain.and_then(|p| Some((psio::from_pssz::<StoredDirect>(&p).ok()?, p.len()))).ok_or_else(|| unreadable("it was changed after it was locked"))?;
+        Ok(Some((DirectPart { for_peer: file.for_peer, for_me: file.for_me, secret, entries: stored.entries }, size)))
+    }
+    async fn put(&self, n: usize, what: &DirectPart) -> Result<usize> {
+        let plain = psio::to_pssz(&StoredDirect { v: 1, entries: what.entries.clone() });
+        let body = seal_with(&what.secret, &random()?, &direct_context(&self.team.id, self.from, self.to, n), &plain)?;
+        let file = psio::to_pssz(&DirectFile { v: 1, for_peer: what.for_peer.clone(), for_me: what.for_me.clone(), body });
+        files().app_write(format!("d/{}/{}/{n}", self.team.id, self.to), file).await?;
+        Ok(plain.len())
+    }
+}
+
+/// The file `from` keeps for `to` as it is now: the full parts already held are kept, the rest is read.
+async fn read_direct(team: &Joined, from: &str, to: &str) -> Result<Vec<Part<DirectPart>>> {
+    let held = with_held(&team.id, |held| held.direct_parts.get(&(from.to_string(), to.to_string())).cloned().unwrap_or_default());
+    parts::read(&DirectFileOf { team, from, to }, &held).await
+}
+fn said(parts: &[Part<DirectPart>]) -> Vec<Entry> {
+    parts.iter().flat_map(|part| part.what.entries.iter().cloned()).collect()
 }
 
 /// Reads both files of the conversation with `peer`. The answer: whether what is held of it changed.
@@ -442,13 +508,15 @@ async fn read_conversation_direct(team: &Joined, peer: &str) -> Result<bool> {
         let mut state = s.borrow_mut();
         let held = state.held.entry(team.id.clone()).or_default();
         let mut changed = false;
-        if let Some((_, secret, entries)) = mine {
-            held.direct_secret.insert(peer.to_string(), secret);
+        if !mine.is_empty() {
+            let entries = said(&mine);
             changed |= held.direct.insert((user.clone(), peer.to_string()), entries.clone()) != Some(entries);
+            held.direct_parts.insert((user.clone(), peer.to_string()), mine);
         }
         // (Held even when they have written nothing yet: it is how the conversation is known to be open.)
-        let entries = theirs.map(|(_, _, entries)| entries).unwrap_or_default();
+        let entries = said(&theirs);
         changed |= held.direct.insert((peer.to_string(), user.clone()), entries.clone()).is_some_and(|before| before != entries);
+        held.direct_parts.insert((peer.to_string(), user.clone()), theirs);
         changed
     }))
 }
@@ -472,25 +540,21 @@ fn opened_direct(team: &Joined) -> BTreeSet<String> {
 async fn change_direct(team: &Joined, peer: &str, f: impl FnOnce(&mut Vec<Entry>) -> Result<()>) -> Result<()> {
     let user = host::user();
     room().await?;
-    let (for_peer, for_me, secret, mut entries) = match read_direct(team, &user, peer).await? {
-        Some((file, secret, entries)) => (file.for_peer, file.for_me, secret, entries),
+    let mine = read_direct(team, &user, peer).await?;
+    // A new part carries the file's one secret in the same two boxes; the first part makes them.
+    let fresh = match mine.last() {
+        Some(last) => DirectPart { entries: Vec::new(), ..last.what.clone() },
         None => {
             let secret: [u8; 32] = random()?;
-            (box_for(peer, DIRECT_CONTEXT, &secret).await?, box_for_me(DIRECT_CONTEXT, &secret).await?, secret, Vec::new())
+            DirectPart { for_peer: box_for(peer, DIRECT_CONTEXT, &secret).await?, for_me: box_for_me(DIRECT_CONTEXT, &secret).await?, secret, entries: Vec::new() }
         }
     };
-    f(&mut entries)?;
-    let body = seal_with(&secret, &random()?, &direct_context(&team.id, &user, peer), &psio::to_pssz(&StoredDirect { v: 1, entries: entries.clone() }))?;
-    let file = psio::to_pssz(&DirectFile { v: 1, for_peer, for_me, body });
-    if file.len() > files::MAX_FILE {
-        return Err(Error::new("your messages to this person no longer fit in one file: older ones cannot be put away yet"));
-    }
-    files().app_write(format!("d/{}/{}", team.id, peer), file).await?;
+    let mine = parts::write(&DirectFileOf { team, from: &user, to: peer }, mine, fresh, |part| f(&mut part.entries)).await?;
     STATE.with(|s| {
         let mut state = s.borrow_mut();
         let held = state.held.entry(team.id.clone()).or_default();
-        held.direct_secret.insert(peer.to_string(), secret);
-        held.direct.insert((user, peer.to_string()), entries);
+        held.direct.insert((user.clone(), peer.to_string()), said(&mine));
+        held.direct_parts.insert((user, peer.to_string()), mine);
     });
     emit().changed(team.id.clone());
     tell(vec![peer.to_string()]);
@@ -903,14 +967,16 @@ mod tests {
     #[test]
     fn what_is_sealed_with_a_team_s_secret_opens_only_with_it_and_for_its_place() {
         let (secret, other) = ([7u8; 32], [8u8; 32]);
-        let sealed = seal_with(&secret, &[1u8; 32], &file_context("t", "alice"), b"hello").unwrap();
-        assert_eq!(open_with(&secret, &file_context("t", "alice"), &sealed).as_deref(), Some(&b"hello"[..]));
-        assert_eq!(open_with(&other, &file_context("t", "alice"), &sealed), None);
+        let sealed = seal_with(&secret, &[1u8; 32], &file_context("t", "alice", 0), b"hello").unwrap();
+        assert_eq!(open_with(&secret, &file_context("t", "alice", 0), &sealed).as_deref(), Some(&b"hello"[..]));
+        assert_eq!(open_with(&other, &file_context("t", "alice", 0), &sealed), None);
         // Another member's place: a file copied under another name is not that member's word.
-        assert_eq!(open_with(&secret, &file_context("t", "bob"), &sealed), None);
+        assert_eq!(open_with(&secret, &file_context("t", "bob", 0), &sealed), None);
+        // Another part's place: a part copied under another number is not that part.
+        assert_eq!(open_with(&secret, &file_context("t", "alice", 1), &sealed), None);
         let mut changed = sealed.clone();
         *changed.last_mut().unwrap() ^= 1;
-        assert_eq!(open_with(&secret, &file_context("t", "alice"), &changed), None);
+        assert_eq!(open_with(&secret, &file_context("t", "alice", 0), &changed), None);
         assert!(!sealed.windows(5).any(|w| w == b"hello"));
     }
 

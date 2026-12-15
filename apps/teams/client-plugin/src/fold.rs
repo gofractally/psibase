@@ -56,14 +56,25 @@ pub struct Entry {
     pub on: bool,
 }
 
-/// A member's file of a team: the channels they made, the accounts they
-/// invited, and what they said in the channels.
+/// A part of a member's file of a team: the channels they made, the
+/// accounts they invited, and what they said in the channels.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
 pub struct Stored {
     pub v: u32,
     pub channels: Vec<StoredChannel>,
     pub members: Vec<String>,
     pub entries: Vec<Entry>,
+}
+
+/// A member's file as one, from its parts in their order (`parts`).
+pub fn whole<'a>(parts: impl Iterator<Item = &'a Stored>) -> Stored {
+    let mut all = Stored { v: 1, ..Stored::default() };
+    for part in parts {
+        all.channels.extend(part.channels.iter().cloned());
+        all.members.extend(part.members.iter().cloned());
+        all.entries.extend(part.entries.iter().cloned());
+    }
+    all
 }
 
 /// What a member said to ONE teammate: sealed for the two of them.
