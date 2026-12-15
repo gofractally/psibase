@@ -1527,7 +1527,7 @@ fn an_invite_has_a_page_and_a_picture_at_its_address(chain: Chain) -> Result<(),
     let label = label["label"].as_str().unwrap().to_string();
     assert!(
         html.contains(
-            r#"<meta property="og:title" content="@dantheman invited you to psibase.io">"#
+            r#"<meta property="og:title" content="@dantheman1 invited you to psibase.io">"#
         ),
         "{html}"
     );
@@ -1933,14 +1933,14 @@ fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(
     assert_eq!(
         ask(
             &as_inviter,
-            "{ tie(peer: \"newcomer\", symbol: \"PSI\") { theyExtend canFlowToYou } }"
+            "{ tie(peer: \"newcomer1\", symbol: \"PSI\") { theyExtend canFlowToYou } }"
         )["tie"],
         json!({"theyExtend": "200", "canFlowToYou": "400"})
     );
 
     // (c) The inviter can record a favor of 400 flowing back; 401 is refused.
     let quote = |amount: &str, reference: &str| {
-        ask_as(&w.chain, &as_inviter, &[], &format!("{{ quote(payee: \"newcomer\", symbol: \"PSI\", amount: \"{amount}\", reference: \"{reference}\") {{ payee symbol amount fee total reference encodedRoute }} }}"))
+        ask_as(&w.chain, &as_inviter, &[], &format!("{{ quote(payee: \"newcomer1\", symbol: \"PSI\", amount: \"{amount}\", reference: \"{reference}\") {{ payee symbol amount fee total reference encodedRoute }} }}"))
     };
     let refused = quote("401", "one-too-many-1");
     assert_eq!(
