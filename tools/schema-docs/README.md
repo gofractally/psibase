@@ -3,10 +3,10 @@
     tools/schema-docs/schema-docs <build-dir> --out <dir> --extract-queries
 
 writes `<dir>/<account>.md` for every service of the build and `<dir>/INDEX.md`. It reads BUILT ARTEFACTS
-ONLY (the `.psi` packages of `<build-dir>/share/psibase/packages`, and what the build wrote beside them),
-never source text, and describes nothing by hand: where an artefact does not say something the document
-says "not declared", and every section that could not be generated is listed at the end of `INDEX.md`
-with the reason. Tracking: gofractally/psibase#2546. The generated documents are not committed.
+(the `.psi` packages of `<build-dir>/share/psibase/packages`, and what the build wrote beside them)
+for every TYPE, and the source tree only for what no schema carries (below), labelled with `path:line`.
+It describes nothing by hand; every section that could not be generated is listed at the end of
+`INDEX.md` with the reason. Tracking: gofractally/psibase#2546. The generated documents are not committed.
 
 Run it with Node 22 first on `PATH` (`python3 -I`, standard library only, for the tool itself).
 
@@ -25,6 +25,24 @@ Run it with Node 22 first on `PATH` (`python3 -I`, standard library only, for th
 
 "Packed size" is whether the value is of fixed size and its largest size as the declared type tells it:
 an upper estimate (the audit tool's), not a layout.
+
+## Where the schema is silent: the source tree
+
+The declared schema is the basis for TYPES. For what no schema carries, a document says what the source
+tree says (`--source TREE`, default the tree this tool is in; `--source ""` for none), quoted or shown as
+it stands and labelled with `path:line`. Nothing is interpreted or invented; where the source is not
+found or the build files do not say, the document says exactly that.
+
+| What | How it is read |
+|---|---|
+| Implementations and which is shipped (section 1) | Rust: a `#[psibase::service(name = "...")]`; C++: the header whose `service` constant is the account, with a `PSIBASE_DISPATCH` in a `.cpp` of its folder. A `dispatch = false` module, or a header with no dispatch, is listed as "interface only". Shipped: `cargo_psibase_package(PATH ...)` covers the Rust crate, or `psibase_package(... SERVICE <account> WASM <file>)` packs a file that is not a cargo output (C++). |
+| An action's comment (section 2) | the `///` lines above the `#[action] fn` (Rust) or above the method's declaration in the header (C++), of the shipped implementation, matched by the action's name. |
+| HTTP routes and a query root served from source (section 3) | by pattern in the implementation's files: a path written as text on a line with `target`, `path` or a match arm, the methods named within four lines, the comment above it; and the lines that call `serveGraphQL` / `serve_graphql` / `serve_pql`. A route dispatched another way is not found, and the section says so. |
+| UI events (section 4) | `source-sites.json` beside this file: for each service that emits, the emit site, the events, their numbers, their audience and their packer, each a `path`, `line` and the `symbol` that line holds. The document shows the source block at each. A service with no emit call in its source "emits no UI events". |
+| Source against schema (section 7) | the action names each implementation declares, against the schema's. |
+
+`source-sites.json` is kept true by the tests: an entry whose line no longer holds its symbol fails, and
+so does a service that has an emit call in its source and no entry.
 
 ## The query schemas (`--extract-queries`)
 
