@@ -77,6 +77,7 @@ import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 // Nothing here touches the document: `post` sends to the supervisor's
 // frame, `tell` to a page's window, so that this is tested without a
 // browser.
+import { eventBlockOf, failureOf, SESSION_ENDED } from "./roles-core";
 
 export const REQUEST = "CLIENT_PLUGIN_REQUEST";
 export const MESSAGE = "CLIENT_PLUGIN_MESSAGE";
@@ -115,6 +116,8 @@ const APP = appNamePattern;
 export type PageId = number;
 
 /** The plugin of `app` needs the person's decision on its request `request`; `asker` is the page whose call waits. */
+/** How long the frame is waited for on a send in a role: a signature may be asked of the person in between. */
+const ROLES_WAIT_MS = 120_000;
 export type Asked = { app: string; request: string; asker: PageId; askerApp: string; channel: string };
 
 export interface Carrier {
@@ -126,6 +129,19 @@ export interface Carrier {
     gone(page: PageId): void;
     /** The person closed the approval page for `asked` without deciding. */
     undecided(asked: Asked): void;
+    /**
+     * A SEND IN A ROLE WAS ANSWERED BY THE DOCK'S OWN WINDOW (main.ts, "sends in a role"): the call of the asking
+     * page that waits on this request is answered with THAT, in place of the supervisor's "undecided" refusal:
+     * `proposed` or `sent` as the call's result, or a refusal in the dock's words. Once, for the next refused reply
+     * on that page's channel; a reply that succeeds is never touched. (Until the supervisor knows roles itself.)
+     */
+    roleAnswer(asked: Asked, answer: { result: "proposed" | "sent" } | { refused: string }): void;
+    /**
+     * A SEND IN A ROLE, UNWOUND BY THE DOCK: `roles-wrap` (the `wrap` of the auth plugin of the account named, which
+     * the frame finds from the chain) and `roles-send` (what the bottom layer signs, sent as the person `as`).
+     * Resolves with the frame's answer; rejects with its words.
+     */
+    roles(action: "roles-wrap" | "roles-send" | "roles-use" | "roles-render", as: string, payload: object): Promise<unknown>;
     /** The network's name, as the supervisor says it (its own question of the network, on a channel of the dock's own); undefined: it has none, or could not say. */
     networkName(): Promise<string | undefined>;
     /** Asks the supervisor's frame who the dock is entered as on this device, now. The answer comes to `device`; none comes where the frame cannot say. */
@@ -136,7 +152,9 @@ export interface Carrier {
      */
     ask(app: string, method: string, args?: object): Promise<unknown>;
     /** `app`'s plugin said `event` on the dock's own channel to it (opened by the first `ask`): the dock asks again. */
-    on(app: string, event: string, handler: () => void): void;
+    on(app: string, event: string, handler: (block: number | undefined) => void): void;
+    /** The dock's channel to `app`'s plugin is opened, with nothing asked: so that what the plugin says (`on`) is heard. */
+    listen(app: string): void;
     /** The dock's account changed: what was asked for the last one is void, and its channels are closed. */
     forgetOwn(): void;
     /**
@@ -225,6 +243,14 @@ export const carrier = (deps: {
     tell(page: PageId, message: object): void;
     /** Who the dock is signed in as. */
     who(): string | null;
+    /**
+     * Who the PAGE of `app` is told is signed in, where that is not `who` (a role in use: an ordinary app the role
+     * account, never the person; an auth service of the stack as roles-core.ts `shownAccount` says). A promise: the
+     * page is answered when it is known.
+     */
+    shownTo?(app: string): string | null | Promise<string | null>;
+    /** Whether `account` is one a page is told in place of the person (an account of the role stack in use). */
+    onStack?(account: string): boolean;
     /** The supervisor asks for `asked.app`'s approval page to be put on top. */
     present(asked: Asked): void;
     /** That request is decided: its page comes down. */
@@ -278,6 +304,8 @@ export const carrier = (deps: {
                         : undefined;
         if (payload) deps.tell(page, { type: MESSAGE, channel: m.channel, payload });
     };
+    /** The dock's own answer to a send in a role, by the asking page's channel, until the refusal it stands for comes (`roleAnswer`). */
+    const roleAnswers = new Map<string, { result: "proposed" | "sent" } | { refused: string }>();
     const closeAll = (page: PageId) => {
         for (const [channel, of] of [...channels])
             if (of.page === page) {
@@ -296,7 +324,7 @@ export const carrier = (deps: {
     };
     /** The dock's own channels to apps' plugins: `dock/<app>` → what waits on it and who listens. */
     const asks = new Map<string, { app: string; waiting: Map<number, { resolve(value: unknown): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>; session: number | undefined }>();
-    const listeners = new Map<string, Map<string, Set<() => void>>>();
+    const listeners = new Map<string, Map<string, Set<(block: number | undefined) => void>>>();
     let askId = 0;
     const endAsks = (of: { waiting: Map<number, { reject(why: Error): void; timer: ReturnType<typeof setTimeout> }> }, why: string) => {
         for (const w of of.waiting.values()) {
@@ -311,7 +339,31 @@ export const carrier = (deps: {
     let sealId = 100;
     const ticketing = new Map<number, { resolve(given: { ticket: string; socket: string }): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>();
     const rowing = new Map<number, { resolve(rows: KeyRow[]): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>();
+    /**
+     * WHO A HOST OF AN APP'S CHANNEL RUNS FOR, from the account its state names. In a role the supervisor's frame
+     * tells an app's plugin the ROLE account (Supervisor host/acting.ts), and that is the account the dock itself told
+     * the page (`shownTo`): such a host runs for the person the dock is signed in as, and is not "another account".
+     */
+    const entered = (told: string | undefined): string | undefined => {
+        const person = deps.who();
+        return told !== undefined && person && told !== person && deps.onStack?.(told) ? person : told;
+    };
+    /** The dock's requests for a send in a role that wait for the frame's answer (`roles`). */
+    const roling = new Map<number, { resolve(value: unknown): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>();
     return {
+        roles(action, as, payload) {
+            return new Promise((resolve, reject) => {
+                own();
+                const id = ++sealId;
+                // (A person may be asked on a page before the answer comes: long.)
+                const timer = setTimeout(() => {
+                    roling.delete(id);
+                    reject(new Error("no answer"));
+                }, ROLES_WAIT_MS);
+                roling.set(id, { resolve, reject, timer });
+                deps.post({ type: REQUEST, channel: OWN, action, id, as, ...payload });
+            });
+        },
         keyRows(as, remove, press, marked) {
             return new Promise((resolve, reject) => {
                 own();
@@ -388,6 +440,13 @@ export const carrier = (deps: {
                 deps.post({ type: REQUEST, channel, action: "call", id, method, args: JSON.stringify(args ?? {}) });
             });
         },
+        listen(app) {
+            if (!APP.test(app) || app === DOCK || !deps.who() || !deps.asks(app)) return;
+            const channel = `dock/${app}`;
+            if (asks.has(channel)) return;
+            asks.set(channel, { app, waiting: new Map(), session: undefined });
+            deps.post({ type: REQUEST, channel, action: "open", view: app });
+        },
         on(app, event, handler) {
             let of = listeners.get(app);
             if (!of) listeners.set(app, (of = new Map()));
@@ -426,9 +485,16 @@ export const carrier = (deps: {
             if (deps.parted()) return notCarried(page, m), true;
             // The dock's own answers: who is signed in here, for every app.
             if ((m.action === "session" || m.action === "accounts") && typeof m.id === "number") {
-                const user = deps.who();
-                const payload = m.action === "session" ? { kind: "session", id: m.id, user, accounts: user ? [user] : [] } : { kind: "accounts", id: m.id, accounts: user ? [user] : [] };
-                deps.tell(page, { type: MESSAGE, channel: m.channel, payload });
+                // (WHO A PAGE IS TOLD the dock is signed in as: in a role, the role account and never the person. `shownTo`.)
+                const { action, id, channel } = m;
+                const answer = (user: string | null) => {
+                    const payload = action === "session" ? { kind: "session", id, user, accounts: user ? [user] : [] } : { kind: "accounts", id, accounts: user ? [user] : [] };
+                    deps.tell(page, { type: MESSAGE, channel, payload });
+                };
+                // (At once where it is known; a role stack not confirmed yet: when it is, and nothing until then.)
+                const said = deps.shownTo ? deps.shownTo(app) : deps.who();
+                if (said instanceof Promise) void said.then(answer);
+                else answer(said);
                 return true;
             }
             if (!CARRIED.has(m.action) && !(terminal && CARRIED_FOR_TERMINAL.has(m.action))) return true;
@@ -493,6 +559,17 @@ export const carrier = (deps: {
                     return;
                 }
                 const rowed = m.payload as { kind?: unknown; id?: unknown; ok?: unknown; rows?: unknown; message?: unknown };
+                const roled = m.payload as { kind?: unknown; id?: unknown; ok?: unknown; value?: unknown; message?: unknown };
+                if (roled.kind === "roles" && typeof roled.id === "number") {
+                    const waits = roling.get(roled.id);
+                    if (!waits) return;
+                    roling.delete(roled.id);
+                    clearTimeout(waits.timer);
+                    if (roled.ok === true) waits.resolve(roled.value);
+                    // (WITH ITS CODE where the frame said one: the dock acts on the code. roles-core.ts `isRefusal`)
+                    else waits.reject(failureOf(roled.message, (roled as { code?: unknown }).code, "not said"));
+                    return;
+                }
                 if (rowed.kind === "key-rows" && typeof rowed.id === "number") {
                     const waits = rowing.get(rowed.id);
                     if (!waits) return;
@@ -526,13 +603,13 @@ export const carrier = (deps: {
             }
             const mine = asks.get(m.channel);
             if (mine) {
-                const said = m.payload as { kind?: unknown; id?: unknown; ok?: unknown; json?: unknown; message?: unknown; name?: unknown; state?: { session?: unknown } };
-                const runsAs = userOfState(m.payload);
+                const said = m.payload as { kind?: unknown; id?: unknown; ok?: unknown; json?: unknown; message?: unknown; name?: unknown; block?: unknown; state?: { session?: unknown } };
+                const runsAs = entered(userOfState(m.payload));
                 if (runsAs !== undefined) {
                     deps.device(runsAs);
                     // (Another session of the host: what was asked of the last one is not answered any more.)
                     const session = typeof said.state?.session === "number" ? said.state.session : undefined;
-                    if (mine.session !== undefined && session !== undefined && session !== mine.session) endAsks(mine, "the session ended");
+                    if (mine.session !== undefined && session !== undefined && session !== mine.session) endAsks(mine, SESSION_ENDED);
                     if (session) mine.session = session;
                 } else if (said.kind === "reply" && typeof said.id === "number") {
                     const waits = mine.waiting.get(said.id);
@@ -545,7 +622,11 @@ export const carrier = (deps: {
                     } catch {
                         waits.reject(new Error("the answer could not be read"));
                     }
-                } else if (said.kind === "event" && typeof said.name === "string") listeners.get(mine.app)?.get(said.name)?.forEach((handler) => handler());
+                } else if (said.kind === "event" && typeof said.name === "string") {
+                    // (`block`: the block the host says the event is of; a handler that reads because of it reads at that block or after.)
+                    const block = eventBlockOf(said.block);
+                    listeners.get(mine.app)?.get(said.name)?.forEach((handler) => handler(block));
+                }
                 return;
             }
             const channel = channels.get(m.channel);
@@ -556,7 +637,7 @@ export const carrier = (deps: {
             // never held the account the node's session names: see the top of this file). The page is NOT told: it
             // never acts or draws as another account, or as a visitor with its own "Sign in", inside this account's
             // dock. The dock is told, and puts it right.
-            const runsAs = userOfState(m.payload);
+            const runsAs = entered(userOfState(m.payload));
             if (runsAs !== undefined) {
                 const shown = deps.who();
                 deps.device(runsAs);
@@ -578,9 +659,19 @@ export const carrier = (deps: {
                 if (!channel.terminal && typeof why === "string" && /^[a-z-]{0,48}$/.test(why)) deps.unpublished(why);
                 return;
             }
+            // (A send in a role the dock's window answered: the refusal that follows its `undecided` is said as that answer. `roleAnswer`.)
+            const role = kind === "reply" && (m.payload as { ok?: unknown }).ok !== true ? roleAnswers.get(m.channel) : undefined;
+            if (role) {
+                roleAnswers.delete(m.channel);
+                const id = (m.payload as { id?: unknown }).id;
+                return deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: "result" in role ? { kind: "reply", id, ok: true, json: JSON.stringify(role.result) } : { kind: "reply", id, ok: false, message: role.refused.slice(0, 200) } });
+            }
             if (BACK.has(kind) || (channel.terminal && BACK_TO_TERMINAL.has(kind))) deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: m.payload });
         },
         gone: closeAll,
+        roleAnswer(asked, answer) {
+            if (channels.has(asked.channel)) roleAnswers.set(asked.channel, answer);
+        },
         undecided(asked) {
             if (channels.has(asked.channel)) deps.post({ type: REQUEST, channel: asked.channel, action: "undecided", app: asked.app, request: asked.request });
         },

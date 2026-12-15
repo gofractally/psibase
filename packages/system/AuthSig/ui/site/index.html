@@ -1,0 +1,23 @@
+<!doctype html>
+<!--
+    The account page of an account that signs with a key (auth-sig): Sign-in & security, People, Waiting.
+    Plain modules over the network's shared library; nothing is built. main.js says what is real and what is sample.
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+        <meta name="referrer" content="no-referrer" />
+        <meta name="color-scheme" content="dark light" />
+        <title>Account</title>
+        <link rel="stylesheet" href="/base.css" />
+        <link rel="stylesheet" href="/shared.css" />
+        <link rel="stylesheet" href="/page.css" />
+        <script src="/common/preferences.js"></script>
+        <link rel="modulepreload" href="/common/common-lib.js" />
+    </head>
+    <body data-width="wide">
+        <div class="frame"><div class="acct-page tabbed" id="page"><p class="dim" id="starting">Starting…</p></div></div>
+        <script type="module" src="/main.js"></script>
+    </body>
+</html>

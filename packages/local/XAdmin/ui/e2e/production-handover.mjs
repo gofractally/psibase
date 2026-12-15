@@ -185,9 +185,8 @@ const atBootEnd = async (W) => {
     await W.context.addInitScript(watch);
     await page.evaluate(watch);
     // EVERY NAVIGATION ON THE WAY, FOR COUNTING (nothing fails on it): the tab's own, each as a whole document
-    // loaded or as a change within the document it has (the browser's own word for which: its debugging
-    // protocol's `frameNavigated` against `navigatedWithinDocument`), its `load`, and the frames inside it that
-    // load a document.
+    // loaded or as a change within the document it has, its `load`, and the frames inside it that load a
+    // document.
     const events = [];
     const place = (url) => {
         try {
@@ -198,16 +197,23 @@ const atBootEnd = async (W) => {
             return String(url).slice(0, 60);
         }
     };
-    const watch1 = await W.context.newCDPSession(page);
-    await watch1.send("Page.enable");
-    watch1.on("Page.frameNavigated", (e) => !e.frame.parentId && events.push({ when: Date.now(), what: "document", at: place(e.frame.url + (e.frame.urlFragment ?? "")) }));
-    watch1.on("Page.navigatedWithinDocument", (e) => events.push({ when: Date.now(), what: "within", frame: e.frameId, at: place(e.url) }));
-    watch1.on("Page.loadEventFired", () => events.push({ when: Date.now(), what: "load" }));
-    const mainFrameId = (await watch1.send("Page.getFrameTree")).frameTree.frame.id;
-    page.on("framenavigated", (f) => f !== page.mainFrame() && f.url() !== "about:blank" && events.push({ when: Date.now(), what: "frame", at: place(f.url()), in: place(page.url()) }));
+    // (By the walk's own listeners, which every engine has: a whole document is a navigation of the tab that a
+    // document was answered for since its last one; any other navigation of the tab is a change within the
+    // document it has.)
+    let answered = false;
+    page.on("response", (r) => {
+        const asked = r.request();
+        if (asked.isNavigationRequest() && asked.frame() === page.mainFrame() && (r.status() < 300 || r.status() >= 400)) answered = true;
+    });
+    page.on("framenavigated", (f) => {
+        if (f !== page.mainFrame()) return void (f.url() !== "about:blank" && events.push({ when: Date.now(), what: "frame", at: place(f.url()), in: place(page.url()) }));
+        events.push({ when: Date.now(), what: answered ? "document" : "within", at: place(f.url()) });
+        answered = false;
+    });
+    page.on("load", () => events.push({ when: Date.now(), what: "load" }));
     const touched = { ...W.touched };
     const out = await tools.unprompted(async () => new URL(page.url()).host === `home.${root}` && (await page.evaluate(() => window.__home?.account).catch(() => undefined)) === W.producer);
-    atEnd = { out, navigations, touched, after: { ...W.touched }, stored, events: events.filter((e) => e.what !== "within" || e.frame === mainFrameId), ended: Date.now() };
+    atEnd = { out, navigations, touched, after: { ...W.touched }, stored, events: [...events], ended: Date.now() };
 };
 const handOff = await one.partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: "prod", openSignup: true, ...(BRANCHES ? {} : { atBootEnd }) });
 process.on("exit", () => {

@@ -1293,7 +1293,8 @@ export const partOne = async (options = {}) => {
     await step("the store of the new chain lists the apps whose packages carry a listing, each by the name the dock gives it", async () => {
         // The accounts of this set's packages that carry a listing and have a site in Files. (Not `profiles`:
         // its pages are kept in `sites`, and the store lists only an app with a site in Files.)
-        const carried = ["appstore", "cli", "contacts", "favor", "invite", "ipfs", "mining", "symbol", "tokens", "vserver", ...(set === "dev" ? ["exchange"] : [])].sort();
+        // (`auth-multi`: MultiAuth lists itself as "Shared accounts"; the Development set has Union Vote too.)
+        const carried = ["appstore", "auth-multi", "cli", "contacts", "favor", "invite", "ipfs", "mining", "symbol", "tokens", "vserver", ...(set === "dev" ? ["exchange", "union-vote"] : [])].sort();
         const listed = async () => {
             const reply = await ask(`appstore.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql", Accept: "application/json" }, body: "query { apps(first: 48) { edges { node { account name } } } }" });
             expect(reply.status === 200, `the store's own host answered a visitor ${reply.status}: ${reply.text.slice(0, 200)}`);
@@ -1318,7 +1319,8 @@ export const partOne = async (options = {}) => {
         expect(file, `this step needs the dock's list of names, the tree's rust/psibase_client_plugin/apps.txt: it is neither beside this walk as apps.txt (${path.join(here, "apps.txt")}; a walk that is run from a copy has it copied beside it) nor at its place in the walk's tree`);
         const dock = new Map(fs.readFileSync(file, "utf8").split("\n").filter((line) => line.trim() && !line.startsWith("#")).map((line) => line.split("|").map((part) => part.trim())).map(([account, name]) => [account, name]));
         const named = apps.filter((app) => dock.has(app.account));
-        same(apps.filter((app) => !dock.has(app.account)).map((app) => app.account), ["appstore"], "the listed apps the dock's list does not name");
+        // (Shared accounts and Union Vote are not in the dock's list either: each is called what its own listing says.)
+        same(apps.filter((app) => !dock.has(app.account)).map((app) => app.account).sort(), ["appstore", "auth-multi", ...(set === "dev" ? ["union-vote"] : [])], "the listed apps the dock's list does not name");
         same(Object.fromEntries(named.map((app) => [app.account, app.name])), Object.fromEntries(named.map((app) => [app.account, dock.get(app.account)])), "the names the store lists the apps under, against the dock's");
         for (const app of apps) expect(app.name.trim() !== "", `${app.account} is listed with no name`);
         console.log(`     listed: ${apps.map((app) => `${app.account} "${app.name}"`).join(", ")}`);

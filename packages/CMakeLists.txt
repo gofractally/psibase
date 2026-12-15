@@ -76,6 +76,11 @@ if(DEFINED IS_WASM)
     add_sys_cargo_psibase_test(StagedTx)
     add_sys_cargo_psibase_test(VirtualServer)
     add_sys_cargo_psibase_test(WsAuth)
+    # Shared accounts (gofractally/psibase#2536): the basic auth service
+    # (members with levels, proposals, the unsigned send, the definer's
+    # door, its queries) and the registry of roles.
+    add_sys_cargo_psibase_test(MultiAuth)
+    add_sys_cargo_psibase_test(Roles)
 
     add_usr_cargo_psibase_test(Branding)
     add_usr_cargo_psibase_test(BrotliSvc)

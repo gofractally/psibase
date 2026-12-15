@@ -1,0 +1,14 @@
+package union-vote:plugin;
+
+world impl {
+    include host:client/imports;
+    include host:http/imports;
+    include transact:plugin/imports;
+    include accounts:query/imports;
+    // The five functions every auth service's plugin exports (roles-hook-auth).
+    include supervisor:roles/hook-auth;
+    // The host's calls: `push-pre-approved` carries out a motion that passed.
+    include supervisor:roles/imports;
+
+    export api;
+}

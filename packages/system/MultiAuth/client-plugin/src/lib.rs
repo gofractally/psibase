@@ -1,0 +1,1009 @@
+//! `auth-multi`'s client plugin (gofractally/psibase#2536): see the
+//! interface (`auth-multi-client-api`).
+//!
+//! It reads the service's own query service (`auth-multi+1`), sends the
+//! service's own actions as the signed-in person, and answers the host
+//! when a send unwinds through a shared account (`wrap`): the send
+//! becomes a proposal that the next account toward the person makes.
+//!
+//! THE ONE PLACE OF QUERY TEXT AND ANSWER PARSING is the block below
+//! (`*_FIELDS`, `read_*`). The text is GraphQL; the service answers pql,
+//! and the plugin's host compiles the text (no compiler is linked here).
+
+pub use auth_multi_client_api as api;
+
+use api::{
+    Act, ApiHandler, Approval, Closed, Member, Method, Outcome, Proposal, Record, Rejection,
+    Rendered, Shared, Step, Working, WrapAsk, Wrapped,
+};
+use psibase::{AccountNumber, Action, Claim, MethodNumber};
+use psibase_client_plugin::{envelope, host, kind, Error, Result};
+use serde_json::Value;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+struct AuthMulti;
+
+// ------------------------------------------------- query text and parsing
+
+pub const RECORD_FIELDS: &str = "account status members { account keyService key level label } membersHidden definedBy approvalsNeeded approvers public controlNeeded lifetime changes changed yourLevel";
+pub const PROPOSAL_FIELDS: &str = "id account onBehalfOf pointsAt proposer reason proposed expires expired control approved { member when } rejected { member when reason } canStillApprove approvalsNeeded approvals complete steps { account have needed proposal } sentAs actions { sender service method rawData }";
+pub const CLOSED_FIELDS: &str = "id account outcome by when proposer reason closeReason proposed control approved { member when } rejected { member when reason } methods { service method }";
+
+/// An account name, checked before it is put into a query or an action.
+pub fn account(name: &str) -> Result<AccountNumber> {
+    AccountNumber::from_exact(name)
+        .ok()
+        .filter(|number| number.value != 0)
+        .ok_or_else(|| Error::new(format!("{name:?} is not an account name")))
+}
+
+fn quoted(name: &str) -> Result<String> {
+    account(name)?;
+    Ok(format!("\"{name}\""))
+}
+
+fn bad(what: &str) -> Error {
+    Error::new(format!("the shared-account service's answer: {what}"))
+}
+
+/// The `data` of an answer; a refusal is the service's sentence.
+pub fn data(answer: &str) -> Result<Value> {
+    let mut value: Value = serde_json::from_str(answer).map_err(|_| bad("not an answer"))?;
+    if let Some(error) = value["errors"].get(0) {
+        return Err(Error::new(
+            error["message"]
+                .as_str()
+                .unwrap_or("the shared-account service refused")
+                .to_string(),
+        ));
+    }
+    if !value["data"].is_object() {
+        return Err(bad("no data"));
+    }
+    Ok(value["data"].take())
+}
+
+fn text(value: &Value, name: &str) -> String {
+    value[name].as_str().unwrap_or_default().to_string()
+}
+
+fn number(value: &Value, name: &str) -> u64 {
+    let v = &value[name];
+    v.as_u64()
+        .or_else(|| v.as_str().and_then(|text| text.parse().ok()))
+        .unwrap_or(0)
+}
+
+fn flag(value: &Value, name: &str) -> bool {
+    value[name].as_bool().unwrap_or(false)
+}
+
+fn list<'a>(value: &'a Value, name: &str) -> impl Iterator<Item = &'a Value> {
+    value[name].as_array().into_iter().flatten()
+}
+
+fn names(value: &Value, name: &str) -> Vec<String> {
+    list(value, name)
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect()
+}
+
+/// Packed bytes as the service writes them in an answer: hex text.
+pub fn unhex(text: &str) -> Result<Vec<u8>> {
+    if text.len() % 2 != 0 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(bad("bytes that are not hex"));
+    }
+    Ok((0..text.len() / 2)
+        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+        .collect())
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn read_record(value: &Value) -> Result<Record> {
+    let mut members = Vec::new();
+    for m in list(value, "members") {
+        members.push(Member {
+            account: text(m, "account"),
+            key_service: text(m, "keyService"),
+            key: unhex(m["key"].as_str().unwrap_or_default())?,
+            level: text(m, "level"),
+            label: text(m, "label"),
+        });
+    }
+    Ok(Record {
+        account: text(value, "account"),
+        status: text(value, "status"),
+        members,
+        members_hidden: flag(value, "membersHidden"),
+        defined_by: text(value, "definedBy"),
+        approvals_needed: number(value, "approvalsNeeded") as u32,
+        approvers: number(value, "approvers") as u32,
+        public: flag(value, "public"),
+        control_needed: number(value, "controlNeeded") as u32,
+        lifetime: number(value, "lifetime") as u32,
+        changes: number(value, "changes") as u32,
+        changed: text(value, "changed"),
+        your_level: text(value, "yourLevel"),
+    })
+}
+
+fn read_approvals(value: &Value) -> Vec<Approval> {
+    list(value, "approved")
+        .map(|a| Approval {
+            member: text(a, "member"),
+            when: text(a, "when"),
+        })
+        .collect()
+}
+
+fn read_rejections(value: &Value) -> Vec<Rejection> {
+    list(value, "rejected")
+        .map(|r| Rejection {
+            member: text(r, "member"),
+            when: text(r, "when"),
+            reason: text(r, "reason"),
+        })
+        .collect()
+}
+
+pub fn read_proposal(value: &Value) -> Result<Proposal> {
+    let mut actions = Vec::new();
+    for a in list(value, "actions") {
+        actions.push(Act {
+            sender: text(a, "sender"),
+            service: text(a, "service"),
+            method: text(a, "method"),
+            data: unhex(a["rawData"].as_str().unwrap_or_default())?,
+        });
+    }
+    let id = number(value, "id");
+    if id == 0 || text(value, "account").is_empty() {
+        return Err(bad("a proposal with no number or no account"));
+    }
+    Ok(Proposal {
+        id,
+        account: text(value, "account"),
+        on_behalf_of: names(value, "onBehalfOf"),
+        points_at: number(value, "pointsAt"),
+        proposer: text(value, "proposer"),
+        reason: text(value, "reason"),
+        proposed: text(value, "proposed"),
+        expires: text(value, "expires"),
+        expired: flag(value, "expired"),
+        control: flag(value, "control"),
+        approved: read_approvals(value),
+        rejected: read_rejections(value),
+        can_still_approve: names(value, "canStillApprove"),
+        approvals_needed: number(value, "approvalsNeeded") as u32,
+        approvals: number(value, "approvals") as u32,
+        complete: flag(value, "complete"),
+        steps: list(value, "steps")
+            .map(|s| Step {
+                account: text(s, "account"),
+                have: number(s, "have") as u32,
+                needed: number(s, "needed") as u32,
+                proposal: number(s, "proposal"),
+            })
+            .collect(),
+        sent_as: text(value, "sentAs"),
+        cautions: actions.iter().filter_map(caution).collect(),
+        actions,
+    })
+}
+
+pub fn read_proposals(value: &Value) -> Result<Vec<Proposal>> {
+    value
+        .as_array()
+        .ok_or_else(|| bad("no list of proposals"))?
+        .iter()
+        .map(read_proposal)
+        .collect()
+}
+
+pub fn read_closed(value: &Value) -> Closed {
+    Closed {
+        id: number(value, "id"),
+        account: text(value, "account"),
+        outcome: text(value, "outcome"),
+        by: text(value, "by"),
+        when: text(value, "when"),
+        proposer: text(value, "proposer"),
+        reason: text(value, "reason"),
+        close_reason: text(value, "closeReason"),
+        proposed: text(value, "proposed"),
+        control: flag(value, "control"),
+        approved: read_approvals(value),
+        rejected: read_rejections(value),
+        methods: list(value, "methods")
+            .map(|m| Method {
+                service: text(m, "service"),
+                method: text(m, "method"),
+            })
+            .collect(),
+    }
+}
+
+/// The service's words for "not shown to you" and "no such thing": the
+/// same sentence for both, by its design. A read that may be about
+/// nothing answers none for it.
+pub fn is_not_shown(error: &Error) -> bool {
+    error.text().contains("only a member of the account")
+}
+
+async fn ask(query: String) -> Result<Value> {
+    data(&host::query(query).await?)
+}
+
+// ------------------------------------------------------- packed actions
+
+/// `auth-multi`'s member as the action `setRecord` takes it.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct PackedMember {
+    pub account: Option<AccountNumber>,
+    pub key: Option<Claim>,
+    pub level: u8,
+    pub label: String,
+}
+
+pub fn level_number(word: &str) -> Result<u8> {
+    match word {
+        "view" => Ok(1),
+        "propose" => Ok(2),
+        "approve" => Ok(3),
+        _ => Err(Error::new(format!("{word:?} is not a level"))),
+    }
+}
+
+pub fn packed_member(member: &Member) -> Result<PackedMember> {
+    let level = level_number(&member.level)?;
+    Ok(if member.account.is_empty() {
+        PackedMember {
+            account: None,
+            key: Some(Claim {
+                service: account(&member.key_service)?,
+                rawData: member.key.clone().into(),
+            }),
+            level,
+            label: member.label.clone(),
+        }
+    } else {
+        PackedMember {
+            account: Some(account(&member.account)?),
+            key: None,
+            level,
+            label: member.label.clone(),
+        }
+    })
+}
+
+/// An action as the chain keeps one.
+pub fn chain_action(act: &Act) -> Result<Action> {
+    Ok(Action {
+        sender: account(&act.sender)?,
+        service: account(&act.service)?,
+        method: MethodNumber::from(act.method.as_str()),
+        rawData: act.data.clone().into(),
+    })
+}
+
+/// The arguments of `propose(account, actions, reason, lifetime)`.
+pub fn propose_args(
+    account_name: &str,
+    actions: &[Act],
+    reason: &str,
+    lifetime: Option<u32>,
+) -> Result<Vec<u8>> {
+    let role = account(account_name)?;
+    let mut list = Vec::new();
+    for act in actions {
+        if act.sender != account_name {
+            return Err(Error::new(format!(
+                "a proposal's actions are sent by the account: {} is not {account_name}",
+                act.sender
+            )));
+        }
+        list.push(chain_action(act)?);
+    }
+    Ok(psio::to_pssz(&(role, list, reason.to_string(), lifetime)))
+}
+
+/// The arguments of `setRecord(account, members, needed, control, public, lifetime)`.
+pub fn set_record_args(
+    account_name: &str,
+    members: &[Member],
+    needed: u8,
+    control: u8,
+    public: bool,
+    lifetime: u32,
+) -> Result<Vec<u8>> {
+    let packed: Vec<PackedMember> = members.iter().map(packed_member).collect::<Result<_>>()?;
+    Ok(psio::to_pssz(&(
+        account(account_name)?,
+        packed,
+        needed,
+        control,
+        public,
+        lifetime,
+    )))
+}
+
+/// What `working(account, hash)` is asked with: 64 hex digits of
+/// sha256(service ‖ method ‖ arguments), the two names as their numbers,
+/// least significant byte first.
+pub fn action_hash(act: &Act) -> Result<String> {
+    let mut bytes = account(&act.service)?.value.to_le_bytes().to_vec();
+    bytes.extend_from_slice(&MethodNumber::from(act.method.as_str()).value.to_le_bytes());
+    bytes.extend_from_slice(&act.data);
+    Ok(hex(psibase::sha256(&bytes).as_ref()))
+}
+
+// ---------------------------------------------------------------- render
+
+/// A method's name in the service's own spelling. An action about to be sent names its method so ("setRecord");
+/// an action READ BACK FROM THE CHAIN names it as the chain keeps it: letters only, in small ("setrecord"), or
+/// for a long name a number's text ("sendPreApproved"). They are the same method when the chain's number of
+/// both is the same, which is what is compared here. A name that is none of these is given back as it came.
+pub fn method_name(method: &str) -> String {
+    const KNOWN: [&str; 10] = [
+        "propose",
+        "approve",
+        "reject",
+        "withdraw",
+        "sendPreApproved",
+        "setRecord",
+        "setDefiner",
+        "refresh",
+        "setAuthServ",
+        "runAs",
+    ];
+    let number = MethodNumber::from(method);
+    KNOWN
+        .iter()
+        .find(|known| MethodNumber::from(**known) == number)
+        .map_or_else(|| method.to_string(), |known| known.to_string())
+}
+/// What one of this service's own actions says, in at most 60 characters.
+pub fn headline(act: &Act) -> String {
+    let short = |text: String| -> String {
+        if text.chars().count() <= 60 {
+            text
+        } else {
+            let cut: String = text.chars().take(59).collect();
+            format!("{cut}…")
+        }
+    };
+    let id = || psio::from_pssz::<(u64,)>(&act.data).ok().map(|(id,)| id);
+    short(match method_name(&act.method).as_str() {
+        "propose" => {
+            match psio::from_pssz::<(AccountNumber, Vec<Action>, String, Option<u32>)>(&act.data) {
+                Ok((role, actions, _, _)) if actions.len() == 1 => format!(
+                    "Propose to {role}: {} · {}",
+                    actions[0].service, actions[0].method
+                ),
+                Ok((role, actions, _, _)) => {
+                    format!("Propose to {role}: {} actions", actions.len())
+                }
+                Err(_) => "Propose something to a shared account".to_string(),
+            }
+        }
+        "approve" => match id() {
+            Some(id) => format!("Approve proposal {id}"),
+            None => "Approve a proposal".to_string(),
+        },
+        "reject" => match psio::from_pssz::<(u64, String)>(&act.data) {
+            Ok((id, _)) => format!("Reject proposal {id}"),
+            Err(_) => "Reject a proposal".to_string(),
+        },
+        "withdraw" => match id() {
+            Some(id) => format!("Withdraw proposal {id}"),
+            None => "Withdraw a proposal".to_string(),
+        },
+        "sendPreApproved" => match id() {
+            Some(id) => format!("Send approved proposal {id}"),
+            None => "Send an approved proposal".to_string(),
+        },
+        "setRecord" => {
+            match psio::from_pssz::<(AccountNumber, Vec<PackedMember>, u8, u8, bool, u32)>(
+                &act.data,
+            ) {
+                // (A record that is public says so in its one line too: where only this line is shown, an
+                // approver still reads the word. What it opens is `cautions`.)
+                Ok((role, members, needed, _, public, _)) => {
+                    let approvers = members.iter().filter(|m| m.level == 3).count();
+                    format!(
+                        "Change who controls {role}: {needed} of {approvers}, {} listed{}",
+                        members.len(),
+                        if public { ", public" } else { "" }
+                    )
+                }
+                Err(_) => "Change who controls a shared account".to_string(),
+            }
+        }
+        "setDefiner" => "Change which service names the members".to_string(),
+        "refresh" => "Tell the registry who the members are".to_string(),
+        other => format!("auth-multi · {other}"),
+    })
+}
+
+/// What an approver must be told about one action beyond its headline; none for most. A `setRecord` of this
+/// service whose record is public: what public opens (`api::PUBLIC_MEANS`), whether the account was public
+/// before or not (the action holds the whole record that would be; the warning is of that record).
+pub fn caution(act: &Act) -> Option<String> {
+    if act.service != api::SERVICE || method_name(&act.method) != "setRecord" {
+        return None;
+    }
+    let (role, _, _, _, public, _) =
+        psio::from_pssz::<(AccountNumber, Vec<PackedMember>, u8, u8, bool, u32)>(&act.data).ok()?;
+    public.then(|| format!("{role} would be public. {}", api::PUBLIC_MEANS))
+}
+
+/// Where this service's page for an account is, on its own site.
+pub fn page_of(account_name: &str, tab: &str) -> String {
+    format!("/#/{account_name}/{tab}")
+}
+
+// ------------------------------------------------------------------ wrap
+
+/// A send that waits for the person's word, and what they said.
+#[derive(Debug, Clone)]
+struct Waiting {
+    ask: WrapAsk,
+    /// None: not said yet. Some(None): not to be sent. Some(Some((reason, lifetime))).
+    said: Option<Option<(String, u32)>>,
+}
+
+thread_local! {
+    static WAITING: RefCell<BTreeMap<String, Waiting>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+/// The name a waiting send is kept under: the same send asked again is
+/// the same request.
+pub fn wrap_id(account_name: &str, proposer: &str, actions: &[Act]) -> String {
+    let mut bytes = Vec::new();
+    for part in [account_name, proposer] {
+        bytes.extend_from_slice(part.as_bytes());
+        bytes.push(0);
+    }
+    bytes.extend_from_slice(&psio::to_pssz(&actions.to_vec()));
+    hex(&psibase::sha256(&bytes).as_ref()[..12])
+}
+
+/// What the proposer sends instead: one `propose`, the proposer's own.
+/// (An Approve member's proposal carries its approval.)
+pub fn wrapped(ask: &WrapAsk, reason: &str, lifetime: u32) -> Result<Wrapped> {
+    Ok(Wrapped {
+        kind: "parent-actions".to_string(),
+        actions: vec![Act {
+            sender: ask.proposer.clone(),
+            service: api::SERVICE.to_string(),
+            method: "propose".to_string(),
+            data: propose_args(
+                &ask.account,
+                &ask.actions,
+                reason,
+                (lifetime != 0).then_some(lifetime),
+            )?,
+        }],
+        ..Wrapped::default()
+    })
+}
+
+pub fn refused(reason: impl Into<String>) -> Wrapped {
+    Wrapped {
+        kind: "refused".to_string(),
+        reason: reason.into(),
+        ..Wrapped::default()
+    }
+}
+
+/// What a level means for a send, before anybody is asked: a refusal's
+/// words, or nothing.
+pub fn level_refusal(level: &str, account_name: &str) -> Option<String> {
+    match level {
+        "propose" | "approve" => None,
+        "view" => Some(format!("You can view {account_name} but not act for it.")),
+        _ => Some(format!("You are not one of the people of {account_name}.")),
+    }
+}
+
+// --------------------------------------------------------------- callers
+
+/// The service's own pages, and nobody else.
+fn own_view_only() -> Result<()> {
+    if host::origin() == host::service() && envelope::is_view(&host::sender()) {
+        return Ok(());
+    }
+    Err(Error::new("this is for the shared account's own page"))
+}
+
+fn signed_in() -> Result<String> {
+    let user = host::user();
+    if user.is_empty() {
+        return Err(Error::of(
+            kind::NOT_SIGNED_IN,
+            "sign in to act for a shared account",
+        ));
+    }
+    Ok(user)
+}
+
+async fn one(method: &str, data: Vec<u8>) -> Result<host::Applied> {
+    let mut transaction = host::transaction();
+    transaction.add(method, data);
+    transaction.submit().await
+}
+
+// ---------------------------------------------------------------- events
+
+/// Which of the service's events says that an account's members changed
+/// (`auth-multi`'s `Event::MembersChanged`).
+pub const MEMBERS_CHANGED_EVENT: u8 = 6;
+
+/// An event's body as a subscriber is sent it: the account whose members
+/// changed, if it is `service`'s member-change event. Who was added or
+/// removed is not read: the event is told for every change that arrives,
+/// whoever it concerns and whoever is signed in.
+pub fn members_changed(body: &[u8], service: u64) -> Option<String> {
+    let (emitter, index, data) = event_wire::unpack_body(body)?;
+    if emitter != service || index != MEMBERS_CHANGED_EVENT {
+        return None;
+    }
+    let account = event_wire::bytes::Reader(data).u64()?;
+    Some(AccountNumber::new(account).to_string())
+}
+
+/// What the plugin tells its views for the events of one update: one
+/// `roles_members_changed` per member change in it, in order.
+pub fn to_tell(events: &[Vec<u8>], service: u64) -> Vec<api::events::MembersChanged> {
+    events
+        .iter()
+        .filter_map(|body| members_changed(body, service))
+        .map(|account| api::events::MembersChanged { account })
+        .collect()
+}
+
+fn tell(event: api::events::MembersChanged) {
+    api::events::api::Proxy(psibase_client_plugin::Notify::views())
+        .roles_members_changed(event.account);
+}
+
+thread_local! {
+    /// The subscription to the service's events was started.
+    static FOLLOWING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Follows the service's events for as long as the instance lives: the node
+/// sends a subscriber the events the signed-in account may read. The
+/// subscription's query asks for nothing that is kept.
+async fn follow() -> Result<()> {
+    let service = AccountNumber::from_exact(api::SERVICE)
+        .map_err(|_| Error::new("the service's own name"))?
+        .value;
+    loop {
+        let user = host::user();
+        if user.is_empty() {
+            let _ = host::sleep(2_000).await;
+            continue;
+        }
+        let mut heard = false;
+        let mut updates = host::subscribe(format!(
+            "query {{ mayAct(role: \"{user}\", person: \"{user}\") }}"
+        ));
+        while let Some(update) = updates.next().await {
+            let update = match update {
+                Ok(update) => update,
+                Err(e) => {
+                    psibase_client_plugin::log(&format!(
+                        "the service's events are not followed now: {}",
+                        e.message()
+                    ));
+                    break;
+                }
+            };
+            heard = true;
+            for event in to_tell(&update.events, service) {
+                tell(event);
+            }
+        }
+        // Subscribed again at once: the host holds the next subscription
+        // until the node can be asked. One that ended before it said
+        // anything is not asked for in a loop.
+        if !heard {
+            let _ = host::sleep(2_000).await;
+        }
+    }
+}
+
+impl ApiHandler for AuthMulti {
+    /// The broker signs the plugin in when a view of the app is opened
+    /// (a page, the terminal, or the dock with nothing asked): the
+    /// service's events are followed from then on.
+    async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
+        WAITING.with(|w| w.borrow_mut().clear());
+        if !FOLLOWING.with(|f| f.replace(true)) {
+            psibase_client_plugin::spawn(follow());
+        }
+        Ok(())
+    }
+
+    // ---- reads ----
+
+    async fn may_act(&self, role: String, person: String) -> Result<String> {
+        let d = ask(format!(
+            "query {{ mayAct(role: {}, person: {}) }}",
+            quoted(&role)?,
+            quoted(&person)?
+        ))
+        .await?;
+        Ok(text(&d, "mayAct"))
+    }
+
+    async fn record(&self, account: String) -> Result<Option<Record>> {
+        match ask(format!(
+            "query {{ record(account: {}) {{ {RECORD_FIELDS} }} }}",
+            quoted(&account)?
+        ))
+        .await
+        {
+            Ok(d) => Ok(Some(read_record(&d["record"])?)),
+            Err(e) if is_not_shown(&e) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn awaiting(&self, person: String) -> Result<Vec<Proposal>> {
+        let d = ask(format!(
+            "query {{ awaiting(person: {}) {{ {PROPOSAL_FIELDS} }} }}",
+            quoted(&person)?
+        ))
+        .await?;
+        read_proposals(&d["awaiting"])
+    }
+
+    async fn proposals_of(&self, account: String) -> Result<Vec<Proposal>> {
+        let d = ask(format!(
+            "query {{ proposalsOf(account: {}) {{ {PROPOSAL_FIELDS} }} }}",
+            quoted(&account)?
+        ))
+        .await?;
+        read_proposals(&d["proposalsOf"])
+    }
+
+    async fn proposed_by(&self, person: String) -> Result<Vec<Proposal>> {
+        let d = ask(format!(
+            "query {{ proposedBy(person: {}) {{ {PROPOSAL_FIELDS} }} }}",
+            quoted(&person)?
+        ))
+        .await?;
+        read_proposals(&d["proposedBy"])
+    }
+
+    async fn proposal(&self, id: u64) -> Result<Option<Proposal>> {
+        match ask(format!(
+            "query {{ proposal(id: {id}) {{ {PROPOSAL_FIELDS} }} }}"
+        ))
+        .await
+        {
+            Ok(d) => Ok(Some(read_proposal(&d["proposal"])?)),
+            Err(e) if is_not_shown(&e) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn history(&self, account: String) -> Result<Vec<Closed>> {
+        let d = ask(format!(
+            "query {{ history(account: {}) {{ {CLOSED_FIELDS} }} }}",
+            quoted(&account)?
+        ))
+        .await?;
+        Ok(list(&d, "history").map(read_closed).collect())
+    }
+
+    async fn waiting_count(&self, person: String, role: String) -> Result<u32> {
+        let d = ask(format!(
+            "query {{ waitingCount(person: {}, role: {}) }}",
+            quoted(&person)?,
+            quoted(&role)?
+        ))
+        .await?;
+        Ok(number(&d, "waitingCount") as u32)
+    }
+
+    async fn ready_of(&self, account: String) -> Result<Vec<Proposal>> {
+        let d = ask(format!(
+            "query {{ readyOf(account: {}) {{ {PROPOSAL_FIELDS} }} }}",
+            quoted(&account)?
+        ))
+        .await?;
+        read_proposals(&d["readyOf"])
+    }
+
+    async fn ready_count(&self, person: String, role: String) -> Result<u32> {
+        let d = ask(format!(
+            "query {{ readyCount(person: {}, role: {}) }}",
+            quoted(&person)?,
+            quoted(&role)?
+        ))
+        .await?;
+        Ok(number(&d, "readyCount") as u32)
+    }
+
+    async fn send_outcome(&self, account: String, person: String) -> Result<Outcome> {
+        let d = ask(format!(
+            "query {{ sendOutcome(account: {}, person: {}) {{ outcome approvalsNeededAfter canApprove }} }}",
+            quoted(&account)?,
+            quoted(&person)?
+        ))
+        .await?;
+        let o = &d["sendOutcome"];
+        Ok(Outcome {
+            outcome: text(o, "outcome"),
+            approvals_needed_after: number(o, "approvalsNeededAfter") as u32,
+            can_approve: names(o, "canApprove"),
+        })
+    }
+
+    // ---- commands ----
+
+    async fn approve(&self, id: u64) -> Result<bool> {
+        own_view_only()?;
+        signed_in()?;
+        one("approve", psio::to_pssz(&(id,))).await?;
+        // Whether it is complete now is the chain's to say, after the fact.
+        Ok(match self.proposal(id).await? {
+            Some(proposal) => proposal.complete,
+            None => false,
+        })
+    }
+
+    async fn reject(&self, id: u64, reason: String) -> Result<()> {
+        own_view_only()?;
+        signed_in()?;
+        one("reject", psio::to_pssz(&(id, reason))).await?;
+        Ok(())
+    }
+
+    async fn withdraw(&self, id: u64) -> Result<()> {
+        own_view_only()?;
+        signed_in()?;
+        one("withdraw", psio::to_pssz(&(id,))).await?;
+        Ok(())
+    }
+
+    async fn propose_set_record(
+        &self,
+        account: String,
+        members: Vec<Member>,
+        needed: u8,
+        control: u8,
+        public: bool,
+        lifetime: u32,
+        reason: String,
+    ) -> Result<u64> {
+        own_view_only()?;
+        let person = signed_in()?;
+        let change = Act {
+            sender: account.clone(),
+            service: api::SERVICE.to_string(),
+            method: "setRecord".to_string(),
+            data: set_record_args(&account, &members, needed, control, public, lifetime)?,
+        };
+        one(
+            "propose",
+            propose_args(&account, std::slice::from_ref(&change), &reason, None)?,
+        )
+        .await?;
+        // The proposal's number: the newest of this person's that holds exactly this change.
+        let mine = self.proposed_by(person).await?;
+        mine.iter()
+            .filter(|p| {
+                p.account == account && p.actions.len() == 1 && p.actions[0].data == change.data
+            })
+            .map(|p| p.id)
+            .max()
+            .ok_or_else(|| Error::new("the change was sent, but its proposal is not listed"))
+    }
+
+    // ---- the auth plugin contract ----
+
+    async fn wrap(&self, account: String, parent: String, actions: Vec<Act>) -> Result<Wrapped> {
+        let person = signed_in()?;
+        let proposer = if parent.is_empty() { person } else { parent };
+        if actions.is_empty() {
+            return Ok(refused("There is nothing to send."));
+        }
+        if let Some(other) = actions.iter().find(|a| a.sender != account) {
+            return Ok(refused(format!(
+                "Every action must be sent by {account}; one is sent by {}.",
+                other.sender
+            )));
+        }
+        let id = wrap_id(&account, &proposer, &actions);
+        // Said already: the answer, once.
+        if let Some(said) = WAITING.with(|w| {
+            let mut w = w.borrow_mut();
+            match w.get(&id).map(|waiting| waiting.said.is_some()) {
+                Some(true) => w.remove(&id),
+                _ => None,
+            }
+        }) {
+            return match said.said.flatten() {
+                Some((reason, lifetime)) => wrapped(&said.ask, &reason, lifetime),
+                None => Ok(refused("You chose not to send it.")),
+            };
+        }
+        // The proposer's level, and the record's numbers, as the service says them to this person.
+        let level = match self.may_act(account.clone(), proposer.clone()).await {
+            Ok(level) => level,
+            Err(e) => return Ok(refused(format!("{account}: {}", e.text()))),
+        };
+        if let Some(reason) = level_refusal(&level, &account) {
+            return Ok(refused(reason));
+        }
+        let record = self.record(account.clone()).await.ok().flatten();
+        let ask = WrapAsk {
+            id: id.clone(),
+            account: account.clone(),
+            proposer,
+            headlines: actions
+                .iter()
+                .map(|a| {
+                    if a.service == api::SERVICE {
+                        headline(a)
+                    } else {
+                        format!("{} · {}", a.service, a.method)
+                    }
+                })
+                .collect(),
+            actions,
+            approvals_needed: record.as_ref().map_or(0, |r| r.approvals_needed),
+            approvers: record.as_ref().map_or(0, |r| r.approvers),
+            level,
+            lifetime: record.as_ref().map_or(0, |r| r.lifetime),
+        };
+        WAITING.with(|w| {
+            w.borrow_mut()
+                .entry(id.clone())
+                .or_insert(Waiting { ask, said: None });
+        });
+        // The person says why, and for how long, on this service's own page.
+        let service = host::service();
+        let _ = host::present("request", id.clone()).await;
+        Err(Error::needs_user(
+            &service,
+            &id,
+            format!("{account} sends by proposal: say why, in its own window"),
+        ))
+    }
+
+    async fn render(&self, action: Act) -> Result<Rendered> {
+        if action.service != api::SERVICE {
+            return Err(Error::new("not an action of the shared-account service"));
+        }
+        let detail = match method_name(&action.method).as_str() {
+            "propose" => {
+                psio::from_pssz::<(AccountNumber, Vec<Action>, String, Option<u32>)>(&action.data)
+                    .map(|(role, ..)| page_of(&role.to_string(), "waiting"))
+                    .unwrap_or_else(|_| "/".to_string())
+            }
+            "approve" | "withdraw" | "sendPreApproved" => psio::from_pssz::<(u64,)>(&action.data)
+                .map(|(id,)| format!("/#/proposal/{id}"))
+                .unwrap_or_else(|_| "/".to_string()),
+            _ => "/".to_string(),
+        };
+        Ok(Rendered {
+            headline: headline(&action),
+            detail,
+        })
+    }
+
+    async fn working_on(&self, account: String, action: Act) -> Result<Working> {
+        let d = ask(format!(
+            "query {{ working(account: {}, hash: \"{}\") {{ state line proposals {{ proposal state }} }} }}",
+            quoted(&account)?,
+            action_hash(&action)?
+        ))
+        .await?;
+        let w = &d["working"];
+        let open = list(w, "proposals")
+            .filter(|p| text(p, "state") == "deciding")
+            .map(|p| number(p, "proposal"))
+            .max();
+        Ok(Working {
+            state: text(w, "state"),
+            headline: text(w, "line"),
+            link: match open {
+                Some(id) => format!("/#/{account}/waiting/{id}"),
+                None => page_of(&account, "waiting"),
+            },
+        })
+    }
+
+    async fn page(&self, account: String) -> Result<String> {
+        self::account(&account)?;
+        Ok(page_of(&account, "people"))
+    }
+
+    async fn level(&self, account: String, person: String) -> Result<String> {
+        self.may_act(account, person).await
+    }
+
+    // ---- the approval page's ----
+
+    async fn pending_wrap(&self, id: String) -> Result<Option<WrapAsk>> {
+        own_view_only()?;
+        Ok(WAITING.with(|w| {
+            w.borrow()
+                .get(&id)
+                .filter(|waiting| waiting.said.is_none())
+                .map(|waiting| waiting.ask.clone())
+        }))
+    }
+
+    async fn answer_wrap(
+        &self,
+        id: String,
+        send: bool,
+        reason: String,
+        lifetime: u32,
+    ) -> Result<()> {
+        // The person's word, given on this service's own page: no other app can give it.
+        own_view_only()?;
+        if reason.len() > 512 {
+            return Err(Error::new("the reason is too long"));
+        }
+        if send && lifetime != 0 && !(60..=30 * 24 * 60 * 60).contains(&lifetime) {
+            return Err(Error::new("a proposal stays open from a minute to 30 days"));
+        }
+        let known = WAITING.with(|w| {
+            let mut w = w.borrow_mut();
+            match w.get_mut(&id) {
+                Some(waiting) if waiting.said.is_none() => {
+                    waiting.said = Some(send.then_some((reason, lifetime)));
+                    true
+                }
+                _ => false,
+            }
+        });
+        if !known {
+            return Err(Error::new("that send is not waiting any more"));
+        }
+        // Decided: the client goes back, and the send is asked of this plugin once more.
+        host::dismiss(id).await
+    }
+
+    // ---- the terminal view's ----
+
+    async fn shared(&self) -> Result<Vec<Shared>> {
+        own_view_only()?;
+        let user = signed_in()?;
+        let registry = roles_client_api::api::Proxy(psibase_client_plugin::Remote::to(
+            roles_client_api::SERVICE.to_string(),
+        ));
+        Ok(shared_of(registry.roles_of(user).await?))
+    }
+}
+
+/// The rows of the registry that are shared accounts: this service's.
+pub fn shared_of(rows: Vec<roles_client_api::Role>) -> Vec<Shared> {
+    rows.into_iter()
+        .filter(|row| row.auth_service == api::SERVICE)
+        .map(|row| Shared {
+            account: row.account,
+            level: row.level,
+            via: row.via,
+            waiting: row.waiting,
+            ready: row.ready,
+        })
+        .collect()
+}
+
+psibase_client_plugin::export! {
+    interfaces: [api::api::Tag, api::events::api::Tag],
+    tables: [],
+    dispatch: |m: psibase_client_plugin::Incoming| async move { api::api_dispatch(&AuthMulti, &m.method, &m.body).await },
+}

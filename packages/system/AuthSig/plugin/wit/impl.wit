@@ -9,6 +9,7 @@ world impl {
     include virtual-server:plugin/imports;
 
     include transact:plugin/hook-user-auth;
+    include supervisor:roles/hook-auth;
 
     export keyvault;
     export actions;
