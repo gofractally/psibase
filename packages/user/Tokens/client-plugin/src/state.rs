@@ -345,6 +345,7 @@ thread_local! {
 /// where a native test has a thread, and so a state, of its own for each).
 #[doc(hidden)]
 pub fn as_new() {
+    client_picture::as_new();
     STATE.with(|s| {
         *s.borrow_mut() = State {
             status: sync::STARTING,
@@ -1049,6 +1050,7 @@ pub async fn pql(query: Vec<u8>) -> Result<Vec<u8>> {
             Some(view) if read && s.status == sync::LIVE => Some(picture::answer(
                 picture::Held::of(view, &s.more.tokens),
                 &query,
+                view.block,
             )),
             _ => None,
         }

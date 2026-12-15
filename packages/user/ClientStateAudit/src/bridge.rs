@@ -50,6 +50,17 @@ impl Asked {
     }
 }
 
+/// What the host found of the plugin's answers from its picture.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Validated {
+    /// Local answers equal to the query service's.
+    pub equal: u32,
+    /// Local answers that differ from it.
+    pub different: u32,
+    /// Local answers of another block than the chain's head.
+    pub not_compared: u32,
+}
+
 /// One UI event of the service in a delivered block.
 #[derive(Debug, Clone)]
 pub struct Emitted {
@@ -79,6 +90,28 @@ pub struct Host<'a> {
     /// this account are not delivered (as if the service had left it out
     /// of their audience).
     pub withhold_from: Option<AccountNumber>,
+    /// What the plugin wrote to its log, in order.
+    pub logged: Vec<String>,
+    /// THE HOST'S CHECKS, as a real host is to make them:
+    /// every compiled query the plugin sends is checked against the
+    /// service's published schema before it goes to the chain (on unless
+    /// turned off), and one that is not of it is refused in words;
+    pub check_queries: bool,
+    /// The compiled queries the host refused, each with why.
+    pub refused: Vec<String>,
+    schema: Option<psio::graphql::GqlSchema>,
+    /// and what the plugin says it answered from its picture
+    /// (`client_picture`) is held to the query service's answer.
+    pub validated: Validated,
+    /// The differences found, each as the line a host would log.
+    pub differences: Vec<String>,
+    /// An entry into the plugin is running (D10).
+    entered: bool,
+    /// How often this host answered the plugin INSIDE an entry into it: a
+    /// plugin posts messages and returns, and is answered in a later
+    /// entry. This host has no call a plugin could wait in, so this can
+    /// only be other than 0 by a fault of the host or of the runtime.
+    pub answered_inside_an_entry: u32,
 }
 
 fn head(chain: &Chain) -> u32 {
@@ -123,14 +156,28 @@ impl<'a> Host<'a> {
             subscriptions: 0,
             tables,
             withhold_from: None,
+            logged: Vec::new(),
+            check_queries: true,
+            refused: Vec::new(),
+            schema: None,
+            validated: Validated::default(),
+            differences: Vec::new(),
+            entered: false,
+            answered_inside_an_entry: 0,
         };
-        broker::login(plugin, &user.to_string(), &service.to_string(), "c0ffee");
+        host.enter(|_| broker::login(plugin, &user.to_string(), &service.to_string(), "c0ffee"));
         host.serve(None);
         host
     }
 
     /// One request to the plugin's service, as the signed-in account.
     fn ask(&mut self, how: &'static str, request: &host::Query) -> Result<Vec<u8>, String> {
+        if self.check_queries && request.content_type == host::PQL {
+            if let Err(why) = self.check_compiled(&request.body) {
+                self.refused.push(why.clone());
+                return Err(why);
+            }
+        }
         self.asked.push(Asked {
             how,
             content_type: request.content_type.clone(),
@@ -172,11 +219,117 @@ impl<'a> Host<'a> {
         Ok(reply.body.into())
     }
 
-    fn answer(&mut self, to: u64, result: Result<Vec<u8>, String>) {
-        match result {
-            Ok(body) => broker::reply(self.plugin, to, OK, body),
-            Err(why) => broker::reply(self.plugin, to, ERROR, psio::to_pssz(&why)),
+    /// ONE ENTRY INTO THE PLUGIN: a message delivered to it. It returns
+    /// with whatever the plugin posted in its out-queue; nothing is
+    /// answered until it has.
+    fn enter(&mut self, deliver: impl FnOnce(&Self)) {
+        if self.entered {
+            self.answered_inside_an_entry += 1;
         }
+        self.entered = true;
+        deliver(self);
+        self.entered = false;
+    }
+
+    fn answer(&mut self, to: u64, result: Result<Vec<u8>, String>) {
+        let plugin = self.plugin;
+        match result {
+            Ok(body) => self.enter(|_| broker::reply(plugin, to, OK, body)),
+            Err(why) => self.enter(|_| broker::reply(plugin, to, ERROR, psio::to_pssz(&why))),
+        }
+    }
+
+    /// THE HOST'S OWN CHECK OF A COMPILED QUERY, before it goes to the
+    /// service: against the schema the query service publishes. `Err`: why
+    /// the query is not one of that schema's (it names a field the schema
+    /// has not, or is no query at all).
+    ///
+    /// (The structure only: `psio::graphql::derive_response`, which walks
+    /// the query's units over the schema. The SDK has no one function that
+    /// also checks the query's signature and its arguments against a
+    /// schema: the service does that on arrival, with its own code.)
+    fn check_compiled(&mut self, request: &[u8]) -> Result<(), String> {
+        if self.schema.is_none() {
+            let reply = self
+                .chain
+                .get_auth(self.service, "/pql-schema", &self.token)
+                .map_err(|e| format!("{e:#}"))?;
+            let bytes: Vec<u8> = reply.body.into();
+            self.schema = Some(
+                psio::graphql::GqlSchema::from_bytes(&bytes)
+                    .map_err(|e| format!("the service's pql schema: {e:?}"))?,
+            );
+        }
+        let schema = self.schema.as_ref().unwrap();
+        let Some((_, pql)) = request.split_first_chunk::<8>() else {
+            return Err("the host refused a compiled query: it is not a pql request".to_string());
+        };
+        // (A response key for each field: more than a query can have.)
+        let keys: Vec<String> = (0..pql.len()).map(|i| i.to_string()).collect();
+        // (The query proper: a prepared query's values follow it.)
+        psio::graphql::derive_response(schema, pql, &keys)
+            .map(|_| ())
+            .map_err(|why| {
+                format!(
+                    "the host refused a compiled query: it is not a query of {}'s published schema ({why})",
+                    self.service
+                )
+            })
+    }
+
+    /// THE HOST HOLDS A LOCAL ANSWER TO THE SERVICE'S: what a plugin said
+    /// it answered from its picture, against the query service's answer
+    /// to the same compiled query, as the same account, as of the same
+    /// block. A difference is said loudly and counted.
+    ///
+    /// (The tester's chain answers as of its head and of no earlier block:
+    /// an answer said to be of another block than the head is not
+    /// compared, and is counted as such.)
+    fn validate(&mut self, said: client_picture::Answered) {
+        if head(self.chain) != said.block {
+            self.validated.not_compared += 1;
+            return;
+        }
+        let services = self.service_says(host::PQL, &said.query);
+        if services == said.answer {
+            self.validated.equal += 1;
+            return;
+        }
+        self.validated.different += 1;
+        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let line = format!(
+            "ERROR PICTURE MISMATCH: service {} account {} block {}: the plugin's answer from its picture is not the query service's. query {} | plugin {} | service {}",
+            self.service,
+            self.user,
+            said.block,
+            hex(&said.query),
+            hex(&said.answer),
+            hex(&services),
+        );
+        println!("{line}");
+        self.differences.push(line);
+    }
+
+    /// Asks the plugin to say what it answers from its picture, from now
+    /// on: the host's debug mode.
+    pub fn validate_answers(&mut self) {
+        self.notify(client_picture::REPORT_METHOD, psio::to_pssz(&(true,)));
+    }
+
+    /// THE HOST'S NOTIFICATION `method` to the plugin, with its packed
+    /// arguments (the switch of the picture's debug-mode guard, say).
+    pub fn notify(&mut self, method: &str, body: Vec<u8>) {
+        let envelope = Envelope {
+            instance: psibase_client_plugin::rt::instance(),
+            from: HOST.to_string(),
+            to: self.service.to_string(),
+            method: method.to_string(),
+            body,
+            ..Envelope::default()
+        };
+        let plugin = self.plugin;
+        self.enter(|_| psibase_client_plugin::rt::deliver(envelope, plugin));
+        self.serve(None);
     }
 
     /// Answers what the plugin sent until it sends nothing more. Returns
@@ -185,12 +338,23 @@ impl<'a> Host<'a> {
         let mut reply = None;
         for _ in 0..2000 {
             let out = broker::sent();
+            self.logged.extend(broker::logged());
             if out.is_empty() {
                 return reply;
             }
             for envelope in out {
                 if request.is_some() && envelope.in_reply_to == request {
                     reply = Some(envelope);
+                    continue;
+                }
+                // What the plugin says it answered from its picture.
+                if envelope.to == HOST
+                    && envelope.request == 0
+                    && envelope.method == client_picture::ANSWERED_METHOD
+                {
+                    if let Ok(said) = psio::from_pssz::<client_picture::Answered>(&envelope.body) {
+                        self.validate(said);
+                    }
                     continue;
                 }
                 // A reply to something else, an event for the views, a notification.
@@ -250,7 +414,10 @@ impl<'a> Host<'a> {
                                     answer: Some(answer),
                                     events: vec![],
                                 };
-                                broker::reply(self.plugin, to, NEXT, psio::to_pssz(&update));
+                                let plugin = self.plugin;
+                                self.enter(|_| {
+                                    broker::reply(plugin, to, NEXT, psio::to_pssz(&update))
+                                });
                             }
                             Err(why) => self.answer(to, Err(why)),
                         }
@@ -329,7 +496,8 @@ impl<'a> Host<'a> {
                 answer: None,
                 events,
             };
-            broker::reply(self.plugin, subscription, NEXT, psio::to_pssz(&update));
+            let plugin = self.plugin;
+            self.enter(|_| broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update)));
             self.serve(None);
         }
         emitted_all
@@ -349,7 +517,8 @@ impl<'a> Host<'a> {
         self.next += 1;
         let request = self.next;
         let view = format!("{}/view", self.service);
-        broker::request(self.plugin, &view, request, method, args);
+        let plugin = self.plugin;
+        self.enter(|_| broker::request(plugin, &view, request, method, args));
         let Some(reply) = self.serve(Some(request)) else {
             return Err(format!("{method} was not answered"));
         };

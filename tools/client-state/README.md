@@ -18,7 +18,9 @@ client-state skill. This file says what is built.
 | S4 | the plugin's wasm imports anything but the host's `psi` (`send`, `log`, `now_ms`) and the six inert WASI calls; or it is a component | yes |
 | S5 | a declared UI event with no bound on its packed size, or a bound above 2,048 bytes | yes |
 | S6 | the plugin's own schema breaks S1 or S3 | not built: it needs a runner for the plugin's `schema` export |
-| D1-D8 | the dynamic checks | need the harness: see below |
+| D1-D8 | the dynamic checks | by the harness (`packages/user/ClientStateAudit`), for a package whose chain test supplies a scenario: see below |
+| D9 | with the plugin's HOST holding each answer the plugin gives from its picture to the query service's (the host's debug mode), an answer that is not the query service's as of the same block | the same |
+| D10 | the harness's host answering a plugin inside an entry into it (a plugin posts messages and returns; it is answered in a later entry). A plugin's only import is `psi.send`, so a plugin by itself cannot fail this in the harness: it guards the host and the runtime | the same |
 
 A plugin's services are the schemas of its own package and, from any package, the service at the plugin's
 account and its sub-accounts. A service whose API is HTTP only declares nothing the audit can read.
@@ -60,7 +62,7 @@ line) and `known-noncompliant.txt` (`name: the checks it is known to fail`). The
 
 Until a package can say so in its `meta.json`, a plugin "declares a picture" by being in `compliant.txt`.
 
-## Adding a dynamic check (D1-D8)
+## Adding a dynamic check (D1-D10)
 
 Every check, static or dynamic, is one function in the tool, entered in its `CHECK` table by its id:
 
@@ -71,7 +73,7 @@ Every check, static or dynamic, is one function in the tool, entered in its `CHE
 build directory and `context.result_file(package)` is `<build>/client-state/<Package>.json`, the file a
 package's own chain test writes.
 
-D1 to D8 are entered already, as `dynamic("D1")` and so on: each reads its member of that result file.
+D1 to D10 are entered already, as `dynamic("D1")` and so on: each reads its member of that result file.
 A harness therefore plugs in WITHOUT touching the tool: its `run` writes
 
     { "D1": "pass", "D2": "<the first difference>", "D3": "not-run", ... }
