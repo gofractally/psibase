@@ -5,6 +5,7 @@ import { PackageInfo } from "@/types";
 import { queryClient } from "@shared/lib/query-client";
 
 import { SIGNUP_ACCOUNT, canBeMade, openingFor } from "./boot-opening";
+import { signupAccountOfBoot, signupAccountRefusal } from "./chain-packages";
 import { type BootPlan, type BootSender } from "./boot-run";
 import { within } from "./boot-state";
 import { producerNameRefusal, refuseNodeServices } from "./chain-packages";
@@ -49,6 +50,17 @@ export const prepareBoot = async ({
     refuseNodeServices(packages);
     const taken = producerNameRefusal(packages, producerName);
     if (taken) throw new Error(`${taken} Nothing was sent to the chain.`);
+    // THE SIGN-UP ACCOUNT'S NAME, as the node has it set: a name the boot's packages make, or the boot itself,
+    // would stop the boot in its own last step (src/lib/chain-packages.ts). Where the node does not say its
+    // setting, the boot goes on as before (and gives no opening where it gets no key).
+    const signupSetting = await within(ANSWER, "asking how sign-up is set", signupAdmin().config()).then(
+        (config) => config.inviter,
+        () => undefined,
+    );
+    if (signupSetting !== undefined) {
+        const refusedSignup = signupAccountRefusal(packages, signupAccountOfBoot(signupSetting, canBeMade, SIGNUP_ACCOUNT), producerName);
+        if (refusedSignup) throw new Error(`${refusedSignup} Nothing was sent to the chain.`);
+    }
     try {
         await within(
             ANSWER,

@@ -31,7 +31,9 @@
 //                  answer to "which account signs people up" is changed on
 //                  its way to the page to name an account a package already
 //                  made, so that the boot's own last step ("Opening the
-//                  network") is refused by the chain. The walk holds the
+//                  network") is refused by the chain. (First, the node's
+//                  own setting is given such a name: Create is then
+//                  stopped at Boot, before anything is sent.) The walk holds the
 //                  page to what it says then (this network cannot be
 //                  finished: start over) and ENDS THERE: nothing after
 //                  Create is walked
@@ -980,6 +982,32 @@ export const partOne = async (options = {}) => {
         // THE BOOT'S OWN LAST STEP IS MADE TO FAIL (asked for with OPENING_FAILS=1; a plant, nothing of the tree is
         // changed): the page asks the node which account signs people up, and the answer is changed on its way to
         // name an account a package of the boot makes. The opening then makes an account that exists.
+        // THE SIGN-UP ACCOUNT IS SET TO A NAME ONE OF THE BOOT'S PACKAGES MAKES (in the same mode, first: the node's
+        // own setting, set as an operator sets it): Create is stopped when Boot is pressed, with the words, and
+        // NOTHING IS SENT: the node has no chain and no producer name. The setting is then put back.
+        // (The fault: the boot sent, and stopped in its own last step by "account already exists": a chain that
+        // can never be finished, which is what the plant below then shows.)
+        if (options.openingFails) {
+            const asSet = JSON.parse((await pageAskNode("x-signup", "/config")).text);
+            const { oauth_callback: _said, ...settings } = asSet;
+            const set = async (inviter) => same((await pageAskNode("x-signup", "/config", { method: "PUT", body: JSON.stringify({ ...settings, inviter }) })).status, 200, `setting the sign-up account to ${inviter}`);
+            await set("producers");
+            const pushes = [];
+            const sent = (r) => r.method() === "POST" && /\/push_(boot|transaction)$/.test(new URL(r.url()).pathname) && pushes.push(r.url());
+            W.page.on("request", sent);
+            await W.page.click('[data-testid="setup-buttons"] button:has-text("Boot")');
+            const refused = (await W.page.locator('[data-testid="signup-account-refused"]').innerText({ timeout: T })).replace(/\s+/g, " ").trim();
+            same(refused, "The sign-up account is set to producers, which is the account of the package Producers. Change the sign-up account's name under Setup, Sign-up, and create the network again. Nothing was sent to the chain.", "what Create says of the sign-up account");
+            await W.page.waitForTimeout(3000);
+            W.page.off("request", sent);
+            same(pushes, [], "what was sent to the chain");
+            same(JSON.parse((await pageGet("/config")).text).producer, "", "the node's producer name after the refusal");
+            same(JSON.parse((await pageGet("/native/admin/status")).text).includes("needgenesis"), true, "the node still has no chain after the refusal");
+            expect(await W.page.locator('[data-testid="setup-buttons"] button:has-text("Boot")').isVisible(), "the Boot button is gone after the refusal");
+            W.signupRefused = refused;
+            await set(asSet.inviter);
+            same(JSON.parse((await pageAskNode("x-signup", "/config")).text).inviter, asSet.inviter, "the sign-up account's name, put back");
+        }
         if (options.openingFails)
             await W.page.evaluate(() => {
                 const real = window.fetch;
@@ -1036,6 +1064,7 @@ export const partOne = async (options = {}) => {
             const then = { screen: await next.getAttribute("data-testid"), said: (await next.locator('[data-testid="boot-failure-note"], [data-testid="boot-late-note"]').innerText()).replace(/\s+/g, " ").trim() };
             same(then.said, seen.note, "what the next screen says");
             same(JSON.parse((await pageGet("/boot")).text).finished, false, "whether the boot finished after the step was sent again");
+            console.log(`     with the sign-up account set to producers, Create said: "${W.signupRefused}"`);
             console.log(`     the page: "${seen.step}": "${seen.words}"; ${seen.note}; sent again: ${then.screen === "boot-late" ? "not answered in a minute, and the page says the same" : "refused again, and the page says the same"}`);
             return;
         }
