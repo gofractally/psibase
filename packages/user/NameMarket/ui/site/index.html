@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="psibase-plugins" content="host-only" />
+  <!-- The app's own icon (the dock shows it beside the app's name). -->
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%237a3fd1'/%3E%3Ccircle cx='32' cy='32' r='15' fill='none' stroke='%23fff' stroke-width='6'/%3E%3Ccircle cx='32' cy='32' r='5' fill='%23fff'/%3E%3Cpath d='M47 32v4a6 6 0 0 0 9-5' fill='none' stroke='%23fff' stroke-width='6' stroke-linecap='round'/%3E%3C/svg%3E">
+  <title>Name Market</title>
+  <link rel="stylesheet" href="./style.css">
+  <!-- The person's scheme before the first picture (common-lib `preferences.ts`). -->
+  <script src="/common/preferences.js"></script>
+  <link rel="modulepreload" href="/common/common-lib.js">
+  <link rel="modulepreload" href="./src/app.js">
+  <link rel="modulepreload" href="./src/view.js">
+  <link rel="modulepreload" href="./src/host.js">
+</head>
+<body>
+  <!-- THE TITLE AND THE ACCOUNT are the dock's to show where the page is in the dock (its bar names the app and
+       the account): the frame holds the app's content only. Outside the dock the page draws them itself. -->
+  <header class="top" data-dock-hide>
+    <div>
+      <h1>Name Market</h1>
+    </div>
+    <div class="who">
+      <span id="who"></span>
+      <button id="sign-in" class="quiet" type="button" hidden>Sign in</button>
+      <button id="sign-out" class="quiet" type="button" hidden>Sign out</button>
+    </div>
+  </header>
+  <main>
+    <p class="lead">Account names that are short, or have no digit, are sold here.
+        <button class="info" type="button" aria-label="About account names" data-tip="A name with at least four characters and a digit is free: anybody can register it. Every other name is bought here, once, and is then an account you own.">i</button></p>
+    <section class="card" aria-labelledby="find-title">
+      <h2 id="find-title">Get a name</h2>
+      <form id="find" autocomplete="off">
+        <label for="name">Name</label>
+        <div class="row">
+          <input id="name" name="name" inputmode="text" maxlength="24" placeholder="carol" spellcheck="false" autocapitalize="none" aria-describedby="offer">
+          <button id="check" type="submit">Check</button>
+        </div>
+      </form>
+      <div id="offer" class="offer" aria-live="polite"></div>
+      <div id="purchase" hidden></div>
+      <div id="result" class="result" role="status" aria-live="polite"></div>
+    </section>
+  </main>
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>

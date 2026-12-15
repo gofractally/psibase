@@ -10,9 +10,6 @@ publish.workspace = true
 psio.workspace = true
 psibase.workspace = true
 psibase_service.workspace = true
-serde.workspace = true
-serde_json.workspace = true
 name-market = { path = "../service", version = "0.29.0" }
 tokens = { path = "../../Tokens/service", version = "0.29.0" }
-async-graphql.workspace = true
 psibase-user-workspace-hack.workspace = true

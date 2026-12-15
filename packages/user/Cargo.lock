@@ -3288,9 +3288,12 @@ name = "name-market"
 version = "0.29.0"
 dependencies = [
  "async-graphql",
+ "client-state-audit",
  "name-market-pkg",
+ "namemarket-client-plugin",
  "psibase",
  "psibase-user-workspace-hack",
+ "psibase_client_plugin",
  "psibase_macros",
  "psibase_service",
  "psio",
@@ -3307,6 +3310,38 @@ dependencies = [
  "name-market",
  "psibase-user-workspace-hack",
  "r-name-market",
+]
+
+[[package]]
+name = "namemarket-cli-view"
+version = "0.29.0"
+dependencies = [
+ "namemarket-client-api",
+ "psibase_client_plugin",
+ "psio",
+ "ratatui",
+]
+
+[[package]]
+name = "namemarket-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "namemarket-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "client-picture",
+ "event-wire",
+ "name-market",
+ "namemarket-client-api",
+ "psibase",
+ "psibase_client_plugin",
+ "psio",
+ "tokens-client-api",
 ]
 
 [[package]]
@@ -4327,14 +4362,11 @@ dependencies = [
 name = "r-name-market"
 version = "0.29.0"
 dependencies = [
- "async-graphql",
  "name-market",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_service",
  "psio",
- "serde",
- "serde_json",
  "tokens",
 ]
 

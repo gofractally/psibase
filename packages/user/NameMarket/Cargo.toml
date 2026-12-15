@@ -15,10 +15,16 @@ services = ["name-market"]
 [package.metadata.psibase.dependencies]
 HttpServer = "0.29.0"
 Accounts = "0.29.0"
+# `buyAccount` registers the name it sold as an account its buyer owns.
+AuthDelegate = "0.29.0"
+# Files: the site is the folder `site` of the `namemarket` account's files.
+Ipfs = "0.29.0"
 Tokens = "0.29.0"
 Transact = "0.29.0"
 Nft = "0.29.0"
 DiffAdjust = "0.29.0"
+# The store: the package lists itself (the service's postinstall and postboot: `appstore.listIfReady`).
+AppStore = "0.29.0"
 
 [lib]
 crate-type = ["rlib"]
