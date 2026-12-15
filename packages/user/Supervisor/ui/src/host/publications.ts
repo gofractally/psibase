@@ -220,8 +220,30 @@ export type PublicationDeps<Page> = {
     fuel?(): Promise<Fuel | undefined>;
     /** The directory holds a key for the user (in `app`; "": the account's own) that this device's passkey does not make. */
     other?(app: string): void;
+    /**
+     * A PUBLICATION THAT WAS DUE DID NOT RIDE the transaction of `app`'s page `page`, and `why` (`WAITS`); or, with
+     * `why` "": one rides now, after that was said. For whoever can tell the person. Answers false where nobody
+     * could be told (then it is said again with the next transaction).
+     */
+    waits?(why: string, app: string, page?: Page): boolean | void;
     log?(line: string): void;
 };
+
+/**
+ * WHY A PUBLICATION THAT WAS DUE DID NOT RIDE (`waits`). The vault's own word where it did not say the keys
+ * (`locked`, `not-here`, `unavailable`, ...: ./app-keys.ts `unsaid`), under `vault-`; or one of these.
+ */
+export const WAITS = {
+    /** The key directory could not be read. */
+    directory: "directory-unread",
+    /** The transaction has no room for another action. */
+    room: "no-room",
+    fuelShort: "fuel-short",
+    fuelUnread: "fuel-unread",
+    /** Something failed that none of the above names. */
+    failed: "failed",
+} as const;
+export const vaultWaits = (unsaid: string) => `vault-${unsaid}`;
 
 type Action = { service: string; method: string; data: Uint8Array };
 /** What was added to one transaction: the actions, and which rows they are for. */
@@ -261,6 +283,19 @@ export class Publications<Page = unknown> {
      * for a carrying app). `skip`: the transaction that follows goes without the row. In memory only.
      */
     private readonly refused = new Map<string, { skip: boolean }>();
+
+    /**
+     * WHAT WAS LAST SAID OF A PUBLICATION THAT DID NOT RIDE (`waits`), so that it is said ONCE: again only where the
+     * reason is another, and "" once where one rides after it. NOTHING ELSE IS KEPT FOR IT: no mark is written and
+     * nothing is left alone for a while, so the next transaction asks the vault and the directory again.
+     */
+    private told: string | undefined;
+    private say(why: string, app: string, page?: Page): void {
+        if (this.told === why || (why === "" && this.told === undefined)) return;
+        this.deps.log?.(why === "" ? "publication: rides now" : `publication: waits (${why})`);
+        if (this.deps.waits?.(why, app, page) === false) return;
+        this.told = why === "" ? undefined : why;
+    }
 
     constructor(private readonly deps: PublicationDeps<Page>) {}
 
@@ -337,10 +372,13 @@ export class Publications<Page = unknown> {
      * it was. A suffix is only ever added with keys this read gave, so the checks that follow can find them too.
      */
     private async own(app: string, page?: Page): Promise<OwnKeys | undefined> {
+        return this.ownSaid(app, page).then((own) => (own?.unsaid === undefined ? own : undefined));
+    }
+    /** As `own`, with the vault's word for why it did not say (`unsaid`). */
+    private async ownSaid(app: string, page?: Page): Promise<OwnKeys | undefined> {
         const door = this.deps.appKeys;
         if (!door) return undefined;
-        const own = await ownKeysOf((request) => door(request, page), app);
-        return own.unsaid === undefined ? own : undefined;
+        return ownKeysOf((request) => door(request, page), app);
     }
 
     /**
@@ -439,6 +477,9 @@ export class Publications<Page = unknown> {
      * run out. There is no estimate of a transaction's cost to ask for, so the rule is the network's own figures:
      * where no refill rides, the rows ride only if the resource service SAID the network does not bill, or the
      * user's fuel was READ and is at least a fifth of what a new account starts with. Otherwise they wait.
+     *
+     * A PUBLICATION THAT WAS DUE AND DOES NOT RIDE IS SAID (`waits`, once for a reason), never passed over in
+     * silence; and it is due again with the next transaction.
      */
     async suffix(app: string, count: number, allowed: boolean, page?: Page, refilled = false): Promise<Suffix> {
         try {
@@ -470,11 +511,14 @@ export class Publications<Page = unknown> {
             const wantKey = kind !== undefined && !appMark && !appSkipped && !this.flying.has(app);
             const wantRows = !(accountMark && !wantKey);
             if (!wantRows && !wantRoots) return NOTHING;
-            if (count + 1 > MAX_ACTIONS) return NOTHING;
+            if (count + 1 > MAX_ACTIONS) return this.say(WAITS.room, app, page), NOTHING;
             const rows = wantRows ? await this.rows(app) : undefined;
             // (The directory did not answer, or is left alone for a while: nothing of it is added, and no vault is asked.)
-            if (wantRows ? !rows : this.deps.now() < this.unreadUntil) return NOTHING;
-            const own = await this.own(app, page);
+            // (A network with no key directory has nothing to publish to: that is not a publication that waits.)
+            if (wantRows ? !rows : this.deps.now() < this.unreadUntil) return this.noDirectory || this.say(WAITS.directory, app, page), NOTHING;
+            const said = await this.ownSaid(app, page);
+            if (said?.unsaid !== undefined) return this.say(vaultWaits(said.unsaid), app, page), NOTHING;
+            const own = said;
             if (!own) return NOTHING;
             const found = rows ? await this.settle(app, wantKey ? kind : undefined, rows, own) : { account: false, key: "unasked" as const };
             const actions: Action[] = [];
@@ -501,7 +545,7 @@ export class Publications<Page = unknown> {
             if (actions.length === 0) return NOTHING;
             if (!refilled) {
                 const fuel = await this.fuelSays();
-                if (fuel !== "enough") return this.deps.log?.(fuel === "short" ? "publication: waits, the account's fuel is low" : "publication: waits, the account's fuel could not be read"), NOTHING;
+                if (fuel !== "enough") return this.say(fuel === "short" ? WAITS.fuelShort : WAITS.fuelUnread, app, page), NOTHING;
             }
             // (The reads above yield, and another transaction may have taken a row meanwhile: tested again, and
             // taken, with no await between.)
@@ -512,9 +556,11 @@ export class Publications<Page = unknown> {
             if (account2) this.flying.add(ACCOUNT_MARK);
             if (key2) this.flying.add(app);
             this.deps.log?.(`publication: ${riding.map((a) => a.method).join(" and ")} added to this transaction of ${app}`);
+            this.say("", app, page);
             return { actions: riding, ...(roots2 ? { roots: true } : {}), account: account2, ...(key2 ? { app } : {}), carrier: app };
         } catch (e) {
             this.deps.log?.(`publication: nothing added (${String((e as Error)?.message ?? e)})`);
+            this.say(WAITS.failed, app, page);
             return NOTHING;
         }
     }

@@ -125,7 +125,7 @@ const made = (options: { vault?: "none" | string; passkey?: string; roots?: bool
         clearTimeout: () => undefined,
         log: (line: string) => void logged.push(line),
     } as unknown as HostDeps);
-    const inner = host as unknown as { open: Map<number, { channel: Channel; id: number }>; hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
+    const inner = host as unknown as { channels: Set<Channel>; open: Map<number, { channel: Channel; id: number }>; hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
     inner.answer = (id, method, json) => void answers.push({ id, method, json });
     let last = 100;
     let roots = 0;
@@ -160,7 +160,14 @@ const made = (options: { vault?: "none" | string; passkey?: string; roots?: bool
         inner.hostCall({ id, from: app, app, origin, root: 0, notification: false, confirm: false, method: "app_publish", json: JSON.stringify({ kind }) } as HostCall);
         return (await answerOf(id))?.value;
     };
-    return { chain, world, submitted, queries, fuelAsked, vaultAsked, logged, rows, submit, publish, passkey };
+    /** A page of `app` IN THE DOCK (attached to this host), and what the dock was told on its channel about publications. */
+    const docked = (app: string) => {
+        const told: string[] = [];
+        const channel = page(app, { shell: "home", send: (payload) => void (payload.kind === "dock-unpublished" && told.push(payload.why)) });
+        inner.channels.add(channel);
+        return { told, submit: (count = 1, extra: Partial<HostCall> = {}) => submit(app, count, extra, { shell: "home", send: channel.send }) };
+    };
+    return { chain, world, submitted, queries, fuelAsked, vaultAsked, logged, rows, submit, publish, passkey, docked };
 };
 const rootsAction = (passkey = "this") => ({ service: "key-roots", method: "set", data: packSetRoots(bytesOf(rootsOf(passkey).enc), bytesOf(rootsOf(passkey).sig)) });
 const accountAction = (passkey = "this") => ({ service: "key-roots", method: "publishAccount", data: packPublishAccount(bytesOf(firstOf(passkey))) });
@@ -482,7 +489,7 @@ describe("AT THE EDGE OF FUEL the publication waits: it is never what makes the 
         h.world.fuel = { balance: "19.9999", least: "100.0000" };
         const low = await h.submit("shop");
         expect([low.answer?.method, low.methods]).toEqual(["ok", ["shop.act"]]);
-        expect(h.logged.some((l) => l.includes("the account's fuel is low"))).toBe(true);
+        expect(h.logged.some((l) => l.includes("waits (fuel-short)"))).toBe(true);
         expect(await h.publish("shop", KEY_PLAIN)).toBe(PENDING);
         h.world.fuel = { balance: "20.0000", least: "100.0000" };
         expect((await h.submit("shop")).suffix).toEqual([accountAction(), keyAction("shop")]);
@@ -531,7 +538,7 @@ describe("AT THE EDGE OF FUEL the publication waits: it is never what makes the 
             h.world.fuel = fuel;
             const sent = await h.submit("shop");
             expect([sent.answer?.method, sent.methods], what).toEqual(["ok", ["shop.act"]]);
-            expect(h.logged.some((l) => l.includes("the account's fuel could not be read")), what).toBe(true);
+            expect(h.logged.some((l) => l.includes("waits (fuel-unread)")), what).toBe(true);
             // It stays pending, and rides the next transaction for which the figures are read and enough.
             expect(await h.publish("shop", KEY_PLAIN), what).toBe(PENDING);
             h.world.fuel = { balance: "50.0000", least: "100.0000" };
@@ -819,5 +826,74 @@ describe("THE ACCOUNT'S TWO OLDER KEY ROOTS ride the account's next transaction 
         expect(edge.suffix).toEqual([keyAction("shop")]);
         expect((await full.submit("shop", MAX_ACTIONS)).suffix).toEqual([]);
         expect((await full.submit("shop")).suffix).toEqual([rootsAction(), accountAction()]);
+    });
+});
+
+describe("A PUBLICATION THAT IS DUE AND CANNOT BE MADE IS SAID, never passed over: the dock is told why, once, and it is due again with the next transaction", () => {
+    it("the vault does not say the keys (this browser keeps it apart): the transaction goes as it was, the dock is told `vault-not-here` ONCE, and the next transaction asks the vault again", async () => {
+        const h = made({ roots: true });
+        const shop = h.docked("shop");
+        h.world.vault = "not-here";
+        const first = await shop.submit();
+        expect([first.answer?.method, first.methods]).toEqual(["ok", ["shop.act"]]);
+        expect(shop.told).toEqual(["vault-not-here"]);
+        // THE NEXT TRANSACTION TRIES AGAIN (nothing was marked, nothing is left alone): the vault is asked anew.
+        const asked = h.vaultAsked.length;
+        const second = await shop.submit();
+        expect(second.methods).toEqual(["shop.act"]);
+        expect(h.vaultAsked.length).toBeGreaterThan(asked);
+        // ...and the same reason is not said a second time.
+        expect(shop.told).toEqual(["vault-not-here"]);
+        // ANOTHER REASON is said.
+        h.world.vault = "locked";
+        await shop.submit();
+        expect(shop.told).toEqual(["vault-not-here", "vault-locked"]);
+        // THE VAULT SAYS THEM: the publication rides THAT transaction, and the dock is told that it does.
+        h.world.vault = undefined;
+        const made_ = await shop.submit();
+        expect(made_.methods).toEqual(["shop.act", "key-roots.set", "key-roots.publishAccount"]);
+        expect(shop.told).toEqual(["vault-not-here", "vault-locked", ""]);
+        // Nothing more is said while nothing waits.
+        await shop.submit();
+        expect(shop.told.length).toBe(3);
+    });
+    it("the directory cannot be read, the fuel is short, the transaction is full: each is said by its own word", async () => {
+        const unread = made();
+        const a = unread.docked("shop");
+        unread.chain.answers = false;
+        await a.submit();
+        expect(a.told).toEqual(["directory-unread"]);
+        const short = made();
+        const b = short.docked("shop");
+        short.world.fuel = { balance: "1.0000", least: "100.0000" };
+        await b.submit();
+        expect(b.told).toEqual(["fuel-short"]);
+        const full = made();
+        const c = full.docked("shop");
+        expect((await c.submit(MAX_ACTIONS)).methods.length).toBe(MAX_ACTIONS);
+        expect(c.told).toEqual(["no-room"]);
+    });
+    it("nothing is said where nothing was due: the rows are there, or the network has no key directory", async () => {
+        const h = made({ roots: true });
+        const shop = h.docked("shop");
+        await shop.submit();
+        await shop.submit();
+        h.world.vault = "not-here";
+        await shop.submit();
+        expect(shop.told).toEqual([]);
+        const none = made();
+        const page = none.docked("shop");
+        none.chain.gone = true;
+        await page.submit();
+        await page.submit();
+        expect(page.told).toEqual([]);
+    });
+    it("a page that is not in the dock has nobody to tell: nothing is counted as said, and the dock is told with the first transaction made from it", async () => {
+        const h = made();
+        h.world.vault = "not-here";
+        await h.submit("shop");
+        const shop = h.docked("shop");
+        await shop.submit();
+        expect(shop.told).toEqual(["vault-not-here"]);
     });
 });

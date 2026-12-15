@@ -97,6 +97,12 @@ export type Payload =
      * the broker's stamp; `request` is that plugin's id for its own record, in the form of an id.
      */
     | { kind: "dock-present"; session: number; app: string; request: string }
+    /**
+     * TO THE DOCK ONLY, on the channel of the app whose page made the transaction: the account's keys that were due
+     * to be published with it WERE NOT, and `why` (./publications.ts `WAITS`, or `vault-` and the vault's word);
+     * `why` "": they ride now, after that was said. Said once for a reason; due again with the next transaction.
+     */
+    | { kind: "dock-unpublished"; session: number; why: string }
     /** TO THE DOCK ONLY: that request is decided (the plugin said so); the page shown for it is taken away. */
     | { kind: "dock-dismiss"; session: number; app: string; request: string }
     /** The frame's own answers (frame.ts): who the app is entered as and the accounts connected to it, read now. */
@@ -408,6 +414,13 @@ export class ClientHost {
                 return fuelOf(billing, billingOf(billing) === true ? await ask(balanceQuery(deps.user)).catch(() => undefined) : undefined);
             },
             other: (app) => deps.log(`key-roots holds a key for ${app || "the account"} that this device's passkey does not make`),
+            // THE DOCK IS TOLD, on the page's own channel; a page that is not in the dock has nobody to tell (false:
+            // it is said again with the next transaction).
+            waits: (why, _app, page) => {
+                if (!page || !isDocked(page) || !this.channels.has(page)) return false;
+                page.send({ kind: "dock-unpublished", session: deps.session, why });
+                return true;
+            },
             log: (line) => deps.log(line),
         }));
     }
