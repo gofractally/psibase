@@ -214,7 +214,7 @@ const start = async () => {
     const go = el("button", "Create passkey", "button primary");
     go.type = "submit";
     go.disabled = true;
-    const note = el("p", `Your passkey is made on this device and never leaves it. This invitation can be used once, until ${day(record.expires)}.`, "note");
+    const note = el("p", `Your passkey is secured by your password manager or hardware key, so you never have to remember a password. This invitation can be used once, until ${day(record.expires)}.`, "note");
     const alert = el("p", "", "alert");
     alert.setAttribute("role", "alert");
     alert.hidden = true;
