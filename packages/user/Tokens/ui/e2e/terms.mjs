@@ -284,10 +284,11 @@ let psiId = 0;
 // the place on arrival (`next=genesis/token/psi/terms`) and opens it in the dock, or over the App Store's page. AN
 // ISSUER'S TERMS PAGE IS ON THE ISSUER'S OWN HOST, AND AN ISSUER IS NOT AN APP: `genesis` is not listed by the App
 // Store, so the dock opens nothing. What the product does today, and all this step can hold it to: the tab stays at
-// Home's own page, which says that "genesis" is not one of the apps here and gives ONE link, to the address the
-// person was sent, the terms page itself, to be opened in its own tab. The person presses it, and the terms open.
+// Home's own page, which says "You were sent a link to genesis.<the network>." and gives ONE link, "Open it", to
+// the address the person was sent, the terms page itself, in a tab of its own (Home/ui/src/arrive.ts, `strayWords`).
+// The person presses it, and the terms open.
 // (Before the dock, the tab itself came back to the terms address after the sign-up.)
-await step("T1", `a visitor who is not signed in opens ${PSI}: they are sent through the normal sign-in and sign up as ${A}; the sign-up ends at Home, which does NOT open the terms (an issuer is not an app) and says so, with a link to that very address for a tab of its own; pressed, the terms open there`, async () => {
+await step("T1", `a visitor who is not signed in opens ${PSI}: they are sent through the normal sign-in and sign up as ${A}; the sign-up ends at Home, which does NOT open the terms (an issuer is not an app) and says they were sent a link to the issuer's host, with ONE link, "Open it", to that very address for a tab of its own; pressed, the terms open there`, async () => {
     await page.goto(PSI);
     // Nothing of the page is given to nobody: the node sends the visit to sign in.
     must(!at(PSI) || !(await part("title").count()), "the page was shown to a visitor who is not signed in");
@@ -296,8 +297,8 @@ await step("T1", `a visitor who is not signed in opens ${PSI}: they are sent thr
     await link.waitFor({ timeout: T });
     must(page.url() === `${site("home")}/`, "the tab is at " + page.url());
     const said = (await page.locator("body").innerText()).replace(/\s+/g, " ");
-    must(said.includes(`"${GENESIS}" is not one of the apps here.`), said.slice(0, 300));
-    must((await link.innerText()).trim() === `Open ${GENESIS}.${root.split(":")[0]} in its own tab`, await link.innerText());
+    must(said.includes(`You were sent a link to ${GENESIS}.${root.split(":")[0]}.`), said.slice(0, 300));
+    must((await link.innerText()).trim() === "Open it", await link.innerText());
     must((await link.getAttribute("href")) === PSI, "the link leads to " + (await link.getAttribute("href")));
     must((await page.locator(`a[href^="${site(GENESIS)}"]`).count()) === 1, "more than one link to the issuer's host");
     // No frame of the dock's page is on the issuer's host: nothing of it was loaded.
