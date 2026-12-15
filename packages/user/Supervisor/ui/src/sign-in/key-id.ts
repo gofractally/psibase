@@ -4,18 +4,23 @@
 // chain numbers an account's keys from 0, and the number is shown as "#0"
 // ("number 0" reads as "no key").
 //
-// THE ID is the key's own PUBLIC key, short: the first five characters of
-// its text after the part every key of its kind begins with. The text is
-// the one the rest of the product shows a public key in, PEM (the admin
-// page's keys, a key file): its body is base64 of the key's
-// SubjectPublicKeyInfo, which for every key of one curve starts with the
-// same bytes (what says "a public key of this curve"), so the short form
-// starts inside the key's own point and two keys have two ids.
-// Pressing the id shows the whole text.
+// THE ID is the one every screen shows for the key, for two people to
+// compare by eye: the first 8 hex characters of SHA-256 over the key's DER
+// SubjectPublicKeyInfo bytes, lowercase, as two groups of four
+// ("3fa9 c17e"). The bytes are the key's as the chain holds it (its point
+// compressed, as stored), not the key written some other way.
+// THE SAME RULE as `shortIdOf` in handed-keys.ts (the "Recover" offer's
+// hand-over screen) and the admin page's Producer account block: the two
+// are to become one function when both are on one line.
+// Pressing the id shows the whole key, as PEM (the text the rest of the
+// product shows a public key in: the admin page's keys, a key file).
 //
 // The chain's record gives a key as PEM or as hex of the same bytes
 // (device.ts, `pointOf`): either is read to bytes, and the bytes are
 // written as text here, at the screen's edge, and nowhere else.
+
+import { sha256 } from "@noble/hashes/sha256";
+import { bytesToHex } from "@noble/hashes/utils";
 
 export type KeyUse = "signing" | "owner";
 
@@ -38,7 +43,7 @@ const bytesOf = (key: string): Uint8Array | undefined => {
 };
 
 export interface KeyId {
-    /** The first five characters of the key's own part of its text; "" for what is no key this page reads. */
+    /** "3fa9 c17e": the key's short id; "" for what is no key this page reads. */
     short: string;
     /** The whole public key, as PEM (what came, where it is no key this page reads). */
     full: string;
@@ -50,15 +55,6 @@ export const keyId = (key: string): KeyId => {
     if (!der || der.length < 33 + 20) return { short: "", full: key };
     const body = btoa(String.fromCharCode(...der));
     const full = `-----BEGIN PUBLIC KEY-----\n${body.match(/.{1,64}/g)!.join("\n")}\n-----END PUBLIC KEY-----\n`;
-    // The key's own part is its point's first number (X): the last 32 bytes
-    // of a point written short, the 32 before the last 32 of one written in
-    // full. Everything before it (the header, and the byte that says how
-    // the point is written) is the same for every key of the kind, or one
-    // of two values. base64 is cut where three bytes end: the id starts at
-    // the first such place at or after the number's start, so that all
-    // five characters are the key's own.
-    const uncompressed = der.length >= 65 + 20 && der[der.length - 65] === 0x04;
-    const own = uncompressed ? der.length - 64 : der.length - 32;
-    const start = Math.ceil(own / 3) * 4;
-    return { short: body.slice(start, start + 5), full };
+    const id = bytesToHex(sha256(der)).slice(0, 8);
+    return { short: `${id.slice(0, 4)} ${id.slice(4)}`, full };
 };

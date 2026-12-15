@@ -231,8 +231,8 @@ export const runManageStep = async (ctx: PageContext) => {
         el("div", { class: "si-row" }, el("span", { text: label }), el("strong", { text: value }));
 
     // THE ACCOUNT'S KEYS, as a small table: "Key Name" (what the key does and
-    // its number on the chain, key-id.ts) and "Key ID" (the start of the
-    // key's own public key, as a button: pressed, the whole public key is
+    // its number on the chain, key-id.ts) and "Key ID" (the key's short id, the one
+    // every screen shows for it, as a button: pressed, the whole public key is
     // shown under it, to select or copy; pressed again, it is put away).
     // The keys are the ones the chain's record of the account has: the one
     // its devices sign with, and the owner key.
@@ -254,7 +254,7 @@ export const runManageStep = async (ctx: PageContext) => {
         for (const [use, key] of uses) {
             const name = keyName(use, key.seq);
             const id = keyId(key.key);
-            const button = el("button", { class: "si-link", type: "button", text: id.short ? `(${id.short}…)` : "(show)" });
+            const button = el("button", { class: "si-link", type: "button", text: id.short ? `(${id.short})` : "(show)" });
             button.setAttribute("data-testid", `key-id-${use}`);
             button.setAttribute("aria-expanded", "false");
             button.setAttribute("aria-label", `Show the full key for ${name}`);
