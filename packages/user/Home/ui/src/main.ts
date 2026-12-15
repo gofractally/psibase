@@ -62,6 +62,7 @@ import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
 import { type Desk, type HomeSettings, type Named, accountWays, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
 import "./dock.css";
+import { sheetHeight } from "./ask-sheet";
 import "./roles.css";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
@@ -2975,6 +2976,11 @@ window.addEventListener("message", (event: MessageEvent) => {
             if (word !== undefined) page.frame.contentWindow?.postMessage({ dock: 1, type: "word", word }, originOf(app, here));
         }
         if (m.type === "go") page.frame.contentWindow?.postMessage({ dock: 1, type: "refused", path: m.path, why: "not-your-slot" }, originOf(app, here));
+        // (HOW TALL THE PAGE IS, as every page under the dock says: the sheet's body is made that tall, within bounds. ask-sheet.ts.)
+        if (m.type === "height" && mine) {
+            const tall = sheetHeight(m.height);
+            if (tall !== undefined) $("ask").style.setProperty("--ask-h", `${tall}px`);
+        }
         if (m.type === "hello" && mine) {
             // (Greeted only with the word of its load and the path the dock started; the word with another path
             // is refused, and the window says nothing can be answered here.)
@@ -3642,6 +3648,7 @@ const ask = (asked: Asked) => {
         if (asking !== mine || mine.greeted) return;
         noPage();
     }, HELLO_WAIT_MS + 1500);
+    $("ask").style.removeProperty("--ask-h");
     $("ask-body").replaceChildren(frame);
     // The page is where the person's next press goes: it is given the keyboard and the window's focus as it comes
     // up, so that its own "wait a moment before Approve can be pressed" starts now and not at the first press.

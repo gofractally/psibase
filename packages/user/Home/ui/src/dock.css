@@ -272,26 +272,30 @@ body[data-width="narrow"] .hint { font-size: 14px; }
 body[data-width="narrow"] .info { width: 44px; height: 44px; border: 0; line-height: 44px; }
 body[data-width="narrow"] .info::after { top: 44px; }
 
-/* ---- another app's own page, in A WINDOW OF THE DOCK'S over the app that asked ----
+/* ---- another app's own page, in A SHEET OF THE DOCK'S over the app that asked ----
    The app in front stays as it was, dimmed a little; the dimmed part takes the press and does nothing with it. The
-   window is not the whole screen on a desktop: a title bar of the dock's (who wants to act through whom) and, under
-   it, the owning app's page at a size of the dock's choosing (--ask-w by --ask-h; the page scrolls inside it). At
-   700 px and under it is a sheet from the bottom edge, as wide as the screen. */
-#ask { --ask-w: 520px; --ask-h: 540px; position: absolute; z-index: 8; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 16px; background: rgba(10, 14, 20, .32); overflow: hidden; }
-#ask > header { position: relative; z-index: 1; flex: none; width: min(var(--ask-w), 100%); display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 14px; background: var(--bar, var(--card)); border: 1px solid var(--line); border-radius: 14px 14px 0 0; outline: 0; box-shadow: var(--shadow); animation: rise .16s ease-out; }
+   sheet comes down from under the bar: its title bar (the dock's: who wants to act through whom) lies directly under
+   the bar, with no gap, and under it is the owning app's page. On a wide window the sheet is --ask-w wide, in the
+   middle; at 700 px and under it is as wide as the screen. ITS HEIGHT IS THE PAGE'S OWN (--ask-h, set from what the
+   page says of its height: ask-sheet.ts), so that nothing scrolls; it is never taller than the stage, and only a
+   page taller than that scrolls, inside. */
+#ask { --ask-w: 520px; --ask-h: 160px; position: absolute; z-index: 8; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding: 0 16px 16px; background: rgba(10, 14, 20, .32); overflow: hidden; }
+#ask > header { position: relative; z-index: 1; flex: none; width: min(var(--ask-w), 100%); display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 14px; background: var(--bar, var(--card)); border: 1px solid var(--line); border-top: 0; outline: 0; box-shadow: var(--shadow); animation: sheet-down .2s ease-out; }
 #ask > header b { display: block; font-size: 14px; line-height: 1.3; overflow-wrap: anywhere; }
 #ask > header small { display: block; color: var(--soft); font-size: 12px; line-height: 1.35; }
 #ask .mark { width: 30px; height: 30px; font-size: 15px; border-radius: 8px; }
 #ask .ask-x { flex: none; width: 32px; height: 32px; border: 0; border-radius: 8px; background: none; color: var(--soft); font-size: 20px; line-height: 30px; }
 #ask .ask-x:hover, #ask .ask-x:focus-visible { background: var(--line); color: var(--ink, inherit); }
-#ask-body { position: relative; flex: 0 1 var(--ask-h); width: min(var(--ask-w), 100%); min-height: 0; background: var(--card); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 14px 14px; overflow: hidden; box-shadow: var(--shadow); animation: rise .16s ease-out; }
+/* (The body's own bottom line is not the page's: one pixel more than the page asks for.) */
+#ask-body { position: relative; flex: 0 1 calc(var(--ask-h) + 1px); width: min(var(--ask-w), 100%); min-height: 0; background: var(--card); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 14px 14px; overflow: hidden; box-shadow: var(--shadow); animation: sheet-down .2s ease-out; transition: flex-basis .12s ease-out; }
 #ask-body iframe { display: block; width: 100%; height: 100%; border: 0; background: var(--card); }
 /* The approval page before its hello is taken (slot.ts): not drawn. */
 #ask-body iframe[data-waiting] { visibility: hidden; }
-@keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-body[data-width="narrow"] #ask { justify-content: flex-end; padding: 0; }
-body[data-width="narrow"] #ask > header { width: 100%; border-left: 0; border-right: 0; border-radius: 16px 16px 0 0; }
-body[data-width="narrow"] #ask-body { width: 100%; flex-basis: min(var(--ask-h), 72%); border-left: 0; border-right: 0; border-bottom: 0; border-radius: 0; padding-bottom: env(safe-area-inset-bottom); }
+/* (From above the stage's top edge, which cuts it: it comes out from under the bar.) */
+@keyframes sheet-down { from { transform: translateY(-100%); } to { transform: none; } }
+body[data-width="narrow"] #ask { padding: 0; }
+body[data-width="narrow"] #ask > header { width: 100%; border-left: 0; border-right: 0; }
+body[data-width="narrow"] #ask-body { width: 100%; border-left: 0; border-right: 0; border-radius: 0 0 16px 16px; }
 body[data-width="narrow"] #ask .ask-x { width: 44px; height: 44px; }
 .waiting { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; padding: 20px; background: var(--card); }
 .waiting p { margin: 0; font-weight: 600; }
