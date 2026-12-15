@@ -18,3 +18,6 @@ psio.workspace = true
 psibase.workspace = true
 psibase_client_plugin = { path = "../../../rust/psibase_client_plugin", features = ["test-host"] }
 event-wire = { path = "../EventWire", version = "0.29.0" }
+# What a plugin tells its host of the answers it gives from its picture (D9): the
+# notification's name and record, of the crate a plugin answers through.
+client-picture = { path = "../ClientPicture", version = "0.29.0" }

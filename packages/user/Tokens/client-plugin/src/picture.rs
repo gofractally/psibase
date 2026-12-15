@@ -47,8 +47,8 @@
 //!   by the dispatcher before any resolver runs: a miss.
 //! - a resolver that says "not held" and ends the run: there is none (an
 //!   `Err` is a field's error, and the run goes on). A resolver here notes
-//!   the miss ([`miss`]) and answers with nothing; the run goes to its end
-//!   and its answer is thrown away.
+//!   the miss (`client_picture::miss`) and answers with nothing; the run
+//!   goes to its end and its answer is thrown away.
 //! - reading an answer back into rows: there is none, so what a forwarded
 //!   answer brought is not taken from its bytes (see `state::pql`).
 
@@ -132,21 +132,19 @@ impl Held {
 thread_local! {
     /// What the run reads.
     static HELD: RefCell<Option<Held>> = const { RefCell::new(None) };
-    /// `Some`: the run asked for something that is not held.
-    static MISSED: RefCell<Option<Missed>> = const { RefCell::new(None) };
+    /// What the run asked for that is not held, beyond the miss itself.
+    static MISSED: RefCell<Missed> = RefCell::new(Missed::default());
 }
 
 /// A resolver's word that what it was asked is not held.
 fn miss() {
-    MISSED.with(|m| {
-        m.borrow_mut().get_or_insert_with(Missed::default);
-    });
+    client_picture::miss();
 }
 
 fn miss_token(id: Tid) {
+    miss();
     MISSED.with(|m| {
-        let mut m = m.borrow_mut();
-        let missed = m.get_or_insert_with(Missed::default);
+        let mut missed = m.borrow_mut();
         if !missed.tokens.contains(&id) {
             missed.tokens.push(id);
         }
@@ -436,18 +434,14 @@ impl Query {
 }
 
 /// The answer to a compiled query (`body`: a pql request, as it would be
-/// posted to the service's `/pql`) from what `data` holds: the bytes the
-/// service would answer, or what is not held of it.
-pub fn answer(data: Held, body: &[u8]) -> Result<Vec<u8>, Missed> {
+/// posted to the service's `/pql`) from what `data` holds, which is as of
+/// `block`: the bytes the service would answer, or what is not held of it.
+/// (Through `client_picture`: the dispatcher, the miss, and, where the
+/// host asked for it, the word to the host of what was answered.)
+pub fn answer(data: Held, body: &[u8], block: u32) -> Result<Vec<u8>, Missed> {
     HELD.with(|b| *b.borrow_mut() = Some(data));
-    MISSED.with(|m| *m.borrow_mut() = None);
-    let out = psio::graphql::service::answer(&Query, body, &psio::graphql::Limits::default());
+    MISSED.with(|m| *m.borrow_mut() = Missed::default());
+    let out = client_picture::answer_from_picture(&Query, body, block);
     HELD.with(|b| *b.borrow_mut() = None);
-    match MISSED.with(|m| m.borrow_mut().take()) {
-        Some(missed) => Err(missed),
-        // Refused, or compiled for other definitions than these: not
-        // this root's to answer.
-        None if out.first() != Some(&0) => Err(Missed::default()),
-        None => Ok(out),
-    }
+    out.ok_or_else(|| MISSED.with(|m| std::mem::take(&mut *m.borrow_mut())))
 }

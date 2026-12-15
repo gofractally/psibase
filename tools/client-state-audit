@@ -30,7 +30,7 @@ import sys
 import zipfile
 
 STATIC = ["S1", "S2", "S3", "S4", "S5", "S6"]
-DYNAMIC = ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8"]
+DYNAMIC = ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10"]
 CHECKS = STATIC + DYNAMIC
 
 # A cell: (value, words). Values:
@@ -52,7 +52,8 @@ CEILING = {
     "profiles": ["S1"],
     "relay": ["S1"],
     "sites": ["S1"],
-    "tokens": ["S1"],
+    # (D3, D5, D8: entered when Tokens was first run through the dynamic checks, bytemaster/head 6a5a71c712.)
+    "tokens": ["S1", "D3", "D5", "D8"],
     "vserver": ["S1"],
 }
 
@@ -649,7 +650,7 @@ def table(plugins, cells, compliant):
 
 
 LEGEND = [
-    "P pass   F fail   - not run (S6: not built; D1-D8: needs the harness)   . does not apply   r reported only",
+    "P pass   F fail   - not run (S6: not built; D1-D10: needs the harness)   . does not apply   r reported only",
     "declared: `picture` for a plugin in compliant.txt, `none` otherwise. Sizes in bytes, reported and never failed.",
 ]
 

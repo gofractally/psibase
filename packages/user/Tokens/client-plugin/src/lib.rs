@@ -53,6 +53,10 @@ psibase_client_plugin::export! {
     tables: [state::Token, state::Balance, state::Waiting, state::HeldRow, state::Sync, state::RequestRow, state::Watched,
         state::Issued, state::StandingRow, state::Reader, state::Asked, state::SubName, state::StandingTo, state::Approved],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
+        // (The host's switch: say what is answered from the picture.)
+        if let Some(taken) = client_picture::host_message(&m) {
+            return taken;
+        }
         api::api_dispatch(&plugin::Tokens, &m.method, &m.body).await
     },
 }

@@ -1,0 +1,14 @@
+[package]
+name = "client-picture"
+description = "The one place a client plugin answers a compiled query from its picture: the dispatcher over the plugin's root, a miss, and the debug-mode guard that holds each local answer to the query service's"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../rust/psibase_client_plugin" }

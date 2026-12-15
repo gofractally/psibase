@@ -18,6 +18,8 @@
 //! | D6 | exactly one subscription, made before the first step | a plugin that subscribes again, or never |
 //! | D7 | the outsider is sent nothing addressed | an audience widened by mistake |
 //! | D8 | each UI event's data is the PSSZ of the type the package declares for it | a hand-packed layout |
+//! | D9 | the play again with the HOST holding every answer the plugin gives from its picture to the query service's, as of the same block (the host's debug mode; the plugin only says what it answered): none differs | any difference between the picture and the service, caught where it is answered |
+//! | D10 | a plugin never blocks: every entry into it returned before this host answered anything it posted | a host or a runtime that answers inside an entry (a plugin's only import is `psi.send`, which returns nothing: a plugin by itself cannot fail this here) |
 //! | R3 | events and bytes per step: reported; fails only above the package's own budget | a second event for what the first implies |
 //!
 //! Nothing here knows a service. This crate is for tests only (see its
@@ -25,7 +27,7 @@
 
 pub mod bridge;
 
-pub use bridge::{Asked, Emitted, Host, Tables};
+pub use bridge::{Asked, Emitted, Host, Tables, Validated};
 pub use event_wire::Audience;
 
 use psibase::{AccountNumber, Chain};
@@ -123,7 +125,9 @@ impl Outcome {
     }
 }
 
-pub const CHECKS: [&str; 9] = ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "R3"];
+pub const CHECKS: [&str; 11] = [
+    "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "R3",
+];
 
 /// The result of a run: one outcome for each of [`CHECKS`].
 #[derive(Debug, Clone)]
@@ -136,6 +140,9 @@ pub struct Report {
     pub bytes_per_step: usize,
     /// The steps after which a plugin may read the node, with the reason.
     pub may_fetch: Vec<String>,
+    /// D9: how many answers from the picture the host held to the query
+    /// service's and found equal, found different, could not compare.
+    pub guard: (u32, u32, u32),
 }
 
 impl Report {
@@ -186,50 +193,97 @@ impl Report {
         for line in &self.may_fetch {
             println!("CLIENT-STATE {} may fetch: {line}", self.package);
         }
+        println!(
+            "CLIENT-STATE {} D9: the host held {} answers from the picture to the query service's and found them equal, {} different, {} not compared",
+            self.package, self.guard.0, self.guard.1, self.guard.2
+        );
     }
-    /// The result as one line of JSON: a member per check, `pass`, `fail`
-    /// with the first difference, `not-run` or `reported`.
-    pub fn json(&self) -> String {
-        let quoted = |text: &str| {
-            let mut out = String::from("\"");
-            for c in text.chars() {
-                match c {
-                    '"' => out.push_str("\\\""),
-                    '\\' => out.push_str("\\\\"),
-                    '\n' => out.push_str("\\n"),
-                    c if (c as u32) < 0x20 => out.push(' '),
-                    c => out.push(c),
-                }
-            }
-            out.push('"');
-            out
+
+    /// THE RESULT FILE the audit collates (`tools/client-state-audit`):
+    /// `<build>/client-state/<Package>.json`, a member for each check:
+    /// "pass", "not-run", or the first difference in words. The build
+    /// directory is the one the test's `PSIBASE_DATADIR` is in
+    /// (`<build>/share/psibase`, as ctest sets it), or `CLIENT_STATE_DIR`
+    /// names the directory itself. Returns where it was written; `None`:
+    /// neither is set, or it could not be written (said in the output: a
+    /// missing file is "not run", never a pass).
+    pub fn write(&self) -> Option<String> {
+        let dir = std::env::var("CLIENT_STATE_DIR").ok().or_else(|| {
+            let data = std::env::var("PSIBASE_DATADIR").ok()?;
+            let build = data.trim_end_matches('/').strip_suffix("/share/psibase")?;
+            Some(format!("{build}/client-state"))
+        });
+        let Some(dir) = dir else {
+            println!(
+                "CLIENT-STATE {}: no result file (PSIBASE_DATADIR is not a build's)",
+                self.package
+            );
+            return None;
         };
+        // (The tester gives a test module files, not directories.)
+        make_directory(&dir);
+        let path = format!("{dir}/{}.json", self.package);
+        match std::fs::write(&path, self.result_json()) {
+            Ok(()) => Some(path),
+            Err(error) => {
+                println!(
+                    "CLIENT-STATE {}: {path} was not written: {error}",
+                    self.package
+                );
+                None
+            }
+        }
+    }
+
+    fn result_json(&self) -> String {
         let members: Vec<String> = self
             .outcomes
             .iter()
             .map(|(id, outcome)| {
-                let (result, detail) = match outcome {
-                    Outcome::Pass => ("pass", ""),
-                    Outcome::Fail(why) => ("fail", why.as_str()),
-                    Outcome::NotRun(why) => ("not-run", why.as_str()),
-                    Outcome::Reported(what) => ("reported", what.as_str()),
+                let said = match outcome {
+                    Outcome::Pass | Outcome::Reported(_) => "pass".to_string(),
+                    Outcome::NotRun(_) => "not-run".to_string(),
+                    Outcome::Fail(why) => why.clone(),
                 };
-                format!(
-                    "{}:{{\"result\":{},\"detail\":{}}}",
-                    quoted(id),
-                    quoted(result),
-                    quoted(detail)
-                )
+                format!("  {}: {}", quoted(id), quoted(&said))
             })
             .collect();
         format!(
-            "{{\"package\":{},\"checks\":{{{}}},\"eventsPerStep\":{},\"bytesPerStep\":{}}}",
-            quoted(&self.package),
-            members.join(","),
+            "{{\n{},\n  \"eventsPerStep\": {},\n  \"bytesPerStep\": {}\n}}\n",
+            members.join(",\n"),
             self.events_per_step,
             self.bytes_per_step
         )
     }
+}
+
+/// `mkdir -p`, by the tester's call that runs a command of the host.
+/// (`psibase::execute` is that call, but as the SDK declares it, it names
+/// no import module and does not link.)
+fn make_directory(dir: &str) {
+    #[link(wasm_import_module = "env")]
+    extern "C" {
+        fn testerExecute(command: *const u8, command_size: usize) -> i32;
+    }
+    let command = format!("mkdir -p '{dir}'");
+    unsafe {
+        testerExecute(command.as_ptr(), command.len());
+    }
+}
+
+fn quoted(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            c if (c as u32) < 0x20 => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// Query text compiled against the schema the query service publishes.
@@ -476,6 +530,16 @@ pub fn run(chain: &Chain, scenario: &Scenario) -> Report {
             }
         }
 
+        // D10: nothing was answered inside an entry into the plugin.
+        if host.answered_inside_an_entry > 0 {
+            set(
+                "D10",
+                format!(
+                    "as {me}: the host answered {} times inside an entry into the plugin",
+                    host.answered_inside_an_entry
+                ),
+            );
+        }
         // D6, second half: and no other subscription since.
         if host.subscriptions != 1 {
             set(
@@ -527,6 +591,70 @@ pub fn run(chain: &Chain, scenario: &Scenario) -> Report {
         }
     }
 
+    // D9: the play again, with THE HOST holding each answer the plugin
+    // gives from its picture to the query service's answer to the same
+    // compiled query, as of the same block (the host's debug mode: the
+    // plugin only says what it answered).
+    let mut guard = Validated::default();
+    let mut said: Option<String> = None;
+    for account in scenario.accounts {
+        let me = *account;
+        let chain = chain.fork();
+        let Ok(compiler) = Compiler::new(&chain, scenario.service) else {
+            continue;
+        };
+        let queries: Vec<Compiled> = (scenario.queries)(me)
+            .iter()
+            .flat_map(|q| std::iter::once(&q.full).chain(&q.subsets))
+            .map(|text| compiler.compile(text))
+            .collect();
+        (scenario.reload)();
+        let mut host = Host::start(&chain, scenario.plugin, scenario.service, me);
+        host.withhold_from = scenario.faults.withhold_from;
+        host.validate_answers();
+        let ask_all = |host: &mut Host| {
+            for query in &queries {
+                let _: Result<Vec<u8>, String> =
+                    host.call(scenario.read, psio::to_pssz(&(query.body.clone(),)));
+            }
+        };
+        ask_all(&mut host);
+        for step in &scenario.steps {
+            (step.run)(&chain);
+            host.deliver();
+            ask_all(&mut host);
+        }
+        guard.equal += host.validated.equal;
+        guard.different += host.validated.different;
+        guard.not_compared += host.validated.not_compared;
+        if said.is_none() {
+            said = host
+                .differences
+                .first()
+                .map(|line| line.chars().take(400).collect());
+        }
+    }
+    (scenario.reload)();
+    if guard.different > 0 {
+        set(
+            "D9",
+            format!(
+                "the host found {} of {} answers from the picture that are not the query service's; the first: {}",
+                guard.different,
+                guard.different + guard.equal,
+                said.unwrap_or_default()
+            ),
+        );
+    } else if guard.equal == 0 {
+        set(
+            "D9",
+            format!(
+                "the host was told of no answer from the picture that it could compare ({} were of another block): the plugin does not answer through client_picture, or does not report",
+                guard.not_compared
+            ),
+        );
+    }
+
     if !undeclared.is_empty() {
         undeclared.sort_unstable();
         set(
@@ -551,6 +679,7 @@ pub fn run(chain: &Chain, scenario: &Scenario) -> Report {
         outcomes: out,
         events_per_step: most_events,
         bytes_per_step: most_bytes,
+        guard: (guard.equal, guard.different, guard.not_compared),
         may_fetch: scenario
             .steps
             .iter()

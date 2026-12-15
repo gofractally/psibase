@@ -296,7 +296,9 @@ fn play(chain: &Chain, change: impl FnOnce(&mut Scenario)) -> Report {
 fn the_audit_of_the_tokens_picture(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let report = play(&chain, |_| {});
     report.print();
-    println!("CLIENT-STATE-JSON {}", report.json());
+    if let Some(path) = report.write() {
+        println!("CLIENT-STATE Tokens: written to {path}");
+    }
     assert_eq!(
         report.failed(),
         KNOWN_FAILURES,
@@ -432,6 +434,101 @@ fn more_events_than_the_stated_budget_fails_r3(
         })
     });
     fails(&report, "R3", "a step emits more than the budget");
+    Ok(())
+}
+
+/// D9's FAULT, a fold that differs from the service: the HOST says so, of
+/// the answer the plugin said it gave.
+#[psibase::test_case(packages("Tokens"))]
+fn the_host_reports_a_fold_that_drops_a_waiting_transfer(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let token = a_chain_with_a_token(&chain);
+    let scenario = scenario(token);
+    faults::set(Fault::FoldDropsWaitingTransfers);
+    let report = client_state_audit::run(&chain, &scenario);
+    faults::set(Fault::None);
+    fails(&report, "D9", "the fold drops a transfer that waits");
+    Ok(())
+}
+
+/// D9's FAULT, a default for what is not held: asked for a token that is
+/// not there, the plugin answers a token; the host says so.
+#[psibase::test_case(packages("Tokens"))]
+fn the_host_reports_a_default_for_what_is_not_held(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let token = a_chain_with_a_token(&chain);
+    let mut scenario = scenario(token);
+    scenario.queries = |_| {
+        vec![Subsets {
+            full: "query { token(tokenId: 77) { precision issuer } }".to_string(),
+            subsets: vec![],
+        }]
+    };
+    let clean = client_state_audit::run(&chain, &scenario);
+    println!(
+        "CLIENT-STATE without the fault: the host found {:?} (equal, different, not compared)",
+        clean.guard
+    );
+    assert_eq!(
+        clean.guard.1, 0,
+        "the host reports a difference without the fault"
+    );
+    faults::set(Fault::DefaultsWhatItDoesNotHold);
+    let report = client_state_audit::run(&chain, &scenario);
+    faults::set(Fault::None);
+    fails(&report, "D9", "a default for what is not held");
+    Ok(())
+}
+
+/// THE HOST CHECKS EVERY COMPILED QUERY AGAINST THE SERVICE'S SCHEMA
+/// before it goes to the service. THE FAULT: a query that names a field
+/// the schema has not reaching the chain.
+#[psibase::test_case(packages("Tokens"))]
+fn a_query_that_is_not_of_the_schema_is_refused_by_the_host_and_never_sent(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let _token = a_chain_with_a_token(&chain);
+    faults::set(Fault::None);
+    tokens_client_plugin::state::as_new();
+    let mut host = Host::start(&chain, plugin, TOKENS, ALICE);
+    // A compiled query of the schema: `headBlock`, one field unit.
+    let schema: Vec<u8> = chain.get(TOKENS, "/pql-schema").unwrap().body.into();
+    let schema = psio::graphql::service::Published::from_bytes(&schema)
+        .unwrap()
+        .schema;
+    let query = psio::graphql::Query::new(
+        &schema,
+        "query { headBlock }",
+        None,
+        &psio::graphql::Variables::default(),
+        None,
+    )
+    .unwrap();
+    let good = psio::graphql::service::request(&query).unwrap();
+    // The same with its field unit naming a place the root has no field at
+    // (the request is a signature of 8 bytes, a header of 8, then the units).
+    let mut bad = good.clone();
+    bad[16..18].copy_from_slice(&0x0AAAu16.to_le_bytes());
+
+    let from = host.asked.len();
+    let taken: Result<Vec<u8>, String> = host.call("pql", psio::to_pssz(&(good,)));
+    assert!(taken.is_ok(), "a query of the schema: {taken:?}");
+    assert_eq!(
+        host.asked.len(),
+        from + 1,
+        "a query of the schema went to the chain"
+    );
+    assert!(host.refused.is_empty(), "{:?}", host.refused);
+
+    let from = host.asked.len();
+    let refused: Result<Vec<u8>, String> = host.call("pql", psio::to_pssz(&(bad,)));
+    let why = refused.expect_err("a query that is not of the schema was answered");
+    println!("PICTURE the host refused: {why}");
+    assert!(why.contains("the host refused a compiled query"), "{why}");
+    assert_eq!(host.asked.len(), from, "the query reached the chain");
+    assert_eq!(host.refused.len(), 1);
     Ok(())
 }
 
