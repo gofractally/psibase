@@ -126,11 +126,13 @@ psibase files list   ./todo-1 -S todo -a <node>     # reads profile.json, sends 
 What it costs: one small action per deploy, paid by the app's account.
 Using an app costs nothing here: the store is not called.
 
-**Not yet:** `psibase files deploy` does not send `list` itself, so a
-deploy and its listing are two transactions, and between them the app is
-not shown (its old row is no longer true). Putting the action into the
-deploy transaction is one line in `psibase::app_folder::deploy_actions`;
-it is left to the deploy flow (#2482).
+**A deploy of a listed app carries its listing.** `psibase files deploy`
+asks whether the account is listed from its site and, where the folder
+has a `profile.json` the store takes, sends `list` in the deploy's own
+transaction: the app is never out of the store, and its card has the new
+release's words. A folder with no such `profile.json` is deployed all the
+same, the app is then not in the store, and the command says so. `files
+list` is the first listing only.
 
 **A package that lists itself** carries the listing in its site
 (`profile.json` and `appstore/` among the site's files) and names

@@ -292,8 +292,8 @@ NODE="-a http://mynet.localhost/ --proxy unix:/tmp/mynet/socket"
    one that answers requests to the app's host.
 
 6. **List it in the app store** (on a chain that has the store, the
-   package `AppStore`). The store shows an app only with the site it has
-   now, so send this after every deploy:
+   package `AppStore`). Once: a later deploy of a listed app carries its
+   listing by itself, and says so in a line that begins `store`.
 
    ```sh
    psibase files list ./todo-1 -S todo $NODE

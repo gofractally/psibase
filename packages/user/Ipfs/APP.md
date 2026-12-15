@@ -586,40 +586,44 @@ To do: mytodoapp is listed in the app store from mytodoapp/site (productivity)
   service, and the site.
 - Signed with a key that is not the app's, it is refused and nothing
   changes: `Authorization for mytodoapp -> setcode::authcode failed`.
-- `files list` reads the folder's `profile.json`. Another person then
+- `files list` reads the folder's `profile.json`. It is sent ONCE: from
+  then on every deploy carries the listing (step 6). Another person then
   finds the app in Home, under the store's list, presses Add, and opens it
   from their apps.
 
 ### 6. A new release
 
-Change the folder, give it a new name, and do the three again:
+Change the folder, give it a new name, upload it and deploy it. That is
+all: an app that is listed STAYS LISTED.
 
 ```sh
 psibase files upload ./todo-2 -S <app> -s app.key $NODE
 psibase files deploy ./todo-2 -S <app> -s app.key $NODE
-psibase files list   ./todo-2 -S <app> -s app.key $NODE
 ```
 
 ```
-to upload (nothing is sent yet): 1 of 17 chunks (2142 of 1430735 bytes), 0 file trees, 2 folders
-mytodoapp deployed from mytodoapp/todo-2 (folder bafybeic6wq…), in one transaction
-  code   mytodoapp: unchanged, skipped (server/service.wasm)
+mytodoapp deployed from mytodoapp/todo-2 (folder bafybei…), in one transaction
+  code   mytodoapp: set from server/service.wasm (d57ef309…)
   code   mytodoapp+1: unchanged, skipped (server/query.wasm)
   site   mytodoapp/site is now this folder: …
+  store  To do 2: mytodoapp is listed in the app store from mytodoapp/site (productivity), with this release
 ```
 
-- Only what changed is uploaded, and code that did not change is not set
-  again.
-- **Send the `list` at once after every deploy.** This is a fault of the
-  tool today, not a rule: `files deploy` does not carry the listing, and
-  the store's row is for the site the app was listed with, so from the
-  deploy until the `list` the app is not in the store, and not among the
-  apps of the people who added it. Run the two as one line
-  (`psibase files deploy … && psibase files list …`). The chain takes the
-  listing in the deploy's own transaction, after which the app is never
-  out of the store (`service/src/tests/deploy.rs`,
-  `a_listed_app_stays_in_the_store_across_a_deploy_that_carries_its_listing`);
-  the command is to send it that way.
+- Only what changed is uploaded (a release that changes one page sends 1
+  chunk of 17), and code that did not change is not set again.
+- **The listing goes with the deploy.** For an app that is listed from its
+  site, `files deploy` reads the new folder's `profile.json` and sends the
+  listing in the deploy's own transaction: the `store` line says so. The
+  app is in the store before the deploy and after it, with the new
+  release's name, summary and category, and the people who added it keep
+  it. `files list` is only the FIRST act of listing (step 5).
+- **A release with no `profile.json` the store takes leaves the store**,
+  and the command says so, in capitals:
+
+  ```
+  STORE  mytodoapp HAS LEFT THE APP STORE with this release: it was listed from the site it had, and the folder has no profile.json. Add one and list it again (psibase files list)
+  ```
+
 - **A page that is open is not told.** It goes on as it was loaded; the
   new release is there after the person loads it again.
 
@@ -630,20 +634,22 @@ Every release is still in the account's files:
 ```sh
 psibase files ls -S <app> $NODE
 psibase files deploy --stored /todo-1 -S <app> -s app.key $NODE
-psibase files list ./todo-1 -S <app> -s app.key $NODE
 ```
 
 ```
 mytodoapp/: 3 entries, folder id bafybeieoh2…
   folder      1432093  bafybeib2f3…  todo-1/  (app folder)
   folder      1432089  bafybeic6wq…  todo-2/  (app folder; live)
+
+mytodoapp deployed from mytodoapp/todo-1 (folder bafybeib2f3…), in one transaction
+  …
+  store  To do: mytodoapp is listed in the app store from mytodoapp/site (productivity), with this release
 ```
 
-`deploy --stored` needs no directory of your computer: the folder is read
-from the account's files. `files list` does need the directory (it has no
-`--stored`), so keep each release's directory, or its `profile.json`; and
-a roll-back takes the app out of the store until that `list`, as any
-deploy does today. A roll-back changes code and pages, not data.
+`deploy --stored` needs no directory of your computer: the folder, and its
+`profile.json`, are read from the account's files, and the app stays
+listed, under that release's words. A roll-back changes code and pages,
+not data.
 
 ## Not built (later steps of #2482)
 
@@ -657,5 +663,7 @@ app's account (#2481).
 A folder may also hold what the app store shows of the app: `profile.json`
 (name, one line, category, links) and `appstore/` (`listing.md`,
 `img/icon.svg`, `img/screenshot-1.png` …). The format, and how an app gets
-listed after a deploy (`psibase files list`), are in
-`../AppStore/STORE.md`. Deploy does nothing with these files.
+listed (`psibase files list`, once), are in `../AppStore/STORE.md`. The
+action `ipfs.deploy` does nothing with these files; the command `psibase
+files deploy` reads `profile.json` to keep a listed app listed ("A new
+release", above).
