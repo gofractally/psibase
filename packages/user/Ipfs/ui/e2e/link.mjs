@@ -33,6 +33,8 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
+import { carryOn } from "../../../Supervisor/ui/e2e/signup-steps.mjs";
+
 const { chromium } = createRequire(path.join(process.env.PLAYWRIGHT_CORE, "package.json"))("playwright-core");
 const port = process.argv[2];
 if (!/^\d+$/.test(port ?? "")) {
@@ -84,25 +86,31 @@ const exe =
     path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
 const browser = await chromium.launch({ executablePath: exe, headless: true });
 
+/** What a tab keeps of a page of its own (the one it starts with, and the vault's window a sign-up goes on in). */
+const listen = (tab, page) => {
+    page.on("framenavigated", (frame) => {
+        if (frame === page.mainFrame()) tab.been.push(frame.url());
+    });
+    page.on("download", (d) => tab.downloads.push({ name: d.suggestedFilename(), after: tab.been.length }));
+};
 /** A browser of its own: nothing kept from another. With a passkey device unless `bare`. */
 const enter = async ({ bare = false } = {}) => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, acceptDownloads: true });
     const page = await context.newPage();
     // Every address the tab was at, in order, and every download it started.
-    const been = [];
-    const downloads = [];
-    page.on("framenavigated", (frame) => {
-        if (frame === page.mainFrame()) been.push(frame.url());
-    });
-    page.on("download", (d) => downloads.push({ name: d.suggestedFilename(), after: been.length }));
+    const tab = { context, page, been: [], downloads: [] };
+    listen(tab, page);
     if (!bare) {
         const cdp = await context.newCDPSession(page);
         await cdp.send("WebAuthn.enable");
-        await cdp.send("WebAuthn.addVirtualAuthenticator", {
+        const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
             options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, hasLargeBlob: true, automaticPresenceSimulation: true },
         });
+        // (The device: its passkeys are this page's. A sign-up ends in the vault's window, which is given its own.)
+        tab.device = { cdp, authenticatorId };
     }
-    return { context, page, been, downloads };
+    return tab;
+
 };
 
 let passed = 0;
@@ -179,38 +187,23 @@ const showsSource = (tab, seen, name, bytes) => {
     check(seen.text.trim() === bytes.toString().trim(), `the tab shows: ${seen.text.replace(/\s+/g, " ").slice(0, 160)}`);
 };
 
-/** Whatever the sign-in pages and the provider show is answered, for a NEW account, until the Files host is reached. */
+/**
+ * Whatever the sign-in pages and the provider show is answered, for a NEW account, until the Files host is reached:
+ * a sign-up lands in Home, and the helper goes on from there to the Files app's first page.
+ */
 const signUp = async (tab, name) => {
     const { page } = tab;
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
     await page.waitForSelector("#start-providers button", { timeout: T });
     await page.click("#start-providers button >> nth=0");
-    const end = Date.now() + 90000;
-    let approved = false, created = false, how = false, named = false, kept = false;
-    while (new URL(page.url()).host !== `ipfs.${root}`) {
-        if (Date.now() > end) throw new Error(`sign-up did not come back to the Files app: at ${page.url()}`);
-        const signup = new URL(page.url()).host.startsWith("x-signup.");
-        if (!approved && (await visible(page, "#login"))) {
-            await page.fill("#login", name);
-            await page.click("#approve");
-            approved = true;
-        } else if (!created && (await visible(page, "#acct-create:not([disabled])"))) {
-            await page.click("#acct-create");
-            created = true;
-        } else if (!how && signup && (await visible(page, "#providers button"))) {
-            await page.click("#providers button >> nth=0");
-            how = true;
-        } else if (!named && signup && (await visible(page, "#form:not([hidden]) #create"))) {
-            if ((await page.inputValue("#handle")) !== name) await page.fill("#handle", name);
-            await page.waitForSelector("#create:not([disabled])", { timeout: T });
-            await page.click("#create");
-            named = true;
-        } else if (!kept && (await visible(page, "#fb-keep:not([hidden]) #fb-kept"))) {
-            await page.click("#fb-kept");
-            kept = true;
-        }
-        await page.waitForTimeout(250);
-    }
+    // The sign-up service's first page, its provider, the invite's own page, where the name is chosen, the vault's
+    // window, where the passkey is made, Home, and on to the Files app (signup-steps.mjs; gofractally/psibase#2532).
+    const visitor = { context: tab.context, page, ...tab.device, log: [], visited: [], hasPrf: true, handle: name };
+    await carryOn(visitor, name, { host: `ipfs.${root}` });
+    // THE TAB IS THE VAULT'S WINDOW FROM HERE, and the passkey is on that window's device.
+    tab.page = visitor.page;
+    tab.device = { cdp: visitor.cdp, authenticatorId: visitor.authenticatorId };
+    listen(tab, tab.page);
 };
 
 /**
@@ -252,9 +245,10 @@ const filesArePublic = (isPublic) => {
 // ---- the owner, signed in ----
 const owner = await enter();
 await step("an account signs up and puts a source file, a page, a picture and a file of no known type in its folder `sites`", owner, async () => {
-    const { page } = owner;
-    await page.goto(`${FILES}/`);
+    await owner.page.goto(`${FILES}/`);
     await signUp(owner, A);
+    // (The owner's tab is the vault's window from here.)
+    const { page } = owner;
     await page.waitForFunction((who) => document.querySelector('[data-testid="whoami"]')?.textContent === who, A, { timeout: T });
     await page.waitForSelector('[data-testid="empty"]', { timeout: T });
     await page.click('[data-testid="new-folder"]');
@@ -400,8 +394,11 @@ await step("(c) a visitor with no session types the address of a file that needs
     check(visitor.downloads.length === 0, `downloaded before sign-in: ${visitor.downloads.map((d) => d.name)}`);
     return `by ${visitor.been.map((u) => new URL(u).host.split(".")[0] + new URL(u).pathname).join(" > ")}`;
 });
-await step("(c) ... makes an account there, and ends at the file's address, seeing its text", visitor, async () => {
+// (A SIGN-UP LANDS IN HOME, not where the visitor was going: gofractally/psibase#2532. Before, it ended at the file's
+// address by itself, and this step said so. Now the new account types the address again, as itself.)
+await step("(c) ... makes an account there, types the file's address again as that account, and sees its text", visitor, async () => {
     await signUp(visitor, B);
+    await type(visitor, at("hello.cpp"));
     const seen = await look(visitor);
     showsSource(visitor, seen, "hello.cpp", SOURCE);
     return `${B} at ${new URL(seen.url).pathname}`;
