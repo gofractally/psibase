@@ -38,7 +38,7 @@ class Build:
         self.packages = os.path.join(self.dir, "share", "psibase", "packages")
         os.makedirs(self.packages)
 
-    def package(self, name, account, schema=None, wasm="plugin-host-only.wasm", compressed=False, service_wasm=b""):
+    def package(self, name, account, schema=None, wasm="plugin-host-only.bin", compressed=False, service_wasm=b""):
         with zipfile.ZipFile(os.path.join(self.packages, name + ".psi"), "w") as z:
             z.writestr("meta.json", json.dumps({"name": name}))
             if schema:
@@ -96,21 +96,21 @@ class Checks(unittest.TestCase):
         self.assertEqual(Build().package("TextAmt", "textamt", "amount-as-text.json").cell("textamt", "S3")[0], "P")
 
     def test_S4_fails_a_plugin_that_imports_a_fetch_or_a_storage_call(self):
-        value, words = Build().package("Reach", "reach", wasm="plugin-imports-fetch.wasm").cell("reach", "S4")
+        value, words = Build().package("Reach", "reach", wasm="plugin-imports-fetch.bin").cell("reach", "S4")
         self.assertEqual(value, "F")
         self.assertIn("env.fetch", words)
         self.assertIn("wasi_snapshot_preview1.path_open", words)
 
     def test_S4_fails_a_plugin_that_is_a_component_with_component_imports(self):
-        value, words = Build().package("Comp", "comp", wasm="plugin-component.wasm").cell("comp", "S4")
+        value, words = Build().package("Comp", "comp", wasm="plugin-component.bin").cell("comp", "S4")
         self.assertEqual(value, "F")
         self.assertIn("component", words)
 
     def test_S4_passes_a_plugin_that_imports_the_hosts_psi_and_the_inert_wasi_calls_only(self):
-        self.assertEqual(Build().package("Host", "host", wasm="plugin-host-only.wasm").cell("host", "S4")[0], "P")
+        self.assertEqual(Build().package("Host", "host", wasm="plugin-host-only.bin").cell("host", "S4")[0], "P")
 
     def test_S4_is_not_run_and_not_passed_when_the_packaged_wasm_cannot_be_unpacked(self):
-        value, words = Build().package("Packed", "packed", wasm="plugin-host-only.wasm", compressed=True).cell("packed", "S4")
+        value, words = Build().package("Packed", "packed", wasm="plugin-host-only.bin", compressed=True).cell("packed", "S4")
         self.assertEqual(value, "-")
         self.assertIn("brotli", words)
 
@@ -136,7 +136,7 @@ class Checks(unittest.TestCase):
 
     def test_a_plugin_packaged_apart_from_its_service_is_held_to_that_services_schema(self):
         # (The fault: a plugin whose service is in another package reading as "no schema: nothing to check".)
-        build = Build().package("TextAmtService", "elsewhere", "amount-as-text.json", wasm=None).package("TextAmt", "textamt", wasm="plugin-host-only.wasm")
+        build = Build().package("TextAmtService", "elsewhere", "amount-as-text.json", wasm=None).package("TextAmt", "textamt", wasm="plugin-host-only.bin")
         self.assertEqual(build.cell("textamt", "S1")[0], "F")
         self.assertEqual(Build().package("Alone", "alone").cell("alone", "S1")[0], ".")
 
