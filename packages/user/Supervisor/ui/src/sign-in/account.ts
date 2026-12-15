@@ -15,10 +15,10 @@
 import { noteRelogin, noteTakeover } from "./switch-sent";
 import { enterParams } from "./enter";
 import { takeSent } from "./switch-sent";
-import { lastHandle, tellVaultChosen, unlockedByHandle } from "./passkey";
+import { handoverKeys, lastHandle, tellVaultChosen, unlockedByHandle } from "./passkey";
 import { clearGuestSession, rootHost } from "../guest-session";
 import { signupFailed } from "./failed";
-import { RECOVER, SHOW_KEYS, carriedPress, carryOf, handedWords, idLine, keysBlock, standingOf } from "./handed-keys";
+import { RECOVER, SHOW_KEYS, carriedPress, carryOf, handedWords, idLine, keysBlock, provenBlock, standingOf } from "./handed-keys";
 import { type HandoverRequest, RETURNS_AFTER_MS, askedNow, forgetRequest, handoverWords, heldForKeys, keptRequest, returnNow, takeChosen } from "./handover-request";
 import { publicKeyPem, sha256Hex } from "./key-format";
 import {
@@ -633,8 +633,11 @@ export const runAccountStep = async (ctx: PageContext) => {
         try {
             // (Otherwise the passkey is used on the vault's page: the press is carried there and back, `refresh`.)
             unlocked ??= await ctx.unlock("Confirm with your passkey", `It shows this passkey's keys for ${name}.`, name, carryOf(SHOW_KEYS, name));
-            const keys = await accountKeys(unlocked, name, 0n, 0n);
-            const block = keysBlock(name, keys.owner, keys.active);
+            // (For the admin page's request the vault gives the keys WITH THEIR PROOF, signed for this request's
+            // value, whichever way the passkey was reached: what it unlocked at the press, or a use of it now.)
+            const proven = asked ? await handoverKeys(unlocked, name, asked.state, ctx.session.publicKey) : undefined;
+            const keys = proven ?? (await accountKeys(unlocked, name, 0n, 0n));
+            const block = proven ? provenBlock(name, proven.owner, proven.active, proven.proof) : keysBlock(name, keys.owner, keys.active);
             if (asked) {
                 // BACK TO THE ADMIN PAGE THAT ASKED, BY ITSELF, after the two short ids were shown long enough to
                 // read. Only here: `asked` is a pair the node confirmed, on this load, that its admin page has out

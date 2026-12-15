@@ -565,6 +565,16 @@ export interface AccountKeys {
     signAsOwner(digest: Uint8Array): Promise<string>;
 }
 
+/**
+ * FOR A NODE'S ADMIN PAGE THAT ASKED (handover-request.ts): both public keys of `name` at 0/0 under what `unlocked`
+ * holds, and each key's signature over the request's digest. The vault builds the digest itself from the account
+ * and the request's value `state`, and signs only where what was unlocked is the passkey of `session`, the guest key
+ * this browser is signed in with (Vault passkey/handover-proof.ts). Always asked of the vault: nothing kept on this
+ * page stands in for it.
+ */
+export const handoverKeys = (unlocked: Unlocked, name: string, state: string, session: string): Promise<{ owner: KeySpec; active: KeySpec; proof: { owner: string; active: string } }> =>
+    ask({ op: "pk/handover-keys", handle: unlocked.handle, account: name, state, session });
+
 /** Both public keys of `name` under what `unlocked` holds. */
 export const accountKeys = async (
     unlocked: Unlocked,

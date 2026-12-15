@@ -62,6 +62,20 @@ export const keysBlock = (account: string, owner: HandedKey, active: HandedKey):
         active: { key: hexOf(active.key), seq: seqOf(active.seq) },
     });
 
+/** A signature as the block carries it: r then s, 64 bytes, lowercase hex. Anything else is refused, never mended. */
+const SIGNATURE = /^[0-9a-f]{128}$/;
+/**
+ * THE BLOCK THAT GOES BACK TO A NODE'S ADMIN PAGE THAT ASKED (handover-request.ts): the same three members, to the
+ * character, and a fourth, `proof`: each key's signature over the request's digest, which the vault made (Vault
+ * passkey/handover-proof.ts). Whoever sets the keys verifies the two before anything is set: they are keys somebody
+ * holds, given for that request. Both keys are the account's at sequence 0: another is not sent.
+ */
+export const provenBlock = (account: string, owner: HandedKey, active: HandedKey, proof: { owner: string; active: string }): string => {
+    if (owner.seq !== "0" || active.seq !== "0") throw new Error("The keys that are handed over are the account's first.");
+    if (!SIGNATURE.test(proof.owner) || !SIGNATURE.test(proof.active)) throw new Error("This passkey's keys came without their proof.");
+    return JSON.stringify({ ...(JSON.parse(keysBlock(account, owner, active)) as object), proof: { owner: proof.owner, active: proof.active } });
+};
+
 /**
  * A PRESS THAT NEEDS THE PASSKEY IS CARRIED ACROSS THE VISIT TO THE VAULT'S PAGE. The passkey is used on the vault's
  * own page, and the person comes back to this one: what they pressed is done then, without a second press. `what`
