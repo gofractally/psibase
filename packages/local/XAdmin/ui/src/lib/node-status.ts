@@ -23,3 +23,24 @@ export const withoutChain = (peers: readonly string[] | undefined): WithoutChain
         : peers.length > 0
           ? { state: "joining", peers: [...peers] }
           : { state: "nothing" };
+
+// WHERE THE ADMIN LANDS, as the pages are loaded (src/routing.tsx). On a node nobody has made or joined a network
+// with, that is the choice, "Create network" or "Join network", whatever address the browser came with: the
+// address may be one it kept from a chain that ran at this address before (a restored tab, a completed address:
+// `#/dashboard`), and the dashboard of a node with no chain is a warning and nothing else. The page itself stores
+// no place: there is nothing to key by chain or to drop. Decided ONCE for a load: from the choice the admin may
+// still go to Setup, Peers or Logs, which a node with no chain has.
+
+/** What the node says of its chain, as far as the page has read it. */
+export type ChainStanding = "chain" | WithoutChain["state"];
+export const chainStanding = (status: readonly string[] | undefined, peers: readonly string[] | undefined): ChainStanding =>
+    status === undefined ? "unknown" : status.includes("needgenesis") ? withoutChain(peers).state : "chain";
+
+/** The pages that make or join a chain. */
+export const CHOICE = "/setup";
+/**
+ * Where a load at `path` is sent instead, if anywhere. `unknown`: nothing is decided yet (the caller asks again
+ * when the node has answered).
+ */
+export const landingFor = (standing: ChainStanding, path: string): string | undefined =>
+    standing === "nothing" && path !== CHOICE && !path.startsWith(`${CHOICE}/`) ? CHOICE : undefined;

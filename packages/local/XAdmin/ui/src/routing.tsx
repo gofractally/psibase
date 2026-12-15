@@ -7,13 +7,16 @@ import {
     Package,
     Settings,
 } from "lucide-react";
-import { Navigate, Route, Routes } from "react-router-dom";
+import { useRef } from "react";
+import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 
 import App from "./app";
 import { ConfigurationPage } from "./configuration/configuration-page";
 import { HealthPage } from "./health/health-page";
+import { useConfig } from "./hooks/use-config";
 import { useStatuses } from "./hooks/use-statuses";
 import { Layout } from "./layout";
+import { chainStanding, landingFor } from "./lib/node-status";
 import { LogsPage } from "./log/logs-page";
 import { CreatePage } from "./pages/create-page";
 import { DashboardPage } from "./pages/dashboard-page";
@@ -74,8 +77,24 @@ export const Routing = () => {
 
     const isBootable = status && status.includes("needgenesis");
 
+    // ON A NODE WITH NO CHAIN THE ADMIN LANDS ON THE CHOICE (create or join), whatever address the browser came
+    // with: decided once for a load, when the node has said what it has (src/lib/node-status.ts).
+    const { data: config, isLoading: configLoading } = useConfig();
+    const { pathname } = useLocation();
+    const landed = useRef(false);
+
     if (isLoading) {
         return null;
+    }
+    if (!landed.current) {
+        // (A node whose configuration cannot be read is taken as it says it is: no peers known.)
+        const standing = chainStanding(status, config?.peers ?? (configLoading ? undefined : []));
+        if (status?.includes("needgenesis") && standing === "unknown") return null;
+        if (standing !== "unknown") {
+            landed.current = true;
+            const to = landingFor(standing, pathname);
+            if (to) return <Navigate to={to} replace />;
+        }
     }
 
     return (
