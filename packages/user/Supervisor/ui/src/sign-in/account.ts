@@ -19,7 +19,7 @@ import { tellVaultChosen } from "./passkey";
 import { clearGuestSession, rootHost } from "../guest-session";
 import { signupFailed } from "./failed";
 import { RECOVER, SHOW_KEYS, carriedPress, carryOf, handedWords, idLine, keysBlock, standingOf } from "./handed-keys";
-import { type HandoverRequest, askedNow, forgetRequest, handoverWords, keptRequest, returnNow } from "./handover-request";
+import { type HandoverRequest, RETURNS_AFTER_MS, askedNow, forgetRequest, handoverWords, hasChosen, keptRequest, returnNow } from "./handover-request";
 import { publicKeyPem, sha256Hex } from "./key-format";
 import {
     ANY_NAME_RULE,
@@ -593,7 +593,7 @@ export const runAccountStep = async (ctx: PageContext) => {
     //
     // `asked`: the node's admin page sent the person here for these keys and wants them back with them
     // (handover-request.ts; the page's start took the request up, and this tab keeps it while the step is reached).
-    // That is said, once, and after the keys are shown a button returns there. Nothing returns by itself.
+    // That is said, once, and after the keys are read the tab goes back there by itself (`showHandedKeys`).
     /**
      * The request this tab keeps for `name`, if the node still says its admin page has it out (asked again on every
      * load that would offer anything); otherwise nothing, and what was kept is dropped.
@@ -631,6 +631,32 @@ export const runAccountStep = async (ctx: PageContext) => {
             unlocked = await ctx.unlock("Confirm with your passkey", `It shows this passkey's keys for ${name}.`, name, carryOf(SHOW_KEYS, name));
             const keys = await accountKeys(unlocked, name, 0n, 0n);
             const block = keysBlock(name, keys.owner, keys.active);
+            if (asked) {
+                // BACK TO THE ADMIN PAGE THAT ASKED, BY ITSELF, after the two short ids were shown long enough to
+                // read. Only here: `asked` is a pair the node confirmed, on this load, that its admin page has out
+                // for this exact account and value (`askedFor`), and the address is the one fixed address of that
+                // admin page, with the keys' block and the admin page's own value in its fragment. The keys are
+                // public keys; nothing changes on the chain until the admin presses Hand over there.
+                const told = handoverWords(name, rootHost());
+                frame(told.returning, told.asked);
+                const list = $("acct-list");
+                list.textContent = "";
+                const ids = document.createElement("ul");
+                ids.className = "si-keys";
+                ids.dataset.handed = "returning";
+                for (const which of ["owner", "active"] as const) {
+                    const line = document.createElement("li");
+                    line.dataset.handed = which;
+                    line.textContent = idLine(which, keys[which]);
+                    ids.append(line);
+                }
+                list.append(ids);
+                list.hidden = false;
+                links();
+                const to = returnNow(window.sessionStorage, asked, block);
+                window.setTimeout(() => window.location.assign(to), RETURNS_AFTER_MS);
+                return;
+            }
             const words = handedWords(name);
             frame(words.shownTitle, words.shownLede);
             const list = $("acct-list");
@@ -682,18 +708,7 @@ export const runAccountStep = async (ctx: PageContext) => {
             again.dataset.handed = "again";
             again.textContent = words.again;
             again.addEventListener("click", () => void recover(name, false));
-            if (asked) {
-                // BACK TO THE ADMIN PAGE THAT ASKED, on the person's press and not before: the keys' block and the
-                // admin page's own value, in the fragment of the one address the request was checked to be.
-                const back = document.createElement("button");
-                back.type = "button";
-                back.className = "si-btn si-primary";
-                back.dataset.handed = "return";
-                back.textContent = handoverWords(name, rootHost()).back;
-                back.addEventListener("click", () => window.location.assign(returnNow(window.sessionStorage, asked, block)));
-                again.className = "si-btn si-provider";
-                list.append(askedLine(asked), ids, back, paste, copy, raw, after, again);
-            } else list.append(ids, paste, copy, raw, after, again);
+            list.append(ids, paste, copy, raw, after, again);
             list.hidden = false;
             links(backLink);
         } catch (e) {
@@ -900,7 +915,11 @@ export const runAccountStep = async (ctx: PageContext) => {
                 // No key controls the name. It is no account at all, or it is an account that something else
                 // controls: that one can be handed to this passkey (handed-keys.ts).
                 if (standingOf(false, await accountExists(net.siblingOrigin("accounts"), name, net.token)) === "unkeyed") {
-                    showHandedOffer(name, await askedFor(name));
+                    // (The admin page asked, and the person chose a passkey on the hand-over's screen: the keys are
+                    // read now and go back by themselves. Otherwise the offer, and a press.)
+                    const asked = await askedFor(name);
+                    if (asked && hasChosen(window.sessionStorage)) await showHandedKeys(name, asked);
+                    else showHandedOffer(name, asked);
                     return;
                 }
                 showRecoverName();

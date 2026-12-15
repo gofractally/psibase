@@ -134,12 +134,34 @@ export const returnAddress = (request: HandoverRequest, block: string): string =
 /** The words of the offer and of the return. `root`: the network's root, as the person sees it. */
 export const handoverWords = (account: string, root: string) => ({
     asked: `The node's admin page asked for ${account}'s public keys`,
+    /** What the two buttons do, and what happens after. */
+    detail: `Make a passkey for ${account} on this device, or use one you already have. Its public keys go back to ${ADMIN_HOST}.${root}, where you press Hand over.`,
     back: `Return to ${ADMIN_HOST}.${root}`,
-    /** The press that asks the device for the passkey it has for the network. */
-    start: "Continue with your passkey",
-    /** Where the device has none: the press that makes one, said as what it does. */
+    /** The first press: a passkey is made, and the button says so. Nothing is asked of the device before a press. */
     make: `Make a passkey for ${account}`,
+    /** The other: the device is asked for a passkey it has for the network. */
+    use: "Use a passkey I already have",
+    /** After a making that was closed or failed: the same press again. */
+    again: "Try again",
+    notMade: "No passkey was made.",
+    notUsed: "No passkey was used.",
+    /** While the keys are on their way back to the admin page, by themselves. */
+    returning: "Returning to the admin page…",
 });
+
+/** How long the two short ids are shown before the tab goes back to the admin page: long enough to read. */
+export const RETURNS_AFTER_MS = 1500;
+
+/**
+ * WHETHER THE HAND-OVER'S BUTTONS ARE OFFERED, on what the chain says of the account's key record, read BEFORE
+ * anything is offered: an account a key controls is offered nothing (the ordinary page). `unreadable`: the chain
+ * did not let this visitor read it (a node that asks visitors to sign in answers nobody without a session): the
+ * buttons are offered on the node's word that its admin page asked, and the record is read again, with the
+ * session the passkey gives, before any key is shown or sent (account.ts).
+ */
+export type KeyRecord = "none" | "keyed" | "unreadable";
+export const offersHandover = (pending: boolean, record: KeyRecord): boolean => pending && record !== "keyed";
+
 
 // THE REQUEST IS KEPT FOR THIS TAB while the step it asks for is reached, and no longer. The step is not one page
 // load: a visitor with no passkey of the network's makes one on the vault's page first, the step is then loaded,
@@ -173,12 +195,25 @@ export const forgetRequest = (store: Store) => {
  * request: noted, so that a visit to the vault's page that comes back with nothing is told apart: after the ask,
  * one is made; after the making, the step stops.
  */
-export const noteMaking = (store: Store) => {
+export const noteMaking = (store: Store, making = true) => {
     try {
         const kept = JSON.parse(store.getItem(KEPT) ?? "null");
-        if (kept && typeof kept === "object") store.setItem(KEPT, JSON.stringify({ ...kept, making: true }));
+        // (`chose`: the person pressed one of the hand-over screen's two buttons: what follows goes on by itself.)
+        if (kept && typeof kept === "object") store.setItem(KEPT, JSON.stringify({ ...kept, making, chose: true }));
     } catch {
         // nothing was kept
+    }
+};
+/**
+ * THE PERSON CHOSE, on the hand-over's first screen, to make a passkey or to use one: from there the keys are read
+ * and the tab goes back to the admin page with no further press here. (Somebody who was already signed in was
+ * shown no such screen: they press "Show this passkey's keys" first.)
+ */
+export const hasChosen = (store: Store): boolean => {
+    try {
+        return JSON.parse(store.getItem(KEPT) ?? "null")?.chose === true;
+    } catch {
+        return false;
     }
 };
 export const isMaking = (store: Store): boolean => {

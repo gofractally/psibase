@@ -34,6 +34,8 @@ import {
 import { clearHostState } from "../host/storage-keys";
 import {
     type HandoverRequest,
+    type KeyRecord,
+    offersHandover,
     NOT_FROM_ADMIN,
     REQUEST as HANDOVER_REQUEST,
     forgetRequest,
@@ -176,6 +178,7 @@ const views: View[] = [
     "refused",
     "unsupported",
     "leave",
+    "handover",
 ];
 
 const show = (view: View) => {
@@ -1393,21 +1396,32 @@ const offerOwnAccount = (name: string) =>
     );
 
 /**
- * THE ADMIN PAGE'S REQUEST, for a visitor who is not signed in here (handover-request.ts): the first screen, who
- * asked, and one press. `make`: the device was asked and has no passkey for the network: the press makes one, and
- * says so.
+ * THE ADMIN PAGE'S REQUEST, for a visitor who is not signed in here (handover-request.ts): a screen of its own,
+ * who asked, and TWO BUTTONS. Nothing is asked of the device before a press: "Make a passkey for <account>" makes
+ * one (what the admin page sent the person here for), "Use a passkey I already have" asks the device for one.
+ * `after`: a press that came to nothing: said, and the making offered again as "Try again".
  */
-const offerHandover = (account: string, make: boolean) => {
+const offerHandover = (account: string, after?: { making: boolean; said?: string }) => {
     const words = handoverWords(account, rootHost());
-    renderWelcome();
-    setNotice(words.asked);
-    setBelow("", {
-        label: make ? words.make : words.start,
-        run: () => {
-            if (make) noteMaking(window.sessionStorage);
-            void takeOverWith(account, "recover");
-        },
-    });
+    document.title = `${words.make} · ${rootName}`;
+    $("handover-title").textContent = words.asked;
+    $("handover-detail").textContent = words.detail;
+    const notice = $("handover-notice");
+    notice.textContent = after ? (after.said ?? (after.making ? words.notMade : words.notUsed)) : "";
+    notice.hidden = !after;
+    const make = $<HTMLButtonElement>("handover-make");
+    make.textContent = after?.making ? words.again : words.make;
+    make.onclick = () => {
+        noteMaking(window.sessionStorage, true);
+        void takeOverWith(account, "recover");
+    };
+    const use = $<HTMLButtonElement>("handover-use");
+    use.textContent = words.use;
+    use.onclick = () => {
+        noteMaking(window.sessionStorage, false);
+        void takeOverWith(account, "recover");
+    };
+    show("handover");
 };
 
 const takeOverWith = async (
@@ -1417,6 +1431,7 @@ const takeOverWith = async (
 ) => {
     setNotice();
     let unlocked: Unlocked | undefined;
+    let handing = false;
     try {
         const resume: Resume = { kind: "takeover", name, intent };
         // Recovering an account is for someone whose passkey for it is
@@ -1425,27 +1440,23 @@ const takeOverWith = async (
         // file needs no passkey of the account's: the passkey this browser
         // last used gives the session, and one is made only if there is none.
         chosenLabel = { account: name, name, displayName: name, fresh: true };
-        // FOR THE ADMIN PAGE'S REQUEST (handover-request.ts) THE PASSKEY IS ONE THIS BROWSER ALREADY HAS, if it has
-        // one: the device is asked for it, and one is made only when the device has none. Taken a second time, the
-        // account's keys are then the same keys.
-        const handing = intent === "recover" && !!keptRequest(window.sessionStorage, name, Date.now(), window.location.protocol, rootHost());
+        // FOR THE ADMIN PAGE'S REQUEST (handover-request.ts) THE PERSON CHOSE, on the hand-over's screen: a passkey
+        // is made, or the device is asked for one it has. A press that comes to nothing, here or on the vault's
+        // page, stays on that screen, where it can be made again.
+        handing = intent === "recover" && !!keptRequest(window.sessionStorage, name, Date.now(), window.location.protocol, rootHost());
+        const making = handing && isMaking(window.sessionStorage);
+        const none = (e: unknown) => e instanceof Cancelled || e instanceof NoPasskeyChosen;
         if (back?.unlocked) {
             unlocked = back.unlocked;
-        } else if (handing && isMaking(window.sessionStorage)) {
-            // (The device was asked and had none, and the visitor pressed "Make a passkey": one is made.)
-            if (back?.error) throw back.error;
-            unlocked = await newPasskey(resume, false);
         } else if (handing) {
-            // THE DEVICE IS ASKED FOR THE PASSKEY IT HAS. Back with nothing, here or from the vault's page: it has
-            // none for this network, and the visitor is offered to make one, by a press that says so.
-            const none = (e: unknown) => e instanceof Cancelled || e instanceof NoPasskeyChosen;
             if (back?.error && !none(back.error)) throw back.error;
-            if (back?.error) return offerHandover(name, true);
+            if (back?.error) return offerHandover(name, { making });
             try {
-                unlocked = await obtainPasskey("existing", resume, loadRememberedCredential());
+                // (To use one: whichever the device offers for the network; none that this browser remembers is named to it.)
+                unlocked = making ? await newPasskey(resume, false) : await obtainPasskey("existing", resume);
             } catch (e) {
                 if (!none(e)) throw e;
-                return offerHandover(name, true);
+                return offerHandover(name, { making });
             }
         } else if (intent === "recover") {
             if (back?.error) throw back.error;
@@ -1473,6 +1484,8 @@ const takeOverWith = async (
             show("unsupported");
             return;
         }
+        // (The admin page's request: whatever went wrong is said on its own screen, where the press can be made again.)
+        if (handing) return offerHandover(name, { making: isMaking(window.sessionStorage), said: describeFailure(e) });
         renderWelcome();
         setNotice(describeFailure(e));
     }
@@ -1861,17 +1874,23 @@ const start = async () => {
         // on one of its own screens (`start`'s end).
         if (!taken) handoverRefused = true;
         // FOR AN ACCOUNT A KEY ALREADY CONTROLS nothing is offered and nothing is said, pending or not: the ordinary
-        // page. (Asked here where this browser is signed in; otherwise the Recover step finds it: account.ts.)
-        const keyed = taken && !!session && !!(await fetchRecord(siblingOrigin("auth-sig"), request!.account, session.token).catch(() => undefined));
-        if (taken && !keyed) {
+        // page. The key record is read BEFORE anything is offered, signed in or not (`offersHandover`: a node that
+        // lets no visitor read it is taken at its word that its admin page asked; the Recover step reads the record
+        // again, with a session, before any key is shown: account.ts).
+        const record: KeyRecord = !taken
+            ? "none"
+            : await fetchRecord(siblingOrigin("auth-sig"), request!.account, session?.token).then(
+                  (found): KeyRecord => (found ? "keyed" : "none"),
+                  (): KeyRecord => "unreadable",
+              );
+        if (offersHandover(taken, record)) {
             keepRequest(window.sessionStorage, request!, Date.now());
             if (session) {
                 go("account", { intent: "recover", account: request!.account });
                 return;
             }
-            // (Not signed in here. Whether the device has a passkey for the network is the device's to say: it is
-            // asked, ON THE VISITOR'S PRESS and not on arriving, and one is made only if it has none: `takeOverWith`.)
-            offerHandover(request!.account, false);
+            // (Not signed in here: the hand-over's own screen, and nothing asked of the device before a press.)
+            offerHandover(request!.account);
             return;
         }
     }

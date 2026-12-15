@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { KEPT_FOR_MS, adminReturn, askedNow, forgetRequest, handoverWords, isMaking, keepRequest, keptRequest, mentionsHandover, noteMaking, readHandoverRequest, returnAddress, returnNow, withoutHandover } from "./handover-request";
+import { KEPT_FOR_MS, RETURNS_AFTER_MS, adminReturn, askedNow, forgetRequest, handoverWords, hasChosen, isMaking, keepRequest, keptRequest, mentionsHandover, noteMaking, offersHandover, readHandoverRequest, returnAddress, returnNow, withoutHandover } from "./handover-request";
 
 const ROOT = "net.example:8090";
 const STATE = "q7Vd0hJm2r_x-AbCdEfGhIjKlMnOpQrStUvWxYz01234"; // 43 characters, as the admin page makes it
@@ -139,27 +139,47 @@ describe("a request from the node's admin page for this passkey's keys for an ac
         expect(held.size).toBe(0);
     });
 
-    // THE FAULT: a passkey made on every visit, so that the same person gets other keys each time.
-    it("whether a passkey is being made for the request is noted with it, and gone with it", () => {
+    // THE FAULTS: a passkey made although the person chose to use one they have (or the other way about); the
+    // keys sent back with no press for somebody who never chose on the hand-over's screen.
+    it("what the person chose on the hand-over's screen is noted with the request, and gone with it", () => {
         const held = new Map<string, string>();
         const store = { getItem: (k: string) => held.get(k) ?? null, setItem: (k: string, v: string) => void held.set(k, v), removeItem: (k: string) => void held.delete(k) };
-        expect(isMaking(store)).toBe(false);
         noteMaking(store);
-        expect(isMaking(store)).toBe(false);
+        expect([isMaking(store), hasChosen(store)]).toEqual([false, false]);
         keepRequest(store, ask()!, 1000);
-        expect(isMaking(store)).toBe(false);
-        noteMaking(store);
-        expect(isMaking(store)).toBe(true);
+        expect([isMaking(store), hasChosen(store)]).toEqual([false, false]);
+        noteMaking(store, true);
+        expect([isMaking(store), hasChosen(store)]).toEqual([true, true]);
         expect(keptRequest(store, "prod", 2000, "https:", ROOT)).toEqual(ask());
-        // (A new request starts with the device asked again.)
+        // ("Use a passkey I already have", after a making that came to nothing: none is made.)
+        noteMaking(store, false);
+        expect([isMaking(store), hasChosen(store)]).toEqual([false, true]);
+        // (A new request starts with nothing chosen.)
         keepRequest(store, ask()!, 3000);
-        expect(isMaking(store)).toBe(false);
+        expect([isMaking(store), hasChosen(store)]).toEqual([false, false]);
+        noteMaking(store, true);
         forgetRequest(store);
-        expect(isMaking(store)).toBe(false);
+        expect([isMaking(store), hasChosen(store)]).toEqual([false, false]);
     });
 
-    it("the words: who asked, once, and where the button goes", () => {
-        expect(handoverWords("prod", ROOT)).toEqual({ asked: "The node's admin page asked for prod's public keys", back: `Return to x-admin.${ROOT}`, start: "Continue with your passkey", make: "Make a passkey for prod" });
+    it("the words: who asked, the two buttons by what they do, the retry, and the return", () => {
+        const words = handoverWords("prod", ROOT);
+        expect([words.asked, words.make, words.use, words.again, words.returning]).toEqual(["The node's admin page asked for prod's public keys", "Make a passkey for prod", "Use a passkey I already have", "Try again", "Returning to the admin page…"]);
+        expect(words.detail).toContain(`x-admin.${ROOT}`);
+        expect(RETURNS_AFTER_MS).toBeGreaterThanOrEqual(1000);
+    });
+
+    // THE FAULTS: buttons offered for an account a key already controls (a passkey made for nothing, or the keys of
+    // a taken account asked for); buttons offered on a link the node does not vouch for.
+    it("the buttons are offered only for a request the node vouches for, and never for an account a key controls", () => {
+        expect(offersHandover(true, "none")).toBe(true);
+        expect(offersHandover(true, "keyed")).toBe(false);
+        expect(offersHandover(false, "none")).toBe(false);
+        expect(offersHandover(false, "keyed")).toBe(false);
+        // (A node that lets no visitor read the record: its word that its admin page asked is taken; the record is
+        // read again with a session before any key is shown.)
+        expect(offersHandover(true, "unreadable")).toBe(true);
+        expect(offersHandover(false, "unreadable")).toBe(false);
     });
 });
 
