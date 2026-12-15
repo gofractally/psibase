@@ -5,6 +5,7 @@
 //   PSIBASE_HOST=<the network's name> node safari-walk.mjs <port>
 //     ENGINE=webkit|chromium   (webkit)   the same walk in Chromium says a failure is the pages', not WebKit's
 //     VIEWS=wide,phone         (both)
+//     STEPS=sign-up            (all)      only the sign-up and what Home says after it
 //     LIMIT=<ms for one view>  (240000)   the walk ENDS at its limit, saying where it was: it never waits on
 //     PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core> (else: resolved from where this is run)
 //     PSIBASE_CA=<the DIRECTORY of the chain's certificate authority> (Chromium: the node's key is pinned from it)
@@ -340,6 +341,8 @@ const walk = async (view) => {
             return `Home is ${A}'s`;
         });
 
+        // (STEPS=sign-up: the first two only, for running the sign-up many times over.)
+        if (process.env.STEPS === "sign-up") return;
         let had;
         await step(`${A} goes to the wallet: the App Store's page, in Home, adds it AS THEM (a transaction of theirs), and the wallet opens with their own balance`, async () => {
             await page.goto(`${HOME}/@tokens/`);
