@@ -113,12 +113,12 @@ class TestBlockProofs(unittest.TestCase):
         # Signed transactions: each carries a claim, and the block a proof
         for i in range(SIGNED):
             a.push_action('aaaaaaa123', 'accounts', 'newAccount',
-                          {'name': 'signed%s%s' % ('abcdefghij'[i // 10], 'abcdefghij'[i % 10]), 'authService': 'auth-any', 'mode': Accounts.REQUIRE_NEW},
+                          {'name': 'signed1%s%s' % ('abcdefghij'[i // 10], 'abcdefghij'[i % 10]), 'authService': 'auth-any', 'mode': Accounts.REQUIRE_NEW},
                           keys=[key])
         # A transaction whose proof is wrong is not in any block
         with self.assertRaises(Exception):
             a.push_action('aaaaaaa123', 'accounts', 'newAccount',
-                          {'name': 'forgedaa', 'authService': 'auth-any', 'mode': Accounts.REQUIRE_NEW},
+                          {'name': 'forged1a', 'authService': 'auth-any', 'mode': Accounts.REQUIRE_NEW},
                           keys=[PrivateKey()])
 
         # The producer stops; the followers are then at its head
@@ -185,7 +185,7 @@ class TestBlockProofs(unittest.TestCase):
         def push(first, count):
             for i in range(first, first + count):
                 a.push_action('aaaaaaa123', 'accounts', 'newAccount',
-                              {'name': 'signed%s%s' % ('abcdefghij'[i // 10], 'abcdefghij'[i % 10]), 'authService': 'auth-any', 'mode': Accounts.REQUIRE_NEW},
+                              {'name': 'signed1%s%s' % ('abcdefghij'[i // 10], 'abcdefghij'[i % 10]), 'authService': 'auth-any', 'mode': Accounts.REQUIRE_NEW},
                               keys=[key])
         push(0, 30)
         def same_head():
@@ -248,7 +248,7 @@ class TestBlockProofs(unittest.TestCase):
         auth.set_key('aaaaaaa123', key)
         for i in range(SIGNED):
             a.push_action('aaaaaaa123', 'accounts', 'newAccount',
-                          {'name': 'signed%s%s' % ('abcdefghij'[i // 10], 'abcdefghij'[i % 10]), 'authService': 'auth-any', 'mode': Accounts.REQUIRE_NEW},
+                          {'name': 'signed1%s%s' % ('abcdefghij'[i // 10], 'abcdefghij'[i % 10]), 'authService': 'auth-any', 'mode': Accounts.REQUIRE_NEW},
                           keys=[key])
         deadline = time.monotonic() + 90
         while not (tapos_head(a) == tapos_head(r) == tapos_head(f)) or time.monotonic() < deadline - 85:

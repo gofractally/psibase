@@ -1916,11 +1916,26 @@ fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(
         35
     );
 
-    // The rows, a page at a time.
+    // The rows, a page at a time: the first page holds one, the second (asked for after the
+    // first one's key) the other. They come in the order of the beneficiaries' account numbers,
+    // which is not the order of their names, so the two are sorted here by name and then compared.
     let first = ask("/held?trustee=ti-hold&limit=1").unwrap();
     assert_eq!(first["more"], true, "{first}");
     assert_eq!(first["rows"].as_array().unwrap().len(), 1);
-    let row = &first["rows"][0];
+    let one = first["rows"][0].clone();
+    let rest = ask(&format!(
+        "/held?trustee=ti-hold&limit=10&token={}&beneficiary={}&kind={}&tag={}",
+        one["token"].as_u64().unwrap(),
+        one["beneficiary"].as_str().unwrap(),
+        one["kind"].as_u64().unwrap(),
+        one["tag"].as_str().unwrap()
+    ))
+    .unwrap();
+    assert_eq!(rest["more"], false, "{rest}");
+    assert_eq!(rest["rows"].as_array().unwrap().len(), 1, "{rest}");
+    let mut rows = vec![one, rest["rows"][0].clone()];
+    rows.sort_by_key(|row| row["beneficiary"].as_str().unwrap().to_string());
+    let row = &rows[0];
     assert_eq!(
         (
             row["token"].as_u64(),
@@ -1935,13 +1950,7 @@ fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(
         row["terms"].as_u64(),
         Some((terms::DEFAULT | terms::ANYONE_DEPOSITS) as u64)
     );
-    let rest = ask(&format!(
-        "/held?trustee=ti-hold&limit=10&token={token}&beneficiary=bob&kind={k}"
-    ))
-    .unwrap();
-    assert_eq!(rest["more"], false, "{rest}");
-    assert_eq!(rest["rows"].as_array().unwrap().len(), 1, "{rest}");
-    let row = &rest["rows"][0];
+    let row = &rows[1];
     assert_eq!(
         (
             row["beneficiary"].as_str(),

@@ -280,7 +280,7 @@ class Live:
             if time.time() - started > 5 and i < args.seconds // 4:
                 try:
                     a.push_action('root', 'accounts', 'newAccount',
-                                  {'name': 'livep%s' % ''.join(chr(ord('a') + int(c)) for c in '%03d' % i),
+                                  {'name': 'live1%s' % ''.join(chr(ord('a') + int(c)) for c in '%03d' % i),
                                    'authService': 'auth-any', 'mode': 2})
                 except Exception as e:
                     self.say('    (push failed: %s)' % str(e)[:100])

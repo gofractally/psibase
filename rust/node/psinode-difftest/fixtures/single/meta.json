@@ -61,27 +61,27 @@
   {
    "ok": true,
    "seconds": 0.279,
-   "step": "new account alicecapa"
+   "step": "new account alicec4pa"
   },
   {
    "ok": true,
    "seconds": 1.001,
-   "step": "new account bobbycapa"
+   "step": "new account bobbyc4pa"
   },
   {
    "ok": true,
    "seconds": 0.999,
-   "step": "new account carolcapa"
+   "step": "new account carolc4pa"
   },
   {
    "ok": true,
    "seconds": 2.034,
-   "step": "account davidcapa with a key"
+   "step": "account davidc4pa with a key"
   },
   {
    "ok": true,
    "seconds": 1.991,
-   "step": "davidcapa signs a transaction"
+   "step": "davidc4pa signs a transaction"
   },
   {
    "ok": true,
@@ -161,7 +161,7 @@
    "step": "fails: missing service"
   },
   {
-   "failed_as_meant": "HTTP 500: service 'transact' aborted with message: Authorization for davidcapa -> tokens::transfer failed",
+   "failed_as_meant": "HTTP 500: service 'transact' aborted with message: Authorization for davidc4pa -> tokens::transfer failed",
    "ok": true,
    "seconds": 0.023,
    "step": "fails: auth"
@@ -906,27 +906,27 @@
   {
    "ok": true,
    "seconds": 0.955,
-   "step": "new account alicecapb"
+   "step": "new account alicec4pb"
   },
   {
    "ok": true,
    "seconds": 0.998,
-   "step": "new account bobbycapb"
+   "step": "new account bobbyc4pb"
   },
   {
    "ok": true,
    "seconds": 1.001,
-   "step": "new account carolcapb"
+   "step": "new account carolc4pb"
   },
   {
    "ok": true,
    "seconds": 2.019,
-   "step": "account davidcapb with a key"
+   "step": "account davidc4pb with a key"
   },
   {
    "ok": true,
    "seconds": 1.998,
-   "step": "davidcapb signs a transaction"
+   "step": "davidc4pb signs a transaction"
   },
   {
    "ok": true,

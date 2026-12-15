@@ -529,7 +529,7 @@ None of these was investigated further; none blocks the port.
   a, b, out, heads)` of the Python file is called (the producer's snapshot
   is made before it, so the hook has the whole chain). The HTTP
   differential is such a hook: `../psinode-http/live/http_diff.py`.
-* `--loop-service`: the `single` scenario also deploys `loopercap`, a
+* `--loop-service`: the `single` scenario also deploys `looperc4p`, a
   service whose every action is an endless loop (nothing in the capture
   calls it).
 

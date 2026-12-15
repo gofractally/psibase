@@ -201,14 +201,14 @@ fn a_booted_network_has_its_token_and_billing(chain: Chain) -> Result<(), Error>
     );
 
     // An account nobody has funded cannot send a transaction.
-    let nobody = account!("nobodyhere");
+    let nobody = account!("nobodyhere1");
     new_account(&chain, nobody)?;
     let refused = Wrapper::push_from(&chain, nobody).get_token();
     assert!(
         refused
             .trace
             .error_text()
-            .is_some_and(|e| e.contains("nobodyhere has insufficient resource balance")),
+            .is_some_and(|e| e.contains("nobodyhere1 has insufficient resource balance")),
         "{:?}",
         refused.trace.error_text()
     );
@@ -227,8 +227,8 @@ fn what_is_left_is_released_by_a_producer_only(chain: Chain) -> Result<(), Error
         .get_token()
         .get()?
         .unwrap();
-    let operator = account!("signupsvc");
-    let carol = account!("carolcarol");
+    let operator = account!("signupsvc1");
+    let carol = account!("carolcarol1");
     new_account(&chain, operator)?;
     new_account(&chain, carol)?;
     // (Fuel, from the producer's treasury: an account acts on its own fuel.)

@@ -26,7 +26,7 @@ use psibase::services::virtual_server::{fuel_address, Wrapper as VirtualServer};
 use psibase::tester::PRODUCER_ACCOUNT;
 use psibase::*;
 
-const INVITER: AccountNumber = account!("dantheman");
+const INVITER: AccountNumber = account!("dantheman1");
 const INVITE: AccountNumber = account!("invite");
 const FAVOR_QUERIES: AccountNumber = account!("favor+1");
 /// One PSI in the token's smallest unit, and in this service's.
@@ -422,7 +422,7 @@ impl World {
 #[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
 fn a_gift_invite_creates_a_funded_account_and_records_the_favor(chain: Chain) -> Result<(), Error> {
     let w = World::new(chain);
-    let newcomer = account!("newcomer");
+    let newcomer = account!("newcomer1");
     let (invite_key, owner, active) = (Key::new(), Key::new(), Key::new());
 
     // THE INVITER PAYS UP FRONT: the fuel, the gift and the expected cost of
@@ -435,7 +435,7 @@ fn a_gift_invite_creates_a_funded_account_and_records_the_favor(chain: Chain) ->
     // What a preview page is told, by anybody: no secret is in it.
     let preview = w.preview(1);
     println!("{preview}");
-    assert_eq!(preview["inviter"], "dantheman");
+    assert_eq!(preview["inviter"], "dantheman1");
     assert_eq!(
         (preview["fuel"].as_str(), preview["gift"].as_str()),
         (Some("100.0000"), Some("100.0000"))
@@ -592,12 +592,12 @@ fn a_gift_invite_creates_a_funded_account_and_records_the_favor(chain: Chain) ->
     // A SECOND USE is refused: the invite made its one account.
     let (owner2, active2) = (Key::new(), Key::new());
     w.refused(
-        vec![w.new_account_action(account!("latecomer"), &owner2, &active2)],
+        vec![w.new_account_action(account!("latecomer1"), &owner2, &active2)],
         &[&invite_key],
         "Invite cannot be used to create more accounts",
     );
     assert!(!Accounts::push_from(&w.chain, PRODUCER_ACCOUNT)
-        .exists(account!("latecomer"))
+        .exists(account!("latecomer1"))
         .get()?);
 
     // FROM ITS FIRST MINUTE the newcomer acts with its own active key and its
@@ -690,7 +690,7 @@ fn a_gift_invite_creates_a_funded_account_and_records_the_favor(chain: Chain) ->
 #[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
 fn an_inviter_uses_its_own_invite_at_once(chain: Chain) -> Result<(), Error> {
     let w = World::new(chain);
-    let second = account!("dansecond");
+    let second = account!("dansecond1");
     let (invite_key, key) = (Key::new(), Key::new());
     let before = w.balance(INVITER);
     w.gift_invite(7, &invite_key);
@@ -758,7 +758,7 @@ fn an_unused_gift_invite_returns_the_fuel_and_the_gift(chain: Chain) -> Result<(
     assert_eq!(w.preview(1)["state"], "cancelled");
     assert!(w
         .push(
-            vec![w.new_account_action(account!("toolate"), &owner, &active)],
+            vec![w.new_account_action(account!("toolate1"), &owner, &active)],
             &[&cancelled_key]
         )
         .error
@@ -771,7 +771,7 @@ fn an_unused_gift_invite_returns_the_fuel_and_the_gift(chain: Chain) -> Result<(
         .start_block_after(psibase::MicroSeconds::from_ticks((WEEK + 1) * 1_000_000));
     assert_eq!(w.preview(2)["state"], "expired");
     w.refused(
-        vec![w.new_account_action(account!("toolate"), &owner, &active)],
+        vec![w.new_account_action(account!("toolate1"), &owner, &active)],
         &[&expired_key],
         "Credential expired",
     );
@@ -807,9 +807,9 @@ fn an_unused_gift_invite_returns_the_fuel_and_the_gift(chain: Chain) -> Result<(
         .get()?;
     assert_eq!(start - w.balance(INVITER), 2 * w.cost);
     assert!(!Accounts::push_from(&w.chain, PRODUCER_ACCOUNT)
-        .exists(account!("toolate"))
+        .exists(account!("toolate1"))
         .get()?);
-    assert!(w.line(INVITER, account!("toolate")).is_none());
+    assert!(w.line(INVITER, account!("toolate1")).is_none());
     Ok(())
 }
 
@@ -821,7 +821,7 @@ fn an_unused_gift_invite_returns_the_fuel_and_the_gift(chain: Chain) -> Result<(
 #[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
 fn an_inviter_makes_and_uses_an_invite_in_one_transaction(chain: Chain) -> Result<(), Error> {
     let w = World::new(chain);
-    let third = account!("danthird");
+    let third = account!("danthird1");
     let (invite_key, key) = (Key::new(), Key::new());
     w.pay_in(FUEL + GIFT + w.cost);
     let trace = w.push(
@@ -853,7 +853,7 @@ fn an_inviter_makes_and_uses_an_invite_in_one_transaction(chain: Chain) -> Resul
 #[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
 fn an_ordinary_invite_records_no_favor(chain: Chain) -> Result<(), Error> {
     let w = World::new(chain);
-    let plain = account!("plainjoe");
+    let plain = account!("plainjoe1");
     let (invite_key, key) = (Key::new(), Key::new());
     let least = Invite::push_from(&w.chain, INVITER)
         .getInvCost(1)
@@ -1041,11 +1041,11 @@ fn the_inviter_is_the_recovery_partner_and_alone_reads_that_its_invite_was_used(
 ) -> Result<(), Error> {
     use psibase::services::auth_sig;
     let w = World::new(chain);
-    let newcomer = account!("newcomer");
+    let newcomer = account!("newcomer1");
     let (invite_key, owner, active) = (Key::new(), Key::new(), Key::new());
     w.gift_invite(7, &invite_key);
 
-    let consumed = r#"{ consumed(inviter: "dantheman", last: 10) { edges { node { inviteId inviter account } } } }"#;
+    let consumed = r#"{ consumed(inviter: "dantheman1", last: 10) { edges { node { inviteId inviter account } } } }"#;
     let inviter_token = w.chain.login(INVITER, INVITE)?;
     let other_token = w.chain.login(PRODUCER_ACCOUNT, INVITE)?;
     let edges = |reply: &serde_json::Value| {
@@ -1103,7 +1103,7 @@ fn the_inviter_is_the_recovery_partner_and_alone_reads_that_its_invite_was_used(
             node["inviter"].as_str(),
             node["account"].as_str()
         ),
-        (Some(7), Some("dantheman"), Some("newcomer"))
+        (Some(7), Some("dantheman1"), Some("newcomer1"))
     );
 
     // NOBODY ELSE is told: another account's session, the new account's own,
@@ -1147,7 +1147,7 @@ fn the_inviter_is_the_recovery_partner_and_alone_reads_that_its_invite_was_used(
 #[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
 fn which_account_an_invite_made_is_told_to_its_inviter_alone(chain: Chain) -> Result<(), Error> {
     let w = World::new(chain);
-    let newcomer = account!("newcomer");
+    let newcomer = account!("newcomer1");
     let (invite_key, owner, active) = (Key::new(), Key::new(), Key::new());
     w.gift_invite(7, &invite_key);
     let created = w.push(
@@ -1184,10 +1184,10 @@ fn which_account_an_invite_made_is_told_to_its_inviter_alone(chain: Chain) -> Re
                 gift["gift"].as_str(),
                 gift["account"].as_str()
             ),
-            (Some("used"), Some("dantheman"), Some("100.0000"), Some("")),
+            (Some("used"), Some("dantheman1"), Some("100.0000"), Some("")),
             "{who}: {reply}"
         );
-        assert!(!reply.to_string().contains("newcomer"), "{who}: {reply}");
+        assert!(!reply.to_string().contains("newcomer1"), "{who}: {reply}");
     }
     let told = pql_as(&w.chain, record, &inviter_token);
     assert_eq!(
@@ -1195,12 +1195,12 @@ fn which_account_an_invite_made_is_told_to_its_inviter_alone(chain: Chain) -> Re
             told["data"]["giftInvite"]["state"].as_str(),
             told["data"]["giftInvite"]["account"].as_str()
         ),
-        (Some("used"), Some("newcomer")),
+        (Some("used"), Some("newcomer1")),
         "{told}"
     );
 
     // THE INVITER'S LIST is the inviter's: anybody else is refused, and gets no row.
-    let list = r#"{ giftInvites(inviter: "dantheman") { id state account } }"#;
+    let list = r#"{ giftInvites(inviter: "dantheman1") { id state account } }"#;
     for (who, token, through) in strangers {
         let reply = pql_through(&w.chain, list, token, through);
         assert!(
@@ -1213,13 +1213,13 @@ fn which_account_an_invite_made_is_told_to_its_inviter_alone(chain: Chain) -> Re
                 .is_none_or(|rows| rows.is_empty()),
             "{who}: {reply}"
         );
-        assert!(!reply.to_string().contains("newcomer"), "{who}: {reply}");
+        assert!(!reply.to_string().contains("newcomer1"), "{who}: {reply}");
     }
     let told = pql_as(&w.chain, list, &inviter_token);
     assert!(told.get("errors").is_none(), "{told}");
     assert_eq!(
         told["data"]["giftInvites"],
-        serde_json::json!([{ "id": 7, "state": "used", "account": "newcomer" }])
+        serde_json::json!([{ "id": 7, "state": "used", "account": "newcomer1" }])
     );
     // (Another account asking for its OWN list is answered: it made none.)
     let own = pql_as(
@@ -1236,12 +1236,12 @@ fn which_account_an_invite_made_is_told_to_its_inviter_alone(chain: Chain) -> Re
     for (who, token, through) in strangers {
         let page = ask_through(&w.chain, "GET", "/i/7", vec![], token, through);
         let html = String::from_utf8_lossy(&page.body).to_string();
-        assert!(!html.contains("newcomer"), "{who}: {html}");
+        assert!(!html.contains("newcomer1"), "{who}: {html}");
         if through.is_none() {
             assert!(
                 page.status == 200
                     && html.contains(r#""state":"used""#)
-                    && html.contains(r#""inviter":"dantheman""#)
+                    && html.contains(r#""inviter":"dantheman1""#)
                     && html.contains(r#""account":"""#),
                 "{who}: {html}"
             );
@@ -1250,7 +1250,7 @@ fn which_account_an_invite_made_is_told_to_its_inviter_alone(chain: Chain) -> Re
     let page = ask_through(&w.chain, "GET", "/i/7", vec![], &inviter_token, None);
     let html = String::from_utf8_lossy(&page.body).to_string();
     assert!(
-        html.contains(r#""state":"used""#) && html.contains(r#""account":"newcomer""#),
+        html.contains(r#""state":"used""#) && html.contains(r#""account":"newcomer1""#),
         "{html}"
     );
 
@@ -1269,7 +1269,7 @@ fn which_account_an_invite_made_is_told_to_its_inviter_alone(chain: Chain) -> Re
         ("another account", other_token.as_str()),
         ("the inviter", inviter_token.as_str()),
     ] {
-        for name in ["dantheman", "prod", "newcomes", "invite"] {
+        for name in ["dantheman1", "prod", "newcomes", "invite"] {
             let reply = claim(name, token);
             assert!(
                 reply.get("errors").is_none() && reply["data"]["claim"].is_null(),
@@ -1277,7 +1277,7 @@ fn which_account_an_invite_made_is_told_to_its_inviter_alone(chain: Chain) -> Re
             );
         }
     }
-    let waits = claim("newcomer", "");
+    let waits = claim("newcomer1", "");
     assert_eq!(
         (
             waits["data"]["claim"]["amount"].as_str(),
@@ -1315,7 +1315,7 @@ fn which_account_an_invite_made_is_told_to_its_inviter_alone(chain: Chain) -> Re
             .map(|gift| (gift.id, gift.account.to_string()))
             .collect::<Vec<_>>()
     };
-    assert_eq!(list_of(INVITER), [(7, "newcomer".to_string())]);
+    assert_eq!(list_of(INVITER), [(7, "newcomer1".to_string())]);
     assert_eq!(list_of(PRODUCER_ACCOUNT), [(7, String::new())]);
     Ok(())
 }
@@ -1343,11 +1343,11 @@ impl Made {
         let (invite_key, owner, active) = (Key::new(), Key::new(), Key::new());
         w.gift_invite(7, &invite_key);
         let created = w.push(
-            vec![w.new_account_action(account!("newcomer"), &owner, &active)],
+            vec![w.new_account_action(account!("newcomer1"), &owner, &active)],
             &[&invite_key],
         );
         assert!(created.error.is_none(), "{:?}", created.error_text());
-        let newcomer = w.session_with(account!("newcomer"), Some(&active), INVITE);
+        let newcomer = w.session_with(account!("newcomer1"), Some(&active), INVITE);
         let inviter = w.chain.login(INVITER, INVITE).unwrap();
         let other = w.chain.login(PRODUCER_ACCOUNT, INVITE).unwrap();
         Made {
@@ -1375,7 +1375,7 @@ impl Made {
     }
     /// What an invite that made nobody is answered, by the same asker.
     fn nobody(&self, token: &str, through: Option<AccountNumber>) -> serde_json::Value {
-        let reply = self.reply(8, "newcomer", token, through);
+        let reply = self.reply(8, "newcomer1", token, through);
         assert_eq!(reply, serde_json::json!({ "data": { "made": false } }));
         reply
     }
@@ -1387,7 +1387,7 @@ impl Made {
 #[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
 fn made_is_false_with_no_session_for_a_true_pair(chain: Chain) -> Result<(), Error> {
     let m = Made::new(chain);
-    assert_eq!(m.reply(7, "newcomer", "", None), m.nobody("", None));
+    assert_eq!(m.reply(7, "newcomer1", "", None), m.nobody("", None));
     Ok(())
 }
 
@@ -1396,7 +1396,7 @@ fn made_is_false_with_no_session_for_a_true_pair(chain: Chain) -> Result<(), Err
 fn made_is_false_for_another_signed_in_account(chain: Chain) -> Result<(), Error> {
     let m = Made::new(chain);
     assert_eq!(
-        m.reply(7, "newcomer", &m.other, None),
+        m.reply(7, "newcomer1", &m.other, None),
         m.nobody(&m.other, None)
     );
     // (Nor is it told of itself what is not so.)
@@ -1410,11 +1410,11 @@ fn made_is_false_for_another_signed_in_account(chain: Chain) -> Result<(), Error
 fn made_is_true_for_the_named_account_itself(chain: Chain) -> Result<(), Error> {
     let m = Made::new(chain);
     assert_eq!(
-        m.reply(7, "newcomer", &m.newcomer, None),
+        m.reply(7, "newcomer1", &m.newcomer, None),
         serde_json::json!({ "data": { "made": true } })
     );
     // Its session answers for ITS name only: not for another name, another invite.
-    for (id, name) in [(7, "dantheman"), (7, "prod"), (7, ""), (8, "newcomer")] {
+    for (id, name) in [(7, "dantheman1"), (7, "prod"), (7, ""), (8, "newcomer1")] {
         assert_eq!(
             m.reply(id, name, &m.newcomer, None),
             serde_json::json!({ "data": { "made": false } }),
@@ -1430,7 +1430,7 @@ fn made_is_true_for_the_named_account_itself(chain: Chain) -> Result<(), Error> 
 fn made_is_true_for_the_inviter(chain: Chain) -> Result<(), Error> {
     let m = Made::new(chain);
     assert_eq!(
-        m.reply(7, "newcomer", &m.inviter, None),
+        m.reply(7, "newcomer1", &m.inviter, None),
         serde_json::json!({ "data": { "made": true } })
     );
     assert_eq!(
@@ -1452,7 +1452,7 @@ fn made_is_false_for_a_request_passed_on_from_another_app(chain: Chain) -> Resul
         ("the inviter", m.inviter.as_str()),
     ] {
         assert_eq!(
-            m.reply(7, "newcomer", token, via),
+            m.reply(7, "newcomer1", token, via),
             m.nobody(token, via),
             "{who}"
         );
@@ -1476,11 +1476,11 @@ fn png_size(file: &[u8]) -> (u32, u32) {
 #[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
 fn an_invite_has_a_page_and_a_picture_at_its_address(chain: Chain) -> Result<(), Error> {
     let w = World::new(chain);
-    let newcomer = account!("newcomer");
+    let newcomer = account!("newcomer1");
     let (invite_key, owner, active) = (Key::new(), Key::new(), Key::new());
 
     // What making one takes, before there is any.
-    let quote = pql(&w.chain, r#"{ quote(inviter: "dantheman") { billing token precision label cost costUnits deposit depositUnits } }"#)["quote"].clone();
+    let quote = pql(&w.chain, r#"{ quote(inviter: "dantheman1") { billing token precision label cost costUnits deposit depositUnits } }"#)["quote"].clone();
     println!("{quote}");
     assert_eq!(quote["billing"], true);
     assert_eq!(
@@ -1492,7 +1492,7 @@ fn an_invite_has_a_page_and_a_picture_at_its_address(chain: Chain) -> Result<(),
     w.pay_in(5 * PSI);
     let quote = pql(
         &w.chain,
-        r#"{ quote(inviter: "dantheman") { deposit depositUnits } }"#,
+        r#"{ quote(inviter: "dantheman1") { deposit depositUnits } }"#,
     )["quote"]
         .clone();
     assert_eq!(
@@ -1617,7 +1617,7 @@ fn an_invite_has_a_page_and_a_picture_at_its_address(chain: Chain) -> Result<(),
     // The inviter's list (the inviter's own to ask for), and a name's standing.
     let list = pql_as(
         &w.chain,
-        r#"{ giftInvites(inviter: "dantheman") { id address state reclaimable } }"#,
+        r#"{ giftInvites(inviter: "dantheman1") { id address state reclaimable } }"#,
         &w.chain.login(INVITER, INVITE)?,
     )["data"]["giftInvites"]
         .clone();
@@ -1633,11 +1633,11 @@ fn an_invite_has_a_page_and_a_picture_at_its_address(chain: Chain) -> Result<(),
         )["nameCheck"]
             .clone()
     };
-    assert_eq!(name("newcomer")["ok"], true);
+    assert_eq!(name("newcomer1")["ok"], true);
     assert_eq!(
         (
-            name("dantheman")["ok"].as_bool(),
-            name("dantheman")["taken"].as_bool()
+            name("dantheman1")["ok"].as_bool(),
+            name("dantheman1")["taken"].as_bool()
         ),
         (Some(false), Some(true))
     );
@@ -1651,7 +1651,7 @@ fn an_invite_has_a_page_and_a_picture_at_its_address(chain: Chain) -> Result<(),
     assert!(
         pql(
             &w.chain,
-            r#"{ claim(id: 46, account: "newcomer") { amount } }"#
+            r#"{ claim(id: 46, account: "newcomer1") { amount } }"#
         )["claim"]
             .is_null(),
         "nothing waits before it is used"
@@ -1660,7 +1660,7 @@ fn an_invite_has_a_page_and_a_picture_at_its_address(chain: Chain) -> Result<(),
     // USED: the document and the picture say so, and the key is no longer handed out.
     // (The creating action as the accept page is given it: the bytes this test packs itself.)
     let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    let creation = pql(&w.chain, &format!(r#"{{ creation(account: "newcomer", owner: "{}", ownerSeq: "0", active: "{}", activeSeq: "0") {{ sender service method data }} }}"#, hex(&owner.public), hex(&active.public)))["creation"].clone();
+    let creation = pql(&w.chain, &format!(r#"{{ creation(account: "newcomer1", owner: "{}", ownerSeq: "0", active: "{}", activeSeq: "0") {{ sender service method data }} }}"#, hex(&owner.public), hex(&active.public)))["creation"].clone();
     let expected = w.new_account_action(newcomer, &owner, &active);
     assert_eq!(
         (
@@ -1672,16 +1672,16 @@ fn an_invite_has_a_page_and_a_picture_at_its_address(chain: Chain) -> Result<(),
         "{creation}"
     );
     assert_eq!(creation["data"], hex(&expected.rawData));
-    assert!(pql(&w.chain, r#"{ creation(account: "newcomer", owner: "00", ownerSeq: "0", active: "00", activeSeq: "0") { data } }"#)["creation"].is_null());
+    assert!(pql(&w.chain, r#"{ creation(account: "newcomer1", owner: "00", ownerSeq: "0", active: "00", activeSeq: "0") { data } }"#)["creation"].is_null());
     let created = w.push(vec![expected], &[&invite_key]);
     assert!(created.error.is_none(), "{:?}", created.error_text());
-    assert_eq!(name("newcomer")["taken"], true);
+    assert_eq!(name("newcomer1")["taken"], true);
     let html = String::from_utf8(ask(&w.chain, "GET", "/i/1a", vec![]).body.to_vec()).unwrap();
     assert!(
         html.contains(r#""state":"used""#)
             && html.contains(r#""secret":"""#)
             && html.contains(r#""account":"""#)
-            && !html.contains("newcomer"),
+            && !html.contains("newcomer1"),
         "{html}"
     );
     let used_at = picture_at(&html);
@@ -1714,7 +1714,7 @@ fn an_invite_has_a_page_and_a_picture_at_its_address(chain: Chain) -> Result<(),
     // accepts the token and takes the gift that waits, with its own key.
     let claim = pql(
         &w.chain,
-        r#"{ claim(id: 46, account: "newcomer") { token amount accept take } }"#,
+        r#"{ claim(id: 46, account: "newcomer1") { token amount accept take } }"#,
     )["claim"]
         .clone();
     println!("{claim}");
@@ -1746,7 +1746,7 @@ fn an_invite_has_a_page_and_a_picture_at_its_address(chain: Chain) -> Result<(),
     assert!(
         pql(
             &w.chain,
-            r#"{ claim(id: 46, account: "newcomer") { amount } }"#
+            r#"{ claim(id: 46, account: "newcomer1") { amount } }"#
         )["claim"]
             .is_null(),
         "nothing waits once it is taken"
@@ -1850,7 +1850,7 @@ fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(
     use super::contract_tests::ask_as;
     use serde_json::{json, Value};
     let w = World::new(chain);
-    let newcomer = account!("newcomer");
+    let newcomer = account!("newcomer1");
     let (invite_key, owner, active) = (Key::new(), Key::new(), Key::new());
     w.gift_invite(1, &invite_key);
     let trace = w.push(
@@ -1881,19 +1881,19 @@ fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(
     let (as_inviter, as_newcomer) = (w.session(INVITER, None), w.session(newcomer, Some(&active)));
     assert_eq!(
         ask(&as_newcomer, &people)["people"]["nodes"],
-        json!([tie("dantheman", ["200", "0", "0", "200", "0", "200"])])
+        json!([tie("dantheman1", ["200", "0", "0", "200", "0", "200"])])
     );
     assert_eq!(
         ask(&as_inviter, &people)["people"]["nodes"],
-        json!([tie("newcomer", ["0", "200", "200", "0", "200", "0"])])
+        json!([tie("newcomer1", ["0", "200", "200", "0", "200", "0"])])
     );
     assert_eq!(
         ask(&as_newcomer, history)["history"]["nodes"],
-        json!([{"kind": "INVITE_SHOWN_TO_YOU", "symbol": "PSI", "peer": "dantheman", "amount": "200", "from": null, "to": "dantheman", "received": "0", "sent": "200", "earned": "0", "memo": INVITE_MEMO}])
+        json!([{"kind": "INVITE_SHOWN_TO_YOU", "symbol": "PSI", "peer": "dantheman1", "amount": "200", "from": null, "to": "dantheman1", "received": "0", "sent": "200", "earned": "0", "memo": INVITE_MEMO}])
     );
     assert_eq!(
         ask(&as_inviter, history)["history"]["nodes"],
-        json!([{"kind": "INVITE_SHOWN_BY_YOU", "symbol": "PSI", "peer": "newcomer", "amount": "200", "from": "newcomer", "to": null, "received": "200", "sent": "0", "earned": "0", "memo": INVITE_MEMO}])
+        json!([{"kind": "INVITE_SHOWN_BY_YOU", "symbol": "PSI", "peer": "newcomer1", "amount": "200", "from": "newcomer1", "to": null, "received": "200", "sent": "0", "earned": "0", "memo": INVITE_MEMO}])
     );
     // Nobody, and a third account, are told nothing of it.
     let nobody = ask_as(&w.chain, "", &[], &people);
@@ -1924,11 +1924,11 @@ fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(
     assert!(trace.error.is_none(), "{:?}", trace.error_text());
     assert_eq!(
         ask(&as_newcomer, &people)["people"]["nodes"],
-        json!([tie("dantheman", ["200", "0", "200", "200", "0", "400"])])
+        json!([tie("dantheman1", ["200", "0", "200", "200", "0", "400"])])
     );
     assert_eq!(
         ask(&as_inviter, &people)["people"]["nodes"],
-        json!([tie("newcomer", ["0", "200", "200", "200", "400", "0"])])
+        json!([tie("newcomer1", ["0", "200", "200", "200", "400", "0"])])
     );
     assert_eq!(
         ask(
@@ -1982,11 +1982,11 @@ fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(
     );
     assert_eq!(
         ask(&as_inviter, &people)["people"]["nodes"],
-        json!([tie("newcomer", ["200", "0", "200", "200", "0", "400"])])
+        json!([tie("newcomer1", ["200", "0", "200", "200", "0", "400"])])
     );
     assert_eq!(
         ask(&as_newcomer, &people)["people"]["nodes"],
-        json!([tie("dantheman", ["0", "200", "200", "200", "400", "0"])])
+        json!([tie("dantheman1", ["0", "200", "200", "200", "400", "0"])])
     );
     // Both histories: the invite's entry, then the favor that flowed back.
     let kinds = |login: &str| -> Vec<(String, String)> {
@@ -2045,7 +2045,7 @@ fn a_booted_default_set_signs_up_by_invite(set: &str) {
         )
         .unwrap_or_else(|error| panic!("{set} does not boot: {error:?}"));
     let w = World::as_booted(chain);
-    let newcomer = account!("newcomer");
+    let newcomer = account!("newcomer1");
     let (invite_key, owner, active) = (Key::new(), Key::new(), Key::new());
 
     w.gift_invite(1, &invite_key);
@@ -2098,7 +2098,7 @@ fn a_booted_default_set_signs_up_by_invite(set: &str) {
 #[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
 fn a_host_invite_creates_a_funded_account_and_records_no_favor(chain: Chain) -> Result<(), Error> {
     let w = World::new(chain);
-    let newcomer = account!("newcomer");
+    let newcomer = account!("newcomer1");
     let (invite_key, owner, active) = (Key::new(), Key::new(), Key::new());
 
     // It costs its maker what a gift invite costs.

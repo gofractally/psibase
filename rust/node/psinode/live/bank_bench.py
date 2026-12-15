@@ -425,8 +425,8 @@ class Chain:
         # observer of `load --latency` on a node nothing is pushed to)
         followers = self.state.get('followers')
         if new and a.followers:
-            followers = [{'name': 'follow' + 'abcdefghijklmnopqrstuvwxyz'[i],
-                          'dir': os.path.join(self.work, 'follow' + 'abcdefghijklmnopqrstuvwxyz'[i])} for i in range(a.followers)]
+            followers = [{'name': 'follow1' + 'abcdefghijklmnopqrstuvwxyz'[i],
+                          'dir': os.path.join(self.work, 'follow1' + 'abcdefghijklmnopqrstuvwxyz'[i])} for i in range(a.followers)]
             self.state['followers'] = followers
         for node in followers or []:
             self.write_config(node['dir'])

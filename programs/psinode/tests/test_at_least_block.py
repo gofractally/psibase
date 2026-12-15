@@ -33,12 +33,12 @@ class TestAtLeastBlock(unittest.TestCase):
         a.boot(packages=['Minimal', 'Explorer'])
         a.wait(new_block())
         a.push_transaction(Transaction(a.get_tapos(), actions=[
-            Action('root', 'accounts', 'newAccount', {'name': 'reader-one', 'authService': 'auth-any', 'mode': 2})],
+            Action('root', 'accounts', 'newAccount', {'name': 'reader-1', 'authService': 'auth-any', 'mode': 2})],
             claims=[]))
         a.wait(new_block())
         # A request is held only for a session: this client is signed in
         user = a.new_api()
-        user.session.headers['Authorization'] = 'Bearer ' + Transact(a).login('reader-one')
+        user.session.headers['Authorization'] = 'Bearer ' + Transact(a).login('reader-1')
         before = self.waits(a)
 
         # The head is at the block already: answered at once, as any query
@@ -134,10 +134,10 @@ class TestAtLeastBlock(unittest.TestCase):
         a.boot(packages=['Minimal', 'Explorer'])
         a.wait(new_block())
         a.push_transaction(Transaction(a.get_tapos(), actions=[
-            Action('root', 'accounts', 'newAccount', {'name': 'reader-one', 'authService': 'auth-any', 'mode': 2})],
+            Action('root', 'accounts', 'newAccount', {'name': 'reader-1', 'authService': 'auth-any', 'mode': 2})],
             claims=[]))
         a.wait(new_block())
-        token = Transact(a).login('reader-one')
+        token = Transact(a).login('reader-1')
         def client():
             api = a.new_api()
             api.session.headers['Authorization'] = 'Bearer ' + token

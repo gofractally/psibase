@@ -1047,7 +1047,7 @@ fn accounts_its_rows_checks_and_texts() {
     );
     no_refusal(
         new_account(&mut chain, "bob", "alice", "auth-any", RequireNew),
-        "account name must be at least 8 characters: alice",
+        "a free account name has at least 4 characters and a digit: alice is sold at the name market",
     );
     no_refusal(
         new_account(&mut chain, "bob", "x-provider", "auth-any", RequireNew),
@@ -1104,7 +1104,7 @@ fn accounts_its_rows_checks_and_texts() {
     // (the name checks come before the look for the row)
     no_refusal(
         new_account(&mut chain, "bob", "alice", "auth-any", KeepExisting),
-        "account name must be at least 8 characters: alice",
+        "a free account name has at least 4 characters and a digit: alice is sold at the name market",
     );
 
     // preapproveAcc

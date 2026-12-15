@@ -22,7 +22,7 @@ class TestWaitEnded(unittest.TestCase):
         a.wait(new_block())
         b.wait(new_block())
         trx = Transaction(b.get_tapos(), actions=[
-            Action('root', 'accounts', 'newAccount', {'name': 'heldpush', 'authService': 'auth-any', 'mode': 2})],
+            Action('root', 'accounts', 'newAccount', {'name': 'heldpush1', 'authService': 'auth-any', 'mode': 2})],
             claims=[])
         packed = b.pack_signed_transaction(trx, [])
         a.shutdown()

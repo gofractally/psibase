@@ -140,7 +140,7 @@ def new_name():
     for _ in range(8):
         letters = chr(ord('a') + i % 26) + letters
         i //= 26
-    return 'ka' + letters
+    return 'k1' + letters
 
 
 api_lock = threading.Lock()

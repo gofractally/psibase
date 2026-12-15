@@ -292,7 +292,7 @@ def main():
         nodes.append(c)
         wait('c reaches a', lambda: c.head()[0] >= a.head()[0] - 1)
         check(same_state(a, c), 'c, joined by deltas at block %s and run from there, has a\'s state at a\'s head' % synced_to)
-        r = subprocess.run([psibase, 'create'] + a.node_args() + ['-i', 'afterjoin'], capture_output=True, text=True, timeout=120)
+        r = subprocess.run([psibase, 'create'] + a.node_args() + ['-i', 'afterjoin1'], capture_output=True, text=True, timeout=120)
         check(r.returncode == 0, 'a transaction after c joined')
         time.sleep(2)
         check(same_state(a, c) and same_state(a, b), 'and after another transaction, b and c too')

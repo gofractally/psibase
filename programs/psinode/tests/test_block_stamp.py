@@ -259,11 +259,11 @@ class TestBlockStamp(unittest.TestCase):
         a.boot(packages=['Minimal', 'Explorer'])
         a.install(sources=[testutil.test_packages()], packages=['Counter'])
         a.wait(new_block())
-        self.accounts(a, ['pusher-one'])
+        self.accounts(a, ['pusher-1'])
         b.wait(new_block())
         # A node holds a transaction for a request that says which account
         # it is from: the pushes that are to be held carry a session
-        user = self.session(a, 'pusher-one')
+        user = self.session(a, 'pusher-1')
 
         # A transaction that says which block it must be tried at or after
         # (`after`, gofractally/psibase#2368): the node holds it, untried,
@@ -275,14 +275,14 @@ class TestBlockStamp(unittest.TestCase):
         # sent by exists. What is held here is a push that names the block
         # after the first one's, which is above the head.
         count = 0
-        for name in ['alice-push', 'bobby-push', 'carol-push', 'david-push', 'erica-push']:
+        for name in ['alice-push1', 'bobby-push1', 'carol-push1', 'david-push1', 'erica-push1']:
             (status, trace, first, num) = self.push(a, self.create(a, name))
             self.assertEqual(status, 200)
             self.assertIsNone(trace['error'])
             self.assertIsNotNone(first)
             # The reply of the level block is stamped with its block
             self.assertEqual(num, first)
-            if name == 'alice-push':
+            if name == 'alice-push1':
                 # with no `after`, and no session: not refused
                 (status, trace, second, _) = self.push(a, self.inc(a, name))
                 self.assertEqual(status, 200, trace)
@@ -305,7 +305,7 @@ class TestBlockStamp(unittest.TestCase):
         # wait for final): the same, and the reply is the one such a push
         # gets: it names the block the transaction is in, and is read at
         # that block or a later one
-        for (name, query) in [('fiona-push', 'wait_for=final'), ('gregg-push', None)]:
+        for (name, query) in [('fiona-push1', 'wait_for=final'), ('gregg-push1', None)]:
             (status, trace, first, _) = self.push(a, self.create(a, name))
             self.assertIsNone(trace['error'])
             (status, trace, named, num) = self.push(user, self.inc(a, name), after=first + 1, query=query)
@@ -320,9 +320,9 @@ class TestBlockStamp(unittest.TestCase):
         # else and with no block named, waits with the first: it is not
         # tried on the side (it would then be in an earlier block than the
         # one it is held for) and it is applied once.
-        (status, trace, first, _) = self.push(a, self.create(a, 'henry-push'))
+        (status, trace, first, _) = self.push(a, self.create(a, 'henry-push1'))
         self.assertIsNone(trace['error'])
-        packed = self.inc(a, 'henry-push')
+        packed = self.inc(a, 'henry-push1')
         def second():
             time.sleep(0.05)
             return self.push(a, packed)
@@ -334,7 +334,7 @@ class TestBlockStamp(unittest.TestCase):
             self.assertEqual(self.value(trace), count)
             self.assertGreater(named, first + 1)
         self.assertEqual(replies[0][2], replies[1][2])
-        (status, trace, _, _) = self.push(a, self.inc(a, 'henry-push'))
+        (status, trace, _, _) = self.push(a, self.inc(a, 'henry-push1'))
         count += 1
         self.assertEqual(self.value(trace), count)
 
@@ -342,7 +342,7 @@ class TestBlockStamp(unittest.TestCase):
         # wait for and with none, and needs no session
         for (query, after) in [('wait_for=block', self.head(a)), ('wait_for=block', 1),
                                ('wait_for=final', self.head(a)), (None, self.head(a))]:
-            (status, trace, named, num) = self.push(a, self.inc(a, 'alice-push'), after=after, query=query)
+            (status, trace, named, num) = self.push(a, self.inc(a, 'alice-push1'), after=after, query=query)
             self.assertEqual(status, 200, trace)
             self.assertIsNone(trace['error'])
             if query == 'wait_for=block':
@@ -352,14 +352,14 @@ class TestBlockStamp(unittest.TestCase):
 
         # A transaction that was held and then fails its trial is refused as
         # a trial refuses: a trace with the error, not a word about blocks
-        (status, trace, first, _) = self.push(a, self.inc(a, 'alice-push'))
+        (status, trace, first, _) = self.push(a, self.inc(a, 'alice-push1'))
         self.assertIsNone(trace['error'])
-        (status, trace, named, _) = self.push(user, self.create(a, 'alice-push'), after=first + 1)
+        (status, trace, named, _) = self.push(user, self.create(a, 'alice-push1'), after=first + 1)
         self.assertEqual(status, 200, trace)
         self.assertIn('account already exists', trace['error'])
         self.assertIsNone(named)
         # and so is one whose sender does not pass the first check
-        (status, trace, first, _) = self.push(a, self.inc(a, 'alice-push'))
+        (status, trace, first, _) = self.push(a, self.inc(a, 'alice-push1'))
         self.assertIsNone(trace['error'])
         (status, trace, named, _) = self.push(user, self.inc(a, 'grace-push'), after=first + 1)
         self.assertEqual(status, 200, trace)
@@ -373,7 +373,7 @@ class TestBlockStamp(unittest.TestCase):
         for i in range(3):
             head = self.next_block(a)
             begin = time.monotonic()
-            (status, trace, named, _) = self.push(user, self.inc(a, 'alice-push'), after=head + 2)
+            (status, trace, named, _) = self.push(user, self.inc(a, 'alice-push1'), after=head + 2)
             print('2 blocks above the head: applied in block %s after %.2f s' % (named, time.monotonic() - begin))
             self.assertEqual(status, 200, trace)
             self.assertIsNone(trace['error'])
@@ -384,7 +384,7 @@ class TestBlockStamp(unittest.TestCase):
         for ahead in [3, 10]:
             head = self.head(a)
             begin = time.monotonic()
-            (status, text, named, num) = self.push(user, self.inc(a, 'alice-push'), after=head + ahead)
+            (status, text, named, num) = self.push(user, self.inc(a, 'alice-push1'), after=head + ahead)
             self.assertEqual(status, 409, text)
             self.assertRegex(text, r'\ANot tried: the transaction asked to be tried at or after block %d, which is more than 2 blocks above this node\'s head, block \d+\.\Z' % (head + ahead))
             self.assertIsNone(named)
@@ -392,24 +392,24 @@ class TestBlockStamp(unittest.TestCase):
 
         # `after` is a block number or it is left out
         for after in ['soon', '', '-1', '1.5', '+7', '0x10', '4294967296', '99999999999999999999']:
-            (status, text, _, _) = self.push(user, self.inc(a, 'alice-push'), after=after)
+            (status, text, _, _) = self.push(user, self.inc(a, 'alice-push1'), after=after)
             self.assertEqual(status, 400, (after, text))
             self.assertEqual(text, 'The after parameter of push_transaction is a block number.')
 
         # A block the head does not reach: b no longer hears of blocks. It
         # holds the transaction for 3 seconds, then says in words that it
         # was not tried.
-        (status, trace, _, _) = self.push(a, self.inc(a, 'alice-push'))
+        (status, trace, _, _) = self.push(a, self.inc(a, 'alice-push1'))
         self.assertIsNone(trace['error'])
         count = self.value(trace)
         b.wait(lambda node: self.head(node) >= self.head(a) - 1)
-        onb = self.session(b, 'pusher-one')
+        onb = self.session(b, 'pusher-1')
         b.disconnect(a)
         time.sleep(2)
         head = self.head(b)
         # Sequenced: it is pushed once more at the end, long after a
         # transaction made for now would have expired
-        packed = self.inc(b, 'alice-push', sequenced=True)
+        packed = self.inc(b, 'alice-push1', sequenced=True)
         begin = time.monotonic()
         (status, text, named, num) = self.push(onb, packed, after=head + 2)
         elapsed = time.monotonic() - begin
@@ -428,7 +428,7 @@ class TestBlockStamp(unittest.TestCase):
         b.wait(lambda node: self.head(node) >= self.head(a) - 1)
         for i in range(3):
             self.next_block(a)
-        (status, trace, _, _) = self.push(a, self.inc(a, 'alice-push'))
+        (status, trace, _, _) = self.push(a, self.inc(a, 'alice-push1'))
         self.assertIsNone(trace['error'])
         self.assertEqual(self.value(trace), count + 1)
         # and the transaction that was given up is still one the chain has
@@ -447,7 +447,7 @@ class TestBlockStamp(unittest.TestCase):
         a.boot(packages=['Minimal', 'Explorer'])
         a.install(sources=[testutil.test_packages()], packages=['Counter'])
         a.wait(new_block())
-        names = ['holder-%s' % (chr(ord('a') + i)) for i in range(17)]
+        names = ['holder1-%s' % (chr(ord('a') + i)) for i in range(17)]
         self.accounts(a, names + ['sender-one'])
         a.wait(new_block())
 
