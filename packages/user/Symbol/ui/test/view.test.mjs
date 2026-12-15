@@ -77,14 +77,42 @@ test('a token number is digits in range; a failure is shown without its kind', (
 test('a draft is kept for one return, for the account that made it, and nothing malformed is taken', () => {
   const store = new Map(), storage = { setItem: (k, v) => store.set(k, v), getItem: k => store.get(k) ?? null, removeItem: k => store.delete(k) };
   const draft = { user: 'alice', name: 'gold', most: '1250', where: 'token', token: '7' };
-  keepDraft(storage, draft);
-  assert.deepEqual(takeDraft(storage, 'alice'), draft);
-  assert.equal(takeDraft(storage, 'alice'), null, 'taken once');
-  keepDraft(storage, draft);
-  assert.equal(takeDraft(storage, 'bob'), null, 'another account');
-  for (const bad of [{ ...draft, name: 'go<ld' }, { ...draft, most: '12.5' }, { ...draft, token: '' }, 'text']) { keepDraft(storage, bad); assert.equal(takeDraft(storage, 'alice'), null); }
-  keepDraft(storage, { ...draft, where: 'later', token: '' });
-  assert.equal(takeDraft(storage, 'alice').where, 'later');
+  const T0 = 1_800_000_000_000;
+  keepDraft(storage, draft, T0);
+  assert.deepEqual(takeDraft(storage, 'alice', T0 + 1000), { ...draft, at: T0, fresh: true });
+  assert.equal(takeDraft(storage, 'alice', T0 + 1000), null, 'taken once');
+  keepDraft(storage, draft, T0);
+  assert.equal(takeDraft(storage, 'bob', T0), null, 'another account');
+  for (const bad of [{ ...draft, name: 'go<ld' }, { ...draft, most: '12.5' }, { ...draft, token: '' }, 'text']) { keepDraft(storage, bad, T0); assert.equal(takeDraft(storage, 'alice', T0), null); }
+  keepDraft(storage, { ...draft, where: 'later', token: '' }, T0);
+  assert.equal(takeDraft(storage, 'alice', T0).where, 'later');
+});
+
+// THE FAULT: a purchase kept for a visit to the wallet was made by itself whenever `?resume=1` was opened, however
+// long ago it was kept.
+test('a draft kept more than ten minutes ago is still given, to fill the form, and is NOT fresh: the purchase is the person\'s press', async () => {
+  const { KEPT_FOR_MS } = await import('../src/view.js');
+  assert.equal(KEPT_FOR_MS, 10 * 60 * 1000);
+  const store = new Map(), storage = { setItem: (k, v) => store.set(k, v), getItem: k => store.get(k) ?? null, removeItem: k => store.delete(k) };
+  const draft = { user: 'alice', name: 'gold', most: '1250', where: 'token', token: '7' };
+  const T0 = 1_800_000_000_000;
+  keepDraft(storage, draft, T0);
+  assert.equal(takeDraft(storage, 'alice', T0 + KEPT_FOR_MS).fresh, true);
+  keepDraft(storage, draft, T0);
+  assert.deepEqual(takeDraft(storage, 'alice', T0 + KEPT_FOR_MS + 1), { ...draft, at: T0, fresh: false });
+  assert.equal(store.size, 0, 'removed as it is read');
+  // (Kept with no time, or one ahead of the clock: not fresh.)
+  storage.setItem('symbol-draft', JSON.stringify(draft));
+  assert.equal(takeDraft(storage, 'alice', T0).fresh, false);
+  keepDraft(storage, draft, T0 + 5000);
+  assert.equal(takeDraft(storage, 'alice', T0).fresh, false);
+  // The page buys by itself only what is fresh, and takes the draft out of the store before anything is asked.
+  const { readFile } = await import('node:fs/promises');
+  const app = await readFile(new URL('../src/app.js', import.meta.url), 'utf8');
+  assert.ok(app.includes("if (!kept.fresh) say('That was more than ten minutes ago. Check it and press Buy.');"));
+  assert.ok(app.includes("else if (state.offer?.state === 'for-sale') buy({"));
+  assert.ok(app.indexOf('const kept = takeDraft(sessionStorage, state.user, Date.now());') > 0 && app.indexOf('const kept = takeDraft(sessionStorage, state.user, Date.now());') < app.indexOf('await check(kept.name);'));
+  assert.ok(app.includes('keepDraft(sessionStorage, draft, Date.now())'));
 });
 
 test('what the address asks: to go on, or a token and a name to start with; nothing else is read from it', () => {

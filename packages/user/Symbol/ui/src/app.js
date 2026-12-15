@@ -96,7 +96,7 @@ async function buy(draft) {
     readYours(); readMine(false);
   } catch (error) {
     const need = needsUser(error);
-    if (need) { keepDraft(sessionStorage, draft); state.need = need; }
+    if (need) { keepDraft(sessionStorage, draft, Date.now()); state.need = need; }
     else say(failureText(error), 'bad');
   } finally { state.busy = false; draw(); }
 }
@@ -157,12 +157,15 @@ const user = await account.ready;
 await entered(user);
 // Back from the wallet: the same purchase, asked again, once. The outcome
 // is whatever the plugin answers now; nothing in the address is believed.
-const kept = takeDraft(sessionStorage, state.user);
+// (Taken out of the store here, before anything is asked: it is used once. Kept more than ten minutes ago, it only
+// fills the form: the purchase is then the person's press.)
+const kept = takeDraft(sessionStorage, state.user, Date.now());
 if (came.resume && kept) {
   $('name').value = kept.name.toUpperCase(); state.where = kept.where; state.tokenText = String(kept.token ?? '');
   await check(kept.name);
   if (state.where === 'token') await lookUpToken();
-  if (state.offer?.state === 'for-sale') buy({ ...kept, user: state.user });
+  if (!kept.fresh) say('That was more than ten minutes ago. Check it and press Buy.');
+  else if (state.offer?.state === 'for-sale') buy({ user: state.user, name: kept.name, most: kept.most, where: kept.where, token: kept.token });
 } else {
   // From the wallet's "Get a symbol" on a token's page: that token, to start with.
   if (came.token) { state.tokenText = String(came.token); lookUpToken(); }

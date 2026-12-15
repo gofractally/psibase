@@ -122,15 +122,21 @@ export function failureText(error) {
 
 // ---- the draft kept across a visit to the wallet (own host only)
 const DRAFT = 'symbol-draft';
-/** What the person had chosen, kept for the account that chose it. */
-export function keepDraft(storage, draft) { storage.setItem(DRAFT, JSON.stringify(draft)); }
-export function takeDraft(storage, user) {
+/** How long a draft kept for a visit to the wallet may be bought by itself on the return. */
+export const KEPT_FOR_MS = 10 * 60 * 1000;
+/** What the person had chosen, kept for the account that chose it, with when. */
+export function keepDraft(storage, draft, now) { storage.setItem(DRAFT, JSON.stringify({ ...draft, at: now })); }
+/**
+ * The draft kept for this account, ONCE: it is removed as it is read. `fresh`: it was kept within `KEPT_FOR_MS`
+ * (the purchase may be asked again by itself); otherwise it only fills the form and the person presses Buy.
+ */
+export function takeDraft(storage, user, now) {
   let draft = null;
   try { draft = JSON.parse(storage.getItem(DRAFT) ?? 'null'); } catch { /* not ours */ }
   storage.removeItem(DRAFT);
   const fine = draft && draft.user === user && typeof draft.name === 'string' && /^[a-z]{3,7}$/.test(draft.name)
     && /^\d{1,20}$/.test(String(draft.most)) && (draft.where === 'later' || tokenNumber(draft.token) !== null);
-  return fine ? draft : null;
+  return fine ? { ...draft, fresh: typeof draft.at === 'number' && draft.at <= now && now - draft.at <= KEPT_FOR_MS } : null;
 }
 /** Where the wallet sends the person back: this page, asking to go on. */
 export const BACK = '/?resume=1';
