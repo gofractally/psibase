@@ -13,6 +13,7 @@
 //
 // A new account's active key then goes into the supervisor's key store.
 import { noteRelogin, noteTakeover } from "./switch-sent";
+import { chooserRow } from "./chooser-row";
 import { enterParams } from "./enter";
 import { IMPORT_WORDS, quietField } from "./name-fields";
 import { takeSent } from "./switch-sent";
@@ -180,8 +181,11 @@ export const runAccountStep = async (ctx: PageContext) => {
             const button = document.createElement("button");
             button.type = "button";
             button.className = i === 0 ? "si-btn si-primary" : "si-btn si-provider";
-            button.textContent = `Continue as ${account.name}`;
-            button.addEventListener("click", () => void enter(account.name, true));
+            // (An account the person signed out of the dock as: "Log in as <name>", and the press is its passkey.)
+            const row = chooserRow(account);
+            button.textContent = row.label;
+            button.dataset.how = row.how;
+            button.addEventListener("click", () => void (row.how === "log-in" ? ctx.logIn(account.name) : enter(account.name, true)));
             list.append(button);
         });
         // An account that exists and is not listed here (it was made on

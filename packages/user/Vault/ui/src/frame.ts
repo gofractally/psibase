@@ -18,7 +18,8 @@
 const supervisor = `${location.protocol}//supervisor.${location.host.slice(location.host.indexOf(".") + 1)}`;
 
 import type { PasskeyOps } from "./passkey/ops-entry";
-import { epochs } from "./enter/epoch";
+import { leftDockAs } from "./enter/dock";
+import { epochs, raiseEpoch } from "./enter/epoch";
 import { here } from "./place";
 
 const PASSKEY_OPS = "/passkey-ops.js";
@@ -81,6 +82,10 @@ window.addEventListener("message", (event: MessageEvent) => {
             return;
         }
     }
+    // THE PERSON SIGNED OUT OF THE DOCK as an account (keystore.ts `ks/left` with `account`; the check above held it
+    // to the app at the top): every copy of that account's keys kept anywhere in this browser stops standing
+    // (enter/epoch.ts), before the worker is told, so that what it drops here is judged by the new number too.
+    if (leftDockAs(message.request)) raiseEpoch(String(message.request.account));
     core.postMessage({
         id: message.id,
         service: message.service,

@@ -15,7 +15,7 @@ import { type SignupProvider, type StatusAnswer, answerOf, newHereOf } from "./n
 import { noteRelogin, noteTakeover, takeRelogin, takeTakeover } from "./switch-sent";
 import { type Arrival, arrivedAt, settleArrivals } from "../arrived-list";
 import { dropHostSession } from "../host/sign-out";
-import { takeLeft } from "../left-list";
+import { takeLeft, takeSignedOut } from "../left-list";
 import { type HandOver, keepForVaultReturn, leaveBy, submitting } from "./last-step";
 import {
     type GuestSession,
@@ -72,6 +72,7 @@ import {
     forgetAccount,
     heldAccounts,
     logoutFor,
+    markSignedOut,
     rememberChoice,
     setCurrent,
     loadDevice,
@@ -1293,6 +1294,8 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
             // for something else (the manage step, or recovering or
             // importing an account) goes on to that.
             setCurrent(name);
+            // (Logged in to again, with its passkey: the account is no longer one that was signed out here.)
+            markSignedOut(name, false);
             const intent = query.get("intent");
             if (step === "manage" || (accountStep && intent && intent !== "login")) {
                 const kept = new URLSearchParams(window.location.search);
@@ -1599,6 +1602,11 @@ const pageContext = (session: GuestSession): PageContext => ({
         await enterApp(session, account, signedIn);
     },
     isCancelled: (e) => e instanceof Cancelled,
+    logIn: async (account) => {
+        renderWelcome();
+        $<HTMLInputElement>("start-name").value = account;
+        await signIn();
+    },
     go,
 });
 
@@ -1705,6 +1713,8 @@ const start = async () => {
     // (The key store's part of each follows below, once the plugins can be called: `leftElsewhere`.)
     const leftElsewhere = window.top === window ? takeLeft() : [];
     for (const app of leftElsewhere) rememberChoice(app, undefined);
+    // (And the accounts that signed out of the dock there: each stays listed, and its passkey is what gets back in.)
+    if (window.top === window) for (const account of takeSignedOut()) markSignedOut(account, true);
     // (Noted now: the round may leave this page before anything asks. See `isQuiet`.)
     isQuiet();
     $("network").textContent = rootName;

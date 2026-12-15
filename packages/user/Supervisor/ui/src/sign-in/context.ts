@@ -63,6 +63,11 @@ export interface PageContext {
      */
     signupOptions: () => Promise<{ label: string; start: () => Promise<void> }[]>;
     isCancelled: (e: unknown) => boolean;
+    /**
+     * Logs in to `account` with its passkey, as the first screen's "Log in" does for a name typed there: for an
+     * account this browser lists and was signed out of. Nothing is typed.
+     */
+    logIn: (account: string) => Promise<void>;
     /** Opens another step of this page, keeping the destination. */
     go: (step: "account" | "manage", extra?: Record<string, string>) => void;
 }

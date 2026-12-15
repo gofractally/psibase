@@ -1392,8 +1392,9 @@ export class Supervisor implements AppInterface {
     // session cookie, the record of who the app is entered as is removed).
     // The app is the calling page's own, by its origin: this takes no name.
     // It takes its turn as `hostIdentity` does.
-    hostSignOut(callerOrigin: string): Promise<void> {
-        const run = async () => {
+    /** Logs the app of `callerOrigin` out. Answers the account it was entered as, where the key store knew one. */
+    hostSignOut(callerOrigin: string): Promise<string | undefined> {
+        const run = async (): Promise<string | undefined> => {
             // (Where this frame is kept apart, what it knows of the app's sign-in is taken up first: there is
             // nothing to retire otherwise.)
             await this.seedFromVault(callerOrigin).catch(() => undefined);
@@ -1401,7 +1402,16 @@ export class Supervisor implements AppInterface {
                 await networkNamePromise;
                 this.setParentOrigination(callerOrigin);
                 await this.preload([pluginId("host", "auth"), pluginId("host", "accounts")]);
+                // (Asked before the record of it goes: who is leaving. sign-out.ts tells the vault, for the dock.)
+                let was: string | undefined;
+                try {
+                    const user = this.supervisorCall(getCallArgs("host", "accounts", "api", "get-current-user", []));
+                    was = typeof user === "string" && user ? user : undefined;
+                } catch {
+                    was = undefined;
+                }
                 this.supervisorCall(getCallArgs("host", "accounts", "active-app", "logout", []));
+                return was;
             } finally {
                 this.plugins.disposeAll();
                 this.cleanupSessionState();

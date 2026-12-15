@@ -40,6 +40,12 @@ const DEVICE_KEY = "psibase.accounts.v1";
 export interface DeviceEntry extends ListedAccount {
     held?: boolean;
     /**
+     * The person signed out of the dock as this account (host/sign-out.ts): it stays listed, the vault has forgotten
+     * its signing key in this browser, and the way back is its passkey ("Log in as <name>"). Taken away when the
+     * account is logged in to again (`markSignedOut`). Not `held === false`: nothing of the account changed anywhere.
+     */
+    signedOut?: boolean;
+    /**
      * "imported": the signing key was brought in from a key file, not made
      * by the passkey. It is kept in this browser only, and the passkey can
      * neither restore it elsewhere nor act as the account's owner.
@@ -160,6 +166,24 @@ export const rememberOnDevice = (
 
 export const setCurrent = (name: string | undefined) =>
     saveDevice({ ...loadDevice(), current: name });
+
+/** The record with `name`'s entry marked as signed out, or with the mark taken away; no other entry is touched. */
+export const withSignedOut = (device: DeviceAccounts, name: string, out: boolean): DeviceAccounts => ({
+    ...device,
+    accounts: device.accounts.map((entry) => {
+        if (entry.name !== name) return entry;
+        const { signedOut: _was, ...rest } = entry;
+        return out ? { ...rest, signedOut: true } : rest;
+    }),
+});
+
+/** `name` signed out of the dock (true), or was logged in to again with its passkey (false). Nothing if it is not on this browser. */
+export const markSignedOut = (name: string, out: boolean) => {
+    const device = loadDevice();
+    const entry = device.accounts.find((a) => a.name === name);
+    if (!entry || !!entry.signedOut === out) return;
+    saveDevice(withSignedOut(device, name, out));
+};
 
 /** Notes which passkey opened `name` here. Nothing if the account is not on this browser. */
 export const noteCredential = (name: string, credentialId: string) => {

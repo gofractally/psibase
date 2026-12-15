@@ -30,7 +30,8 @@ import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 import { VaultError } from "./core";
 import { accountNumber } from "./derive";
 import { keyId, readRecord } from "./cli-login/chain-record";
-import { type Epochs, dockGrantWithoutSecret, dropFallen, dropSecretGrants, grantOf, grantSigning, heldFor, vaultSecretKept } from "./enter/kept";
+import { DOCK_APP } from "./enter/dock";
+import { type Epochs, dockGrantWithoutSecret, dropFallen, dropGrant, dropSecretGrants, grantOf, grantSigning, heldFor, vaultSecretKept } from "./enter/kept";
 import { believed } from "./enter/believed";
 import { dropPending, pendingRequest, requestForNoKey } from "./enter/request";
 import { isStatement } from "./enter/statement";
@@ -251,7 +252,15 @@ export const signWithKept = async (
             secret = parsePkcs8(pemBody(transient));
             if (idOfPrivate(secret) !== publicId) throw new VaultError("invalid-input", "that is not the key that was handed in");
         } else {
-            const kept = await store.getRecord<Kept>(recordId(publicId));
+            let kept = await store.getRecord<Kept>(recordId(publicId));
+            // A SIGNING KEY KEPT BEFORE THE ACCOUNT WAS SIGNED OUT of this browser (its epoch has moved since, or
+            // cannot be read) signs nothing: it goes, and the passkey is what brings it back. Asked where this is not
+            // the vault's own storage (a copy kept apart, which the page that signed the account out could not
+            // reach); in the vault's own storage that page deleted the key itself (enter/page.ts has the same rule).
+            if (kept?.account && kept.epoch !== undefined && partition && !((partition[kept.account] ?? Infinity) <= kept.epoch)) {
+                await store.deleteRecord(recordId(publicId));
+                kept = undefined;
+            }
             if (!kept && partition) {
                 // Under an app's pages, in a browser that keeps this
                 // origin's storage apart: the account's signing key is in
@@ -402,8 +411,13 @@ export type KeyStoreOp =
     | { op: "ks/child-public"; xpub: string; child: string }
     | { op: "ks/app-sign"; account: string; app: string; expected?: string; items: { digest: string; context: string }[] }
     /** A key the caller holds, to be kept from now on. */
-    /** The app was logged out under whose pages this frame is: the grants kept there that carry the vault secret are deleted. */
-    | { op: "ks/left"; app: string }
+    /**
+     * The app was logged out under whose pages this frame is: the grants kept there that carry the vault secret are
+     * deleted. `account`, FOR THE DOCK ONLY: the person signed out of the dock as that account, and what this storage
+     * keeps that signs as it goes too (its kept signing key, its grants): the passkey is what brings them back.
+     * (The frame's page raises the account's epoch as it passes this on, frame.ts: copies kept elsewhere stop standing.)
+     */
+    | { op: "ks/left"; app: string; account?: string }
     | { op: "ks/import"; privateKey: string }
     | { op: "ks/delete"; publicKey: string };
 
@@ -558,9 +572,19 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             // `accounts`: the one whose keys were placed last is first; `at`: when that was.
             return { partition: true, accounts: held.map((h) => h.account), at: held[0]?.at ?? 0 };
         }
-        case "ks/left":
+        case "ks/left": {
             // The app's own "Log out" under its pages: what is kept there that carries the vault secret goes (enter/kept.ts).
-            return { dropped: direct ? 0 : await dropSecretGrants(appOf(request.app)) };
+            const app = appOf(request.app);
+            const dropped = direct ? 0 : await dropSecretGrants(app);
+            // THE PERSON SIGNED OUT OF THE DOCK as `account`: nobody gets back in as it from this browser without its
+            // passkey. Its signing key kept here goes, and every grant kept here for it. Another account's are not
+            // touched, and another app's "Log out" forgets nothing: it leaves that app, not the person.
+            if (request.account === undefined || app !== DOCK_APP) return { dropped };
+            if (!isAppName(request.account)) throw new VaultError("invalid-input", "the account is not an account's name");
+            await forgetAccountKey(request.account);
+            await dropGrant(request.account);
+            return { dropped, forgot: request.account };
+        }
         case "ks/entered": {
             if (direct) return { believed: false, partition: false };
             const value = typeof request.statement === "string" ? request.statement : "";

@@ -22,30 +22,58 @@
 //      kept apart from it (../left-list.ts).
 // True only when all were done. Anything else: false, and the page visits
 // the sign-in page, which asks the visitor and does it there.
-import { serviceFromOrigin } from "./origin";
+//
+// THE DOCK'S "SIGN OUT" IS THE PERSON'S (`home.<network>`, under whose page every other app's runs): the account
+// that leaves is told to the vault with step 2, which then forgets that account's signing key in this browser and
+// makes every copy of it kept elsewhere stop standing (Vault keystore.ts `ks/left` with `account`, frame.ts). Nobody
+// gets back in as it without its passkey. The account stays LISTED on the sign-in page, marked as signed out
+// (`signedOut`, sign-in/device.ts): the way back is "Log in as <name>" and one use of the passkey. Another account
+// of this browser is not touched, and neither is what the account kept on this device (plugins' tables). Another
+// app's "Log out" leaves that app and forgets nothing.
+import { DOCK_APP, serviceFromOrigin } from "./origin";
 
 /** The sign-in pages' record of accounts (sign-in/device.ts). */
 const DEVICE_RECORD = "psibase.accounts.v1";
 
 export type SignOutDoors = {
-    /** The key store's part, for the app of `origin`. Rejects if it was not done. */
-    logout(origin: string): Promise<void>;
-    /** The vault's frame here is told `app` was left. Rejects if it did not say it was done. */
-    left(app: string): Promise<void>;
+    /** The key store's part, for the app of `origin`. Rejects if it was not done. Answers the account the app was entered as, where it knew one. */
+    logout(origin: string): Promise<string | undefined | void>;
+    /** The vault's frame here is told `app` was left, and (the dock only) as which account. Rejects if it did not say it was done. */
+    left(app: string, account?: string): Promise<void>;
     /** The sign-in pages' record, as this frame sees it; null: it does not (kept apart, or none was ever made). */
     record(): string | null;
     /** Writes the sign-in pages' record. */
     write(record: string): void;
-    /** Notes the app where the sign-in pages will find it (left-list.ts). */
-    note(app: string): void;
+    /** Notes the app, and (the dock only) the account that signed out, where the sign-in pages will find them (left-list.ts). */
+    note(app: string, account?: string): void;
 };
 
-/** The record with `app` marked as left ("": the visitor logged out of it; device.ts `rememberChoice`). Undefined: not a record. */
-export const leftIn = (record: string, app: string): string | undefined => {
+const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
+
+/**
+ * The record with `app` marked as left ("": the visitor logged out of it; device.ts `rememberChoice`) and, given
+ * `account`, that account's entry marked as signed out (it stays listed; nothing else of it changes, and no other
+ * account's entry is touched). Undefined: not a record.
+ */
+export const leftIn = (record: string, app: string, account?: string): string | undefined => {
     try {
-        const device = JSON.parse(record) as { apps?: Record<string, string> } | null;
+        const device = JSON.parse(record) as { apps?: Record<string, string>; accounts?: unknown } | null;
         if (typeof device !== "object" || device === null || Array.isArray(device)) return undefined;
-        return JSON.stringify({ ...device, apps: { ...(typeof device.apps === "object" && device.apps !== null ? device.apps : {}), [app]: "" } });
+        const accounts =
+            account !== undefined && Array.isArray(device.accounts)
+                ? { accounts: device.accounts.map((entry) => (typeof entry === "object" && entry !== null && (entry as { name?: unknown }).name === account ? { ...entry, signedOut: true } : entry)) }
+                : {};
+        return JSON.stringify({ ...device, ...accounts, apps: { ...(typeof device.apps === "object" && device.apps !== null ? device.apps : {}), [app]: "" } });
+    } catch {
+        return undefined;
+    }
+};
+
+/** Who the record says `app` is entered as; nothing where it says nobody, or is not a record. */
+export const enteredAsIn = (record: string, app: string): string | undefined => {
+    try {
+        const name = (JSON.parse(record) as { apps?: Record<string, unknown> } | null)?.apps?.[app];
+        return typeof name === "string" && ACCOUNT.test(name) ? name : undefined;
     } catch {
         return undefined;
     }
@@ -55,13 +83,18 @@ export const signOutOf = async (origin: string, doors: SignOutDoors, mine: strin
     const app = serviceFromOrigin(origin, mine);
     if (!app) return false;
     try {
-        await doors.logout(origin);
-        await doors.left(app);
+        // (Read before the key store's part, which may be what removes it: who the sign-in pages say the app is entered as.)
+        const before = doors.record();
+        const recorded = before === null ? undefined : enteredAsIn(before, app);
+        const said = await doors.logout(origin);
+        // THE ACCOUNT THAT LEAVES, for the dock and no other app: the key store's word, else the sign-in pages'.
+        const account = app === DOCK_APP ? (typeof said === "string" && ACCOUNT.test(said) ? said : recorded) : undefined;
+        await doors.left(app, account);
         const record = doors.record();
-        const left = record === null ? undefined : leftIn(record, app);
+        const left = record === null ? undefined : leftIn(record, app, account);
         // (Never a record made here where there is none: a frame that is kept apart tells that it is by having none.)
         if (left !== undefined) doors.write(left);
-        else doors.note(app);
+        else doors.note(app, account);
         return true;
     } catch (e) {
         console.warn("client host: the app was not logged out here:", e);
@@ -70,7 +103,7 @@ export const signOutOf = async (origin: string, doors: SignOutDoors, mine: strin
 };
 
 /** The doors of a document of the supervisor's origin. */
-export const browserDoors = (logout: (origin: string) => Promise<void>, left: (app: string) => Promise<void>, note: (app: string) => void): SignOutDoors => ({
+export const browserDoors = (logout: (origin: string) => Promise<string | undefined | void>, left: (app: string, account?: string) => Promise<void>, note: (app: string, account?: string) => void): SignOutDoors => ({
     logout,
     left,
     record: () => window.localStorage.getItem(DEVICE_RECORD),
@@ -85,15 +118,27 @@ export const browserDoors = (logout: (origin: string) => Promise<void>, left: (a
  * all the same, and "Log out" ends it. The node takes this from the
  * supervisor's origin and no other (`/common/set-host-cookie`).
  */
-export const endSession = async (origin: string, supervisor: { hostSignOut(origin: string): Promise<void> }): Promise<void> => {
-    await supervisor.hostSignOut(origin);
+export const endSession = async (origin: string, supervisor: { hostSignOut(origin: string): Promise<string | undefined | void> }): Promise<string | undefined> => {
+    const was = await supervisor.hostSignOut(origin);
     await dropHostSession(origin);
+    return typeof was === "string" ? was : undefined;
 };
 
-/** The vault's frame under this page is told `app` was left (Vault keystore.ts `ks/left`). Rejects unless it answers that it was done. */
-export const vaultLeft = async (app: string, vault: (request: { op: "ks/left"; app: string }) => Promise<{ ok: boolean; value?: unknown }>): Promise<void> => {
-    const answer = await vault({ op: "ks/left", app });
-    if (!answer.ok || typeof (answer.value as { dropped?: unknown } | undefined)?.dropped !== "number") throw new Error("the vault did not say what it keeps for the app was deleted");
+/**
+ * The vault's frame under this page is told `app` was left (Vault keystore.ts `ks/left`), and with `account` that the
+ * person signed out as it. Rejects unless it answers that it was done: for an account, that it forgot THAT account.
+ */
+export const vaultLeft = async (app: string, vault: (request: { op: "ks/left"; app: string; account?: string }) => Promise<{ ok: boolean; value?: unknown }>, account?: string): Promise<void> => {
+    const answer = await vault({ op: "ks/left", app, ...(account === undefined ? {} : { account }) });
+    const value = answer.value as { dropped?: unknown; forgot?: unknown } | undefined;
+    if (!answer.ok || typeof value?.dropped !== "number") throw new Error("the vault did not say what it keeps for the app was deleted");
+    if (account !== undefined && value.forgot !== account) throw new Error("the vault did not say it forgot the account's key");
+};
+
+/** What is noted where the sign-in pages' record cannot be written: the app, and the account that signed out of the dock. */
+export const notes = (left: (app: string) => void, signedOut: (account: string) => void) => (app: string, account?: string): void => {
+    left(app);
+    if (account !== undefined) signedOut(account);
 };
 
 /** The app host at `origin` is told to drop its session cookie. Rejects if it kept it. */
