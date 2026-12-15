@@ -141,7 +141,7 @@ const unprompted = async (until, limit = 240000) => {
         const box = await target.boundingBox();
         const before = { ...W.touched };
         await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-        out.presses.push({ key, on: kind, label: found[0].label, at: page.url().slice(0, 200) });
+        out.presses.push({ key, on: kind, label: found[0].label, at: page.url().slice(0, 200), when: Date.now() });
         out.touches.push({ after: found[0].label, before });
         quietSince = Date.now();
         await page.waitForTimeout(700);
@@ -184,9 +184,36 @@ const atBootEnd = async (W) => {
     };
     await W.context.addInitScript(watch);
     await page.evaluate(watch);
+    // EVERY NAVIGATION ON THE WAY, FOR COUNTING (nothing fails on it): the tab's own, each as a whole document
+    // loaded or as a change within the document it has, its `load`, and the frames inside it that load a
+    // document.
+    const events = [];
+    const place = (url) => {
+        try {
+            const at = new URL(url);
+            // (The request's value and the keys are not kept: the host, the path, and the page's own place.)
+            return `${at.host}${at.pathname}${at.hash.startsWith("#/") ? at.hash.split("?")[0] : at.hash ? "#…" : ""}${at.search ? "?…" : ""}`;
+        } catch {
+            return String(url).slice(0, 60);
+        }
+    };
+    // (By the walk's own listeners, which every engine has: a whole document is a navigation of the tab that a
+    // document was answered for since its last one; any other navigation of the tab is a change within the
+    // document it has.)
+    let answered = false;
+    page.on("response", (r) => {
+        const asked = r.request();
+        if (asked.isNavigationRequest() && asked.frame() === page.mainFrame() && (r.status() < 300 || r.status() >= 400)) answered = true;
+    });
+    page.on("framenavigated", (f) => {
+        if (f !== page.mainFrame()) return void (f.url() !== "about:blank" && events.push({ when: Date.now(), what: "frame", at: place(f.url()), in: place(page.url()) }));
+        events.push({ when: Date.now(), what: answered ? "document" : "within", at: place(f.url()) });
+        answered = false;
+    });
+    page.on("load", () => events.push({ when: Date.now(), what: "load" }));
     const touched = { ...W.touched };
     const out = await tools.unprompted(async () => new URL(page.url()).host === `home.${root}` && (await page.evaluate(() => window.__home?.account).catch(() => undefined)) === W.producer);
-    atEnd = { out, navigations, touched, after: { ...W.touched }, stored };
+    atEnd = { out, navigations, touched, after: { ...W.touched }, stored, events: [...events], ended: Date.now() };
 };
 const handOff = await one.partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: "prod", openSignup: true, ...(BRANCHES ? {} : { atBootEnd }) });
 process.on("exit", () => {
@@ -654,6 +681,32 @@ await step(p, `A PERSON WHO IS NOT TOLD THE STEPS, FROM THE SCREEN "Boot" LEADS 
     walked.per = per;
     check((await networkPasskeys()).length === 1, `the device holds ${(await networkPasskeys()).length} passkeys for the network`);
     walked.prompts = prompts;
+    // THE NAVIGATIONS FROM "Take" TO HOME, COUNTED (held to nothing yet): under each press, what the tab did in
+    // order; a whole document loaded, or a change within the document; the milliseconds since the one before.
+    {
+        const presses = walked.presses;
+        const from = presses[0].when;
+        const rows = atEnd.events.filter((e) => e.when >= from);
+        let last = from;
+        const table = presses.map((press, i) => {
+            const until = presses[i + 1]?.when ?? atEnd.ended;
+            let first = true;
+            const mine = rows.filter((e) => e.when >= press.when && e.when < until).map((e, n) => {
+                const row = { n: n + 1, what: e.what === "document" ? "FULL document" : e.what === "within" ? "same document" : e.what === "load" ? "(load event)" : "frame document", at: e.at ?? "", by: e.what === "load" ? "" : first && e.what !== "frame" ? `"${press.label}"` : "by itself", ms: e.when - last };
+                if (e.what === "document" || e.what === "within") first = false;
+                last = e.when;
+                return row;
+            });
+            return { press: press.label, on: press.on, tookMs: until - press.when, rows: mine };
+        });
+        const full = rows.filter((e) => e.what === "document");
+        walked.loads = { fullDocuments: full.length, sameDocument: rows.filter((e) => e.what === "within").length, frameDocuments: rows.filter((e) => e.what === "frame").length, wallMs: atEnd.ended - from, table };
+        console.log(`     NAVIGATIONS FROM "Take" TO HOME (counted, held to nothing): ${full.length} full documents, ${walked.loads.sameDocument} changes within a document, ${walked.loads.frameDocuments} documents in frames, ${walked.loads.wallMs} ms`);
+        for (const t of table) {
+            console.log(`       after "${t.press}" (${t.on}; ${t.tookMs} ms to the next press or the end):`);
+            for (const r of t.rows) console.log(`         ${String(r.n).padStart(2)}. ${r.what.padEnd(14)} ${r.at.padEnd(64)} ${r.by.padEnd(34)} +${r.ms} ms`);
+        }
+    }
     await shot("D-home-as-producer");
     return `presses: ${walked.presses.map((x) => `${x.on}: "${x.label}"`).join("; ")}; typed: ${walked.typed.length ? `the name, ${walked.typed.length} time(s) (${walked.typed.join(", ")})` : "nothing"}; the hand-over's page: ${phases.join(" > ")}, "${done.title}" ${done.owner}; ${done.active}; passkey prompts: ${per.map((x) => `"${x.after}": made ${x.create}, used ${x.get}`).join("; ")}; the keys are ${block.owner.key.includes("2b8104000a") ? "secp256k1" : block.owner.key.includes("2a8648ce3d030107") ? "P-256" : "of another curve"}; from the boot's end`;
 });
