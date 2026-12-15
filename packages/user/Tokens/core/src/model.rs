@@ -80,6 +80,12 @@ pub struct MemLedger {
     pub asked: Vec<(Account, Tid, Ask)>,
     /// The block's time, in seconds.
     pub time: u32,
+    /// The order in which this ledger was given, or made, each waiting
+    /// transfer's tag: the first is 0. A tag's VALUE is made from a
+    /// transaction's id on a chain, and is another number every time a
+    /// sequence is run; its place in this order is the same every time
+    /// ([`MemLedger::rows_in_order`]).
+    pub tag_order: BTreeMap<u128, u64>,
     /// How many calls deep the action being run is, and the node's limit.
     pub depth: u32,
     /// How many writes there have been, and how many there had been
@@ -128,6 +134,7 @@ impl Default for MemLedger {
             issuer_services: BTreeMap::new(),
             asked: Vec::new(),
             time: 1_000_000,
+            tag_order: BTreeMap::new(),
             depth: 0,
             writes: 0,
             entered_at: 0,
@@ -215,6 +222,25 @@ impl MemLedger {
             .into_iter()
             .filter(|(addr, _)| !addr.is_own())
             .collect()
+    }
+
+    /// Every row of a token, IN AN ORDER THAT DOES NOT DEPEND ON WHAT A
+    /// TAG'S VALUE IS: by trustee, beneficiary and kind, and among the
+    /// waiting transfers of one such place by the order their tags came in
+    /// (`tag_order`; a tag that was written by hand, a small number, by
+    /// itself and first). For whoever CHOOSES among rows by position (a
+    /// random sequence, [`fuzz::likely_action`]): `rows_of` is in the
+    /// order of the tags' values, which on a chain are made from
+    /// transaction ids and differ from one run to the next, so a choice
+    /// by position among them is not the same choice every time.
+    pub fn rows_in_order(&self, token: Tid) -> Vec<(Addr, Row)> {
+        let place = |tag: u128| match self.tag_order.get(&tag) {
+            Some(n) => (1u8, u128::from(*n)),
+            None => (0u8, tag),
+        };
+        let mut rows = self.rows_of(token);
+        rows.sort_by_key(|(addr, _)| (addr.trustee, addr.beneficiary, addr.kind, place(addr.tag)));
+        rows
     }
 
     /// Every row of a token.
@@ -537,11 +563,14 @@ impl Ledger for MemLedger {
         (self.valid_data)(data)
     }
     fn pending_tag(&mut self, about: &[u8]) -> u128 {
-        if self.tags.is_empty() {
+        let tag = if self.tags.is_empty() {
             model_tag(self.transaction, about)
         } else {
             self.tags.remove(0)
-        }
+        };
+        let next = self.tag_order.len() as u64;
+        self.tag_order.entry(tag).or_insert(next);
+        tag
     }
     fn emit(&mut self, audience: Audience, event: Event) {
         self.events.push((audience, event));
@@ -996,7 +1025,7 @@ pub mod fuzz {
         // its issuer or by anybody (who may, once the deadline passed),
         // and now and then its record (refused while funds are left).
         if !record.live() {
-            let rows = l.rows_of(token);
+            let rows = l.rows_in_order(token);
             let mut items: Vec<SweepItem> = (0..1 + r.below(3))
                 .filter(|_| !rows.is_empty())
                 .map(|_| SweepItem::Row(r.pick(&rows).0))
@@ -1013,9 +1042,9 @@ pub mod fuzz {
             return Some((sender, Action::Sweep { token, items }));
         }
         let escrows: Vec<_> = l
-            .escrows(token)
+            .rows_in_order(token)
             .into_iter()
-            .filter(|(_, row)| row.amount > 0)
+            .filter(|(addr, row)| !addr.is_own() && row.amount > 0)
             .collect();
         let transfer = |from: Addr, to: Addr, amount: Amount, flags: u8| Action::Transfer {
             token,
@@ -1064,7 +1093,7 @@ pub mod fuzz {
             13 if record.proxies & proxy::TRANSFER == 0 => 6,
             13 => {
                 let rows: Vec<_> = l
-                    .rows_of(token)
+                    .rows_in_order(token)
                     .into_iter()
                     .filter(|(_, row)| row.amount > 0)
                     .collect();
@@ -1135,7 +1164,7 @@ pub mod fuzz {
             // Out of a balance.
             4..=8 => {
                 let holders: Vec<_> = l
-                    .rows_of(token)
+                    .rows_in_order(token)
                     .into_iter()
                     .filter(|(addr, row)| addr.is_own() && row.amount > 0)
                     .map(|(addr, row)| (addr.trustee, row.amount))
@@ -1195,7 +1224,7 @@ pub mod fuzz {
             }
             // The issuer freezes or unfreezes a row there is.
             10 => {
-                let rows = l.rows_of(token);
+                let rows = l.rows_in_order(token);
                 let (addr, row) = r.pick(&rows);
                 // Mostly unfreezes, so that the sequence keeps moving.
                 let frozen = row.orders & orders::FROZEN == 0 && r.below(4) == 0;
@@ -1211,7 +1240,7 @@ pub mod fuzz {
             // A party sets a standing order on a row it is a party of, or
             // withdraws one it has.
             _ => {
-                let rows = l.rows_of(token);
+                let rows = l.rows_in_order(token);
                 if rows.is_empty() {
                     return None;
                 }

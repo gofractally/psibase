@@ -18,7 +18,7 @@ use crate::db::{Database, DatabaseCallbacks, KvResult};
 use crate::db_mode::{
     check_db_access, check_open, get_db_write, standard_open_allowed, DbMode, OpenRefused,
 };
-use crate::error::{check_as, Cause, Error, Result};
+use crate::error::{check, check_as, Cause, Error, Result};
 use crate::execution_context::{ExecutionContext, CALLER_SUDO, IS_LOCAL};
 use crate::transaction_context::TransactionContext;
 use psibase as nt;
@@ -703,6 +703,50 @@ fn verify_write_subjective(db: &Database, key: &[u8], value: &[u8]) -> Result<()
     }
 }
 
+/// The local service whose check says that a request is an admin's.
+pub const ADMIN_SERVICE: AccountNumber = psibase::account!("x-admin");
+
+/// An `AdminSocketRow` is a message, not a row: the local service x-admin
+/// writes it once its check of the request on socket `fd` has passed, and
+/// the node answers a request for one of its own addresses (`/native/...`)
+/// only when its socket was said to be an admin's. It is taken from
+/// x-admin's code only: any local service that is privileged can hold a
+/// handle to `nativeSession`, and a chain service that has the name is not
+/// the node's x-admin. Nothing is stored. A socket that is gone, or that
+/// another thread has, is not marked: its request is then not answered.
+fn apply_admin_socket(
+    tc: &TransactionContext,
+    writer: AccountNumber,
+    writer_is_local: bool,
+    key: &[u8],
+    value: &[u8],
+) -> Result<()> {
+    check(
+        writer_is_local && writer == ADMIN_SERVICE,
+        "Only x-admin may say that a request is an admin's",
+    )?;
+    check_as(
+        strict::<psibase::AdminSocketRow>(value),
+        Cause::Argument,
+        "AdminSocketRow has invalid format",
+    )?;
+    let row: psibase::AdminSocketRow = psio::from_pssz_trusted(value);
+    check_as(
+        key == psio::to_key(&row.key()).as_slice(),
+        Cause::Argument,
+        "AdminSocketRow has incorrect key",
+    )?;
+    if let Some(socket) = tc
+        .block_context
+        .system_context
+        .sockets()
+        .and_then(|sockets| sockets.get(row.fd))
+    {
+        socket.base().say_admin();
+    }
+    Ok(())
+}
+
 /// `verifyWriteSession`: a write to `nativeSession` by the service whose
 /// code is `writer` (`writer_is_local`: the node's own code, not the
 /// chain's). `Ok(false)`: the write was consumed and must not be stored.
@@ -815,6 +859,10 @@ fn verify_write_session(
         // Whose a socket's requests are: taken from x-http's code only
         crate::usage_meter::check_socket_identity_writer(writer, writer_is_local)?;
         crate::usage_meter::apply_socket_identity(&tc.block_context, key, value)?;
+        return Ok(false);
+    } else if table == nt::ADMIN_SOCKET_TABLE {
+        // A request said to be an admin's: taken from x-admin's code only
+        apply_admin_socket(tc, writer, writer_is_local, key, value)?;
         return Ok(false);
     } else if table == nt::RUN_ORIGIN_TABLE {
         // A run posted for an account: taken from x-run's code only
@@ -932,8 +980,9 @@ impl NativeFunctions {
             *first = Some(message.clone());
         }
         // A caller replacing the error of a service below it: a developer
-        // (a trace is kept) still sees where it began.
-        if tc.aborting.get() && tc.tracing {
+        // (the node traces) still sees where it began, in a run that
+        // keeps no trace as in any other.
+        if tc.aborting.get() && tc.origin_shown {
             return Error::msg(first.clone().expect("set above"));
         }
         Error::msg(message)

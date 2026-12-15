@@ -3561,3 +3561,85 @@ fn the_producers_authority_follows_the_producers_account(
     refused(act(&[held, block]), unauthorized);
     Ok(())
 }
+
+/// THE PRODUCER'S ACCOUNT KEY REACHES EVERY ACCOUNT `root` OWNS, on a
+/// chain booted as a production chain is (`ProducerAccount::HeldByNode`).
+/// A transaction whose action is sent AS a package's account (`mining`,
+/// `tokens`, `vserver`) or as `root` itself, and whose ONE claim is the key
+/// the node holds for the producer's account, is taken: the account is on
+/// auth-delegate and owned by `root`; `root` is owned by the producers'
+/// strong authority; `producers` asks each producer's account's own auth
+/// service; the producer's account is owned by `fndrkey`, whose auth-sig
+/// key is the claim. The same transaction with the block key, with a key
+/// of nobody's, or with no key is refused.
+/// (The faults: the chain of owners cut anywhere along that path, so that
+/// an operator's page, which signs as the producer's account, could not
+/// act for a service's account; or a path that takes less than the key.)
+#[psibase::test_case(packages("Merkle", "Relay", "RelayTest"))]
+fn the_producers_account_key_acts_for_root_and_for_every_account_root_owns(
+    _chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::services::http_server;
+    use relay_testing::Key;
+    let chain = TestChain::boot(4, &["RelayTest", "Mining"]);
+    let held = &chain.account_key;
+    let block = &chain.key;
+    let nobodys = Key::account(78);
+    for sender in ["mining", "tokens", "vserver", "root"] {
+        let sender: AccountNumber = sender.parse().unwrap();
+        let act = |keys: &[&Key]| {
+            let trace = chain.push_signed(
+                vec![http_server::Wrapper::pack_from(sender).setPublic(true)],
+                keys,
+            );
+            chain.chain.start_block();
+            trace
+        };
+        let unauthorized = format!("Authorization for {sender} -> ");
+        refused(act(&[]), &unauthorized);
+        refused(act(&[block]), &unauthorized);
+        refused(act(&[&nobodys]), &unauthorized);
+        if let Err(error) = act(&[held]).ok() {
+            panic!("as {sender}, with the producer's account key: {error}");
+        }
+    }
+
+    // AFTER THE HAND-OVER the same authority is the producer's OWN key's,
+    // and the bootstrap key's no longer: the producer's account takes a
+    // key of its own (auth-sig `setKeys`, accounts `setAuthServ`) in one
+    // transaction signed with the bootstrap key; `root`'s accounts then
+    // answer to the new key alone.
+    use psibase::services::auth_sig;
+    use relay_testing::PRODUCER;
+    let own = Key::account(79);
+    let own_key = psibase::AnyPublicKey { key: own.claim() };
+    chain
+        .push_signed(
+            vec![
+                psibase::set_key_action(PRODUCER, &own_key),
+                psibase::set_auth_service_action(PRODUCER, auth_sig::SERVICE),
+            ],
+            &[held],
+        )
+        .ok()?;
+    chain.chain.start_block();
+    for sender in ["mining", "vserver", "root"] {
+        let sender: AccountNumber = sender.parse().unwrap();
+        let act = |keys: &[&Key]| {
+            let trace = chain.push_signed(
+                vec![http_server::Wrapper::pack_from(sender).setPublic(false)],
+                keys,
+            );
+            chain.chain.start_block();
+            trace
+        };
+        let unauthorized = format!("Authorization for {sender} -> ");
+        refused(act(&[held]), &unauthorized);
+        refused(act(&[block]), &unauthorized);
+        refused(act(&[]), &unauthorized);
+        if let Err(error) = act(&[&own]).ok() {
+            panic!("after the hand-over, as {sender}, with the producer's own key: {error}");
+        }
+    }
+    Ok(())
+}

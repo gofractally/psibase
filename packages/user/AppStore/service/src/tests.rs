@@ -1202,7 +1202,7 @@ fn installing_the_store_again_keeps_the_networks_list_the_listings_what_was_adde
 
     // WHAT INSTALLING THE PACKAGE AGAIN SENDS: its postinstall, as the store's account.
     let package_list: Vec<AccountNumber> = [
-        "tokens", "ipfs", "appstore", "profiles", "vserver", "contacts", "favor",
+        "tokens", "ipfs", "appstore", "profiles", "vserver", "contacts", "favor", "invite",
     ]
     .iter()
     .map(|name| AccountNumber::from_exact(name).unwrap())
@@ -1277,7 +1277,7 @@ fn the_first_install_sets_the_packages_own_pre_added_list(
         .collect();
     assert_eq!(
         names,
-        ["tokens", "ipfs", "appstore", "profiles", "vserver", "contacts", "favor"]
+        ["tokens", "ipfs", "appstore", "profiles", "vserver", "contacts", "favor", "invite"]
     );
     Ok(())
 }
@@ -1403,7 +1403,7 @@ fn anybody_reads_the_block_of_an_accounts_last_change_to_its_apps_and_nothing_el
     assert_eq!(
         ask(&chain, Some(alice), "query { myApps }")["data"]["myApps"],
         serde_json::json!([
-            "tokens", "ipfs", "appstore", "profiles", "vserver", "contacts", "favor"
+            "tokens", "ipfs", "appstore", "profiles", "vserver", "contacts", "favor", "invite"
         ])
     );
 

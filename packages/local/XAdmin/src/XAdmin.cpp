@@ -10,6 +10,7 @@
 #include <services/local/XPeers.hpp>
 #include <services/system/HttpServer.hpp>
 #include <services/system/RTransact.hpp>
+#include <services/system/Transact.hpp>
 
 #include "AdminLogin.hpp"
 
@@ -652,6 +653,45 @@ namespace LocalService
          }
       };
 
+      // WHERE THE CHAIN'S BOOT STANDS, for the admin page (GET /boot). A chain
+      // is booted by a first block and a list of transactions after it;
+      // the first block names the hash of each (`Transact::startBoot`), the
+      // chain's record keeps the ones still to run, and the last of them
+      // ends the list (`finishBoot`). Until then the chain takes nothing
+      // else. The page that sends them holds them in memory only, so what
+      // the NODE says here is what a page that was loaded again, or that
+      // lost an answer, goes by.
+      struct BootState
+      {
+         // The node has a chain (a first block)
+         bool chain = false;
+         // Every transaction of its boot has run
+         bool finished = false;
+         // How many of the boot's transactions have not run
+         std::uint32_t left = 0;
+         PSIO_REFLECT(BootState, chain, finished, left)
+      };
+
+      BootState bootState()
+      {
+         BootState state;
+         state.chain = chainIsBooted();
+         if (!state.chain)
+            return state;
+         // The chain's db service gives a service its own rows only, so
+         // this is read with the node's own open, as the chain's native
+         // tables are: one row of transact's, the record of the boot.
+         auto prefix = psio::encode(psio::key{}, Transact::service);
+         auto rows   = ExternTables<TransactStatusTable>{
+             UniqueKvHandle{psibase::kvOpen(DbId::service, prefix, KvMode::read)}, KvMode::read};
+         auto status = rows.open<TransactStatusTable>().get({});
+         if (status && status->bootTransactions)
+            state.left = static_cast<std::uint32_t>(status->bootTransactions->size());
+         // (No record at all: a chain whose boot was one block.)
+         state.finished = !status || !status->bootTransactions;
+         return state;
+      }
+
       struct ServiceFlags
       {
          std::string isPrivileged  = "0";
@@ -887,6 +927,15 @@ namespace LocalService
          if (auto reply = checkAuth(req, socket))
             return reply;
 
+         // The node answers these itself, and only a request that this
+         // service said is an admin's (AdminSocketRow, nativeTables.hpp).
+         if (socket)
+         {
+            PSIBASE_SUBJECTIVE_TX
+            {
+               Native::session().open<AdminSocketTable>().put({*socket});
+            }
+         }
          return {};
       }
       else if (target.starts_with("/admin-login/"))
@@ -943,6 +992,17 @@ namespace LocalService
          {
             return HttpReply::methodNotAllowed(req);
          }
+      }
+      else if (target == "/boot")
+      {
+         if (auto reply = checkAuth(req, socket))
+            return reply;
+         if (req.method != "GET")
+            return HttpReply::methodNotAllowed(req);
+         HttpReply reply{.contentType = "application/json",
+                         .headers     = {{"Cache-Control", "no-store"}}};
+         psio::to_ijson(bootState(), reply.body);
+         return reply;
       }
       else if (target == "/shutdown")
       {
@@ -1185,7 +1245,9 @@ namespace LocalService
          if (auto reply = checkAuth(req, socket))
             return reply;
 
-         if (req.method != "GET")
+         // A POST: a token is made and recorded here, which a GET does not
+         // do.
+         if (req.method != "POST")
          {
             return HttpReply::methodNotAllowed(req);
          }

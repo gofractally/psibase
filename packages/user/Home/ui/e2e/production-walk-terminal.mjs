@@ -10,6 +10,12 @@
 // hand-off). Its home is a new directory under /tmp (a short path: a UNIX socket's is at most 104 bytes on macOS),
 // NEVER ~/.clpsi; what it makes for a passphrase is kept in a file there, NEVER in a keychain.
 //
+// THE TERMINAL AND THE BROWSER MAY BE ON TWO MACHINES. The browser hands the key to a port on its own machine
+// (127.0.0.1) where the terminal listens. CLPSI_SIGNIN_PORT, when set, is passed to clpsi and fixes that port;
+// with that port forwarded from the browser's machine to the terminal's, the walk holds with clpsi on one and the
+// browser on the other (shown 2026-12-14: clpsi on Linux, the browser on a Mac, 18 passed).
+// CLPSI_SIGNIN_TIMEOUT_S, when set, is passed too: how long the terminal waits for the hand-off.
+//
 //   const { people, accounts, ... } = await personWalk(handOff);
 //   await terminalWalk(handOff, { person: people[0], name: accounts[0], other: people[1], otherName: accounts[1], lib });
 import { execFile, execFileSync, spawn } from "node:child_process";
@@ -32,6 +38,8 @@ export const terminalWalk = async (handOff, { person, name, other, otherName, li
         CLPSI_LOG: path.join(home, "dev.log"),
         CLPSI_SIGNIN_LINK_FILE: path.join(home, "link.txt"),
     };
+    // (Where the terminal waits for the browser's hand-off, and for how long: the walker's to say, see above.)
+    for (const k of ["CLPSI_SIGNIN_PORT", "CLPSI_SIGNIN_TIMEOUT_S"]) if (process.env[k]) env[k] = process.env[k];
     const node = ["-a", `https://${network.host}:${network.httpsPort}`, "--cacert", network.caCert];
     /** One command of the terminal client: `{ code, out, err }`. `input`: its standard input. */
     const clpsi = (args, input) =>

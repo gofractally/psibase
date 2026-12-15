@@ -32,6 +32,7 @@ import { arrivalPath, askNext } from "./arrival";
 import { NOT_IN_TIME, type Node, OUT_OF_FUEL, refusalOf, sendFresh } from "./create";
 import { identiconElement } from "./identicon";
 import { fromB64url, open, sign, toHex } from "./link";
+import { FAVOR_AT_ACCEPT } from "./rows";
 
 type Record = {
     id: string;
@@ -138,7 +139,7 @@ const rows = () => {
     };
     if (record.fuel) row("Fuel to get started", "", record.fuel);
     if (record.gift) row("Welcome gift", "", record.gift);
-    row(`Favor from @${record.inviter}`, "A record of good will, not a debt. Return it when you can.", record.favor);
+    row(`Favor from @${record.inviter}`, FAVOR_AT_ACCEPT, record.favor);
     return list;
 };
 

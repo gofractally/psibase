@@ -211,6 +211,58 @@ namespace LocalService::AdminLogin
          return origin && isOwnOrigin(req, *origin);
       }
 
+      // What only an admin reads or does on the admin host: the answer to
+      // one of these is never a page somebody opens by its address.
+      bool adminRoute(std::string_view path)
+      {
+         for (std::string_view prefix : {"/native/", "/services/", "/admin-login/"})
+            if (path.starts_with(prefix))
+               return true;
+         for (std::string_view route :
+              {"/config", "/vault", "/admin_login", "/admin_accounts", "/shutdown", "/boot"})
+            if (path == route || (path.starts_with(route) && path[route.size()] == '/'))
+               return true;
+         return false;
+      }
+
+      // WHETHER A REQUEST THAT CARRIES THE ADMIN'S COOKIE IS THE ADMIN PAGE'S
+      // OWN. A browser sends the cookie with what a page of ANY host of this
+      // network asks of the admin host: they are one site to it, and
+      // SameSite does not tell them apart. The browser also says where a
+      // request came from, and that is what is gone by, for every method:
+      //
+      //   Sec-Fetch-Site: same-origin   a page of the admin host asked
+      //   Sec-Fetch-Site: none          nobody asked: an address typed, a
+      //                                 bookmark. Taken only as the opening
+      //                                 of a page (a GET that navigates a
+      //                                 document), and never for a route
+      //                                 that is an admin's (adminRoute)
+      //   any other value               another host's page asked: no
+      //   no Sec-Fetch-Site             not a browser of today: the Origin
+      //                                 has to be there and be the admin
+      //                                 host's own
+      //
+      // An Origin that is there is the admin host's own in every case.
+      bool fromAdminPage(const HttpRequest& req)
+      {
+         auto origin = req.getHeader("origin");
+         if (origin && !isOwnOrigin(req, *origin))
+            return false;
+         auto site = req.getHeader("sec-fetch-site");
+         if (!site)
+            return origin.has_value();
+         if (iequal(*site, "same-origin"))
+            return true;
+         if (iequal(*site, "none"))
+         {
+            auto mode = req.getHeader("sec-fetch-mode");
+            auto dest = req.getHeader("sec-fetch-dest");
+            return req.method == "GET" && mode && iequal(*mode, "navigate") && dest &&
+                   iequal(*dest, "document") && !adminRoute(req.path());
+         }
+         return false;
+      }
+
       // The value of one cookie of the request, if it has it exactly once
       std::optional<std::string> cookieValue(const HttpRequest& req, std::string_view name)
       {
@@ -428,34 +480,81 @@ namespace LocalService::AdminLogin
 
       // ---------------------------------------------------- challenges
 
-      // Call in a subjective transaction. Expired challenges go; if as
-      // many as may be outstanding remain, the oldest go too.
-      void putChallenge(AdminChallengeTable& table, const AdminChallengeRow& row, std::int64_t now)
+      // A CHALLENGE THAT WAS ISSUED IS NEVER PUSHED OUT BY ANOTHER. Beginning
+      // a sign-in needs no authority, so whoever likes begins as many as
+      // they like; a begin beyond `maxChallenges` in the life of one is
+      // REFUSED, and the ones before it stand: a person who began a sign-in
+      // finishes it, whatever others do meanwhile.
+      //
+      // What counts is every challenge that has not expired, used or not
+      // (takeChallenge keeps a used one's record): the node's vault gives a
+      // challenge of its own with each, keeps the last sixteen of those,
+      // and drops the oldest for a seventeenth. Its record of a sign-in
+      // stays among them only if fewer than sixteen were asked of it since,
+      // which is so while no more than sixteen are issued here in the life
+      // of one. (So the count is taken BEFORE the vault is asked: roomFor.)
+      //
+      // What is left to somebody who keeps beginning: while sixteen of
+      // theirs have not expired (two minutes each), nobody BEGINS a
+      // sign-in, the admin included. It ends two minutes after they stop.
+
+      // Call in a subjective transaction. Expired challenges go. How many
+      // have not, and when the first of them does.
+      struct Outstanding
+      {
+         std::size_t  count = 0;
+         std::int64_t first = 0;
+      };
+      Outstanding outstanding(AdminChallengeTable& table, std::int64_t now)
       {
          std::vector<AdminChallengeRow> rows;
          for (auto existing : table.getIndex<0>())
             rows.push_back(std::move(existing));
-         std::ranges::sort(rows, {}, &AdminChallengeRow::issued);
-         std::size_t live = 0;
-         for (const auto& existing : rows)
-            if (existing.expires > now)
-               ++live;
+         Outstanding result;
          for (const auto& existing : rows)
          {
             if (existing.expires <= now)
                table.remove(existing);
-            else if (live >= maxChallenges)
+            else
             {
-               table.remove(existing);
-               --live;
+               if (result.count == 0 || existing.expires < result.first)
+                  result.first = existing.expires;
+               ++result.count;
             }
          }
-         table.put(row);
+         return result;
       }
 
-      std::string issueChallenge(std::uint8_t      purpose,
-                                 std::int64_t      lifetime,
-                                 std::vector<char> vaultNonce = {})
+      // Whether one more challenge may be issued now; if not, in how many
+      // seconds one may.
+      std::optional<std::uint32_t> waitForRoom()
+      {
+         auto        now   = nowUs();
+         auto        table = XAdmin{}.open<AdminChallengeTable>();
+         Outstanding have;
+         PSIBASE_SUBJECTIVE_TX
+         {
+            have = outstanding(table, now);
+         }
+         if (have.count < maxChallenges)
+            return {};
+         return static_cast<std::uint32_t>((have.first - now + second - 1) / second);
+      }
+
+      HttpReply tooManyBegun(std::uint32_t seconds)
+      {
+         auto reply = fail(HttpStatus::tooManyRequests,
+                           "Too many sign-ins were begun in the last minutes. Try again in " +
+                               std::to_string(seconds) + " seconds.");
+         reply.headers.push_back({"Retry-After", std::to_string(seconds)});
+         return reply;
+      }
+
+      // Nothing if no more may be outstanding (see above): ask waitForRoom
+      // first, before anything is asked of the vault.
+      std::optional<std::string> issueChallenge(std::uint8_t      purpose,
+                                                std::int64_t      lifetime,
+                                                std::vector<char> vaultNonce = {})
       {
          auto              now = nowUs();
          AdminChallengeRow row{.challenge  = randomBase64Url(),
@@ -464,15 +563,22 @@ namespace LocalService::AdminLogin
                                .issued     = now,
                                .vaultNonce = std::move(vaultNonce)};
          auto              table = XAdmin{}.open<AdminChallengeTable>();
+         bool              room  = false;
          PSIBASE_SUBJECTIVE_TX
          {
-            putChallenge(table, row, now);
+            room = outstanding(table, now).count < maxChallenges;
+            if (room)
+               table.put(row);
          }
+         if (!room)
+            return {};
          return row.challenge;
       }
 
-      // The challenge, if it was issued for this purpose and has not
-      // expired. Either way it is gone afterwards: a challenge is used once.
+      // The challenge, if it was issued for this purpose, has not expired
+      // and was not presented before. Either way it is used afterwards: a
+      // challenge is good once. Its record stays until it expires: what was
+      // issued lately is what is counted (above).
       std::optional<AdminChallengeRow> takeChallenge(std::string_view challenge,
                                                      std::uint8_t     purpose)
       {
@@ -484,8 +590,14 @@ namespace LocalService::AdminLogin
          PSIBASE_SUBJECTIVE_TX
          {
             result = table.get(std::string(challenge));
-            if (result)
-               table.remove(*result);
+            if (result && !result->used)
+            {
+               auto spent = *result;
+               spent.used = true;
+               table.put(spent);
+            }
+            else
+               result.reset();
             if (result && (result->purpose != purpose || result->expires <= now))
                result.reset();
          }
@@ -952,14 +1064,19 @@ namespace LocalService::AdminLogin
             }
             return fail(HttpStatus::forbidden, "Wrong password");
          }
+         if (auto wait = waitForRoom())
+            return tooManyBegun(*wait);
          auto                          vault = vaultChallenge();
          std::optional<VaultChallenge> shown;
          if (vault)
             shown = vault->json();
+         auto challenge = issueChallenge(AdminChallengeRow::enroll, enrollChallengeUs,
+                                         vault ? vault->nonce : std::vector<char>{});
+         if (!challenge)
+            return tooManyBegun(1);
          return json(HttpStatus::ok,
                      EnrollBeginReply{
-                         .challenge = issueChallenge(AdminChallengeRow::enroll, enrollChallengeUs,
-                                                     vault ? vault->nonce : std::vector<char>{}),
+                         .challenge = std::move(*challenge),
                          .rpId      = req.host,
                          .rpName    = rootHost + " node admin",
                          .user      = UserEntity{toBase64Url(adminName), std::string{adminName}},
@@ -1056,14 +1173,19 @@ namespace LocalService::AdminLogin
          // The vault's challenge goes with the sign-in's: the record of
          // the one holds the nonce of the other, so the box a sign-in
          // brings is opened with the key that was given for that sign-in.
+         if (auto wait = waitForRoom())
+            return tooManyBegun(*wait);
          auto                          vault = vaultChallenge();
          std::optional<VaultChallenge> shown;
          if (vault)
             shown = vault->json();
+         auto challenge = issueChallenge(AdminChallengeRow::signIn, signInChallengeUs,
+                                         vault ? vault->nonce : std::vector<char>{});
+         if (!challenge)
+            return tooManyBegun(1);
          return json(
              HttpStatus::ok,
-             BeginReply{.challenge = issueChallenge(AdminChallengeRow::signIn, signInChallengeUs,
-                                                    vault ? vault->nonce : std::vector<char>{}),
+             BeginReply{.challenge = std::move(*challenge),
                         .rpId      = req.host,
                         .credentialIds = std::vector<std::string>{toBase64Url(std::string_view{
                             passkey->credentialId.data(), passkey->credentialId.size()})},
@@ -1722,22 +1844,26 @@ namespace LocalService::AdminLogin
       // The cookie belongs to the admin host: it means nothing elsewhere
       if (!adminRootHost(req.host) || !hasSession(req))
          return false;
-      // A browser sends the cookie with requests that other sites of this
-      // network make (they are the same site to it). Such a request may
-      // read nothing, since no reply to it carries CORS headers, and it may
-      // change nothing: whatever is more than a plain read has to come
-      // from the admin host's own pages.
-      bool read = (req.method == "GET" || req.method == "HEAD") && !req.getHeader("upgrade");
-      return read || fromOwnOrigin(req);
+      // ... and only on a request of the admin page's own, whatever its
+      // method (fromAdminPage).
+      return fromAdminPage(req);
    }
 
    bool cookieMayAct(const HttpRequest& req)
    {
-      bool read = (req.method == "GET" || req.method == "HEAD") && !req.getHeader("upgrade");
-      if (read)
-         return true;
-      auto origin = req.getHeader("origin");
-      return origin && (isOwnOrigin(req, *origin) || isAdminOriginFor(req, *origin));
+      // On the admin host: the rule of the admin's own cookie.
+      if (adminRootHost(req.host))
+         return fromAdminPage(req);
+      // On another host of the node the admin page is another origin, and
+      // a browser names it in what the page asks there (a request across
+      // origins carries its Origin): that origin, or the host's own.
+      // Without an Origin only a page of the host itself counts. A request
+      // another host's page caused without naming itself, and a caller
+      // that says nothing of where it is from, do not.
+      if (auto origin = req.getHeader("origin"))
+         return isOwnOrigin(req, *origin) || isAdminOriginFor(req, *origin);
+      auto site = req.getHeader("sec-fetch-site");
+      return site && iequal(*site, "same-origin");
    }
 
    bool tokenAuthorizes(const HttpRequest& req)

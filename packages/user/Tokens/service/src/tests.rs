@@ -229,11 +229,32 @@ fn push(chain: &Chain, sender: Account, action: &Action) -> Result<Option<Tid>, 
     }
 }
 
+/// The time of the block an action pushed now runs in (the block being
+/// built), in seconds: what the service reads as "now" and as the day.
+fn block_seconds(chain: &Chain) -> u32 {
+    let status = chain
+        .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())
+        .expect("the status row is read")
+        .expect("a chain has a status row");
+    u32::try_from(status.current.time.ticks() / 1_000_000).expect("a block time in seconds")
+}
+
+/// `text` with every waiting transfer's tag written as its place in the
+/// order the model was given them (`#0`, `#1`, ...): what is the same in
+/// every run of a sequence, where a tag's value is not.
+fn untagged(text: &str, model: &MemLedger) -> String {
+    let mut out = text.to_string();
+    for (tag, place) in &model.tag_order {
+        out = out.replace(&format!("tag: {tag}"), &format!("tag: #{place}"));
+    }
+    out
+}
+
 /// The events the chain streamed since the last call are the model's: the
 /// same events, in the same order, to the same readers. (The block also
 /// holds the service's history events, which the node stores and streams
 /// to nobody: those are read back through the query, not here.)
-fn assert_same_events(chain: &Chain, model: &mut MemLedger, at: usize) {
+fn assert_same_events(chain: &Chain, model: &mut MemLedger, at: usize) -> usize {
     chain.finish_block();
     let emitted: Vec<(Audience, Event)> = chain
         .take_events()
@@ -259,6 +280,11 @@ fn assert_same_events(chain: &Chain, model: &mut MemLedger, at: usize) {
     for (i, (got, want)) in emitted.iter().zip(&expected).enumerate() {
         assert_eq!(got, want, "event {i} at {at}");
     }
+    // How many days were closed here: the caller holds that some are.
+    emitted
+        .iter()
+        .filter(|(_, event)| matches!(event, Event::DayClosed { .. }))
+        .count()
 }
 
 /// The rows of the transfers that wait on the chain.
@@ -483,6 +509,33 @@ fn assert_same_rows(chain: &Chain, model: &MemLedger, at: usize) {
     assert_eq!(settings.last_token, s.config.last_token);
 }
 
+/// THE CHAIN AGREES WITH THE MODEL (gofractally/psibase#2544 for the two
+/// notes marked so). One fixed sequence of 900 actions is played on the
+/// chain and on the model (tokens-core's ledger in memory): the answer
+/// of every action is compared, and every 50 actions everything the two
+/// hold and emitted. What each part is there to catch:
+///
+/// - the answer of every action (taken or refused, and for the same
+///   reason): a rule the service applies and the model does not, or the
+///   other way round;
+/// - every row, total, offer, name and setting (`assert_same_rows`): a
+///   write the service makes that the rules do not say, or leaves out;
+/// - every event, in order, to the same readers (`assert_same_events`):
+///   an event the service does not emit, emits twice, or emits with other
+///   numbers. AMONG THEM A DAY'S CLOSE (`DayClosed`): a day ends every 97
+///   steps, on the chain, and the model's clock is the chain's at every
+///   step (#2544), so both close the same days;
+/// - the waiting transfers, by tag: one the service makes where the rules
+///   make none, or under another tag.
+///
+/// THE SEQUENCE IS A FUNCTION OF THE SEED ALONE (#2544). A waiting
+/// transfer's tag is made from a transaction's id, which is another number
+/// in every run (a transaction names the block before it, whose id is not
+/// the same from run to run), and the sequence chooses among waiting
+/// transfers by position: they are offered to it in the order they came
+/// in (`MemLedger::rows_in_order`), not in the order of their tags'
+/// values. The sequence is printed (`TRACE` lines, shown where the test
+/// fails); two runs print the same.
 #[psibase::test_case(packages("Tokens", "TestIssuers"))]
 fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let users = [
@@ -547,7 +600,18 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
     let mut accepted = 0;
     let mut proxied = false;
     let mut refused = std::collections::BTreeMap::new();
+    let mut days_ended = 0;
+    let mut days_closed = 0;
     for step in 0..900 {
+        // A DAY ENDS, every so often: the next block is a day later. Each
+        // token that moved in the day that ended closes it at its next
+        // movement (`DayClosed`), on the chain and in the model alike.
+        // (The faults: a day that is never closed, closed twice, or closed
+        // with other totals than the day's.)
+        if step % 97 == 96 {
+            chain.start_block_after(MicroSeconds::from_ticks(86_400_000_000));
+            days_ended += 1;
+        }
         let (sender, action) = if tokens.len() < 3 {
             let owner = cast.users[tokens.len() % 2];
             if step % 2 == 0 || tokens.is_empty() {
@@ -677,6 +741,16 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
         // The chain goes first: a transfer that waits is named by a tag
         // made from the transaction's id, which only the chain has. The
         // model is given that tag, and has to want it in the same place.
+        // THE SEQUENCE IS THE SEED'S AND NOTHING ELSE'S: the same actions,
+        // in the same order, every time this test is run. It is printed
+        // (shown where the test fails), the tags of waiting transfers by
+        // the order they came in (their values are made from transaction
+        // ids, and are other numbers every run): two runs print the same
+        // lines.
+        println!(
+            "TRACE {step} {sender} {}",
+            untagged(&format!("{action:?}"), &model)
+        );
         let before = waiting(&chain);
         let actual = push(&chain, sender, &action);
         model.tags = waiting(&chain).difference(&before).copied().collect();
@@ -686,16 +760,14 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
             "step {step}: one action made {} waiting transfers",
             model.tags.len()
         );
-        // (A cancellation's deadline is counted from the chain's block
-        // time: the model is given the time the chain had.)
-        if let (Action::Cancel { token, days }, Ok(_)) = (&action, &actual) {
-            let record = chain
-                .open::<_, TokenTable>()
-                .get_index_pk()
-                .get(token)
-                .unwrap();
-            model.time = record.cancelled - u32::from(*days) * 86_400;
-        }
+        // THE MODEL'S CLOCK IS THE CHAIN'S, AT EVERY STEP: the time of the
+        // block the action ran in. (It was the model's own, set from the
+        // chain only when a cancellation succeeded: the model then saw
+        // its day change at that step, closed a day the chain had never
+        // been in, and the two disagreed by those events.) A day that
+        // ends is then the same day on both sides, and what each emits
+        // for it is compared like every other event.
+        model.time = block_seconds(&chain);
         let expected = model.push(sender, &action);
         assert!(
             model.tags.is_empty(),
@@ -737,19 +809,26 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
         }
         if step % 50 == 49 {
             assert_same_rows(&chain, &model, step);
-            assert_same_events(&chain, &mut model, step);
+            days_closed += assert_same_events(&chain, &mut model, step);
             for id in &tokens {
                 model.check(*id);
             }
         }
     }
     assert_same_rows(&chain, &model, 900);
-    assert_same_events(&chain, &mut model, 900);
+    days_closed += assert_same_events(&chain, &mut model, 900);
     println!(
         "{agreed_ok} actions succeeded on both; {waited} transfers waited; refused: {refused:?}"
     );
     assert!(agreed_ok > 100, "only {agreed_ok} actions succeeded");
     assert!(waited >= 10, "only {waited} transfers waited");
+    // The sequence went through days that ended, and tokens closed them
+    // (so the comparison above was of something).
+    println!("{days_ended} days ended; tokens closed a day {days_closed} times");
+    assert!(
+        days_ended >= 5 && days_closed >= 5,
+        "{days_ended} days ended and a day was closed {days_closed} times"
+    );
     let asks = model.asked.len();
     println!("{asks} questions were put to issuers");
     assert!(asks >= 20, "only {asks} questions were put to issuers");

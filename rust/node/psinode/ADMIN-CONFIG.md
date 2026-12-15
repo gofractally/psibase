@@ -214,6 +214,30 @@ logs what a restart will do. It is left there because the HTTP server's
 sockets, sessions and timers are being moved off the block thread
 (gofractally/psibase#2277, `claude/http-off-main-2277`).
 
+## The node's own addresses (`/native/...`)
+
+The node answers `/native/...` itself, after the services have left the
+request unanswered. Who may ask is x-admin's to say, and it says so of
+one request: once its check has passed it writes an `AdminSocketRow`
+(native table 27, `nativeSession`) naming the request's socket. The row
+is a message: the node takes it only from the local service x-admin's
+code, marks the socket, and stores nothing. A request has a socket of its
+own, so the mark is that request's and no other's (an upgrade to a
+WebSocket is the same request).
+
+A `/native/...` request whose socket carries no mark is answered `401
+Not authorized`, whatever the reason nobody said so: x-admin not
+installed, not registered with x-http, or not asked. A node without the
+node-local services has a small endpoint of its own on its UNIX sockets
+(`src/status.rs`: status and state checksum); it answers on a test node
+(`--insecure-test-mode`) and `401` on any other.
+
+`psinode-native/src/native_functions.rs` (`apply_admin_socket`),
+`psinode-native/src/socket.rs` (`said_admin`), `psinode-http/src/
+handle_request.rs` (`handle_native_request`); test
+`native_endpoints_need_x_admin_to_say_so` in
+`psinode-http/tests/robustness.rs`.
+
 ## Where it is in psinode-rs
 
 | | |
@@ -238,3 +262,28 @@ sockets, sessions and timers are being moved off the block thread
 * `live/admin_config_live.py` (ctest `rust-node-live-admin-config`): a
   running `psinode-rs`, a logger and a setting changed, a refused
   document, a restart, a shutdown.
+
+## The node-local packages follow the build
+
+The node-local services (`x-admin`, `x-http`, `x-packages` and the rest of
+the template) are the node's own, and every start brings them to the
+packages in `<prefix>/share/psibase/packages` before the node serves:
+
+- A package whose file is the one the node installed stays. Any other is
+  installed over what is there: code, registrations, files (a file the new
+  version does not have is removed), manifest. What the services keep in
+  their tables is not touched. The log names each package that is brought
+  to the build.
+- All of it is one write. If a package cannot be read or installed, the
+  database is as it was, the reason is the last line on standard error,
+  and the node ends with status 1 without listening.
+- A build whose package has a LOWER version than the installed one is
+  older than the database: the node refuses to start. Setting
+  `PSINODE_RS_LOCAL_PACKAGES_GO_BACK=1` installs the older packages all
+  the same; the older services then read what the newer ones wrote.
+- Packages an administrator installed beside the template are left alone.
+
+The node's record of what it installed is `LocalBuildRow` (native table
+28, `nativeSubjective`): name, version, sha256 and files of each package.
+A database from before the record was kept gets every package of the
+build once, at its first start on a build that keeps it.

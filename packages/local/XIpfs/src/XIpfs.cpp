@@ -4,14 +4,12 @@
 #include <services/local/IpfsFormat.hpp>
 #include <services/local/XAdmin.hpp>
 #include <services/local/XHttp.hpp>
-#include <services/system/RTransact.hpp>
 
 #include <charconv>
 
 using namespace psibase;
 using namespace LocalService;
 using namespace LocalService::ipfs;
-using SystemService::RTransact;
 
 namespace
 {
@@ -69,9 +67,22 @@ namespace
    // --- replies ------------------------------------------------------------
 
    // Content here is public and never changes, so any page may read it.
+   //
+   // IT IS ANYBODY'S BYTES UNDER A HOST OF THE NODE, and a file named .html
+   // is answered as text/html. So every answer says two more things to a
+   // browser. `Content-Security-Policy: sandbox`: opened as a page it has
+   // an origin of its own that is nobody's, runs no script and sends no
+   // form, so nothing stored here acts as a page of this host (a host of
+   // the node, which a browser takes for the same site as the admin
+   // page's). `X-Content-Type-Options: nosniff`: its type is the one
+   // stated, not one a browser finds in the bytes. A page of another origin
+   // still reads the bytes (the first header below), and shows them as it
+   // likes.
    std::vector<HttpHeader> publicHeaders()
    {
-      return {{"Access-Control-Allow-Origin", "*"},
+      return {{"Content-Security-Policy", "sandbox"},
+              {"X-Content-Type-Options", "nosniff"},
+              {"Access-Control-Allow-Origin", "*"},
               {"Access-Control-Allow-Methods", "GET, HEAD, PUT, OPTIONS"},
               {"Access-Control-Allow-Headers", "Authorization, Content-Type, Range"},
               {"Access-Control-Expose-Headers", "Content-Range, Accept-Ranges, ETag"}};
@@ -307,13 +318,12 @@ namespace
 
    bool mayStore(const HttpRequest& req, std::optional<std::int32_t> socket)
    {
-      // Storing is for an account that is signed in, or the node's
-      // administrator. (Charging the account for it is not built yet.)
-      // The administrator first: that check works on a node whose chain
-      // has not been started, where there are no accounts to ask about.
-      if (!to<XAdmin>().checkAuth(req, socket))
-         return true;
-      return to<RTransact>().getSession(req).user.has_value();
+      // Storing is for the node's administrator. What is stored here is
+      // not counted against anybody and nothing is charged for it, so
+      // until it is, nobody else stores: an account that is signed in
+      // stores its files through the chain's own file service, which
+      // charges for them.
+      return !to<XAdmin>().checkAuth(req, socket).has_value();
    }
 
    // Writes a whole small file under `name` if it is not there yet.
@@ -345,7 +355,8 @@ namespace
       if (req.method != "PUT")
          return HttpReply::methodNotAllowed(req);
       if (!mayStore(req, socket))
-         return text(HttpStatus::unauthorized, "Sign in to store files on this node.");
+         return text(HttpStatus::unauthorized,
+                     "Storing files on this node is for its administrator.");
 
       auto limit = cid->codec == codecRaw ? XIpfs::partSize : XIpfs::maxNodeSize;
       if (req.body.size() > limit)
@@ -409,7 +420,8 @@ namespace
       if (req.method != "PUT")
          return HttpReply::methodNotAllowed(req);
       if (!mayStore(req, socket))
-         return text(HttpStatus::unauthorized, "Sign in to store files on this node.");
+         return text(HttpStatus::unauthorized,
+                     "Storing files on this node is for its administrator.");
       if (done)
          return text(HttpStatus::ok, "complete");
 

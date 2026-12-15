@@ -167,6 +167,15 @@ const main = async () => {
             }
         });
 
+        await step("on the node's TLS listener a client's forwarding headers steer nothing: the address a visitor is sent to is https whatever they say", async () => {
+            // (The fault: X-Forwarded-Proto believed from anybody who connects, so that a client chooses the scheme of the addresses the node writes.)
+            for (const name of [`tokens.${hostB}`, `x-signup.${hostB}`])
+                for (const said of [{ "X-Forwarded-Proto": "http" }, { Forwarded: "proto=http" }, { "X-Forwarded-Proto": "http", "X-Forwarded-For": "203.0.113.9" }]) {
+                    const reply = await askB(name, "/", { headers: { Accept: "text/html", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document", ...said } });
+                    same([reply.status, reply.headers.location], [302, `https://x-admin.${hostB}:${B.port}/`], `${name} with ${JSON.stringify(said)}`);
+                }
+        });
+
         let toast = "";
         await step("Join network with node A's address: the page says it connected to node A", async () => {
             await B.page.goto(`https://x-admin.${hostB}:${B.port}/#/setup/join`);
@@ -207,7 +216,7 @@ const main = async () => {
         });
 
         await step("node B follows node A: its head is node A's, and moves with it", async () => {
-            const token = await B.page.evaluate(async () => (await (await fetch("/admin_login", { credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } })).json()).access_token);
+            const token = await B.page.evaluate(async () => (await (await fetch("/admin_login", { method: "POST", credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } })).json()).access_token);
             expect(token, "node B gave its admin page no chain token");
             // (Node B takes node A's blocks from the first: until it has the block that installed a service, that service is not there to answer.)
             const headB = async () => {
@@ -281,7 +290,9 @@ const main = async () => {
             expect(shown.heading === "This host does not create accounts" && shown.title === shown.heading, `the page's heading and title: ${JSON.stringify([shown.heading, shown.title])}`);
             expect(!/create an account/i.test(`${shown.title} ${shown.words}`), `the page speaks of creating an account: ${shown.words}`);
             same([shown.ways, shown.steps], [0, 0], "ways to sign up offered, and the steps of a sign-up shown");
-            expect(shown.words.includes(`x-signup.${hostB} is not giving invitations`), `the page does not say that this host gives no invitations: ${shown.words}`);
+            expect(shown.words.includes("this host is not giving invitations"), `the page does not say that this host gives no invitations: ${shown.words}`);
+            // (The fault: the service's own address on the node, "x-signup.<host>", said to a visitor.)
+            expect(!shown.words.includes("x-signup."), `the page names the sign-up service's own address: ${shown.words}`);
             // What is true there is offered: the way to log in
             same(shown.logIn, `https://supervisor.${hostB}:${B.port}/sign-in.html?app=home&path=%2F`, "where \"Log in\" goes");
             console.log(`     node B's page: ${shown.words}`);

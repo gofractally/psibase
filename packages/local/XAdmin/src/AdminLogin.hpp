@@ -51,16 +51,21 @@ namespace LocalService::AdminLogin
    bool development();
 
    /// True if the request carries a valid `__Host-ADMIN` session for the
-   /// admin host and may act on it: a GET or HEAD that is not a protocol
-   /// upgrade, or any request whose Origin is the admin host's own origin.
+   /// admin host and is the admin page's own, whatever its method: the
+   /// browser says it came from a page of the admin host (Sec-Fetch-Site:
+   /// same-origin), or, where it says nothing of that, its Origin is the
+   /// admin host's own. A request another host's page caused, an address
+   /// typed for a route that is an admin's, and a caller that says nothing
+   /// of where it is from are not.
    bool authorizes(const psibase::HttpRequest& req);
 
    /// Whether a request whose authority is a cookie (which a browser adds
-   /// by itself to what any page of this network asks) may act on it: a
-   /// GET or HEAD that is not a protocol upgrade, or any request whose
-   /// Origin is the origin of the host it was sent to, or the admin
-   /// host's own origin where it was sent to another host of the node.
-   /// The rule of `authorizes`, for any other cookie that names an admin.
+   /// by itself to what any page of this network asks) may act on it,
+   /// whatever its method: on the admin host, the rule of `authorizes`
+   /// (the admin page's own request); on another host of the node, a
+   /// request whose Origin is the admin host's own or that host's, or
+   /// that a page of that host itself made. For any other cookie that
+   /// names an admin.
    bool cookieMayAct(const psibase::HttpRequest& req);
 
    /// True if the request carries a live `Bearer padm.<token>` and may act

@@ -707,7 +707,8 @@ impl WebSocket {
             )?;
             bc.start(None, AccountNumber::default(), 0, 0)?;
             *bc.usage.borrow_mut() = usage.clone();
-            let tc = TransactionContext::new(
+            // No trace is kept of a message's handling: nobody is given it.
+            let tc = TransactionContext::untraced(
                 &bc,
                 Rc::new(psibase::SignedTransaction::default()),
                 DbMode::rpc(),

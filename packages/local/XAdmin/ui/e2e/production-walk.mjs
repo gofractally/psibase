@@ -8,7 +8,9 @@
 //
 //   PSIBASE_HOST   the network's host name (default vault1213.localhost); a
 //                  name under .localhost, so that it is this machine's
-//   PSIBASE_CA     a CA's directory: ca.pem and ca.key (the developer CA, or
+//   PSIBASE_CA     a CA's directory: ca.pem, and either the host's own
+//                  certificate (<host>.pem, <host>.key) or the CA's key,
+//                  ca.key, to make one with (the developer CA, or
 //                  one made for the run: the walk's browser trusts exactly
 //                  this CA, whatever the keychain holds; `trustOnly`). REQUIRED,
 //                  with no default, so that a walk never takes a CA nobody
@@ -16,6 +18,9 @@
 //                  directory and goes with it
 //   PACKAGE_SET    prod (ProdDefault, the default) or dev (DevDefault)
 //   OPEN_SIGNUP=1  also press "Open sign-up" (two more touches)
+//   STALL_LAST_PUSH=1  the answer to the boot's last transaction never
+//                  reaches the page (the node takes the transaction): the
+//                  page has to come to the boot's end all the same
 //   SIGNUP_GIFT    the gift to each new account, typed at the Sign-up settings
 //                  before they are saved (default: what the page has)
 //   SIGNUP_FUNDS   the amount "To hand out", typed before "Open sign-up"
@@ -83,6 +88,33 @@ const same = (got, want, what) => expect(JSON.stringify(got) === JSON.stringify(
 let W;
 
 const results = { passed: 0, failed: [] };
+/**
+ * WHAT THE PAGE SHOWED WHEN A STEP FAILED, kept beside the chain directory
+ * (which the walk removes): a picture of the page, and a text file with the
+ * page's address, its console and the requests that failed or were refused
+ * since the walk began. The paths are printed. One place, for every step.
+ */
+const keepWhatThePageShowed = async (name) => {
+    if (!W?.page || !W.chainDir) return;
+    W.kept = (W.kept ?? 0) + 1;
+    const base = `${W.chainDir}.failed-${W.kept}`;
+    const said = [];
+    try {
+        await W.page.screenshot({ path: `${base}.png`, fullPage: true, timeout: 10000 });
+        said.push(`${base}.png`);
+    } catch (e) {
+        said.push(`(no picture: ${String(e?.message ?? e).split("\n")[0]})`);
+    }
+    try {
+        const seen = W.seen ?? { console: [], requests: [] };
+        fs.writeFileSync(`${base}.txt`, [`step: ${name}`, `the page is at: ${W.page.url()}`, "", "console:", ...seen.console, "", "requests that failed or were answered 400 or more:", ...seen.requests, ""].join("\n"));
+        said.push(`${base}.txt`);
+    } catch (e) {
+        said.push(`(no text: ${e?.message ?? e})`);
+    }
+    console.log(`     what the page showed is kept: ${said.join(", ")}`);
+};
+
 const step = async (name, run) => {
     try {
         await run();
@@ -91,6 +123,7 @@ const step = async (name, run) => {
     } catch (e) {
         results.failed.push(name);
         console.log(`FAIL ${name}\n     ${String(e?.message ?? e).split("\n").join("\n     ")}`);
+        await keepWhatThePageShowed(name).catch(() => undefined);
     }
 };
 
@@ -169,6 +202,31 @@ export const makeCertificate = (dir, host, ca) => {
     return { cert, key };
 };
 
+/**
+ * The certificate the node serves `host` with. Where the CA's directory
+ * already holds one for the host (`<host>.pem` and `<host>.key`, as the
+ * developer CA's tools leave them), it is that one, and THE CA'S KEY IS NOT
+ * NEEDED: a CA whose key is kept on another machine is used as it is.
+ * Otherwise one is made (`makeCertificate`), which takes the CA's key; where
+ * that is missing the walk says which file it wants.
+ */
+const hostCertificate = (dir, host, ca) => {
+    const given = { cert: path.join(ca, `${host}.pem`), key: path.join(ca, `${host}.key`) };
+    if (fs.existsSync(given.cert) && fs.existsSync(given.key)) {
+        // What the node presents is the certificate and the CA's after it (see `trustOnly`), whether or not the file given has it already
+        const leaf = fs.readFileSync(given.cert, "utf8");
+        const authority = fs.readFileSync(path.join(ca, "ca.pem"), "utf8");
+        const served = path.join(dir, "tls.pem");
+        fs.writeFileSync(served, leaf.includes(authority.trim()) ? leaf : `${leaf.trimEnd()}\n${authority}`);
+        return { cert: served, key: given.key };
+    }
+    expect(
+        fs.existsSync(path.join(ca, "ca.key")),
+        `a certificate for ${host} has to be made, and the CA's key is not there: ${path.join(ca, "ca.key")} is missing. (Or give the host's own certificate, made elsewhere: ${given.cert} and ${given.key}; the CA's key is then not needed.)`,
+    );
+    return makeCertificate(dir, host, ca);
+};
+
 /** Starts the node with `W.commandLine`, as a person does; resolves when its socket is there. */
 const startNode = async () => {
     try {
@@ -235,7 +293,7 @@ const pageGet = (target) => W.page.evaluate(async (t) => {
 /**
  * The admin's two tokens, as the admin page asks for them (src/lib/admin-requests.ts):
  * `node` for the node's own services (`x-…`), from POST /admin-login/token;
- * `chain` for the chain's services, from GET /admin_login. Kept for three
+ * `chain` for the chain's services, from POST /admin_login. Kept for three
  * minutes (the node keeps only a few per session), and forgotten when the
  * node stops.
  */
@@ -248,7 +306,7 @@ const adminToken = async (kind) => {
             const r = await fetch("/admin-login/token", { method: "POST", credentials: "same-origin", cache: "no-store", headers: { "Content-Type": "application/json" }, body: "{}" });
             return r.ok ? `padm.${(await r.json()).token}` : null;
         }
-        const r = await fetch("/admin_login", { credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } });
+        const r = await fetch("/admin_login", { method: "POST", credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } });
         return r.ok ? (await r.json()).access_token : null;
     }, kind);
     expect(value, `the node gave the admin page no ${kind} token`);
@@ -357,6 +415,34 @@ export const removeSecret = async (label) => {
     });
 };
 
+/**
+ * THE FAUCET: the operator pays the miner's pot at Sign-up ("Pay the miner's pot"), `amount` of the network's
+ * token from the producer's account, with ONE touch. Answers what the page says the pot holds before and after
+ * (the mining service's own word, which the page reads).
+ */
+export const payMinerPot = async (amount) => {
+    await openTab("Sign-up");
+    await W.page.waitForSelector('[data-testid="miner-pot-pay"]:not([disabled])', { timeout: T });
+    const holds = async () => (await W.page.locator('[data-testid="miner-pot-holds"]').innerText()).trim();
+    const before = await holds();
+    await changed(`pay ${amount} to the miner's pot`, async () => {
+        await W.page.fill('[data-testid="miner-pot-amount"]', String(amount));
+        await W.page.click('[data-testid="miner-pot-pay"]');
+        try {
+            await W.page.waitForSelector('[data-testid="miner-pot-said"]:text-is("The pot is paid.")', { timeout: 120000 });
+        } catch (e) {
+            throw new Error(`the page said: ${(await W.page.locator('[data-testid="miner-pot-said"]').innerText().catch(() => "")) || e.message}`);
+        }
+    });
+    // (The page asks the mining service again every few seconds, and at once after the payment.)
+    let after = await holds();
+    for (const until = Date.now() + 30000; Date.now() < until && after === before; ) {
+        await pause(500);
+        after = await holds();
+    }
+    return { before, after };
+};
+
 /** `prepare` and `activate` have no control on the page yet: the page's own session and a touch through the page's own passkey, sent as the page's client code sends them. */
 const labelled = async (method, label) => {
     await changed(`${method} ${label}`, async () => {
@@ -456,10 +542,13 @@ export const partOne = async (options = {}) => {
     expect(fs.readdirSync(chainDir).length === 0, `${chainDir} is not empty: every walk gets a new directory`);
     const host = options.host ?? "vault1213.localhost";
     const ca = options.ca;
-    expect(ca && fs.existsSync(path.join(ca, "ca.pem")) && fs.existsSync(path.join(ca, "ca.key")), "PSIBASE_CA must name the developer CA's directory (ca.pem, ca.key): there is no default");
+    expect(ca && fs.existsSync(path.join(ca, "ca.pem")), `PSIBASE_CA must name a CA's directory, and its certificate is not there (${ca ? path.join(ca, "ca.pem") : "PSIBASE_CA is not set"}): there is no default`);
     const password = options.password ?? "walk-one-time-password-1213";
     const node = options.node ?? path.join(build, "rust/rust-node-target/release/psinode-rs");
-    const tls = makeCertificate(chainDir, host, ca);
+    const tls = hostCertificate(chainDir, host, ca);
+    // (For a walk that reads everything the node writes: every logger of the node at this filter, set as an operator
+    // sets one, in the node's config file before its first start. production-secret.mjs.)
+    if (options.logFilter) fs.writeFileSync(path.join(chainDir, "config"), `# (the line a node writes for itself: where its packages are)\nmount    = $PSIBASE_DATADIR/packages\n\n[logger.stderr]\ntype   = console\nfilter = ${options.logFilter}\nformat = [{TimeStamp}] [{Severity}]{?: [{Service}]}{?: [{RemoteEndpoint}]}: {Message}{?: {TransactionId}}{?: {BlockId}}{?RequestMethod:: {RequestMethod} {RequestHost}{RequestTarget}{?: {ResponseStatus}{?: {ResponseBytes}}}}{?: {ResponseTime} µs}{Indent:4:{TraceConsole}}\n`);
     W = {
         build,
         set,
@@ -483,6 +572,17 @@ export const partOne = async (options = {}) => {
     delete W.env.PSINODE_DEV_VAULT_SECRET;
     await startNode();
     console.log(`node: pid ${W.pid}, ${W.commandLine.join(" ")}`);
+    // (A fault of the walk's own that nothing catches ends the process: the node it started is not left running.)
+    for (const kind of ["uncaughtException", "unhandledRejection"])
+        process.once(kind, (e) => {
+            console.log(`FAIL the walk itself stopped: ${e?.stack ?? e}`);
+            try {
+                if (W.pid) process.kill(W.pid, "SIGTERM");
+            } catch {
+                /* gone */
+            }
+            process.exit(1);
+        });
 
     // A PROGRAM ON THE NODE'S OWN MACHINE WITH NO SESSION IS NOBODY: over the
     // UNIX socket and from 127.0.0.1 every admin route is refused, and the
@@ -546,6 +646,15 @@ export const partOne = async (options = {}) => {
     );
     W.page = await W.context.newPage();
     W.page.setDefaultTimeout(T);
+    // (For `keepWhatThePageShowed`.)
+    W.seen = { console: [], requests: [] };
+    const at = () => new Date().toISOString().slice(11, 23);
+    W.page.on("console", (m) => W.seen.console.push(`${at()} [${m.type()}] ${m.text().slice(0, 500)}`));
+    W.page.on("pageerror", (e) => W.seen.console.push(`${at()} [page error] ${String(e?.message ?? e).slice(0, 500)}`));
+    W.page.on("requestfailed", (r) => W.seen.requests.push(`${at()} failed: ${r.method()} ${r.url().slice(0, 200)} (${r.failure()?.errorText ?? "no reason"})`));
+    W.page.on("response", (r) => {
+        if (r.status() >= 400) W.seen.requests.push(`${at()} ${r.status()}: ${r.request().method()} ${r.url().slice(0, 200)}`);
+    });
     W.cdp = await W.context.newCDPSession(W.page);
     await W.cdp.send("WebAuthn.enable");
     const { authenticatorId } = await W.cdp.send("WebAuthn.addVirtualAuthenticator", {
@@ -595,14 +704,51 @@ export const partOne = async (options = {}) => {
         // (The fault: a step that asks for a security device, or offers to make a block key.)
         const words = await W.page.locator("body").innerText();
         expect(!/security device|PKCS|hardware key/i.test(words), "the Create flow speaks of a security device");
+        // THE ANSWER TO THE BOOT'S LAST TRANSACTION IS LOST (asked for with STALL_LAST_PUSH=1): the node takes the
+        // transaction and the page is never given its answer, as on a connection that went quiet. The boot is whole
+        // on the node, and the page has to come to its end all the same.
+        // (The fault: the page waiting for ever on a boot the node finished, with no screen and nothing to press.)
+        if (options.stallLastPush)
+            await W.page.evaluate(() => {
+                const real = window.fetch;
+                window.fetch = async (input, init) => {
+                    const reply = await real(input, init);
+                    const address = new URL(String(input?.url ?? input), window.location.href);
+                    if (address.pathname !== "/push_transaction") return reply;
+                    // (The last one is the one after which the node says the boot ran to its end.)
+                    const boot = await real("/boot", { credentials: "same-origin", cache: "no-store" }).then((r) => r.json(), () => undefined);
+                    if (boot?.finished === true) {
+                        window.__stalled = Date.now();
+                        return new Promise(() => undefined); // never answered
+                    }
+                    return reply;
+                };
+            });
         await W.page.click('[data-testid="setup-buttons"] button:has-text("Boot")');
         // (The fault: a key for the account made in the page, shown to be saved, and typed back.)
-        await W.page.waitForSelector('[data-testid="boot-installed"], :text("Private Key"), :text("Secure your block producer account"), button:has-text("Try again")', { timeout: 15 * 60 * 1000 });
+        // (The boot's end, or a failure with "Try again". A step that is only late says so and goes on waiting: that is not an end.)
+        await W.page.waitForSelector('[data-testid="boot-installed"], :text("Private Key"), :text("Secure your block producer account"), [data-testid="boot-failure"] button:has-text("Try again")', { timeout: options.createWait ?? 15 * 60 * 1000 });
+        if (options.stallLastPush) {
+            const stalled = await W.page.evaluate(() => window.__stalled);
+            expect(stalled, "the walk did not hold back the answer to the boot's last transaction: the node never said the boot was finished after a push");
+            console.log(`     the answer to the last transaction was held back; the page showed the boot's end ${Math.round((Date.now() - stalled) / 1000)} s after`);
+        }
         if (await W.page.locator('button:has-text("Try again")').count()) throw new Error(`the boot stopped: ${(await W.page.locator("body").innerText()).replace(/\s+/g, " ").slice(0, 900)}`);
         same(await W.page.locator(':text("Private Key"), :text("Secure your block producer account")').count(), 0, "screens that show a key of the account's");
         // (The fault: a second touch asked for by the boot.)
         same(touches(), { create: 1, get: 0 }, "touches of the passkey after the boot");
     });
+    await step("the node says the boot ran to its end, and the page loaded again is the admin pages, not Create", async () => {
+        // (The faults: a page that knows the boot's end only from its own memory, so that a reload cannot tell a whole
+        // chain from one left part-way; a node that says a whole chain is part-way.)
+        const boot = await pageGet("/boot");
+        same([boot.status, boot.status === 200 ? JSON.parse(boot.text) : boot.text.slice(0, 80)], [200, { chain: true, finished: true, left: 0 }], "GET /boot");
+        await W.page.reload();
+        await adminPages();
+        same(await W.page.locator('[data-testid="boot-unfinished"]').count(), 0, "the notice of an unfinished boot, on a chain that is whole");
+        expect(!W.page.url().includes("#/setup"), `the page loaded again is at ${W.page.url()}`);
+    });
+
     await step("a chain booted from the page asks visitors to sign in: somebody signed in to nothing is refused at an app's address", async () => {
         // (The fault: a new network that anybody can read until the operator finds a switch.)
         await visitorRefused("after Create");
@@ -615,7 +761,7 @@ export const partOne = async (options = {}) => {
     await step("the store of the new chain lists the apps whose packages carry a listing, each by the name the dock gives it", async () => {
         // The accounts of this set's packages that carry a listing and have a site in Files. (Not `profiles`:
         // its pages are kept in `sites`, and the store lists only an app with a site in Files.)
-        const carried = ["appstore", "cli", "contacts", "favor", "invite", "ipfs", "symbol", "tokens", "vserver", ...(set === "dev" ? ["exchange"] : [])].sort();
+        const carried = ["appstore", "cli", "contacts", "favor", "invite", "ipfs", "mining", "symbol", "tokens", "vserver", ...(set === "dev" ? ["exchange"] : [])].sort();
         const listed = async () => {
             const reply = await ask(`appstore.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql", Accept: "application/json" }, body: "query { apps(first: 48) { edges { node { account name } } } }" });
             expect(reply.status === 200, `the store's own host answered a visitor ${reply.status}: ${reply.text.slice(0, 200)}`);
@@ -637,7 +783,7 @@ export const partOne = async (options = {}) => {
         // (The fault: a listing under another name, e.g. `ipfs` as "ipfs app": the dock then shows that and not "Files".)
         const here = path.dirname(fileURLToPath(import.meta.url));
         const file = [path.join(here, "apps.txt"), path.join(here, "../../../../../rust/psibase_client_plugin/apps.txt")].find((f) => fs.existsSync(f));
-        expect(file, `the dock's names (apps.txt) are neither beside this walk nor in its tree (${here})`);
+        expect(file, `this step needs the dock's list of names, the tree's rust/psibase_client_plugin/apps.txt: it is neither beside this walk as apps.txt (${path.join(here, "apps.txt")}; a walk that is run from a copy has it copied beside it) nor at its place in the walk's tree`);
         const dock = new Map(fs.readFileSync(file, "utf8").split("\n").filter((line) => line.trim() && !line.startsWith("#")).map((line) => line.split("|").map((part) => part.trim())).map(([account, name]) => [account, name]));
         const named = apps.filter((app) => dock.has(app.account));
         same(apps.filter((app) => !dock.has(app.account)).map((app) => app.account), ["appstore"], "the listed apps the dock's list does not name");
@@ -702,9 +848,48 @@ export const partOne = async (options = {}) => {
         // The refusal is the chain's, about the authority: not the command's own complaint about how it was called
         expect(!/For more information|Usage:|error sending request|certificate/i.test(refused), `the command did not reach the chain: ${refused.slice(0, 300)}`);
         console.log(`     the chain said: ${refused.split("\n").filter(Boolean).slice(-2).join(" ").slice(0, 240)}`);
+        // THE REASON, IN WORDS: whose authority was missing and for what. `psibase create` with no signer sends
+        // accounts::preapproveacc as the account `accounts`.
+        // (The faults: a refusal with no reason after "Caused by:"; one for another cause, e.g. fuel, taken for this one.)
+        const why = /Authorization for (\S+) -> (\S+)::(\S+) failed/.exec(refused);
+        expect(why, `the refusal does not say whose authority was missing: ${refused.slice(-300)}`);
+        same([why[1], why[2], why[3]], ["accounts", "accounts", "preapproveacc"], "the account and the action the refusal names");
         // And the account was not made
         const made = await askChain(`accounts.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: '{ getAccount(accountName: "walkacct") { accountNum } }' });
         expect(made.status === 200 && /"getAccount":\s*null/.test(made.text), `the account after the refusal: ${made.status} ${made.text.slice(0, 200)}`);
+    });
+
+    // SIGNING IN WITH GITHUB is two things an operator types: the client id, at
+    // the Sign-up settings, and the client secret, at Service secrets. A
+    // provider is offered to visitors when it has both. (Dummies here: GitHub
+    // itself is not asked anything by this walk.)
+    const githubId = "Iv1.walkdummy0client0id";
+    /** The sign-up service's configuration, as the admin page reads it; and the providers a visitor is offered. */
+    const signupConfig = async () => JSON.parse((await pageAskNode("x-signup", "/config")).text);
+    const offered = async () => JSON.parse((await ask(`x-signup.${host}`, "/status", { headers: { Accept: "application/json" } })).text).providers;
+    const githubsIn = (config) => config.providers.filter((p) => p.name === "github").map((p) => ({ name: p.name, client_id: p.client_id }));
+    await step("the operator types a GitHub client ID at the Sign-up settings: it is kept, the page says what to register at GitHub and that the secret is not set, and no visitor is offered GitHub yet", async () => {
+        await openTab("Sign-up");
+        await W.page.fill('[data-testid="signup-github-id"]', githubId);
+        await W.page.click('[data-testid="signup-save"]');
+        await W.page.waitForSelector('[data-testid="signup-said"]:has-text("Saved.")', { timeout: T });
+        // The page loaded again shows what the node kept
+        await W.page.reload();
+        await adminPages();
+        await openTab("Sign-up");
+        same(await W.page.locator('[data-testid="signup-github-id"]').inputValue({ timeout: T }), githubId, "the client ID after a reload");
+        // (The faults: a Save that sends back the providers it read, so that an id typed is nowhere; one that adds a provider at each Save.)
+        same(githubsIn(await signupConfig()), [{ name: "github", client_id: githubId }], "the github provider(s) in the node's configuration");
+        // The address to register at GitHub is the one the service sends GitHub (the fault: a scheme, host or port of the page's own making)
+        same(await W.page.locator('[data-testid="signup-github-callback"]').inputValue(), `https://x-signup.${host}:${W.port}/oauth/callback`, "the callback address shown");
+        const secret = W.page.locator('[data-testid="signup-github-secret"]');
+        same(await secret.getAttribute("data-set"), "no", "what the page says of the secret");
+        expect((await secret.innerText()).includes("x-signup.github"), `the page does not name the secret to set: ${await secret.innerText()}`);
+        // (The fault: a provider offered that cannot finish a sign-in.)
+        same((await offered()).filter((p) => p.name === "github"), [], "GitHub among what a visitor is offered, with no secret set");
+        // The link goes to where the secret is set
+        await W.page.click('[data-testid="signup-github-to-secrets"]');
+        await W.page.waitForSelector('[data-testid="secret-add"]', { timeout: T });
     });
 
     await step("a service secret is set with one touch, is listed by name, and its value is nowhere the page can read", async () => {
@@ -720,6 +905,12 @@ export const partOne = async (options = {}) => {
         const bare = await W.page.evaluate(async () => (await fetch("/vault/remove-secret", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ label: "x-signup.github" }) })).status);
         expect(bare === 400 || bare === 403, `a removal with no touch was answered ${bare}`);
         expect((await vaultView()).secrets.includes("x-signup.github"), "the secret is gone after a removal with no touch");
+    });
+
+    await step("with its secret set, GitHub is offered to visitors by its name, and the page says the secret is set", async () => {
+        same((await offered()).filter((p) => p.name === "github"), [{ name: "github", label: "GitHub" }], "GitHub among what a visitor is offered");
+        await openTab("Sign-up");
+        await W.page.waitForSelector('[data-testid="signup-github-secret"][data-set="yes"]', { timeout: T });
     });
 
     let signupKey = "";
@@ -746,6 +937,30 @@ export const partOne = async (options = {}) => {
         const status = JSON.parse((await ask(`x-signup.${host}`, "/status", { headers: { Accept: "application/json" } })).text);
         W.inviter = status.inviter;
         expect(status.providers.some((p) => p.name === "dev"), `the development provider is not offered: ${JSON.stringify(status.providers)}`);
+        // (The fault: a Save of the other settings dropping the provider, or adding it again.)
+        same(githubsIn(await signupConfig()), [{ name: "github", client_id: githubId }], "the github provider(s) after the other settings were saved");
+        // Both ways in are on, on a node that is not a test node: the page says what that means
+        const warned = (await W.page.locator('[data-testid="signup-dev-warning"]').innerText({ timeout: T })).trim();
+        expect(/lets anyone in without an identity check/.test(warned), `the page says of the development sign-in beside GitHub: ${warned}`);
+    });
+
+    await step("the GitHub client ID cleared and saved takes GitHub away, and leaves the rest as it was", async () => {
+        await openTab("Sign-up");
+        const before = await signupConfig();
+        await W.page.fill('[data-testid="signup-github-id"]', "");
+        await W.page.click('[data-testid="signup-save"]');
+        await W.page.waitForFunction(async () => document.querySelector('[data-testid="signup-said"]')?.textContent.includes("Saved."), null, { timeout: T });
+        let after;
+        for (let i = 0; i < 20; i += 1) {
+            after = await signupConfig();
+            if (githubsIn(after).length === 0) break;
+            await pause(250);
+        }
+        // (The fault: a provider with an empty id left behind, or other settings lost with it.)
+        same(githubsIn(after), [], "the github provider(s) after the field was cleared");
+        same({ ...after, providers: undefined }, { ...before, providers: undefined }, "every other setting");
+        same((await offered()).filter((p) => p.name === "github"), [], "GitHub among what a visitor is offered");
+        same(await W.page.locator('[data-testid="signup-dev-warning"]').count(), 0, "the sentence about the development sign-in, with GitHub gone");
     });
 
     // SIGN-UP IS OPENED ON THE CHAIN FROM THE ADMIN PAGE: the sign-up account
@@ -873,6 +1088,97 @@ export const partOne = async (options = {}) => {
         expect(status.open, `sign-up is not open after the unlock: ${JSON.stringify(status)}`);
     });
 
+    /** Opens one of the admin pages and waits for its WebSocket (the one whose path ends `path`) to deliver something. */
+    const socketDelivers = async (hash, path, then = async () => undefined) => {
+        const seen = { opened: 0, closed: 0, errors: [] };
+        let listener;
+        const delivered = new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error(`nothing arrived over ${path} in ${T / 1000} s: the page opened ${seen.opened} such socket(s), ${seen.closed} closed${seen.errors.length ? `, ${seen.errors.join("; ")}` : ""}`)), T);
+            listener = (socket) => {
+                if (!new URL(socket.url()).pathname.endsWith(path)) return;
+                seen.opened += 1;
+                socket.on("close", () => (seen.closed += 1));
+                socket.on("socketerror", (e) => seen.errors.push(String(e)));
+                socket.on("framereceived", (frame) => {
+                    clearTimeout(timer);
+                    resolve({ at: socket.url(), bytes: frame.payload.length });
+                });
+            };
+            W.page.on("websocket", listener);
+        });
+        try {
+            // (From another of the pages, so that this one is opened anew and opens its socket.)
+            await W.page.goto(adminUrl("#/dashboard"));
+            await adminPages();
+            await W.page.goto(adminUrl(hash));
+            await then();
+            return await delivered;
+        } finally {
+            W.page.off("websocket", listener);
+        }
+    };
+    // THE ADMIN PAGE'S OWN SOCKETS. A WebSocket's opening is a GET that
+    // carries the admin's cookie, and the admin's cookie counts only on a
+    // request of the admin page's own.
+    // (The fault of both steps: that rule refusing the page's own socket, which is an empty Logs page and a Health page that never shows a sample.)
+    await step("the Logs page is sent the node's log over its socket", async () => {
+        // (At `info` a node that is doing nothing writes one summary a minute, and the socket is open and silent
+        // until it does: the page's own choice of `debug` is pressed, at which the node writes of every request.)
+        const got = await socketDelivers("#/logs", "/native/admin/log", () => W.page.click('[data-testid="log-level-debug"]', { timeout: T }));
+        console.log(`     ${got.bytes} bytes over ${got.at}`);
+    });
+    await step("a Logs socket that is slow to open (a node far away) is still sent the level that was pressed before it opened", async () => {
+        // THE PAGE SEES ITS SOCKET OPEN LATE: for this step the page's WebSocket to the log reports "connecting" for
+        // two seconds after it has in fact opened, and only then tells the page. That is what a node at a distance
+        // is to the page. The level is pressed at once, inside those two seconds.
+        await W.page.evaluate(() => {
+            const Real = window.WebSocket;
+            window.__realWebSocket = Real;
+            window.WebSocket = function (address, protocols) {
+                const real = new Real(address, protocols);
+                if (!new URL(real.url).pathname.endsWith("/native/admin/log")) return real;
+                const late = new EventTarget();
+                let open = false;
+                real.addEventListener("open", () => setTimeout(() => ((open = true), late.dispatchEvent(new Event("open"))), 2000));
+                real.addEventListener("message", (e) => late.dispatchEvent(new MessageEvent("message", { data: e.data })));
+                real.addEventListener("close", (e) => late.dispatchEvent(new CloseEvent("close", { code: e.code, reason: e.reason })));
+                real.addEventListener("error", () => late.dispatchEvent(new Event("error")));
+                Object.defineProperty(late, "readyState", { get: () => (open ? real.readyState : real.readyState === 1 ? 0 : real.readyState) });
+                Object.defineProperty(late, "url", { get: () => real.url });
+                late.send = (data) => {
+                    if (!open) throw new DOMException("Still in CONNECTING state.", "InvalidStateError");
+                    real.send(data);
+                };
+                late.close = (...how) => real.close(...how);
+                return late;
+            };
+            Object.assign(window.WebSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
+        });
+        const sent = [];
+        const listener = (socket) => {
+            if (new URL(socket.url()).pathname.endsWith("/native/admin/log")) socket.on("framesent", (frame) => sent.push(String(frame.payload)));
+        };
+        W.page.on("websocket", listener);
+        try {
+            // (The fault: a press made before the socket has opened is lost, and the socket is then sent the level the
+            // page had when it was made: the Logs page of a far node shows `debug` pressed and nothing arriving.)
+            const got = await socketDelivers("#/logs", "/native/admin/log", () => W.page.click('[data-testid="log-level-debug"]', { timeout: T }));
+            console.log(`     ${got.bytes} bytes over ${got.at}; the page sent ${JSON.stringify(sent)}`);
+            same(sent.at(-1), '{"filter":"Severity >= debug"}', "the last filter the page sent the node");
+        } finally {
+            W.page.off("websocket", listener);
+            await W.page.evaluate(() => {
+                window.WebSocket = window.__realWebSocket;
+            });
+        }
+    });
+
+    await step("the Health page is sent a sample over its socket", async () => {
+        const got = await socketDelivers("#/health", "/native/admin/health/stream");
+        console.log(`     ${got.bytes} bytes over ${got.at}`);
+        await W.page.waitForSelector('[data-testid="health-page"]', { timeout: T });
+    });
+
     await step("after the restart and the unlock visitors must still sign in: the switch shows it and a visitor is refused", async () => {
         // (The fault: the setting kept only while the node runs, so that a restart opens the network.)
         same(await (await gateSwitch()).getAttribute("aria-checked"), "true", "what the switch shows after the restart");
@@ -909,7 +1215,7 @@ export const partOne = async (options = {}) => {
         signup: W.signup.open
             ? { open: true, url: `https://x-signup.${host}:${W.port}/`, provider: "dev", inviter: W.signup.inviter, gift: W.signup.gift, fuel: W.signup.fuel, holds: W.signup.holds ?? null }
             : /* as it is today */ { open: false, openWhy: W.signup.why, url: null, urlWhy: "sign-up is not open", provider: "dev", inviter: W.inviter ?? null, ...(W.inviter ? {} : { inviterWhy: "the sign-up settings were not saved" }), gift: null, giftWhy: "sign-up is not open", fuel: null, fuelWhy: "sign-up is not open" },
-        chain: { producer: W.producer, tokenId, ...(tokenId === null ? { tokenIdWhy } : {}), packageSet },
+        chain: { producer: W.producer, tokenId, ...(tokenId === null ? { tokenIdWhy } : {}), packageSet, producerHolds: null, producerHoldsWhy: "nothing on this node says another account's balance to its admin: the token service answers an address only to its trustee and its beneficiary, and the admin's chain token is not the producer's account" },
         admin: { unlocked: view.state === "unlocked", vault: view.state ?? null, development: view.development === true, url: adminUrl() },
         xfiles: { installed: null, installedWhy: "x-files is not part of this line", hostAccount: null, hostAccountWhy: "x-files is not part of this line", hostAccountKey: null, hostAccountKeyWhy: "x-files is not part of this line", relaySecretSet: null, relaySecretSetWhy: "x-files is not part of this line", relayUrl: null, relayUrlWhy: "x-files is not part of this line" },
         node: { pid: W.pid, commandLine: W.commandLine, environment: { PSIBASE_ADMIN_ENROLL_PASSWORD: "(spent: the passkey is enrolled)", PSINODE_RS_PREFIX: build } },
@@ -934,7 +1240,7 @@ const main = async () => {
     const keep = process.env.KEEP_RUNNING === "1";
     let handoff;
     try {
-        handoff = await partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: process.env.PACKAGE_SET ?? "prod", openSignup: process.env.OPEN_SIGNUP === "1", node: process.env.PSINODE_BIN || undefined, extraArgs: (process.env.PSINODE_ARGS ?? "").split(" ").filter(Boolean) });
+        handoff = await partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: process.env.PACKAGE_SET ?? "prod", openSignup: process.env.OPEN_SIGNUP === "1", stallLastPush: process.env.STALL_LAST_PUSH === "1", createWait: process.env.STALL_LAST_PUSH === "1" ? 6 * 60 * 1000 : undefined, node: process.env.PSINODE_BIN || undefined, extraArgs: (process.env.PSINODE_ARGS ?? "").split(" ").filter(Boolean) });
         console.log(JSON.stringify(handoff, null, 2));
         if (keep) {
             const file = `${W.chainDir}.handoff.json`;

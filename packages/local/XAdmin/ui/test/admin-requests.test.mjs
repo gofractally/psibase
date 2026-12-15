@@ -129,7 +129,7 @@ test("nothing is ever attached to a request to the admin host", async () => {
 test("a passkey admin: the chain token to a chain service, renewed on the same clock", async () => {
     const n = node();
     await n.requests.fetch(`${TRANSACT}/stats`, { headers: { Accept: "application/json" } });
-    assert.deepEqual(n.sent.map((s) => `${s.method} ${s.path}`), ["GET /admin_login", "GET /stats"]);
+    assert.deepEqual(n.sent.map((s) => `${s.method} ${s.path}`), ["POST /admin_login", "GET /stats"]);
     assert.deepEqual(n.sent[0].headers, { Accept: "application/json" });
     assert.deepEqual(n.sent[1].headers, { Accept: "application/json", Authorization: "Bearer chain-1" });
     n.now = START + 299_000;
@@ -150,8 +150,9 @@ test("a passkey admin: the chain token to a chain service, renewed on the same c
 test("an admin by other means: the chain token to every other host, never renewed, no admin token asked", async () => {
     const n = node({ session: false });
     await n.requests.fetch(`${PEERS}/graphql`, { method: "POST", credentials: "include", headers: { "Content-Type": "application/graphql" }, body: "query" });
-    assert.deepEqual(n.sent.map((s) => `${s.method} ${s.path}`), ["GET /admin_login", "POST /graphql"]);
-    assert.deepEqual(n.sent[0].init, { headers: { Accept: "application/json" } });
+    assert.deepEqual(n.sent.map((s) => `${s.method} ${s.path}`), ["POST /admin_login", "POST /graphql"]);
+    // (A POST: the node makes and records a token for it.)
+    assert.deepEqual(n.sent[0].init, { method: "POST", credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } });
     assert.deepEqual(n.sent[1].init, { method: "POST", credentials: "include", headers: { "Content-Type": "application/graphql", Authorization: "Bearer chain-1" }, body: "query" });
     n.now = START + 40 * 24 * 3600 * 1000;
     await n.requests.fetch(`${TRANSACT}/stats`);

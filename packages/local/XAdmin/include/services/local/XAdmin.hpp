@@ -105,7 +105,10 @@ namespace LocalService
    /// the challenge the node's vault gave with it (32 bytes), which names
    /// the node's key the page seals the passkey's unlock secret to; empty
    /// if the vault gave none. It is used with this challenge and never
-   /// taken from a request.
+   /// taken from a request. `used`: it was presented once, which is all a
+   /// challenge is good for; the record stays until it expires, because
+   /// how many were issued lately is what bounds how many may be (see
+   /// AdminLogin.cpp, putChallenge).
    struct AdminChallengeRow
    {
       static constexpr std::uint8_t enroll = 0;
@@ -115,7 +118,8 @@ namespace LocalService
       std::int64_t                  expires = 0;
       std::int64_t                  issued  = 0;
       std::vector<char>             vaultNonce;
-      PSIO_REFLECT(AdminChallengeRow, challenge, purpose, expires, issued, vaultNonce)
+      bool                          used = false;
+      PSIO_REFLECT(AdminChallengeRow, challenge, purpose, expires, issued, vaultNonce, used)
    };
    using AdminChallengeTable = psibase::Table<AdminChallengeRow, &AdminChallengeRow::challenge>;
    PSIO_REFLECT_TYPENAME(AdminChallengeTable)

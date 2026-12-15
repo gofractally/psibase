@@ -722,6 +722,11 @@ fn read_request(stream: &mut TcpStream) -> Option<(String, String)> {
     Some((field("b")?, field("n")?))
 }
 
+/// The developer's lines for a hand-off that arrived (see `start_saying`).
+const HANDOFF_RECEIVED: &str = "sign-in: hand-off received; its nonce matched";
+const HANDOFF_REFUSED: &str =
+    "sign-in: hand-off received; its nonce did not match, and it was refused";
+
 impl Listener {
     /// Listens on 127.0.0.1 (never another address) on `port` (0: one the
     /// system picks, which is above 1023). It answers `POST /cli-login`
@@ -729,6 +734,17 @@ impl Listener {
     /// count; the first with the right nonce is handed out, and when its
     /// verdict is in the listener is done, whatever the verdict.
     pub fn start(port: u16, nonce: &[u8]) -> Result<Listener> {
+        Self::start_saying(port, nonce, crate::dev_log)
+    }
+
+    /// `start`, with where the developer's lines go: one line for each
+    /// hand-off that arrives, which says whether its nonce was this
+    /// sign-in's and NOTHING of what was handed over.
+    fn start_saying(
+        port: u16,
+        nonce: &[u8],
+        say: impl Fn(&str) + Send + 'static,
+    ) -> Result<Listener> {
         let listener =
             TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)).map_err(|error| {
                 anyhow!("This terminal could not listen on 127.0.0.1 for the browser ({error}).")
@@ -764,6 +780,7 @@ impl Listener {
                 continue;
             };
             if n != nonce {
+                say(HANDOFF_REFUSED);
                 respond(
                     &mut stream,
                     "403 Forbidden",
@@ -771,6 +788,7 @@ impl Listener {
                 );
                 continue;
             }
+            say(HANDOFF_RECEIVED);
             let (verdict, answer) = mpsc::channel();
             if deliveries_tx.send(Delivery { sealed, verdict }).is_err() {
                 respond(&mut stream, "410 Gone", &html("Not signed in", FAILED_PAGE));
@@ -1441,6 +1459,43 @@ mod tests {
             post(port, PATH, "c2VhbGVk", &b64(&nonce)).is_err()
                 || TcpStream::connect(("127.0.0.1", port)).is_err()
         );
+    }
+
+    #[test]
+    fn each_hand_off_that_arrives_is_one_line_for_the_developer_that_says_only_whether_the_nonce_matched(
+    ) {
+        let nonce = vec![9u8; 16];
+        let (lines_tx, lines) = mpsc::channel::<String>();
+        let listener = Listener::start_saying(0, &nonce, move |line| {
+            let _ = lines_tx.send(line.to_string());
+        })
+        .unwrap();
+        let port = listener.port;
+        // What is no hand-off is no line.
+        request(port, "GET /favicon.ico HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        // Another nonce: a line that says it was refused.
+        post(port, PATH, "c2VhbGVkLXNlY3JldA", "bm90IHRoZSBub25jZQ").unwrap();
+        assert_eq!(
+            lines.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "sign-in: hand-off received; its nonce did not match, and it was refused"
+        );
+        // This sign-in's: a line that says it matched.
+        let n = b64(&nonce);
+        let poster = std::thread::spawn(move || post(port, PATH, "c2VhbGVkLXNlY3JldA", &n));
+        let delivery = listener
+            .deliveries
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        let line = lines.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(line, "sign-in: hand-off received; its nonce matched");
+        delivery
+            .verdict
+            .send(Ok(("alice".to_string(), "psibase.example".to_string())))
+            .unwrap();
+        poster.join().unwrap().unwrap();
+        // Two hand-offs, two lines; nothing of what was handed over, and no nonce.
+        assert!(lines.try_recv().is_err());
+        assert!(!line.contains("c2VhbGVkLXNlY3JldA") && !line.contains(&b64(&nonce)));
     }
 
     #[test]

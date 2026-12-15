@@ -214,7 +214,7 @@ approves (a staged transaction the producers accept).
 - `remove` of a pre-added app writes one row that hides it for that
   account; `add` deletes that row. Nothing else is written.
 - The package's list: `tokens`, `ipfs`, `appstore`, `profiles`, `vserver`,
-  `contacts`, `favor`. Installing the package sends `appstore.initPreAdded(apps)`,
+  `contacts`, `favor`, `invite`. Installing the package sends `appstore.initPreAdded(apps)`,
   which keeps that list ONLY where no list was ever set: installing the
   package again (an upgrade) leaves the network's own list as it is.
 

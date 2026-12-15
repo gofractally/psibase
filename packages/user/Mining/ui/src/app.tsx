@@ -105,7 +105,7 @@ export const App = ({ plugin }: { plugin: MiningPlugin }) => {
                         <Figure id="target" label="Target" value={m.work ? shortHex(m.work.target) : "—"} note={m.expected ? `one hash in ${rateWords(m.expected)}` : undefined} />
                         <Figure id="proofs" label="Proofs found" value={String(taken.length)} />
                         <Figure id="paid" label="Paid" value={`${amountWords(m.paid, precision)} ${token}`} />
-                        <Figure id="pot" label="A window's pot" value={m.work ? `${amountWords(m.work.pot, precision)} ${token}` : "—"} note="shared by its proofs" />
+                        <Figure id="pot" label="A window's pot" value={m.work ? `${amountWords(m.work.pot, precision)} ${token}` : "Shown when you start"} note="shared by its proofs" />
                     </div>
 
                     {/* THE HONEST LINE: said whenever the wait is long, in plain words. */}

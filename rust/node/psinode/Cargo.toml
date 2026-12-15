@@ -75,5 +75,7 @@ serde_json = "1.0"
 # Reads the recordings and snapshot files of the C++ captures.
 psinode-difftest = { path = "../psinode-difftest" }
 tempfile = "3.10"
+# tests/local_packages.rs writes a package (`.psi` files are zip archives).
+zip = { version = "9.0", default-features = false, features = ["deflate"] }
 # The test service of tests/delta_join.rs is written as text.
 wat = "=1.263.0"

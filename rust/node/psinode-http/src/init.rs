@@ -44,6 +44,8 @@ use std::rc::Rc;
 struct TempSocket {
     base: SocketBase,
     okay: Cell<bool>,
+    /// The request removes a file: one that is not there is removed.
+    missing_ok: Cell<bool>,
 }
 
 impl Socket for TempSocket {
@@ -59,7 +61,7 @@ impl Socket for TempSocket {
         }
         let reply: HttpReply =
             psio::from_pssz(data).map_err(|e| Error::msg(format!("HttpReply: {e}")))?;
-        if reply.status == 200 {
+        if reply.status == 200 || (reply.status == 404 && self.missing_ok.get()) {
             self.okay.set(true);
             Ok(())
         } else if reply.contentType.starts_with("text/") {
@@ -146,8 +148,12 @@ impl Package {
     fn read(path: &Path) -> Result<Package> {
         let bytes =
             std::fs::read(path).map_err(|e| Error::msg(format!("{}: {e}", path.display())))?;
-        let sha256 = psibase::sha256(&bytes);
-        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).map_err(text)?;
+        Package::parse(&bytes)
+    }
+
+    fn parse(bytes: &[u8]) -> Result<Package> {
+        let sha256 = psibase::sha256(bytes);
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(text)?;
         let mut meta = None;
         let mut service_files = Vec::new();
         let mut info_files = std::collections::BTreeMap::new();
@@ -344,6 +350,7 @@ fn load_local_packages(
     node: &Rc<Node>,
     tc: &Rc<TransactionContext>,
     packages: &[Package],
+    gone: &[(AccountNumber, String)],
 ) -> Result<()> {
     let bc = &tc.block_context;
     let writer = bc.writer.clone().expect("a write context");
@@ -352,6 +359,20 @@ fn load_local_packages(
         .expect("a valid account name");
     let mut requests: Vec<HttpRequest> = Vec::new();
     let mut servers: Vec<HttpRequest> = Vec::new();
+
+    // Files of the versions that are replaced which the new ones do not
+    // have: removed after everything is installed.
+    let removals: Vec<HttpRequest> = gone
+        .iter()
+        .map(|(account, path)| HttpRequest {
+            host: format!("{account}.{ROOT_HOST}"),
+            method: "DELETE".into(),
+            target: path.as_str().into(),
+            contentType: String::new(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        })
+        .collect();
 
     for package in packages {
         node.log(Level::Info, &format!("Loading {}", package.meta.name));
@@ -443,17 +464,20 @@ fn load_local_packages(
 
     // Set up HTTP servers that we use directly, first
     servers.append(&mut requests);
+    servers.extend(removals);
     let requests = servers;
 
     let sockets = &node.sockets;
     let socket = Rc::new(TempSocket {
         base: SocketBase::new(),
         okay: Cell::new(false),
+        missing_ok: Cell::new(false),
     });
     let dyn_socket: Rc<dyn Socket> = socket.clone();
     sockets.add(&writer, &dyn_socket, Some(&tc.owned_sockets), Some(&bc.db))?;
     let result = (|| -> Result<()> {
         for request in requests {
+            let request_is_delete = request.method == "DELETE";
             let action = Action {
                 sender: AccountNumber::default(),
                 service: proxy_service(),
@@ -461,6 +485,7 @@ fn load_local_packages(
                 rawData: psio::to_pssz(&(socket.base.id.get(), request)),
             };
             socket.okay.set(false);
+            socket.missing_ok.set(request_is_delete);
             let result = tc.exec_serve(action);
             tc.take_trace();
             result?;
@@ -497,8 +522,82 @@ fn load_local_packages(
     result
 }
 
-/// C++ `initialize_database`: installs the packages of `template` if the
-/// database has no node-local service.
+/// Set (to anything): a build whose node-local packages are OLDER than the
+/// ones in the database installs them over the newer ones. Without it the
+/// node refuses to start on such a database.
+pub const GO_BACK: &str = "PSINODE_RS_LOCAL_PACKAGES_GO_BACK";
+
+/// What a start does about the node-local packages.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LocalPlan {
+    /// The names of the build's packages to install, over what is there.
+    pub install: Vec<String>,
+}
+
+/// `a.b.c` as numbers; `None`: not such a version.
+fn version_numbers(version: &str) -> Option<Vec<u64>> {
+    version.split('.').map(|part| part.parse().ok()).collect()
+}
+
+/// Which of the build's packages (`name`, `version`, sha256 of the file)
+/// are installed at this start, given what the node installed before. A
+/// package whose file is the one installed stays. Any other is installed
+/// over what is there, unless what is there has a HIGHER version: then
+/// the build is older than the database and the start is refused, unless
+/// `go_back`. A package with the same version and another file is a
+/// build of that version, and which is the newer cannot be told: the
+/// build's is taken.
+pub fn plan_local_packages(
+    before: &psibase::LocalBuildRow,
+    build: &[(&str, &str, Checksum256)],
+    go_back: bool,
+) -> Result<LocalPlan> {
+    let mut install = Vec::new();
+    let mut older = Vec::new();
+    for (name, version, sha256) in build {
+        let Some(was) = before.packages.iter().find(|p| p.name == *name) else {
+            install.push(name.to_string());
+            continue;
+        };
+        if was.sha256 == *sha256 {
+            continue;
+        }
+        if let (Some(was_version), Some(build_version)) =
+            (version_numbers(&was.version), version_numbers(version))
+        {
+            if was_version > build_version {
+                older.push(format!(
+                    "{name} {version} (the database has {})",
+                    was.version
+                ));
+            }
+        }
+        install.push(name.to_string());
+    }
+    if !older.is_empty() && !go_back {
+        return Err(Error::msg(format!(
+            "this build is older than the database: its node-local packages are {}. \
+             Start the build the database was last run with, or a newer one. \
+             To install this build's packages over the newer ones all the same, \
+             set {GO_BACK}=1: what the newer services wrote in their tables is \
+             then read by the older ones",
+            older.join(", ")
+        )));
+    }
+    Ok(LocalPlan { install })
+}
+
+/// C++ `initialize_database`, and more: the node-local packages of
+/// `template` are the node's own, and every start brings them to the ones
+/// of this build's package directory. A database with no node-local
+/// service gets them all; one that has them gets each package whose file
+/// is not the one installed ([`plan_local_packages`]), over what is there:
+/// code rows, registrations, files (a file the new version does not have
+/// is removed), manifest, `x-packages`' row. The services' own tables are
+/// not touched. All of it is one section, with the node's record
+/// (`LocalBuildRow`): either the database is at this build's packages or
+/// it is as it was, and then the start fails and the node does not serve.
+/// A package an administrator installed beside these is not looked at.
 pub fn initialize_database(
     node: &Rc<Node>,
     packages_dir: &Path,
@@ -530,13 +629,44 @@ pub fn initialize_database(
                 .kv_greater_equal_raw(DbId::NativeSubjective, &key, key.len())?
                 .is_some())
         };
-        let packages = if installed(&bc.db)? {
+        let fresh = !installed(&bc.db)?;
+        // The packages of the build, each with the sha256 of its file.
+        let build: Vec<(PackageInfo, Vec<u8>, Checksum256)> = resolve(packages_dir, template)?
+            .into_iter()
+            .map(|info| {
+                let path = packages_dir.join(&info.file);
+                let bytes = std::fs::read(&path)
+                    .map_err(|e| Error::msg(format!("{}: {e}", path.display())))?;
+                let sha256 = psibase::sha256(&bytes);
+                Ok((info, bytes, sha256))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        // What the node installed at an earlier start. A database from
+        // before the row was kept has services and no row: everything of
+        // the build is then installed over what is there.
+        let before: psibase::LocalBuildRow = if fresh {
+            Default::default()
+        } else {
+            bc.db
+                .kv_get(DbId::NativeSubjective, &psibase::local_build_key())?
+                .unwrap_or_default()
+        };
+        let plan = plan_local_packages(
+            &before,
+            &build
+                .iter()
+                .map(|(info, _, sha256)| (info.name.as_str(), info.version.as_str(), *sha256))
+                .collect::<Vec<_>>(),
+            std::env::var_os(GO_BACK).is_some(),
+        )?;
+        let packages = if plan.install.is_empty() {
             None
         } else {
-            let packages = resolve(packages_dir, template)?
+            let packages = build
                 .iter()
-                .map(|info| {
-                    let package = Package::read(&packages_dir.join(&info.file))?;
+                .filter(|(info, _, _)| plan.install.contains(&info.name))
+                .map(|(info, bytes, _)| {
+                    let package = Package::parse(bytes)?;
                     if package.meta.version != info.version {
                         return Err(Error::msg(format!(
                             "{}: the index says version {} and the package {}",
@@ -557,15 +687,72 @@ pub fn initialize_database(
                     }
                 }
             }
+            if !fresh {
+                for package in &packages {
+                    let was = before.packages.iter().find(|p| p.name == package.meta.name);
+                    node.log(
+                        Level::Info,
+                        &match was {
+                            Some(was) => format!(
+                                "The node-local package {} is brought to this build: version {} was installed, {} is the build's",
+                                package.meta.name, was.version, package.meta.version
+                            ),
+                            None => format!(
+                                "The node-local package {} is installed from this build ({}): the node has no record of having installed it",
+                                package.meta.name, package.meta.version
+                            ),
+                        },
+                    );
+                }
+            }
             Some(packages)
+        };
+        // The row as it will be: every package of the build, with the
+        // files of the ones installed now and the kept list of the others.
+        let mut gone: Vec<(AccountNumber, String)> = Vec::new();
+        let after = psibase::LocalBuildRow {
+            packages: build
+                .iter()
+                .map(|(info, _, sha256)| {
+                    let was = before.packages.iter().find(|p| p.name == info.name);
+                    let installed_now = packages
+                        .as_ref()
+                        .and_then(|list| list.iter().find(|p| p.meta.name == info.name));
+                    let files = match installed_now {
+                        Some(package) => {
+                            let files: Vec<(AccountNumber, String)> = package
+                                .data
+                                .iter()
+                                .map(|(account, path, _)| (*account, path.clone()))
+                                .collect();
+                            if let Some(was) = was {
+                                gone.extend(
+                                    was.files.iter().filter(|f| !files.contains(f)).cloned(),
+                                );
+                            }
+                            files
+                        }
+                        None => was.map(|was| was.files.clone()).unwrap_or_default(),
+                    };
+                    psibase::LocalBuildPackage {
+                        name: info.name.clone(),
+                        version: info.version.clone(),
+                        sha256: *sha256,
+                        files,
+                    }
+                })
+                .collect(),
         };
         let saved = bc.db.save_subjective();
         let result = (|| -> Result<()> {
             bc.db.checkout_subjective()?;
-            // (Looked at again as the root's writer: only this thread
-            // installs, and it does so before the node serves.)
-            if let (Some(packages), false) = (&packages, installed(&bc.db)?) {
-                load_local_packages(node, &tc, packages)?;
+            if let Some(packages) = &packages {
+                // (Looked at again as the root's writer: only this thread
+                // installs, and it does so before the node serves.)
+                if fresh == !installed(&bc.db)? {
+                    load_local_packages(node, &tc, packages, &gone)?;
+                    bc.db.kv_put(DbId::NativeSubjective, &after.key(), &after)?;
+                }
             }
             if !bc
                 .db
@@ -583,4 +770,86 @@ pub fn initialize_database(
     })();
     node.drain_local();
     result.map_err(|e| format!("initializing the node-local services: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(packages: &[(&str, &str, u8)]) -> psibase::LocalBuildRow {
+        psibase::LocalBuildRow {
+            packages: packages
+                .iter()
+                .map(|(name, version, file)| psibase::LocalBuildPackage {
+                    name: name.to_string(),
+                    version: version.to_string(),
+                    sha256: [*file; 32].into(),
+                    files: Vec::new(),
+                })
+                .collect(),
+        }
+    }
+
+    fn plan(
+        before: &[(&str, &str, u8)],
+        build: &[(&str, &str, u8)],
+        go_back: bool,
+    ) -> std::result::Result<Vec<String>, String> {
+        let build: Vec<(&str, &str, Checksum256)> = build
+            .iter()
+            .map(|(name, version, file)| (*name, *version, [*file; 32].into()))
+            .collect();
+        plan_local_packages(&row(before), &build, go_back)
+            .map(|plan| plan.install)
+            .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn a_start_installs_the_packages_whose_file_is_not_the_one_installed() {
+        // No record (a new database, or one from before the record was
+        // kept): everything
+        assert_eq!(
+            plan(&[], &[("A", "1.0.0", 1), ("B", "1.0.0", 2)], false),
+            Ok(vec!["A".to_string(), "B".to_string()])
+        );
+        // The same files: nothing
+        let was = [("A", "1.0.0", 1), ("B", "1.0.0", 2)];
+        assert_eq!(plan(&was, &was, false), Ok(vec![]));
+        // A newer B, a new C, and a B of the same version with another file
+        assert_eq!(
+            plan(
+                &was,
+                &[("A", "1.0.0", 1), ("B", "1.0.1", 3), ("C", "0.1.0", 4)],
+                false
+            ),
+            Ok(vec!["B".to_string(), "C".to_string()])
+        );
+        assert_eq!(
+            plan(&was, &[("A", "1.0.0", 1), ("B", "1.0.0", 3)], false),
+            Ok(vec!["B".to_string()])
+        );
+        // Numbers, not text: 1.10.0 is newer than 1.9.0
+        assert_eq!(
+            plan(&[("A", "1.9.0", 1)], &[("A", "1.10.0", 2)], false),
+            Ok(vec!["A".to_string()])
+        );
+    }
+
+    #[test]
+    fn a_build_older_than_the_database_is_refused_unless_told_to_go_back() {
+        let was = [("A", "1.0.0", 1), ("B", "1.10.0", 2)];
+        let older = [("A", "1.0.0", 1), ("B", "1.9.0", 3)];
+        let refused = plan(&was, &older, false).unwrap_err();
+        assert!(
+            refused.starts_with(
+                "this build is older than the database: its node-local packages are B 1.9.0 (the database has 1.10.0). "
+            ),
+            "{refused}"
+        );
+        assert!(
+            refused.contains("PSINODE_RS_LOCAL_PACKAGES_GO_BACK=1"),
+            "{refused}"
+        );
+        assert_eq!(plan(&was, &older, true), Ok(vec!["B".to_string()]));
+    }
 }

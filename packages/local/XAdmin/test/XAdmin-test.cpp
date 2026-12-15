@@ -43,6 +43,9 @@ namespace
    // Not loopback: a request that carries it is not an admin by the
    // socket rule, so a cookie is its only authority.
    const HttpHeader remote{"X-Forwarded-For", "203.0.113.9"};
+   // For Fixture::send: this request is no browser's (it says nothing of
+   // where it is from)
+   const HttpHeader noBrowser{"X-Test-No-Browser", "1"};
 
    struct State
    {
@@ -326,6 +329,15 @@ namespace
       std::uint32_t expires;
       PSIO_REFLECT(IssuedToken, token, expires)
    };
+   // GET /boot
+   struct BootSaid
+   {
+      bool          chain    = false;
+      bool          finished = false;
+      std::uint32_t left     = 0;
+      PSIO_REFLECT(BootSaid, chain, finished, left)
+   };
+
    struct ChainLogin
    {
       std::string                  access_token;
@@ -451,12 +463,24 @@ namespace
          expect(tester::runAction(t.nativeHandle(), RunMode::rpc, true, xhttp.startSession()));
       }
 
+      // A request with the admin's cookie is the admin page's own, as a
+      // browser marks one (`Sec-Fetch-Site: same-origin`), unless the test
+      // says where it is from itself (an Origin, a Sec-Fetch-Site) or that
+      // it is no browser's at all (`noBrowser`, which is taken off).
       HttpReply send(std::string             method,
                      std::string             target,
                      std::string             body    = "",
                      std::vector<HttpHeader> headers = {},
                      std::string             host    = adminHost)
       {
+         auto has = [&](std::string_view name)
+         { return std::ranges::any_of(headers, [&](const auto& h) { return h.matches(name); }); };
+         bool bare = has(noBrowser.name);
+         std::erase_if(headers, [](const auto& h) { return h.matches(noBrowser.name); });
+         if (!bare && host == adminHost && !has("origin") && !has("sec-fetch-site") &&
+             std::ranges::any_of(headers, [](const auto& h)
+                                 { return h.matches("cookie") && h.value.starts_with("__Host-ADMIN="); }))
+            headers.push_back({"Sec-Fetch-Site", "same-origin"});
          return t.http(HttpRequest{.host        = std::move(host),
                                    .method      = std::move(method),
                                    .target      = std::move(target),
@@ -925,7 +949,7 @@ TEST_CASE("x-admin login: the session is an admin's authority, from the admin ho
    CHECK(f.send("GET", "/native/admin/status", "", {remote}).status == HttpStatus::unauthorized);
 
    // A change needs the admin host's own Origin as well
-   CHECK(f.send("POST", "/admin_accounts", grant, {remote, cookie(session)}).status ==
+   CHECK(f.send("POST", "/admin_accounts", grant, {remote, cookie(session), noBrowser}).status ==
          HttpStatus::unauthorized);
    CHECK(f.send("POST", "/admin_accounts", grant,
                 {remote, cookie(session), {"Origin", "https://evil.psibase.io"}})
@@ -945,7 +969,7 @@ TEST_CASE("x-admin login: the session is an admin's authority, from the admin ho
             std::vector{AccountNumber{"alice"}});
    }
    // So does a protocol upgrade (the log stream), though it is a GET
-   CHECK(f.send("GET", "/config", "", {remote, cookie(session), {"Upgrade", "websocket"}})
+   CHECK(f.send("GET", "/config", "", {remote, cookie(session), {"Upgrade", "websocket"}, noBrowser})
              .status == HttpStatus::unauthorized);
    CHECK(f.send("GET", "/config", "",
                 {remote, cookie(session), {"Upgrade", "websocket"}, {"Origin", ownOrigin}})
@@ -1071,6 +1095,10 @@ TEST_CASE("x-admin login: signing in with the passkey")
          refused(f.signInFinish(c, get(c), wrong, f.passkey.sign(wrong, get(c))));
       }
    }
+   // (More sign-ins are begun in this test than are in the life of one
+   // challenge: the node is started again here and below, which forgets
+   // the challenges of the run before and nothing else.)
+   f.start(password);
    {
       // Not the enrolled credential
       auto c = f.signInChallenge();
@@ -1111,6 +1139,7 @@ TEST_CASE("x-admin login: signing in with the passkey")
       refused(f.post("/admin-login/finish", std::string(20000, ' ')));
    }
 
+   f.start(password);
    // The real thing, and then the same message again
    {
       auto c         = f.signInChallenge();
@@ -1138,22 +1167,46 @@ TEST_CASE("x-admin login: signing in with the passkey")
       CHECK(reply.status == HttpStatus::ok);
    }
 
-   // At most 16 challenges are outstanding: the oldest gives way
+   // At most 16 challenges are issued in the life of one: a begin beyond
+   // that is refused, and the ones before it stand
    {
+      // (A start of the node forgets the challenges of the run before.)
+      f.start(password);
       auto first = f.signInChallenge();
-      for (int i = 0; i < 20; ++i)
+      for (int i = 0; i < 15; ++i)
          f.signInChallenge();
       CHECK(challengeCount() == 16);
-      refused(f.signInFinish(first, get(first), auth, f.passkey.sign(auth, get(first))));
+      for (int i = 0; i < 5; ++i)
+      {
+         auto reply = f.post("/admin-login/begin", "{}");
+         CHECK(reply.status == HttpStatus::tooManyRequests);
+         CHECK(hasHeader(reply, "retry-after"));
+      }
+      CHECK(challengeCount() == 16);
+      // (The fault: the first one pushed out by those after it.)
+      auto reply = f.signInFinish(first, get(first), auth, f.passkey.sign(auth, get(first)));
+      INFO(text(reply));
+      CHECK(reply.status == HttpStatus::ok);
+      // A challenge that was used still counts until it expires
+      CHECK(challengeCount() == 16);
+      CHECK(f.post("/admin-login/begin", "{}").status == HttpStatus::tooManyRequests);
    }
    // At most 16 sessions: the oldest gives way
    {
+      f.start(password);
       auto oldest = cookieOf(f.signIn());
       REQUIRE(oldest.size() == 43);
       CHECK(f.state({cookie(oldest)}).signedIn);
       std::string newest;
       for (int i = 0; i < 16; ++i)
+      {
+         // (Seventeen sign-ins are more than are begun in the life of one
+         // challenge: the node is started again part-way, which keeps the
+         // sessions.)
+         if (i == 8)
+            f.start(password);
          newest = cookieOf(f.signIn());
+      }
       CHECK(!f.state({cookie(oldest)}).signedIn);
       CHECK(f.state({cookie(newest)}).signedIn);
       std::size_t sessions = 0;
@@ -1322,7 +1375,7 @@ TEST_CASE("x-admin login: a token for the node's other local services")
          HttpStatus::unauthorized);
    CHECK(f.askToken({remote, bearer}).status == HttpStatus::unauthorized);
    // ... and with the cookie the cookie's rule stands
-   CHECK(f.send("POST", "/admin_accounts", grant, {remote, bearer, cookie(session)}).status ==
+   CHECK(f.send("POST", "/admin_accounts", grant, {remote, bearer, cookie(session), noBrowser}).status ==
          HttpStatus::unauthorized);
    CHECK(as<std::vector<AccountNumber>>(f.send("GET", "/admin_accounts")).empty());
 
@@ -1425,20 +1478,20 @@ TEST_CASE("x-admin login: tokens and the chain's own tokens on a node with a cha
    CHECK(!stats(""));
 
    // As before for a caller without an admin session: a token of 30 days
-   auto standing = as<ChainLogin>(f.send("GET", "/admin_login"));
+   auto standing = as<ChainLogin>(f.send("POST", "/admin_login"));
    CHECK(standing.token_type == "bearer");
    CHECK(!standing.expires.has_value());
    CHECK(stats(standing.access_token));
-   CHECK(f.send("GET", "/admin_login", "", {remote}).status == HttpStatus::unauthorized);
+   CHECK(f.send("POST", "/admin_login", "", {remote}).status == HttpStatus::unauthorized);
 
    // For an admin session: ten minutes at most
    auto now   = nowSeconds();
-   auto first = as<ChainLogin>(f.send("GET", "/admin_login", "", {remote, cookie(session)}));
+   auto first = as<ChainLogin>(f.send("POST", "/admin_login", "", {remote, cookie(session)}));
    REQUIRE(first.expires.has_value());
    CHECK(*first.expires > now + 590);
    CHECK(*first.expires <= now + 601);
    CHECK(stats(first.access_token));
-   auto second = as<ChainLogin>(f.send("GET", "/admin_login", "", {remote, cookie(session)}));
+   auto second = as<ChainLogin>(f.send("POST", "/admin_login", "", {remote, cookie(session)}));
    CHECK(second.access_token != first.access_token);
    CHECK(stats(second.access_token));
 
@@ -1473,7 +1526,7 @@ TEST_CASE("x-admin login: tokens and the chain's own tokens on a node with a cha
    CHECK(!stats(first.access_token));
    CHECK(!stats(second.access_token));
    CHECK(!f.peers(tok));
-   CHECK(f.send("GET", "/admin_login", "", {remote, cookie(session)}).status ==
+   CHECK(f.send("POST", "/admin_login", "", {remote, cookie(session)}).status ==
          HttpStatus::unauthorized);
    // ... and what was not the session's is as it was
    CHECK(stats(standing.access_token));
@@ -1506,12 +1559,13 @@ TEST_CASE("x-admin: an appointed account's session by cookie acts only from the 
    // authority of the request decides them: a browser would have asked
    // first (a preflight); a client that does not ask is what is tested.
 
-   // A plain read with the cookie is answered, to a page that cannot read it
-   CHECK(f.send("GET", "/config", "", {remote, byCookie}).status == HttpStatus::ok);
+   // A plain read with the cookie is the admin page's own, or is refused
+   CHECK(f.send("GET", "/config", "", {remote, byCookie, {"Sec-Fetch-Site", "same-origin"}})
+             .status == HttpStatus::ok);
    {
       auto reply =
           f.send("GET", "/config", "", {remote, byCookie, {"Origin", "https://evil.psibase.io"}});
-      CHECK(reply.status == HttpStatus::ok);
+      CHECK(reply.status == HttpStatus::forbidden);
       CHECK(!hasHeader(reply, "Access-Control-Allow-Origin"));
    }
 
@@ -1548,7 +1602,7 @@ TEST_CASE("x-admin: an appointed account's session by cookie acts only from the 
    CHECK(elsewhere(ownOrigin) != HttpStatus::forbidden);
    CHECK(elsewhere(ownOrigin) != HttpStatus::unauthorized);
    CHECK(elsewhere("https://x-packages.psibase.io") != HttpStatus::forbidden);
-   CHECK(f.send("GET", "/peers", "", {remote, byCookie}, "x-peers.psibase.io").status ==
+   CHECK(f.send("GET", "/peers", "", {remote, byCookie, {"Origin", ownOrigin}}, "x-peers.psibase.io").status ==
          HttpStatus::ok);
 
    // From the admin host's own page: accepted
@@ -2073,6 +2127,346 @@ TEST_CASE("x-signup: on a node with no chain a visitor is sent to the admin page
          HttpStatus::unauthorized);
 }
 
+TEST_CASE("x-admin login: the admin's cookie counts only on a request of the admin page's own")
+{
+   // What a browser says of where a request came from: Sec-Fetch-Site, and
+   // an Origin on some requests. The admin's cookie is sent by the browser
+   // with what a page of ANY host of this network asks of the admin host
+   // (they are one site to it).
+   DefaultTestChain chain{DefaultTestChain::defaultPackages(), false, {}, true, false};
+   Fixture          f(chain);
+   f.setPassword(password);
+   REQUIRE(cookieOf(f.enroll()).size() == 43);
+   auto [made, session] = f.vaultSignIn(secretOf(0x41));
+   REQUIRE(made == "made");
+   const HttpHeader mine = cookie(session);
+   using Headers         = std::vector<HttpHeader>;
+
+   struct From
+   {
+      std::string site;
+      std::string origin;
+   };
+   // (The fault: the cookie honoured for a request that another host's
+   // page caused: a plain GET was taken from anywhere, and GET /admin_login
+   // made and recorded a chain token for it.)
+   for (std::string target :
+        {"/config", "/native/admin/keys", "/admin_login", "/vault", "/admin_accounts"})
+      for (const auto& from : {From{"same-site", "https://x-ipfs.psibase.io"},
+                               From{"same-site", ""},
+                               From{"cross-site", "https://elsewhere.example"},
+                               From{"same-origin", "https://x-ipfs.psibase.io"}})
+      {
+         INFO(target << " from " << from.site << " " << from.origin);
+         Headers headers{remote, mine, {"Sec-Fetch-Site", from.site}};
+         if (!from.origin.empty())
+            headers.push_back({"Origin", from.origin});
+         auto reply = f.send("GET", target, "", headers);
+         CHECK(reply.status == HttpStatus::unauthorized);
+         CHECK(text(reply).find("access_token") == std::string::npos);
+      }
+   // An address typed, or a bookmark: no page asked. It opens a page, and
+   // is nobody's request for what only an admin reads.
+   CHECK(f.send("GET", "/config", "",
+                {remote, mine, {"Sec-Fetch-Site", "none"}, {"Sec-Fetch-Mode", "navigate"},
+                 {"Sec-Fetch-Dest", "document"}})
+             .status == HttpStatus::unauthorized);
+   // A caller that says nothing of where it is from (no browser): the
+   // cookie alone is nothing; with the admin host's own origin it counts.
+   CHECK(f.send("GET", "/config", "", {remote, mine, noBrowser}).status ==
+         HttpStatus::unauthorized);
+   CHECK(f.send("GET", "/config", "", {remote, mine, {"Origin", ownOrigin}}).status ==
+         HttpStatus::ok);
+
+   // The admin page's own requests are served
+   const Headers own{remote, mine, {"Sec-Fetch-Site", "same-origin"}};
+   CHECK(f.send("GET", "/config", "", own).status == HttpStatus::ok);
+   CHECK(f.send("GET", "/vault", "", own).status == HttpStatus::ok);
+   CHECK(f.send("GET", "/native/admin/keys", "", own).status != HttpStatus::unauthorized);
+
+   // THE CHAIN TOKEN IS ASKED FOR BY A POST: making and recording one is
+   // not what a GET does, whoever sends it.
+   CHECK(f.send("GET", "/admin_login", "", own).status == HttpStatus::methodNotAllowed);
+   auto issued = f.send("POST", "/admin_login", "",
+                        {remote, mine, {"Sec-Fetch-Site", "same-origin"}, {"Origin", ownOrigin}});
+   REQUIRE(issued.status == HttpStatus::ok);
+   CHECK(as<ChainLogin>(issued).expires.has_value());
+   CHECK(f.send("POST", "/admin_login", "",
+                {remote, mine, {"Sec-Fetch-Site", "same-site"},
+                 {"Origin", "https://x-ipfs.psibase.io"}})
+             .status == HttpStatus::unauthorized);
+}
+
+TEST_CASE("x-admin login: a sign-in that was begun is finished, however many others begin after it")
+{
+   Fixture f{Fixture::production};
+   f.start(password);
+   REQUIRE(f.enroll().status == HttpStatus::ok);
+   const auto secret = secretOf(0x41);
+   {
+      auto [made, session] = f.vaultSignIn(secret);
+      REQUIRE(made == "made");
+   }
+   // The admin begins a sign-in, and has not touched the passkey yet
+   auto mine = f.vaultBegin();
+   REQUIRE(mine.vault.has_value());
+
+   // SOMEBODY ELSE BEGINS A HUNDRED, and spends each one it is given at
+   // once, so that none of its own is left waiting. Beginning needs no
+   // authority: an Origin, which a program writes as it likes.
+   int given = 0, refused = 0;
+   for (int i = 0; i < 100; ++i)
+   {
+      auto reply = f.post("/admin-login/begin", "{}", {remote});
+      if (reply.status == HttpStatus::ok)
+      {
+         ++given;
+         auto theirs = as<VaultSignInChallenge>(reply).challenge;
+         f.post("/admin-login/finish",
+                std::format(R"({{"challenge":"{}","credentialId":"AA","clientDataJSON":"AA",)"
+                            R"("authenticatorData":"AA","signature":"AA"}})",
+                            theirs),
+                {remote});
+      }
+      else
+      {
+         ++refused;
+         // Told to come back, and when
+         CHECK(reply.status == HttpStatus::tooManyRequests);
+         CHECK(hasHeader(reply, "retry-after"));
+      }
+   }
+   INFO("of the 100: " << given << " given a challenge, " << refused << " refused");
+   // (The fault: the admin's own sign-in pushed out by others' begins, in
+   // x-admin's record or in the vault's, which keeps sixteen: the admin
+   // touches the passkey and is told the challenge has expired.)
+   auto reply = f.vaultFinish(mine.challenge, boxTo(*mine.vault, secret));
+   INFO(text(reply));
+   REQUIRE(reply.status == HttpStatus::ok);
+   auto said = as<VaultSignedIn>(reply);
+   CHECK(said.signedIn);
+   CHECK(said.vault == "unlocked");
+   CHECK(cookieOf(reply).size() == 43);
+   // Fewer were given than the vault keeps, so none of them pushed it out
+   CHECK(given < 16);
+}
+
+TEST_CASE("x-http: x-admin's own server is not taken away or pointed elsewhere")
+{
+   // What is under /native/ on the admin host is answered by the node
+   // itself once x-admin has been asked and has let the request through.
+   // x-admin is asked because it is the server of its own host.
+   Fixture f{Fixture::production};
+   f.start(password);
+   REQUIRE(f.enroll().status == HttpStatus::ok);
+   auto [made, session] = f.vaultSignIn(secretOf(0x41));
+   REQUIRE(made == "made");
+   auto tok = f.token({remote, cookie(session), {"Origin", ownOrigin}});
+   REQUIRE(tok.size() == 43);
+   const std::string host = "x-http.psibase.io";
+   auto              page = [&]() -> std::vector<HttpHeader>
+   { return {remote, {"Origin", ownOrigin}, {"Authorization", "Bearer padm." + tok}}; };
+   // Somebody signed in to nothing
+   auto keys = [&] { return f.send("GET", "/native/admin/keys", "", {remote}).status; };
+
+   CHECK(keys() == HttpStatus::unauthorized);
+   // (The fault: an admin's own request, or a slip of a tool, leaving the
+   // node's native routes with nobody asked before they answer.)
+   CHECK(f.send("POST", "/unregister_server", R"("x-admin")", page(), host).status ==
+         HttpStatus::forbidden);
+   CHECK(keys() == HttpStatus::unauthorized);
+   CHECK(f.send("POST", "/register_server", R"({"service":"x-admin","server":"x-sites"})", page(),
+                host)
+             .status == HttpStatus::forbidden);
+   CHECK(keys() == HttpStatus::unauthorized);
+   // Saying again what is so is taken, and another service's server is
+   // registered and unregistered as before
+   CHECK(f.send("POST", "/register_server", R"({"service":"x-admin","server":"x-admin"})", page(),
+                host)
+             .status == HttpStatus::ok);
+   CHECK(f.send("POST", "/register_server", R"({"service":"x-nothing","server":"x-sites"})",
+                page(), host)
+             .status == HttpStatus::ok);
+   CHECK(f.send("POST", "/unregister_server", R"("x-nothing")", page(), host).status ==
+         HttpStatus::ok);
+   CHECK(keys() == HttpStatus::unauthorized);
+}
+
+TEST_CASE("x-proxy: a chain host routed through it is held to whether visitors must sign in")
+{
+   DefaultTestChain chain;
+   Fixture          f(chain);
+   const std::string query = R"({ getAccount(accountName: "accounts") { accountNum } })";
+   // Somebody signed in to nothing asks an app of the chain a question
+   auto visitor = [&]
+   {
+      auto reply = f.t.http(HttpRequest{.host        = "accounts.psibase.io",
+                                        .method      = "POST",
+                                        .target      = "/graphql",
+                                        .contentType = "application/graphql",
+                                        .headers     = {remote},
+                                        .body = std::vector<char>(query.begin(), query.end())});
+      return std::pair{reply.status, text(reply)};
+   };
+   auto gate = [&](bool required)
+   {
+      REQUIRE(f.send("PUT", "/identity_gate", required ? R"({"required":true})" : R"({"required":false})",
+                     {}, "x-http.psibase.io")
+                  .status == HttpStatus::ok);
+   };
+   // The node's admin installs x-proxy (it is not one of a node's first
+   // services) and routes the app's host through it
+   {
+      auto code  = readWholeFile("XProxy.wasm");
+      auto reply = f.t.http(HttpRequest{.host        = "x-admin.psibase.io",
+                                        .method      = "PUT",
+                                        // (as a node's own services are: it acts for the chain's HTTP service)
+                                        .target      = "/services/x-proxy?isPrivileged=1",
+                                        .contentType = "application/wasm",
+                                        .body        = std::move(code)});
+      REQUIRE(reply.status == HttpStatus::ok);
+   }
+   for (std::string row : {R"({"service":"x-proxy","server":"x-proxy"})",
+                           R"({"service":"accounts","server":"x-proxy"})"})
+      REQUIRE(f.send("POST", "/register_server", row, {}, "x-http.psibase.io").status ==
+              HttpStatus::ok);
+   gate(false);
+   {
+      auto [status, body] = visitor();
+      INFO(body);
+      CHECK(status == HttpStatus::ok);
+   }
+   gate(true);
+   // (The fault: a host that goes through x-proxy answering somebody the
+   // node answers nowhere else.)
+   auto [status, body] = visitor();
+   INFO(body);
+   CHECK(status == HttpStatus::unauthorized);
+   CHECK(body == R"({"error":"sign-in required"})");
+   // Somebody who is signed in is answered through it
+   auto alice = chain.addAccount("alice");
+   auto token = chain.login(alice, SystemService::Accounts::service);
+   auto reply = f.t.http(HttpRequest{.host        = "accounts.psibase.io",
+                                     .method      = "POST",
+                                     .target      = "/graphql",
+                                     .contentType = "application/graphql",
+                                     .headers     = {remote, {"Authorization", "Bearer " + token}},
+                                     .body = std::vector<char>(query.begin(), query.end())});
+   INFO(text(reply));
+   CHECK(reply.status == HttpStatus::ok);
+}
+
+TEST_CASE("forwarded headers: a proxy on the node's UNIX socket is believed about the scheme")
+{
+   // A proxy that serves TLS in front of the node reaches it over its
+   // UNIX socket (the tester's connection is one) and says how its own
+   // client came. (On a TLS connection the same headers are a client's
+   // words: that half is walked on a real listener, production-join.mjs.)
+   Fixture f;
+   f.start(password);
+   auto location = [](const HttpReply& reply) -> std::string
+   {
+      for (const auto& h : reply.headers)
+         if (h.matches("location"))
+            return h.value;
+      return {};
+   };
+   // A node with no chain sends a page to its admin page: from an address
+   // of no service (x-http answers) and from the sign-up service's
+   for (std::string host : {"tokens.psibase.io", "x-signup.psibase.io"})
+   {
+      INFO(host);
+      // (The fault: the proxy's word not taken, and a visitor who came by
+      // https sent on to an http address.)
+      CHECK(location(f.send("GET", "/", "", {remote, {"X-Forwarded-Proto", "https"}}, host)) ==
+            "https://x-admin.psibase.io/");
+      // ... and one who came without TLS is sent to the same address with
+      // it, before anything else (the node's https rule)
+      auto plain = f.send("GET", "/", "", {remote, {"X-Forwarded-Proto", "http"}}, host);
+      CHECK(plain.status == HttpStatus::permanentRedirect);
+      CHECK(location(plain) == "https://" + host + "/");
+   }
+}
+
+TEST_CASE("x-admin: an appointed account's session cookie counts only on a request of the admin page's own")
+{
+   // A chain account that was appointed a node admin, signed in on the
+   // admin host: its session there is a cookie too, which a browser sends
+   // with what a page of any host of this network asks of the admin host.
+   DefaultTestChain chain;
+   Fixture          f(chain);
+   auto             alice = chain.addAccount("alice");
+   REQUIRE(f.send("POST", "/admin_accounts", R"({"account":"alice","admin":true})").status ==
+           HttpStatus::ok);
+   auto             aliceToken = chain.login(alice, SystemService::Accounts::service);
+   const HttpHeader byCookie{"Cookie", "__Host-SESSION=" + aliceToken};
+   using Headers = std::vector<HttpHeader>;
+
+   // (The fault: the cookie honoured for a plain read that another host's
+   // page caused.) Known and not allowed: 403, as every refused cookie of
+   // an account is.
+   for (const Headers& from :
+        {Headers{{"Sec-Fetch-Site", "same-site"}, {"Origin", "https://x-ipfs.psibase.io"}},
+         Headers{{"Sec-Fetch-Site", "same-site"}},
+         Headers{{"Sec-Fetch-Site", "cross-site"}, {"Origin", "https://elsewhere.example"}},
+         Headers{{"Origin", "https://x-ipfs.psibase.io"}},
+         // a caller that says nothing of where it is from
+         Headers{}})
+   {
+      Headers headers{remote, byCookie};
+      headers.insert(headers.end(), from.begin(), from.end());
+      INFO(from.size() << " " << (from.empty() ? "" : from.front().value));
+      auto reply = f.send("GET", "/config", "", headers);
+      CHECK(reply.status == HttpStatus::forbidden);
+      CHECK(text(reply).find("\"listen\"") == std::string::npos);
+      // ... and on another host of the node, where the admin page's own
+      // origin is the one that counts
+      CHECK(f.send("GET", "/peers", "", headers, "x-peers.psibase.io").status ==
+            HttpStatus::forbidden);
+   }
+   // The admin page's own requests are served: on its host ...
+   CHECK(f.send("GET", "/config", "", {remote, byCookie, {"Sec-Fetch-Site", "same-origin"}})
+             .status == HttpStatus::ok);
+   CHECK(f.send("GET", "/config", "", {remote, byCookie, {"Origin", ownOrigin}}).status ==
+         HttpStatus::ok);
+   // ... and what it asks of another host of the node, which a browser
+   // sends with the page's origin
+   CHECK(f.send("GET", "/peers", "",
+                {remote, byCookie, {"Sec-Fetch-Site", "same-site"}, {"Origin", ownOrigin}},
+                "x-peers.psibase.io")
+             .status == HttpStatus::ok);
+}
+
+TEST_CASE("x-admin: where the chain's boot stands is the node's to say")
+{
+   // GET /boot: what a page that was loaded again, or that lost an answer
+   // while it booted a chain, goes by.
+   SECTION("a node with no chain")
+   {
+      Fixture f;
+      f.start(password);
+      auto boot = as<BootSaid>(f.send("GET", "/boot"));
+      CHECK(!boot.chain);
+      CHECK(!boot.finished);
+      CHECK(boot.left == 0);
+      // An admin's to ask
+      CHECK(f.send("GET", "/boot", "", {remote}).status == HttpStatus::unauthorized);
+      CHECK(f.send("POST", "/boot", "{}").status == HttpStatus::methodNotAllowed);
+   }
+   SECTION("a chain whose boot ran to its end")
+   {
+      DefaultTestChain chain;
+      Fixture          f(chain);
+      auto             boot = as<BootSaid>(f.send("GET", "/boot"));
+      // (The fault: a chain that is whole said to be part-way, or the other
+      // way round: the page then sends its operator to start again, or
+      // shows a chain that takes nothing as ready.)
+      CHECK(boot.chain);
+      CHECK(boot.finished);
+      CHECK(boot.left == 0);
+   }
+}
+
 // ------------------------------------------------------------ the node's vault
 
 TEST_CASE("node vault: the request and the reply are packed as the vault module packs them")
@@ -2283,6 +2677,8 @@ TEST_CASE("x-admin vault: a sign-in with the passkey unlocks the node's vault")
          std::vector<HttpHeader> headers{remote, cookie(session)};
          if (!origin.empty())
             headers.push_back({"Origin", origin});
+         else
+            headers.push_back(noBrowser);
          auto status = f.send("POST", path, "", headers).status;
          CHECK((status == HttpStatus::unauthorized || status == HttpStatus::forbidden));
       }
@@ -2393,6 +2789,8 @@ TEST_CASE("x-admin vault: a second passkey waits until a passkey that unlocks th
          std::vector<HttpHeader> headers{remote, cookie(aliceSession)};
          if (!origin.empty())
             headers.push_back({"Origin", origin});
+         else
+            headers.push_back(noBrowser);
          for (std::string path : {"/vault/approve", "/vault/remove-admin"})
          {
             auto status = f.send("POST", path, body, headers).status;
@@ -2547,7 +2945,9 @@ TEST_CASE("x-admin vault: a chain account appointed as admin reads the vault's s
    {
       INFO(by.name);
       {
-         auto view = f.vault({remote, by});
+         // (The account's cookie, as its bearer token does not, needs the
+         // request to be the admin page's own.)
+         auto view = f.vault({remote, by, {"Origin", ownOrigin}});
          CHECK(view.state() == "unlocked");
          CHECK(view.admin(f.passkey.id) == "sealed");
          CHECK(view.mine().first.empty());

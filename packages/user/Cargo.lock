@@ -2624,6 +2624,7 @@ dependencies = [
  "psibase_service",
  "psio",
  "r-ipfs",
+ "relay-testing",
  "serde",
  "serde_json",
  "site-app",
@@ -3140,6 +3141,7 @@ name = "mining"
 version = "0.29.0"
 dependencies = [
  "async-graphql",
+ "genesis",
  "mining-core",
  "mining-pkg",
  "mining-test-btcrelay",

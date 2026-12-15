@@ -41,6 +41,11 @@ mod service {
         /// gave it (empty: none). Shown; nothing is decided by them.
         precision: u8,
         token_name: String,
+        /// WHAT THE POT IS PAID FROM: the service's own balance of that
+        /// token now, decimal text in its smallest units. Windows are
+        /// paid from it until it is spent; whoever pays the service
+        /// fills it.
+        holds: String,
     }
 
     /// WHAT TO COMMIT TO NOW: the newest block the service has noted
@@ -150,6 +155,11 @@ mod service {
                 token_name: Tokens::call()
                     .getName(s.token)
                     .map_or(String::new(), |n| n.name),
+                holds: if s.token == 0 {
+                    "0".to_string()
+                } else {
+                    Tokens::call().getBalance(s.token, MINING).value.to_string()
+                },
             })
         }
 

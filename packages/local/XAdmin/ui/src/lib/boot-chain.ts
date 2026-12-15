@@ -4,7 +4,8 @@ import { PackageInfo } from "@/types";
 
 import { queryClient } from "@shared/lib/query-client";
 
-import { type BootPlan } from "./boot-run";
+import { type BootPlan, type BootSender } from "./boot-run";
+import { within } from "./boot-state";
 import { producerNameRefusal, refuseNodeServices } from "./chain-packages";
 import { chain } from "./chain-endpoints";
 import { exportKeyToPEM } from "./keys";
@@ -19,6 +20,14 @@ type BootChainParams = {
 };
 
 const words = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+// NOTHING BEFORE THE FIRST PUSH IS WAITED FOR WITHOUT A BOUND: a request the
+// node does not answer fails with what was waited for, and the screen then
+// has "Try again" (nothing has been sent to the chain).
+/** A request the node answers at once. */
+export const ANSWER = 30_000;
+/** The packages, sent to the page: megabytes, over what may be a slow connection. */
+const PACKAGES = 10 * 60_000;
 
 /**
  * Everything before the first push: the producer's name set on the node,
@@ -39,9 +48,13 @@ export const prepareBoot = async ({
     const taken = producerNameRefusal(packages, producerName);
     if (taken) throw new Error(`${taken} Nothing was sent to the chain.`);
     try {
-        await chain.extendConfig({
-            producer: producerName,
-        });
+        await within(
+            ANSWER,
+            "setting the producer's name",
+            chain.extendConfig({
+                producer: producerName,
+            }),
+        );
         queryClient.invalidateQueries({ queryKey: queryKeys.config });
     } catch (e) {
         throw new Error(`The producer's name could not be set on the node: ${words(e)}`);
@@ -49,8 +62,10 @@ export const prepareBoot = async ({
 
     let packageBuffers: Uint8Array[];
     try {
-        const fetchedPackages: ArrayBuffer[] = await chain.getPackages(
-            packages.map((pack) => pack.file),
+        const fetchedPackages: ArrayBuffer[] = await within(
+            PACKAGES,
+            "sending the packages to this page",
+            chain.getPackages(packages.map((pack) => pack.file)),
         );
         packageBuffers = fetchedPackages.map((buf) => new Uint8Array(buf));
     } catch (e) {
@@ -87,8 +102,9 @@ export const prepareBoot = async ({
     }
 };
 
-/** The two pushes of a boot (src/lib/boot-run.ts). */
-export const bootSender = {
+/** The two pushes of a boot, and the question that settles one whose answer does not come (src/lib/boot-run.ts). */
+export const bootSender: BootSender = {
     pushBoot: (bytes: Uint8Array) => chain.pushArrayBufferBoot(bytes.buffer),
     push: (bytes: Uint8Array) => chain.pushArrayBufferTransactionToBlock(bytes.buffer),
+    state: () => within(ANSWER, "where the boot stands", chain.bootState()),
 };

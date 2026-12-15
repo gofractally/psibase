@@ -23,7 +23,7 @@
 // The key and the secret are kept for this tab (sessionStorage, by ticket)
 // until the visitor has gone: a reload asks for the same invite again, and
 // makes no second one.
-import { $, TICKET, api, inviteErrorWords, notice, providerErrorWords, root, rootName } from "./common.js";
+import { $, api, hostLine, inviteErrorWords, notice, providerErrorWords, root, rootName, TICKET } from "./common.js";
 
 const query = new URLSearchParams(location.search);
 const ticket = query.get("ticket");
@@ -107,7 +107,7 @@ const ask = async () => {
 };
 
 const start = async () => {
-    $("host").textContent = `${location.hostname} · the sign-up service of ${rootName}`;
+    $("host").textContent = hostLine(rootName);
     $("again").addEventListener("click", () => void ask());
     if (!ticket || !TICKET.test(ticket)) return over("This page is reached from creating an account.", false);
     let info;

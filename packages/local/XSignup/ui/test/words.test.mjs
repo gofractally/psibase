@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { api, beginErrorWords, createsAccounts, failedWords, inviteErrorWords, noAccountsWords, providerErrorWords } from "../src/common.js";
+import { api, beginErrorWords, createsAccounts, failedWords, hostLine, inviteErrorWords, noAccountsWords, providerErrorWords } from "../src/common.js";
 // The library's reader of the same answers, which these pages cannot import: held to the same words below.
 import { failedAnswer } from "../../../../user/CommonApi/common/packages/common-lib/src/refusal.ts";
 
@@ -104,10 +104,19 @@ test("the page offers an account only where the host says it is inviting and has
         assert.equal(createsAccounts(not), false, JSON.stringify(not));
 });
 
-test("where no account is created the page says so in its heading, and names the host and the network", () => {
-    const words = noAccountsWords("x-signup.b.example", "b.example");
+test("where no account is created the page says so in its heading, and names the node's host as a person knows it", () => {
+    // The host is the node's (what the visitor typed, what the operator calls it), never this service's address on it.
+    const words = noAccountsWords("b.example", "The B Network");
     assert.equal(words.title, "This host does not create accounts");
-    assert.match(words.lede, /^New accounts on b\.example are made by invitation, and x-signup\.b\.example is not giving invitations\./);
+    assert.match(words.lede, /^New accounts on The B Network are made by invitation, and b\.example is not giving invitations\./);
+    // Where the page has no name for the network but the host's, the host is not said twice
+    assert.match(noAccountsWords("b.example", "b.example").lede, /^New accounts on b\.example are made by invitation, and this host is not giving invitations\./);
     // (The fault: the words of a host that does create them.)
     assert.doesNotMatch(`${words.title} ${words.lede}`, /Create an account/);
+});
+
+test("the line under the heading names the network's host, not this service's own address", () => {
+    // (The fault: "x-signup.<host>", which is plumbing, said to a visitor.)
+    assert.equal(hostLine("b.example"), "The sign-up service of b.example");
+    assert.doesNotMatch(hostLine("b.example"), /x-signup/);
 });

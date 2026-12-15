@@ -358,7 +358,7 @@ class Chain:
         self.state['pid'] = self.spawn_node(self.dir, argv, self.node_env())
         self.save()
         out = {'command': 'start', 'pid': self.state['pid'], 'socket': self.socket, 'argv': self.state['argv'],
-               'merge': self.state.get('merge') or 'default (16,2,100000000)'}
+               'merge': self.state.get('merge') or 'default (8,3,100000000)'}
         if new:
             t = time.time()
             self.psibase_cli(['boot', '-a', self.url(), '-p', 'prod', '--block-key', self.state['block_key'],

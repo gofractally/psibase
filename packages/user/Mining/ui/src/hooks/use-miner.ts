@@ -1,11 +1,12 @@
 // The page's state: who is signed in, what is being hashed, how fast, what
 // was found and what was paid. The miner hashes; the plugin does all that
 // touches the chain.
-import type { ClientPluginState } from "@psibase/common-lib";
+import { type ClientPluginState, dock } from "@psibase/common-lib";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { type MiningPlugin, type Work, collect, readWork, submit, why } from "@/lib/plugin";
+import { pauseWhileHidden } from "@/lib/shown";
 import type { GpuMiner } from "@/miner/gpu";
 import { expectedHashes, headerFor } from "@/miner/header";
 import { type Engine, Miner, graphicsAgrees } from "@/miner/miner";
@@ -176,7 +177,9 @@ export const useMiner = (plugin: MiningPlugin) => {
         if (phase !== "mining" && phase !== "paused") return;
         let busy = false;
         const timer = setInterval(() => {
-            if (busy) return;
+            // (Not shown and not told to keep going: nothing is asked of the chain; the next turn after the page
+            // is shown again reads it.)
+            if (busy || (!dock.visible() && !settings.current.keepGoing)) return;
             busy = true;
             void (async () => {
                 try {
@@ -188,7 +191,7 @@ export const useMiner = (plugin: MiningPlugin) => {
                     if (next.started && next.blockNum > 0 && !same) {
                         const job = give(next);
                         if (miner.current!.running) miner.current!.setJob(job);
-                        else if (wanted.current && (!document.hidden || settings.current.keepGoing)) run();
+                        else if (wanted.current && (dock.visible() || settings.current.keepGoing)) run();
                     }
                     // The oldest first: they are the first whose window closes.
                     const open = foundRef.current.filter((f) => f.state === "waiting").slice(-8);
@@ -218,22 +221,27 @@ export const useMiner = (plugin: MiningPlugin) => {
         return () => clearInterval(timer);
     }, [plugin, phase, give, update, run]);
 
-    // HIDDEN: the miner stops, unless the person chose to keep going; and starts again when the page is seen.
-    useEffect(() => {
-        const seen = () => {
-            if (!wanted.current) return;
-            if (document.hidden && !settings.current.keepGoing) {
-                miner.current!.stop();
-                counted.current = [];
-                setPhase("paused");
-            } else if (!miner.current!.running) {
-                run();
-                setPhase("mining");
-            }
-        };
-        document.addEventListener("visibilitychange", seen);
-        return () => document.removeEventListener("visibilitychange", seen);
-    }, [run]);
+    // NOT SHOWN TO THE PERSON (another tab, or another app in front of this one in the dock): the miner stops,
+    // unless the person chose to keep going; and starts again when the page is seen. The dock's word, not the
+    // document's (lib/shown.ts).
+    useEffect(
+        () =>
+            pauseWhileHidden(dock, {
+                wanted: () => wanted.current,
+                keepGoing: () => settings.current.keepGoing,
+                running: () => miner.current!.running,
+                pause: () => {
+                    miner.current!.stop();
+                    counted.current = [];
+                    setPhase("paused");
+                },
+                resume: () => {
+                    run();
+                    setPhase("mining");
+                },
+            }),
+        [run],
+    );
 
     // Another account, or nobody: everything stops, and what was found is the other account's.
     useEffect(() => {

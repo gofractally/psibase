@@ -36,6 +36,7 @@ pub mod action_context;
 pub mod block_compressor;
 pub mod block_context;
 pub mod block_store_stats;
+pub mod boot_watch;
 pub mod bucket_set;
 pub mod budget;
 pub mod clock;

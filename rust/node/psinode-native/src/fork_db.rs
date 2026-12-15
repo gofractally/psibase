@@ -1575,6 +1575,8 @@ pub struct ForkDb {
     /// irreversible), with that block's number, for the node to report.
     pub delta_sets_attested: Vec<(BlockNum, psibase::DeltaSetRef)>,
     pub blocks_produced: u64,
+    /// Node-local: the log lines of the chain's boot (`boot_watch`).
+    pub boot_watch: crate::boot_watch::BootWatch,
     // ---- end T23 ----
     /// C++ `executedUiEvents`: the events of the block `execute_block` ran
     /// last, for `execute_fork`, which makes the block the head.
@@ -1776,6 +1778,7 @@ impl ForkDb {
             delta_sets_known: Vec::new(),
             delta_sets_attested: Vec::new(),
             blocks_produced: 0,
+            boot_watch: Default::default(),
             executed_ui_events: None,
             stream_executed: false,
             executed_ui_stream: None,
@@ -2806,6 +2809,8 @@ impl ForkDb {
                 }
                 self.states.get_mut(id).expect("state").revision = executed.revision.clone();
                 self.blocks_executed += 1;
+                self.boot_watch
+                    .after_block(&self.system_context, executed.revision.as_ref());
                 if self
                     .untaken
                     .as_ref()
@@ -5161,6 +5166,8 @@ impl ForkDb {
             );
             self.blocks.insert(id, stored);
             self.blocks_produced += 1;
+            self.boot_watch
+                .after_block(&self.system_context, state.revision.as_ref());
             // Counted above, not told (gofractally/psibase#2401).
             log::debug!(target: "block", "{text}: Produced block");
             Ok(state)

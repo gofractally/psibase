@@ -239,6 +239,15 @@ namespace psibase
       return runOriginKey(run);
    }
 
+   auto adminSocketKey(std::int32_t fd) -> AdminSocketKeyType
+   {
+      return std::tuple{adminSocketTable, nativeTablePrimaryIndex, fd};
+   }
+   auto AdminSocketRow::key() const -> AdminSocketKeyType
+   {
+      return adminSocketKey(fd);
+   }
+
    auto deltaCommitKey(BlockNum through, AccountNumber producer) -> DeltaCommitKeyType
    {
       return std::tuple{deltaCommitTable, nativeTablePrimaryIndex, through, producer};

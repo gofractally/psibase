@@ -865,6 +865,17 @@ namespace psibase
                            (self.code.flags & ExecutionContext::isLocal) != 0, key, value);
             return false;
          }
+         else if (table == adminSocketTable)
+         {
+            // A request said to be an admin's: taken from x-admin's code
+            // only. A message: checked and dropped.
+            check((self.code.flags & ExecutionContext::isLocal) != 0 &&
+                      self.code.codeNum == AccountNumber{"x-admin"},
+                  "Only x-admin may say that a request is an admin's");
+            check(psio::validate_strict<AdminSocketRow>(psio::pssz{}, value).ok(),
+                  "AdminSocketRow has invalid format");
+            return false;
+         }
          else
             fail(Cause::argument, "Unrecognized key in nativeSession");
          return true;

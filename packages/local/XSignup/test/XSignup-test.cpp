@@ -7,6 +7,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <map>
 #include <memory>
+#include <psio/json_value.hpp>
 #include <psibase/DefaultTestChain.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psibase/testerApi.hpp>
@@ -2240,4 +2241,90 @@ TEST_CASE("x-signup: the operator is told what the inviting account holds and ho
    CHECK(!none.ready);
    CHECK(!none.balance.has_value());
    CHECK(!none.covers.has_value());
+}
+
+TEST_CASE("x-signup: the configuration says the callback address a provider is to be given")
+{
+   // What an operator registers at a sign-in provider (GitHub: "Authorization
+   // callback URL") is the address this service gives the provider when a
+   // sign-in starts. The admin page shows it, and asks this service for it.
+   Fixture f;
+   auto    said = [&](bool proxied)
+   {
+      auto client = f.t.http(XSignup::service);
+      if (proxied)
+         client.header("X-Forwarded-Proto", "https");
+      auto reply = client.get<HttpReply>("/config");
+      REQUIRE(reply.status == HttpStatus::ok);
+      return psio::from_ijson<psio::json_value>(textOf(reply));
+   };
+   // (The fault: the page left to build the address itself, with a scheme,
+   // a host or a port that is not the one this service sends.)
+   {
+      auto        config   = said(true);
+      const auto* callback = config.find("oauth_callback");
+      REQUIRE(callback != nullptr);
+      REQUIRE(callback->as_string() != nullptr);
+      CHECK(*callback->as_string() == "https://x-signup.psibase.io/oauth/callback");
+      // ... beside what was there before
+      CHECK(config.find("providers") != nullptr);
+      CHECK(config.find("inviter") != nullptr);
+   }
+   // It is said, not set: a configuration that carries one back is taken,
+   // and the address is still the service's own
+   {
+      auto reply = f.t.http(XSignup::service)
+                       .put<HttpReply>("/config",
+                                       RawJson{R"({"inviter":"signupsvc","oauth_callback":)"
+                                               R"("https://elsewhere.example/oauth/callback"})"});
+      CHECK(reply.status == HttpStatus::ok);
+      CHECK(*said(true).find("oauth_callback")->as_string() ==
+            "https://x-signup.psibase.io/oauth/callback");
+   }
+}
+
+TEST_CASE("x-signup: a configuration that is not one is refused with the name of what is wrong")
+{
+   Fixture f;
+   auto    put = [&](const std::string& json)
+   { return f.t.http(XSignup::service).put<HttpReply>("/config", RawJson{json}); };
+   struct Wrong
+   {
+      std::string json;
+      // What the refusal names
+      std::vector<std::string> says;
+   };
+   // (The fault: "That is not a sign-up configuration." and nothing more,
+   // to an operator who typed one name wrong.)
+   for (const auto& wrong :
+        {Wrong{R"({"inviter":"Not An Account!"})", {"`inviter`", "Not An Account!", "account"}},
+         Wrong{R"({"inviter":7})", {"`inviter`", "account"}},
+         Wrong{R"({"open":"yes"})", {"`open`", "true or false"}},
+         Wrong{R"({"dev_provider":1})", {"`dev_provider`", "true or false"}},
+         Wrong{R"({"gift":100})", {"`gift`", "amount as text"}},
+         Wrong{R"({"max_per_day":-1})", {"`max_per_day`", "whole number"}},
+         Wrong{R"({"max_per_day":"many"})", {"`max_per_day`", "whole number"}},
+         Wrong{R"({"providers":{"name":"github"}})", {"`providers`", "list"}},
+         Wrong{R"({"providers":[{"client_id":"x"}]})", {"`providers`", "`name`"}},
+         Wrong{R"({"providers":[{"name":"github","client_id":5}]})", {"`providers`", "`client_id`"}},
+         Wrong{R"([1,2])", {"`inviter`", "`providers`"}},
+         Wrong{R"(not json)", {"`inviter`", "`providers`"}}})
+   {
+      INFO(wrong.json);
+      auto reply = put(wrong.json);
+      CHECK(reply.status == HttpStatus::badRequest);
+      auto said = textOf(reply);
+      INFO(said);
+      for (const auto& part : wrong.says)
+         CHECK(said.find(part) != std::string::npos);
+   }
+   // What an operator sends is never said back whole (a configuration
+   // may carry what somebody took for a secret)
+   {
+      auto reply = put(R"({"open":"yes","providers":[{"name":"x","client_secret":"typed-by-mistake"}]})");
+      CHECK(reply.status == HttpStatus::badRequest);
+      CHECK(textOf(reply).find("typed-by-mistake") == std::string::npos);
+   }
+   // A name that is one is taken as before
+   CHECK(put(R"({"inviter":"signupsvc"})").status == HttpStatus::ok);
 }

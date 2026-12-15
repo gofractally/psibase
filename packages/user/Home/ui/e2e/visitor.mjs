@@ -358,7 +358,7 @@ await step(p, `THE SIGN-UP SERVICE CANNOT BE ASKED (its answer is cut, in a tab 
         await tab.waitForFunction(() => document.getElementById("start-new")?.dataset.state === "unasked", null, { timeout: T });
         const words = (await tab.locator("#start-said").innerText()).trim();
         check(await block.isVisible(), "the page does not show its words");
-        check(/could not be asked/.test(words) && !/invitation/.test(words), `with no answer the page says: "${words}"`);
+        check(/could not be asked/.test(words) && !/invitation/.test(words) && !/x-signup/.test(words), `with no answer the page says: "${words}"`);
         check((await tab.locator("#start-providers button").count()) === 0, "with no answer the page offers a way to create an account");
         const again = tab.locator("#start-again button");
         check((await again.count()) === 1 && (await again.innerText()).trim() === "Try again", `the page's press to ask again: ${await again.allInnerTexts()}`);
@@ -380,8 +380,10 @@ if (!signUp.creates) {
             (e) => e,
         );
         check(stopped?.signUpClosed === true, `the round did not end at the page's sentence: ${stopped?.message}`);
-        const host = `x-signup.${root.split(":")[0]}`;
-        check(stopped.words === `New accounts on ${root.split(":")[0]} are made by invitation, and ${host} is not giving invitations. If you have an account, log in. If you do not, ask someone who has one to invite you.`, `the sign-in page says: "${stopped.words}"`);
+        // (This node's own host, said once: no service's address on it, "x-signup.…", is on a person's screen.)
+        const host = root.split(":")[0];
+        check(stopped.words === `New accounts on ${host} are made by invitation, and this host is not giving invitations. If you have an account, log in. If you do not, ask someone who has one to invite you.`, `the sign-in page says: "${stopped.words}"`);
+        check(!/x-signup/.test(stopped.words), `the sentence names a service's address: "${stopped.words}"`);
         check(new URL(page.url()).host === `supervisor.${root}`, `the tab is at ${page.url().slice(0, 100)}`);
         check((await page.locator("#start-providers button").count()) === 0 && (await page.locator("#start-again button").count()) === 0, "the page offers a press under its sentence");
         check(await page.locator("#view-welcome:not([hidden]) #start-name").isVisible(), "the page has no Log in form");
