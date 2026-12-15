@@ -6,7 +6,7 @@ use bindings::*;
 
 use exports::psibase::x_admin::boot::{Guest as Boot, *};
 use exports::psibase::x_admin::packages::Guest as Packages;
-use exports::psibase::x_admin::transactions::{Guest as Transactions, Head};
+use exports::psibase::x_admin::transactions::{AccountKey, Guest as Transactions, Head};
 use exports::psibase::x_admin::util::Guest as Util;
 
 use psibase::*;
@@ -146,6 +146,18 @@ fn public_key(pem: String) -> Result<AnyPublicKey, String> {
     parse_public_key_pem(Some(pem))?.ok_or_else(|| "no key".to_string())
 }
 
+/// A key as auth-sig keeps it. Refused unless its bytes are a key of a
+/// kind the chain verifies (the verifier is the default one of its type).
+fn key_spec(key: AccountKey, which: &str) -> Result<services::auth_sig::KeySpec, String> {
+    AnyPublicKey::from_spki(key.key.clone())
+        .map_err(|e| format!("the {which} key is not one this network takes: {e}"))?;
+    Ok(services::auth_sig::KeySpec {
+        key: services::auth_sig::SubjectPublicKeyInfo(key.key),
+        seq: key.seq,
+        verifier: None,
+    })
+}
+
 /// A sequenced transaction of `sender` (the sender of its first action)
 /// with one claim, the sender's key.
 fn sequenced(
@@ -233,6 +245,31 @@ impl Transactions for XAdminPlugin {
             amount,
             &memo,
         )?];
+        Ok(sequenced(
+            producer,
+            &public_key(producer_key)?,
+            actions,
+            &at,
+        ))
+    }
+
+    fn hand_over(
+        producer: String,
+        producer_key: String,
+        owner: AccountKey,
+        active: AccountKey,
+        at: Head,
+    ) -> Result<Vec<u8>, String> {
+        let producer = account(&producer)?;
+        let actions = vec![
+            services::auth_sig::Wrapper::pack_from(producer)
+                .setKeys(key_spec(owner, "owner")?, key_spec(active, "active")?),
+            set_auth_service_action(producer, services::auth_sig::SERVICE),
+            // The account that holds the node's key for the producer's
+            // account owns nothing that is read once the producer's
+            // account is on auth-sig: it is left able to do nothing.
+            set_auth_service_action(FOUNDER_KEY_ACCOUNT, services::auth_none::SERVICE),
+        ];
         Ok(sequenced(
             producer,
             &public_key(producer_key)?,
