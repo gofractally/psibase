@@ -721,9 +721,15 @@ TEST_CASE("usage meter: a run origin names an account, under its own key, or is 
                      Catch::Matchers::ContainsSubstring("does not name an account"));
    // The largest untagged payload is noncanonical. All tagged hashes
    // have a valid numeric spelling, including the all-ones value.
+   AccountNumber tagged{~std::uint64_t{0}};
+   REQUIRE(tagged.isHashed());
+   CHECK(isValid(UsageIdentity::account(tagged)));
+   CHECK(isValid(UsageIdentity::host(tagged)));
    AccountNumber notAName;
    notAName.value = (std::uint64_t{1} << 63) - 1;
-   REQUIRE(AccountNumber{notAName.str()}.value != notAName.value);
+   REQUIRE(!notAName.isHashed());
+   REQUIRE(notAName.str().starts_with('#'));
+   REQUIRE(AccountNumber{notAName.str()}.value == notAName.value);
    CHECK_THROWS_WITH(f.write(RunOriginRow{7, notAName}, xRun),
                      Catch::Matchers::ContainsSubstring("does not name an account"));
    // Under another run's key

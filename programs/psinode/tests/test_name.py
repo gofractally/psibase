@@ -28,6 +28,18 @@ class TestName(unittest.TestCase):
             with self.assertRaises(name.InvalidName):
                 name.account_to_number(invalid)
 
+        for number, text in [
+            (1, "#0000000000000000+1"),
+            (256, "#0000000000000100"),
+            (0x09178f0000000107, "#09178f0000000100+7"),
+            ((1 << 63) - 1, "#7fffffffffffff00+255"),
+        ]:
+            self.assertEqual(name.number_to_account(number), text)
+            self.assertEqual(name.account_to_number(text), number)
+        for spelled in ("#09178f0000000000", "#09178f0000000000+7"):
+            with self.assertRaises(name.InvalidName):
+                name.account_to_number(spelled)
+
     def test_method(self):
         self.assertEqual(psio.method_to_number(""), 0)
         self.assertEqual(psio.number_to_method(0), "")

@@ -236,7 +236,7 @@ TEST_CASE("AccountNumber: text that is not exactly an account's name is rejected
             R"("a--b")",         // doubled separator
             R"("abcdefghijklmnopqrstuvwxy")",  // 25 characters
             R"("#8000000000000001")", // subaccount bits in the base
-            R"("#7000000000000000")", // missing hash tag
+            R"("#09178f0000000000")", // the hex of an ID that has a spelling
             R"("al ice")",       // outside the alphabet
             R"("al_ice")",
             R"("alice+0")",      // subaccount 0 is the account itself

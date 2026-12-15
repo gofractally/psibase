@@ -381,7 +381,7 @@ TEST_CASE("block parts: a block in memory is sent with the consensus data it has
    // The next block commits b1 and carries the proof of it
    std::vector<ProducerConfirm> commits;
    for (std::string_view name : {"b", "c", "d"})
-      commits.push_back(ProducerConfirm{AccountNumber{name}});
+      commits.push_back(ProducerConfirm{scriptProducer(name)});
    auto b2 = makeBlock(b1, "b", 5, BlockConfirm{b1.info().header.blockNum, commits, std::nullopt});
    auto sent = b2.block.block->unpack();
    REQUIRE(sent.auxConsensusData.has_value());

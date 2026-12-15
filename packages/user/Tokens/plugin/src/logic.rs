@@ -758,6 +758,31 @@ pub fn holder_query(token: u32, account_name: &str) -> Result<String> {
     ))
 }
 
+/// The name an account was registered with: asked before a send to an
+/// account whose number is a hash of its name.
+pub fn registered_name_query(account: AccountNumber) -> String {
+    format!("query {{ registeredName(account: \"{account}\") }}")
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RegisteredNameData {
+    registered_name: Option<String>,
+}
+
+pub fn registered_name_from_json(json: &str) -> Result<Option<String>> {
+    Ok(data::<RegisteredNameData>(json)?.registered_name)
+}
+
+/// Whether `typed` names the account a send to it would reach. A number
+/// that spells its name is that name's alone. A hashed number is the
+/// account of whoever registered it first, under the name it was
+/// registered with: another name with the same hash, the number written
+/// in hex, and a name nobody registered yet are not that account.
+pub fn names_recipient(typed: &str, account: AccountNumber, registered: Option<&str>) -> bool {
+    !account.is_hashed() || registered == Some(typed)
+}
+
 #[derive(Deserialize)]
 struct HolderData {
     holder: u8,

@@ -779,7 +779,11 @@ fn check_unique_registration(chain: &mut Chain, name: &str, spelling: &[u8]) {
     for mode in [KeepExisting, MatchExisting] {
         assert_eq!(register(chain, mode).unwrap(), psio::to_pssz(&false));
     }
-    refused_by("accounts", register(chain, RequireNew), "account already exists");
+    refused_by(
+        "accounts",
+        register(chain, RequireNew),
+        "account already exists",
+    );
     change(chain, &primary, None);
     change(chain, spelling, None);
 }
@@ -867,6 +871,20 @@ fn a_hash_is_not_a_registration_and_a_child_inherits_the_spelling() {
         |_| {},
     );
     let (name, id, child) = register_and_check_name(&mut chain);
+    // The spelling index must go from a hashed primary and its child
+    // to a numerically smaller ID. Neither neighboring prefix belongs.
+    let later = "abcdezzz";
+    assert!(name < later && id > account(later));
+    for other in ["abcddzzz", later, "abcdface"] {
+        new_account(
+            &mut chain,
+            "alice",
+            other,
+            "auth-any",
+            NewAccountMode::RequireNew,
+        )
+        .unwrap();
+    }
     acc(
         &mut chain,
         "accounts",
@@ -939,7 +957,16 @@ fn a_hash_is_not_a_registration_and_a_child_inherits_the_spelling() {
         second["accountsByPre"]["edges"][0]["node"]["accountNum"],
         child
     );
-    assert_eq!(second["accountsByPre"]["pageInfo"]["hasNextPage"], false);
+    assert_eq!(second["accountsByPre"]["pageInfo"]["hasNextPage"], true);
+    let cursor = &second["accountsByPre"]["pageInfo"]["endCursor"];
+    let third = query(&format!(
+        r#"{{accountsByPre(prefix:"abcde",first:1,after:{cursor}){{edges{{node{{accountNum}}}} pageInfo{{hasNextPage}}}}}}"#
+    ));
+    assert_eq!(
+        third["accountsByPre"]["edges"][0]["node"]["accountNum"],
+        later
+    );
+    assert_eq!(third["accountsByPre"]["pageInfo"]["hasNextPage"], false);
 }
 
 #[test]
@@ -993,9 +1020,15 @@ fn accounts_its_rows_checks_and_texts() {
     key.extend_from_slice(&account("db").value.to_be_bytes());
     assert_eq!(
         bc.db.kv_get_raw(DbId::Service, &key).unwrap().as_deref(),
-        Some(&psio::to_pssz(&(
-            account("db"), account("auth-delg"), 0u64, 0u32, psibase::pack_account_name("db")
-        ))[..])
+        Some(
+            &psio::to_pssz(&(
+                account("db"),
+                account("auth-delg"),
+                0u64,
+                0u32,
+                psibase::pack_account_name("db")
+            ))[..]
+        )
     );
     drop(bc);
 

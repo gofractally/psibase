@@ -1754,11 +1754,12 @@ impl VaultClient {
     }
 }
 
-/// Whether a number is an account's: not 0, and the number of the name it reads as.
+/// Whether an app ID could be an account. Every wire ID has diagnostic
+/// text, including arithmetic codes with no name and an empty primary
+/// with a subaccount. Only a tagged hash may lack a primary spelling.
 fn is_account(number: u64) -> bool {
-    number != 0
-        && psibase::AccountNumber::from_exact(&psibase::AccountNumber::new(number).to_string())
-            .is_ok_and(|named| named.value == number)
+    let primary = psibase::AccountNumber::new(number).base();
+    primary.is_hashed() || psibase::is_account_name(&primary.to_string())
 }
 
 #[cfg(test)]
@@ -1766,6 +1767,22 @@ mod tests {
     use psibase_vault::{method, Request, Vault};
     use ring::{aead, pbkdf2, rand::SecureRandom};
     use std::num::NonZeroU32;
+
+    #[test]
+    fn an_app_id_must_have_a_named_or_hashed_primary() {
+        let hashed = psibase::account!("0ff1ciai+255");
+        assert!(hashed.is_hashed());
+        assert!(super::is_account(hashed.value));
+        assert!(super::is_account(psibase::account!("alice+255").value));
+        for raw in [0u64, 1, 255, 256, 0x0917_8f00_0000_0107, (1 << 63) - 1] {
+            let text = psibase::AccountNumber::new(raw).to_string();
+            assert_eq!(
+                psibase::AccountNumber::from_exact(&text).unwrap().value,
+                raw
+            );
+            assert!(!super::is_account(raw), "{text}");
+        }
+    }
 
     /// A key file as clpsi wrote it before the vault was a module of its
     /// own (ring: PBKDF2-HMAC-SHA256, AES-256-GCM, the name authenticated)

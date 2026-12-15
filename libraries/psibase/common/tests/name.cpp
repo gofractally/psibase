@@ -44,6 +44,31 @@ TEST_CASE("account text is canonical")
       CHECK_FALSE(isAccountNumberText(name));
       CHECK(AccountNumber(name).value == 0);
    }
+   // An arithmetic code that is no spelling's has the hex form: an ID off
+   // the wire is never shown as nothing and parses back. The hex form of an
+   // ID that has a spelling is refused, so every ID has one text.
+   struct Malformed
+   {
+      std::uint64_t id;
+      const char*   text;
+   };
+   for (auto [id, text] : {Malformed{1, "#0000000000000000+1"},
+                           Malformed{256, "#0000000000000100"},
+                           Malformed{0x09178f0000000107ull, "#09178f0000000100+7"},
+                           Malformed{(std::uint64_t{1} << 63) - 1, "#7fffffffffffff00+255"}})
+   {
+      INFO(text);
+      CHECK(AccountNumber{id}.str() == text);
+      CHECK(isAccountNumberText(text));
+      CHECK(AccountNumber(text).value == id);
+   }
+   static_assert(AccountNumber("#09178f0000000100+7").value == 0x09178f0000000107ull);
+   for (auto text : {"#09178f0000000000", "#09178f0000000000+7", "#0300000000000000"})
+   {
+      INFO(text);
+      CHECK_FALSE(isAccountNumberText(text));
+      CHECK(AccountNumber(text).value == 0);
+   }
    CHECK_FALSE(isAccountNumberText(std::string_view("alice\0", 6)));
    CHECK_FALSE(isAccountName("alice+1"));
    CHECK_FALSE(isAccountName("#8000000000000000"));
@@ -91,9 +116,10 @@ TEST_CASE("account arithmetic codes match the pinned model")
       CHECK(AccountNumber{id}.str() == name);
       CHECK_FALSE(AccountNumber{id}.isHashed());
    }
-   // Unused arithmetic bits must be zero. Subaccount-only IDs are invalid.
-   CHECK(AccountNumber{"alice"_a.value | 0x100}.str().empty());
-   CHECK(AccountNumber{255}.str().empty());
+   // Unused arithmetic bits must be zero: such an ID has no spelling, and
+   // neither has a subaccount of the null account. Both are written in hex.
+   CHECK(AccountNumber{"alice"_a.value | 0x100}.str() == "#09178f0000000100");
+   CHECK(AccountNumber{255}.str() == "#0000000000000000+255");
 }
 
 TEST_CASE("account hash fallback round trips as tagged hex")

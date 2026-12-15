@@ -69,8 +69,32 @@ fn numbers_must_be_canonical() {
         assert_eq!(account_number_from_str(s), 0, "{s}");
         assert_eq!(pack_account_name(s), 0, "{s}");
     }
-    for n in [1, 255, 256, 0x0917_8f00_0000_0100, (1 << 63) - 1] {
-        assert!(account_number_to_string(n).is_empty(), "{n}");
+}
+
+// An arithmetic payload that is no spelling's code has the hex form, so an
+// ID read off the wire is never shown as nothing and always parses back.
+// The hex form of an ID that has a spelling is refused: one text per ID.
+#[test]
+fn malformed_numbers_have_text() {
+    for (n, text) in [
+        (1, "#0000000000000000+1"),
+        (255, "#0000000000000000+255"),
+        (256, "#0000000000000100"),
+        (0x0917_8f00_0000_0100, "#09178f0000000100"),
+        (0x0917_8f00_0000_0107, "#09178f0000000100+7"),
+        ((1 << 63) - 1, "#7fffffffffffff00+255"),
+    ] {
+        assert_eq!(account_number_to_string(n), text);
+        assert_eq!(account_number_from_str(text), n, "{text}");
+    }
+    const MALFORMED: u64 = account_number_from_str("#09178f0000000100+7");
+    assert_eq!(MALFORMED, 0x0917_8f00_0000_0107);
+    for s in [
+        "#09178f0000000000",
+        "#09178f0000000000+7",
+        "#0300000000000000",
+    ] {
+        assert_eq!(account_number_from_str(s), 0, "{s}");
     }
 }
 
@@ -142,8 +166,7 @@ fn generated_names_and_arbitrary_wire_values() {
 
         let raw = next();
         let decoded = account_number_to_string(raw);
-        if !decoded.is_empty() {
-            assert_eq!(account_number_from_str(&decoded), raw);
-        }
+        assert_eq!(decoded.is_empty(), raw == 0);
+        assert_eq!(account_number_from_str(&decoded), raw);
     }
 }

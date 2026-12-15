@@ -128,14 +128,21 @@ pub(crate) const fn encode(text: &[u8], len: usize) -> Option<u64> {
 
 /// Only the canonical encoding of a valid spelling has a text form.
 /// Keep the output and input bounded even for arbitrary wire values.
-pub(crate) fn decode(payload: u64) -> Option<String> {
+/// The spelling is the first `len` bytes of the returned array.
+pub(crate) const fn decode_bytes(
+    payload: u64,
+) -> Option<(
+    [u8; crate::account_number::MAX_ACCOUNT_NAME_LENGTH as usize],
+    usize,
+)> {
     let mut bits = payload << (64 - BITS);
     let mut value = bits >> 32;
     bits <<= 32;
     let mut interval = Interval::FULL;
     let mut row = 0;
     let mut bytes = [0; crate::account_number::MAX_ACCOUNT_NAME_LENGTH as usize];
-    for pos in 0..=bytes.len() {
+    let mut pos = 0;
+    while pos <= bytes.len() {
         let width = interval.high - interval.low + 1;
         let scaled = ((value - interval.low + 1) * total(row) - 1) / width;
         let mut symbol = 0;
@@ -145,14 +152,18 @@ pub(crate) fn decode(payload: u64) -> Option<String> {
             symbol += 1;
         }
         if symbol == 0 {
-            let name = std::str::from_utf8(&bytes[..pos]).ok()?;
-            if crate::account_number::is_account_name(name) && encode(&bytes, pos) == Some(payload)
-            {
-                return Some(name.to_owned());
+            if !crate::account_number::valid_base(&bytes, pos) {
+                return None;
             }
+            return match encode(&bytes, pos) {
+                Some(code) if code == payload => Some((bytes, pos)),
+                _ => None,
+            };
+        }
+        if pos == bytes.len() {
             return None;
         }
-        *bytes.get_mut(pos)? = SYMBOLS[symbol];
+        bytes[pos] = SYMBOLS[symbol];
         interval = interval.narrow(row, symbol, start);
         row = symbol * ROW_SIZE;
         while interval.common_bit() || interval.middle_half() {
@@ -161,8 +172,14 @@ pub(crate) fn decode(payload: u64) -> Option<String> {
             value = (((value - offset) << 1) | (bits >> 63)) & MASK;
             bits <<= 1;
         }
+        pos += 1;
     }
     None
+}
+
+pub(crate) fn decode(payload: u64) -> Option<String> {
+    let (bytes, len) = decode_bytes(payload)?;
+    Some(std::str::from_utf8(&bytes[..len]).ok()?.to_owned())
 }
 
 #[cfg(test)]

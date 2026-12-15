@@ -207,7 +207,7 @@ namespace
 
    // The captures predate the account codec change. The bytes covered by
    // their signatures cannot be regenerated. Match their exact numbers
-   // (68523387ad), even when several now have the same empty debug text.
+   // (68523387ad), regardless of their current diagnostic spelling.
    // Constructed vectors continue to use the current codec.
    constexpr std::pair<std::string_view, AccountNumber> capturedAccounts[] = {
        {"a", AccountNumber{0x04981ee2fdb95b00ULL}},

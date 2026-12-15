@@ -24,6 +24,8 @@ The arithmetic encoder uses an inclusive 32-bit interval. It emits the final dec
 
 Without a database, the diagnostic form of a hashed ID is `#` and 16 lowercase hex digits of the primary ID, followed by the optional suffix. For example, `abcdefghijk+7` prints as `#a1be8b7143eea400+7`. This form round trips through the numeric parser. It is never a spelling for registration.
 
+A direct ID whose payload is no spelling's code has the same form: `#09178f0000000100` is `alice` with a nonzero padding bit, and `#0000000000000000+5` is subaccount 5 of the null account. So every ID but 0 has text, and that text parses back to it. The parser refuses the hex form of a direct ID that has a spelling, and `#0000000000000000` without a suffix: an ID has one context-free text form.
+
 ## Registration and lookup
 
 The Accounts service stores the full primary spelling in every account row. The 128-bit field packs 24 base-38 digits from left to right. Characters in `-0123456789abcdefghijklmnopqrstuvwxyz` map to 1 through 37. Unused trailing digits are zero. Subaccounts use their parent's spelling and their own low byte.
@@ -37,6 +39,10 @@ The reserved-name generator also checks the ID of each distinct spelling before 
 Numeric order has no alphabetical meaning. Service table 3, index 0, contains an empty value for each registered name. Each big-endian 16-bit word packs three base-38 digits, with only the final word padded. A subaccount adds a final word from 1 through 255. That sorts the children in numeric order immediately after their primary. A continuation word of a longer base is always at least 1,444. Prefix queries use a half-open interval of packed keys, including for prefixes that end inside a word.
 
 The Accounts GraphQL query `accountsByPre` returns at most 100 accounts per page. `getAccount` and `getAccounts` return registered spellings. `accountNames` accepts up to 64 IDs in text form and returns the corresponding registered names or nulls in input order. Typed browser decoding batches unknown hashes and checks the returned spelling against the requested ID. Arbitrary text such as a memo is left alone.
+
+Use the spelling index for prefix search and alphabetical pagination. An account ID range can skip matching names, including hashed names. Keep the cursor from the same index across pages. Sorting each page by display name cannot restore alphabetical order across the whole result.
+
+Consensus orders producers by unsigned account ID. With this model the IDs of `a`, `b`, `c` and `d` sort as `a`, `d`, `c`, `b`. The BFT leader for term 1 in that set is `d`. All nodes must agree on numeric order when selecting leaders and checking confirmations.
 
 ## Changing the model
 

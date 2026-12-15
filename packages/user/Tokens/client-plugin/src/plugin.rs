@@ -2853,6 +2853,17 @@ impl ApiHandler for Tokens {
         let me = signed_in()?;
         let (recipient, memo) = (logic::account(&to)?, memo(&memo_text)?);
         let to = to.trim();
+        // A hashed number is not its name: the chain is asked whose it is
+        // before anything is signed, so that what is sent goes to the
+        // account that was typed and the receipt names who was paid.
+        if recipient.is_hashed() {
+            let registered = logic::registered_name_from_json(
+                &host::query(logic::registered_name_query(recipient)).await?,
+            )?;
+            if !logic::names_recipient(to, recipient, registered.as_deref()) {
+                return Err(Error::new(format!("No account is registered as @{to}.")));
+            }
+        }
         let info = known_token(token).await?;
         let units = units_of(&amount, info.precision)?;
         let action = Service::pack().transfer(
