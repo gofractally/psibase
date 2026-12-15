@@ -8,7 +8,7 @@
 // stops), and it keeps that on the device.
 import { CornerUpLeft, EyeOff, Flag, Heart, Lock, Pencil, Pin, Shield, Trash2 } from "lucide-react";
 import { type ComponentProps, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { Account } from "@/components/account";
 import { Card, CategoryTag, Hint, Page, Pill } from "@/components/bits";
@@ -16,10 +16,12 @@ import { MentionPicker, mentionsIn, sizeLine, useDraft } from "@/components/comp
 import { JoinButton } from "@/components/join";
 import { Markdown } from "@/components/markdown";
 import { Avatar, Who } from "@/components/people";
+import { Answered, PostNumber, RepliesCount, RepliesList, ReplyMark } from "@/components/replies";
 import { type Here, useHere } from "@/hooks/use-community";
 import { first, seekNear, useConnection } from "@/hooks/use-connection";
 import { useCommand, useForum, useRead, useVersion } from "@/hooks/use-forum";
 import { ROLE_NAME, ago, count, day } from "@/lib/format";
+import { answers, repliesIn } from "@/lib/replies";
 import type { Post, Topic } from "@/plugin";
 import { cn } from "@shared/lib/utils";
 import { Button } from "@shared/shadcn/ui/button";
@@ -94,6 +96,8 @@ const PostItem = ({
     topic,
     here,
     parent,
+    replies,
+    more,
     register,
     onReply,
 }: {
@@ -102,6 +106,10 @@ const PostItem = ({
     here: Here;
     /** The post this one answers, when it is among those shown. */
     parent?: Post;
+    /** The posts shown that answer this one, in order. */
+    replies: Post[];
+    /** Later posts of the topic are not loaded: some of them may answer this one too. */
+    more: boolean;
     register: (el: HTMLElement | null) => (() => void) | void;
     onReply: (post: Post) => void;
 }) => {
@@ -110,13 +118,30 @@ const PostItem = ({
     const acting = useCommand();
     const [editing, setEditing] = useState<string | null>(null);
     const [deleting, setDeleting] = useState(false);
+    const [showParent, setShowParent] = useState(false);
+    const [showReplies, setShowReplies] = useState(false);
+    const navigate = useNavigate();
     const community = here.community.id;
     const on = { community, topic: topic.id, post: post.number };
     const mine = !!user && post.author.account === user;
     const staffRole = here.view.staff.find((m) => m.no === post.author.no)?.role;
     const mentions = useMemo(() => post.mentions.map((m) => m.account), [post.mentions]);
     const gone = post.deleted || post.unreadable || (post.hidden && !post.text);
-    const base = `${here.base}/t/${topic.id}`;
+    // THE POST THIS ONE ANSWERS: marked on every reply, and shown here on a press. Where it is not among the posts
+    // shown (it is on an earlier page), it is read when asked for: the page of the topic it is in.
+    const to = answers(post);
+    const total = topic.replies + 1;
+    const sought = useRead(
+        showParent && to !== undefined && !parent
+            ? async () => {
+                  const found = await seekNear<Post>(to, total, (each) => each.number, 1)((page) => plugin.call("posts", { community, topic: topic.id, page }));
+                  return found.page.edges.map((edge) => edge.node).find((each) => each.number === to) ?? null;
+              }
+            : null,
+        `answered:${community}:${topic.id}:${to}:${user}`,
+    );
+    const answered = parent ?? sought.value ?? undefined;
+    const numberOf = (n: number) => <PostNumber base={here.base} topic={topic.id} number={n} go={(path) => navigate(path)} />;
 
     const save = async () => {
         if (editing === null) return;
@@ -176,25 +201,23 @@ const PostItem = ({
                             {ROLE_NAME[staffRole]}
                         </Pill>
                     )}
-                    {post.reply_to > 0 && post.reply_to !== post.number - 1 && (
-                        <Link to={`${base}/${post.reply_to}`}>
-                            <Pill>
-                                <CornerUpLeft />
-                                {parent ? <Account name={parent.author.account} className="text-[1em]" /> : `post ${post.reply_to}`}
-                            </Pill>
-                        </Link>
-                    )}
+                    {to !== undefined && <ReplyMark to={to} author={answered?.author.account} open={showParent} onToggle={() => setShowParent((was) => !was)} />}
                     <span className="text-muted-foreground ml-auto whitespace-nowrap text-[12.5px]">
                         {post.edited > 0 && (
                             <span title={`Edited ${day(post.edited)}`}>
                                 <Pencil className="mr-1 inline size-3.5 align-[-2px]" aria-label="Edited" />
                             </span>
                         )}
-                        <Link to={`${base}/${post.number}`} title={day(post.time)}>
-                            {ago(post.time)}
-                        </Link>
+                        <span title={day(post.time)}>{ago(post.time)}</span>
+                        <span aria-hidden> · </span>
+                        {numberOf(post.number)}
                     </span>
                 </div>
+                {showParent && to !== undefined && (
+                    <Answered post={answered} loading={sought.loading} error={sought.error} number={numberOf(to)}>
+                        {answered && <Markdown text={answered.text} mentions={answered.mentions.map((m) => m.account)} />}
+                    </Answered>
+                )}
                 {body}
                 {!gone && editing === null && (
                     <div className="text-muted-foreground mt-1.5 flex flex-wrap items-center gap-0.5">
@@ -209,6 +232,7 @@ const PostItem = ({
                             <Heart />
                         </Act>
                         {post.likes > 0 && <LikedBy community={community} topic={topic.id} post={post} />}
+                        <RepliesCount n={replies.length} more={more} open={showReplies} onToggle={() => setShowReplies((was) => !was)} />
                         {here.canPost && !topic.closed && (
                             <Act onClick={() => onReply(post)}>
                                 <CornerUpLeft />
@@ -273,6 +297,7 @@ const PostItem = ({
                         {(liking.pending || acting.pending) && <span className="px-1 text-xs">Sent, waiting for a block…</span>}
                     </div>
                 )}
+                {showReplies && replies.length > 0 && <RepliesList replies={replies} number={(reply) => numberOf(reply.number)} />}
             </div>
         </article>
     );
@@ -580,6 +605,12 @@ const TopicBody = ({ topic, asked }: { topic: Topic; asked: number }) => {
     const [replyTo, setReplyTo] = useState<Post | null>(null);
     const area = useRef<HTMLTextAreaElement | null>(null);
     const byNumber = useMemo(() => new Map(posts.nodes.map((post) => [post.number, post])), [posts.nodes]);
+    const answering = useMemo(() => repliesIn(posts.nodes), [posts.nodes]);
+    const none = useMemo<Post[]>(() => [], []);
+    const repliesTo = useMemo(
+        () => new Map([...answering].map(([to, numbers]) => [to, numbers.map((n) => byNumber.get(n)).filter((post): post is Post => !!post)])),
+        [answering, byNumber],
+    );
 
     return (
         <Page>
@@ -602,6 +633,8 @@ const TopicBody = ({ topic, asked }: { topic: Topic; asked: number }) => {
                             topic={topic}
                             here={here}
                             parent={byNumber.get(post.reply_to)}
+                            replies={repliesTo.get(post.number) ?? none}
+                            more={posts.hasMore}
                             register={register}
                             onReply={(to) => {
                                 setReplyTo(to);
