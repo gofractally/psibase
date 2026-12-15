@@ -18,8 +18,11 @@ use bindings::transact::plugin::api as Transact;
 
 // Exported interfaces
 use bindings::exports::auth_sig::plugin::{
-    actions::Guest as Actions, api::Guest as Api, keyvault::Guest as KeyVault,
-    partner::Guest as Partner, queries::Guest as Queries,
+    actions::Guest as Actions,
+    api::Guest as Api,
+    keyvault::Guest as KeyVault,
+    partner::Guest as Partner,
+    queries::{AccountStatus, Guest as Queries, KeyInfo, PendingChange, RecoveryRequest},
 };
 use bindings::exports::transact_hook_user_auth::{Guest as HookUserAuth, *};
 
@@ -45,10 +48,10 @@ psibase::define_trust! {
         ",
     }
     functions {
-        None => [generate_unmanaged_keypair, pub_from_priv, to_der, sign_explicit, can_authorize, get_pubkey, get_accounts_with_key],
+        None => [generate_unmanaged_keypair, pub_from_priv, to_der, sign_explicit, can_authorize, get_pubkey, get_accounts_with_key, get_status],
         Low => [import_key],
         Medium => [create_account],
-        High => [set_key, sign, confirm, reject, end_pause, unfreeze, reject_recovery],
+        High => [set_key, sign, confirm, reject, end_pause, unfreeze, reject_recovery, get_partner_accounts, get_partner_requests],
     }
 }
 
@@ -334,6 +337,165 @@ impl Queries for AuthSig {
     fn get_accounts_with_key(public_key: Pem) -> Result<Vec<String>, HostTypes::Error> {
         assert_authorized(FunctionName::get_accounts_with_key)?;
         helpers::get_accounts_with_key(&public_key)
+    }
+
+    fn get_status(account: String) -> Result<Option<AccountStatus>, HostTypes::Error> {
+        assert_authorized(FunctionName::get_status)?;
+        Ok(helpers::get_status(&account)?.map(Into::into))
+    }
+
+    fn get_partner_accounts(partner: String) -> Result<Vec<AccountStatus>, HostTypes::Error> {
+        assert_authorized_with_whitelist(FunctionName::get_partner_accounts, partner_callers())?;
+        Ok(helpers::get_partner_list("accountsByPartner", &partner)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    fn get_partner_requests(partner: String) -> Result<Vec<AccountStatus>, HostTypes::Error> {
+        assert_authorized_with_whitelist(FunctionName::get_partner_requests, partner_callers())?;
+        Ok(helpers::get_partner_list("requestsForPartner", &partner)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+}
+
+impl From<types::StatusKey> for KeyInfo {
+    fn from(k: types::StatusKey) -> Self {
+        KeyInfo {
+            key: k.key,
+            verifier: k.verifier,
+            seq: k.seq,
+        }
+    }
+}
+
+impl From<types::Status> for AccountStatus {
+    fn from(s: types::Status) -> Self {
+        AccountStatus {
+            account: s.account,
+            owner: s.owner.into(),
+            active: s.active.into(),
+            partner: s.partner.filter(|p| !p.is_empty()),
+            pause_seconds: s.pauseSeconds,
+            freeze_seconds: s.freezeSeconds,
+            state: s.state.to_lowercase(),
+            state_since: s.stateSince,
+            state_until: s.stateUntil,
+            pending: s.pending.map(|p| PendingChange {
+                kind: p.kind,
+                owner: p.owner.map(Into::into),
+                partner: p.partner.filter(|p| !p.is_empty()),
+                pause_seconds: p.pauseSeconds,
+                freeze_seconds: p.freezeSeconds,
+                requested: p.requested,
+            }),
+            recovery_requests: s
+                .recoveryRequests
+                .into_iter()
+                .map(|r| RecoveryRequest {
+                    id: r.id,
+                    owner: r.owner.into(),
+                    active: r.active.into(),
+                    time: r.time,
+                })
+                .collect(),
+        }
+    }
+}
+
+// THE AUTH PLUGIN CONTRACT (supervisor:roles): what a send that unwinds to
+// an account under auth-sig ends with. The account is the bottom of every
+// stack: its own key signs, and nothing is asked on a page.
+mod roles {
+    pub use crate::bindings::exports::supervisor::roles::roles_hook_auth::Guest;
+    pub use crate::bindings::supervisor::roles::types::{
+        Action, Claim, KeySet, Level, Rendered, Working, WorkingState, WrapAnswer,
+    };
+}
+
+/// What one of auth-sig's own actions says, in at most 60 characters.
+fn own_headline(method: &str) -> String {
+    match method {
+        "setActive" => "Replace the sign-in key",
+        "setKeys" => "Set the owner key and the sign-in key",
+        "requestOwnerChange" => "Ask for a new owner key (after the wait)",
+        "requestPartnerChange" => "Ask for another recovery partner (after the wait)",
+        "requestDelays" => "Ask for other wait lengths (after the wait)",
+        "pause" => "Pause the account",
+        "freeze" => "Freeze the account",
+        "proposeRecovery" => "Ask the recovery partner for new keys",
+        "confirm" => "Confirm an account's pending change, as its partner",
+        "reject" => "Reject an account's pending change, as its partner",
+        "endPause" => "End an account's pause, as its partner",
+        "unfreeze" | "unfreezeWith" => "Release a frozen account, as its partner",
+        "rejectRecovery" => "Drop an account's recovery request, as its partner",
+        "newAccount" => "Create an account",
+        "refresh" => "Read an account's state again",
+        _ => return format!("auth-sig · {}", method.chars().take(40).collect::<String>()),
+    }
+    .to_string()
+}
+
+impl roles::Guest for AuthSig {
+    fn wrap(
+        account: String,
+        _parent: Option<String>,
+        _actions: Vec<roles::Action>,
+        _said: Option<Vec<u8>>,
+    ) -> Result<roles::WrapAnswer, HostTypes::Error> {
+        // Its answer is taken as the account's: only the host asks.
+        if bindings::host::client::api::get_sender() != "home" {
+            return Err(Unauthorized("wrap".to_string()).into());
+        }
+        // The account's sign-in key, with the verifier it stored: 1 of 1.
+        let record = get_key_record(&account)?;
+        Ok(roles::WrapAnswer::Keys(roles::KeySet {
+            keys: vec![roles::Claim {
+                verify_service: record.verifier,
+                raw_data: HostCrypto::to_der(&record.key)?,
+            }],
+            needed: 1,
+        }))
+    }
+
+    fn render(action: roles::Action) -> Result<roles::Rendered, HostTypes::Error> {
+        if action.service != "auth-sig" {
+            return Err(Unauthorized("render: not an action of auth-sig".to_string()).into());
+        }
+        Ok(roles::Rendered {
+            headline: own_headline(&action.method),
+            detail: Some("/#/security".to_string()),
+        })
+    }
+
+    /// An account under auth-sig sends at once or not at all: it is never
+    /// "working on" a send.
+    fn working_on(
+        _account: String,
+        _action: roles::Action,
+    ) -> Result<roles::Working, HostTypes::Error> {
+        Ok(roles::Working {
+            state: roles::WorkingState::None,
+            headline: String::new(),
+            link: None,
+        })
+    }
+
+    fn page(account: String) -> Result<String, HostTypes::Error> {
+        account_number(&account)?;
+        Ok("/#/security".to_string())
+    }
+
+    /// The account itself may do everything; nobody else acts as it.
+    fn level(account: String, person: String) -> Result<roles::Level, HostTypes::Error> {
+        account_number(&account)?;
+        Ok(if account == person {
+            roles::Level::Approve
+        } else {
+            roles::Level::None
+        })
     }
 }
 

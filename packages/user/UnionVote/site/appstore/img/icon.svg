@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="Union Vote">
+<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c8324b"/><stop offset="1" stop-color="#7a1428"/></linearGradient></defs>
+<rect width="120" height="120" fill="url(#g)"/>
+<g fill="#fff"><rect x="26" y="66" width="18" height="28" rx="3" opacity=".75"/><rect x="51" y="42" width="18" height="52" rx="3"/><rect x="76" y="56" width="18" height="38" rx="3" opacity=".75"/></g>
+<path d="M30 34l10 10 18-20" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

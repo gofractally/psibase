@@ -89,6 +89,11 @@ export class ServiceContext {
         return { plugin: p, new: true };
     }
 
+    /** The plugin of that name if it was asked for before; nothing is made or loaded. */
+    find(plugin: string): Plugin | undefined {
+        return this.plugins.find((p) => p.id.plugin === plugin);
+    }
+
     hasLoaded(plugin: Plugin): boolean {
         return this.plugins.some(
             (p) =>

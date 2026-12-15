@@ -33,59 +33,14 @@
 // The floor is also dropped on the event socket's reset notice and when the
 // chain's id is seen to be another.
 
-/** The request header: the block the answer should be of, or later (decimal). The node's contract; do not rename. */
-export const AT_LEAST_BLOCK = "Psibase-At-Least-Block";
-/** The reply header of an answer the node parked: for how many milliseconds. */
-export const WAITED = "Psibase-Waited";
+// (THE RULE ITSELF, `judge` and `askAgain` with their numbers, is common-lib's floor.ts: a page's own reads keep it
+// too, read-floor.ts. One rule, in one place.)
+import { NEAR_BLOCKS } from "../../../../CommonApi/common/packages/common-lib/src/floor";
 
-/**
- * How far below the floor an answer may be and still be "the node is a
- * moment behind": the same 3 blocks beyond which the node does not wait for
- * a block (gofractally/psibase#2425, "Too far").
- */
-export const NEAR_BLOCKS = 3;
-
-/**
- * Asking again after an answer that was short. In all about one block
- * interval of the client's own waiting, never a loop without end:
- *   - `times`, `ms`: an answer the node did NOT wait for (it does not know
- *     the header, there is no session, or its list is full): up to 3 more
- *     asks, 350 ms apart;
- *   - `afterWait`: an answer the node parked and gave when its own wait (a
- *     block interval and 500 ms) ran out: 1 more ask, at once: the node's
- *     wait is the pause.
- */
-export const ASK_AGAIN = { times: 3, ms: 350, afterWait: 1 };
+export { AT_LEAST_BLOCK, WAITED, NEAR_BLOCKS, ASK_AGAIN, BLOCK_STAMP, blockNumber, judge, askAgain, type Verdict } from "../../../../CommonApi/common/packages/common-lib/src/floor";
 
 /** At most one "read again" is told to the plugins in this long: two nodes far apart answering in turn must not make a loop of it. */
 export const REREAD_EVERY_MS = 10_000;
-
-/** A block number is a u32; anything else is no block. */
-export const blockNumber = (n: unknown): number => (typeof n === "number" && Number.isSafeInteger(n) && n > 0 && n <= 0xffff_ffff ? n : 0);
-
-export type Verdict =
-    /** At the floor or above, or the node said no block: the answer is used. */
-    | "use"
-    /** A little below: what is held is kept, and the node is asked again (bounded). */
-    | "again"
-    /** Far below: the floor is dropped, the answer is used, state is read again. */
-    | "far";
-
-/** What an answer stamped `stamp` (0: no stamp) is to a floor of `floor` (0: none). */
-export const judge = (floor: number, stamp: number): Verdict => {
-    if (!floor || !stamp || stamp >= floor) return "use";
-    return floor - stamp <= NEAR_BLOCKS ? "again" : "far";
-};
-
-/**
- * Whether an answer that was short is asked for once more, and after how
- * long: `asked` is how often it was asked again already, `waited` whether
- * the node parked the last one. Undefined: no more; the answer is used.
- */
-export const askAgain = (asked: number, waited: boolean): number | undefined => {
-    if (waited) return asked < ASK_AGAIN.afterWait ? 0 : undefined;
-    return asked < ASK_AGAIN.times ? ASK_AGAIN.ms : undefined;
-};
 
 /**
  * What a plugin's own `at_least` adds to the floor the host holds. A

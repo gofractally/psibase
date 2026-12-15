@@ -706,6 +706,11 @@ await step(p, `A PERSON WHO IS NOT TOLD THE STEPS, FROM THE SCREEN "Boot" LEADS 
             console.log(`       after "${t.press}" (${t.on}; ${t.tookMs} ms to the next press or the end):`);
             for (const r of t.rows) console.log(`         ${String(r.n).padStart(2)}. ${r.what.padEnd(14)} ${r.at.padEnd(64)} ${r.by.padEnd(34)} +${r.ms} ms`);
         }
+        // HELD: after "Make a passkey" the tab loads THREE whole documents and no more: the Vault's page, the sign-in
+        // page ONCE, the admin page. (The fault: the sign-in page going to its own step by an address, a second load
+        // of it in a row that shows nothing new.)
+        const made = (table.find((t) => t.press === `Make a passkey for ${PRODUCER}`)?.rows ?? []).filter((r) => r.what === "FULL document").map((r) => r.at.replace(/[?#].*$/, ""));
+        check(JSON.stringify(made) === JSON.stringify([`vault.${root}/passkey.html`, `supervisor.${root}/sign-in.html`, `x-admin.${root}/`]), `after "Make a passkey for ${PRODUCER}" the tab loaded ${made.length} whole documents: ${made.join(" | ")}`);
     }
     await shot("D-home-as-producer");
     return `presses: ${walked.presses.map((x) => `${x.on}: "${x.label}"`).join("; ")}; typed: ${walked.typed.length ? `the name, ${walked.typed.length} time(s) (${walked.typed.join(", ")})` : "nothing"}; the hand-over's page: ${phases.join(" > ")}, "${done.title}" ${done.owner}; ${done.active}; passkey prompts: ${per.map((x) => `"${x.after}": made ${x.create}, used ${x.get}`).join("; ")}; the keys are ${block.owner.key.includes("2b8104000a") ? "secp256k1" : block.owner.key.includes("2a8648ce3d030107") ? "P-256" : "of another curve"}; from the boot's end`;

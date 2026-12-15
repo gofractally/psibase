@@ -1,0 +1,63 @@
+package auth-multi:plugin;
+
+/// What the shared account's own pages do: each schedules the auth-multi action of
+/// the same name from the current user. Callable only by auth-multi's own pages.
+interface api {
+    use host:types/types.{error};
+    use supervisor:roles/types.{action, rendered};
+
+    /// A member as `setRecord` takes it: an account, or a key (its verify service and
+    /// the key as that service reads it). `level` is `view`, `propose` or `approve`.
+    record member {
+        account: option<string>,
+        key-service: option<string>,
+        key: option<list<u8>>,
+        level: string,
+        label: string,
+    }
+
+    /// The current user approves proposal `id`.
+    approve: func(id: u64) -> result<_, error>;
+
+    /// The current user rejects proposal `id`, with a reason.
+    reject: func(id: u64, reason: string) -> result<_, error>;
+
+    /// The current user takes back their own proposal `id`.
+    withdraw: func(id: u64) -> result<_, error>;
+
+    /// The current user proposes a new record for `account`:
+    /// `propose(account, [account -> setRecord(account, …)], reason, none)`.
+    propose-set-record: func(account: string, members: list<member>, needed: u8, control: u8, public: bool, lifetime: u32, reason: string) -> result<_, error>;
+
+    /// The bytes the ask page hands back to the host as what the person said
+    /// (`wrap`'s `said`): the reason and how long the proposal stays open
+    /// (seconds; 0: the record's setting), packed by this plugin, which reads them.
+    pack-said: func(reason: string, lifetime: u32) -> result<list<u8>, error>;
+
+    /// What `action` says, for the service's own pages: the host's `render-action` (the plugin of the
+    /// service that owns the action, where it exports `render`; otherwise the plain line "service: method",
+    /// with no error). A page never asks another service's plugin itself.
+    describe: func(action: action) -> result<rendered, error>;
+
+    /// What an approver must be told about `action` beyond what it says of itself (`describe`), for the
+    /// service's own pages; empty for most. For a `setRecord` of this service that leaves the account public:
+    /// what public opens.
+    cautions: func(action: action) -> result<list<string>, error>;
+
+    /// The rule of `account` as the ask page states it; none where the account is not
+    /// shown to whoever is signed in.
+    account-rule: func(account: string) -> result<option<rule>, error>;
+
+    record rule {
+        /// How many of its approvers must approve.
+        needed: u8,
+        approvers: u8,
+        /// How long a proposal stays open where none is said, seconds.
+        lifetime: u32,
+    }
+
+    /// The send of proposal `id` of `account`, which has the approvals it needs: one
+    /// transaction with no signature whose one action is `account -> sendPreApproved(id)`,
+    /// charged to `account`. Nothing of the current user's is signed.
+    send-pre-approved: func(account: string, id: u64) -> result<_, error>;
+}

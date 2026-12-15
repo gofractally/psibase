@@ -1,0 +1,21 @@
+<!doctype html>
+<!--
+    Union Vote's ask page: the body of Home's one window when somebody acts as a union. Home hands it the whole of
+    what the union would send; it asks for the motion's title and hands back what the plugin's `wrap` reads.
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+        <meta name="referrer" content="no-referrer" />
+        <meta name="color-scheme" content="dark light" />
+        <title>New motion</title>
+        <script src="/common/preferences.js"></script>
+        <link rel="stylesheet" href="/uv.css" />
+        <link rel="modulepreload" href="/common/common-lib.js" />
+    </head>
+    <body class="uv-askbody">
+        <div class="uv-page uv-ask" id="page"><p class="uv-wait" id="starting">Starting…</p></div>
+        <script type="module" src="/ask.js"></script>
+    </body>
+</html>
