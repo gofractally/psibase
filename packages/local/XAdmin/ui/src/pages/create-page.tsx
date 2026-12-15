@@ -77,6 +77,8 @@ export const CreatePage = () => {
     const indexRef = useRef<PackageInfo[]>([]);
     const rowsRef = useRef<Record<string, boolean>>({});
     const [nameRefusal, setNameRefusal] = useState("");
+    // (The refusal is of ONE name: it is shown only while that name is still the one chosen.)
+    const [refusedName, setRefusedName] = useState("");
 
     const blockProducerForm = useForm<z.infer<typeof BlockProducerSchema>>({
         resolver: zodResolver(BlockProducerSchema),
@@ -128,6 +130,7 @@ export const CreatePage = () => {
                         taken = e instanceof Error ? e.message : String(e);
                     }
                     setNameRefusal(taken ?? "");
+                    setRefusedName(taken ? blockProducerForm.getValues("name") : "");
                     return !taken;
                 },
             }[each.step as string],
@@ -412,7 +415,9 @@ export const CreatePage = () => {
                             </div>
                         )}
                         {currentStep === Step.PreBootConfirmation &&
-                            nameRefusal && (
+                            nameRefusal &&
+                            refusedName ===
+                                blockProducerForm.getValues("name") && (
                                 <p
                                     className="text-destructive mb-4 text-sm"
                                     data-testid="producer-name-refused"
