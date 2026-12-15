@@ -238,10 +238,10 @@ export const personWalk = async (handOff, { plant, operator } = {}) => {
         const did = [];
         while (!(await atHome(a, A)())) {
             if (Date.now() > end) throw new Error(`the sign-in did not end in Home as ${A} (did: ${did.join(", ") || "nothing"}); the tab is at ${page.url().slice(0, 120)}`);
-            const go = page.locator("button.si-btn", { hasText: `Continue as ${A}` });
+            const go = page.locator("button.si-btn", { hasText: `Log in as ${A}` });
             if (await go.isVisible().catch(() => false)) {
                 await go.click().catch(() => {});
-                did.push("Continue as");
+                did.push("Log in as");
             } else if (!typed && (await page.locator("#view-welcome:not([hidden]) #start-name").isVisible().catch(() => false))) {
                 await page.fill("#start-name", A);
                 await page.click("#btn-create");
