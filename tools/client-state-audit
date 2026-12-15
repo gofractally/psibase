@@ -1,0 +1,733 @@
+#!/usr/bin/env python3
+"""The client-state compliance audit: every client plugin of a build, held to the checks of the pattern.
+
+    client-state-audit <build-dir> [--base FILE] [--brotli PROGRAM] [--lists DIR] [--write-known FILE]
+
+Reads BUILT ARTEFACTS ONLY: the packages of the build (<build-dir>/share/psibase/packages/*.psi; with
+--packages DIR, another directory of them) and, for the dynamic checks, the result files a package's own
+chain test wrote (<build-dir>/client-state/<Package>.json). Never source text.
+
+Prints one table, a row per client plugin and a column per check, writes it to
+<build-dir>/client-state/report.md, and exits 0 when the result rule holds, 1 when it does not, 2 on an
+argument it cannot read. What each check is, what a cell means and the result rule are in
+tools/client-state/README.md; the rule in short:
+
+  compliant.txt            a plugin named there has no F and no - (not run is not a pass)
+  known-noncompliant.txt   `name: checks`: the plugin fails exactly those checks, no other and no fewer
+  neither                  a plugin on neither list has no F: a new plugin comes in clean
+  only shrink              known-noncompliant.txt is within CEILING below, and within --base FILE when given
+
+Python 3, standard library only (run it with -I). A site file of a package is brotli-compressed, and the
+standard library reads none: the plugin wasm of such a package is unpacked by the `brotli` program
+(--brotli, or the one on PATH). Without one, the checks that read the plugin's wasm are "-", not run.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import zipfile
+
+STATIC = ["S1", "S2", "S3", "S4", "S5", "S6"]
+DYNAMIC = ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8"]
+CHECKS = STATIC + DYNAMIC
+
+# A cell: (value, words). Values:
+PASS, FAIL, NOT_RUN, NA, REPORTED = "P", "F", "-", ".", "r"
+
+# THE CEILING ("only shrink"): the first known-noncompliant list, as it was when the audit was first run
+# (bytemaster/head 36886ff82b). known-noncompliant.txt may hold no name and no check that is not here.
+# Changing this constant is a change to the audit, and is reviewed as one.
+CEILING = {
+    "appstore": ["S1", "S3"],
+    "bridge": ["S1"],
+    "chat": ["S1"],
+    "favor": ["S1", "S3"],
+    "forum": ["S1"],
+    "hosts": ["S1"],
+    "invite": ["S1", "S3"],
+    "ipfs": ["S1", "S3"],
+    "nft": ["S1"],
+    "profiles": ["S1"],
+    "relay": ["S1"],
+    "sites": ["S1"],
+    "tokens": ["S1"],
+    "vserver": ["S1"],
+}
+
+# ----------------------------------------------------------------------------------------------------
+# The declared schema of a service (service/<account>.json of a package: its `schema` member)
+
+TEXT_IDS = ("utf8", "string")
+# Framework types whose members are not a service's API design (HTTP, transactions, the schema of schemas)
+OPAQUE = {
+    "HttpRequest", "HttpReply", "BasicHttpRequest", "BasicHttpReply", "HttpHeader", "Action",
+    "Transaction", "SignedTransaction", "Schema", "ServiceSchema", "BlockHeader", "TransactionTrace",
+    "ActionTrace", "AnyType", "Tapos", "Claim",
+}
+# What a member's NAME says it holds, for S2 and S3 (the name is in the built schema)
+WORDS = {
+    "amount": r"amount|amt|quantity|qty|balance|price|fee|supply|value|cost|total|deposit|debt|stake|reward|paid|fuel|credit|gift",
+    "token": r"symbol|token|ticker|currency|asset|coin|denom|sym|tid",
+    "bytes": r"hash|digest|cid|key|pubkey|signature|sig|proof|root|secret|nonce|salt|txid|checksum|fingerprint|commitment|preimage|seed|cipher|ciphertext|hex|bytes|blob|script|witness|raw|der|spki",
+    "json": r"json|payload|config|metadata|meta|params|args|settings|spec|schema|options|attrs|attributes|manifest",
+}
+WORD_RE = {k: re.compile(r"^(?:" + v + r")$") for k, v in WORDS.items()}
+
+
+def name_says(member):
+    last = member.replace("[]", "").replace("?", "").replace("[n]", "").split(".")[-1].split("|")[-1]
+    last = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", last).lower()
+    words = [w for w in re.split(r"[^a-z0-9]+", last) if w]
+    return {kind for kind, pattern in WORD_RE.items() if any(pattern.match(w) for w in words)}
+
+
+class Types:
+    def __init__(self, schema):
+        self.by_name = {t["name"]: t["type"] for t in schema["types"]["types"]}
+
+    @staticmethod
+    def kind(node):
+        (kind, body), = node["value"].items()
+        return kind, body
+
+    def render(self, node, depth=0):
+        kind, body = self.kind(node)
+        if depth > 6:
+            return "..."
+        if kind == "Type":
+            name = body["type"]
+            if name not in self.by_name or not name.startswith("@"):
+                return name
+            return self.render(self.by_name[name], depth + 1)
+        if kind == "Int":
+            return ("i" if body["isSigned"] else "u") + str(body["bits"])
+        if kind == "Custom":
+            cid = body["id"]
+            if cid in TEXT_IDS:
+                return "text"
+            if cid == "hex":
+                return "bytes"
+            return cid
+        if kind in ("List", "BoundedList"):
+            return self.render(body["type"], depth + 1) + "[]"
+        if kind == "Array":
+            return self.render(body["type"], depth + 1) + "[" + str(body["len"]) + "]"
+        if kind == "Option":
+            return self.render(body["type"], depth + 1) + "?"
+        return kind.lower()
+
+    def leaves(self, node, path, out, depth=0):
+        """Every scalar member reachable from node: (path, declared type, is it text)."""
+        kind, body = self.kind(node)
+        if depth > 10:
+            return
+        if kind == "Type":
+            name = body["type"]
+            if name in OPAQUE:
+                return
+            if name not in self.by_name:
+                out.append((path, name, False))
+                return
+            return self.leaves(self.by_name[name], path, out, depth + 1)
+        if kind == "Custom":
+            if body["id"] in TEXT_IDS or body["id"] == "hex":
+                out.append((path, self.render(node), body["id"] in TEXT_IDS))
+                return
+            # A named form of something else (a memo over text, a map over a list of pairs, an account
+            # over a number): what it is made of is what is declared.
+            inner = []
+            self.leaves(body["type"], path, inner, depth + 1)
+            if len(inner) == 1 and inner[0][0] == path:
+                inner = [(path, body["id"] + "(" + inner[0][1] + ")" if inner[0][2] else body["id"], inner[0][2])]
+            out.extend(inner)
+            return
+        if kind in ("List", "BoundedList", "Option", "Array"):
+            suffix = {"List": "[]", "BoundedList": "[]", "Option": "?", "Array": "[n]"}[kind]
+            return self.leaves(body["type"], path + suffix, out, depth + 1)
+        if kind in ("Object", "Struct"):
+            for m in body["members"]:
+                self.leaves(m["type"], (path + "." if path else "") + m["name"], out, depth + 1)
+            return
+        if kind == "Tuple":
+            for i, t in enumerate(body["members"]):
+                self.leaves(t, path + "." + str(i), out, depth + 1)
+            return
+        if kind == "Variant":
+            for m in body["members"]:
+                self.leaves(m["type"], path + "|" + m["name"], out, depth + 1)
+            return
+        out.append((path, self.render(node), False))
+
+    def number(self, node, depth=0):
+        """"u32", "u64"... for a member that is a number under its names; None for anything else."""
+        kind, body = self.kind(node)
+        if depth > 10:
+            return None
+        if kind == "Type":
+            return self.number(self.by_name[body["type"]], depth + 1) if body["type"] in self.by_name else None
+        if kind == "Custom":
+            return None if body["id"] in TEXT_IDS or body["id"] == "hex" else self.number(body["type"], depth + 1)
+        if kind in ("Object", "Struct") and len(body["members"]) == 1:
+            return self.number(body["members"][0]["type"], depth + 1)
+        return ("i" if body["isSigned"] else "u") + str(body["bits"]) if kind == "Int" else None
+
+    def members(self, node, depth=0):
+        """The members of a record or argument list, each (name, declared type): for S2's siblings."""
+        kind, body = self.kind(node)
+        if depth > 10:
+            return []
+        if kind == "Type":
+            name = body["type"]
+            return self.members(self.by_name[name], depth + 1) if name in self.by_name and name not in OPAQUE else []
+        if kind in ("Object", "Struct"):
+            return [(m["name"], m["type"]) for m in body["members"]]
+        return []
+
+    def packed(self, node, depth=0):
+        """The largest packed size of a value of this type: (fixed bytes, bound on the rest or None if it has none).
+
+        An upper estimate from the declared type alone: a number is its width; a list, text or bytes is
+        an offset (4) and as many elements as its bound allows, and has NO bound unless it is declared
+        with one (BoundedList's maxCount); a record is its members, and its `maxDynamicData` attribute,
+        where it has one, bounds everything in it that is not of fixed size."""
+        kind, body = self.kind(node)
+        if depth > 24:
+            return 0, None
+        if kind == "Type":
+            name = body["type"]
+            if name not in self.by_name:
+                return 0, None
+            return self.packed(self.by_name[name], depth + 1)
+        if kind == "Int":
+            return body["bits"] // 8, 0
+        if kind == "Float":
+            return 8, 0
+        if kind in ("Custom", "Enum", "Nested"):
+            return self.packed(body["type"], depth + 1)
+        if kind == "Array":
+            fixed, rest = self.packed(body["type"], depth + 1)
+            return fixed * body["len"], None if rest is None else rest * body["len"]
+        if kind == "List":
+            return 4, None
+        if kind == "BoundedList":
+            fixed, rest = self.packed(body["type"], depth + 1)
+            return 4, None if rest is None else (fixed + rest) * int(body["maxCount"])
+        if kind == "Option":
+            fixed, rest = self.packed(body["type"], depth + 1)
+            return 4, None if rest is None else fixed + rest
+        if kind in ("Object", "Struct", "Tuple"):
+            fixed, rest = 0, 0
+            for m in body["members"]:
+                f, r = self.packed(m["type"] if kind != "Tuple" else m, depth + 1)
+                fixed += f
+                rest = None if rest is None or r is None else rest + r
+            for attribute in body.get("attributes") or []:
+                if attribute.get("name") == "maxDynamicData":
+                    rest = int(attribute["value"])
+            return fixed, rest
+        if kind == "Variant":
+            largest = 0
+            for m in body["members"]:
+                f, r = self.packed(m["type"], depth + 1)
+                if r is None:
+                    return 5, None
+                largest = max(largest, f + r)
+            return 5, largest
+        return 0, None
+
+
+class Service:
+    """One service schema of a package, as built."""
+
+    def __init__(self, file, schema):
+        self.file = file
+        self.name = schema["service"]
+        self.schema = schema
+        self.types = Types(schema)
+
+    def events(self, kind):
+        return {name: (e["type"] if isinstance(e, dict) and "type" in e else e) for name, e in (self.schema.get(kind) or {}).items()}
+
+    def declared(self):
+        """Everything the service declares: (kind, item, type node). Actions' arguments and results, events, rows."""
+        for action, fn in (self.schema.get("actions") or {}).items():
+            yield "action", action, fn["params"]
+            if fn.get("result"):
+                yield "result", action, fn["result"]
+        for kind in ("ui", "history", "merkle"):
+            for event, node in self.events(kind).items():
+                yield "event", event, node
+        for rows in (self.schema.get("database") or {}).values():
+            for table in rows:
+                yield "row", table.get("name") or str(table["table"]), table["type"]
+
+    def text_leaves(self):
+        """Every member declared as text: (leaf as an allow-file writes it, member)."""
+        for kind, item, node in self.declared():
+            out = []
+            self.types.leaves(node, "", out)
+            for member, _typ, is_text in out:
+                if is_text:
+                    yield "%s %s %s %s" % (self.name, kind, item, member or "-"), member
+
+
+# ----------------------------------------------------------------------------------------------------
+# A wasm module's imports
+
+WASM_ALLOWED = {("psi", "send"), ("psi", "log"), ("psi", "now_ms")} | {
+    # The six imports a wasm32-wasip1 Rust build carries and the hosts answer inertly
+    ("wasi_snapshot_preview1", name)
+    for name in ("random_get", "environ_get", "environ_sizes_get", "clock_time_get", "fd_write", "proc_exit")
+}
+
+
+class NotAModule(Exception):
+    pass
+
+
+def wasm_imports(data):
+    """The (module, name) of every import of a core wasm module. NotAModule for anything else."""
+    if data[:4] != b"\0asm":
+        raise NotAModule("not a wasm file")
+    if data[4:8] != b"\x01\0\0\0":
+        raise NotAModule("a wasm component, not a core module")
+    pos = 8
+
+    def leb():
+        nonlocal pos
+        value, shift = 0, 0
+        while True:
+            byte = data[pos]
+            pos += 1
+            value |= (byte & 0x7F) << shift
+            shift += 7
+            if not byte & 0x80:
+                return value
+
+    def name():
+        nonlocal pos
+        size = leb()
+        text = data[pos:pos + size].decode("utf-8")
+        pos += size
+        return text
+
+    def limits():
+        if leb() & 1:
+            leb()
+        leb()
+
+    imports = []
+    try:
+        while pos < len(data):
+            section = data[pos]
+            pos += 1
+            size = leb()
+            end = pos + size
+            if section == 2:
+                for _ in range(leb()):
+                    module, field = name(), name()
+                    kind = data[pos]
+                    pos += 1
+                    if kind == 0:      # function: its type index
+                        leb()
+                    elif kind == 1:    # table: element type, limits
+                        pos += 1
+                        limits()
+                    elif kind == 2:    # memory: limits
+                        limits()
+                    elif kind == 3:    # global: value type, mutability
+                        pos += 2
+                    elif kind == 4:    # tag: attribute, type index
+                        pos += 1
+                        leb()
+                    else:
+                        raise NotAModule("an import of a kind this audit does not know")
+                    imports.append((module, field))
+                return imports
+            pos = end
+    except IndexError:
+        raise NotAModule("a wasm file that ends in the middle of a section")
+    return imports
+
+
+# ----------------------------------------------------------------------------------------------------
+# The packages of a build
+
+PLUGIN_AT = re.compile(r"^(?:site|data)/([^/]+)/client/client-plugin\.wasm(\.br)?$")
+LEGACY_AT = re.compile(r"^(?:site|data)/([^/]+)/plugin\.wasm(\.br)?$")
+
+
+class Plugin:
+    """One client plugin: the account it is served at, its package, and that package's built artefacts."""
+
+    def __init__(self, account, package, services, wasm, wasm_why, service_wasm):
+        self.account = account
+        self.package = package
+        self.services = services            # [Service]: every service schema of the package
+        self.wasm = wasm                    # the plugin's wasm bytes, or None
+        self.wasm_why = wasm_why            # why there are none
+        self.service_wasm = service_wasm    # the size of service/<account>.wasm, or None
+
+
+def unbrotli(data, program):
+    if not program:
+        return None, "no `brotli` program to unpack it with"
+    try:
+        done = subprocess.run([program, "-d", "-c"], input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, "`%s` could not be run: %s" % (program, e)
+    if done.returncode != 0:
+        return None, "`%s -d` failed" % program
+    return done.stdout, ""
+
+
+def read_packages(directory, brotli):
+    """(plugins, legacy): every client plugin of every package, and the accounts that serve a legacy plugin.
+
+    A plugin's services are the schemas of its own package and, from any package, the service at the
+    plugin's own account and that account's sub-accounts (`invite`, `invite+1`: a plugin is sometimes
+    packaged apart from the service it is the plugin of)."""
+    plugins, legacy, everywhere, sizes = [], [], [], {}
+    for file in sorted(os.listdir(directory)):
+        if not file.endswith(".psi"):
+            continue
+        with zipfile.ZipFile(os.path.join(directory, file)) as z:
+            names = z.namelist()
+            try:
+                package = json.loads(z.read("meta.json"))["name"]
+            except (KeyError, ValueError):
+                package = file[:-4]
+            services = []
+            for name in sorted(names):
+                if name.startswith("service/") and name.endswith(".json"):
+                    schema = json.loads(z.read(name)).get("schema")
+                    if schema:
+                        services.append(Service(name, schema))
+                        everywhere.append(services[-1])
+                if name.startswith("service/") and name.endswith(".wasm"):
+                    sizes[name[len("service/"):-len(".wasm")]] = z.getinfo(name).file_size
+            for name in sorted(names):
+                at = PLUGIN_AT.match(name)
+                if at:
+                    wasm, why = z.read(name), ""
+                    if at.group(2):
+                        wasm, why = unbrotli(wasm, brotli)
+                    plugins.append(Plugin(at.group(1), package, list(services), wasm, why, None))
+                at = LEGACY_AT.match(name)
+                if at:
+                    legacy.append(at.group(1))
+    for plugin in plugins:
+        for service in everywhere:
+            if service not in plugin.services and (service.name == plugin.account or service.name.startswith(plugin.account + "+")):
+                plugin.services.append(service)
+        plugin.service_wasm = sizes.get(plugin.account)
+    return sorted(plugins, key=lambda p: p.account), sorted(set(legacy))
+
+
+# ----------------------------------------------------------------------------------------------------
+# The checks. EVERY check, static or dynamic, is one function of this shape:
+#
+#     def check(plugin: Plugin, context: Context) -> (value, words)
+#
+# `value` is one of P F - . r; `words` says the first thing that is wrong (for F), why it was not run (for
+# -), or what is reported (for r). A check reads built artefacts through `plugin` and `context` only.
+
+
+class Context:
+    def __init__(self, build, allowed):
+        self.build = build        # the build directory, or None
+        self.allowed = allowed    # {package: set of leaves an allow-file names as real text}
+        self.results = {}         # {package: the result file its chain test wrote, or None}
+
+    def result_file(self, package):
+        if package not in self.results:
+            self.results[package] = None
+            if self.build:
+                path = os.path.join(self.build, "client-state", package + ".json")
+                if os.path.exists(path):
+                    try:
+                        with open(path, encoding="utf-8") as f:
+                            self.results[package] = json.load(f)
+                    except ValueError:
+                        self.results[package] = {"unreadable": True}
+        return self.results[package]
+
+
+def text_not_allowed(plugin, context, only=None):
+    allowed = context.allowed.get(plugin.package, set())
+    found = []
+    for service in plugin.services:
+        for leaf, member in service.text_leaves():
+            if leaf not in allowed and (only is None or name_says(member) & only):
+                found.append(leaf)
+    return found
+
+
+def some(found):
+    return "%d: %s%s" % (len(found), "; ".join(found[:3]), "; ..." if len(found) > 3 else "")
+
+
+def s1(plugin, context):
+    """No value is declared as text, unless the package's allow-file names it as real text."""
+    if not plugin.services:
+        return NA, "the package has no service schema"
+    found = text_not_allowed(plugin, context)
+    return (FAIL, "text that no allow-file names: " + some(found)) if found else (PASS, "")
+
+
+def s2(plugin, context):
+    """REPORTED: an amount beside a bare token id (the type that joins them is not decided: gofractally/psibase#2545)."""
+    if not plugin.services:
+        return NA, "the package has no service schema"
+    found = []
+    for service in plugin.services:
+        for kind, item, node in service.declared():
+            members = service.types.members(node)
+            amounts = [n for n, t in members if service.types.number(t) == "u64" and "amount" in name_says(n)]
+            tokens = [n for n, t in members if service.types.number(t) == "u32" and "token" in name_says(n)]
+            if amounts and tokens:
+                found.append("%s %s %s (%s beside %s)" % (service.name, kind, item, amounts[0], tokens[0]))
+    return REPORTED, some(found) if found else "none"
+
+
+def s3(plugin, context):
+    """No bytes and no serialized record is declared as text: a text member whose name says hash, key, hex, json..."""
+    if not plugin.services:
+        return NA, "the package has no service schema"
+    found = text_not_allowed(plugin, context, {"bytes", "json"})
+    return (FAIL, "bytes or a record declared as text: " + some(found)) if found else (PASS, "")
+
+
+def s4(plugin, context):
+    """The plugin's wasm imports the host's `psi` and nothing else."""
+    if plugin.wasm is None:
+        return NOT_RUN, plugin.wasm_why
+    try:
+        imports = wasm_imports(plugin.wasm)
+    except NotAModule as e:
+        return FAIL, str(e)
+    other = sorted("%s.%s" % i for i in set(imports) - WASM_ALLOWED)
+    return (FAIL, "imports " + some(other)) if other else (PASS, "")
+
+
+UI_EVENT_LIMIT = 2048
+
+
+def ui_event_sizes(plugin):
+    for service in plugin.services:
+        for event, node in service.events("ui").items():
+            fixed, rest = service.types.packed(node)
+            yield service.name, event, None if rest is None else fixed + rest
+
+
+def s5(plugin, context):
+    """Every declared UI event has a largest packed size, and it is within the node's limit."""
+    sizes = list(ui_event_sizes(plugin))
+    if not sizes:
+        return NA, "no UI event is declared"
+    found = ["%s %s (no bound)" % (s, e) for s, e, size in sizes if size is None]
+    found += ["%s %s (up to %d bytes)" % (s, e, size) for s, e, size in sizes if size is not None and size > UI_EVENT_LIMIT]
+    return (FAIL, "a UI event the node would refuse: " + some(found)) if found else (PASS, "")
+
+
+def s6(plugin, context):
+    return NOT_RUN, "not built: it needs a runner for the plugin's `schema` export"
+
+
+def dynamic(check):
+    """A dynamic check, as its result is collated: the member `check` of <build>/client-state/<Package>.json,
+    which the package's chain test writes ("pass", "not-run", or anything else: the first difference)."""
+    def collated(plugin, context):
+        result = context.result_file(plugin.package)
+        if result is None:
+            return NOT_RUN, "needs the harness: the package's chain test wrote no result"
+        said = result.get(check)
+        if said == "pass":
+            return PASS, ""
+        if said is None or said == "not-run":
+            return NOT_RUN, "the package's chain test did not run it"
+        return FAIL, str(said)
+    return collated
+
+
+CHECK = {"S1": s1, "S2": s2, "S3": s3, "S4": s4, "S5": s5, "S6": s6}
+CHECK.update({check: dynamic(check) for check in DYNAMIC})
+
+
+def audit(plugins, context):
+    """{account: {check: (value, words)}}"""
+    return {plugin.account: {check: CHECK[check](plugin, context) for check in CHECKS} for plugin in plugins}
+
+
+# ----------------------------------------------------------------------------------------------------
+# The result rule
+
+
+def read_names(path):
+    with open(path, encoding="utf-8") as f:
+        return [line.strip() for line in f if line.strip() and not line.lstrip().startswith("#")]
+
+
+def read_known(path):
+    """{name: [checks]} of a known-noncompliant file; ValueError for a line that is not `name: checks`."""
+    known = {}
+    for line in read_names(path):
+        name, colon, checks = line.partition(":")
+        checks = checks.split()
+        if not colon or not name.strip() or not checks or any(c not in CHECKS for c in checks) or name.strip() in known:
+            raise ValueError("%s: not `name: checks`, or a name twice: %s" % (path, line))
+        known[name.strip()] = checks
+    return known
+
+
+def judge(rows, compliant, known, ceiling=None, base=None):
+    """What breaks the result rule, as sentences; none when it holds.
+
+    rows: {plugin: {check: value}}. compliant: names. known: {name: [checks]}. ceiling, base: {name: [checks]}
+    that `known` must be within (base None: not checked against a base)."""
+    broken = []
+    for name in sorted(set(compliant) & set(known)):
+        broken.append("%s is in compliant.txt and in known-noncompliant.txt: it is one or the other" % name)
+    for name in sorted((set(compliant) | set(known)) - set(rows)):
+        broken.append("%s is listed, and no package of this build holds a client plugin of that name: delete its line" % name)
+    for name, cells in sorted(rows.items()):
+        failed = [c for c in CHECKS if cells[c] == FAIL]
+        if name in compliant:
+            bad = [c for c in CHECKS if cells[c] in (FAIL, NOT_RUN)]
+            if bad:
+                broken.append("%s is in compliant.txt and does not pass %s (not run is not a pass)" % (name, " ".join(bad)))
+        elif name in known:
+            worse = [c for c in failed if c not in known[name]]
+            if worse:
+                broken.append("%s now fails %s, which its line in known-noncompliant.txt does not name: it got worse" % (name, " ".join(worse)))
+            better = [c for c in known[name] if cells[c] in (PASS, NA)]
+            if better:
+                rest = [c for c in known[name] if c not in better]
+                broken.append("%s no longer fails %s: delete %s from its line in known-noncompliant.txt (%s)" % (
+                    name, " ".join(better), " ".join(better),
+                    "the line becomes `%s: %s`" % (name, " ".join(rest)) if rest else "delete the whole line `%s: ...`" % name))
+        elif failed:
+            broken.append("%s is a new plugin (on neither list) and fails %s: a new plugin comes in clean" % (name, " ".join(failed)))
+    for label, limit in (("the audit's CEILING", ceiling), ("the base's known-noncompliant.txt", base)):
+        if limit is None:
+            continue
+        for name, checks in sorted(known.items()):
+            over = [c for c in checks if c not in limit.get(name, [])]
+            if name not in limit:
+                broken.append("%s was added to known-noncompliant.txt: it is not in %s, and the list only shrinks" % (name, label))
+            elif over:
+                broken.append("%s gained %s in known-noncompliant.txt: not in %s, and the list only shrinks" % (name, " ".join(over), label))
+    return broken
+
+
+# ----------------------------------------------------------------------------------------------------
+# The table
+
+
+def table(plugins, cells, compliant):
+    def size(n):
+        return "." if n is None else str(n)
+
+    lines = []
+    head = ["plugin", "package", "declared"] + STATIC + ["|"] + DYNAMIC + ["|", "svc wasm", "plugin wasm", "largest UI event", "events ui/history/merkle"]
+    rows = [head]
+    for plugin in plugins:
+        row = cells[plugin.account]
+        sizes = [s for _, _, s in ui_event_sizes(plugin) if s is not None]
+        kinds = "/".join(str(sum(len(service.events(kind)) for service in plugin.services)) for kind in ("ui", "history", "merkle"))
+        rows.append(
+            [plugin.account, plugin.package, "picture" if plugin.account in compliant else "none"]
+            + [row[c][0] for c in STATIC] + ["|"] + [row[c][0] for c in DYNAMIC]
+            + ["|", size(plugin.service_wasm), size(len(plugin.wasm) if plugin.wasm is not None else None), size(max(sizes) if sizes else None), kinds if plugin.services else "."])
+    widths = [max(len(r[i]) for r in rows) for i in range(len(head))]
+    for r in rows:
+        lines.append("  ".join(cell.ljust(widths[i]) for i, cell in enumerate(r)).rstrip())
+    return lines
+
+
+LEGEND = [
+    "P pass   F fail   - not run (S6: not built; D1-D8: needs the harness)   . does not apply   r reported only",
+    "declared: `picture` for a plugin in compliant.txt, `none` otherwise. Sizes in bytes, reported and never failed.",
+]
+
+
+def report(plugins, cells, legacy, compliant):
+    lines = table(plugins, cells, compliant) + [""] + LEGEND + [""]
+    for plugin in plugins:
+        said = ["  %s  %s" % (c, cells[plugin.account][c][1]) for c in CHECKS if cells[plugin.account][c][0] in (FAIL, REPORTED) and cells[plugin.account][c][1]]
+        if said:
+            lines += [plugin.account + ":"] + said
+    lines += ["", "Legacy plugins (/plugin.wasm), by the account that serves them; not audited: " + (", ".join(legacy) or "none")]
+    return lines
+
+
+def main(argv):
+    args, options = [], {}
+    it = iter(argv)
+    for a in it:
+        if a in ("--base", "--brotli", "--lists", "--packages", "--write-known"):
+            options[a] = next(it, None)
+            if options[a] is None:
+                return usage()
+        elif a.startswith("-"):
+            return usage()
+        else:
+            args.append(a)
+    if len(args) != 1:
+        return usage()
+    build = args[0]
+    packages = options.get("--packages") or os.path.join(build, "share", "psibase", "packages")
+    if not os.path.isdir(packages):
+        print("no packages directory at %s" % packages, file=sys.stderr)
+        return 2
+    lists = options.get("--lists") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "client-state")
+    brotli = options.get("--brotli") or shutil.which("brotli")
+    try:
+        compliant = read_names(os.path.join(lists, "compliant.txt"))
+        known = read_known(os.path.join(lists, "known-noncompliant.txt"))
+        base = read_known(options["--base"]) if "--base" in options else None
+        allowed = {}
+        allow = os.path.join(lists, "allow")
+        for file in sorted(os.listdir(allow)) if os.path.isdir(allow) else []:
+            if file.endswith(".txt"):
+                allowed[file[:-4]] = set(" ".join(line.split()) for line in read_names(os.path.join(allow, file)))
+    except (OSError, ValueError) as e:
+        print(str(e), file=sys.stderr)
+        return 2
+
+    plugins, legacy = read_packages(packages, brotli)
+    context = Context(build, allowed)
+    cells = audit(plugins, context)
+    lines = report(plugins, cells, legacy, compliant)
+
+    if "--write-known" in options:
+        # The first list, for a person to review: every plugin that fails something, with what it fails.
+        with open(options["--write-known"], "w", encoding="utf-8") as f:
+            for plugin in plugins:
+                failed = [c for c in CHECKS if cells[plugin.account][c][0] == FAIL]
+                if failed:
+                    f.write("%s: %s\n" % (plugin.account, " ".join(failed)))
+
+    broken = judge({name: {c: v[0] for c, v in row.items()} for name, row in cells.items()}, compliant, known, CEILING, base)
+    lines += ["", "only shrink: within the audit's CEILING; " + ("within the base given" if base is not None else "NOT CHECKED AGAINST A BASE (no --base)")]
+    lines += ["", "RESULT: " + ("the result rule holds" if not broken else "%d thing(s) break the result rule:" % len(broken))] + ["  " + b for b in broken]
+    print("\n".join(lines))
+    out = os.path.join(build, "client-state")
+    try:
+        os.makedirs(out, exist_ok=True)
+        with open(os.path.join(out, "report.md"), "w", encoding="utf-8") as f:
+            f.write("```\n" + "\n".join(lines) + "\n```\n")
+    except OSError as e:
+        print("the report could not be written: %s" % e, file=sys.stderr)
+    return 1 if broken else 0
+
+
+def usage():
+    print(__doc__.strip().split("\n\n")[0] + "\n\n" + __doc__.strip().split("\n\n")[1], file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

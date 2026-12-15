@@ -49,6 +49,30 @@ add_test(
 # Exit 3 is "rustfmt is not installed here": shown as skipped, never as passed.
 set_tests_properties(rs-test-fmt PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 3)
 
+# The client-state compliance audit (tools/client-state/README.md): every
+# client plugin of the build's packages, held to the checks of the pattern.
+# It reads built artefacts only (the .psi files of the packages directory,
+# and what a package's own chain test wrote under client-state/), so it
+# needs the packages built, as every test of a build does; it builds
+# nothing and takes about a second. A package's site files are
+# brotli-compressed: with no `brotli` program the checks that read a
+# plugin's wasm are shown as not run, never as passed.
+# -unit is the tool's own tests, on made-up artefacts: it needs no build.
+find_program(PSIBASE_BROTLI brotli)
+set(CLIENT_STATE_AUDIT_BROTLI)
+if(PSIBASE_BROTLI)
+    set(CLIENT_STATE_AUDIT_BROTLI --brotli ${PSIBASE_BROTLI})
+endif()
+add_test(
+    NAME client-state-audit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/client-state-audit ${CMAKE_BINARY_DIR} ${CLIENT_STATE_AUDIT_BROTLI}
+)
+add_test(
+    NAME client-state-audit-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/client-state/test/test_audit.py
+)
+set_tests_properties(client-state-audit client-state-audit-unit PROPERTIES TIMEOUT 300)
+
 # The chosen tester (PSIBASE_TESTER, the top CMakeLists.txt) and what it needs
 # to find the build's packages.
 set_tests_properties(rs-test-psibase-macros rs-subjective-test rs-test-contract rs-test-contract-2
