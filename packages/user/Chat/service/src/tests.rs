@@ -162,13 +162,17 @@ fn expiry_order(chain: &Chain) -> Vec<u64> {
     rows.iter().map(|row| row.id).collect()
 }
 
+/// Every inbox row, SORTED HERE by the addressee's name and then the id: the table's own order is by
+/// account number, which is not the order of the names.
 fn inbox_rows(chain: &Chain) -> Vec<(AccountNumber, u64)> {
-    chain
+    let mut rows: Vec<(AccountNumber, u64)> = chain
         .open::<Inbox, InboxTable>()
         .get_index_pk()
         .iter()
         .map(|row| (row.to, row.id))
-        .collect()
+        .collect();
+    rows.sort_by_key(|(to, id)| (to.to_string(), *id));
+    rows
 }
 
 fn keys(chain: &Chain, account: AccountNumber) -> Option<Keys> {

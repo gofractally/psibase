@@ -239,7 +239,9 @@ TEST_CASE("events")
                     R"""(SELECT * FROM "history.test-svc.str" WHERE s >= 'a' ORDER BY ROWID)""") ==
          std::vector<Str>{{"a"}, {"b"}});
 
-   // account number keys
+   // account number keys: an account compares by its NUMBER, which is not
+   // the order of its name's letters (tkucanun < t1201 < s); COLLATE BINARY
+   // compares the text.
    expect(testService.to<TestService>().sendAccount(AccountNumber{"tkucanun"}).trace());
    expect(testService.to<TestService>().sendAccount(AccountNumber{"t1201"}).trace());
    expect(testService.to<TestService>().sendAccount(AccountNumber{"s"}).trace());
@@ -249,7 +251,7 @@ TEST_CASE("events")
    CHECK(query<Acct>(
              chain,
              R"""(SELECT * FROM "history.test-svc.account" WHERE a >= 't1201' ORDER BY ROWID)""") ==
-         std::vector<Acct>{{AccountNumber{"tkucanun"}}, {AccountNumber{"t1201"}}});
+         std::vector<Acct>{{AccountNumber{"t1201"}}, {AccountNumber{"s"}}});
    // repeat the query using an index
    expect(testService.to<Events>()
               .addIndex(EventDb::historyEvent, TestService::service, MethodNumber{"account"}, 0)
@@ -257,7 +259,7 @@ TEST_CASE("events")
    CHECK(query<Acct>(
              chain,
              R"""(SELECT * FROM "history.test-svc.account" WHERE a >= 't1201' ORDER BY ROWID)""") ==
-         std::vector<Acct>{{AccountNumber{"tkucanun"}}, {AccountNumber{"t1201"}}});
+         std::vector<Acct>{{AccountNumber{"t1201"}}, {AccountNumber{"s"}}});
    // Verify that an explicit collate on the comparison works
    CHECK(
        query<Acct>(

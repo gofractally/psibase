@@ -137,12 +137,16 @@ fn slot(to: AccountNumber, from: AccountNumber) -> Option<Slot> {
         .get(&(to, from))
 }
 
+/// Every slot, SORTED HERE by the two accounts' names: the table's own order is by account number,
+/// which is not the order of the names.
 fn slots() -> Vec<(AccountNumber, AccountNumber)> {
-    SlotTable::with_service(MAILBOX)
+    let mut slots: Vec<(AccountNumber, AccountNumber)> = SlotTable::with_service(MAILBOX)
         .get_index_pk()
         .iter()
         .map(|slot| (slot.to, slot.from))
-        .collect()
+        .collect();
+    slots.sort_by_key(|(to, from)| (to.to_string(), from.to_string()));
+    slots
 }
 
 /// The tests keep their own clock: a block is started AT a time they name (seconds), well after the
@@ -156,8 +160,8 @@ fn at(chain: &Chain, seconds: u32) {
 /// these. A fixed-size struct is one byte (the size of its fields) and then its fields.
 #[test]
 fn the_actions_pack_to_these_bytes() {
-    let alice = "00b82a1b83aedf04";
-    let bob = "0029a41b0b345e05";
+    let alice = "00000000008f1709";
+    let bob = "0000000000c05d5c";
     assert_eq!(
         (
             hex(&ALICE.value.to_le_bytes()),
@@ -657,9 +661,11 @@ fn a_clear_takes_the_receivers_own_expired_slots(
     let mut chain = chain;
     chain.set_auto_block_start(false);
     people(&chain);
-    let senders: Vec<AccountNumber> = (0..11)
+    // In the order of the key (an account's number, not its name's letters).
+    let mut senders: Vec<AccountNumber> = (0..11)
         .map(|i| AccountNumber::from_exact(&format!("sender{}", (b'a' + i as u8) as char)).unwrap())
         .collect();
+    senders.sort_by_key(|sender| sender.value);
     for sender in &senders {
         chain.new_account(*sender).unwrap();
     }

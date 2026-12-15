@@ -321,13 +321,10 @@ fn only_the_account_sets_its_roots(chain: psibase::Chain) -> Outcome {
         row(&chain, alice).map(|row| (row.version, row.enc_root, row.sig_root)),
         Some((1, enc, sig))
     );
-    assert_eq!(
-        all_rows(&chain)
-            .iter()
-            .map(|row| row.account)
-            .collect::<Vec<_>>(),
-        vec![alice, bob, carol]
-    );
+    // Sorted here by name: the table's own order is by account number.
+    let mut accounts: Vec<_> = all_rows(&chain).iter().map(|row| row.account).collect();
+    accounts.sort_by_key(|account| account.to_string());
+    assert_eq!(accounts, vec![alice, bob, carol]);
     // The service's own account, and the producer, are held to the same rule: their `set` is about themselves.
     Wrapper::push_from(&chain, KEY_ROOTS)
         .set(0, SUITE, pair(5, KEY_ROOTS).0, pair(5, KEY_ROOTS).1)

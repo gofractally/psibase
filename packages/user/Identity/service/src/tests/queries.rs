@@ -19,7 +19,13 @@ pub fn test_attestation_queries(chain: psibase::Chain) -> Result<(), psibase::Er
     svc.from("alice").attest(account!("carol"), 77).get()?;
     svc.from("alice").attest(account!("bob"), 75).get()?;
 
-    let all = svc.query::<Vec<Attestation>>("allAttestations");
+    // Each list is SORTED HERE by name before it is compared: a query answers in the order of
+    // account numbers, which is not the order of the names.
+    let by_names = |mut list: Vec<Attestation>| {
+        list.sort_by_key(|a| (a.subject.to_string(), a.attester.to_string()));
+        list
+    };
+    let all = by_names(svc.query::<Vec<Attestation>>("allAttestations"));
     let all_expected = vec![
         PartialAttestation::new("alice", "bob", 75),
         PartialAttestation::new("carol", "bob", 76),
@@ -27,14 +33,16 @@ pub fn test_attestation_queries(chain: psibase::Chain) -> Result<(), psibase::Er
     ];
     assert_eq!(&all_expected, &all);
 
-    let all_stats = svc.query::<Vec<AttestationStats>>("allAttestationStats");
+    let mut all_stats = svc.query::<Vec<AttestationStats>>("allAttestationStats");
+    all_stats.sort_by_key(|stats| stats.subject.to_string());
     let all_stats_expected = vec![
         PartialAttestationStats::new("bob", 2, 1),
         PartialAttestationStats::new("carol", 1, 1),
     ];
     assert_eq!(&all_stats_expected, &all_stats);
 
-    let by_subject = svc.query::<Vec<Attestation>>(r#"attestationsBySubject(subject: "bob")"#);
+    let by_subject =
+        by_names(svc.query::<Vec<Attestation>>(r#"attestationsBySubject(subject: "bob")"#));
     let by_subject_expected = vec![
         PartialAttestation::new("alice", "bob", 75),
         PartialAttestation::new("carol", "bob", 76),
@@ -47,7 +55,8 @@ pub fn test_attestation_queries(chain: psibase::Chain) -> Result<(), psibase::Er
     let by_subject_stats_expected = PartialAttestationStats::new("bob", 2, 1);
     assert!(by_subject_stats_expected == by_subject_stats);
 
-    let by_attester = svc.query::<Vec<Attestation>>(r#"attestationsByAttester(attester: "alice")"#);
+    let by_attester =
+        by_names(svc.query::<Vec<Attestation>>(r#"attestationsByAttester(attester: "alice")"#));
     let by_attester_expected = vec![
         PartialAttestation::new("alice", "bob", 75),
         PartialAttestation::new("alice", "carol", 77),
