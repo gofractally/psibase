@@ -188,10 +188,12 @@ const showsSource = (tab, seen, name, bytes) => {
 };
 
 /**
- * Whatever the sign-in pages and the provider show is answered, for a NEW account, until the Files host is reached:
- * a sign-up lands in Home, and the helper goes on from there to the Files app's first page.
+ * Whatever the sign-in pages and the provider show is answered, for a NEW account. A sign-up lands in Home. With
+ * `onward` the helper then goes on from there to the Files app's first page, at its own host (the owner's way in,
+ * who was going nowhere in particular). WITHOUT IT NOTHING IS DONE AFTER HOME IS REACHED: where the new person ends
+ * is then the product's own doing, for the step that says where a link's visitor ends.
  */
-const signUp = async (tab, name) => {
+const signUp = async (tab, name, { onward = true } = {}) => {
     const { page } = tab;
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
     await page.waitForSelector("#start-providers button", { timeout: T });
@@ -199,11 +201,13 @@ const signUp = async (tab, name) => {
     // The sign-up service's first page, its provider, the invite's own page, where the name is chosen, the vault's
     // window, where the passkey is made, Home, and on to the Files app (signup-steps.mjs; gofractally/psibase#2532).
     const visitor = { context: tab.context, page, ...tab.device, log: [], visited: [], hasPrf: true, handle: name };
-    await carryOn(visitor, name, { host: `ipfs.${root}` });
+    await carryOn(visitor, name, { host: `${onward ? "ipfs" : "home"}.${root}` });
     // THE TAB IS THE VAULT'S WINDOW FROM HERE, and the passkey is on that window's device.
     tab.page = visitor.page;
     tab.device = { cdp: visitor.cdp, authenticatorId: visitor.authenticatorId };
     listen(tab, tab.page);
+    // (The invite's page, which says the account is made: the helper closes it only when it goes onward.)
+    if (!onward) await visitor.invitePage?.close().catch(() => {});
 };
 
 /**
@@ -394,14 +398,37 @@ await step("(c) a visitor with no session types the address of a file that needs
     check(visitor.downloads.length === 0, `downloaded before sign-in: ${visitor.downloads.map((d) => d.name)}`);
     return `by ${visitor.been.map((u) => new URL(u).host.split(".")[0] + new URL(u).pathname).join(" > ")}`;
 });
-// (A SIGN-UP LANDS IN HOME, not where the visitor was going: gofractally/psibase#2532. Before, it ended at the file's
-// address by itself, and this step said so. Now the new account types the address again, as itself.)
-await step("(c) ... makes an account there, types the file's address again as that account, and sees its text", visitor, async () => {
-    await signUp(visitor, B);
-    await type(visitor, at("hello.cpp"));
-    const seen = await look(visitor);
-    showsSource(visitor, seen, "hello.cpp", SOURCE);
-    return `${B} at ${new URL(seen.url).pathname}`;
+// A NEW PERSON ARRIVING WITH A LINK ENDS WHERE THE LINK LED (0fc035a0ef): the sign-up service keeps the place with
+// the sign-up, Home is told it on arrival (`next=ipfs/<the file's path>`) and opens it IN THE DOCK: the tab is at
+// Home's address of the place, `home.<network>/@ipfs/<the file's path>`, and the Files host's document at the file's
+// own address is in a frame of that page. NOTHING HERE GOES ANYWHERE after the sign-up: where the tab ends is the
+// product's doing. (Before the dock, the tab itself ended at the file's address on the Files host; for a week a
+// sign-up ended in Home's welcome and this step typed the address again.)
+await step("(c) ... makes an account there, and ends where the link led with nothing more done: Home's dock at the file's place, the file's text in its frame, nothing downloaded", visitor, async () => {
+    await signUp(visitor, B, { onward: false });
+    const { page } = visitor;
+    const place = `https://home.${root}/@ipfs/@${A}/${FOLDER}/hello.cpp`;
+    await page.waitForURL(place, { timeout: T }).catch(() => {});
+    await rest(page);
+    check(page.url() === place, `the tab is at ${page.url()}, not at ${place}`);
+    // The file itself: the one frame of the dock's page that is on the Files host, at the file's own address.
+    const end = Date.now() + T;
+    let frames = [];
+    for (;;) {
+        frames = page.frames().filter((f) => f !== page.mainFrame() && f.url().startsWith(`${FILES}/`));
+        if (frames.length === 1 && frames[0].url() === at("hello.cpp") && (await frames[0].evaluate(() => document.readyState).catch(() => "")) === "complete") break;
+        check(Date.now() < end, `the frames on the Files host are [${frames.map((f) => f.url())}], not the one at ${at("hello.cpp")}; the page shows: ${(await shown(page)).slice(0, 200)}`);
+        await page.waitForTimeout(250);
+    }
+    const [file] = frames;
+    const seen = { type: await file.evaluate(() => document.contentType), text: await file.evaluate(() => document.body?.innerText ?? "") };
+    check(seen.type === "text/plain", `the frame shows a document of type ${seen.type}`);
+    check(seen.text.trim() === SOURCE.toString().trim(), `the frame shows: ${seen.text.replace(/\s+/g, " ").slice(0, 160)}`);
+    check(visitor.downloads.length === 0, `the file was downloaded (${visitor.downloads.map((d) => d.name)})`);
+    // The dock says who it is, and no line of a link that could not be opened.
+    check((await shown(page)).includes(`@${B}`), `the dock does not name ${B}: ${(await shown(page)).slice(0, 200)}`);
+    check(!(await visible(page, "#carried")) && !(await visible(page, "#stray-open")), `the dock says the link was not opened: ${(await shown(page)).slice(0, 300)}`);
+    return `${B} at ${new URL(page.url()).host.split(".")[0]}${new URL(page.url()).pathname}, the frame at ${new URL(file.url()).pathname}`;
 });
 await step("(d) a visitor with no session and a path that names nothing: sign-in, as for any path (what an account has is not said to nobody); no download", null, async () => {
     const nobody = await enter({ bare: true });
