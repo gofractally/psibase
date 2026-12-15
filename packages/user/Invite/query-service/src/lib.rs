@@ -814,8 +814,43 @@ mod service {
         HttpHeader::new(name, value)
     }
 
+    /// The invite service's own origin AS THIS REQUEST REACHED IT: the scheme
+    /// of the connection, the service's host and the port. It is
+    /// `http-server`'s answer, the one every redirect of the node is built
+    /// from: the addresses the page gives of itself (`og:url`, `og:image`,
+    /// `twitter:image`) are fetched next by whoever read them.
+    ///
+    /// What the connection says is taken: TLS is https, and so is what a
+    /// proxy says of its client, either way. Where it says nothing (a
+    /// connection without TLS and no proxy's word: the node's own socket, a
+    /// test node's plain port) the answer is `http-server`'s for a request
+    /// with no socket, which goes by the host's name.
+    fn origin_of(request: &HttpRequest, socket: Option<i32>) -> String {
+        let origin = |socket: Option<i32>| {
+            http_server::Wrapper::call()
+                .getSiblingUrl(request.clone(), socket, invite::SERVICE, false)
+                .to_string_lossy()
+                .trim_end_matches('/')
+                .to_string()
+        };
+        let said = origin(socket);
+        let proxy_said = request
+            .headers
+            .iter()
+            .any(|header| header.matches("X-Forwarded-Proto") || header.matches("Forwarded"));
+        if socket.is_none() || said.starts_with("https://") || proxy_said {
+            said
+        } else {
+            origin(None)
+        }
+    }
+
     /// An invite's own address: its document and its picture.
-    fn serve_invite(request: &HttpRequest, user: Option<AccountNumber>) -> Option<HttpReply> {
+    fn serve_invite(
+        request: &HttpRequest,
+        socket: Option<i32>,
+        user: Option<AccountNumber>,
+    ) -> Option<HttpReply> {
         if request.method != "GET" && request.method != "HEAD" {
             return None;
         }
@@ -827,7 +862,9 @@ mod service {
                 Some(HttpReply {
                     status: 200,
                     contentType: "text/html".into(),
-                    body: crate::page::html(&shown, &host).into_bytes().into(),
+                    body: crate::page::html(&shown, &origin_of(request, socket))
+                        .into_bytes()
+                        .into(),
                     headers: vec![
                         header("Content-Security-Policy", &crate::page::policy(&host)),
                         // What it says changes when the invite is used: asked for anew each time.
@@ -905,7 +942,7 @@ mod service {
                 root.to_string_lossy()
             ))
         });
-        serve_pql(&request, &Query { user }).or_else(|| serve_invite(&request, user))
+        serve_pql(&request, &Query { user }).or_else(|| serve_invite(&request, socket, user))
     }
 }
 
