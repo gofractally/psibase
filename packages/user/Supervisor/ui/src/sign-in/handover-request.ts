@@ -213,6 +213,22 @@ export const noteMaking = (store: Store, making = true) => {
  * and the tab goes back to the admin page with no further press here. (Somebody who was already signed in was
  * shown no such screen: they press "Show this passkey's keys" first.)
  */
+/**
+ * ONCE. The choice carries ONE automatic reading of the keys, and is spent by it: read and cleared together, before
+ * the passkey is asked for. A reading that comes back with nothing (the prompt closed at the vault's page) then
+ * lands on the step's own offer, "Show this passkey's keys", with its press: it is not begun again by itself. And
+ * a later visit to the step in the same tab, while the request is still out, begins nothing by itself either.
+ */
+export const takeChosen = (store: Store): boolean => {
+    try {
+        const kept = JSON.parse(store.getItem(KEPT) ?? "null");
+        if (!kept || typeof kept !== "object" || kept.chose !== true) return false;
+        store.setItem(KEPT, JSON.stringify({ ...kept, chose: false }));
+        return true;
+    } catch {
+        return false;
+    }
+};
 export const hasChosen = (store: Store): boolean => {
     try {
         return JSON.parse(store.getItem(KEPT) ?? "null")?.chose === true;

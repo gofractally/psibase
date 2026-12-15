@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { KEPT_FOR_MS, RETURNS_AFTER_MS, adminReturn, askedNow, forgetRequest, handoverWords, hasChosen, isMaking, keepRequest, keptRequest, mentionsHandover, noteMaking, offersHandover, readHandoverRequest, returnAddress, returnNow, withoutHandover } from "./handover-request";
+import { KEPT_FOR_MS, RETURNS_AFTER_MS, adminReturn, askedNow, forgetRequest, handoverWords, hasChosen, isMaking, keepRequest, keptRequest, mentionsHandover, noteMaking, offersHandover, readHandoverRequest, returnAddress, returnNow, takeChosen, withoutHandover } from "./handover-request";
 
 const ROOT = "net.example:8090";
 const STATE = "q7Vd0hJm2r_x-AbCdEfGhIjKlMnOpQrStUvWxYz01234"; // 43 characters, as the admin page makes it
@@ -160,6 +160,30 @@ describe("a request from the node's admin page for this passkey's keys for an ac
         noteMaking(store, true);
         forgetRequest(store);
         expect([isMaking(store), hasChosen(store)]).toEqual([false, false]);
+    });
+
+    // THE FAULT: the automatic reading of the keys begun again on every load while the request is out: a person who
+    // closes the passkey prompt is sent to the vault's page again, and again; and somebody who comes to the step
+    // later in the same tab has the keys read and sent with no press.
+    it("the choice carries ONE automatic reading: taken once it is spent, and the request itself stays", () => {
+        const held = new Map<string, string>();
+        const store = { getItem: (k: string) => held.get(k) ?? null, setItem: (k: string, v: string) => void held.set(k, v), removeItem: (k: string) => void held.delete(k) };
+        expect(takeChosen(store)).toBe(false);
+        keepRequest(store, ask()!, 1000);
+        expect(takeChosen(store)).toBe(false);
+        noteMaking(store, true);
+        // (The load after the passkey was made: the reading is begun.)
+        expect(takeChosen(store)).toBe(true);
+        // (The load after that reading came back with nothing: nothing is begun; the step offers its press.)
+        expect(takeChosen(store)).toBe(false);
+        expect(hasChosen(store)).toBe(false);
+        // (What was chosen, and the request, are as they were: a press on the offer still returns to the admin page.)
+        expect(isMaking(store)).toBe(true);
+        expect(keptRequest(store, "prod", 2000, "https:", ROOT)).toEqual(ask());
+        // (A new press on the hand-over's screen carries one reading again.)
+        noteMaking(store, false);
+        expect(takeChosen(store)).toBe(true);
+        expect(takeChosen(store)).toBe(false);
     });
 
     it("the words: who asked, the two buttons by what they do, the retry, and the return", () => {

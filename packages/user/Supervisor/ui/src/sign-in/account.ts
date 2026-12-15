@@ -19,7 +19,7 @@ import { tellVaultChosen } from "./passkey";
 import { clearGuestSession, rootHost } from "../guest-session";
 import { signupFailed } from "./failed";
 import { RECOVER, SHOW_KEYS, carriedPress, carryOf, handedWords, idLine, keysBlock, standingOf } from "./handed-keys";
-import { type HandoverRequest, RETURNS_AFTER_MS, askedNow, forgetRequest, handoverWords, hasChosen, keptRequest, returnNow } from "./handover-request";
+import { type HandoverRequest, RETURNS_AFTER_MS, askedNow, forgetRequest, handoverWords, keptRequest, returnNow, takeChosen } from "./handover-request";
 import { publicKeyPem, sha256Hex } from "./key-format";
 import {
     ANY_NAME_RULE,
@@ -919,9 +919,11 @@ export const runAccountStep = async (ctx: PageContext) => {
                 // controls: that one can be handed to this passkey (handed-keys.ts).
                 if (standingOf(false, await accountExists(net.siblingOrigin("accounts"), name, net.token)) === "unkeyed") {
                     // (The admin page asked, and the person chose a passkey on the hand-over's screen: the keys are
-                    // read now and go back by themselves. Otherwise the offer, and a press.)
+                    // read now and go back by themselves, ONCE: the choice is spent here, before the passkey is
+                    // asked for, so that a prompt the person closes is not put before them again by this page.
+                    // Otherwise the offer, and a press.)
                     const asked = await askedFor(name);
-                    if (asked && hasChosen(window.sessionStorage)) await showHandedKeys(name, asked);
+                    if (asked && takeChosen(window.sessionStorage)) await showHandedKeys(name, asked);
                     else showHandedOffer(name, asked);
                     return;
                 }
