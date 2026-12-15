@@ -188,6 +188,34 @@ export const personWalk = async (handOff, { plant, operator } = {}) => {
         return `${how}; ${A}: ${hadA} -> ${left}`;
     });
 
+    // A SEND THAT CANNOT BE: to a name that has the form of an account's and is no account. The wallet's own check
+    // passes it (a name of another form it refuses itself: "Not an account name: …"), so the refusal is the node's.
+    const nobody = `nb${rand()}`;
+    await step(a, `${A} sends 1 to @${nobody}, which is no account: the wallet says "Could not send" AND WHY, in words, and ${A} has what they had`, async () => {
+        const had = await amountOf(await wallet(a, A));
+        const page = a.wallet;
+        const from = a.pushes.length;
+        await page.locator('[data-testid="tabbar"]').getByRole("link", { name: "Wallet", exact: true }).click();
+        await page.locator('main [data-testid="actions"]').getByRole("link", { name: "Send", exact: true }).click();
+        await page.fill("#send-to", nobody);
+        await page.fill("#send-amount", "1");
+        await page.locator("main").getByRole("button", { name: "Send", exact: true }).click();
+        const toast = page.locator("[data-sonner-toast]").filter({ hasText: "Could not send" }).first();
+        await toast.waitFor({ timeout: T });
+        // THE REASON, IN WORDS: what follows "Could not send" in the same toast.
+        // (The faults: a refusal with no reason, the words alone; one for another cause, e.g. fuel, taken for this one.)
+        let said = "", why = "";
+        for (const end = Date.now() + 3000; !why && Date.now() < end; await page.waitForTimeout(200)) {
+            said = (await toast.innerText().catch(() => said)).replace(/\s+/g, " ").trim();
+            why = said.slice(said.indexOf("Could not send") + "Could not send".length).trim();
+        }
+        check(why.length > 0, `the wallet says "Could not send" and not why: "${said}"`);
+        check(/account does not exist/.test(why), `the reason is not that the account does not exist: "${why}"`);
+        const has = await amountOf(await wallet(a, A));
+        check(has === had, `${A} had ${had} and has ${has} after a send that was refused`);
+        return `"${said}"; the node answered the push ${a.pushes.slice(from).map((push) => `${push.status}: ${push.text.replace(/\s+/g, " ").slice(0, 160)}`).join(" | ") || "(none was pushed)"}; ${A}: ${had} -> ${has}`;
+    });
+
     const used = async (p) => (await p.cdp.send("WebAuthn.getCredentials", { authenticatorId: p.authenticatorId })).credentials[0]?.signCount ?? 0;
     await step(a, `${A} signs out in Home, and signs in again: the name, then THE PASSKEY, presented at the Vault's page and nowhere else, and back in Home`, async () => {
         const { page } = a;
