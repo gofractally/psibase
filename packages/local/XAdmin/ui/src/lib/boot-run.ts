@@ -96,6 +96,8 @@ export interface BootView {
         step: string;
         words: string;
         controls: BootControl[];
+        /** This step was refused before as one that cannot pass ([`CANNOT_FINISH`]) and was sent again all the same. */
+        cannotFinish?: true;
     };
     failure?: {
         /** The step that failed: "Installing Docs". */
@@ -106,10 +108,13 @@ export interface BootView {
         lines: string[];
         controls: BootControl[];
         /**
-         * THE CHAIN REFUSED THE BOOT'S OWN LAST STEP ([`OPENING_LABEL`]): what the boot does after every package
-         * is installed, as the producer's account. Nothing about it changes when it is sent again (it can only be
-         * sent as it is, and the chain it runs on is the same), and it cannot be left out, so this chain cannot
-         * finish its boot: the page says so, and that the way on is to start over ([`CANNOT_FINISH`]).
+         * A SERVICE OF THE CHAIN REFUSED THE LAST PART OF THE BOOT, the transaction that holds the boot's own last
+         * step ([`OPENING_LABEL`]: what the boot does after every package is installed, as the producer's
+         * account; it shares its transaction with the steps just before it). Nothing about it changes when it is
+         * sent again (it can only be sent as it is, and the chain it runs on is the same), and it cannot be left
+         * out, so this chain cannot finish its boot: the page says so, and that the way on is to start over
+         * ([`CANNOT_FINISH`]). Not said where the node itself refused (too slow, too large: another try may
+         * pass), nor where no answer came.
          */
         cannotFinish?: true;
     };
@@ -119,7 +124,7 @@ export interface BootView {
 export const OPENING_LABEL = "Opening the network";
 /** What the page says of a chain whose boot the chain itself refused to finish. */
 export const CANNOT_FINISH =
-    "This network cannot be finished. Its last step was refused, a step can only be sent again exactly as it was, and it would be refused again: nothing can be changed or left out now. Start over: stop this node, start it again with an empty data folder, and create the network again. What was refused is written above; put that right first. Nothing of value is lost: this network has no accounts or balances of anybody's yet.";
+    "This network cannot be finished. The chain refused the last part of its set-up, a part can only be sent again exactly as it was, and it would be refused again: nothing can be changed or left out now. Start over: stop this node, start it again with an empty data folder, and create the network again. What was refused is written above; put that right first. Nothing of value is lost: this network has no accounts or balances of anybody's yet.";
 
 export const FIRST_LABEL = "Initializing chain";
 /** What is said of a push that got no answer at all. */
@@ -167,6 +172,8 @@ export const bootRun = (
     let failedBefore: string | undefined;
     let busy = false;
     let late: BootView["late"];
+    /** The transaction at `at` was refused as one that cannot pass, and is being sent again. */
+    let refusedForGood = false;
     /** Ends the wait for the push that is out: "Try again" while it is late. */
     let sendAgain: (() => void) | undefined;
 
@@ -245,6 +252,7 @@ export const bootRun = (
                             ? `The node has not answered for this step in ${seconds} s, and it could not be asked where the boot stands. Still waiting for its answer.`
                             : `The node has not answered for this step in ${seconds} s, and says it has not taken it. Still waiting for its answer.`,
                     controls: ["try-again"],
+                    ...(refusedForGood ? { cannotFinish: true as const } : {}),
                 };
                 show();
             }
@@ -256,13 +264,14 @@ export const bootRun = (
 
     const show = () => onView(view());
 
-    /** `refused`: the chain answered, and its answer was a refusal (not a request that got no answer). */
+    /** `refused`: the answer was a refusal by a service of the chain (not the node's own, and not a request that got no answer). */
     const fail = (words: string, lines: string[], refused = false) => {
         const [done, started] = range();
         const failed = labels.slice(done, Math.max(started, done + 1));
         phase = "failed";
         failedBefore = words;
-        failure = { step: failed.join(", "), words, lines, controls: ["try-again"], ...(refused && failed.includes(OPENING_LABEL) ? { cannotFinish: true as const } : {}) };
+        refusedForGood = refused && failed.includes(OPENING_LABEL);
+        failure = { step: failed.join(", "), words, lines, controls: ["try-again"], ...(refusedForGood ? { cannotFinish: true as const } : {}) };
         show();
     };
 
@@ -313,7 +322,10 @@ export const bootRun = (
                 if (trace.error) {
                     // Sent again, and the chain says it is past it: it was applied the first time.
                     const pastIt = at >= 0 && failedBefore !== undefined && !PAST_IT.test(failedBefore) && PAST_IT.test(trace.error);
-                    if (!pastIt) return fail(trace.error, failureLines(trace), true);
+                    // (A service's own refusal: said so by the node where it refused the push, or by the
+                    // trace of a transaction that ran, whose cause 0 is a service's abort.)
+                    const byService = trace.refused ? trace.refused.cause === "service" : trace.cause === 0;
+                    if (!pastIt) return fail(trace.error, failureLines(trace), byService);
                 }
                 failedBefore = undefined;
                 at += 1;

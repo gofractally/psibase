@@ -342,6 +342,7 @@ export const CreatePage = () => {
                 <BootLate
                     step={view.late.step}
                     words={view.late.words}
+                    note={view.late.cannotFinish ? CANNOT_FINISH : undefined}
                     steps={view.steps}
                     onTryAgain={() => void run.current?.tryAgain()}
                 />

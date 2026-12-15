@@ -18,6 +18,8 @@ interface Props {
     /** What is waited for and since when, and what the node says. */
     words: string;
     steps: BootView["steps"];
+    /** In place of the words about the tab and sending again: what the page said when this step was refused before. */
+    note?: string;
     onTryAgain: () => void;
 }
 
@@ -27,9 +29,9 @@ interface Props {
  * where every step stands, and "Send it again". The run is still waiting:
  * an answer that comes is taken, and this screen goes.
  */
-export const BootLate = ({ step, words, steps, onTryAgain }: Props) => (
+export const BootLate = ({ step, words, steps, note, onTryAgain }: Props) => (
     <div className="flex h-full items-center">
-        <Card className="mx-auto mt-4 w-full max-w-xl" data-testid="boot-late">
+        <Card className="mx-auto mt-4 w-full max-w-xl" data-testid="boot-late" data-cannot-finish={note ? "true" : undefined}>
             <CardHeader>
                 <CardTitle className="flex items-center gap-2">
                     <Hourglass className="h-5 w-5" />
@@ -46,12 +48,18 @@ export const BootLate = ({ step, words, steps, onTryAgain }: Props) => (
                 </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-                <p className="text-sm">
-                    Keep this tab open and do not reload it: the boot&apos;s
-                    transactions exist only in it. If the connection to the
-                    node was lost, sending this step again is safe: a step
-                    is never applied twice.
-                </p>
+                {note ? (
+                    <p className="text-sm" data-testid="boot-late-note">
+                        {note}
+                    </p>
+                ) : (
+                    <p className="text-sm">
+                        Keep this tab open and do not reload it: the boot&apos;s
+                        transactions exist only in it. If the connection to the
+                        node was lost, sending this step again is safe: a step
+                        is never applied twice.
+                    </p>
+                )}
                 <ul
                     className="max-h-64 space-y-1 overflow-y-auto text-sm"
                     data-testid="boot-steps"
