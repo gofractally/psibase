@@ -29,8 +29,14 @@ export const bootStanding = (state: BootState): BootStanding =>
  * are for a node with no chain. A node that has one is shown the admin pages,
  * whatever the tab held before it was loaded again. No answer: the setup
  * pages, which refuse on their own what the node refuses.
+ *
+ * `started`: this tab started a boot and its person has not been shown the
+ * boot's end (src/lib/boot-mark.ts). If the node says that boot ran to its
+ * end, the person is TOLD: the boot's end screen, not the dashboard with
+ * nothing said. (A boot left part-way is said on the admin pages.)
  */
-export const setupOnLoad = (state: BootState | undefined): "setup" | "admin" => (state?.chain ? "admin" : "setup");
+export const setupOnLoad = (state: BootState | undefined, started = false): "setup" | "admin" | "told" =>
+    !state?.chain ? "setup" : state.finished && started ? "told" : "admin";
 
 /**
  * What the admin pages say of a chain whose boot is unfinished, to somebody

@@ -56,6 +56,9 @@ export const holdReload = () => {
     };
 };
 
+/** Whether the page holds such work now (the gate keeps the pages through an unanswered question: src/lib/gate-hold.ts). */
+export const workHeld = () => holds > 0;
+
 /** For the line (src/components/new-build-line.tsx). */
 export const newBuildLine = {
     subscribe: (listener: () => void) => {

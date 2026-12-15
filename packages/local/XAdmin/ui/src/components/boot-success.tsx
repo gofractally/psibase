@@ -1,3 +1,4 @@
+import { tabBootMark } from "@/lib/boot-mark";
 import { CircleCheck } from "lucide-react";
 import ConfettiExplosion from "react-confetti-explosion";
 import { useNavigate } from "react-router-dom";
@@ -18,6 +19,8 @@ export const BootSuccess = ({ installed = [] }: { installed?: string[] }) => {
     const navigate = useNavigate();
 
     const onClickDashboard = () => {
+        // (The person has been shown the boot's end: src/lib/boot-mark.ts.)
+        tabBootMark().clear();
         navigate("/dashboard");
         window.location.reload(); // fixes issue where the dashboard branding is not updated
     };
@@ -47,7 +50,9 @@ export const BootSuccess = ({ installed = [] }: { installed?: string[] }) => {
                 </CardHeader>
                 <CardFooter className="flex flex-col items-center gap-2">
                     <Button asChild variant="link">
-                        <a href={siblingUrl("")}>Home</a>
+                        <a href={siblingUrl("")} onClick={() => tabBootMark().clear()}>
+                            Home
+                        </a>
                     </Button>
                     <Button variant="link" onClick={onClickDashboard}>
                         Admin Dashboard
