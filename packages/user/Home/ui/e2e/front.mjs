@@ -151,7 +151,8 @@ const some = (n) => n >= WATCH / EVERY / 3;
 
 let code = 0;
 try {
-    const who = `front${rand()}`;
+    // (Short: a name of eleven letters does not always fit an account's name, and the invite's page says so.)
+    const who = `fr${rand()}`;
     await signUp(who);
     console.log(`signed up as ${who}; A = ${A}, B = ${B}`);
 
