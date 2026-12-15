@@ -101,7 +101,7 @@ impl Boot for XAdminPlugin {
         // the miner's pot. After every package's own last step, so the
         // token exists and the producer's account holds the treasury.
         let last_actions = match opening {
-            Some(opening) => opening_actions(prod, opening)?,
+            Some(opening) => opening_actions(prod.number(), opening)?,
             None => Vec::new(),
         };
         let (boot_transactions, groups) = create_boot_transactions_with(
