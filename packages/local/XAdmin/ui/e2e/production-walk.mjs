@@ -505,7 +505,18 @@ export const heldKey = () => {
         if (low > K1_ORDER / 2n) low = K1_ORDER - low;
         return rs.subarray(0, 32).toString("hex") + low.toString(16).padStart(64, "0");
     };
-    return { key, proof, pem: () => pair.privateKey.export({ type: "pkcs8", format: "pem" }) };
+    // (The key file, as the Vault's "Export signing key" writes one: PKCS#8 whose public key is the COMPRESSED point.
+    // The command line claims the public key in the form it finds in the file, and the chain holds the compressed one.)
+    const pem = () => {
+        const der = Buffer.concat([
+            Buffer.from("30640201003010" + "06072a8648ce3d0201" + "06052b8104000a" + "044d304b020101" + "0420", "hex"),
+            Buffer.from(pair.privateKey.export({ format: "jwk" }).d, "base64url"),
+            Buffer.from("a124032200", "hex"),
+            Buffer.from(key.slice(46), "hex"),
+        ]);
+        return `-----BEGIN PRIVATE KEY-----\n${der.toString("base64").match(/.{1,64}/g).join("\n")}\n-----END PRIVATE KEY-----\n`;
+    };
+    return { key, proof, pem };
 };
 /** The block a return carries: two keys and each one's proof (`by`: whose proofs they are, where not their own). */
 export const provenBlock = (chain, account, state, owner, active, by = { owner, active }) =>
