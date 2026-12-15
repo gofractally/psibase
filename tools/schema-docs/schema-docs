@@ -48,6 +48,8 @@ ORDER = ["tokens", "accounts", "auth-sig", "auth-delg", "vserver", "invite", "pa
 # service OWNER_LOCAL_RUST.
 OWNERS = {name: "social-42" for name in ("Home", "Chat", "Mailbox", "Hosts", "XFiles", "Teams", "Vault", "Profiles", "AppStore")}
 OWNER_ELSE, OWNER_LOCAL_RUST = "psibase-ea", "rust-d9"
+# Network packages the tester chain is not booted with by default, each with why.
+NOT_BOOTED = {}
 
 
 # ----------------------------------------------------------------------------------------------------
@@ -374,6 +376,12 @@ def plugins_of(build, account):
     return new, old
 
 
+def declared_file(account, what):
+    """The name, in a package, of a file the build writes beside a service's schema: `service/<account>.<what>`,
+    a sub-account `a+1` as `service/a/1.<what>`."""
+    return "service/%s.%s" % (account.replace("+", "/"), what)
+
+
 def root_fields(sdl):
     """How many fields the root query type of a schema written as SDL has: the type `schema { query: X }`
     names, or `Query`. "extracted" when the text names no such type."""
@@ -480,16 +488,21 @@ def document(build, service, readers, dependents, plugin_rows):
             path = os.path.join(directory, account + ext)
             if os.path.exists(path):
                 query_file = path
-    in_package = [n for n in package.names if n in ("service/%s.query-schema.graphql" % account, "service/%s.query-schema.json" % account)]
+    # What the build writes into the package for a service that declares its query root
+    # (`service/<account>.query.graphql`, a sub-account `a+1` as `service/a/1.query.graphql`) is preferred
+    # to anything asked of the running service.
+    in_package = [(s.package, declared_file(s.account, "query.graphql")) for s in [service] + subs]
+    in_package = [(p, n) for p, n in in_package if n in p.names]
     r.facts["queries"] = None
     if in_package:
-        text = package.read(in_package[0]).decode(errors="replace")
-        out += ["The published query schema, from `%s` in the package:" % in_package[0], "", "```", text.rstrip(), "```", ""]
-        r.facts["queries"] = root_fields(text)
+        for holder, name in in_package:
+            text = holder.read(name).decode(errors="replace")
+            out += ["The published query schema. Source: `%s` in `%s`, written by the build from the service's declared query root." % (name, holder.file), "", "```graphql", text.rstrip(), "```", ""]
+            r.facts["queries"] = root_fields(text)
     elif query_file:
         with open(query_file, encoding="utf-8") as f:
             text = f.read()
-        out += ["The published query schema, as the built service answered %s under the tester, with no node (`%s`):" % (readers.query_source.get(account, "its schema request"), query_file), "", "```graphql", text.rstrip(), "```", ""]
+        out += ["The published query schema. Source: the built service's answer to %s under the tester, with no node (`%s`); the package carries no `query.graphql` for this account." % (readers.query_source.get(account, "its schema request"), query_file), "", "```graphql", text.rstrip(), "```", ""]
         r.facts["queries"] = root_fields(text)
     else:
         why = readers.query_status.get(account) or ("a node-local service is in no chain the tester boots" if meta.get("scope") == "local" else "no extraction was run (`--extract-queries`)")
@@ -513,13 +526,36 @@ def document(build, service, readers, dependents, plugin_rows):
     # 4 ------------------------------------------------------------------------------------------
     out += ["## 4. Events", ""]
     counts = {}
+    ui_files = [(s.package, declared_file(s.account, "ui-events.json")) for s in [service] + subs]
+    ui_files = [(p, n) for p, n in ui_files if n in p.names]
     for kind, title in (("history", "History events"), ("merkle", "Merkle events"), ("ui", "UI events")):
         events = service.events(kind)
         counts[kind] = len(events)
         out += ["### %s" % title, ""]
+        if kind == "ui" and ui_files:
+            # The UI-events document of the package: preferred to the schema's own `ui` member.
+            counts[kind] = 0
+            for holder, name in ui_files:
+                declared = json.loads(holder.read(name))
+                etypes = Types(normal((declared.get("types") or {}).get("types") or []))
+                enamed = []
+                out += ["Declared. Source: `%s` in `%s`, written by the build from the service's declared UI events (service `%s`)." % (name, holder.file, declared.get("service", NOT_DECLARED)), ""]
+                for event in declared.get("events") or []:
+                    enode = normal(event["type"])
+                    counts[kind] += 1
+                    out += ["#### `%s` (bit %s)" % (event.get("name"), event.get("bit")), ""]
+                    members = etypes.members(enode)
+                    if members:
+                        out += members_table(etypes, members) + [""]
+                    out += ["Type: %s. Packed: %s." % (cell(etypes.text(enode)), etypes.packed(enode)), ""]
+                    etypes.named_in(enode, enamed)
+                out += types_section(etypes, enamed, "#### Types of the UI events") + [""]
+            continue
+        if events and kind == "ui":
+            out += ["Declared. Source: the `ui` member of `%s`." % service.file, ""]
         if not events:
             if kind == "ui":
-                out += ["Undeclared: the schema declares no UI event. Whether the service emits UI events (hand-packed, their types in no artefact) is %s." % NOT_DECLARED, ""]
+                out += ["Undeclared: the package carries no `ui-events.json` for this account and the schema declares no UI event. Whether the service emits UI events (hand-packed, their types in no artefact) is %s." % NOT_DECLARED, ""]
             else:
                 out += ["The schema declares none.", ""]
             continue
@@ -687,6 +723,16 @@ def index(results, build):
 # The query schemas, asked of the built query services under the tester
 
 
+# Packages that are sets of other packages, or another chain's choice of them: `DevDefault` is booted, and
+# every other network package by its own name, so that a service no set brings is on the chain too.
+SETS = ("DevDefault", "ProdDefault", "PrivDefault", "TestDefault", "Minimal")
+
+
+def default_boot(build):
+    """`DevDefault`, then every other network package of the build by name (not the other sets)."""
+    return ["DevDefault"] + sorted(p.name for p in build.packages if p.meta.get("scope") != "local" and p.name not in SETS and p.name not in NOT_BOOTED)
+
+
 def extract_queries(build, readers, out, boot, limit):
     """Runs query-schemas/ (a tester program: no node) and writes <out>/<account>.graphql for every account
     whose host answered `GET /pql-schema` with a schema, and <out>/status.json with what each was answered.
@@ -833,7 +879,7 @@ def main(argv):
         return 2
     if options.get("--extract-queries"):
         options.setdefault("--queries", os.path.join(build_dir, "schema-docs", "queries"))
-        wrong = extract_queries(build, Readers(options), options["--queries"], options.get("--boot") or ["DevDefault"], 2 * 60 * 60)
+        wrong = extract_queries(build, Readers(options), options["--queries"], options.get("--boot") or default_boot(build), 2 * 60 * 60)
         if wrong:
             print("the query schemas were not extracted: %s" % wrong, file=sys.stderr)
     results = generate(build, Readers(options), only)

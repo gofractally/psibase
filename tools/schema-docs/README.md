@@ -16,8 +16,8 @@ Run it with Node 22 first on `PATH` (`python3 -I`, standard library only, for th
 |---|---|
 | 1. Header | the package's `meta.json` (name, version, scope, description, depends; dependents are the packages whose `depends` name it), the service file's `flags` and `server`. Language: "Rust" when the build wrote `<target>/wasm32-wasip1/release/<crate>.schema.json` for the account; otherwise not declared (a package does not say what a service is written in). |
 | 2. Actions | `schema.actions` of `service/<account>.json`: arguments, result. No schema carries doc comments. |
-| 3. Queries | the published query schema: `service/<account>.query-schema.graphql` (or `.json`) in the package when a build writes one (none does yet); otherwise `<queries>/<account>.graphql`, which `--extract-queries` writes (below). HTTP routes are in no schema: the document says which accounts declare `serveSys` and no more. |
-| 4. Events | `schema.history`, `schema.merkle`, `schema.ui`. No declared UI event is "undeclared"; whether the service emits hand-packed ones is in no artefact. |
+| 3. Queries | the published query schema. Preferred: `service/<account>.query.graphql` in the package (a sub-account `a+1` as `service/a/1.query.graphql`), which the build writes for a service that declares its query root. Otherwise `<queries>/<account>.graphql`, which `--extract-queries` writes (below). The document says which source it used. HTTP routes are in no schema: the document says which accounts declare `serveSys` and no more. |
+| 4. Events | `schema.history`, `schema.merkle`; UI events from `service/<account>.ui-events.json` in the package when the build wrote one (preferred), else the schema's `ui` member, else "undeclared"; whether a service emits hand-packed ones is in no artefact. |
 | 5. Tables | `schema.database`. Marked "implementation detail, not a contract". |
 | 6. Client plugin | the plugin's own `schema` export (`plugin-schema.mjs`: Node instantiates the packaged wasm with inert imports and decodes the packed schema with the tree's JavaScript PSIO library); for a legacy plugin, the component's WIT (`wasm-tools component wit`), its exports and the packages they name. |
 | 7. Audit | the row of `tools/client-state-audit` for the plugin at the account, and the typed-API findings of the declared schema (text members, by what their NAME says; an amount beside a bare token id; untyped bytes), each naming the action and the member. |
@@ -30,7 +30,9 @@ an upper estimate (the audit tool's), not a layout.
 
 A query service publishes its schema when asked (`GET /pql-schema`), not in a file. `--extract-queries`
 builds and runs `query-schemas/`, a tester program (no node): it boots a chain with the build's packages
-(`--boot PACKAGE`, default `DevDefault`), asks every network service's host, and prints the answers; the
+(by default `DevDefault` and every other network package by its own name, so that a service no set brings
+is on the chain too; `--boot PACKAGE` names them instead), asks every network service's host
+(`GET /pql-schema`, then `GET /graphql` for a service of the older kind), and prints the answers; the
 tool writes `<build-dir>/schema-docs/queries/<account>.graphql` (the schema as SDL, by `query-schema.mjs`)
 and `status.json` (what each account was answered). A later run without the flag reads that folder.
 An account in no booted package, a host that answers 404 and a node-local service are "not yet extracted",
@@ -44,13 +46,6 @@ with that reason.
 - `brotli`: a package's site files are compressed. `wasm-tools`: a legacy plugin's WIT.
 
 A program that is missing costs the sections that need it, which then say so; it never fails the run.
-
-## Files a later build may add
-
-The tool prefers a declared file to an extraction. It looks, in the package, for
-`service/<account>.query-schema.graphql` or `.json`; UI events are read from the schema's own `ui` member.
-When the SDK writes the query schema and the UI events' schema into the package under other names, add the
-names in `document()` (section 3 and section 4).
 
 ## Tests
 
