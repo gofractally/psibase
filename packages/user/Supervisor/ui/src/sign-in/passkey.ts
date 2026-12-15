@@ -197,6 +197,18 @@ export class NotKept extends Error {
         super(NOT_KEPT_WORDS);
     }
 }
+/**
+ * The vault's frame in this page did not answer when it was asked to begin a visit to the vault's page (it did not
+ * load, or a file of it could not be had): nothing was started, and the visitor is told.
+ */
+export class VaultSilent extends Error {
+    constructor() {
+        super(VAULT_SILENT_WORDS);
+    }
+}
+export const VAULT_SILENT_WORDS = "The vault did not answer, so nothing was started. Reload this page and try again.";
+/** How long the frame has to begin a visit: it reads and writes a few small things, and asks nothing of a person. */
+export const HOP_BEGIN_MS = 10_000;
 export const NOT_KEPT_WORDS =
     "This browser did not keep what the vault needs to continue, so nothing was started. Try again. If it happens again, check that this browser allows cookies for this site, or use another browser.";
 
@@ -355,10 +367,13 @@ const toVaultPage = async (params: Record<string, string>, resume: Resume, grant
     // (And the vault's own page is told, by its frame here, the very address the visitor is sent to, every parameter
     // of it: it makes or uses a passkey for that address and never on an address alone, nor for one that differs
     // from it in anything. Vault passkey/intent.ts. The frame adds `to` to what it notes, as it is added here.)
-    const carry = await ask<{ request?: string }>({ op: "pk/hop-begin", intent: { params } }).catch((e) => {
-        // (The word was not kept: the visitor is not sent. Anything else: the vault's page says what is wrong.)
+    // (The vault's page does nothing for a visitor its frame here left no word for. So where the frame did not leave
+    // it, whatever the reason (the browser did not keep it; the frame did not answer at all), the visitor is NOT
+    // sent: they stay on this page, which says so, and what they pressed is there to press again.)
+    const carry = await ask<{ request?: string }>({ op: "pk/hop-begin", intent: { params } }, HOP_BEGIN_MS).catch((e) => {
         if (e instanceof NotKept) throw e;
-        return {} as { request?: string };
+        console.warn("The vault's frame did not begin the visit to its page:", e);
+        throw new VaultSilent();
     });
     if (typeof carry.request === "string") params = { ...params, to: carry.request };
     window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state, resume, ...(grantFor ? { grantFor } : {}) } satisfies Hop));
