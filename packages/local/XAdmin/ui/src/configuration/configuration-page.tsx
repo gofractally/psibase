@@ -6,8 +6,10 @@ import {
     useFieldArray,
     useForm,
 } from "react-hook-form";
+import { useLocation } from "react-router-dom";
 
 import { PageHeading } from "@/components/page-heading";
+import { tabNamed } from "@/lib/boot-end";
 
 import { Button } from "@shared/shadcn/ui/button";
 import { Input } from "@shared/shadcn/ui/input";
@@ -171,7 +173,9 @@ export const ConfigurationForm = ({
 }) => {
     const chainReady = useChainReady();
     // (A return with the keys for the producer's account is shown where that account is: Sign-up.)
-    const [selectedTab, setSelectedTab] = useState(returned().is === "nothing" ? "connections" : "sign-up");
+    // (And an address may name the Sign-up tab: the boot's end sends the admin there. src/lib/boot-end.ts.)
+    const named = tabNamed(useLocation().search);
+    const [selectedTab, setSelectedTab] = useState<string>(returned().is === "nothing" ? (named ?? "connections") : "sign-up");
     const activeTab =
         !chainReady && selectedTab === "node-admins"
             ? "connections"

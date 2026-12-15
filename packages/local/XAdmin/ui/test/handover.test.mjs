@@ -80,5 +80,5 @@ test("the three standings, and what a bootstrap control says in each", () => {
     assert.match(insteadOfBootstrap("other", "prod"), /does not hold the producer account prod/);
 
     assert.match(standingWords("held", "prod"), /^prod is held by this node/);
-    assert.equal(standingWords("handed-over", "prod"), "prod is handed over to your passkey. Sign in to Home as prod: Log in → Recover an account.");
+    assert.equal(standingWords("handed-over", "prod"), 'prod is handed over to your passkey. To enter Home as prod: open Home, press "Sign in", type prod, press "Log in" and use that passkey.');
 });

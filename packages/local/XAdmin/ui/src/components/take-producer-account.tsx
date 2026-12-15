@@ -11,7 +11,8 @@ import { Button } from "@shared/shadcn/ui/button";
 
 import { BEGIN_PATH, REQUEST, requestKeys } from "../lib/handover-return";
 
-export const TakeProducerAccount = ({ producer, size }: { producer: string; size?: "sm" | "default" }) => {
+/** `label`: the button's words where the place it stands has its own (the boot's end names the account). */
+export const TakeProducerAccount = ({ producer, size, label }: { producer: string; size?: "sm" | "default"; label?: string }) => {
     const [busy, setBusy] = useState(false);
     const [said, setSaid] = useState("");
     const go = async () => {
@@ -38,7 +39,7 @@ export const TakeProducerAccount = ({ producer, size }: { producer: string; size
     return (
         <>
             <Button type="button" size={size} disabled={busy} data-testid="producer-take" onClick={() => void go()}>
-                Take the producer account with your passkey
+                {label ?? "Take the producer account with your passkey"}
             </Button>
             {said && (
                 <p className="text-sm" data-testid="producer-take-said">

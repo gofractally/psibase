@@ -38,5 +38,5 @@ export const standingWords = (standing: ProducerStanding, producer: string): str
     standing === "held"
         ? `${producer} is held by this node: the node's vault signs for it after you touch your passkey.`
         : standing === "handed-over"
-          ? `${producer} is handed over to your passkey. Sign in to Home as ${producer}: Log in → Recover an account.`
+          ? `${producer} is handed over to your passkey. To enter Home as ${producer}: open Home, press "Sign in", type ${producer}, press "Log in" and use that passkey.`
           : `${producer} is neither held by this node nor on keys of its own: this page does nothing for it.`;

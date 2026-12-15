@@ -125,11 +125,12 @@ export const ProducerAccountContent = () => {
                         over.
                     </p>
                     <p className="text-muted-foreground text-xs">
-                        Or by hand, in any browser: on the sign-in page,
-                        Log in, Recover an account, type {producer}, and
-                        choose &quot;Show this passkey&apos;s keys for{" "}
-                        {producer}&quot;. Copy the block it shows and paste
-                        it here.
+                        Or by hand, from a browser where you have an account
+                        of your own: in Home, press your name, then
+                        &quot;＋ Another account&quot;; choose &quot;Recover
+                        an account&quot;, type {producer}, and choose
+                        &quot;Show this passkey&apos;s keys for {producer}
+                        &quot;. Copy the block it shows and paste it here.
                     </p>
                     <div className="grid gap-1">
                         <Label htmlFor="producer-keys">Your passkey&apos;s keys for {producer}</Label>
