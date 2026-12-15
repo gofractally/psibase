@@ -100,6 +100,45 @@ namespace LocalService
    using AdminRunTable = psibase::Table<AdminRunRow, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(AdminRunTable)
 
+   /// THE ONE REQUEST, IF ANY, THAT THE ADMIN PAGE HAS OUT for a person's
+   /// keys for an account (the hand-over of the producer's account), and
+   /// the record of what the admin consented to (src/Handover.cpp).
+   ///
+   /// The admin page registers `account` and `state` (a random value the
+   /// page made) with the admin's touch (`POST /handover/begin`), and
+   /// x-admin spends the touch there, on a grant of ONE signature by the
+   /// node's key for the producer's account, bound to `state`
+   /// (rust/node/psinode/VAULT.md, `grant-signature`). The page then sends
+   /// its person to the network's sign-in page with the pair. The sign-in
+   /// page, which a link from anywhere can reach with any pair, offers
+   /// nothing until this node says the pair is one its admin page has out
+   /// (`GET /handover/pending`, open to anybody: all it says is "this
+   /// pair is pending" or not). The keys come back with a proof and
+   /// `POST /handover/complete` (the same admin session's) checks the
+   /// proof against this row, builds the hand-over itself and has it
+   /// signed under the grant. `POST /handover/finish` (an admin's) ends
+   /// the request it names.
+   ///
+   /// One row: a new request takes the place of the one before. It is the
+   /// session's: a node that starts again has none. `expires`:
+   /// microseconds since 1970, ten minutes after it was begun. `session`:
+   /// the id of the admin session that began it (AdminSessionRow::id);
+   /// empty on a test node, where the node's socket is the admin. `used`:
+   /// its one signature was asked for; the row stays, so that the same
+   /// admin session can begin the same request again (a fresh touch) and
+   /// nobody else can.
+   struct HandoverRequestRow
+   {
+      std::string  account;
+      std::string  state;
+      std::int64_t expires = 0;
+      std::string  session;
+      bool         used = false;
+      PSIO_REFLECT(HandoverRequestRow, account, state, expires, session, used)
+   };
+   using HandoverRequestTable = psibase::Table<HandoverRequestRow, psibase::SingletonKey{}>;
+   PSIO_REFLECT_TYPENAME(HandoverRequestTable)
+
    /// A challenge that was issued and not yet used. `challenge` is 32 random
    /// bytes in base64url. `vaultNonce`, of a sign-in challenge: the nonce of
    /// the challenge the node's vault gave with it (32 bytes), which names
@@ -195,7 +234,8 @@ namespace LocalService
       using Session    = psibase::SessionTables<AdminOptionsTable,
                                                 AdminEnrollTriesTable,
                                                 AdminChallengeTable,
-                                                AdminRunTable>;
+                                                AdminRunTable,
+                                                HandoverRequestTable>;
       /// Returns true if the account or the remote end of socket is a node admin
       bool isAdmin(std::optional<psibase::AccountNumber>          account,
                    std::optional<std::int32_t>                    socket,

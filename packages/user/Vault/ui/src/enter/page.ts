@@ -48,12 +48,13 @@
 import { accountNamePattern, appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { bytesToHex } from "@noble/hashes/utils";
 
-import { keyId, readRecord, sameKey } from "../cli-login/chain-record";
+import { keyId, readRecord } from "../cli-login/chain-record";
 import { accountKeyEpoch, accountKeyPublicId, forgetAccountKey, keepsAccountKey } from "../keystore";
 import { take as takeHeld } from "../passkey/held";
 import { noteIntent } from "../passkey/intent";
 import { type WayOn, wayOn } from "../passkey/way-on";
-import { accountOfUserId, toB64Url } from "../passkey/labels";
+import { toB64Url } from "../passkey/labels";
+import { whoseIs } from "../passkey/whose";
 import { adopt } from "../passkey/ops";
 import { chainId, idOf, rootHost } from "../session";
 import * as store from "../store";
@@ -262,11 +263,21 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<Uint8Array |
         throw new Error("unreachable");
     }
     try {
-        if (!record) {
-            // No vault here to test the passkey against: what the passkey says of itself.
-            const says = accountOfUserId(kept.userId, bytesToHex(kept.chainId));
-            if (!says || says.account !== account)
-                return await stop("Not this account's passkey", `That passkey is not ${account}'s.`, { label: "Use another passkey", run: toPasskey });
+        // WHOSE THE PASSKEY IS (passkey/whose.ts), before anything of it is kept here. Where the chain's record was
+        // read, the key decides: the passkey is the account's if it makes the signing key the chain names, whatever
+        // name it was made for. Where it was not read and there is no vault here to test the passkey against, what
+        // the passkey says of itself is all there is. (A vault kept here, the chain unread: its own passkey opens it.)
+        if (chain || !record) {
+            const whose = whoseIs(kept, account, chain);
+            if (!whose.its && whose.why === "key") {
+                await forgetAccountKey(account);
+                return await stop(
+                    "Not a key this passkey makes",
+                    `The signing key ${account} has on the network is not one this passkey makes. Its keys were set another way; sign in to ${account} the way it was set up.`,
+                    { label: "Use another passkey", run: toPasskey },
+                );
+            }
+            if (!whose.its) return await stop("Not this account's passkey", `That passkey is not ${account}'s.`, { label: "Use another passkey", run: toPasskey });
         }
         // Which of the account's keys: the sign-in page says the numbers
         // the chain has (it read them a moment ago); else the chain is
@@ -279,14 +290,6 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<Uint8Array |
             activeSeq = chain.active.seq;
         }
         const adopted = await adopt(kept, account, ownerSeq, activeSeq);
-        if (chain && !sameKey(adopted.active.key, chain.active.key)) {
-            await forgetAccountKey(account);
-            return await stop(
-                "Not a key this passkey makes",
-                `The signing key ${account} has on the network is not one this passkey makes. Its keys were set another way; sign in to ${account} the way it was set up.`,
-                { label: "Use another passkey", run: toPasskey },
-            );
-        }
         if (adopted.vault === "wrong-passkey")
             return await stop(
                 "The vault was not opened",

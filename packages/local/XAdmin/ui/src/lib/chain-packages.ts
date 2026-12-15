@@ -73,3 +73,35 @@ export const producerNameRefusal = (packages: { name: string; accounts?: string[
         ? `${name} is a name this network reserves, so the producer's account cannot have it. Choose another name.`
         : `${name} is the account of the package ${holder.name}, so the producer's account cannot have it. Choose another name.`;
 };
+
+/** The sign-up service's first setting for its account: an account every chain has, and nobody's to make. */
+export const SIGNUP_DEFAULT = "signup";
+
+/**
+ * THE NAME THE BOOT MAKES THE SIGN-UP ACCOUNT UNDER, from the node's setting: the setting itself where it is a
+ * name the producer's account can make (`canBeMade`); `fallback` (the page's own name for it) where the setting is
+ * the service's first value or is no name that can be made, as before.
+ */
+export const signupAccountOfBoot = (configured: string, canBeMade: (name: string) => boolean, fallback: string): string => (canBeMade(configured) ? configured : fallback);
+
+/**
+ * WHY A CHAIN CANNOT BE BOOTED WITH THIS SIGN-UP ACCOUNT, or nothing if it can. The boot's own last step makes the
+ * account (src/lib/boot-opening.ts); a name that is already an account by then is refused by the chain there
+ * ("account already exists"), and a boot whose last step is refused leaves a chain that cannot be finished. The
+ * accounts a boot makes before that step: every account of its packages (`accounts` of each, as the node's index
+ * lists them: the services, and the names the ReservedNames package holds), the producer's account, and the
+ * account that holds the node's key for it. A name with the node services' prefix is refused by the chain as well.
+ * Said here, before anything is set, fetched, built or sent.
+ */
+export const signupAccountRefusal = (packages: { name: string; accounts?: string[] }[], account: string, producer: string): string | undefined => {
+    const name = account.trim();
+    const change = "Change the sign-up account's name under Setup, Sign-up, and create the network again.";
+    if (name === producer.trim()) return `The sign-up account is set to ${name}, which is the producer's own name. ${change}`;
+    if (name === FOUNDER_KEY_ACCOUNT) return `The sign-up account is set to ${name}, which is the account that holds this node's key for the producer's account. ${change}`;
+    if (name.startsWith("x-")) return `The sign-up account is set to ${name}, and names that begin with x- are kept for a node's own services. ${change}`;
+    const holder = packages.find((pack) => pack.accounts?.includes(name));
+    if (!holder) return undefined;
+    return holder.name === "ReservedNames"
+        ? `The sign-up account is set to ${name}, which is a name this network reserves. ${change}`
+        : `The sign-up account is set to ${name}, which is the account of the package ${holder.name}. ${change}`;
+};

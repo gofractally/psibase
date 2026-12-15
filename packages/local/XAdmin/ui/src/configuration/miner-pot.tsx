@@ -11,9 +11,11 @@ import { Input } from "@shared/shadcn/ui/input";
 import { Label } from "@shared/shadcn/ui/label";
 
 import { useConfig } from "../hooks/use-config";
+import { useProducerStanding } from "../hooks/use-producer-standing";
 import { wasCancelled } from "../lib/admin-login";
 import { payMinerPot, readMinerPot } from "../lib/miner-pot";
 import { potWords } from "../lib/miner-pot-words";
+import { insteadOfBootstrap } from "../lib/producer-standing";
 import { vaultAdmin } from "../lib/vault-admin";
 import { vaultContentsKey } from "./service-secrets";
 
@@ -34,6 +36,8 @@ export const MinerPotContent = () => {
         queryKey: vaultContentsKey,
         queryFn: () => vault.contents(),
     });
+    const { producer, standing } = useProducerStanding();
+    const instead = insteadOfBootstrap(standing, producer);
     const [amount, setAmount] = useState("1000000");
     const [busy, setBusy] = useState(false);
     const [said, setSaid] = useState("");
@@ -77,34 +81,42 @@ export const MinerPotContent = () => {
                 <p className="text-sm" data-testid="miner-pot-holds">
                     {potWords(pot)}
                 </p>
-                <p className="text-muted-foreground text-xs">
-                    Sent as your producer account
-                    {nodeConfig?.producer ? ` (${nodeConfig.producer})` : ""},
-                    which pays. The node&apos;s vault signs for that account
-                    after you touch your passkey, once.
-                </p>
-                <div className="grid gap-1">
-                    <Label htmlFor="miner-pot-amount">
-                        Amount{pot.tokenName ? ` (${pot.tokenName})` : ""}
-                    </Label>
-                    <Input
-                        id="miner-pot-amount"
-                        data-testid="miner-pot-amount"
-                        value={amount}
-                        onChange={(e) => setAmount(e.target.value)}
-                    />
-                </div>
-                <div>
-                    <Button
-                        type="button"
-                        size="sm"
-                        disabled={busy || !nodeConfig?.producer || !contents}
-                        data-testid="miner-pot-pay"
-                        onClick={() => void pay()}
-                    >
-                        Pay the miner&apos;s pot
-                    </Button>
-                </div>
+                {instead ? (
+                    <p className="text-sm" data-testid="miner-pot-instead">
+                        {instead}
+                    </p>
+                ) : (
+                    <>
+                    <p className="text-muted-foreground text-xs">
+                        Sent as your producer account
+                        {nodeConfig?.producer ? ` (${nodeConfig.producer})` : ""},
+                        which pays. The node&apos;s vault signs for that account
+                        after you touch your passkey, once.
+                    </p>
+                    <div className="grid gap-1">
+                        <Label htmlFor="miner-pot-amount">
+                            Amount{pot.tokenName ? ` (${pot.tokenName})` : ""}
+                        </Label>
+                        <Input
+                            id="miner-pot-amount"
+                            data-testid="miner-pot-amount"
+                            value={amount}
+                            onChange={(e) => setAmount(e.target.value)}
+                        />
+                    </div>
+                    <div>
+                        <Button
+                            type="button"
+                            size="sm"
+                            disabled={busy || !nodeConfig?.producer || !contents}
+                            data-testid="miner-pot-pay"
+                            onClick={() => void pay()}
+                        >
+                            Pay the miner&apos;s pot
+                        </Button>
+                    </div>
+                    </>
+                )}
                 {said && (
                     <p className="text-sm" data-testid="miner-pot-said">
                         {said}

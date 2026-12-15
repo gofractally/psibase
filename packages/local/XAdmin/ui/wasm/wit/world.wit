@@ -21,7 +21,21 @@ interface boot {
     // The labels are used for diplaying progress. While any transaction is
     // being pushed, labels in the range [completed, started) are in progress.
     //
-    boot-transactions: func(producer: string, js-packages: list<package-contents>, block-signing-key: option<pem>, producer-account-key: option<pem>, compression-level: u32) -> result<tuple<list<u8>, list<tuple<tx, u32, u32>>, list<string>>, string>;
+    // `opening`: what the boot itself does last, as the producer's account, so that nobody has to do it after:
+    // the sign-up account is made on the key the node signs as it with and given fuel; it accepts the network's
+    // token and is given a balance to hand out; and the miner's pot is paid. Amounts are in the token's smallest
+    // units; a `balance` or a `pot` of 0 is not paid. The boot's actions carry no authorization, so none of this
+    // is signed. ONE THAT FAILS LEAVES A CHAIN THAT CANNOT BE FINISHED: `token` must be the token the boot's
+    // own packages make (the page gives it only for a set that makes it: src/lib/boot-opening.ts).
+    record opening {
+        signup-account: string,
+        signup-key: pem,
+        token: u32,
+        fuel: u64,
+        balance: u64,
+        pot: u64,
+    }
+    boot-transactions: func(producer: string, js-packages: list<package-contents>, block-signing-key: option<pem>, producer-account-key: option<pem>, compression-level: u32, opening: option<opening>) -> result<tuple<list<u8>, list<tuple<tx, u32, u32>>, list<string>>, string>;
 }
 
 interface packages {

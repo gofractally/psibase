@@ -240,7 +240,9 @@ export const unpublishedWords = (why: string): { said: string; hint: string; ok:
     const hint =
         why === "vault-locked"
             ? `Your vault is locked on this device: open it with your passkey. ${again}`
-            : why === "vault-not-here"
+            : why === "vault-no-secret"
+              ? "Sign out and sign in again to finish setting up your keys."
+              : why === "vault-not-here"
               ? `This browser does not let this page use your keys. ${again}`
               : why.startsWith("vault-")
                 ? `Your keys could not be reached on this device. ${again}`

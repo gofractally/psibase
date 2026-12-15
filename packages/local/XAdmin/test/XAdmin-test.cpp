@@ -11,6 +11,7 @@
 #include <psio/json_value.hpp>
 #include <services/local/NodeVault.hpp>
 #include "VaultBox.hpp"
+#include "../src/HandoverProof.hpp"
 #include <psibase/Actor.hpp>
 #include <psibase/DefaultTestChain.hpp>
 #include <psibase/base64.hpp>
@@ -18,11 +19,14 @@
 #include <psibase/tester.hpp>
 #include <psibase/testerApi.hpp>
 #include <services/local/XHttp.hpp>
+#include <services/system/Accounts.hpp>
+#include <services/system/AuthSig.hpp>
 #include <services/system/PrivateKeyInfo.hpp>
 #include <services/system/Spki.hpp>
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <format>
 #include <memory>
@@ -380,6 +384,17 @@ namespace
       void setPassword(const std::string& enrollPassword)
       {
          setEnv("PSIBASE_ADMIN_ENROLL_PASSWORD", enrollPassword);
+      }
+      // The node's own configuration names the account it produces as
+      // (what GET /config says as `producer`); an empty name: none
+      void setProducer(const std::string& name)
+      {
+         HostConfigRow config{
+             "psitest", std::format(R"({{"host":{{"hosts":["psibase.io"]{}}}}})",
+                                    name.empty() ? "" : std::format(R"(,"producer":"{}")", name))};
+         tester::raw::checkoutSubjective(t.nativeHandle());
+         t.kvPut(config.db, config.key(), config);
+         check(tester::raw::commitSubjective(t.nativeHandle()), "Failed to commit changes");
       }
       void setEnv(const std::string& name, const std::string& value)
       {
@@ -2465,6 +2480,894 @@ TEST_CASE("x-admin: where the chain's boot stands is the node's to say")
       CHECK(boot.finished);
       CHECK(boot.left == 0);
    }
+}
+
+// ------------------------------------------------------------ the hand-over
+//
+// THE PRODUCER'S ACCOUNT IS HANDED TO A PERSON'S KEYS (src/Handover.cpp):
+// an admin begins a request with a touch, which is spent there on one
+// signature; anybody may ask whether a pair is the one that is out; the
+// keys come back with a proof, which is checked before the node's key
+// signs the one transaction x-admin itself writes.
+
+namespace
+{
+   using Proof = LocalService::HandoverProof::Bytes;
+
+   // The order of secp256k1, big-endian
+   constexpr std::array<unsigned char, 32> orderK1 = {
+       0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe,
+       0xba, 0xae, 0xdc, 0xe6, 0xaf, 0x48, 0xa0, 0x3b, 0xbf, 0xd2, 0x5e, 0x8c, 0xd0, 0x36, 0x41, 0x41};
+
+   std::vector<unsigned char> bytesOf(std::string_view lowerHex)
+   {
+      auto out = HandoverProof::fromLowerHex(lowerHex);
+      REQUIRE(out.has_value());
+      return *out;
+   }
+
+   // The same signature with s replaced by n - s: as good to the curve,
+   // and not what a hand-over takes
+   std::string highS(std::string_view proof)
+   {
+      auto rs     = bytesOf(proof);
+      int  borrow = 0;
+      for (int i = 31; i >= 0; --i)
+      {
+         int d      = orderK1[i] - rs[32 + i] - borrow;
+         borrow     = d < 0;
+         rs[32 + i] = static_cast<unsigned char>(d + (borrow ? 256 : 0));
+      }
+      return hex(std::span<const unsigned char>{rs});
+   }
+
+   // A DER SubjectPublicKeyInfo of a secp256k1 key with its point
+   // compressed, whichever way it was written
+   std::vector<unsigned char> compressed(const std::vector<unsigned char>& spki)
+   {
+      auto point = verifier::ecPoint(spki, KeyType::secp256k1);
+      REQUIRE(!point.empty());
+      if (point.size() == 33)
+         return spki;
+      REQUIRE(point.size() == 65);
+      auto out = bytesOf("3036301006072a8648ce3d020106052b8104000a032200");
+      out.push_back(0x02 | (point[64] & 1));
+      out.insert(out.end(), point.begin() + 1, point.begin() + 33);
+      return out;
+   }
+
+   // A key somebody holds, and its proofs
+   struct HeldKey
+   {
+      PrivateKeyInfo             priv = PrivateKeyInfo::create("secp256k1");
+      std::vector<unsigned char> spki = compressed(getSubjectPublicKeyInfo(priv).data);
+      std::string                proof(const Checksum256& digest) const
+      {
+         auto rs = SystemService::AuthSig::sign(priv, digest);
+         return hex(std::span<const unsigned char>{rs});
+      }
+   };
+
+   // The test vector of the Vault page's signing half
+   // (packages/user/Vault/ui/src/passkey/handover-proof.test.ts)
+   namespace vector
+   {
+      const Checksum256 chainId = [] {
+         Checksum256 id;
+         for (std::size_t i = 0; i < id.size(); ++i)
+            id[i] = static_cast<std::uint8_t>(i);
+         return id;
+      }();
+      const std::string account = "prod";
+      const std::string state   = "0123456789abcdefghijklmnopqrstuvwxyzABCDEF_-";
+      const std::string digest  = "700a2eebece945db634380d5baca0731eaf28a1f3be50a7bd185a39ae8463d48";
+      const std::string owner =
+          "3036301006072a8648ce3d020106052b8104000a03220003ac89a8bec13d6c38aeb8697ae1a1b469665596a04"
+          "7ca75ac650ea9493b3966df";
+      const std::string active =
+          "3036301006072a8648ce3d020106052b8104000a03220003c687f3209e29b17b76689a7023e5c279c3188d92b"
+          "5c5e6169f143baea9d1961e";
+      const std::string ownerProof =
+          "2598e193a3ad20171d6949b3b19ffdd49c1729752bed9ccf646dc065475bd97626ffda0d6f7fc714090160c82"
+          "98b5e2934194fdcbea8e45d2cdc39948c18be5d";
+      const std::string activeProof =
+          "e29a4cf52ed67e10583820a15cc5681395a2d2653071edea2f6f0a80c0fe7e0b41d8f8f554f01de723ca7aaa0"
+          "aa1e796667dd839648d70f90abdf8e09aebf529";
+   }  // namespace vector
+}  // namespace
+
+TEST_CASE("hand-over proof: each key signs this chain, the account and the request, and nothing else is taken")
+{
+   namespace v = vector;
+   using HandoverProof::refusal;
+   const auto digest = HandoverProof::digest(v::chainId, v::account, v::state);
+   const auto owner  = bytesOf(v::owner);
+   const auto active = bytesOf(v::active);
+
+   // THE VECTOR: the digest is the one the signing half made, and each
+   // key's proof is its own. (The fault: the two halves disagreeing about
+   // what is signed: no person's keys would ever be taken.)
+   CHECK(hex(std::span<const unsigned char>{digest}) == v::digest);
+   CHECK(!refusal(owner, digest, v::ownerProof));
+   CHECK(!refusal(active, digest, v::activeProof));
+
+   // ONE KEY'S PROOF IS NOT THE OTHER'S. (The fault: one proof checked
+   // twice, or a proof checked against either key: an account set under a
+   // key nobody showed they hold.)
+   CHECK(refusal(owner, digest, v::activeProof));
+   CHECK(refusal(active, digest, v::ownerProof));
+
+   // ONE BIT OF THE STATE, THE ACCOUNT OR THE CHAIN ID. (The fault: a
+   // member left out of what is signed: a proof made for another request,
+   // another account or another chain taken here.)
+   {
+      auto state = v::state;
+      state[7] ^= 1;
+      auto account = v::account;
+      account[0] ^= 1;
+      auto chainId = v::chainId;
+      chainId[31] ^= 1;
+      // (Each member by itself, so that a member left out is seen as that member.)
+      const auto otherState   = HandoverProof::digest(v::chainId, v::account, state);
+      const auto otherAccount = HandoverProof::digest(v::chainId, account, v::state);
+      const auto otherChain   = HandoverProof::digest(chainId, v::account, v::state);
+      CHECK(otherState != digest);
+      CHECK(refusal(owner, otherState, v::ownerProof));
+      CHECK(refusal(active, otherState, v::activeProof));
+      CHECK(otherAccount != digest);
+      CHECK(refusal(owner, otherAccount, v::ownerProof));
+      CHECK(refusal(active, otherAccount, v::activeProof));
+      CHECK(otherChain != digest);
+      CHECK(refusal(owner, otherChain, v::ownerProof));
+      CHECK(refusal(active, otherChain, v::activeProof));
+      // (A length taken from one member and given to the next is another value.)
+      CHECK(HandoverProof::digest(v::chainId, "pro", "d" + v::state) != digest);
+   }
+
+   // THE HIGH-S TWIN: (r, n - s) is as good a signature to the curve.
+   // (The fault: a second proof anybody can make from the first.)
+   {
+      auto twin = highS(v::ownerProof);
+      CHECK(twin != v::ownerProof);
+      CHECK(twin.substr(0, 64) == v::ownerProof.substr(0, 64));
+      CHECK(highS(twin) == v::ownerProof);
+      auto why = refusal(owner, digest, twin);
+      REQUIRE(why.has_value());
+      CHECK(*why == "the proof is a signature in a form that is not taken");
+   }
+
+   // 63 AND 65 BYTES, and what is not lower-case hex. (The fault: a
+   // signature read from the front of a longer text, or padded.)
+   {
+      auto shortBy = refusal(owner, digest, v::ownerProof.substr(0, 126));
+      auto longBy  = refusal(owner, digest, v::ownerProof + "00");
+      REQUIRE(shortBy.has_value());
+      REQUIRE(longBy.has_value());
+      CHECK(*shortBy == "the proof is not a signature of the right length");
+      CHECK(*longBy == "the proof is not a signature of the right length");
+      CHECK(refusal(owner, digest, ""));
+      auto capitals = v::ownerProof;
+      for (auto& c : capitals)
+         c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+      CHECK(refusal(owner, digest, capitals));
+   }
+
+   // ANOTHER KIND OF KEY. (The fault: a key the hand-over cannot check
+   // set on the account; a second writing of the same key.)
+   {
+      auto p256 = getSubjectPublicKeyInfo(PrivateKeyInfo::create("secp256r1")).data;
+      auto why  = refusal(p256, digest, v::ownerProof);
+      REQUIRE(why.has_value());
+      CHECK(*why == "the key is not one this hand-over takes");
+      // The same key with its point written out in full
+      HeldKey held;
+      auto    full = getSubjectPublicKeyInfo(held.priv).data;
+      if (verifier::ecPoint(full, KeyType::secp256k1).size() == 65)
+         CHECK(refusal(full, digest, held.proof(digest)));
+      CHECK(!refusal(held.spki, digest, held.proof(digest)));
+      CHECK(refusal(std::span<const unsigned char>{owner}.first(owner.size() - 1), digest,
+                    v::ownerProof));
+   }
+}
+
+namespace
+{
+   const std::string handoverState = "q7Vd0hJm2r_x-AbCdEfGhIjKlMnOpQrStUvWxYz01234";
+   const std::string otherState    = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+   std::string beginBody(const std::string& account,
+                         const std::string& value,
+                         const std::string& touch = "")
+   {
+      return std::format(R"({{"account":"{}","state":"{}"{}}})", account, value,
+                         touch.empty() ? "" : ",\"touch\":" + touch);
+   }
+   std::string finishBody(const std::string& value)
+   {
+      return std::format(R"({{"state":"{}"}})", value);
+   }
+   // Whether a pair is pending, as a browser that is nobody to this node asks
+   HttpStatus pendingStatus(Fixture& f, const std::string& account, const std::string& value)
+   {
+      return f.send("GET", "/handover/pending?account=" + account + "&state=" + value, "", {remote})
+          .status;
+   }
+   // The answer of POST /handover/complete
+   struct Signed
+   {
+      std::string id;
+      std::string transaction;
+      PSIO_REFLECT(Signed, id, transaction)
+   };
+   // What a refusal said
+   std::string said(const HttpReply& reply)
+   {
+      return as<Refusal>(HttpReply{.status = HttpStatus::ok, .body = reply.body}).error;
+   }
+}  // namespace
+
+TEST_CASE("x-admin: the admin page's request for a person's keys is the node's to vouch for")
+{
+   // (A test node: its socket is the admin, and its vault asks for no touch.)
+   Fixture f;
+   f.start(password);
+   f.setProducer("prod");
+   // The node's key for the producer's account, made as a boot makes it
+   REQUIRE(f.post("/vault/account-key", R"({"label":"node.account.producer"})").status ==
+           HttpStatus::ok);
+   const std::string& state  = handoverState;
+   const std::string& other  = otherState;
+   const std::string  signIn = "https://supervisor.psibase.io";
+   auto header = [](const HttpReply& reply, std::string_view name) -> std::string
+   {
+      for (const auto& h : reply.headers)
+         if (h.matches(name))
+            return h.value;
+      return {};
+   };
+   auto pending = [&](const std::string& account, const std::string& value,
+                      std::vector<HttpHeader> headers = {})
+   {
+      // (Asked by a browser that is nobody to this node: not its socket,
+      // no cookie, no token.)
+      headers.push_back(remote);
+      return f.send("GET", "/handover/pending?account=" + account + "&state=" + value, "",
+                    std::move(headers));
+   };
+   auto begin = [&](const std::string& account, const std::string& value,
+                    std::vector<HttpHeader> headers = {})
+   { return f.post("/handover/begin", beginBody(account, value), std::move(headers)); };
+   auto finish = [&](const std::string& value, std::vector<HttpHeader> headers = {})
+   { return f.post("/handover/finish", finishBody(value), std::move(headers)); };
+
+   SECTION("nothing is pending until an admin begins a request")
+   {
+      CHECK(pending("prod", state).status == HttpStatus::notFound);
+   }
+   SECTION("a pair an admin began is pending for exactly that pair, and says nothing else")
+   {
+      auto begun = begin("prod", state);
+      INFO(text(begun));
+      CHECK(begun.status == HttpStatus::noContent);
+      CHECK(begun.body.empty());
+      auto reply = pending("prod", state);
+      CHECK(reply.status == HttpStatus::noContent);
+      CHECK(reply.body.empty());
+      // (The fault: a pair somebody made up, or the right value for another
+      // account, vouched for: the sign-in page would offer on a link's word.)
+      CHECK(pending("prod", other).status == HttpStatus::notFound);
+      CHECK(pending("mallory", state).status == HttpStatus::notFound);
+      CHECK(pending("prod", state.substr(0, 42)).status == HttpStatus::notFound);
+      CHECK(pending("prod", state + "A").status == HttpStatus::notFound);
+      CHECK(pending("prod", "").status == HttpStatus::notFound);
+      CHECK(pending("", state).status == HttpStatus::notFound);
+      CHECK(pending("prod", other).body.empty());
+      // And it is still pending: asking does not use it up.
+      CHECK(pending("prod", state).status == HttpStatus::noContent);
+   }
+   SECTION("only an admin begins or finishes one")
+   {
+      // (The fault: anybody registering a pair of their own, which the
+      // sign-in page would then take for the admin page's.)
+      CHECK(begin("prod", state, {remote}).status == HttpStatus::unauthorized);
+      CHECK(pending("prod", state).status == HttpStatus::notFound);
+      CHECK(begin("prod", state).status == HttpStatus::noContent);
+      CHECK(finish(state, {remote}).status == HttpStatus::unauthorized);
+      CHECK(f.post("/handover/complete", "{}", {remote}).status == HttpStatus::unauthorized);
+      CHECK(pending("prod", state).status == HttpStatus::noContent);
+      CHECK(f.send("GET", "/handover/begin").status == HttpStatus::methodNotAllowed);
+      CHECK(pending("prod", state).status == HttpStatus::noContent);
+   }
+   SECTION("a newer request takes the place of the one before")
+   {
+      CHECK(begin("prod", state).status == HttpStatus::noContent);
+      CHECK(begin("prod", other).status == HttpStatus::noContent);
+      // (The fault: an old value, which a link may still carry, good for as
+      // long as any request is out.)
+      CHECK(pending("prod", state).status == HttpStatus::notFound);
+      CHECK(pending("prod", other).status == HttpStatus::noContent);
+   }
+   SECTION("finishing ends the request it names and no other")
+   {
+      CHECK(begin("prod", state).status == HttpStatus::noContent);
+      // (The fault: a page that finishes an old request, or any admin
+      // request with no value at all, ending the one that is out now.)
+      CHECK(finish(other).status == HttpStatus::noContent);
+      CHECK(pending("prod", state).status == HttpStatus::noContent);
+      CHECK(finish(state.substr(0, 42)).status == HttpStatus::noContent);
+      CHECK(pending("prod", state).status == HttpStatus::noContent);
+      CHECK(f.post("/handover/finish", "{}").status == HttpStatus::badRequest);
+      CHECK(f.post("/handover/finish", R"({"state":7})").status == HttpStatus::badRequest);
+      CHECK(pending("prod", state).status == HttpStatus::noContent);
+      CHECK(finish(state).status == HttpStatus::noContent);
+      // (The fault: the entry link good a second time, after its return was taken.)
+      CHECK(pending("prod", state).status == HttpStatus::notFound);
+      // Finishing when nothing is out is no error.
+      CHECK(finish(state).status == HttpStatus::noContent);
+   }
+   SECTION("a request runs out after ten minutes")
+   {
+      CHECK(begin("prod", state).status == HttpStatus::noContent);
+      auto table = XAdmin{}.open<HandoverRequestTable>();
+      auto row   = table.get({});
+      REQUIRE(row.has_value());
+      auto now = std::chrono::duration_cast<std::chrono::microseconds>(
+                     std::chrono::system_clock::now().time_since_epoch())
+                     .count();
+      // (Ten minutes from when it was begun, give or take the test's own time.)
+      CHECK(row->expires > now + std::int64_t{9} * 60 * 1'000'000);
+      CHECK(row->expires <= now + std::int64_t{10} * 60 * 1'000'000);
+      // What is kept: the pair, the time, whose it is. Nothing of a touch.
+      CHECK(row->account == "prod");
+      CHECK(row->state == state);
+      CHECK(row->session.empty());
+      CHECK(!row->used);
+      row->expires = now - 1;
+      table.put(*row);
+      CHECK(pending("prod", state).status == HttpStatus::notFound);
+   }
+   SECTION("a request whose signature was asked for is not pending")
+   {
+      // (The fault: the entry link offering again after the hand-over was signed.)
+      CHECK(begin("prod", state).status == HttpStatus::noContent);
+      auto table = XAdmin{}.open<HandoverRequestTable>();
+      auto row   = table.get({});
+      REQUIRE(row.has_value());
+      row->used = true;
+      table.put(*row);
+      CHECK(pending("prod", state).status == HttpStatus::notFound);
+   }
+   SECTION("what is not an account's name or a plain value is not begun")
+   {
+      for (const std::string bad :
+           {std::string{"short"}, std::string{"has space in it 0123456789"},
+            std::string{"amp&ersand0123456789"}, std::string(65, 'a')})
+         CHECK(begin("prod", bad).status == HttpStatus::badRequest);
+      CHECK(begin("Not A Name", state).status == HttpStatus::badRequest);
+      CHECK(begin("", state).status == HttpStatus::badRequest);
+      // A member nobody asked for; on a test node, a touch
+      CHECK(f.post("/handover/begin",
+                   std::format(R"({{"account":"prod","state":"{}","also":1}})", state))
+                .status == HttpStatus::badRequest);
+      CHECK(f.post("/handover/begin", beginBody("prod", state, R"({"nonce":"AA","box":"AA"})"))
+                .status == HttpStatus::badRequest);
+      CHECK(pending("prod", state).status == HttpStatus::notFound);
+   }
+   SECTION("only this node's producer account is begun, and a value that is held is begun again for it")
+   {
+      // (The fault: a request for an account the node's key does not sign
+      // for registered, and on a node a passkey unlocks a touch spent on
+      // it: it could never be finished.)
+      for (const std::string other : {"mallory", "alice", "produ", "prod1"})
+      {
+         auto reply = begin(other, state);
+         INFO(text(reply));
+         CHECK(reply.status == HttpStatus::forbidden);
+         CHECK(said(reply) == other + " is not this node's producer account, which is prod.");
+         CHECK(pending(other, state).status == HttpStatus::notFound);
+      }
+      CHECK(begin("prod", state).status == HttpStatus::noContent);
+      // (And not for another account once a value is held.)
+      auto reply = begin("mallory", state);
+      CHECK(reply.status == HttpStatus::forbidden);
+      CHECK(pending("prod", state).status == HttpStatus::noContent);
+      CHECK(pending("mallory", state).status == HttpStatus::notFound);
+      // The same account: begun again, with ten minutes from now
+      auto table = XAdmin{}.open<HandoverRequestTable>();
+      auto row   = table.get({});
+      REQUIRE(row.has_value());
+      row->expires -= std::int64_t{5} * 60 * 1'000'000;
+      row->used = true;
+      table.put(*row);
+      CHECK(begin("prod", state).status == HttpStatus::noContent);
+      auto again = table.get({});
+      REQUIRE(again.has_value());
+      CHECK(again->expires > row->expires + std::int64_t{4} * 60 * 1'000'000);
+      CHECK(!again->used);
+      CHECK(pending("prod", state).status == HttpStatus::noContent);
+      // A node that names no producer begins nothing.
+      f.setProducer("");
+      auto none = begin("prod", otherState);
+      CHECK(none.status == HttpStatus::forbidden);
+      CHECK(said(none) == "This node has no producer account set.");
+      CHECK(pending("prod", otherState).status == HttpStatus::notFound);
+   }
+   SECTION("no key for the producer's account in the vault: nothing is begun")
+   {
+      // (The fault: a row kept for a grant the vault did not make.)
+      Fixture bare;
+      bare.start(password);
+      bare.setProducer("prod");
+      auto reply = bare.post("/handover/begin", beginBody("prod", state));
+      INFO(text(reply));
+      CHECK(reply.status == HttpStatus::forbidden);
+      CHECK(pendingStatus(bare, "prod", state) == HttpStatus::notFound);
+   }
+   SECTION("the answer is readable by the sign-in page's origin and by no other")
+   {
+      CHECK(begin("prod", state).status == HttpStatus::noContent);
+      auto mine = pending("prod", state, {{"Origin", signIn}});
+      CHECK(mine.status == HttpStatus::noContent);
+      CHECK(header(mine, "access-control-allow-origin") == signIn);
+      CHECK(header(mine, "access-control-allow-credentials") == "");
+      // (The fault: any page of any site, or any other app of this network,
+      // able to read whether a pair is pending.)
+      for (const std::string origin :
+           {std::string{"https://evil.example"}, std::string{"https://tokens.psibase.io"},
+            std::string{"https://supervisor.other.io"}, std::string{"http://supervisor.psibase.io"},
+            std::string{"https://supervisor.psibase.io.evil.example"}, std::string{"null"}})
+      {
+         auto reply = pending("prod", state, {{"Origin", origin}});
+         CHECK(header(reply, "access-control-allow-origin") == "");
+      }
+      CHECK(header(pending("prod", state), "access-control-allow-origin") == "");
+      // A page that is refused the answer is refused it for a pair that is
+      // not pending too: the header does not depend on the answer.
+      CHECK(header(pending("prod", other, {{"Origin", signIn}}), "access-control-allow-origin") ==
+            signIn);
+   }
+}
+
+// THE WHOLE OF IT ON A NODE A PASSKEY UNLOCKS, with a chain: the touch is
+// spent at the begin, the proof is checked against the row, the
+// transaction is x-admin's own and the chain takes it.
+TEST_CASE("x-admin hand-over: the touch is spent at the begin, and the keys are taken only with a proof for this request")
+{
+   // (A chain of a node nobody signed in to: the vault is the passkey's to make.)
+   DefaultTestChain chain{DefaultTestChain::defaultPackages(), false, {}, true, false};
+   Fixture          f(chain);
+   f.setPassword(password);
+   REQUIRE(cookieOf(f.enroll()).size() == 43);
+   const auto u         = secretOf(0x41);
+   auto [made, session] = f.vaultSignIn(u);
+   REQUIRE(made == "made");
+   const std::vector<HttpHeader> mine{remote, cookie(session)};
+   // A second sign-in with the same passkey: another admin session
+   auto [again, session2] = f.vaultSignIn(u);
+   REQUIRE(session2 != session);
+   const std::vector<HttpHeader> theirs{remote, cookie(session2)};
+
+   // The account that is handed over, and the one the boot leaves holding
+   // the node's key for it
+   auto prod = chain.addAccount("prod");
+   chain.addAccount("fndrkey");
+   f.setProducer("prod");
+   const std::string& state = handoverState;
+
+   // The node's key for the producer's account, made as a boot makes it
+   {
+      auto key = f.post("/vault/account-key", R"({"label":"node.account.producer"})", mine);
+      INFO(text(key));
+      REQUIRE(key.status == HttpStatus::ok);
+   }
+
+   auto status = chain.kvGet<StatusRow>(StatusRow::db, StatusRow::key());
+   REQUIRE(status.has_value());
+   const auto chainId = status->chainId;
+
+   HeldKey owner, active;
+   auto    digestOf = [&](const Checksum256& chain_, const std::string& account,
+                          const std::string& value)
+   { return HandoverProof::digest(chain_, account, value); };
+   const auto digest = digestOf(chainId, "prod", state);
+   auto block = [&](const std::string& account, const std::string& ownerKey,
+                    const std::string& ownerProof, const std::string& activeKey,
+                    const std::string& activeProof, const std::string& ownerSeq = "0")
+   {
+      return std::format(R"({{"account":"{}","owner":{{"key":"{}","seq":"{}"}},)"
+                         R"("active":{{"key":"{}","seq":"0"}},"proof":{{"owner":"{}","active":"{}"}}}})",
+                         account, ownerKey, ownerSeq, activeKey, ownerProof, activeProof);
+   };
+   const auto ownerHex  = hex(std::span<const unsigned char>{owner.spki});
+   const auto activeHex = hex(std::span<const unsigned char>{active.spki});
+   const auto good =
+       block("prod", ownerHex, owner.proof(digest), activeHex, active.proof(digest));
+   auto complete = [&](const std::string& blockJson, const std::vector<HttpHeader>& headers,
+                       const std::string& value = handoverState)
+   {
+      return f.post("/handover/complete",
+                    std::format(R"({{"state":"{}","block":{}}})", value, blockJson), headers);
+   };
+   auto begin = [&](const std::string& account, const std::string& value,
+                    const std::string& touch, const std::vector<HttpHeader>& headers)
+   { return f.post("/handover/begin", beginBody(account, value, touch), headers); };
+   auto row = [&] { return XAdmin{}.open<HandoverRequestTable>().get({}); };
+
+   // ---- THE BEGIN, on a node a passkey unlocks
+
+   // WITHOUT A TOUCH NOTHING IS BEGUN. (The fault: the session alone taken
+   // for the admin's consent; a row with no grant behind it.)
+   CHECK(begin("prod", state, "", mine).status == HttpStatus::badRequest);
+   CHECK(pendingStatus(f, "prod", state) == HttpStatus::notFound);
+   // A touch that is another passkey's secret: the vault's own refusal.
+   CHECK(begin("prod", state, f.touch(session, secretOf(0x42)), mine).status ==
+         HttpStatus::forbidden);
+   CHECK(pendingStatus(f, "prod", state) == HttpStatus::notFound);
+   // WHO HAS NO PASSKEY'S SESSION, on a node where one is required. (The
+   // fault: the test node's rule, "no session, no touch", applied to a
+   // node a passkey unlocks: anybody the node calls an admin by some other
+   // way beginning a hand-over.)
+   std::optional<HttpHeader> appointed;
+   {
+      // The node's socket: no admin at all here
+      CHECK(f.post("/handover/begin", beginBody("prod", state)).status == HttpStatus::unauthorized);
+      // A chain account appointed as admin: an admin, and not the vault's
+      auto alice = chain.addAccount("alice");
+      REQUIRE(f.send("POST", "/admin_accounts", R"({"account":"alice","admin":true})",
+                     {remote, cookie(session), {"Origin", ownOrigin}})
+                  .status == HttpStatus::ok);
+      const HttpHeader byBearer{"Authorization",
+                                "Bearer " + chain.login(alice, SystemService::Accounts::service)};
+      appointed = byBearer;
+      for (const auto& body : {beginBody("prod", state), beginBody("prod", state, f.touch(session, u))})
+      {
+         auto reply = f.post("/handover/begin", body, {remote, byBearer});
+         INFO(text(reply));
+         CHECK(reply.status == HttpStatus::forbidden);
+         CHECK(said(reply).starts_with("Only an admin signed in with a passkey"));
+      }
+      CHECK(complete(good, {remote, byBearer}).status == HttpStatus::forbidden);
+      CHECK(pendingStatus(f, "prod", state) == HttpStatus::notFound);
+   }
+
+   // WITH THIS PASSKEY'S TOUCH: begun, and the answer says nothing.
+   const auto firstTouch = f.touch(session, u);
+   {
+      auto reply = begin("prod", state, firstTouch, mine);
+      INFO(text(reply));
+      REQUIRE(reply.status == HttpStatus::noContent);
+      CHECK(reply.body.empty());
+      CHECK(pendingStatus(f, "prod", state) == HttpStatus::noContent);
+      auto kept = row();
+      REQUIRE(kept.has_value());
+      CHECK(kept->account == "prod");
+      CHECK(kept->state == state);
+      CHECK(kept->session.size() == 64);
+      CHECK(!kept->used);
+   }
+   // THE TOUCH WAS SPENT THERE: the same touch does nothing else. (The
+   // fault: a touch kept for later, by the node or by whoever saw it:
+   // good for any one act on the vault.)
+   {
+      auto reply = f.post("/vault/sign-as-accounts",
+                          std::format(R"({{"label":"node.account.producer","value":"{}","touch":{}}})",
+                                      b64(std::string(32, '\x5a')), firstTouch),
+                          mine);
+      INFO(text(reply));
+      CHECK(reply.status == HttpStatus::forbidden);
+      CHECK(f.post("/vault/set-secret",
+                   std::format(R"({{"label":"x-signup.github","value":"v","touch":{}}})", firstTouch),
+                   mine)
+                .status == HttpStatus::forbidden);
+   }
+   // A VALUE THAT IS HELD is not begun by another admin session, nor for
+   // another account. (The fault: a second session having a grant made
+   // for a request whose return it can then complete.)
+   const auto mySession = row()->session;
+   CHECK(begin("prod", state, f.touch(session2, u), theirs).status == HttpStatus::conflict);
+   {
+      auto kept = row();
+      REQUIRE(kept.has_value());
+      CHECK(kept->session == mySession);
+   }
+   // ANOTHER ACCOUNT THAN THE NODE'S PRODUCER is not begun, and the touch
+   // that came with it is not spent: it then begins the true request.
+   // (The fault: a wrong name costing the admin a touch, and leaving a
+   // grant nothing can use.)
+   {
+      const auto touch = f.touch(session, u);
+      auto       reply = begin("alice", state, touch, mine);
+      INFO(text(reply));
+      CHECK(reply.status == HttpStatus::forbidden);
+      CHECK(said(reply) == "alice is not this node's producer account, which is prod.");
+      auto kept = row();
+      REQUIRE(kept.has_value());
+      CHECK(kept->account == "prod");
+      CHECK(begin("prod", state, touch, mine).status == HttpStatus::noContent);
+   }
+   // ONLY THE SESSION THAT BEGAN A REQUEST ENDS IT. (The fault: another
+   // admin session, or an admin that is no passkey's, ending a request
+   // that is out, under the person who is making its keys.)
+   {
+      CHECK(f.post("/handover/finish", finishBody(state), theirs).status == HttpStatus::noContent);
+      CHECK(pendingStatus(f, "prod", state) == HttpStatus::noContent);
+      REQUIRE(appointed.has_value());
+      CHECK(f.post("/handover/finish", finishBody(state), {remote, *appointed}).status ==
+            HttpStatus::forbidden);
+      CHECK(pendingStatus(f, "prod", state) == HttpStatus::noContent);
+      CHECK(f.post("/handover/finish", finishBody(state), mine).status == HttpStatus::noContent);
+      CHECK(pendingStatus(f, "prod", state) == HttpStatus::notFound);
+      REQUIRE(begin("prod", state, f.touch(session, u), mine).status == HttpStatus::noContent);
+   }
+   // (Whatever became of it above, the request is this session's for prod from here.)
+   if (auto kept = row(); kept->session != mySession || kept->account != "prod")
+   {
+      XAdmin{}.open<HandoverRequestTable>().remove(*kept);
+      REQUIRE(begin("prod", state, f.touch(session, u), mine).status == HttpStatus::noContent);
+   }
+
+   // ---- THE COMPLETE: what is refused, with the row and the grant left
+   // as they were (the true keys are taken at the end)
+
+   // (Each refusal is held by itself: where something that was to be
+   // refused was signed instead, the request is begun again for the next.)
+   auto heal = [&]
+   {
+      auto kept = row();
+      if (!kept || kept->used || kept->account != "prod" || kept->state != state)
+         REQUIRE(begin("prod", state, f.touch(session, u), mine).status == HttpStatus::noContent);
+   };
+   auto refusedWith = [&](const HttpReply& reply, HttpStatus expected, std::string_view words)
+   {
+      INFO(text(reply));
+      CHECK(reply.status == expected);
+      if (reply.status != HttpStatus::ok)
+         CHECK(said(reply).find(words) != std::string::npos);
+      auto kept = row();
+      REQUIRE(kept.has_value());
+      CHECK(!kept->used);
+      heal();
+   };
+   // ANOTHER ADMIN SESSION. (The fault: the grant one admin touched for
+   // redeemed by another session, for keys of its choosing.)
+   refusedWith(complete(good, theirs), HttpStatus::forbidden, "another admin's sign-in");
+   // ANOTHER ACCOUNT than the row's. (The fault: the account read from
+   // what came back, not from what the admin touched for.)
+   refusedWith(complete(block("alice", ownerHex, owner.proof(digestOf(chainId, "alice", state)),
+                              activeHex, active.proof(digestOf(chainId, "alice", state))),
+                        mine),
+               HttpStatus::forbidden, "another account");
+   // ANOTHER VALUE than the row's: nothing is waiting under it.
+   refusedWith(complete(block("prod", ownerHex, owner.proof(digestOf(chainId, "prod", otherState)),
+                              activeHex, active.proof(digestOf(chainId, "prod", otherState))),
+                        mine, otherState),
+               HttpStatus::gone, "ran out");
+   // A BAD PROOF FOR THE OWNER KEY, and for the active key: each is the
+   // other key's. (The fault: one of the two not checked.)
+   refusedWith(complete(block("prod", ownerHex, active.proof(digest), activeHex, active.proof(digest)),
+                        mine),
+               HttpStatus::forbidden, "The owner key was not taken");
+   refusedWith(complete(block("prod", ownerHex, owner.proof(digest), activeHex, owner.proof(digest)),
+                        mine),
+               HttpStatus::forbidden, "The active key was not taken");
+   // THE HIGH-S TWIN of a true proof
+   refusedWith(complete(block("prod", ownerHex, highS(owner.proof(digest)), activeHex,
+                              active.proof(digest)),
+                        mine),
+               HttpStatus::forbidden, "a form that is not taken");
+   refusedWith(complete(block("prod", ownerHex, owner.proof(digest), activeHex,
+                              highS(active.proof(digest))),
+                        mine),
+               HttpStatus::forbidden, "a form that is not taken");
+   // 63 AND 65 BYTES
+   refusedWith(complete(block("prod", ownerHex, owner.proof(digest).substr(2), activeHex,
+                              active.proof(digest)),
+                        mine),
+               HttpStatus::forbidden, "right length");
+   refusedWith(complete(block("prod", ownerHex, owner.proof(digest), activeHex,
+                              active.proof(digest) + "00"),
+                        mine),
+               HttpStatus::forbidden, "right length");
+   // ANOTHER CURVE: a P-256 key, which the chain itself would take
+   {
+      auto p256 = getSubjectPublicKeyInfo(PrivateKeyInfo::create("secp256r1")).data;
+      refusedWith(complete(block("prod", hex(std::span<const unsigned char>{p256}),
+                                 owner.proof(digest), activeHex, active.proof(digest)),
+                           mine),
+                  HttpStatus::badRequest, "not of the kind a hand-over takes");
+   }
+   // ONE KEY FOR BOTH, with its true proof given twice. (The fault: an
+   // account whose owner key and active key are one key.)
+   refusedWith(complete(block("prod", ownerHex, owner.proof(digest), ownerHex, owner.proof(digest)),
+                        mine),
+               HttpStatus::badRequest, "are one key");
+   // A KEY THAT IS NOT ITS PASSKEY'S FIRST
+   refusedWith(complete(block("prod", ownerHex, owner.proof(digest), activeHex, active.proof(digest),
+                              "1"),
+                        mine),
+               HttpStatus::badRequest, "not the first key");
+   // A PROOF FOR ANOTHER CHAIN, ANOTHER ACCOUNT, ANOTHER REQUEST, each by
+   // the true keys. (The fault: a proof made once, for anything, good
+   // here: keys shown at another network, or to another node's admin
+   // page, set on this account.)
+   {
+      auto otherChain = chainId;
+      otherChain[0] ^= 1;
+      for (const auto& wrong : {digestOf(otherChain, "prod", state), digestOf(chainId, "alice", state),
+                                digestOf(chainId, "prod", otherState)})
+         refusedWith(complete(block("prod", ownerHex, owner.proof(wrong), activeHex,
+                                    active.proof(wrong)),
+                              mine),
+                     HttpStatus::forbidden, "does not show that the key is held");
+   }
+   // WHAT IS NOT THE ONE SHAPE
+   refusedWith(complete(R"({"account":"prod"})", mine), HttpStatus::badRequest, "Expected");
+   refusedWith(f.post("/handover/complete",
+                      std::format(R"({{"state":"{}","block":{},"also":1}})", state, good), mine),
+               HttpStatus::badRequest, "Expected");
+
+   // A REQUEST THAT RAN OUT. (The fault: a row good for as long as it lies there.)
+   {
+      auto table = XAdmin{}.open<HandoverRequestTable>();
+      auto kept  = *row();
+      auto until = kept.expires;
+      kept.expires = 1;
+      table.put(kept);
+      auto reply = complete(good, mine);
+      INFO(text(reply));
+      CHECK(reply.status == HttpStatus::gone);
+      if (auto now = row(); now && !now->used)
+      {
+         kept.expires = until;
+         table.put(kept);
+      }
+      heal();
+   }
+
+   // ---- THE TRUE KEYS, WITH THEIR PROOF: the answer is the transaction,
+   // signed, and its id, and nothing else.
+   auto take = [&](const HttpReply& reply)
+   {
+      INFO(text(reply));
+      REQUIRE(reply.status == HttpStatus::ok);
+      auto json = psio::from_ijson<psio::json_value>(text(reply));
+      REQUIRE(json.as_object());
+      CHECK(json.as_object()->size() == 2);
+      auto answer = psio::from_ijson<Signed>(text(reply));
+      auto packed = rawBytes(answer.transaction);
+      auto trx    = psio::from_pssz<SignedTransaction>(
+          std::span<const char>{reinterpret_cast<const char*>(packed.data()), packed.size()});
+      auto id = sha256(trx.transaction.data(), trx.transaction.size());
+      CHECK(answer.id == hex(std::span<const unsigned char>{id}));
+      return trx;
+   };
+   auto first = take(complete(good, mine));
+   {
+      // WHAT X-ADMIN WROTE: the account's keys are set to the two that
+      // were proven, the account is put on them, and the account that
+      // held the node's key is left able to do nothing. Nothing else.
+      // (The fault: an action nobody consented to, signed as the
+      // producer's account.)
+      auto trx = first.transaction.unpack();
+      REQUIRE(trx.actions.size() == 3);
+      using SystemService::AuthSig::KeySpec;
+      CHECK(trx.actions[0].sender == prod);
+      CHECK(trx.actions[0].service == SystemService::AuthSig::AuthSig::service);
+      CHECK(trx.actions[0].method == MethodNumber{"setKeys"});
+      CHECK(trx.actions[0].rawData ==
+            psio::to_pssz(std::tuple{KeySpec{SubjectPublicKeyInfo{owner.spki}, 0, {}},
+                                     KeySpec{SubjectPublicKeyInfo{active.spki}, 0, {}}}));
+      CHECK(trx.actions[1].sender == prod);
+      CHECK(trx.actions[1].service == SystemService::Accounts::service);
+      CHECK(trx.actions[1].method == MethodNumber{"setAuthServ"});
+      CHECK(trx.actions[1].rawData ==
+            psio::to_pssz(std::tuple{SystemService::AuthSig::AuthSig::service}));
+      CHECK(trx.actions[2].sender == AccountNumber{"fndrkey"});
+      CHECK(trx.actions[2].service == SystemService::Accounts::service);
+      CHECK(trx.actions[2].method == MethodNumber{"setAuthServ"});
+      CHECK(trx.actions[2].rawData == psio::to_pssz(std::tuple{AccountNumber{"auth-none"}}));
+      REQUIRE(trx.claims.size() == 1);
+      REQUIRE(first.proofs.size() == 1);
+      CHECK(first.proofs[0].size() == 64);
+   }
+   // THE ROW IS USED: not pending, and not good a second time. (The
+   // fault: a second transaction signed under one consent.)
+   CHECK(pendingStatus(f, "prod", state) == HttpStatus::notFound);
+   {
+      auto kept = row();
+      REQUIRE(kept.has_value());
+      CHECK(kept->used);
+      auto reply = complete(good, mine);
+      INFO(text(reply));
+      CHECK(reply.status == HttpStatus::gone);
+   }
+
+   // THE CHAIN TAKES IT: signed by the node's key for the account, over
+   // exactly this transaction.
+   {
+      auto trace = chain.pushTransaction(first);
+      INFO(show(false, trace));
+      CHECK(!trace.error.has_value());
+      // (Read as another account: prod now answers only to its new keys.)
+      auto reader  = chain.addAccount("reader");
+      auto account = chain.from(reader).to<SystemService::Accounts>().getAccount(prod).returnVal();
+      REQUIRE(account.has_value());
+      CHECK(account->authService == SystemService::AuthSig::AuthSig::service);
+      auto founder = chain.from(reader)
+                         .to<SystemService::Accounts>()
+                         .getAccount(AccountNumber{"fndrkey"})
+                         .returnVal();
+      REQUIRE(founder.has_value());
+      CHECK(founder->authService == AccountNumber{"auth-none"});
+   }
+
+   // ---- BEGUN AGAIN by the same admin session, for the same account,
+   // with a fresh touch (the grant signs once; a push may have failed):
+   // the proof that came back is good again, for one more signature.
+   CHECK(begin("prod", state, f.touch(session2, u), theirs).status == HttpStatus::conflict);
+   REQUIRE(begin("prod", state, f.touch(session, u), mine).status == HttpStatus::noContent);
+   CHECK(pendingStatus(f, "prod", state) == HttpStatus::noContent);
+   take(complete(good, mine));
+   CHECK(complete(good, mine).status == HttpStatus::gone);
+
+   // ---- THE GRANT IS THE VAULT'S, AND GOES WITH A LOCK. (The fault: a
+   // row that outlives its grant answered as anything but "touch again".)
+   REQUIRE(begin("prod", state, f.touch(session, u), mine).status == HttpStatus::noContent);
+   REQUIRE(f.post("/vault/lock", "", mine).status == HttpStatus::ok);
+   CHECK(complete(good, mine).status != HttpStatus::ok);
+}
+
+// A BROWSER REACHES THE VAULT'S METHODS BY THE NAMES x-admin FORWARDS, and
+// the two of a grant are not among them: the service makes a grant in its
+// own handler and redeems it in its own (VAULT.md, section 7).
+TEST_CASE("x-admin vault: a grant is not made or redeemed by a browser's request")
+{
+   Fixture f{Fixture::production};
+   f.start(password);
+   REQUIRE(f.enroll().status == HttpStatus::ok);
+   const auto u         = secretOf(0x41);
+   auto [made, session] = f.vaultSignIn(u);
+   REQUIRE(made == "made");
+   const std::vector<HttpHeader> mine{remote, cookie(session)};
+   REQUIRE(f.post("/vault/account-key", R"({"label":"node.account.producer"})", mine).status ==
+           HttpStatus::ok);
+   const std::string digest = b64(std::string(32, '\x5a'));
+   // (The fault: either name added to what /vault/<method> forwards: a
+   // page, or anything that can make the admin's browser ask, having the
+   // producer account's key sign a digest of its choosing under a grant,
+   // or making a grant for itself.)
+   for (std::string method : {"grant-signature", "sign-granted"})
+   {
+      INFO(method);
+      for (const auto& body :
+           {std::format(R"({{"label":"node.account.producer","value":"{}","touch":{}}})", digest,
+                        f.touch(session, u)),
+            std::format(R"({{"label":"node.account.producer","touch":{}}})", f.touch(session, u)),
+            std::format(R"({{"label":"node.account.producer","value":"{}"}})", digest),
+            std::string{}})
+      {
+         auto reply = f.post("/vault/" + method, body, mine);
+         INFO(text(reply));
+         CHECK(reply.status == HttpStatus::notFound);
+      }
+      CHECK(f.send("GET", "/vault/" + method, "", mine).status == HttpStatus::notFound);
+   }
+   // (And a name that is forwarded is answered: the check above is not of
+   // a route that answers nothing.)
+   CHECK(f.post("/vault/sign-as-accounts",
+                std::format(R"({{"label":"node.account.producer","value":"{}","touch":{}}})", digest,
+                            f.touch(session, u)),
+                mine)
+             .status == HttpStatus::ok);
+   // The same on a test node, whose vault asks for no touch
+   Fixture test;
+   test.start("");
+   REQUIRE(test.post("/vault/account-key", R"({"label":"node.account.producer"})").status ==
+           HttpStatus::ok);
+   for (std::string method : {"grant-signature", "sign-granted"})
+      CHECK(test.post("/vault/" + method,
+                      std::format(R"({{"label":"node.account.producer","value":"{}"}})", digest))
+                .status == HttpStatus::notFound);
 }
 
 // ------------------------------------------------------------ the node's vault

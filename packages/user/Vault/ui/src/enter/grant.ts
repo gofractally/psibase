@@ -27,15 +27,32 @@ import { accountNamePattern, appNamePattern } from "../../../../../shared-ui/lib
 //     u16le     n, then n phrases brought in:      name8, u16le length, text
 //     u16le     n, then n erasable sub-seeds:      name8, [32]
 //
-//   (A key per account with no service in it, the same in every app's
-//   partition and handed only to Supervisor's own code, is under
-//   discussion: a HOST KEY, K(V, 5). It is not made and not here. Its place
-//   would be after the settings key, as version 2.)
+//   version 2: THE DOCK'S GRANT, and no other app's (dock.ts)
+//     u8        2
+//     ...       the fields of version 1 up to and with the settings key
+//     [32]      P, the vault secret from the passkey: what the account's key
+//               roots and its key in every app are made from (session.ts)
+//     ...       the phrases and the erasable sub-seeds, as in version 1
+//
+//   WHY THE DOCK'S GRANT CARRIES P. A browser that keeps a framed origin's
+//   database apart for each top-level page (WebKit) shows the vault's frame
+//   under the dock none of the vault's own storage, so the frame there could
+//   make no key root and no app's key: the account's keys were never
+//   published and nothing sealed to it could be opened. The dock is where
+//   every app's page runs, and its page is the platform's own; the frame
+//   under it answers from this P exactly what the vault's own storage
+//   answers (keystore.ts), and hands P to nobody. A grant for any other app
+//   is version 1: it cannot carry P, and one that claims to is not read.
 //
 // `name8` is a sub-seed's name in the app's own space: u8 length, 1 to 32
 // bytes.
 
+import { DOCK_APP } from "./dock";
+
+/** The version of every app's grant but the dock's. */
 export const GRANT_VERSION = 1;
+/** The version of the dock's grant: version 1 and P. */
+export const DOCK_GRANT_VERSION = 2;
 /** The most a grant may be as text once sealed (base64url): what an address fragment is trusted to carry. */
 export const MAX_SEALED_TEXT = 16 * 1024;
 
@@ -50,6 +67,8 @@ export interface Grant {
     signingKey: { curve: "k1" | "r1"; secret: Uint8Array };
     serviceSecret: Uint8Array;
     settingsKey: Uint8Array;
+    /** P, the vault secret from the passkey: in the dock's grant only, and then the grant is version 2. */
+    portable?: Uint8Array;
     /** Phrases brought in, by their name in the app's space. */
     imported: Record<string, string>;
     /** The kept bytes of the app's erasable sub-seeds, by name. */
@@ -81,7 +100,8 @@ export const encodeGrant = (g: Grant): Uint8Array => {
         u8(b.length);
         parts.push(b);
     };
-    u8(GRANT_VERSION);
+    if (g.portable !== undefined && g.app !== DOCK_APP) throw new Error("only the dock's grant carries the vault secret");
+    u8(g.portable === undefined ? GRANT_VERSION : DOCK_GRANT_VERSION);
     parts.push(need32(g.chainId, "chain id"));
     name(g.account, "account");
     name(g.app, "app");
@@ -98,6 +118,7 @@ export const encodeGrant = (g: Grant): Uint8Array => {
     parts.push(need32(g.signingKey.secret, "signing key"));
     parts.push(need32(g.serviceSecret, "service secret"));
     parts.push(need32(g.settingsKey, "settings key"));
+    if (g.portable !== undefined) parts.push(need32(g.portable, "vault secret"));
     const phrases = Object.keys(g.imported).sort();
     if (phrases.length > 0xffff) throw new Error("too many phrases");
     u16(phrases.length);
@@ -148,7 +169,7 @@ export const decodeGrant = (bytes: Uint8Array): Grant => {
         return text.decode(take(length));
     };
     const version = u8();
-    if (version !== GRANT_VERSION) throw new Error(`a grant of version ${version}, which this vault does not read`);
+    if (version !== GRANT_VERSION && version !== DOCK_GRANT_VERSION) throw new Error(`a grant of version ${version}, which this vault does not read`);
     const chainId = take(32);
     const account = name("account");
     const app = name("app");
@@ -161,6 +182,8 @@ export const decodeGrant = (bytes: Uint8Array): Grant => {
     const secret = take(32);
     const serviceSecret = take(32);
     const settingsKey = take(32);
+    if (version === DOCK_GRANT_VERSION && app !== DOCK_APP) throw new Error("a grant that carries the vault secret and is not the dock's");
+    const portable = version === DOCK_GRANT_VERSION ? take(32) : undefined;
     const imported: Record<string, string> = {};
     for (let n = u16(); n > 0; --n) {
         const key = name8();
@@ -184,6 +207,7 @@ export const decodeGrant = (bytes: Uint8Array): Grant => {
         signingKey: { curve: curveByte === 1 ? "k1" : "r1", secret },
         serviceSecret,
         settingsKey,
+        ...(portable ? { portable } : {}),
         imported,
         erasable,
     };

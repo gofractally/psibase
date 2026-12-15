@@ -61,6 +61,10 @@ export type PasskeyOp =
     /** A signature by the guest key over one of the two texts the node takes from it. */
     | { op: "pk/sign-guest"; handle: string; text: string }
     | { op: "pk/account-keys"; handle: string; account: string; ownerSeq: string; activeSeq: string }
+    // (An account handed to this passkey's keys by a node's admin page: its two public keys at 0/0 and each one's
+    // signature over the request's digest, which the vault builds itself. `session`: the guest key the browser is
+    // signed in with. handover-proof.ts)
+    | { op: "pk/handover-keys"; handle: string; account: string; state: string; session: string }
     /** A signature by the account's owner key over a transaction's digest (hex). */
     | { op: "pk/sign-owner"; handle: string; account: string; ownerSeq: string; digest: string }
     /**

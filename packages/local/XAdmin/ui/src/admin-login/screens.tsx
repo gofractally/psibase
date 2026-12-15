@@ -1,7 +1,7 @@
 // The screens shown in the place of the admin pages to a visitor the node
 // does not take for an admin (gofractally/psibase#2395): see gate.tsx.
 import { KeyRound } from "lucide-react";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type CSSProperties, type FormEvent, type ReactNode, useState } from "react";
 
 import { Button } from "@shared/shadcn/ui/button";
 import {
@@ -145,8 +145,15 @@ export const EnrollScreen = ({
                         </Label>
                         <Input
                             id="admin-login-password"
-                            type="password"
-                            autoComplete="off"
+                            // A ONE-TIME CODE, AND NOT A PASSWORD TO A BROWSER: a field of type "password" is
+                            // offered to the password manager to keep (Safari: "Save Password?" for a
+                            // password that is used up by this very form). A text field, masked as it was.
+                            type="text"
+                            autoComplete="one-time-code"
+                            autoCapitalize="off"
+                            autoCorrect="off"
+                            spellCheck={false}
+                            style={{ WebkitTextSecurity: "disc" } as CSSProperties}
                             autoFocus
                             value={password}
                             disabled={busy}

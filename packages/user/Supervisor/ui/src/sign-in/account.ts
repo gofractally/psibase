@@ -15,9 +15,11 @@
 import { noteRelogin, noteTakeover } from "./switch-sent";
 import { enterParams } from "./enter";
 import { takeSent } from "./switch-sent";
-import { tellVaultChosen } from "./passkey";
+import { handoverKeys, lastHandle, tellVaultChosen, unlockedByHandle } from "./passkey";
 import { clearGuestSession, rootHost } from "../guest-session";
 import { signupFailed } from "./failed";
+import { RECOVER, SHOW_KEYS, carriedPress, carryOf, handedWords, idLine, keysBlock, provenBlock, standingOf } from "./handed-keys";
+import { type HandoverRequest, RETURNS_AFTER_MS, askedNow, forgetRequest, handoverWords, heldForKeys, keptRequest, returnNow, takeChosen } from "./handover-request";
 import { publicKeyPem, sha256Hex } from "./key-format";
 import {
     ANY_NAME_RULE,
@@ -33,6 +35,7 @@ import {
     adoptFor,
     adoptFromVault,
     connectedAccounts,
+    accountExists,
     fetchRecord,
     keysFor,
     dropFromDevice,
@@ -588,6 +591,148 @@ export const runAccountStep = async (ctx: PageContext) => {
         });
     };
 
+    // AN ACCOUNT NO KEY CONTROLS, which may be being handed to this passkey (handed-keys.ts): the passkey's public
+    // keys for it are shown, for the account's own authority to set. Nothing is sent from here, and nothing of the
+    // account changes. Once the keys are set, "Recover" finds them and signs in as for any account.
+    //
+    // `asked`: the node's admin page sent the person here for these keys and wants them back with them
+    // (handover-request.ts; the page's start took the request up, and this tab keeps it while the step is reached).
+    // That is said, once, and after the keys are read the tab goes back there by itself (`showHandedKeys`).
+    /**
+     * The request this tab keeps for `name`, if the node still says its admin page has it out (asked again on every
+     * load that would offer anything); otherwise nothing, and what was kept is dropped.
+     */
+    const askedFor = (name: string): Promise<HandoverRequest | undefined> =>
+        askedNow(window.sessionStorage, name, Date.now(), window.location.protocol, rootHost(), (url, init) => fetch(url, init));
+    const askedLine = (asked: HandoverRequest) => {
+        const line = document.createElement("p");
+        line.className = "si-hint";
+        line.dataset.handed = "asked";
+        line.textContent = handoverWords(asked.account, rootHost()).asked;
+        return line;
+    };
+    const showHandedOffer = (name: string, asked?: HandoverRequest) => {
+        const words = handedWords(name);
+        frame(words.title, words.lede);
+        const list = $("acct-list");
+        list.textContent = "";
+        if (asked) list.append(askedLine(asked));
+        const show = document.createElement("button");
+        show.type = "button";
+        show.className = "si-btn si-primary";
+        show.dataset.handed = "show";
+        show.textContent = words.show;
+        show.addEventListener("click", () => void showHandedKeys(name, asked));
+        list.append(show);
+        list.hidden = false;
+        links(backLink);
+    };
+    /**
+     * `held`: what the passkey unlocked at the hand-over's press, where the vault still keeps it (`heldForKeys`): the
+     * keys are worked out from that, and the passkey is not asked for again.
+     */
+    const showHandedKeys = async (name: string, asked?: HandoverRequest, held?: Unlocked) => {
+        notice();
+        let unlocked: Unlocked | undefined = held;
+        try {
+            // (Otherwise the passkey is used on the vault's page: the press is carried there and back, `refresh`.)
+            unlocked ??= await ctx.unlock("Confirm with your passkey", `It shows this passkey's keys for ${name}.`, name, carryOf(SHOW_KEYS, name));
+            // (For the admin page's request the vault gives the keys WITH THEIR PROOF, signed for this request's
+            // value, whichever way the passkey was reached: what it unlocked at the press, or a use of it now.)
+            const proven = asked ? await handoverKeys(unlocked, name, asked.state, ctx.session.publicKey) : undefined;
+            const keys = proven ?? (await accountKeys(unlocked, name, 0n, 0n));
+            const block = proven ? provenBlock(name, proven.owner, proven.active, proven.proof) : keysBlock(name, keys.owner, keys.active);
+            if (asked) {
+                // BACK TO THE ADMIN PAGE THAT ASKED, BY ITSELF, after the two short ids were shown long enough to
+                // read. Only here: `asked` is a pair the node confirmed, on this load, that its admin page has out
+                // for this exact account and value (`askedFor`), and the address is the one fixed address of that
+                // admin page, with the keys' block and the admin page's own value in its fragment. The keys are
+                // public keys; nothing changes on the chain until the admin presses Hand over there.
+                const told = handoverWords(name, rootHost());
+                frame(told.returning, told.ready);
+                // (Nothing else is offered on the way back: not who is signed in here, nor signing out.)
+                $("foot-id").textContent = "";
+                $("btn-forget").hidden = true;
+                const list = $("acct-list");
+                list.textContent = "";
+                const ids = document.createElement("ul");
+                ids.className = "si-keys";
+                ids.dataset.handed = "returning";
+                for (const which of ["owner", "active"] as const) {
+                    const line = document.createElement("li");
+                    line.dataset.handed = which;
+                    line.textContent = idLine(which, keys[which]);
+                    ids.append(line);
+                }
+                list.append(ids);
+                list.hidden = false;
+                links();
+                const to = returnNow(window.sessionStorage, asked, block);
+                window.setTimeout(() => window.location.assign(to), RETURNS_AFTER_MS);
+                return;
+            }
+            const words = handedWords(name);
+            frame(words.shownTitle, words.shownLede);
+            const list = $("acct-list");
+            list.textContent = "";
+            const ids = document.createElement("ul");
+            ids.className = "si-keys";
+            for (const which of ["owner", "active"] as const) {
+                const line = document.createElement("li");
+                line.dataset.handed = which;
+                line.textContent = idLine(which, keys[which]);
+                ids.append(line);
+            }
+            const paste = document.createElement("p");
+            paste.className = "si-hint";
+            paste.textContent = words.paste;
+            const raw = document.createElement("details");
+            raw.className = "si-raw";
+            const summary = document.createElement("summary");
+            summary.textContent = words.raw;
+            const text = document.createElement("pre");
+            text.className = "si-code";
+            text.dataset.handed = "block";
+            text.textContent = block;
+            raw.append(summary, text);
+            const copy = document.createElement("button");
+            copy.type = "button";
+            copy.className = "si-btn si-provider";
+            copy.dataset.handed = "copy";
+            copy.textContent = words.copy;
+            copy.addEventListener("click", () => {
+                void navigator.clipboard.writeText(block).then(
+                    () => {
+                        copy.textContent = words.copied;
+                        setTimeout(() => (copy.textContent = words.copy), 2000);
+                    },
+                    () => {
+                        // (No clipboard here: the block is shown, to be copied by hand.)
+                        raw.open = true;
+                        notice("It could not be copied from here. Copy the text below.");
+                    },
+                );
+            });
+            const after = document.createElement("p");
+            after.className = "si-hint";
+            after.textContent = words.after;
+            const again = document.createElement("button");
+            again.type = "button";
+            again.className = "si-btn si-primary";
+            again.dataset.handed = "again";
+            again.textContent = words.again;
+            again.addEventListener("click", () => void recover(name, false));
+            list.append(ids, paste, copy, raw, after, again);
+            list.hidden = false;
+            links(backLink);
+        } catch (e) {
+            showHandedOffer(name, asked);
+            report(e);
+        } finally {
+            unlocked?.wipe();
+        }
+    };
+
     // ------------------------------------------------------- importing
     //
     // An account controlled by a key the visitor holds as a file. The key is
@@ -773,7 +918,31 @@ export const runAccountStep = async (ctx: PageContext) => {
         try {
             ctx.working("Looking up " + name);
             const record = await fetchRecord(net.siblingOrigin("auth-sig"), name, net.token);
+            // SENT HERE BY THE ADMIN PAGE'S REQUEST, AND A KEY ALREADY CONTROLS THE ACCOUNT: nothing is offered and
+            // nothing is recovered on that request's word. The request is dropped and the page is its ordinary self.
+            if (record && keptRequest(window.sessionStorage, name, Date.now(), window.location.protocol, rootHost())) {
+                forgetRequest(window.sessionStorage);
+                window.location.replace(window.location.pathname);
+                return;
+            }
             if (!record) {
+                // No key controls the name. It is no account at all, or it is an account that something else
+                // controls: that one can be handed to this passkey (handed-keys.ts).
+                if (standingOf(false, await accountExists(net.siblingOrigin("accounts"), name, net.token)) === "unkeyed") {
+                    // (The admin page asked, and the person chose a passkey on the hand-over's screen: the keys are
+                    // read now and go back by themselves, ONCE: the choice is spent here, before the passkey is
+                    // asked for, so that a prompt the person closes is not put before them again by this page.
+                    // Otherwise the offer, and a press.)
+                    const asked = await askedFor(name);
+                    // THE KEYS COME FROM WHAT THE PASSKEY UNLOCKED AT THAT PRESS (the making, or the one use of a
+                    // passkey the device has), which the vault keeps for this tab: no second visit to the vault's
+                    // page and no second prompt. Only where it is gone, or is not the passkey this browser was just
+                    // signed in with, is the passkey asked for (handover-request.ts `heldForKeys`).
+                    if (asked && takeChosen(window.sessionStorage))
+                        await showHandedKeys(name, asked, await heldForKeys({ handle: lastHandle(), byHandle: unlockedByHandle, session: ctx.session.publicKey }));
+                    else showHandedOffer(name, asked);
+                    return;
+                }
                 showRecoverName();
                 notice(`There is no account named ${name} that a key controls.`);
                 return;
@@ -789,6 +958,7 @@ export const runAccountStep = async (ctx: PageContext) => {
                     "Confirm with your passkey",
                     `Checking whether it controls ${name}.`,
                     name,
+                    carryOf(RECOVER, name),
                 );
                 const found = await keysFor(net, unlocked, name);
                 if (found) {
@@ -951,7 +1121,16 @@ export const runAccountStep = async (ctx: PageContext) => {
         const mayEnterAs = async (name: string) =>
             heldAccounts().includes(name) &&
             (await connectedAccounts(ctx.app).catch(() => [] as string[])).includes(name);
-        if (intent === "recover" && subject) {
+        // BACK FROM THE VAULT'S PAGE, where the passkey was used for a press of the Recover step: the press is done
+        // now, with what the passkey unlocked there. It is not asked for again, and nothing is pressed twice. This
+        // is so HOWEVER the step is entered: with the name typed here, or sent here for one account (the address
+        // names it, and would otherwise only bring the step's first screen for that account back).
+        const pressed = intent === "recover" ? carriedPress(ctx.carried()) : undefined;
+        if (pressed?.press === "keys") {
+            await showHandedKeys(pressed.account, await askedFor(pressed.account));
+        } else if (pressed?.press === "recover") {
+            await recover(pressed.account, false);
+        } else if (intent === "recover" && subject) {
             // Sent here for one account: no need to ask its name again.
             await recover(subject, !!state);
         } else if (switchTo && !intent && (await mayEnterAs(switchTo))) {

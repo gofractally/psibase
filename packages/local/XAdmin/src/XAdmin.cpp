@@ -1,6 +1,8 @@
 #include <services/local/XAdmin.hpp>
 
+#include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <psibase/HttpHeaders.hpp>
 #include <psibase/dispatch.hpp>
 #include <psio/json.hpp>
@@ -13,6 +15,7 @@
 #include <services/system/Transact.hpp>
 
 #include "AdminLogin.hpp"
+#include "Handover.hpp"
 
 using namespace psibase;
 using namespace LocalService;
@@ -992,6 +995,22 @@ namespace LocalService
          {
             return HttpReply::methodNotAllowed(req);
          }
+      }
+      else if (target.starts_with("/handover/"))
+      {
+         // The hand-over of the producer's account to a person's keys
+         // (Handover.cpp). One of its routes is open to anybody; who may
+         // ask the others is its to say, after the admin check.
+         std::optional<HttpReply> refusal;
+         bool                     asked = false;
+         auto reply = Handover::serve(req, [&] {
+            asked   = true;
+            refusal = checkAuth(req, socket);
+            return !refusal.has_value();
+         });
+         if (asked && refusal)
+            return refusal;
+         return reply;
       }
       else if (target == "/boot")
       {

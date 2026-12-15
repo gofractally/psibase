@@ -9,6 +9,9 @@
 //     INVITE_LINKS=<link>[,<link>] INVITE_MAKER=<account>   (none)   A PERSON'S INVITE, taken by a second new person:
 //                                         open invites that account made in the Invite app, one for each view (an
 //                                         invite is used once). With none, that step is said NOT RUN.
+//     MAKE_INVITE=1            (off)      the walk's own first person makes the invites, in the Invite app (a chain
+//                                         whose package set has it): the step above, and the same once more in a
+//                                         browser that kept the records of ANOTHER network at this address.
 //     LIMIT=<ms for one view>  (240000)   the walk ENDS at its limit, saying where it was: it never waits on
 //     PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core> (else: resolved from where this is run)
 //     PSIBASE_CA=<the DIRECTORY of the chain's certificate authority> (Chromium: the node's key is pinned from it)
@@ -41,14 +44,19 @@
 //   3. going to the wallet, which a new account does not have yet: the App Store's page for it, in Home's dock,
 //      adds it as them (their first transaction), and the wallet opens with their balance (a read the network
 //      answers only to them).
+//      THE ACCOUNT'S KEYS RIDE ITS FIRST TRANSACTION (the App Store's add; the Send of 4 where the wallet is one of a
+//      new account's apps and nothing is added): the chain's directory then has the account's key roots and its
+//      first-contact key, where it had neither when they arrived; and Home says nothing of keys not published. In
+//      WebKit too (the vault's frame under Home makes them from the dock's grant).
 //   4. a Send from the wallet: one transaction, taken; the balance is one less.
 //   1b. THE INVITATION the node's own sign-up goes through is A HOST'S: its page said a welcome gift from the host,
 //      by the host's name, named no account and spoke of no favor; and Home's welcome after it is Profile's page
 //      alone (nobody invited: no Contacts step, no Favor step).
 //   6. (INVITE_LINKS) A PERSON'S INVITE: its page names who invites and the favor that comes of it; the person who
 //      takes it is in Home as themselves, and the welcome has all three pages, Contacts and Favor about the inviter.
-//      (KNOWN, in WebKit: a sign-up that starts at an invite's link ends at Home not able to act as the person
-//      there. The step fails on it and says so in a line "KNOWN FAULT"; it holds in Chromium.)
+//      A sign-up that STARTS AT THE INVITE'S LINK never passed a page of Home before the account was made: the
+//      person presses nothing after making the passkey, the passkey is asked for once, and the only thing the node
+//      is asked that it has not got is whether a request of Home's waits (one 404, the question itself).
 //   5. signing out ends in Home as nobody; signing in again ends in Home as the person (a passkey, where the vault
 //      asks for one, is asked AT THE VAULT'S PAGE and nowhere else); the wallet shows the balance again and a
 //      second Send is taken.
@@ -207,6 +215,38 @@ const walk = async (view) => {
     const refused = [];
     const said = [];
     const went = [];
+    /** The account's token, where a page's request is seen to carry one: for asking the chain what only a signed-in reader is told. */
+    let token;
+    context.on("request", async (r) => {
+        const a = (await r.allHeaders().catch(() => ({})))["authorization"];
+        if (!a?.startsWith("Bearer ")) return;
+        try {
+            if (JSON.parse(Buffer.from(a.slice(7).split(".")[1], "base64url").toString()).sub === A) token = a.slice(7);
+        } catch {
+            /* not a token of an account */
+        }
+    });
+    /** What the chain's directory of keys says of the account: its key roots, and its first-contact key (`publishAccount`). */
+    const published = async () => {
+        // (Asked by the walk itself with the account's token: the directory answers a signed-in reader only. The
+        // certificate is the scratch chain's own.)
+        if (!token) throw new Error(`no request of this browser's pages carried ${A}'s token: the chain's directory of keys cannot be asked`);
+        const asker = await pw.request.newContext({ ignoreHTTPSErrors: true });
+        const r = await asker.post(`${originOf("key-roots")}/graphql`, {
+            headers: { "Content-Type": "application/graphql", Authorization: `Bearer ${token}` },
+            data: `query { roots(account: ${JSON.stringify(A)}) { account state } account(account: ${JSON.stringify(A)}) { account state } }`,
+        });
+        const body = await r.text();
+        await asker.dispose();
+        let data;
+        try {
+            data = JSON.parse(body).data;
+        } catch {
+            /* said below */
+        }
+        if (data?.roots?.account !== A || data?.account?.account !== A) throw new Error(`the directory of keys answered ${r.status()}: ${body.slice(0, 300)}`);
+        return { roots: data.roots.state, account: data.account.state };
+    };
     const hear = (context) => context.on("page", (page) => {
         page.on("framenavigated", (f) => {
             if (f === page.mainFrame()) went.push(f.url());
@@ -299,7 +339,7 @@ const walk = async (view) => {
     const through = async (who) => {
         const did = [];
         const end = Date.now() + 120000;
-        let started, approved, created, how, named, kept, closing, invitation;
+        let started, approved, created, how, named, kept, closing, invitation, pressedAt;
         while (!(named && (await atHomeAs(page, who)))) {
             if (Date.now() > end) throw new Error(`the sign-up did not end in Home as ${who} (did: ${did.join(", ") || "nothing"})`);
             const h = hostOf(page);
@@ -308,6 +348,7 @@ const walk = async (view) => {
                 await press(page.locator("#start-providers button").first());
                 started = true;
                 did.push("chose a way to sign up");
+                pressedAt = Date.now();
             } else if (!approved && (await visible(page, "#login"))) {
                 // (The development provider's own page: who the provider says this is.)
                 await page.fill("#login", who);
@@ -329,17 +370,20 @@ const walk = async (view) => {
                 page = vault;
                 named = true;
                 did.push("named the account on the invitation; its button opened the vault's window");
+                pressedAt = Date.now();
                 closing = invite;
             } else if (named && h.startsWith("vault.") && (await visible(page, "#act:not([hidden])"))) {
                 // The vault's page asks for the press a passkey needs: the one press of the passkey itself.
                 const words = (await page.locator("#act").innerText()).trim();
                 await press(page.locator("#act"));
                 did.push(`pressed the vault's "${words}"`);
+                pressedAt = Date.now();
                 await page.waitForTimeout(500);
             } else if (!kept && (await visible(page, "#fb-keep:not([hidden]) #fb-kept"))) {
                 await press(page.locator("#fb-kept"));
                 kept = true;
                 did.push("kept the password the vault showed");
+                pressedAt = Date.now();
             } else if (named && (await visible(page, `button.si-btn:has-text("Continue as")`))) {
                 throw new Error(`after signing up, the sign-in page asks which account to continue as: the person is not signed in (did: ${did.join(", ")})`);
             } else if (named && h === `supervisor.${root}` && (await visible(page, "#view-welcome:not([hidden]) #start-name"))) {
@@ -353,7 +397,8 @@ const walk = async (view) => {
         }
         // The invitation's window says the account is made and that it can be closed: it is closed.
         await closing?.close().catch(() => {});
-        return { did, invitation };
+        // (`took`: from the person's last press to Home as them; where that press made the passkey, its making and the account's are in it.)
+        return { did, invitation, took: Date.now() - pressedAt };
     };
     /** What the invitation's page of the first sign-up said. */
     let invitation;
@@ -377,7 +422,7 @@ const walk = async (view) => {
             check(made.length === 1, `the device has ${made.length} passkeys after the sign-up`);
             check(made[0].rpId === `vault.${name}` || made[0].rpId === name, `the passkey is for ${made[0].rpId}`);
             check(device.asked.every((a) => new URL(a.top).host === `vault.${root}`), `a passkey was asked for under ${device.asked.map((a) => a.top).join(", ")}`);
-            return `${A}: ${did.join("; ")}`;
+            return `${A}: ${did.join("; ")}; in Home ${(came.took / 1000).toFixed(1)} s after their last press`;
         });
 
         await step(`the node refused nothing of the sign-in, and Home does not say this browser cannot act as them`, async () => {
@@ -411,16 +456,48 @@ const walk = async (view) => {
         // (STEPS=sign-up: the first two only, for running the sign-up many times over.)
         if (process.env.STEPS === "sign-up") return;
         let had;
-        await step(`${A} goes to the wallet: the App Store's page, in Home, adds it AS THEM (a transaction of theirs), and the wallet opens with their own balance`, async () => {
+        /**
+         * THE ACCOUNT'S KEYS RIDE ITS FIRST TRANSACTION: once that one is taken the chain has the account's key roots
+         * (key-roots `set`) and its first-contact key (`publishAccount`), and had neither when they arrived. In
+         * WebKit too, where the vault's frame under Home makes them from the dock's grant. Which transaction is the
+         * first depends on the network: the App Store's add where the wallet is not one of a new account's apps,
+         * the wallet's Send where it is. (WHAT THIS DOES NOT READ: a transaction's own list of actions. The chain
+         * serves no block's body, and the host's pushes are a shared worker's, which the walk does not see. That
+         * they are appended to the person's transaction, and never sent as one of their own, is held by
+         * Supervisor's publications tests.)
+         */
+        let firstTaken = false;
+        const keysRode = async (which) => {
+            const after = await published();
+            const why = await page.evaluate(() => document.getElementById("unpublished")?.dataset.why ?? "").catch(() => "");
+            check(after.roots === "roots" && after.account === "first-contact", `after ${A}'s first transaction (${which}) the chain's directory of keys says ${JSON.stringify(after)}${why ? `; Home was told "${why}"` : ""}`);
+            firstTaken = true;
+            return `their first transaction (${which}) published the account's key roots and its first-contact key`;
+        };
+        await step(`${A} goes to the wallet: it opens with their own balance (where it is not one of their apps yet, the App Store's page, in Home, adds it AS THEM)`, async () => {
             await page.goto(`${HOME}/@tokens/`);
             // The wallet is not one of a new account's apps: Home shows the App Store's page for it, and its button
             // adds it. That is the App Store, an app in the dock, sending a transaction as the person.
+            // BEFORE IT the chain has none of the account's keys.
+            // (The account's token is seen on a page's request when Home's account panel reads the account's key rows:
+            // a read, and nothing is pushed.)
+            if (!token) {
+                await press(page.locator("#me"));
+                const until = Date.now() + 20000;
+                while (!token && Date.now() < until) await page.waitForTimeout(200);
+                await page.keyboard.press("Escape");
+                await page.waitForTimeout(300);
+            }
+            const before = await published();
+            check(before.roots === "no-roots" && before.account !== "first-contact", `before its first transaction the chain already has keys of ${A}: ${JSON.stringify(before)}`);
             const end = Date.now() + 60000;
+            let added = false;
             for (;;) {
                 const store = page.frames().find((f) => f.parentFrame() === page.mainFrame() && f.url().startsWith(originOf("appstore")));
                 const add = store?.locator('[data-testid="add-app"]');
                 if (add && (await add.isVisible().catch(() => false))) {
                     await press(add);
+                    added = true;
                     break;
                 }
                 if (page.frames().some((f) => f.url().startsWith(originOf("tokens")))) break;
@@ -431,7 +508,8 @@ const walk = async (view) => {
             const { row } = await wallet(A);
             had = await amountOf(row);
             check(Number.isFinite(had) && had >= 1, `the balance reads ${had}: the invitation's gift is not there`);
-            return `${had}; Home went on to the wallet by itself`;
+            if (!added) return `${had}; the wallet is one of a new account's apps on this network: nothing was added, and no transaction was made`;
+            return `${had}; the App Store's page added it and Home went on to the wallet by itself; ${await keysRode("the App Store's add")}`;
         });
 
         const send = async (memo) => {
@@ -456,30 +534,61 @@ const walk = async (view) => {
         const to = new URL(went.find((u) => u.startsWith(`${HOME}/?`) && u.includes("welcome=")) ?? `${HOME}/?welcome=`).searchParams.get("welcome") || process.env.SEND_TO;
         await step(`${A} sends 1 from the wallet: a transaction the network took, and the balance is one less`, async () => {
             check(to, "nobody to send to: the arrival did not name who invited, and SEND_TO is not set");
-            return `to @${to}: ${await send(`safari walk ${rand()}`)}`;
+            const sent = await send(`safari walk ${rand()}`);
+            return `to @${to}: ${sent}${firstTaken ? "" : `; ${await keysRode("the wallet's Send")}`}`;
         });
 
-        // THE ACCOUNT'S KEYS RIDE ITS FIRST TRANSACTIONS, OR HOME SAYS THAT THEY DID NOT AND WHY: never neither.
-        // (WebKit keeps the vault's store apart under Home's page, so there they are not published today and Home
-        // says so; when the vault's frame under Home can make them, the WebKit side of this becomes Chromium's.)
-        await step(`after those transactions Home either says nothing (the keys were published) or says they were not, why, and takes the word away when pressed`, async () => {
-            const said = () => page.evaluate(() => { const line = document.getElementById("unpublished"); return { shown: !!line && !line.hidden && line.getBoundingClientRect().height > 0, why: line?.dataset.why ?? "", words: line?.innerText ?? "" }; });
-            const now = await said();
-            if (engineName !== "webkit") {
-                check(!now.shown, `Home says the keys were not published (${now.why}): "${now.words}"`);
-                return "nothing said";
-            }
-            check(now.shown, "the keys cannot be published from this browser, and Home says nothing of it");
-            check(now.why === "vault-not-here" && now.words.includes("Your keys for apps are not published yet."), `Home says "${now.words}" (${now.why})`);
-            await press(page.locator('#unpublished [data-do="unpublished-ok"]'));
-            check(!(await said()).shown, "the word stays after OK");
-            return `"${now.words.replace(/\s+/g, " ").slice(0, 120)}"; gone after OK`;
+        // THE ACCOUNT'S KEYS RODE ITS FIRST TRANSACTION (`keysRode`), SO HOME SAYS NOTHING OF KEYS THAT WERE NOT PUBLISHED.
+        await step(`after those transactions Home says nothing of keys that were not published`, async () => {
+            const now = await page.evaluate(() => { const line = document.getElementById("unpublished"); return { shown: !!line && !line.hidden && line.getBoundingClientRect().height > 0, why: line?.dataset.why ?? "", words: line?.innerText ?? "" }; });
+            check(!now.shown, `Home says the keys were not published (${now.why}): "${now.words}"`);
+            return "nothing said";
         });
 
         await step(`${A} signs out in Home, and signs in again: back in Home as ${A}, and a passkey is asked for nowhere but at the vault's page`, async () => {
             await page.goto(`${HOME}/`);
             await press(page.locator("#me"));
             await page.waitForSelector("#panel-me.open", { timeout: T });
+            // WHAT THE VAULT KEEPS UNDER HOME'S PAGE FOR THE ACCOUNT (looked at from inside the vault's own frames
+            // there): the grants placed for it. In a browser that keeps the vault's storage apart under Home (WebKit)
+            // that is the dock's grant, which carries the account's vault secret; signing out must delete it.
+            // (Through a frame of the vault's that the walk itself puts under Home's page, as Home puts the vault's
+            // entering frame there: it is in the same storage as every frame of the vault under this page, and it is
+            // there whether or not anybody is signed in.)
+            const grantsKept = async () => {
+                const name = `walk-vault-${rand()}`;
+                await page.evaluate(
+                    ({ src, name }) =>
+                        new Promise((res, rej) => {
+                            const frame = document.createElement("iframe");
+                            frame.name = name;
+                            frame.hidden = true;
+                            frame.onload = () => res();
+                            frame.onerror = () => rej(new Error("the vault's frame did not load"));
+                            frame.src = src;
+                            document.body.append(frame);
+                        }),
+                    { src: `${originOf("vault")}/enter.html`, name },
+                );
+                const frame = page.frames().find((f) => f.name() === name);
+                check(frame && frame.url().startsWith(originOf("vault")), "the vault's frame could not be put under Home's page to look through");
+                const rows = await frame.evaluate(async (account) => {
+                    let n = 0;
+                    for (const d of await indexedDB.databases()) {
+                        const db = await new Promise((res, rej) => { const r = indexedDB.open(d.name); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+                        for (const store of db.objectStoreNames) {
+                            const keys = await new Promise((res) => { const r = db.transaction(store).objectStore(store).getAllKeys(); r.onsuccess = () => res(r.result); });
+                            n += keys.filter((k) => typeof k === "string" && k.startsWith("grant:") && k.endsWith(`:${account}`)).length;
+                        }
+                        db.close();
+                    }
+                    return n;
+                }, A);
+                await page.evaluate((name) => document.querySelector(`iframe[name="${name}"]`)?.remove(), name);
+                return { rows };
+            };
+            const keptBefore = await grantsKept();
+            if (engineName === "webkit") check(keptBefore.rows > 0, `nothing of ${A} was found kept by the vault under Home before signing out (${JSON.stringify(keptBefore)}): what signing out deletes cannot be seen`);
             await press(page.locator('#panel-me.open [data-do="sign-out"]:visible').first());
             let end = Date.now() + 60000;
             while (!(hostOf(page) === `home.${root}` && (await page.evaluate(() => window.__home && window.__home.account === null).catch(() => false)))) {
@@ -487,6 +596,12 @@ const walk = async (view) => {
                 if (await visible(page, "#leave-go")) await press(page.locator("#leave-go")).catch(() => {});
                 await page.waitForTimeout(300);
             }
+            // (The account was signed out on the sign-in page, another top-level page: what the vault keeps under
+            // Home's goes when a frame of the vault's next starts under Home, which it has by now or does in a moment.)
+            let keptAfter = await grantsKept();
+            for (const until = Date.now() + 15000; keptAfter.rows > 0 && Date.now() < until; keptAfter = await grantsKept()) await page.waitForTimeout(500);
+            check(keptAfter.rows === 0, `signed out, and the vault under Home still keeps ${keptAfter.rows} grant(s) of ${A}`);
+            const keptSaid = `the vault under Home kept ${keptBefore.rows} grant(s) of theirs and keeps ${keptAfter.rows} after signing out`;
             const before = device.asked.length;
             await press(page.locator('#welcome [data-do="sign-in"]:visible').first());
             end = Date.now() + 90000;
@@ -520,7 +635,7 @@ const walk = async (view) => {
             check(refused.length === 0, `the node refused: ${refused.join("; ")}`);
             await page.waitForTimeout(3000);
             check(!/cannot act as/i.test(await text(page)), "Home says this browser cannot act as them");
-            return `${did.join(", ")}; ${asks.some((a) => a.op === "get" && a.ok) ? "the passkey was presented at the vault's page" : "the vault still held the key: no passkey was asked"}`;
+            return `${keptSaid}; ${did.join(", ")}; ${asks.some((a) => a.op === "get" && a.ok) ? "the passkey was presented at the vault's page" : "the vault still held the key: no passkey was asked"}`;
         });
 
         await step(`from that new session the wallet is ${A}'s again, and a second Send is taken`, async () => {
@@ -531,47 +646,98 @@ const walk = async (view) => {
         });
 
         // A PERSON'S INVITE, taken by a second new person (their own browser profile and their own passkey device).
-        const link = LINKS[views.indexOf(view)];
-        if (!link) console.log(`NOT RUN [${view}] a person's invite: no link of one was given (INVITE_LINKS, INVITE_MAKER)`);
-        else {
+        /** The walk's first person makes an invite in the Invite app (Home's dock; the wallet asks them for what it gives). Its link. */
+        const makeInvite = async () => {
+            await page.goto(`${HOME}/@invite/`);
+            let frame;
+            for (const end = Date.now() + 60000; !(frame = page.frames().find((f) => f.parentFrame() === page.mainFrame() && f.url().startsWith(originOf("invite")))); ) {
+                // (Not one of their apps yet: the App Store's page, in Home, adds it.)
+                const add = page.frames().find((f) => f.parentFrame() === page.mainFrame() && f.url().startsWith(originOf("appstore")))?.locator('[data-testid="add-app"]');
+                if (add && (await add.isVisible().catch(() => false))) await press(add).catch(() => {});
+                check(Date.now() < end, `the Invite app did not come up in Home: "${(await text(page)).slice(0, 200)}"`);
+                await page.waitForTimeout(400);
+            }
+            await frame.locator("#create-invite").waitFor({ timeout: T });
+            await frame.waitForFunction(() => !/Reading/.test(document.getElementById("list")?.innerText ?? "Reading"), null, { timeout: T });
+            await frame.locator("#ready").evaluate((e) => (e.hidden = true)).catch(() => {});
+            await frame.locator("#fuel").fill("10");
+            await frame.locator("#gift").fill("1");
+            await press(frame.locator("#create-invite"));
+            await page.waitForSelector("#ask:not([hidden])", { timeout: T });
+            await page.waitForSelector("#ask:not(.hold)", { timeout: T });
+            const asked = page.frames().find((f) => f.parentFrame() === page.mainFrame() && f.url().startsWith(originOf("tokens")) && new URL(f.url()).pathname === "/approve.html");
+            check(asked, "the wallet did not ask for the invite's fuel and gift");
+            await press(asked.getByTestId("approve-yes"));
+            await frame.locator("#ready:not([hidden]) #link").waitFor({ timeout: T });
+            return (await frame.locator("#link").innerText()).trim();
+        };
+        /**
+         * A second new person takes `link`, the invite of `maker`. `stale`: in a browser that kept, for this address,
+         * the sign-in records of ANOTHER network (a chain that was started again at the same name): those are forgotten
+         * and the new account is not.
+         */
+        const takes = async (link, maker, stale) => {
             const B = `t${rand()}${view === "phone" ? "ph" : "wd"}`;
             // (The second person's windows are the walk's from here on: a failure is reported with theirs.)
-            const first = context;
+            const first = [context, page];
             context = await browser.newContext({ ...VIEWS[view], ignoreHTTPSErrors: engineName === "webkit" });
-            await softPasskeys(context, { prf: true, needsPress: true });
+            const deviceB = await softPasskeys(context, { prf: true, needsPress: true });
             await firstContact(context);
             hear(context);
-            page = await context.newPage();
-            try {
-                await step(`A PERSON'S INVITE (made by ${MAKER}): its page names @${MAKER} and "Favor from @${MAKER}"; a second new person takes it with a passkey, is in Home as themselves, and the welcome has all three pages, Contacts and Favor about @${MAKER}`, async () => {
-                    await page.goto(/^https?:/.test(link) ? link : `https://${link}`);
-                    const { invitation: said } = await through(B);
-                    check(said, "the link did not lead to an invitation's page");
-                    check(said.words.startsWith(`@${MAKER} has invited you to `) && said.title.includes(`@${MAKER}`), `the page of ${MAKER}'s invite says: "${said.words.slice(0, 200)}" (its title: "${said.title}")`);
-                    check(said.words.includes(`Favor from @${MAKER}`) && !/A welcome gift from/.test(said.words), `the page of ${MAKER}'s invite lists: "${said.words.slice(0, 400)}"`);
-                    const welcome = await welcomeOf(page);
-                    check(welcome?.inviter === MAKER && welcome.at === 0 && welcome.step?.app === "profiles", `Home's welcome after ${MAKER}'s invite: ${JSON.stringify(welcome)}; Home is at ${page.url().slice(0, 120)}`);
-                    await notNow("profiles");
-                    const contacts = await notNow("contacts", `@${MAKER}`);
-                    check(contacts.includes(`Add @${MAKER} as a contact?`), `Contacts' welcome page says: "${contacts.slice(0, 200)}"`);
-                    const favor = await notNow("favor", `@${MAKER}`);
-                    check(favor.includes(`@${MAKER}`) && !/Nobody was named/.test(favor), `Favor's welcome page says: "${favor.slice(0, 200)}"`);
-                    await page.waitForTimeout(1500);
-                    check(!(await welcomeOf(page, 0)), "the welcome goes on after Favor's page");
-                    return `${B}: "${said.words.slice(0, 120)}"; the welcome: Profile, Contacts ("${contacts.slice(0, 40)}"), Favor ("${favor.slice(0, 40)}")`;
+            if (stale)
+                await context.addInitScript(() => {
+                    if (!location.host.startsWith("supervisor.") || localStorage.getItem("walk.stale")) return;
+                    localStorage.setItem("walk.stale", "1");
+                    localStorage.setItem("psibase.network.v1", "ee".repeat(32));
+                    localStorage.setItem("psibase.accounts.v1", JSON.stringify({ accounts: [{ name: "gone", ownerSeq: "0", activeSeq: "0", held: true }], apps: { home: "gone" }, current: "gone" }));
                 });
-            } catch (e) {
-                // A KNOWN FAULT OF THE SIGN-IN, SAID AS ONE so that it is not read as the invite's: in WebKit a
-                // sign-up that STARTS AT AN INVITE'S LINK (and not at Home's own button) makes the account and
-                // arrives at Home, which then cannot act as the person there and starts no welcome.
-                if (engineName === "webkit" && (await visible(page, "[data-continue]")))
-                    console.log(`     KNOWN FAULT (WebKit, the sign-in's; not the invite's pages): after a sign-up that started at an invite's link, Home offers "${(await page.locator("[data-continue]").first().innerText().catch(() => "")).trim()}" and starts no welcome`);
-                throw e;
+            page = await context.newPage();
+            const heard = said.length;
+            try {
+                await step(
+                    `A PERSON'S INVITE (made by ${maker})${stale ? ", IN A BROWSER THAT KEPT ANOTHER NETWORK'S RECORDS" : ""}: its page names @${maker} and "Favor from @${maker}"; a second new person takes it with a passkey, is in Home as themselves with nothing more to press and no second use of the passkey, and the welcome has all three pages, Contacts and Favor about @${maker}`,
+                    async () => {
+                        await page.goto(/^https?:/.test(link) ? link : `https://${link}`);
+                        const { invitation: words, did, took } = await through(B);
+                        check(words, "the link did not lead to an invitation's page");
+                        check(words.words.startsWith(`@${maker} has invited you to `) && words.title.includes(`@${maker}`), `the page of ${maker}'s invite says: "${words.words.slice(0, 200)}" (its title: "${words.title}")`);
+                        check(words.words.includes(`Favor from @${maker}`) && !/A welcome gift from/.test(words.words), `the page of ${maker}'s invite lists: "${words.words.slice(0, 400)}"`);
+                        // NOTHING MORE TO PRESS, AND THE PASSKEY ONCE: the account's name, the button that opens the vault's
+                        // window, and the vault's one button there (which it does not show where the press that opened its
+                        // window still counts as the person's). Home asks for no sign-in "here".
+                        check(did.filter((d) => d.startsWith("pressed the vault's")).length <= 1 && did.length <= 3, `on the way from the invite to Home the person: ${did.join(", ")}`);
+                        check(!deviceB.asked.some((a) => a.op === "get"), `the passkey was asked for again after it was made: ${deviceB.asked.map((a) => `${a.op} at ${new URL(a.top).host}`).join(", ")}`);
+                        check(!(await visible(page, "[data-continue]")), `Home offers "${(await page.locator("[data-continue]").first().innerText().catch(() => "")).trim()}": this browser cannot act as ${B} there`);
+                        const welcome = await welcomeOf(page);
+                        check(welcome?.inviter === maker && welcome.at === 0 && welcome.step?.app === "profiles", `Home's welcome after ${maker}'s invite: ${JSON.stringify(welcome)}; Home is at ${page.url().slice(0, 120)}`);
+                        await notNow("profiles");
+                        const contacts = await notNow("contacts", `@${maker}`);
+                        check(contacts.includes(`Add @${maker} as a contact?`), `Contacts' welcome page says: "${contacts.slice(0, 200)}"`);
+                        const favor = await notNow("favor", `@${maker}`);
+                        check(favor.includes(`@${maker}`) && !/Nobody was named/.test(favor), `Favor's welcome page says: "${favor.slice(0, 200)}"`);
+                        await page.waitForTimeout(1500);
+                        check(!(await welcomeOf(page, 0)), "the welcome goes on after Favor's page");
+                        // WHAT THE NODE WAS ASKED THAT IT HAD NOT GOT, of what the vault's documents hand each other: only
+                        // whether a request of Home's waited (none does: no page of Home was passed before the account).
+                        const empty = said.slice(heard).filter((line) => /^404 POST vault\/common\/transit\//.test(line));
+                        check(empty.every((line) => line === "404 POST vault/common/transit/otk/home/peek") && empty.length <= 1, `the vault asked the node for what could not be there: ${empty.join(", ")}`);
+                        return `${B}: "${words.words.slice(0, 120)}"; the welcome: Profile, Contacts ("${contacts.slice(0, 40)}"), Favor ("${favor.slice(0, 40)}"); the passkey was asked for ${deviceB.asked.length === 1 ? "once" : `${deviceB.asked.length} times, each to make it`}; in Home ${(took / 1000).toFixed(1)} s after their last press`;
+                    },
+                );
             } finally {
                 await context.close().catch(() => {});
-                context = first;
+                [context, page] = first;
             }
-        }
+        };
+        const link = LINKS[views.indexOf(view)];
+        if (process.env.MAKE_INVITE) {
+            let made;
+            await step(`${A} makes an invite in the Invite app`, async () => (made = await makeInvite()));
+            await takes(made, A, false);
+            await step(`${A} makes a second invite`, async () => (made = await makeInvite()));
+            await takes(made, A, true);
+        } else if (!link) console.log(`NOT RUN [${view}] a person's invite: no link of one was given (INVITE_LINKS, INVITE_MAKER) and the walk was not told to make one (MAKE_INVITE)`);
+        else await takes(link, MAKER, false);
     } catch {
         // (Said by the step that failed.)
     } finally {

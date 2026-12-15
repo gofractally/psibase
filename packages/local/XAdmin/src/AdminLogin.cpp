@@ -1955,6 +1955,68 @@ namespace LocalService::AdminLogin
          return issueToken(req, authorized);
       return signOut(req);
    }
+   std::optional<VaultActor> vaultActor(const HttpRequest& req)
+   {
+      if (authorizes(req))
+      {
+         auto session = liveSession(req);
+         if (session && !session->credential.empty())
+            return VaultActor{std::move(session->id), std::move(session->credential)};
+      }
+      if (development())
+         return VaultActor{};
+      return {};
+   }
+
+   std::optional<HttpReply> grantSignature(const VaultActor&       actor,
+                                           const psio::json_value* touch,
+                                           std::string_view        labels,
+                                           std::string_view        purpose,
+                                           std::span<const char>   binding)
+   {
+      NodeVault::Request request{.method = "grant-signature"};
+      if (actor.credential.has_value() != (touch != nullptr))
+         return fail(HttpStatus::badRequest,
+                     actor.credential ? "The passkey's touch is missing"
+                                      : "This node asks for no touch");
+      if (actor.credential)
+      {
+         if (!touch->as_object() || touch->as_object()->size() != 2)
+            return fail(HttpStatus::badRequest, "A touch is {\"nonce\", \"box\"}");
+         const auto* nonceText = touch->find("nonce");
+         const auto* boxText   = touch->find("box");
+         if (!nonceText || !nonceText->as_string() || !boxText || !boxText->as_string())
+            return fail(HttpStatus::badRequest, "A touch is {\"nonce\", \"box\"}");
+         auto nonce = decode(*nonceText->as_string(), vaultNonce);
+         auto box   = decode(*boxText->as_string(), maxBox);
+         if (!nonce || nonce->size() != vaultNonce || !box)
+            return fail(HttpStatus::badRequest, "The touch is not base64url or is too long");
+         // x-admin's own wall, before the vault's
+         std::string error;
+         auto        state = vaultState(error);
+         if (!state)
+            return fail(HttpStatus::serviceUnavailable, error);
+         if (standing(*state, hexOf(std::span<const char>{*actor.credential})) != "sealed")
+            return fail(HttpStatus::forbidden,
+                        "This session's passkey does not unlock the node's vault, so it cannot "
+                        "have it sign");
+         request = touched("grant-signature", *actor.credential, bytesFrom(*nonce), bytesFrom(*box));
+      }
+      request.name = std::string{labels};
+      request.text = std::string{purpose};
+      request.bytes.assign(binding.begin(), binding.end());
+      auto reply = vaultCall(request);
+      // The vault's own words
+      if (reply.error)
+         return fail(HttpStatus::forbidden, *reply.error);
+      return {};
+   }
+
+   HttpReply refusal(HttpStatus status, std::string_view message)
+   {
+      return fail(status, message);
+   }
+
    std::optional<HttpReply> serveVault(const HttpRequest& req, const std::function<bool()>& authorized)
    {
       auto path     = req.path();

@@ -31,8 +31,9 @@
 //   - someone signed in on this browser who comes by the network's name
 //     gets their home page with no prompt (Supervisor e2e/home-signed-in.mjs);
 //   - an app that did not make itself public still sends them to sign in;
-//   - the page's call to action signs them up and brings them back to
-//     their home page, which then shows first on every visit;
+//   - the page's call to action signs them up, in Home (it is the sign-in
+//     for Home); at www they then get their home page, which shows first
+//     on every visit;
 //   - signing out of the browser brings the landing page back.
 //
 // SHOTS=<dir> also saves pictures of the landing page and of the case
@@ -586,7 +587,7 @@ const WAYS_IN = [
     ["the closing", "#landing .closing", ["Create your account", "Sign in"]],
 ];
 
-await step("Sign in and Create your account lead to sign-in for this app from the bar, the hero and the closing", async () => {
+await step("Sign in and Create your account lead to sign-in FOR HOME from the bar, the hero and the closing", async () => {
     await page.goto(`${WWW}/`, { waitUntil: "load" });
     const every = await page.locator("#landing [data-sign-in]").count();
     check(every === 5, `${every} links to sign in`);
@@ -599,19 +600,27 @@ await step("Sign in and Create your account lead to sign-in for this app from th
             await link.scrollIntoViewIfNeeded();
             check(await link.isVisible(), `${place}: "${name}" does not show`);
             const href = await link.getAttribute("href");
-            check(href?.startsWith(SIGN_IN) && href.includes("app=www"), `${place}: "${name}" goes to ${href}`);
+            check(href?.startsWith(SIGN_IN) && href.includes("app=home"), `${place}: "${name}" goes to ${href}`);
             await link.click();
             await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
-            check(page.url().startsWith(SIGN_IN) && page.url().includes("app=www"), `${place}: "${name}" led to ${page.url()}`);
+            check(page.url().startsWith(SIGN_IN) && page.url().includes("app=home"), `${place}: "${name}" led to ${page.url()}`);
             pressed++;
         }
     check((await session()) === null, `the session says ${await session()}`);
     return `${pressed} links pressed`;
 });
 
-await step(`the call to action signs ${A} up and brings them back to their home page`, async () => {
+// (THE CALL TO ACTION IS THE SIGN-IN FOR HOME: the sign-up ends in Home. www's own signed-in view, which the steps
+// from here hold, is still reached by a visit to www from a browser that is signed in: the account module enters www
+// as them, and `carryOn` goes there, `host`. THAT VIEW IS DUE TO BE CUT, and these steps with it.)
+await step(`the bar's "Sign in" signs ${A} up, in Home; at www they then get their home page`, async () => {
     await page.goto(`${WWW}/`);
-    await page.click("#landing .lp-hero [data-sign-in]");
+    // (The control pressed is in the window as the page loads, nothing scrolled: THE BAR'S "Sign in". The hero's two
+    // buttons are further down the page than a window of 900 is tall; they are held by the step before this one.)
+    const box = await page.locator("#landing nav [data-sign-in]").first().boundingBox();
+    const size = page.viewportSize();
+    check(box && (await page.evaluate(() => window.scrollY)) === 0 && box.x >= 0 && box.y >= 0 && box.x + box.width <= size.width && box.y + box.height <= size.height, `the bar's "Sign in" is at ${JSON.stringify(box)}: not in the window without scrolling`);
+    await page.click("#landing nav [data-sign-in]");
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
     // A first account (gofractally/psibase#2532: every new account enters
     // by an invite): the provider's button, the sign-up service's page, the
@@ -679,15 +688,16 @@ await step("Log out in the account menu ends at the landing page, not at a reque
     check((await session()) === null, `the session still says ${await session()}`);
 });
 
-await step("signing in again from the landing page needs no passkey: the browser is still signed in", async () => {
+await step("signing in again from the landing page needs no passkey and ends IN HOME as them: the browser is still signed in", async () => {
     await page.locator("#landing .lp-hero").getByRole("link", { name: "Sign in", exact: true }).click();
     const end = Date.now() + T;
-    while (new URL(page.url()).host !== `www.${root}` || !(await visible("#account-button"))) {
+    const inHome = async () => new URL(page.url()).host === `home.${root}` && (await page.evaluate(() => window.__home?.account).catch(() => undefined)) === A;
+    while (!(await inHome())) {
         if (Date.now() > end) throw new Error(`still at ${page.url()}`);
+        check(new URL(page.url()).host !== `vault.${root}` || !(await visible("#act:not([hidden])")), "the vault's page asks for the passkey");
         if (await visible(`#acct-list button:has-text("${A}")`)) await page.click(`#acct-list button:has-text("${A}")`);
         await page.waitForTimeout(300);
     }
-    check((await session()) === A, `the session says ${await session()}`);
 });
 
 await step("signing out of the browser brings the landing page back", async () => {

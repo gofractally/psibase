@@ -5,6 +5,7 @@
 // reach. Nothing but the frame can talk to this worker.
 import { type Op, answer } from "./answer";
 import { VaultError } from "./core";
+import { dropFallenApart } from "./enter/kept";
 import { type Place, setPlace } from "./place";
 
 interface Ask {
@@ -16,10 +17,12 @@ interface Ask {
     epochs?: Record<string, number>;
 }
 
-self.onmessage = (event: MessageEvent<Ask | { place: Place }>) => {
-    // The frame's first word: where it is (a worker cannot look).
+self.onmessage = (event: MessageEvent<Ask | { place: Place; epochs?: Record<string, number> }>) => {
+    // The frame's first word: where it is (a worker cannot look), and the accounts' present epochs. Whatever is
+    // kept here and no longer stands goes now (enter/kept.ts).
     if ("place" in event.data) {
         setPlace(event.data.place);
+        void dropFallenApart(event.data.epochs ?? {}).catch(() => undefined);
         return;
     }
     const { id, service, account, request, epochs } = event.data;

@@ -1888,6 +1888,26 @@ TEST_CASE("push_transaction: the trial passed and the block refused it: `failed`
    CHECK(!answer.refusal);
    // The first is answered when its block ends
    CHECK(!firstReply.poll());
+   // PUSHED AGAIN, it is answered at once from the record of that failure:
+   // the node still has the transaction and will not try it again, so
+   // nothing would ever answer somebody who waited for it.
+   auto again = pushAt(t, level, PsszBody{second}).poll();
+   REQUIRE(!!again);
+   auto repeated = unpackReply<PushReply>(std::move(*again));
+   CHECK(repeated.level == "block");
+   CHECK(repeated.outcome == "failed");
+   CHECK(repeated.id == idOf(second));
+   REQUIRE(!!repeated.error);
+   CHECK(*repeated.error == *trace->error);
+   // (No block has ended and nothing was run since: the answer did not
+   // wait for anything.) The same whatever the push waits for.
+   for (std::string_view other : {"speculative", "block", "final"})
+   {
+      INFO("again, wait_for=" << other);
+      auto more = pushAt(t, other, PsszBody{second}).poll();
+      REQUIRE(!!more);
+      CHECK(unpackReply<PushReply>(std::move(*more)).outcome == "failed");
+   }
    t.finishBlock();
    CHECK(firstReply.get<PushReply>().outcome == "ok");
 }

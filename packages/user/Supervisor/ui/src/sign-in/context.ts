@@ -13,7 +13,9 @@ export type View =
     | "done"
     | "refused"
     | "unsupported"
-    | "leave";
+    | "leave"
+    /** The node's admin page asked for a passkey's keys for an account (handover-request.ts). */
+    | "handover";
 
 export interface PageContext {
     session: GuestSession;

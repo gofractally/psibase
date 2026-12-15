@@ -93,47 +93,6 @@
     }
    }
   },
-  "ui": {
-   "paid": {
-    "value": {
-     "Object": {
-      "members": [
-       {
-        "name": "to",
-        "type": {
-         "value": {
-          "Custom": {
-           "type": {
-            "value": {
-             "Int": {
-              "bits": 64,
-              "isSigned": false
-             }
-            }
-           },
-           "id": "AccountNumber"
-          }
-         }
-        },
-        "attributes": []
-       },
-       {
-        "name": "amount",
-        "type": {
-         "value": {
-          "Type": {
-           "type": "Quantity"
-          }
-         }
-        },
-        "attributes": []
-       }
-      ],
-      "attributes": []
-     }
-    }
-   }
-  },
   "history": {},
   "merkle": {},
   "database": {

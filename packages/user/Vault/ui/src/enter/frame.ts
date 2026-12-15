@@ -42,7 +42,7 @@
 // nothing and shows nothing; what it keeps, it keeps in this origin's
 // storage, which no app's script reads.
 import * as store from "../store";
-import { isAppName, putFor, take, takeFor } from "../transit";
+import { isAppName, keysFor, leaveOtk, take } from "../transit";
 import { decodeGrant } from "./grant";
 import { epochs } from "./epoch";
 import { dropPending, newRequest, pendingRequest } from "./request";
@@ -93,8 +93,8 @@ const begin = async (app: string): Promise<object> => {
         // (A hint, said as it is seen: the vault's own page decides nothing on it that it could not undo.)
         const shared = await store.seesOwnPage();
         const request = await newRequest(shared, shared ? [] : await heldHere(app).catch(() => []));
-        // (Not waited for: the request goes in the address as well.)
-        void putFor("otk", app, request);
+        // (Waited for, a moment at most: the page above leaves as soon as it is answered. transit.ts `leaveOtk`.)
+        await leaveOtk(app, request);
         return { type: "enter/begun", request };
     } catch {
         return { type: "enter/failed", reason: "storage" };
@@ -139,6 +139,7 @@ const finish = async (app: string, sealed: unknown): Promise<object> => {
             await (await import("./kept")).keepGrant(grant);
             grant.signingKey.secret.fill(0);
             grant.serviceSecret.fill(0);
+            grant.portable?.fill(0);
         } catch {
             // Not sealed to this frame's key, or not a grant: nothing that opens.
             return again();
@@ -159,13 +160,14 @@ const finish = async (app: string, sealed: unknown): Promise<object> => {
  */
 const collect = async (app: string): Promise<object> => {
     try {
-        const waiting = await takeFor("keys", app);
+        // (Only where this frame made a request: transit.ts `keysFor`.)
+        const pending = await pendingRequest();
+        const waiting = await keysFor(app, !!pending);
         if (await store.seesOwnPage()) {
             await dropPending();
             return { type: "enter/direct" };
         }
         if (!waiting) return { type: "enter/nothing" };
-        const pending = await pendingRequest();
         const dot = waiting.indexOf(".");
         if (!pending || dot < 1) return { type: "enter/nothing" };
         const request = { publicHalf: pending.publicHalf, nonce: pending.nonce, shared: false };
@@ -174,6 +176,7 @@ const collect = async (app: string): Promise<object> => {
         await (await import("./kept")).keepGrant(grant);
         grant.signingKey.secret.fill(0);
         grant.serviceSecret.fill(0);
+        grant.portable?.fill(0);
         await dropPending();
         return { type: "enter/collected" };
     } catch {

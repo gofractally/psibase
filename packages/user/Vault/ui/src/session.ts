@@ -243,9 +243,24 @@ export const settingsKeyOf = async (account: string, app: string, v: Uint8Array)
 // carries a root or an app's key, so all of this works only where the vault's own storage is (keystore.ts).
 // From P and never from a V that is not P: undefined where P is not in this vault yet.
 
+/**
+ * P ITSELF, not a vault's V: what the frame under the dock's pages has where the browser keeps the vault's own
+ * storage from it (the dock's grant carries it: enter/grant.ts, version 2; keystore.ts `vaultForRoots`). Every
+ * function below that takes a vault's `v` takes this in its place, and makes from it what it makes from the P of a
+ * vault: so what is answered under the dock is what the vault's own storage answers.
+ */
+export class Portable extends Uint8Array {}
+
+/** P, given the vault's V or P itself. A copy: the caller wipes it. Undefined where P is not in this vault yet. */
+const portableGiven = async (account: string, v: Uint8Array, chain: Uint8Array): Promise<Uint8Array | undefined> =>
+    v instanceof Portable ? Uint8Array.from(v) : store.portableOf(await idOf(account), v, portableWrapKey(v, { chainId: chain, account }));
+
+/** P of `account`'s vault, for the dock's grant and nothing else (enter/make-grant.ts). `v`: the caller's. The caller wipes what it gets. */
+export const portableForDockGrant = async (account: string, v: Uint8Array): Promise<Uint8Array | undefined> => portableGiven(account, v, await chainId());
+
 const withRoot = async <T>(account: string, v: Uint8Array, kind: RootKind, run: (root: Xprv) => T): Promise<T | undefined> => {
     const chain = await chainId();
-    const p = await store.portableOf(await idOf(account), v, portableWrapKey(v, { chainId: chain, account }));
+    const p = await portableGiven(account, v, chain);
     if (!p) return undefined;
     let root: Xprv | undefined;
     try {
@@ -304,7 +319,7 @@ export type AppKeyRef = { kind: "root" } | { kind: "plain"; label: string } | { 
 
 const withMaster = async <T>(account: string, v: Uint8Array, run: (m: Uint8Array, whose: Whose) => T): Promise<T | undefined> => {
     const chain = await chainId();
-    const p = await store.portableOf(await idOf(account), v, portableWrapKey(v, { chainId: chain, account }));
+    const p = await portableGiven(account, v, chain);
     if (!p) return undefined;
     const whose: Whose = { chainId: chain, account: accountNumber(account) };
     let m: Uint8Array | undefined;

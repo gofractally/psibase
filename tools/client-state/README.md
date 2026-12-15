@@ -17,7 +17,7 @@ each with the owner's words behind it. This file says what is built.
 | S3 | bytes or a serialized record declared as text: a text member whose name says hash, key, proof, hex, json, config... | yes |
 | S4 | the plugin's wasm imports anything but the host's `psi` (`send`, `log`, `now_ms`) and the six inert WASI calls; or it is a component | yes |
 | S5 | a declared UI event with no bound on its packed size, or a bound above 2,048 bytes | yes |
-| S6 | the plugin's own schema breaks S1 or S3 | not built: it needs a runner for the plugin's `schema` export |
+| S6 | the plugin's own schema breaks S1 or S3 | not built: it needs a runner for the plugin's `schema` export. Its cell is `n` for every plugin |
 | D1-D8 | the dynamic checks | by the harness (`packages/user/ClientStateAudit`), for a package whose chain test supplies a scenario: see below |
 | D3 | (of those) after events, a read of the node for what the plugin already holds: a request it made before, or any read on events of a kind about entities it was sent before. A first sight may read what the views will need: the plugin is their model | the same |
 | D9 | with the plugin's HOST holding each answer the plugin gives from its picture to the query service's (the host's debug mode), an answer that is not the query service's as of the same block | the same |
@@ -28,7 +28,9 @@ account and its sub-accounts. A service whose API is HTTP only declares nothing 
 S5's size is an upper estimate from the declared type: a list, text or bytes has no bound unless it is
 declared with one (`BoundedList`), and a record's `maxDynamicData` bounds what is in it.
 
-Cells: `P` pass, `F` fail, `-` not run, `.` does not apply, `r` reported only. Sizes (the service's
+Cells: `P` pass, `F` fail, `-` not run, `n` not built for anyone, `.` does not apply, `r` reported only. A
+service's UI events are read from the file a build writes beside its schema
+(`service/<account>.ui-events.json`); a service with no such file, or an empty one, declares none. Sizes (the service's
 wasm, the plugin's wasm, the largest UI event) and the events declared by kind are reported, never failed.
 Legacy plugins (`/plugin.wasm`) are named below the table and not audited.
 
@@ -50,7 +52,9 @@ yet: every text member fails S1 until a reviewer says it is text.
 Two files beside this one: `compliant.txt` (plugins that declared a picture and pass everything, a name a
 line) and `known-noncompliant.txt` (`name: the checks it is known to fail`). The run FAILS when
 
-1. a plugin in `compliant.txt` has an `F` or a `-` (not run is not a pass);
+1. a plugin in `compliant.txt` has an `F` or a `-` (not run is not a pass). A check that is not built for
+   anyone (`n`: no runner exists, so it is run for no plugin) holds nobody back; the day its runner exists
+   it answers `P`, `F` or `-` like the rest, and every plugin in the file passes it or leaves the file;
 2. a plugin in neither file has an `F`: a new plugin comes in clean;
 3. a plugin in `known-noncompliant.txt` fails a check its line does not name (it got worse);
 4. a plugin in `known-noncompliant.txt` passes a check its line names, or that check no longer applies: the

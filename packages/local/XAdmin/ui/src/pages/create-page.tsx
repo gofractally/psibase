@@ -1,3 +1,5 @@
+import { SIGNUP_ACCOUNT, canBeMade, switchSignupOn } from "@/lib/boot-opening";
+import { signupAdmin } from "@/lib/signup-admin";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
@@ -20,12 +22,14 @@ import { PrevNextButtons } from "@/components/prev-next-buttons";
 import { Steps } from "@/components/steps";
 
 import { ANSWER, bootSender, prepareBoot } from "@/lib/boot-chain";
-import { type BootRun, type BootView, bootRun } from "@/lib/boot-run";
+import { type BootRun, type BootView, CANNOT_FINISH, CANNOT_FINISH_AGAIN, bootRun } from "@/lib/boot-run";
 import { within } from "@/lib/boot-state";
 import {
     bootPackageList,
     chainPackages,
     producerNameRefusal,
+    signupAccountOfBoot,
+    signupAccountRefusal,
 } from "@/lib/chain-packages";
 import { chain } from "@/lib/chain-endpoints";
 import { Step, type StepKey, createSteps } from "@/lib/create-steps";
@@ -77,6 +81,10 @@ export const CreatePage = () => {
     const indexRef = useRef<PackageInfo[]>([]);
     const rowsRef = useRef<Record<string, boolean>>({});
     const [nameRefusal, setNameRefusal] = useState("");
+    // (The refusal is of ONE name: it is shown only while that name is still the one chosen.)
+    const [refusedName, setRefusedName] = useState("");
+    /** Why the network cannot be made with the sign-up account's name as the node has it set (said at Boot). */
+    const [signupRefusal, setSignupRefusal] = useState("");
 
     const blockProducerForm = useForm<z.infer<typeof BlockProducerSchema>>({
         resolver: zodResolver(BlockProducerSchema),
@@ -115,20 +123,40 @@ export const CreatePage = () => {
                 // is set on the node, fetched, built or sent.
                 [Step.PreBootConfirmation]: async () => {
                     let taken: string | undefined;
+                    let signupTaken: string | undefined;
                     try {
+                        const list = bootPackageList(
+                            indexRef.current,
+                            Object.keys(rowsRef.current),
+                            getRequiredPackages,
+                        );
                         taken = producerNameRefusal(
-                            bootPackageList(
-                                indexRef.current,
-                                Object.keys(rowsRef.current),
-                                getRequiredPackages,
-                            ),
+                            list,
                             blockProducerForm.getValues("name"),
                         );
+                        // THE SIGN-UP ACCOUNT'S NAME, as the node has it
+                        // set: the boot's own last step makes it, and a
+                        // name one of the boot's packages holds would stop
+                        // the boot there (src/lib/chain-packages.ts).
+                        if (!taken) {
+                            const setting = await within(ANSWER, "asking how sign-up is set", signupAdmin().config()).then(
+                                (config) => config.inviter,
+                                () => undefined,
+                            );
+                            if (setting !== undefined)
+                                signupTaken = signupAccountRefusal(
+                                    list,
+                                    signupAccountOfBoot(setting, canBeMade, SIGNUP_ACCOUNT),
+                                    blockProducerForm.getValues("name"),
+                                );
+                        }
                     } catch (e) {
                         taken = e instanceof Error ? e.message : String(e);
                     }
                     setNameRefusal(taken ?? "");
-                    return !taken;
+                    setRefusedName(taken ? blockProducerForm.getValues("name") : "");
+                    setSignupRefusal(signupTaken ?? "");
+                    return !taken && !signupTaken;
                 },
             }[each.step as string],
         })),
@@ -278,8 +306,10 @@ export const CreatePage = () => {
         if (!booted || wentOn.current) return;
         wentOn.current = true;
         toast({ title: "Success", description: "Successfully booted chain." });
+        // (The boot made and paid the sign-up account: the node's own switch is set, with no prompt. lib/boot-opening.ts)
+        void switchSignupOn(signupAdmin() as never, isDev).catch((e) => console.warn("Sign-up was not switched on after the boot:", e));
         next();
-    }, [booted, toast, next]);
+    }, [booted, toast, next, isDev]);
 
     if (currentStep === Step.BootComplete) {
         release.current?.();
@@ -315,7 +345,14 @@ export const CreatePage = () => {
                     words={view.failure.words}
                     lines={view.failure.lines}
                     steps={view.steps}
-                    note="The chain is part-way through its boot and takes nothing else until every step below is done: a step cannot be skipped, and the boot cannot stop here. Try again sends this step again exactly as it was; a step is never applied twice. Keep this tab open: the boot's transactions exist only in it."
+                    note={
+                        view.failure.cannotFinish
+                            ? view.failure.again
+                                ? CANNOT_FINISH_AGAIN
+                                : CANNOT_FINISH
+                            : "The chain is part-way through its boot and takes nothing else until every step below is done: a step cannot be skipped, and the boot cannot stop here. Try again sends this step again exactly as it was; a step is never applied twice. Keep this tab open: the boot's transactions exist only in it."
+                    }
+                    cannotFinish={view.failure.cannotFinish}
                     onTryAgain={() => void run.current?.tryAgain()}
                 />
             </SetupWrapper>
@@ -330,6 +367,7 @@ export const CreatePage = () => {
                 <BootLate
                     step={view.late.step}
                     words={view.late.words}
+                    note={view.late.cannotFinish ? CANNOT_FINISH : undefined}
                     steps={view.steps}
                     onTryAgain={() => void run.current?.tryAgain()}
                 />
@@ -412,13 +450,25 @@ export const CreatePage = () => {
                             </div>
                         )}
                         {currentStep === Step.PreBootConfirmation &&
-                            nameRefusal && (
+                            nameRefusal &&
+                            refusedName ===
+                                blockProducerForm.getValues("name") && (
                                 <p
                                     className="text-destructive mb-4 text-sm"
                                     data-testid="producer-name-refused"
                                 >
                                     {nameRefusal} Nothing was sent to the
                                     chain: go back and change the name.
+                                </p>
+                            )}
+                        {currentStep === Step.PreBootConfirmation &&
+                            signupRefusal && (
+                                <p
+                                    className="text-destructive mb-4 text-sm"
+                                    data-testid="signup-account-refused"
+                                >
+                                    {signupRefusal} Nothing was sent to the
+                                    chain.
                                 </p>
                             )}
                         {currentStep === Step.PreBootConfirmation && (

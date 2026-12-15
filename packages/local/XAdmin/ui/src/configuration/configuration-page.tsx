@@ -6,8 +6,10 @@ import {
     useFieldArray,
     useForm,
 } from "react-hook-form";
+import { useLocation } from "react-router-dom";
 
 import { PageHeading } from "@/components/page-heading";
+import { tabNamed } from "@/lib/boot-end";
 
 import { Button } from "@shared/shadcn/ui/button";
 import { Input } from "@shared/shadcn/ui/input";
@@ -34,6 +36,7 @@ import { Logger } from "../log/logger";
 import { PsinodeConfigUI, PsinodeConfigUpdate } from "./interfaces";
 import { MinerPotContent } from "./miner-pot";
 import { NodeAdminsContent } from "./node-admins";
+import { ProducerAccountContent } from "./producer-account";
 import { ServiceSecretsContent } from "./service-secrets";
 import { SignupSettingsContent } from "./signup-settings";
 import { VisitorGateContent } from "./visitor-gate";
@@ -168,7 +171,10 @@ export const ConfigurationForm = ({
     onSubmit: (config: PsinodeConfigUpdate) => Promise<PsinodeConfigUpdate>;
 }) => {
     const chainReady = useChainReady();
-    const [selectedTab, setSelectedTab] = useState("connections");
+    // (A return with the keys for the producer's account is shown where that account is: Sign-up.)
+    // (And an address may name the Sign-up tab: the boot's end sends the admin there. src/lib/boot-end.ts.)
+    const named = tabNamed(useLocation().search);
+    const [selectedTab, setSelectedTab] = useState<string>(named ?? "connections");
     const activeTab =
         !chainReady && selectedTab === "node-admins"
             ? "connections"
@@ -490,6 +496,7 @@ export const ConfigurationForm = ({
                                 }
                             />
                             <MinerPotContent />
+                            <ProducerAccountContent />
                         </TabsContent>
 
                         {chainReady && (

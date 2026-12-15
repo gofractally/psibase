@@ -42,3 +42,21 @@ export const withGithubClientId = <P extends Provider>(providers: readonly P[], 
         return [{ ...p, client_id: id }];
     });
 };
+
+/** The one notice of Sign-up where it is on and no new person can get through it alone (configuration/signup-settings.tsx). */
+export const NOBODY_CAN_SIGN_UP =
+    'Sign-up is on and paid for, but nobody new can sign up by themselves yet: this node has no way set up for a new person to show they are a person. Set up "Sign in with GitHub" below. Until then, people join by an invitation made in Home.';
+
+/**
+ * Whether sign-up, AS IT IS SAVED, is on with no way for a new person to show they are one: no provider that is
+ * offered to visitors (one with a client id whose secret is set: `offered`, the sign-up service's own list), and
+ * the development sign-in off. Not known (false) until the service's list is read: the notice is never shown on a
+ * guess.
+ */
+export const nobodyCanSignUp = (
+    saved: { open: boolean; dev_provider: boolean; providers?: readonly Provider[] },
+    offered: readonly { name: string; secret_set: boolean }[] | undefined,
+): boolean => {
+    if (!saved.open || saved.dev_provider || !offered) return false;
+    return !(saved.providers ?? []).some((p) => typeof p.client_id === "string" && p.client_id !== "" && offered.some((o) => o.name === p.name && o.secret_set));
+};
