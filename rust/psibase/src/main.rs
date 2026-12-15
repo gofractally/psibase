@@ -2412,6 +2412,24 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
         println!("  site   {account}/site is now this folder: its pages are under site/, the rest is served from its own place");
     }
     match &relist {
+        // An app the store does not show after the deploy, with a profile
+        // the store would take: a reminder, since a deploy lists nothing
+        // by itself (an app that left the store with an earlier release
+        // looks the same from here as one that was never listed). Asked
+        // after the deploy: a roll-back to the folder the store's row
+        // names makes that row true again.
+        Relist::No
+            if matches!(folder.profile, Some(Ok(_)))
+                && listed_version(api, &mut client, account).await.is_none() =>
+        {
+            println!(
+                "  store  {account} is not in the app store. To list this release: psibase files list{}",
+                match &args.dir {
+                    Some(dir) => format!(" {}", dir.display()),
+                    None => " <the release's directory>".to_string(),
+                }
+            )
+        }
         Relist::No => {}
         Relist::With(profile) => println!(
             "  store  {}: {account} is listed in the app store from {account}/site ({}), with this release",
