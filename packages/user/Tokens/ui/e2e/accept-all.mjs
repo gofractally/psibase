@@ -26,7 +26,7 @@
 //        the fourth still offers its own. FAULT: rows that can be pressed twice; a mark the page made up.
 //   7.   after it: the three rows are gone, the fourth is there, both balances are up by the totals, and the
 //        browser pushed EXACTLY ONE transaction. FAULT: a transaction a row; a row left; a balance read stale.
-//   8.   a token's own screen, two more of that token waiting: "Accept all (2)" there, its approval names that
+//   8.   a token's own screen, two more of that token waiting: "Claim all (2)" there, its approval names that
 //        token alone, one push, both rows gone. FAULT: the token's button takes every token's rows.
 //   9.   seventeen waiting: "Accept the first 16 of 17", the approval says one stays, ONE push takes sixteen and
 //        one stays listed; and what the sixteen cost in fuel, read from the billing service. FAULT: a bound the
@@ -492,7 +492,7 @@ try {
         return `one push; #${PSI} +3.5000, #${CAT} +3.00`;
     });
 
-    await step(`a token's own screen, two more of #${CAT} waiting and one of #${PSI}: "Accept all (2)" there, its approval names that token alone, one push, both rows gone`, async () => {
+    await step(`a token's own screen, two more of #${CAT} waiting and one of #${PSI}: "Claim all (2)" there (its rows say Claim), its approval names that token alone, one push, both rows gone`, async () => {
         const had = await balanceOf(CAT);
         sendWaiting(S1, A, CAT, 125, "one and a quarter");
         sendWaiting(S1, A, CAT, 75, "three quarters");
@@ -506,7 +506,7 @@ try {
         // (Here the rows are the plugin's own group rows: each says it is being accepted, in the plugin's words, and offers no Claim.)
         const said = async () => Promise.all((await rows.all()).map(async (row) => ({ words: (await row.innerText()).replace(/\s+/g, " "), claim: await rowButton(row, "Claim").count() })));
         const done = await acceptAll(frame, within, {
-            says: "Accept all (2)",
+            says: "Claim all (2)",
             title: /^Accept 2 transfers: 2\.00 \S[^,]*$/,
             meanwhile: async () => {
                 let seen = [];

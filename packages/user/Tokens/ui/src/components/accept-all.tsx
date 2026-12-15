@@ -5,7 +5,7 @@ import { useState } from "react";
 import { Said } from "@/components/balance-groups";
 
 import { useAccountChanged } from "@/hooks/use-command";
-import { acceptAllLabel, acceptable } from "@/lib/accept-all";
+import { type AcceptAllVerb, acceptAllLabel, acceptable } from "@/lib/accept-all";
 import { commands, give } from "@/lib/commands";
 import { type Form, zForm, zReceipt } from "@/lib/groups";
 import { thisApp } from "@/lib/host";
@@ -29,7 +29,9 @@ import { toast } from "@shared/shadcn/ui/sonner";
  * piece on Activity (every token) and on a token's own screen (`tokenId`:
  * that token's rows only).
  *
- * The button is there when two or more can be taken (lib/accept-all.ts).
+ * The button is there when two or more can be taken (lib/accept-all.ts),
+ * and says it with the verb of the rows of the screen it is on (`verb`:
+ * "Accept" on Activity, "Claim" on a token's screen).
  * A press asks the plugin for ITS approval (`accept_all_form`): how many
  * transfers and the total of each token, in the plugin's words, with what
  * stays listed where there are more than one transaction takes. Only
@@ -42,15 +44,17 @@ export const AcceptAll = ({
     wallet,
     user,
     tokenId,
+    verb,
 }: {
     wallet: Wallet;
     user: string;
     tokenId?: number;
+    verb: AcceptAllVerb;
 }) => {
     const [asking, setAsking] = useState<Form | null>(null);
     const [busy, setBusy] = useState(false);
     const accountChanged = useAccountChanged();
-    const label = acceptAllLabel(acceptable(wallet, user, tokenId).length);
+    const label = acceptAllLabel(acceptable(wallet, user, tokenId).length, verb);
     const token = tokenId ?? 0;
 
     const ask = async () => {

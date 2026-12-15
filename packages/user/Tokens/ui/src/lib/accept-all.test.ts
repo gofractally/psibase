@@ -59,6 +59,15 @@ describe("the words of the button", () => {
         expect(acceptAllLabel(ACCEPT_ALL_MOST + 1)).toBe("Accept the first 16 of 17");
         expect(acceptAllLabel(40)).toBe("Accept the first 16 of 40");
     });
+    // FAULT: a token's screen, whose rows say "Claim", with a button that
+    // says "Accept" (or Activity, whose rows say "Accept", with "Claim").
+    it("uses the verb of the screen it is on", () => {
+        expect(acceptAllLabel(1, "Claim")).toBeUndefined();
+        expect(acceptAllLabel(2, "Claim")).toBe("Claim all (2)");
+        expect(acceptAllLabel(ACCEPT_ALL_MOST, "Claim")).toBe("Claim all (16)");
+        expect(acceptAllLabel(ACCEPT_ALL_MOST + 1, "Claim")).toBe("Claim the first 16 of 17");
+        expect(acceptAllLabel(3, "Accept")).toBe("Accept all (3)");
+    });
     // FAULT: the page counts with another bound than the plugin sends with.
     it("has the plugin's bound", () => {
         const api = fs.readFileSync(path.join(__dirname, "../../../client-plugin/api/src/lib.rs"), "utf8");

@@ -499,7 +499,7 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
                 {/* The transfers that wait for the user of this token, in
                     one transaction: above the groups they are rows of. */}
                 <div className="px-3.5 pb-3 empty:hidden" data-testid="accept-all-of-token">
-                    <AcceptAll wallet={wallet} user={user} tokenId={tokenId} />
+                    <AcceptAll wallet={wallet} user={user} tokenId={tokenId} verb="Claim" />
                 </div>
                 {groups.data ? (
                     <BalanceGroups

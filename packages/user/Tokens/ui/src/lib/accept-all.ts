@@ -40,15 +40,22 @@ export const acceptable = (
     );
 
 /**
- * The button's words for `eligible` such transfers; `undefined`: no
- * button (none, or one, which its own row accepts).
+ * THE VERB OF THE SCREEN THE BUTTON IS ON: the one its rows use. Activity's
+ * rows say "Accept"; a token's own screen's say "Claim".
+ */
+export type AcceptAllVerb = "Accept" | "Claim";
+
+/**
+ * The button's words for `eligible` such transfers, with the screen's
+ * verb; `undefined`: no button (none, or one, which its own row takes).
  */
 export const acceptAllLabel = (
     eligible: number,
+    verb: AcceptAllVerb = "Accept",
     most: number = ACCEPT_ALL_MOST,
 ): string | undefined =>
     eligible < 2
         ? undefined
         : eligible > most
-          ? `Accept the first ${most} of ${eligible}`
-          : `Accept all (${eligible})`;
+          ? `${verb} the first ${most} of ${eligible}`
+          : `${verb} all (${eligible})`;

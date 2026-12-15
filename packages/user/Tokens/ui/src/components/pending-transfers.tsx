@@ -220,7 +220,7 @@ export const WaitingForYou = ({
             ))}
             {incoming.length > 0 && (
                 <div className="space-y-2.5" data-testid="waiting-for-you">
-                    <AcceptAll wallet={wallet} user={user} tokenId={tokenId} />
+                    <AcceptAll wallet={wallet} user={user} tokenId={tokenId} verb="Accept" />
                     {incoming.map((p) => {
                         const first = isFirst(p.tokenId);
                         // The issuer's terms are on the token's own
