@@ -149,28 +149,23 @@ impl Boot for XAdminPlugin {
     }
 }
 
-/// THE OPENING'S ACTIONS, in their order (world.wit, `opening`).
+/// THE OPENING'S ACTIONS, in their order (world.wit, `opening`). They are
+/// one group of the boot, so one transaction (psibase boot).
 ///
-/// THE SIGN-UP ACCOUNT IS MADE BY `accounts` ITSELF, as the boot makes the
-/// account that holds the node's key for the producer: `accounts` sends
-/// `newAccount` (a name is the accounts service's own to give, whatever
-/// the rule for names anybody may take is or becomes: eight characters
-/// today), with an auth service that is not auth-sig; the account sets its
-/// key; and it is then put on auth-sig. Nothing here leans on a name
-/// being free to take, and nothing is kept between actions (an approval
-/// given in one transaction is gone in the next, and a boot's actions are
-/// cut into transactions by size).
+/// THE SIGN-UP ACCOUNT IS APPROVED BY `accounts` ITSELF AND THEN MADE, as
+/// the producers' authority makes any account: `accounts` sends
+/// `preapproveAcc` for the name (a name is the accounts service's own to
+/// give, whatever the rule for names anybody may take is or becomes:
+/// eight characters today), and the producer's account then makes it on
+/// the node's key with ITSELF AS ITS RECOVERY PARTNER, as "Open sign-up"
+/// by hand does (`auth-sig::newAccount`). The approval lasts for the
+/// transaction it is given in: the two are in one.
 fn opening_actions(prod: AccountNumber, opening: Opening) -> Result<Vec<Action>, String> {
     let signup = account(&opening.signup_account)?;
     let key = public_key(opening.signup_key)?;
     let mut actions = vec![
-        services::accounts::Wrapper::pack().newAccount(
-            signup,
-            services::auth_delegate::SERVICE,
-            services::accounts::NewAccountMode::RequireNew,
-        ),
-        set_key_action(signup, &key),
-        set_auth_service_action(signup, services::auth_sig::SERVICE),
+        services::accounts::Wrapper::pack().preapproveAcc(signup),
+        new_account_key_action(prod, signup, &key),
         payment(
             prod,
             services::virtual_server::fuel_address(signup, None),
@@ -393,7 +388,8 @@ mod tests {
     /// can refuse, leaving a chain that cannot be finished; an action as
     /// the account before it exists.)
     #[test]
-    fn the_opening_makes_the_signup_account_as_accounts_and_first() {
+    fn the_opening_approves_the_signup_account_as_accounts_then_makes_it_with_the_producer_as_partner(
+    ) {
         let prod: AccountNumber = "prod".parse().unwrap();
         let pair = p256_pem();
         let actions = opening_actions(
@@ -423,19 +419,32 @@ mod tests {
         assert_eq!(
             said,
             vec![
-                s("accounts", "accounts", "newAccount"),
-                s("signupsvc", "auth-sig", "setKeys"),
-                s("signupsvc", "accounts", "setAuthServ"),
+                s("accounts", "accounts", "preapproveacc"),
+                s("prod", "auth-sig", "newaccount"),
                 s("prod", "tokens", "transfer"),
                 s("signupsvc", "tokens", "accept"),
-                s("signupsvc", "tokens", "setState"),
+                s("signupsvc", "tokens", "setstate"),
                 s("prod", "tokens", "transfer"),
                 s("prod", "tokens", "transfer"),
             ]
         );
-        assert!(!actions.iter().any(
-            |a| a.method.to_string() == "newAccount" && a.sender != services::accounts::SERVICE
-        ));
+        // THE RECOVERY PARTNER is the producer's account: the making is the
+        // one the by-hand path sends, with the producer named as partner.
+        let made = new_account_key_action(prod, signup, &public_key(p256_pem()).unwrap());
+        assert_eq!(actions[1].rawData, made.rawData);
+        let other = new_account_key_action(
+            "someone-else".parse().unwrap(),
+            signup,
+            &public_key(p256_pem()).unwrap(),
+        );
+        assert_ne!(actions[1].rawData, other.rawData);
+        // The approval is for that name, sent by the accounts service, and comes first.
+        assert_eq!(
+            actions[0].rawData,
+            services::accounts::Wrapper::pack()
+                .preapproveAcc(signup)
+                .rawData
+        );
         assert!(actions.iter().position(|a| a.sender == signup).unwrap() > 0);
         // (No balance and no pot: neither payment.)
         let bare = opening_actions(
@@ -450,7 +459,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(bare.len(), 6);
+        assert_eq!(bare.len(), 5);
     }
 
     /// A P-256 public key, PEM (a fixed one: the generator point).
