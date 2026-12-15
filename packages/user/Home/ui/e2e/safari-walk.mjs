@@ -392,6 +392,23 @@ const walk = async (view) => {
             return `to @${to}: ${await send(`safari walk ${rand()}`)}`;
         });
 
+        // THE ACCOUNT'S KEYS RIDE ITS FIRST TRANSACTIONS, OR HOME SAYS THAT THEY DID NOT AND WHY: never neither.
+        // (WebKit keeps the vault's store apart under Home's page, so there they are not published today and Home
+        // says so; when the vault's frame under Home can make them, the WebKit side of this becomes Chromium's.)
+        await step(`after those transactions Home either says nothing (the keys were published) or says they were not, why, and takes the word away when pressed`, async () => {
+            const said = () => page.evaluate(() => { const line = document.getElementById("unpublished"); return { shown: !!line && !line.hidden && line.getBoundingClientRect().height > 0, why: line?.dataset.why ?? "", words: line?.innerText ?? "" }; });
+            const now = await said();
+            if (engineName !== "webkit") {
+                check(!now.shown, `Home says the keys were not published (${now.why}): "${now.words}"`);
+                return "nothing said";
+            }
+            check(now.shown, "the keys cannot be published from this browser, and Home says nothing of it");
+            check(now.why === "vault-not-here" && now.words.includes("Your keys for apps are not published yet."), `Home says "${now.words}" (${now.why})`);
+            await press(page.locator('#unpublished [data-do="unpublished-ok"]'));
+            check(!(await said()).shown, "the word stays after OK");
+            return `"${now.words.replace(/\s+/g, " ").slice(0, 120)}"; gone after OK`;
+        });
+
         await step(`${A} signs out in Home, and signs in again: back in Home as ${A}, and a passkey is asked for nowhere but at the vault's page`, async () => {
             await page.goto(`${HOME}/`);
             await press(page.locator("#me"));

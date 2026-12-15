@@ -356,7 +356,8 @@ body[data-width="narrow"] .switch.on::after { transform: translateX(20px); }
 #unpublished p { margin: 0; min-width: 0; }
 #unpublished b { color: var(--text); font-weight: 600; }
 #unpublished .press { flex: none; min-height: 32px; padding: 5px 12px; }
-body[data-width="narrow"] #unpublished { font-size: 15px; }
+/* (On a phone an app's own tabs are at the foot of its page: the word is under the dock's bar there, and over none of them.) */
+body[data-width="narrow"] #unpublished { font-size: 15px; top: calc(var(--top) + 8px); bottom: auto; left: calc(12px + env(safe-area-inset-left, 0px)); width: auto; }
 body[data-width="narrow"] #unpublished .press { min-height: 44px; }
 #carried b { color: var(--text); font-weight: 600; }
 #carried code { font: 12.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); background: var(--hi); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; word-break: break-all; }
