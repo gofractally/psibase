@@ -411,7 +411,13 @@ mod tests {
         let signup: AccountNumber = "signupsvc".parse().unwrap();
         let said: Vec<(String, String, String)> = actions
             .iter()
-            .map(|a| (a.sender.to_string(), a.service.to_string(), a.method.to_string()))
+            .map(|a| {
+                (
+                    a.sender.to_string(),
+                    a.service.to_string(),
+                    a.method.to_string(),
+                )
+            })
             .collect();
         let s = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
         assert_eq!(
@@ -427,10 +433,23 @@ mod tests {
                 s("prod", "tokens", "transfer"),
             ]
         );
-        assert!(!actions.iter().any(|a| a.method.to_string() == "newAccount" && a.sender != services::accounts::SERVICE));
+        assert!(!actions.iter().any(
+            |a| a.method.to_string() == "newAccount" && a.sender != services::accounts::SERVICE
+        ));
         assert!(actions.iter().position(|a| a.sender == signup).unwrap() > 0);
         // (No balance and no pot: neither payment.)
-        let bare = opening_actions(prod, Opening { signup_account: "signupsvc".into(), signup_key: p256_pem(), token: 1, fuel: 10, balance: 0, pot: 0 }).unwrap();
+        let bare = opening_actions(
+            prod,
+            Opening {
+                signup_account: "signupsvc".into(),
+                signup_key: p256_pem(),
+                token: 1,
+                fuel: 10,
+                balance: 0,
+                pot: 0,
+            },
+        )
+        .unwrap();
         assert_eq!(bare.len(), 6);
     }
 
