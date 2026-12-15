@@ -31,6 +31,7 @@ import { chain } from "@/lib/chain-endpoints";
 import { Step, type StepKey, createSteps } from "@/lib/create-steps";
 import { getId } from "@/lib/get-id";
 import { getRequiredPackages } from "@/lib/get-required-packages";
+import { tabBootMark } from "@/lib/boot-mark";
 import { holdReload } from "@/lib/new-build-page";
 
 import { cn } from "@shared/lib/utils";
@@ -240,6 +241,8 @@ export const CreatePage = () => {
                     compression: isDev ? 4 : 7,
                 });
                 setBootedPackages(requiredPackages.map((pack) => pack.name));
+                // (Kept by the tab until its person has been shown the boot's end, whatever becomes of this page.)
+                tabBootMark().set(requiredPackages.map((pack) => pack.name));
                 run.current = bootRun(plan, bootSender, setView);
                 await run.current.start();
             } catch (e) {

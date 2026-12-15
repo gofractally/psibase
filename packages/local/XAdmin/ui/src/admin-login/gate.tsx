@@ -85,7 +85,12 @@ import {
     setAdminSignedIn,
 } from "../lib/admin-fetch";
 import { oneAtATime } from "../lib/admin-watch";
-import { checkNewBuild, setNewBuildLocked } from "../lib/new-build-page";
+import { readingThrough, staysThroughSilence } from "../lib/gate-hold";
+import {
+    checkNewBuild,
+    setNewBuildLocked,
+    workHeld,
+} from "../lib/new-build-page";
 import { EnrollScreen, NotArmedScreen, Screen, SignInScreen } from "./screens";
 
 const node = adminLogin();
@@ -127,6 +132,8 @@ export const AdminLoginGate = ({ children }: { children: ReactNode }) => {
     const [outcome, setOutcome] = useState<VaultOutcome>();
     /** Whether the admin pages were what was last shown. */
     const inside = useRef(false);
+    /** The vault as it was last read, for a reading that gets no answer while the pages hold work. */
+    const lastVault = useRef<VaultKnown>(undefined);
 
     const refresh = useCallback(async () => {
         let state: AdminLoginState | undefined;
@@ -136,6 +143,10 @@ export const AdminLoginGate = ({ children }: { children: ReactNode }) => {
             // No answer, or not one a node gives: the node is not there. The
             // admin pages go (they would only ask a node that is not
             // answering), and the question is put again until it is.
+            // Not while the pages hold work that is nowhere else (a chain
+            // being booted): they stay, and the watch asks again
+            // (src/lib/gate-hold.ts).
+            if (staysThroughSilence(inside.current, workHeld())) return;
             if (inside.current) closeAdminSockets();
             inside.current = false;
             const why = e instanceof Error ? e.message : String(e);
@@ -151,7 +162,12 @@ export const AdminLoginGate = ({ children }: { children: ReactNode }) => {
         // whatever it is). Not read, or no answer that is one: not open.
         let vault: VaultKnown;
         if (screenFor(state) === "admin")
-            vault = await node.vault().catch(() => undefined);
+            vault = readingThrough(
+                await node.vault().catch(() => undefined),
+                inside.current ? lastVault.current : undefined,
+                workHeld(),
+            );
+        lastVault.current = vault;
         const screen = gateScreen(state, vault);
         const admitted = screen === "admin" || screen === "open";
         if (!admitted && inside.current) {
