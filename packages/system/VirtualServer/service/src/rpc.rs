@@ -721,6 +721,7 @@ pub struct UserResources {
 //    the 80% serviced entirely in memory
 const MEMORY_RATIO: u8 = 5;
 
+#[derive(Default)]
 pub struct Query {
     pub user: Option<AccountNumber>,
 }

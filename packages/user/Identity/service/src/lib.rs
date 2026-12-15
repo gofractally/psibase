@@ -116,7 +116,7 @@ mod tables {
 
 /// Identity service to log identity attestations, and provide a graphiql
 /// query interface.
-#[psibase::service(name = "identity", tables = "tables")]
+#[psibase::service(name = "identity", tables = "tables", query = "Query")]
 #[allow(non_snake_case)]
 mod service {
     use async_graphql::*;
@@ -189,6 +189,7 @@ mod service {
     }
 
     use async_graphql::connection::Connection;
+    #[derive(Default)]
     struct Query;
 
     #[Object]

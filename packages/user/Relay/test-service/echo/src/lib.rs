@@ -69,7 +69,7 @@ pub mod tables {
     }
 }
 
-#[psibase::service(name = "rly-echo", tables = "tables")]
+#[psibase::service(name = "rly-echo", tables = "tables", query = "Query")]
 #[allow(non_snake_case)]
 pub mod service {
     use crate::tables::*;
@@ -190,6 +190,7 @@ pub mod service {
         true
     }
 
+    #[derive(Default)]
     struct Query;
 
     #[Object]

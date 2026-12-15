@@ -798,6 +798,7 @@ impl ClaimRow {
     }
 }
 
+#[derive(Default)]
 pub struct Query {
     /// Who asks, where the request is one the account's own queries are
     /// answered to; nobody otherwise.

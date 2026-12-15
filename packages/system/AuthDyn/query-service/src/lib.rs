@@ -1,4 +1,4 @@
-#[psibase::service(name = "auth-dyn+1")]
+#[psibase::service(name = "auth-dyn+1", query = "Query")]
 #[allow(non_snake_case)]
 mod service {
     use async_graphql::{connection::Connection, *};
@@ -6,6 +6,7 @@ mod service {
     use psibase::services::auth_dyn::policy::DynamicAuthPolicy;
     use psibase::*;
 
+    #[derive(Default)]
     struct Query;
 
     #[Object]

@@ -290,7 +290,7 @@ fn truth(v: &serde_json::Value) -> bool {
     *v == true || v.as_u64() == Some(1) || v.as_str() == Some("1") || v.as_str() == Some("true")
 }
 
-#[psibase::service(name = "bridge+1")]
+#[psibase::service(name = "bridge+1", query = "Query")]
 #[allow(non_snake_case)]
 mod service {
     use super::*;
@@ -301,6 +301,7 @@ mod service {
     /// `user`: who asks, where the request is the account's own (made on
     /// the bridge's own host, with its session). Only `deposit` and
     /// `sentBy` look at it; everything else is answered to anybody.
+    #[derive(Default)]
     struct Query {
         user: Option<AccountNumber>,
     }
