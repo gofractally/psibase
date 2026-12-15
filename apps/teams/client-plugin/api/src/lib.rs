@@ -13,6 +13,8 @@
 use psibase_client_plugin::interface;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
+pub mod typed;
+
 /// The most characters of a team's and of a channel's name, and of one message.
 pub const MAX_TEAM_NAME: usize = 40;
 pub const MAX_CHANNEL_NAME: usize = 24;

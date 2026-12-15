@@ -312,7 +312,7 @@ async fn entered(kind: Typing, text: String) {
         }
         Typing::Join => {
             say(Ok("Joining…".to_string()));
-            let joined = plugin().join(text).await;
+            let joined = plugin().join(api::typed::done(&text).to_string()).await;
             if joined.is_ok() {
                 with(|shown| {
                     // The newest team is the last of the list.
@@ -369,8 +369,12 @@ impl ViewHandler for View {
                     }
                 }),
                 c if c.chars().count() == 1 && !key.ctrl => with(|shown| {
-                    if let Some((_, text)) = &mut shown.typing {
+                    if let Some((kind, text)) = &mut shown.typing {
                         text.push_str(c);
+                        // An account's name is shown in its form as it is typed: nobody is asked to fix it.
+                        if *kind == Typing::Join {
+                            *text = api::typed::account_name(text);
+                        }
                     }
                 }),
                 _ => {}

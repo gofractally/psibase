@@ -248,3 +248,13 @@ fn n_makes_a_team_and_opens_it_and_j_joins_from_the_account_typed() {
     played.key("Enter");
     assert_eq!(played.asked[2..], ["join carol"]);
 }
+
+#[test]
+fn an_account_typed_to_join_from_is_shown_in_its_form_as_it_is_typed() {
+    let mut played = fractally().open();
+    played.key("J");
+    played.keys(" @Carol Jens!");
+    assert!(played.screen.contains("caroljens") && !played.screen.contains("Carol"), "the line being typed is not in an account's form:\n{}", played.screen);
+    played.key("Enter");
+    assert_eq!(played.asked[1..], ["join caroljens"]);
+}

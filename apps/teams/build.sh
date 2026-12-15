@@ -53,7 +53,7 @@ pages() {
     out=$1
     layer=$2
     case "$out" in preview | preview-check | teams.app/site) ;; *) echo "build.sh: not a directory this script makes: $out" >&2; exit 1 ;; esac
-    for file in index.html style.css icon.svg manifest.webmanifest js/app.js; do put "site/$file" "$out/$file"; done
+    for file in index.html style.css icon.svg manifest.webmanifest js/typed.js js/app.js; do put "site/$file" "$out/$file"; done
     put "$layer" "$out/js/data.js"
 }
 # The preview: the pages on made-up data, and what a network serves at
@@ -93,7 +93,9 @@ app)
     ;;
 test)
     rust_cache
-    cargo test --offline -p teams-client-plugin -p teams-cli
+    cargo test --offline -p teams-client-api -p teams-client-plugin -p teams-cli
+    # What typing into a field with a form makes of it (site/js/typed.js).
+    node --test tests/typed.test.cjs
     ;;
 *)
     echo "usage: ./build.sh preview | preview-check | app | test" >&2

@@ -127,6 +127,49 @@ const texts = (page, selector) => page.locator(selector).allInnerTexts();
     check("a second channel of the same name is refused in words", (await page.locator(".card .problem").innerText()) === "There is a channel named design already", await page.locator(".card .problem").innerText());
     await page.click(".card .quiet");
 
+    // A name is put in its form as it is typed: nobody is asked to fix capitals or spaces.
+    await page.click(".side .channels .add");
+    const name = page.locator('.card input[name="name"]');
+    await name.pressSequentially("My New Channel!");
+    check('typing "My New Channel!" shows my-new-channel in the field', (await name.inputValue()) === "my-new-channel", await name.inputValue());
+    for (let i = 0; i < 7; i++) await name.press("ArrowLeft");
+    await name.pressSequentially(" X");
+    check("typed in the middle of a name, it goes where the caret is", (await name.inputValue()) === "my-new-xchannel", await name.inputValue());
+    await name.press("Backspace");
+    check("and a backspace there takes what was just typed", (await name.inputValue()) === "my-new-channel", await name.inputValue());
+    await name.fill("");
+    await page.evaluate(() => {
+        const input = document.querySelector('.card input[name="name"]');
+        const pasted = new DataTransfer();
+        pasted.setData("text/plain", "#Team_Lunch  Plans (Friday) and a great deal more than fits");
+        input.focus();
+        input.dispatchEvent(new ClipboardEvent("paste", { clipboardData: pasted, bubbles: true, cancelable: true }));
+        // (A made paste event carries the words and does not put them in: the browser's own insert does.)
+        document.execCommand("insertText", false, pasted.getData("text/plain"));
+    });
+    check("a pasted name is put in its form too, and stops at the longest a name can be", (await name.inputValue()) === "team-lunch-plans-friday-", await name.inputValue());
+    await name.fill("");
+    // An input method building a character: nothing is rewritten until it is done.
+    const during = await page.evaluate(() => {
+        const input = document.querySelector('.card input[name="name"]');
+        input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+        input.value = "Ｄｅｓ Ign";
+        input.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+        const during = input.value;
+        input.value = "Des Ign";
+        input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "Des Ign" }));
+        return during;
+    });
+    check("while a character is being composed the field is left alone, and it is put in form when that ends", during === "Ｄｅｓ Ign" && (await name.inputValue()) === "des-ign", [during, await name.inputValue()]);
+    check("such a field does not capitalise or correct on a phone", (await name.getAttribute("autocapitalize")) === "none" && (await name.getAttribute("autocorrect")) === "off" && (await name.getAttribute("spellcheck")) === "false", null);
+    await name.fill("");
+    await name.pressSequentially("My New Channel!");
+    await shot(page, "06b-channel-typed");
+    check("nothing was said to be wrong while typing", (await page.locator(".card .problem").innerText()) === "", await page.locator(".card .problem").innerText());
+    await page.click(".card .primary");
+    await page.waitForSelector(".main h2:text('# my-new-channel')");
+    check("the channel made is the name the field showed", (await texts(page, ".side .channels .name")).includes("my-new-channel"), await texts(page, ".side .channels .name"));
+
     // Members, saved, drafts, threads.
     await page.click('[data-conversation="general"]');
     await page.click(".main .members");
@@ -172,10 +215,8 @@ const texts = (page, selector) => page.locator(selector).allInnerTexts();
     await page.click('.rail [data-team="t3"]');
     await page.waitForFunction(() => document.querySelector(".side h1").textContent === "Book Club");
     await page.click('.side header button[aria-label="Invite people"]');
-    await page.fill('.card input[name="account"]', "Not A Name!");
-    await page.click(".card .primary");
-    await page.waitForSelector(".card .problem:not(:empty)");
-    check("a name that is no account is refused in words", (await page.locator(".card .problem").innerText()).includes("is not an account name"), await page.locator(".card .problem").innerText());
+    await page.locator('.card input[name="account"]').pressSequentially(" @Alice B!");
+    check('typing " @Alice B!" as an account shows aliceb in the field', (await page.locator('.card input[name="account"]').inputValue()) === "aliceb", await page.locator('.card input[name="account"]').inputValue());
     await page.fill('.card input[name="account"]', "alice");
     await page.click(".card .primary");
     await page.waitForSelector("#notice");

@@ -309,5 +309,23 @@ await step(a, `${bob} closes his page: his dot goes from ${alice}'s page`, async
     await shot(a, "10-alice-bob-gone");
 });
 
+await step(a, `${alice} types "My New Channel!" as a channel's name: the field shows my-new-channel as she types, and that is the channel made`, async () => {
+    await a.teams.click(".side .channels .add");
+    const name = a.teams.locator('.card input[name="name"]');
+    await name.pressSequentially("My New Channel!");
+    check((await name.inputValue()) === "my-new-channel", `the field shows "${await name.inputValue()}"`);
+    // In the middle of what is there: the caret stays where she types.
+    for (let i = 0; i < 7; i++) await name.press("ArrowLeft");
+    await name.pressSequentially(" X");
+    check((await name.inputValue()) === "my-new-xchannel", `typed in the middle, the field shows "${await name.inputValue()}"`);
+    await name.press("Backspace");
+    check((await name.inputValue()) === "my-new-channel", `after a backspace there, the field shows "${await name.inputValue()}"`);
+    check((await a.teams.locator(".card .problem").innerText()) === "", "she was told to fix something");
+    await shot(a, "11-alice-channel-typed");
+    await a.teams.click(".card .primary");
+    await until("# my-new-channel", async () => (await a.teams.locator(".main h2").innerText()) === "# my-new-channel", 90000);
+    check((await texts(a.teams, ".side .channels .name")).includes("my-new-channel"), `her channels are ${await texts(a.teams, ".side .channels .name")}`);
+});
+
 console.log(`accounts: ${alice} ${bob}`);
 await done();

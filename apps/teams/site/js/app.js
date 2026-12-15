@@ -366,7 +366,20 @@
             );
             return form;
         });
-    const fieldOf = (name, text, attrs, hint) => h("label", { class: "field" }, h("span", {}, text), h("input", Object.assign({ name, autocomplete: "off" }, attrs)), hint ? h("small", {}, hint) : null);
+    // A field whose value has a form (`convert`: js/typed.js) shows it in that form as the person types: nobody is
+    // asked to fix capitals or spaces.
+    const typed = window.TeamsTyped;
+    const fieldOf = (name, text, attrs, hint, convert) => {
+        const input = h("input", Object.assign({ name, autocomplete: "off" }, attrs));
+        if (convert) typed.attach(input, convert);
+        return h("label", { class: "field" }, h("span", {}, text), input, hint ? h("small", {}, hint) : null);
+    };
+    const accountField = (name, text) => fieldOf(name, text, { required: true, placeholder: "for example: alice" }, null, typed.accountName);
+    const accountTyped = (text) => {
+        const account = typed.done(typed.accountName(text).text);
+        if (!account) throw new Error("Type an account name");
+        return account;
+    };
 
     const createTeam = () => {
         const close = formDialog(
@@ -386,8 +399,8 @@
         );
     };
     const joinTeam = () =>
-        formDialog("Join a team", [h("p", {}, "Type the account name of the person who invited you."), fieldOf("inviter", "Invited by", { required: true, maxlength: "18", placeholder: "for example: alice" })], "Join", async ({ inviter }, close) => {
-            const id = await data.join(inviter.trim().toLowerCase());
+        formDialog("Join a team", [h("p", {}, "Type the account name of the person who invited you."), accountField("inviter", "Invited by")], "Join", async ({ inviter }, close) => {
+            const id = await data.join(accountTyped(inviter));
             close();
             await refresh();
             await openTeam(id);
@@ -396,11 +409,13 @@
         formDialog(
             "Create a channel",
             [
-                fieldOf("name", "Name", { required: true, maxlength: "24", pattern: "[a-z0-9][a-z0-9\\-]*", placeholder: "for example: design" }, "Lower-case letters, digits and hyphens."),
+                fieldOf("name", "Name", { required: true, placeholder: "for example: design" }, "Names are lower-case, with hyphens for spaces.", typed.channelName),
                 fieldOf("about", "What it is for (optional)", { maxlength: "80" }),
             ],
             "Create channel",
-            async ({ name, about }, close) => {
+            async ({ name: asTyped, about }, close) => {
+                const name = typed.done(typed.channelName(asTyped).text);
+                if (!name) throw new Error("Give the channel a name");
                 if (state.team.channels.some((c) => c.name === name)) throw new Error(`There is a channel named ${name} already`);
                 const id = await data.createChannel(state.team.id, name, about);
                 close();
@@ -408,8 +423,8 @@
             },
         );
     const invitePeople = () =>
-        formDialog(`Invite people to ${state.team.name}`, [h("p", {}, "They get an invitation the next time they open Teams. Only people on the team can read its channels."), fieldOf("account", "Account name", { required: true, maxlength: "18", placeholder: "for example: alice" })], "Send invitation", async ({ account }, close) => {
-            const said = await data.invite(state.team.id, account.trim().toLowerCase());
+        formDialog(`Invite people to ${state.team.name}`, [h("p", {}, "They get an invitation the next time they open Teams. Only people on the team can read its channels."), accountField("account", "Account name")], "Send invitation", async ({ account }, close) => {
+            const said = await data.invite(state.team.id, accountTyped(account));
             close();
             notice(said);
         });
