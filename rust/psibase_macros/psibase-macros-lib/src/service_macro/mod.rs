@@ -95,7 +95,9 @@ fn process_mod(
         let root = proc_macro2::TokenStream::from_str(path).unwrap();
         quote! {
             fn query_sdl() -> Option<String> {
-                Some(#psibase_mod::graphql_sdl::<#root>())
+                #[allow(unused_imports)]
+                use #psibase_mod::{GraphqlRootSdl as _, PqlRootSdl as _};
+                Some((&#psibase_mod::DeclaredRoot::<#root>::new()).sdl())
             }
         }
     });

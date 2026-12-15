@@ -27,7 +27,7 @@
 pub mod pages;
 pub mod words;
 
-#[psibase::service(name = "favor+1")]
+#[psibase::service(name = "favor+1", query = "Query")]
 #[allow(non_snake_case)]
 mod service {
     use crate::pages::{self, connection, merged, nothing, slice, taken};

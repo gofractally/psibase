@@ -17,7 +17,7 @@
 pub mod pages;
 mod types;
 
-#[psibase::service(name = "forum+1")]
+#[psibase::service(name = "forum+1", query = "Query")]
 #[allow(non_snake_case)]
 mod service {
     use crate::pages::list;

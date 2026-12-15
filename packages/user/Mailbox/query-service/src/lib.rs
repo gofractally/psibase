@@ -35,7 +35,7 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-#[psibase::service(name = "mailbox+1")]
+#[psibase::service(name = "mailbox+1", query = "Query")]
 mod service {
     use crate::{hex, MAX_LINKS, MAX_PAGE, MAX_SCAN};
     use mailbox::tables::*;

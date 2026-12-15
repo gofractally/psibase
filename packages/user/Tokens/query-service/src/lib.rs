@@ -252,7 +252,7 @@ pub fn events_of(
     (condition, params)
 }
 
-#[psibase::service(name = "tokens+1")]
+#[psibase::service(name = "tokens+1", query = "Query")]
 #[allow(non_snake_case)]
 mod service {
     use crate::pages::{self, connection, cursor};
