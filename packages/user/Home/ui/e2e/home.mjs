@@ -277,7 +277,7 @@ const landed = (s, who, where) => {
 const inviteRecord = (tab, id, who, other) =>
     tab.evaluate(
         async ([n, who, other]) => {
-            const r = await fetch("/proxy/invite/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: `{ giftInvite(id: ${n}) { state account inviter } mine: made(id: ${n}, account: "${who}") others: made(id: ${n}, account: "${other}") }`, cache: "no-store" });
+            const r = await fetch("/proxy/invite/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: `{ giftInvite(id: ${n}) { state account inviter fromHost } mine: made(id: ${n}, account: "${who}") others: made(id: ${n}, account: "${other}") }`, cache: "no-store" });
             if (!r.ok) return { status: r.status };
             const reply = await r.json();
             return reply.data ? { ...(reply.data.giftInvite ?? {}), mine: reply.data.mine, others: reply.data.others } : { errors: reply.errors };
@@ -336,13 +336,65 @@ const openFor = async (q, who, app, up) => {
 const open = (app, up) => openFor(p, A, app, up);
 
 // THE WELCOME (Home's main.ts, "the welcome"; desk.ts `WELCOME_APPS`): the apps whose welcome pages a new account is
-// shown, in this order, each only if it is in the account's dock.
+// shown, in this order, each only if it is in the account's dock. THAT IS THE WELCOME AFTER A PERSON'S INVITE: Contacts
+// and Favor ask about the person who invited. AFTER A HOST'S SIGN-UP (the node's own sign-up, which every `signUp`
+// here goes through: the invite's record says `fromHost`) nobody invited, no favor came of it, and the welcome is
+// Profile's page alone (desk.ts `welcomeBorneOut`).
 const WELCOME = ["profiles", "contacts", "favor"];
+const WELCOME_FROM_A_HOST = ["profiles"];
+/** The host as the acceptance page names it: the network's own name as the visitor's address has it, without the port. */
+const HOST_NAME = root.replace(/:\d+$/, "");
+/**
+ * THE ACCEPTANCE PAGE OF A HOST'S SIGN-UP (`p.inviteSaid`, what the invite's page said before the name was given):
+ * a welcome gift FROM THE HOST, by the host's name; NO ACCOUNT is named (the account that host signs people up as is
+ * nobody to the newcomer) and NOTHING OF A FAVOR is said (none comes of it).
+ */
+/**
+ * THE PICTURE A LINK TO AN INVITE IS SHOWN WITH (the invite service draws it, `card.rs`), read in a tab of its own:
+ * `block`: whether the dark square an account's identicon is drawn on is there (left of the lettering; a person's
+ * invite has it, a host's has no account to draw); `lettered`: whether there is white lettering where that square
+ * would be (a host's: its first line, "A welcome gift", begins at the margin).
+ * (Read after the invite was taken: the picture then says "Already used" and has its colour taken out, its lettering
+ * a light grey for white; who it is from is drawn as before.)
+ */
+const pictureOf = async (context, address) => {
+    const tab = await context.newPage();
+    try {
+        await tab.goto(address);
+        return await tab.evaluate(async () => {
+            const image = document.images[0];
+            await image.decode();
+            const canvas = document.createElement("canvas");
+            [canvas.width, canvas.height] = [image.naturalWidth, image.naturalHeight];
+            const pen = canvas.getContext("2d");
+            pen.drawImage(image, 0, 0);
+            const at = (x, y) => [...pen.getImageData(x, y, 1, 1).data.slice(0, 3)].join();
+            const span = Array.from({ length: 168 }, (_, i) => at(84 + i, 226 + 74 - 30));
+            return { width: canvas.width, height: canvas.height, block: at(84 + 84, 226 + 4) === "39,39,42", lettered: span.includes("255,255,255") || span.includes("180,184,194") };
+        });
+    } finally {
+        await tab.close();
+    }
+};
+const saidByAHost = async (context, said, who) => {
+    check(said, `the invite's page was not read on ${who}'s way in`);
+    // (The one "@" on the page stands before the box the visitor types their own name in: it is no account's.)
+    check(!/@[a-z0-9]/i.test(said.words) && !said.title.includes("@"), `the acceptance page of ${who}'s host sign-up names an account: "${said.words.slice(0, 200)}" (its title: "${said.title}")`);
+    check(!/favor/i.test(said.words) && !/favor/i.test(said.title), `the acceptance page of ${who}'s host sign-up speaks of a favor: "${said.words.slice(0, 300)}"`);
+    const gives = new RegExp(`A welcome gift from ${HOST_NAME.replace(/\./g, "\\.")}: [\\d.]+ PSI, and [\\d.]+ PSI of fuel to get started\\.`);
+    check(gives.test(said.words), `the acceptance page of ${who}'s host sign-up does not say what the host gives, by the host's name (${HOST_NAME}): "${said.words.slice(0, 300)}"`);
+    // WHAT A LINK TO IT IS SHOWN WITH ELSEWHERE: a title that names no account, and a picture that draws none (no
+    // identicon's square) and is lettered from the margin, where the host's gift is said.
+    check(said.shared && !said.shared.includes("@"), `a link to ${who}'s host sign-up is titled "${said.shared}"`);
+    const picture = await pictureOf(context, said.picture);
+    check(picture.width === 1200 && picture.height === 630 && !picture.block && picture.lettered, `the picture of ${who}'s host sign-up (${said.picture}) draws an account, or does not letter the host's gift: ${JSON.stringify(picture)}`);
+    return gives.exec(said.words)[0];
+};
 /** Who invited A, and by which invite, as the address A arrived at names them. */
 let inviter = "";
 let invite = "";
 
-await step(p, `${A} signs up and ARRIVES IN THE WELCOME: the sign-up ends in Home at /?welcome=<inviter>&invite=<id>&next=www/; Profile's welcome page is in front and no other frame; it greets ${A}, asks for a name and a picture, and says nothing of the invite (nobody it is from, no amount, no favor); the address's inviter is who the invite's record on the chain says paid for ${A}'s account`, async () => {
+await step(p, `${A} signs up and ARRIVES IN THE WELCOME: the sign-up ends in Home at /?welcome=<inviter>&invite=<id>&next=www/; Profile's welcome page is in front and no other frame; it greets ${A}, asks for a name and a picture, and says nothing of the invite (nobody it is from, no amount, no favor); ON THE WAY IN THE INVITE'S PAGE said a welcome gift from the host, by the host's name, named no account and spoke of no favor, and the picture a link to it is shown with draws no account; the welcome names nobody (a host's sign-up); the address's inviter is who the invite's record on the chain says paid for ${A}'s account`, async () => {
     const arrived = new URL(await signUp(p, A));
     // (`next`: where the visitor was going when they chose to sign up, carried through the sign-up: this one started
     // at the network's front page, `www/`. Written with every byte but letters, digits and -._~/ percent-encoded.)
@@ -357,14 +409,18 @@ await step(p, `${A} signs up and ARRIVES IN THE WELCOME: the sign-up ends in Hom
     // and not to the address (which anybody can write).
     const record = await inviteRecord(page, invite, A, inviter);
     check(record?.state === "used" && record.inviter === inviter, `the invite ${invite} on the chain: ${JSON.stringify(record)}; the address named ${inviter}`);
+    // A HOST'S SIGN-UP MADE IT (the record's own word), and the invite's page said so on the way in.
+    check(record.fromHost === true, `the invite ${invite} of the node's sign-up is not marked a host's: ${JSON.stringify(record)}`);
+    const gives = await saidByAHost(context, p.inviteSaid, A);
     // THE NEW ACCOUNT IS NOT THE INVITER, and is not told which account the invite made. And a request through the
     // dock's host, which is nobody's session, is told "no" of whether it made ${A} as of anybody: the yes that
     // started this welcome came by the invite app's plugin, asked as ${A}.
     check(record.account === "", `${A} is not the invite's inviter and was told which account it made: ${JSON.stringify(record)}`);
     check(record.mine === false && record.others === false, `asked through the dock's host whether invite ${invite} made ${A}, and whether it made ${inviter}: ${JSON.stringify(record)}`);
     const s = await seen(page);
-    check(s.account === A && s.welcome?.inviter === inviter && s.welcome.invite === invite && s.welcome.at === 0 && s.welcome.step?.app === "profiles", `the dock's welcome: ${JSON.stringify(s.welcome)}`);
-    const page1 = `${originOf("profiles")}/welcome.html?inviter=${inviter}&invite=${invite}`;
+    // THE WELCOME NAMES NOBODY: the account that paid is the one the host signs people up as.
+    check(s.account === A && s.welcome?.inviter === "" && s.welcome.invite === undefined && s.welcome.at === 0 && s.welcome.step?.app === "profiles", `the dock's welcome: ${JSON.stringify(s.welcome)}`);
+    const page1 = `${originOf("profiles")}/welcome.html`;
     check(s.active === "profiles" && s.frames.join() === "profiles" && s.staged.join() === page1, `in the stage: ${JSON.stringify({ active: s.active, frames: s.frames, staged: s.staged })}`);
     check(!s.desktop, "the landing page is shown with the welcome");
     // (The dock's address for the step is the app's alone, and the invite is no longer in it: a reload asks nothing again.)
@@ -382,13 +438,15 @@ await step(p, `${A} signs up and ARRIVES IN THE WELCOME: the sign-up ends in Hom
     const missing = p.log.filter((l) => /\[http 404\].*https:\/\/home\./.test(l));
     check(missing.length === 0, `the dock's page asked for what is not there: ${missing.join(" | ")}`);
     await shot("1-welcome");
-    return `arrived at ${arrived.pathname}${arrived.search}; "${title}", and nothing of the invite (the chain: invite ${invite}, used, paid by ${record.inviter}; which account it made, told to ${A}: "${record.account}"; whether it made ${A}, told to a request with no session: ${record.mine})`;
+    return `the invite's page: "${gives}"; arrived at ${arrived.pathname}${arrived.search}; "${title}", and nothing of the invite (the chain: invite ${invite}, used, paid by ${record.inviter}; which account it made, told to ${A}: "${record.account}"; whether it made ${A}, told to a request with no session: ${record.mine})`;
 });
 
-await step(p, `"Not now" on each page of the welcome goes on to the next and takes that page away; after the last the itinerary is OVER: the landing page with ${A}'s apps and no frame, nothing was signed, nothing of it is kept, a reload starts none, and Profile then opens at its own first page`, async () => {
+await step(p, `AFTER A HOST'S SIGN-UP THE WELCOME IS PROFILE'S PAGE ALONE (no Contacts step, and NO FAVOR STEP though Favor is in ${A}'s apps); "Not now" on each page of the welcome goes on to the next and takes that page away; after the last the itinerary is OVER: the landing page with ${A}'s apps and no frame, nothing was signed, nothing of it is kept, a reload starts none, and Profile then opens at its own first page`, async () => {
     const mine = (await seen(page)).apps;
-    const steps = WELCOME.filter((app) => mine.includes(app));
+    const steps = WELCOME_FROM_A_HOST.filter((app) => mine.includes(app));
     check(steps[0] === "profiles", `the welcome's steps on this network: ${steps.join(", ")}`);
+    // (Favor IS one of ${A}'s apps: that it has no step is not for want of the app.)
+    check(mine.includes("favor") && mine.includes("contacts"), `${A}'s apps have no Favor or no Contacts: ${mine.join(", ")}`);
     const from = pushes.length;
     const said = [];
     for (const [i, app] of steps.entries()) {
@@ -406,6 +464,11 @@ await step(p, `"Not now" on each page of the welcome goes on to the next and tak
         check(!frameOf(page, app), `${app}'s welcome page is still in the stage after "Not now"`);
         const s = await seen(page);
         if (i < steps.length - 1) check(s.welcome?.at === i + 1 && s.welcome.step?.app === steps[i + 1] && s.welcome.inviter === inviter, `after "Not now" on ${app} the dock's welcome is ${JSON.stringify(s.welcome)}`);
+        // AFTER THE LAST PAGE NO OTHER COMES: no step of Contacts or of Favor (looked at for longer than a step takes).
+        else {
+            await page.waitForTimeout(2500);
+            check(!s.welcome && !(await seen(page)).welcome && !frameOf(page, "favor") && !frameOf(page, "contacts"), `after "Not now" on ${app}, the last page of a host sign-up's welcome, the dock has: ${JSON.stringify((await seen(page)).welcome)}; frames: ${(await seen(page)).frames.join()}`);
+        }
     }
     await page.waitForSelector("#desktop:not([hidden])", { timeout: T });
     let s = await seen(page);
@@ -1868,12 +1931,14 @@ const LISTED = [
     { app: "vserver", name: "Resources", shows: /fuel|disk|Resources/i },
     // Favor still uses the older supervisor in a frame of its own: where frames' storage is kept apart it comes up but
     // not signed in (it has no client plugin to be moved to yet). Said, not failed, in that mode only.
-    // FAVOR WOULD SHOW PEOPLE'S NAMES AND PICTURES, which are Profile's to give and need the person's yes. OPENING
-    // FAVOR ASKS NOTHING: the people are there by account name, with a line that offers the names. The person's
-    // press on that line is what brings Profile's own question up, which the dock puts on top naming both. (The
-    // account has somebody to show: its inviter.)
-    { app: "favor", name: "Favor", shows: /Extend good will/, legacy: true, asks: { press: '[data-testid="profiles-show"]', owner: "profiles", says: '@favor wants to act through @profiles ("Profile")', why: "@profiles's own page" } },
+    // OPENING FAVOR ASKS NOTHING. (This account came by a host's sign-up: it has nobody in Favor to show. The press
+    // that brings Profile's own question up over Favor is walked by an account a PERSON invited, in the last step.)
+    { app: "favor", name: "Favor", shows: /Extend good will/, legacy: true },
 ];
+// FAVOR WOULD SHOW PEOPLE'S NAMES AND PICTURES, which are Profile's to give and need the person's yes: the people are
+// there by account name, with a line that offers the names. The person's press on that line is what brings Profile's
+// own question up, which the dock puts on top naming both.
+const FAVOR_ASKS = { press: '[data-testid="profiles-show"]', owner: "profiles", says: '@favor wants to act through @profiles ("Profile")', why: "@profiles's own page" };
 for (const each of LISTED)
     await step(p, `${each.name}, from the dock: its page comes up in its frame as ${A} and shows its first screen`, async () => {
         let asked;
@@ -1902,24 +1967,6 @@ for (const each of LISTED)
         await question.waitFor({ timeout: 4000 }).catch(() => undefined);
         const unasked = (await question.isVisible()) ? (await page.locator("#ask > header").innerText()).replace(/\s+/g, " ") : "";
         check(!unasked, `a question came up over it, unasked: ${unasked}`);
-        // THE PRESS THAT NEEDS ANOTHER APP'S ANSWER: that app's own question comes up, named as its own. It is left
-        // with the bar's "Not now", and is gone.
-        if (each.asks) {
-            await f.locator(each.asks.press).click({ timeout: T });
-            await question.waitFor({ timeout: T });
-            const over = (await page.locator("#ask > header").innerText()).replace(/\s+/g, " ");
-            check(over.includes(each.asks.says) && over.includes(each.asks.why), `the question over it: "${over}"`);
-            // (The dock shows its words over the question as it gives the frame its address: the frame is at that
-            // address a moment later, and is looked for until it is.)
-            const ownerOf = () => page.frames().find((x) => x.parentFrame() === page.mainFrame() && new URL(x.url() || "about:blank").host === `${each.asks.owner}.${root}` && new URL(x.url()).pathname === "/approve.html");
-            for (const until = Date.now() + T; !ownerOf() && Date.now() < until; ) await page.waitForTimeout(100);
-            check(ownerOf(), `the page on top is not ${each.asks.owner}'s own approval page: the dock's frames hold ${page.frames().filter((x) => x.parentFrame() === page.mainFrame()).map((x) => x.url() || "nothing").join(", ")}`);
-            const from = pushes.length;
-            await page.click('#ask [data-do="ask-close"]');
-            await page.waitForSelector("#ask", { state: "hidden", timeout: T });
-            check(pushes.length === from, `closing the question pushed ${pushes.length - from} transaction(s)`);
-            asked += `; ${each.asks.owner}'s question came up ("${over.slice(0, 70)}") and was closed with Not now`;
-        }
         check(new URL(page.url()).host === `home.${root}` && (await dockState(page)).active === each.app, "it is not in front in the dock");
         return `${asked}; "${text.slice(0, 70)}"`;
     }, false);
@@ -1958,7 +2005,7 @@ await step(p, `a second account (${C}) made in the same browser ARRIVES IN A WEL
     check(s.account === C && s.me.startsWith(`Your account: ${C}`), `the dock is ${s.account}'s and the bar says "${s.me}"`);
     check(s.welcome?.step?.app === "profiles" && s.welcome.at === 0 && s.active === "profiles", `the second account's welcome: ${JSON.stringify(s.welcome)}; in front: ${s.active}`);
     // EVERY FRAME IN THE STAGE: the one page of the welcome. The first account's Wallet and Symbols are gone.
-    check(s.frames.join() === "profiles" && s.staged.length === 1 && s.staged[0].startsWith(`${originOf("profiles")}/welcome.html?`), `in the stage after the switch: ${JSON.stringify({ frames: s.frames, staged: s.staged })}`);
+    check(s.frames.join() === "profiles" && s.staged.length === 1 && s.staged[0] === `${originOf("profiles")}/welcome.html`, `in the stage after the switch: ${JSON.stringify({ frames: s.frames, staged: s.staged })}`);
     // (The page writes the name once its plugin has said who the account is: waited for, then read.)
     const greeting = await framed(page, "profiles");
     await greeting.waitForFunction(() => /,/.test(document.getElementById("title")?.textContent ?? ""), null, { timeout: 20000 }).catch(() => undefined);
@@ -1991,7 +2038,7 @@ await step(p, `a second account (${C}) made in the same browser ARRIVES IN A WEL
     await carryOn(p, C, atHome(C), 60000);
     await page.waitForFunction(() => !!window.__home?.welcome?.step && window.__home.frames.length > 0, null, { timeout: 20000 }).catch(() => undefined);
     s = await seen(page);
-    check(s.welcome?.step?.app === "profiles" && s.welcome.invite === own.searchParams.get("invite"), `at its own arrival address again ${C}'s dock has: ${JSON.stringify(s.welcome)}`);
+    check(s.welcome?.step?.app === "profiles" && s.welcome.inviter === "", `at its own arrival address again ${C}'s dock has: ${JSON.stringify(s.welcome)}`);
     await pressHome(page);
     s = await seen(page);
     noWelcome(s, C, "after the bar's Home, the second time");
@@ -2091,35 +2138,30 @@ await step(p, `somebody else (${B}), in the welcome, opens the Terminal from the
 }, false);
 
 const D = `dn${rand()}`;
-await step(p, `THE THREE WELCOME PAGES, for ${D}: Profile asks only who they are; Contacts and Favor name the inviter (a new account, with Favor in its dock); then AN INVITER'S OWN INVITES, in the Invite app under the dock: ${D} makes an invite, paying on the wallet's own page, and the app lists it as ${D}'s, open, with what it carries, when the dock is loaded anew; and the invite service refuses ${D} the list of ANOTHER inviter's invites (which account an invite made is its inviter's alone to read, gofractally/psibase#2532)`, async () => {
+/** The invite D makes, for the step after: its link as the Invite app gave it. */
+let madeByD;
+await step(p, `${D} signs up at the host: its welcome is Profile's page alone; then AN INVITER'S OWN INVITES, in the Invite app under the dock: ${D} makes an invite, paying on the wallet's own page, and the app lists it as ${D}'s, open, with what it carries, when the dock is loaded anew; and the invite service refuses ${D} the list of ANOTHER inviter's invites (which account an invite made is its inviter's alone to read, gofractally/psibase#2532)`, async () => {
     const q = await person();
     hearProfilesAskingInvite(q.context);
     const tab = q.page;
     await signUp(q, D);
-    // ITS WELCOME FIRST, ALL THREE PAGES (Favor is in the dock by now). Profile asks who the account is (a name, a
-    // picture) and says nothing of the invite. Contacts and Favor each ask the invite service for themselves whether
-    // the invite made THIS account before they name the inviter: Contacts offers the inviter as a contact; Favor
-    // speaks of the inviter's favor.
+    await saidByAHost(q.context, q.inviteSaid, D);
+    // ITS WELCOME FIRST: A HOST'S SIGN-UP, so Profile's page alone (Favor and Contacts are in the dock by now, and
+    // have no step). Profile asks who the account is (a name, a picture) and says nothing of the invite.
     const pages = [];
-    for (const app of WELCOME) {
-        await tab.waitForFunction((a) => window.__home.welcome?.step?.app === a && window.__home.active === a && window.__home.frames.includes(a), app, { timeout: T });
-        const w = await framed(tab, app);
+    {
+        await tab.waitForFunction(() => window.__home.welcome?.step?.app === "profiles" && window.__home.active === "profiles" && window.__home.frames.includes("profiles"), null, { timeout: T });
+        const w = await framed(tab, "profiles");
         await w.locator("#skip").waitFor({ timeout: T });
-        // (Profile's page names no inviter: it is not waited for there.)
-        if (app !== "profiles") await w.waitForFunction((who) => document.body.innerText.includes(who), `@${inviter}`, { timeout: 20000 }).catch(() => undefined);
         const text = (await w.locator("body").innerText()).replace(/\s+/g, " ").trim();
-        pages.push(`${app}: "${text.slice(0, 70)}"`);
-        if (app === "profiles") {
-            await w.waitForFunction(() => /,/.test(document.getElementById("title")?.textContent ?? ""), null, { timeout: 20000 }).catch(() => undefined);
-            check((await w.locator("#title").innerText()) === `Welcome, ${D}`, `Profile's welcome page says: ${text.slice(0, 200)}`);
-            await asksOnlyWhoYouAre(w, `of ${D}`);
-        } else if (app === "contacts") {
-            check((await w.locator("#title").innerText()) === `Add @${inviter} as a contact?` && (await w.locator("#about").innerText()).startsWith("They invited you.") && (await w.locator("#add").isVisible()), `Contacts' welcome page says: ${text.slice(0, 200)}`);
-        } else {
-            check(text.includes(`@${inviter}`) && !/Nobody was named/.test(text), `Favor's welcome page says: ${text.slice(0, 240)}`);
-        }
+        pages.push(`profiles: "${text.slice(0, 70)}"`);
+        await w.waitForFunction(() => /,/.test(document.getElementById("title")?.textContent ?? ""), null, { timeout: 20000 }).catch(() => undefined);
+        check((await w.locator("#title").innerText()) === `Welcome, ${D}`, `Profile's welcome page says: ${text.slice(0, 200)}`);
+        await asksOnlyWhoYouAre(w, `of ${D}`);
+        const mine = (await seen(tab)).apps;
+        check(mine.includes("favor") && mine.includes("contacts"), `${D}'s apps have no Favor or no Contacts: ${mine.join(", ")}`);
         await w.locator("#skip").click();
-        await tab.waitForFunction((a) => window.__home.welcome?.step?.app !== a && !window.__home.frames.includes(a), app, { timeout: T });
+        await tab.waitForFunction(() => !window.__home.welcome && !window.__home.frames.includes("profiles"), null, { timeout: T });
     }
     await tab.waitForSelector("#desktop:not([hidden])", { timeout: T });
     await pressApp(tab, "invite");
@@ -2144,6 +2186,7 @@ await step(p, `THE THREE WELCOME PAGES, for ${D}: Profile asks only who they are
     const link = await f.locator("#link").innerText();
     const id = /\/i\/([0-9a-z]+)#/.exec(link)?.[1];
     check(id, `the invite's link: ${link}`);
+    madeByD = { link, id };
     // THE DOCK LOADED ANEW: the list is read from the invite service, not from what the page just made.
     await tab.goto(`${HOME}/@invite/`);
     await carryOn(q, D, async () => new URL(tab.url()).host === `home.${root}` && (await tab.evaluate(() => window.__home?.account)) === D, 60000);
@@ -2161,6 +2204,86 @@ await step(p, `THE THREE WELCOME PAGES, for ${D}: Profile asks only who they are
     await tab.screenshot({ path: `${shots}/9-own-invites.png` }).catch(() => {});
     await q.context.close();
     return `the welcome's pages: ${pages.join("; ")}; invite ${id}: "${listed.slice(0, 60)}"; ${inviter}'s list, asked by ${D}: ${others.body.slice(0, 80)}`;
+}, false);
+
+// A PERSON'S INVITE, TAKEN: the acceptance page names the person who invites and the favor that comes of it, and the
+// welcome it ends in has all three pages, Contacts and Favor about that person. (A host's sign-up has neither: above.)
+const E = `do${rand()}`;
+await step(p, `A PERSON'S INVITE, TAKEN: a visitor opens the link ${D} made; the invite's page names @${D}, lists the fuel, the gift and "Favor from @${D}", and says nothing of the host; they take it as ${E} and ARRIVE IN THE WELCOME OF ALL THREE PAGES: Profile asks only who they are; Contacts and Favor name @${D}; and in Favor, which now has @${D} to show, the press for names brings Profile's own question up over it`, async () => {
+    check(madeByD, `${D} made no invite in the step before`);
+    const q = await person();
+    hearProfilesAskingInvite(q.context);
+    // (The app shows the link without its scheme.)
+    await q.page.goto(/^https?:/.test(madeByD.link) ? madeByD.link : `https://${madeByD.link}`);
+    q.arrived = undefined;
+    const from = q.navigations.length;
+    await carryOn(q, E, async () => q.arrived !== undefined, 120000);
+    const tab = q.page;
+    // THE INVITE'S PAGE, as it stood before the name was given.
+    const said = q.inviteSaid;
+    check(said, "the invite's page was not read on the way in");
+    check(said.words.startsWith(`@${D} has invited you to `) && said.title.includes(`@${D}`), `the page of ${D}'s invite says: "${said.words.slice(0, 200)}" (its title: "${said.title}")`);
+    check(said.words.includes(`Favor from @${D}`) && /Fuel to get started.*10 PSI/.test(said.words) && /Welcome gift.*1 PSI/.test(said.words), `the page of ${D}'s invite lists: "${said.words.slice(0, 400)}"`);
+    check(!said.words.includes(`from ${HOST_NAME}`) && !/A welcome gift from/.test(said.words), `the page of ${D}'s invite speaks as a host's: "${said.words.slice(0, 400)}"`);
+    // (What a link to it is shown with: the title names @${D}, and the picture draws their identicon.)
+    const picture = await pictureOf(q.context, said.picture);
+    check(said.shared?.includes(`@${D}`) && picture.block && !picture.lettered, `a link to ${D}'s invite is titled "${said.shared}" and its picture: ${JSON.stringify(picture)}`);
+    // WHERE THEY ARRIVED: the address names ${D} and this invite, and the record bears it out as a person's.
+    const sent = q.navigations.slice(from).filter((n) => n.top && n.url.startsWith(`${HOME}/`));
+    const arrived = new URL(sent.find((n) => new URL(n.url).searchParams.has("welcome"))?.url ?? q.arrived);
+    check(arrived.searchParams.get("welcome") === D && arrived.searchParams.get("invite") === madeByD.id, `${E} arrived at ${arrived.search}`);
+    await tab.waitForFunction(() => !!window.__home?.welcome?.step && window.__home.frames.length > 0, null, { timeout: 20000 }).catch(() => undefined);
+    const record = await inviteRecord(tab, madeByD.id, E, D);
+    check(record?.state === "used" && record.inviter === D && record.fromHost === false, `${D}'s invite on the chain: ${JSON.stringify(record)}`);
+    let s = await seen(tab);
+    check(s.account === E && s.welcome?.inviter === D && s.welcome.invite === madeByD.id && s.welcome.at === 0, `the dock's welcome: ${JSON.stringify(s.welcome)}`);
+    // ALL THREE PAGES. Contacts and Favor each ask the invite service for themselves whether the invite made THIS
+    // account before they name the inviter: Contacts offers them as a contact; Favor speaks of their favor.
+    const pages = [];
+    for (const app of WELCOME) {
+        await tab.waitForFunction((a) => window.__home.welcome?.step?.app === a && window.__home.active === a && window.__home.frames.includes(a), app, { timeout: T });
+        const w = await framed(tab, app);
+        await w.locator("#skip").waitFor({ timeout: T });
+        // (Profile's page names no inviter: it is not waited for there.)
+        if (app !== "profiles") await w.waitForFunction((who) => document.body.innerText.includes(who), `@${D}`, { timeout: 20000 }).catch(() => undefined);
+        const text = (await w.locator("body").innerText()).replace(/\s+/g, " ").trim();
+        pages.push(`${app}: "${text.slice(0, 70)}"`);
+        if (app === "profiles") {
+            await w.waitForFunction(() => /,/.test(document.getElementById("title")?.textContent ?? ""), null, { timeout: 20000 }).catch(() => undefined);
+            check((await w.locator("#title").innerText()) === `Welcome, ${E}`, `Profile's welcome page says: ${text.slice(0, 200)}`);
+        } else if (app === "contacts") {
+            check((await w.locator("#title").innerText()) === `Add @${D} as a contact?` && (await w.locator("#about").innerText()).startsWith("They invited you.") && (await w.locator("#add").isVisible()), `Contacts' welcome page says: ${text.slice(0, 200)}`);
+        } else {
+            check(text.includes(`@${D}`) && !/Nobody was named/.test(text), `Favor's welcome page says: ${text.slice(0, 240)}`);
+        }
+        await w.locator("#skip").click();
+        await tab.waitForFunction((a) => window.__home.welcome?.step?.app !== a && !window.__home.frames.includes(a), app, { timeout: T });
+    }
+    await tab.waitForSelector("#desktop:not([hidden])", { timeout: T });
+    s = await seen(tab);
+    noWelcome(s, E, "after the last page");
+    await tab.screenshot({ path: `${shots}/9-person-invite.png` }).catch(() => {});
+    // FAVOR, OPENED BY ${E}, HAS SOMEBODY TO SHOW (@${D}, who invited them). Opening it asks nothing; THE PRESS THAT
+    // NEEDS ANOTHER APP'S ANSWER brings that app's own question up, named as its own. It is left with the bar's
+    // "Not now", and is gone.
+    await openFor(q, E, "favor", () => /Extend good will/.test(document.body?.innerText ?? ""));
+    const f = frameOf(tab, "favor");
+    const question = tab.locator("#ask:not([hidden])");
+    await question.waitFor({ timeout: 4000 }).catch(() => undefined);
+    check(!(await question.isVisible()), `a question came up over Favor, unasked: ${(await tab.locator("#ask > header").innerText().catch(() => "")).replace(/\s+/g, " ")}`);
+    await f.locator(FAVOR_ASKS.press).click({ timeout: T });
+    await question.waitFor({ timeout: T });
+    const over = (await tab.locator("#ask > header").innerText()).replace(/\s+/g, " ");
+    check(over.includes(FAVOR_ASKS.says) && over.includes(FAVOR_ASKS.why), `the question over it: "${over}"`);
+    // (The dock shows its words over the question as it gives the frame its address: the frame is at that address a
+    // moment later, and is looked for until it is.)
+    const ownerOf = () => tab.frames().find((x) => x.parentFrame() === tab.mainFrame() && new URL(x.url() || "about:blank").host === `${FAVOR_ASKS.owner}.${root}` && new URL(x.url()).pathname === "/approve.html");
+    for (const until = Date.now() + T; !ownerOf() && Date.now() < until; ) await tab.waitForTimeout(100);
+    check(ownerOf(), `the page on top is not ${FAVOR_ASKS.owner}'s own approval page: the dock's frames hold ${tab.frames().filter((x) => x.parentFrame() === tab.mainFrame()).map((x) => x.url() || "nothing").join(", ")}`);
+    await tab.click('#ask [data-do="ask-close"]');
+    await tab.waitForSelector("#ask", { state: "hidden", timeout: T });
+    await q.context.close();
+    return `the invite's page: "${said.words.slice(0, 150)}"; arrived at ${arrived.search}; the welcome's pages: ${pages.join("; ")}; in Favor, ${FAVOR_ASKS.owner}'s question came up ("${over.slice(0, 70)}") and was closed with Not now`;
 }, false);
 
 await done();

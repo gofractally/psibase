@@ -281,6 +281,11 @@ export const carryOn = async (p, name, until, ms = 90000, to) => {
             how = true;
         } else if (!named && hostOf(page).startsWith("invite.") && (await visible("form #name:not([disabled])"))) {
             // The invite's own page: the name, and the button that opens the vault's window for the passkey.
+            // (WHAT THE INVITE'S PAGE SAYS to the visitor before they answer it, its tab's title with it: kept for a
+            // walk that holds the words, home.mjs. `shared`: the title a link to it is shown with elsewhere; `picture`:
+            // the address of the picture shown with it.)
+            const meta = (name) => page.locator(`meta[property="og:${name}"]`).getAttribute("content").catch(() => null);
+            p.inviteSaid = { title: await page.title(), words: (await page.locator("#invite").innerText()).replace(/\s+/g, " ").trim(), shared: await meta("title"), picture: await meta("image") };
             await page.fill("#name", name);
             await page.waitForFunction((want) => document.getElementById("name-says")?.textContent?.includes(`${want} is free`), name, { timeout: T });
             const context = page.context();
