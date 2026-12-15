@@ -51,6 +51,7 @@ import {
     vaultSecretOf,
     vaultWrapKey,
 } from "./account-keys";
+import { HandoverProofRefused, handoverKeys } from "./handover-proof";
 import { worksWithPassword } from "./hints";
 import { hold, keepCarried, release, take } from "./held";
 import { fromB64Url } from "./labels";
@@ -392,6 +393,13 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
                 return { signature: signText(request.text, kept.guest.secret) };
             case "pk/account-keys":
                 return publicKeys(kept, request.account, seq(request.ownerSeq), seq(request.activeSeq));
+            case "pk/handover-keys":
+                try {
+                    return handoverKeys(kept, String(request.account), String(request.state), String(request.session));
+                } catch (e) {
+                    if (e instanceof HandoverProofRefused) throw new PasskeyError("invalid-input", e.message);
+                    throw e;
+                }
             case "pk/sign-owner": {
                 const digest = hexToBytes(request.digest);
                 if (digest.length !== 32) throw new PasskeyError("invalid-input", "a digest is 32 bytes");

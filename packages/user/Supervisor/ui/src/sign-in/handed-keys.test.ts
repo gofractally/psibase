@@ -2,7 +2,7 @@ import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex } from "@noble/hashes/utils";
 import { describe, expect, it } from "vitest";
 
-import { RECOVER, SHOW_KEYS, carriedPress, carryOf, handedWords, idLine, keysBlock, shortIdOf, standingOf } from "./handed-keys";
+import { RECOVER, SHOW_KEYS, carriedPress, carryOf, handedWords, idLine, keysBlock, provenBlock, shortIdOf, standingOf } from "./handed-keys";
 
 // Two DER SubjectPublicKeyInfo keys (P-256, compressed point), as the vault writes them: made up, and different.
 const OWNER = "3039301306072a8648ce3d020106082a8648ce3d03010703220002" + "11".repeat(32);
@@ -16,6 +16,21 @@ describe("an account that is being handed to this passkey", () => {
     });
     it("THE COPIED BLOCK, to the character: one line with no space, account, owner, active, keys in lowercase hex, sequence numbers as decimal strings", () => {
         expect(keysBlock("prod", { key: OWNER, seq: "0" }, { key: ACTIVE, seq: "0" })).toBe(`{"account":"prod","owner":{"key":"${OWNER}","seq":"0"},"active":{"key":"${ACTIVE}","seq":"0"}}`);
+    });
+    it("THE BLOCK THAT GOES BACK TO AN ADMIN PAGE, to the character: the copied block's three members and `proof`, each key's signature; and nothing else", () => {
+        const SO = "2598e193a3ad20171d6949b3b19ffdd49c1729752bed9ccf646dc065475bd97626ffda0d6f7fc714090160c8298b5e2934194fdcbea8e45d2cdc39948c18be5d";
+        const SA = "e29a4cf52ed67e10583820a15cc5681395a2d2653071edea2f6f0a80c0fe7e0b41d8f8f554f01de723ca7aaa0aa1e796667dd839648d70f90abdf8e09aebf529";
+        const block = provenBlock("prod", { key: OWNER, seq: "0" }, { key: ACTIVE, seq: "0" }, { owner: SO, active: SA });
+        expect(block).toBe(`{"account":"prod","owner":{"key":"${OWNER}","seq":"0"},"active":{"key":"${ACTIVE}","seq":"0"},"proof":{"owner":"${SO}","active":"${SA}"}}`);
+        // (A member the vault's answer may come to carry is not sent on.)
+        expect(provenBlock("prod", { key: OWNER, seq: "0" }, { key: ACTIVE, seq: "0" }, { owner: SO, active: SA, more: "x" } as never)).toBe(block);
+        // Not the account's first keys, or a proof that is not two signatures as they are written: nothing is sent.
+        expect(() => provenBlock("prod", { key: OWNER, seq: "1" }, { key: ACTIVE, seq: "0" }, { owner: SO, active: SA })).toThrow();
+        expect(() => provenBlock("prod", { key: OWNER, seq: "0" }, { key: ACTIVE, seq: "1" }, { owner: SO, active: SA })).toThrow();
+        for (const bad of ["", SO.slice(2), `${SO}00`, SO.toUpperCase(), `0x${SO.slice(2)}`]) {
+            expect(() => provenBlock("prod", { key: OWNER, seq: "0" }, { key: ACTIVE, seq: "0" }, { owner: bad, active: SA }), bad).toThrow();
+            expect(() => provenBlock("prod", { key: OWNER, seq: "0" }, { key: ACTIVE, seq: "0" }, { owner: SO, active: bad }), bad).toThrow();
+        }
     });
     it("owner and active are not exchanged, and each key keeps its own sequence number", () => {
         const block = JSON.parse(keysBlock("prod", { key: OWNER, seq: "3" }, { key: ACTIVE, seq: "7" }));
