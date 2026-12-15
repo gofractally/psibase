@@ -63,9 +63,10 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
+import { carryOn } from "../../../Supervisor/ui/e2e/signup-steps.mjs";
 import { findCli } from "./chain-cli.mjs";
+import { giftIsOwn } from "./welcome.mjs";
 import { act, group as groupOf, hasMark as rowHasMark, heldBy, heldFor, marksOf, noMark as rowNoMark, openRow, rowButton, rowFigureIs } from "./groups.mjs";
-import { claimWelcome } from "./welcome.mjs";
 
 const pwHome =
     process.env.PLAYWRIGHT_CORE ??
@@ -109,10 +110,9 @@ const browser = await chromium.launch({ executablePath: exe, headless: true });
 // People
 
 const problems = [];
-const person = async (label) => {
-    const context = await browser.newContext({ viewport: VIEW, colorScheme: "dark" });
-    const page = await context.newPage();
-    const p = { context, page, label, log: [] };
+/** This script's ears on a page of a person (the page they start in, and the vault's window they go on in after a sign-up). */
+const listen = (p, page) => {
+    const label = p.label;
     page.on("console", (m) => {
         p.log.push(`console.${m.type()} ${m.text().slice(0, 300)}`);
         if (m.type() === "error") problems.push(`[${label}] console.error ${m.text().slice(0, 300)}`);
@@ -121,9 +121,15 @@ const person = async (label) => {
     page.on("response", (r) => {
         if (r.status() >= 400) problems.push(`[${label}] http ${r.status()} ${r.request().method()} ${r.url().slice(0, 160)}`);
     });
+};
+const person = async (label) => {
+    const context = await browser.newContext({ viewport: VIEW, colorScheme: "dark" });
+    const page = await context.newPage();
+    const p = { context, page, label, log: [] };
+    listen(p, page);
     const cdp = await context.newCDPSession(page);
     await cdp.send("WebAuthn.enable");
-    await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
         options: {
             protocol: "ctap2",
             ctap2Version: "ctap2_1",
@@ -136,6 +142,8 @@ const person = async (label) => {
             automaticPresenceSimulation: true,
         },
     });
+    // (The device: its passkeys are this page's. A sign-up ends in the vault's window, which is given its own.)
+    p.device = { cdp, authenticatorId };
     return p;
 };
 
@@ -198,43 +206,15 @@ const signUp = async (p, name) => {
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
     await page.waitForSelector("#start-providers button", { timeout: 60000 });
     await page.click("#start-providers button >> nth=0");
-    const onApp = () => new URL(page.url()).host === `tokens.${root}`;
-    const visible = (sel) => page.locator(sel).isVisible().catch(() => false);
-    const end = Date.now() + 90000;
-    let approved = false;
-    let created = false;
-    let how = false;
-    let named = false;
-    let kept = false;
-    while (!onApp()) {
-        if (Date.now() > end) throw new Error("sign-up did not reach the wallet");
-        if (!approved && (await visible("#login"))) {
-            await page.fill("#login", name);
-            await page.click("#approve");
-            approved = true;
-        } else if (!created && (await visible("#acct-create:not([disabled])"))) {
-            await page.click("#acct-create");
-            created = true;
-        } else if (!how && new URL(page.url()).host.startsWith("x-signup.") && (await visible("#providers button"))) {
-            // The sign-up service's own first page: the ways it offers
-            // (gofractally/psibase#2390). The first is taken.
-            await page.click("#providers button >> nth=0");
-            how = true;
-        } else if (!named && new URL(page.url()).host.startsWith("x-signup.") && (await visible("#form:not([hidden]) #create"))) {
-            // Its second: the username, and the button that goes on to
-            // the passkey.
-            if ((await page.inputValue("#handle")) !== name) await page.fill("#handle", name);
-            await page.waitForSelector("#create:not([disabled])", { timeout: T });
-            await page.click("#create");
-            named = true;
-        } else if (!kept && (await visible("#fb-keep:not([hidden]) #fb-kept"))) {
-            // A passkey that gives no secret: its password, shown once.
-            await page.click("#fb-kept");
-            kept = true;
-        }
-        await page.waitForTimeout(250);
-    }
-    await see(page, "Your tokens", 60000);
+    // The sign-up service's first page, its provider, the invite's own page, where the name is chosen, the vault's
+    // window, where the passkey is made, Home, and on to the wallet (signup-steps.mjs; gofractally/psibase#2532).
+    const visitor = { context: p.context, page, ...p.device, log: [], visited: [], hasPrf: true, handle: name };
+    await carryOn(visitor, name, { host: `tokens.${root}` });
+    // THE PERSON'S PAGE IS THE VAULT'S WINDOW FROM HERE, and the passkey is on that window's device.
+    p.page = visitor.page;
+    p.device = { cdp: visitor.cdp, authenticatorId: visitor.authenticatorId };
+    listen(p, p.page);
+    await see(p.page, "Your tokens", 60000);
 };
 
 /** An amount of a token with 4 decimal places, as the wallet writes it. */
@@ -364,14 +344,15 @@ if (results.some((r) => !r.ok)) {
 const PSI = cli?.networkToken() || 0;
 let fuelAtStart = 0;
 if (PSI) {
-    // A sign-up accepts nothing for the account (gofractally/psibase#2404):
-    // its 100.0000 PSI wait, held by genesis, until the person accepts PSI
-    // and claims them. The steps below add fuel from the balance, so each
-    // of the two does that first, in the wallet, as a person does.
-    // (wallet.mjs asserts what the wallet shows before.)
-    await step("0b.1", "A and B each accept PSI and claim the welcome payment on PSI's screen of the wallet: each has 100.0000 of their own", null, async () => {
+    // THE SIGN-UP TAKES THE GIFT (gofractally/psibase#2532): the account's first transaction, signed in the vault's
+    // window, accepts the network's token and takes the invite's 100.0000, so they are its own when it first sees
+    // the wallet and nothing waits. (Before, the 100.0000 waited, held by genesis, and each of the two accepted PSI
+    // and claimed them here through welcome.mjs's claimWelcome, which has nothing left to claim.) The steps below
+    // add fuel from the balance: this says each has it.
+    await step("0b.1", "A and B each have the invite's gift as their own on PSI's screen of the wallet, accepted and taken by the sign-up: 100.0000, and nothing waits to be claimed; each chooses to take PSI in automatically", null, async () => {
         const out = [];
-        for (const p of [a, b]) out.push(`${p.label}: ${await claimWelcome(p.page, { root, psi: PSI })}`);
+        // (The sign-up does not choose that later payments land: the person does, as "Always accept PSI" did before.)
+        for (const p of [a, b]) out.push(`${p.label}: ${await giftIsOwn(p.page, { root, psi: PSI, always: true })}`);
         return out.join("; ");
     });
     await step("0c", "A's fuel is a row of its own under HELD FOR YOU on the network's token (its trustee is vserver), apart from the balance to spend", a, async (page) => {

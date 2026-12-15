@@ -124,6 +124,15 @@ const screen = (title: string, lede: string, busy = false) => {
     $("fb-ask").hidden = true;
     $("export").hidden = true;
     $("wait").hidden = true;
+    $("why").hidden = true;
+};
+
+/** Under the screen's words: what the chain said, behind "Details" (closed), as text. */
+const showWhy = (detail: string | undefined) => {
+    const why = $<HTMLDetailsElement>("why");
+    why.open = false;
+    $("why-text").textContent = detail ?? "";
+    why.hidden = !detail;
 };
 
 /** One button, and optionally a way out. Resolves when the button is pressed. */
@@ -465,7 +474,8 @@ const WORDS: Record<FinaliseCode, (name: string) => string> = {
     "not-confirmed": (name) => `The network did not confirm ${name} in time. Nothing was lost: try again, or choose another name.`,
     "other-browser": () => "This sign-up was started in another browser; start again here.",
     unreachable: () => "The sign-up service could not be reached. Check your connection and try again.",
-    refused: () => "The sign-up service refused the request. Start again.",
+    // (The invite's page says the same: pressing again there is what works. The same name, the same invitation.)
+    refused: () => "Go back and press Create passkey again.",
 };
 
 /** Back to the page that sent the visitor, saying why: the same sign-up goes on there, under its ticket. */
@@ -613,6 +623,7 @@ const signUp = async (via: Channel) => {
             await forgetAccountKey(account).catch(() => undefined);
             const removed = await dropPasskey(credentialId);
             screen("The account was not created", `${WORDS[code](account)} ${removed ? `Your password manager was told to remove the passkey made for ${account}.` : `The passkey made for ${account} opens nothing; you can delete it from your password manager.`}`);
+            showWhy(code === "refused" ? outcome.detail : undefined);
             await button(code === "name-taken" || code === "name-invalid" ? "Choose another name" : "Back");
             return backWith(code);
         }

@@ -598,13 +598,14 @@ await step(p, `the apps this walk opens are put on the chain's pre-added list ($
     return `before: ${had.join(", ")}; now: ${s.tiles.join(", ")}`;
 });
 
-await step(p, `an address that names an account that is NOT one of the dock's apps (home/@${A}/, the person's own account's site): a plain line and a link to a tab of its own; no frame, nothing told, nothing kept`, async () => {
+await step(p, `an address that names an account that is NOT one of the dock's apps (home/@${A}/, the person's own account's site): a plain line saying where the link leads and one press, "Open it", to a tab of its own; no frame, nothing told, nothing kept`, async () => {
     await page.goto(`${HOME}/@${A}/some/page?x=1`);
     await carryOn(p, A, atHome(A), 60000);
     await page.waitForSelector("#stray", { timeout: T });
     const words = (await page.locator("#lead").innerText()).replace(/\s+/g, " ");
-    check(words.includes(`"${A}" is not one of the apps here.`), `the dock says: ${words}`);
+    check(words.includes(`You were sent a link to ${new URL(originOf(A)).hostname}.`), `the dock says: ${words}`);
     const link = page.locator("#stray-open");
+    check((await link.innerText()).trim() === "Open it", `the press says: ${await link.innerText()}`);
     check((await link.getAttribute("href")) === `${originOf(A)}/some/page?x=1` && (await link.getAttribute("target")) === "_blank", `the link: ${await link.getAttribute("href")}`);
     // Looked at for longer than a frame would take to come: none was made, for any host.
     await page.waitForTimeout(1500);

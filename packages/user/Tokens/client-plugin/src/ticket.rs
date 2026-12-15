@@ -107,7 +107,10 @@ pub fn claimable<'a>(
     out.sums = totals
         .iter()
         .map(|(info, units)| {
-            show::amount_text(&show::from_units(*units, info.precision), &show::name_of(info))
+            show::amount_text(
+                &show::from_units(*units, info.precision),
+                &show::name_of(info),
+            )
         })
         .collect();
     out
@@ -1076,7 +1079,8 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
             needs_token = draft.token != 0;
             match ctx.claimable.as_ref().filter(|c| !c.rows.is_empty()) {
                 None => {
-                    form.problem = "Nothing that waits for you can be accepted here now.".to_string();
+                    form.problem =
+                        "Nothing that waits for you can be accepted here now.".to_string();
                 }
                 Some(c) => {
                     form.title = format!("Accept {}", claimable_words(c));

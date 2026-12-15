@@ -364,6 +364,11 @@ body[data-width="narrow"] .switch.on::after { transform: translateX(20px); }
 body[data-width="narrow"] #unpublished { font-size: 15px; top: calc(var(--top) + 8px); bottom: auto; left: calc(12px + env(safe-area-inset-left, 0px)); width: auto; }
 body[data-width="narrow"] #unpublished .press { min-height: 44px; }
 #carried b { color: var(--text); font-weight: 600; }
+#carried details { display: inline; }
+#carried details[open] { display: block; margin-top: 4px; }
+#carried summary { display: inline; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; list-style: none; }
+#carried summary::-webkit-details-marker { display: none; }
+#carried details[open] summary { display: block; margin-bottom: 2px; }
 #carried code { font: 12.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); background: var(--hi); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; word-break: break-all; }
 #carried .press { flex: none; min-height: 32px; padding: 5px 12px; white-space: nowrap; }
 body[data-carried] #stage { top: calc(var(--top) + var(--carried-h, 0px)); }

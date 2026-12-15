@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { accountFor } from "../sign-in/device";
-import { enteredAs } from "./entered-as";
+import { behind, enteredAs, takeUpFor } from "./entered-as";
 import { stores, text, writer } from "./reader-test-stores";
 import { type SessionRead, readSession } from "./session-reader";
 
@@ -109,5 +109,56 @@ describe("a disagreement repairs nothing", () => {
         expect(window.localStorage.getItem(DEVICE_RECORD)).toBe(device);
         expect(trace.filter((t) => t.startsWith("local.")).every((t) => t === "local.getItem")).toBe(true);
         expect(trace.some((t) => /createObjectStore|database-made|readwrite|put|delete/.test(t))).toBe(false);
+    });
+});
+
+describe("whether the key store's record is behind the sign-in pages' (a second account made in the same browser)", () => {
+    const sealed = (user: string | null): SessionRead => ({ ok: true, session: { user, accounts: [] }, names: undefined });
+    const closed: SessionRead = { ok: false, why: "a test" };
+    it("BEHIND: the device names an account for the app and the sealed record says AN EARLIER ACCOUNT, or nobody", () => {
+        expect(behind("bob", sealed("alice"))).toBe(true);
+        expect(behind("bob", sealed(null))).toBe(true);
+        expect(behind("bob", sealed(""))).toBe(true);
+    });
+    it("not behind: the two agree; the device names nobody (logged out of the app, a guest); the sealed record cannot be read", () => {
+        expect(behind("bob", sealed("bob"))).toBe(false);
+        expect(behind(undefined, sealed("alice"))).toBe(false);
+        expect(behind("", sealed("alice"))).toBe(false);
+        expect(behind(undefined, sealed(null))).toBe(false);
+        expect(behind("bob", closed)).toBe(false);
+    });
+
+    const taken = async (device: Record<string, string | undefined>, read: SessionRead | Error, again = false, app: string | null = "home") => {
+        const calls: unknown[][] = [];
+        const reads: string[] = [];
+        await takeUpFor(
+            async (...args) => void calls.push(args),
+            "https://home.example",
+            again,
+            app ?? undefined,
+            (of) => device[of],
+            async (of) => {
+                reads.push(of);
+                if (read instanceof Error) throw read;
+                return read;
+            },
+        );
+        return { calls, reads };
+    };
+    it("THE FRAME'S TAKING UP IS TOLD: behind, for the app of the origin, read as it is now", async () => {
+        expect(await taken({ home: "bob" }, sealed("alice"))).toEqual({ calls: [["https://home.example", false, true]], reads: ["home"] });
+        expect(await taken({ home: "bob", tokens: "carol" }, sealed("bob"), true)).toEqual({ calls: [["https://home.example", true, false]], reads: ["home"] });
+        expect((await taken({ tokens: "bob" }, sealed("alice"))).calls).toEqual([["https://home.example", false, false]]);
+        expect((await taken({ home: "bob" }, closed)).calls).toEqual([["https://home.example", false, false]]);
+    });
+    it("an origin that is no app's: told not behind, and nothing is read", async () => {
+        expect(await taken({ home: "bob" }, sealed("alice"), false, null)).toEqual({ calls: [["https://home.example", false, false]], reads: [] });
+    });
+    it("a reading or a taking up that fails resolves all the same; no seed: nothing is read", async () => {
+        expect((await taken({ home: "bob" }, new Error("no store"))).calls).toEqual([]);
+        await expect(takeUpFor(async () => Promise.reject(new Error("no")), "https://home.example", false, "home", () => "bob", async () => sealed("alice"))).resolves.toBeUndefined();
+        let read = 0;
+        await takeUpFor(undefined, "https://home.example", false, "home", () => "bob", async () => (++read, sealed("alice")));
+        expect(read).toBe(0);
     });
 });

@@ -85,3 +85,8 @@ label { font-size: 0.85rem; color: var(--muted); margin: 0 0 0.2rem 0.15rem; }
 .field input::-webkit-credentials-auto-fill-button, .field input::-webkit-contacts-auto-fill-button { visibility: hidden; display: none !important; pointer-events: none; position: absolute; right: 0; }
 .note { margin: 0.9rem 0.15rem 0; font-size: 0.8rem; color: var(--muted); }
 [hidden] { display: none !important; }
+
+/* The chain's own words for a refusal that has no sentence of its own: behind "Details", under the sentence. */
+.alert details { margin-top: 8px; font-size: 13px; font-weight: 400; }
+.alert summary { cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.alert details p { margin: 6px 0 0; overflow-wrap: anywhere; }

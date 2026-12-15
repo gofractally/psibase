@@ -357,9 +357,10 @@ try {
     hold(askedOf(APP).length === 0, `nothing was asked of ${APP}'s host`, askedOf(APP).slice(0, 3));
     const record = await entered();
     hold(record !== undefined && !(APP in record), `the supervisor's device record enters ${APP} as nobody (no login-for)`, record);
-    const line = await page.locator("#carried").innerText().catch(() => "");
+    const line = await page.locator("#carried").textContent().catch(() => "");
     hold(await visible(page.locator("#carried")), "the dock's line is shown over the store's page");
-    hold(line.includes(`@${APP}`) && line.includes(PLACE) && line.includes("Nothing of it has been loaded"), "the line names the account and the place, as text", line);
+    // (The place is behind "Details", read as the text that is there; its fragment is a link's private part and is NOT written.)
+    hold(line.includes(`@${APP}`) && line.includes(PLACE.split("#")[0]) && !line.includes(PLACE) && line.includes("a private part of the link") && line.includes("Nothing of it has been loaded"), "the line names the account and the place without its fragment, as text", line);
     hold((await page.locator("#here").innerText()).trim() === "App Store", "the bar says App Store: nothing of the app is in it", await page.locator("#here").innerText());
     {
         const box = await page.evaluate(() => {
@@ -484,7 +485,7 @@ try {
         await storeShows(other, `the store for ${other}, at /pay?to=mallory`);
         hold(!!d, `${APP}'s page asks for ${other} (not installed): the store's page of ${other}, the place kept`, await dock());
         hold((await dock()).carried?.asker === APP, "the dock knows who asked, by the frame that said it", (await dock()).carried);
-        let said = await page.locator("#carried").innerText().catch(() => "");
+        let said = await page.locator("#carried").textContent().catch(() => "");
         hold(said.startsWith(`@${APP}`) && said.includes("wants to open") && said.includes(`@${other}`) && said.includes("/pay?to=mallory"), "the line names who asked BY ITS ACCOUNT, first, then the app by its account, and the place", said);
         await sleep(2000);
         hold(framesOf(other).length === 0 && askedOf(other).length === before, `no frame of ${other}, and nothing asked of its host`, askedOf(other).slice(before, before + 3));
@@ -594,7 +595,7 @@ try {
             await storeShows(ROW, `the store for ${ROW}, at /`);
             const rowHeld = await held();
             hold(!!d && d.carried.how === "pressed", `the dock's own row for ${ROW} (not installed): the store's page of it`, await dock());
-            said = await page.locator("#carried").innerText().catch(() => "");
+            said = await page.locator("#carried").textContent().catch(() => "");
             hold(said.startsWith(`@${ROW}`) && said.includes("is not one of your apps") && !said.includes("sent"), `the line does not say the person was sent: they pressed the dock's own row`, said);
             hold(!rowHeld.attr, "the person's own press: the store's page takes presses at once", rowHeld);
             await sleep(1500);
@@ -667,7 +668,7 @@ try {
         hold(!!d, `removed in ANOTHER tab while it is in front here: this tab hears of it and is at the store's page of ${third}`, await dock());
         d = await dock();
         hold(!d.frames.includes(third) && framesOf(third).length === 0, `its frame is taken away here, with nothing loaded again`, { frames: d.frames, real: framesOf(third).map((f) => f.url()) });
-        said = await page.locator("#carried").innerText().catch(() => "");
+        said = await page.locator("#carried").textContent().catch(() => "");
         hold(d.carried?.how === "removed" && said.startsWith(`@${third}`) && said.includes("is no longer one of your apps"), "the line says the app is no longer one of the account's", { carried: d.carried, said });
         await elsewhere.close();
         await notNow();
@@ -713,9 +714,9 @@ try {
         d = await atStoreFor(other, "/");
         await storeShows(other, `the store for ${other}, at /`);
         hold(!!d && d.carried.cut === long.length, `a link to ${other} with a ${long.length}-character place: the place is NOT kept (the app's first page is)`, (await dock()).carried);
-        said = await page.locator("#carried").innerText().catch(() => "");
+        said = await page.locator("#carried").textContent().catch(() => "");
         hold(said.includes("too long to show") && said.includes(`${long.length} characters`) && !said.includes("mallory") && !said.includes("aaaa"), "the line says so, and shows nothing of it", said);
-        hold((await page.locator("#carried-where").innerText()) === "/", "the place it would open at is shown whole: /");
+        hold((await page.locator("#carried-where").textContent()) === "/", "the place it would open at is shown whole: /");
 
         // ---- the account is signed out in ANOTHER tab, and another account signs up there ----
         before = askedOf(other).length;
@@ -752,7 +753,7 @@ try {
     await fromOutside(`${HOME}/@nosuchapp${rand().slice(0, 4)}/x?y`);
     const stray = await until(async () => ((await dock()).stray ? await dock() : undefined));
     hold(!!stray && stray.active === null && stray.carried === null, "an account the store does not list: the dock's plain line, no store page, nothing kept", await dock());
-    hold(await visible(page.locator("#stray")), "the line says it is not one of the apps here");
+    hold((await visible(page.locator("#stray"))) && (await page.locator("#stray").innerText()).startsWith("You were sent a link to nosuchapp") && (await page.locator("#stray-open").innerText()).trim() === "Open it", "the line says where the link leads, and one press, \"Open it\"", await page.locator("#lead").innerText());
     hold(page.frames().every((f) => f === page.mainFrame() || !f.url().includes("nosuchapp")), "no frame of it");
 
     hold(errors.length === 0, "no page raised an error", errors.slice(0, 3));

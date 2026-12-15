@@ -343,7 +343,7 @@ const fuelOf = async () => {
  * that nothing was pushed by that press, reads the approval, presses its own button, and waits until the wallet
  * says it is done. Gives back the approval's words and how many transactions the browser pushed for it.
  */
-const acceptAll = async (frame, within, { says, title, rest, meanwhile }) => {
+const acceptAll = async (frame, within, { says, title, rest, meanwhile, held = 2500 }) => {
     const button = within.locator('[data-testid="accept-all"]');
     await button.waitFor({ timeout: T });
     check((await button.innerText()).trim() === says, `the button says "${(await button.innerText()).trim()}" and not "${says}"`);
@@ -362,7 +362,8 @@ const acceptAll = async (frame, within, { says, title, rest, meanwhile }) => {
     if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `accept-all-${engineName}-${before}.png`) }).catch(() => undefined);
     const submit = approval.locator('[data-testid="accept-all-submit"]');
     check((await submit.innerText()).trim() === "Accept all", `the approval's button says "${(await submit.innerText()).trim()}"`);
-    hold = meanwhile ? 2500 : 0;
+    // (`held`: how long the push is kept back while `meanwhile` reads what the page shows.)
+    hold = meanwhile ? held : 0;
     await press(submit);
     let seen;
     if (meanwhile) seen = await meanwhile();
@@ -508,11 +509,15 @@ try {
         const done = await acceptAll(frame, within, {
             says: "Claim all (2)",
             title: /^Accept 2 transfers: 2\.00 \S[^,]*$/,
+            // (A token's screen reads its rows again from the plugin when the plugin says they changed, and that
+            // read asks the node for the token's addresses: it takes longer than Activity's, which asks nobody. So
+            // the push is held longer here, and the rows are read as one whole until they say it.)
+            held: 8000,
             meanwhile: async () => {
                 let seen = [];
-                for (const end = Date.now() + 2300; Date.now() < end; await page.waitForTimeout(100)) {
+                for (const end = Date.now() + 7500; Date.now() < end; await page.waitForTimeout(100)) {
                     seen = await said().catch(() => seen);
-                    if (seen.length === 2 && seen.every((r) => /Being accepted/.test(r.words))) break;
+                    if (seen.length === 2 && seen.every((r) => /Being accepted/.test(r.words) && r.claim === 0)) break;
                 }
                 return seen;
             },

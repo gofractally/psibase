@@ -60,7 +60,8 @@ import { schemaCheck } from "./peer-schema";
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 
 import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
-import { type Desk, type HomeSettings, type Named, accountWays, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
+import { forgetFragment, keptPlaceOf, placeForRound as roundPlace, takeFragment } from "./kept-fragment";
+import { type Desk, type HomeSettings, type Named, accountWays, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
 import "./dock.css";
 import { sheetHeight } from "./ask-sheet";
 import "./roles.css";
@@ -795,6 +796,8 @@ const showDesktop = (push: boolean) => {
     }
     if (push && location.pathname !== "/") history.pushState(null, "", "/");
     draw();
+    // THE DOCK'S OWN PAGE, and a welcome waited for it (the new account was taken where it was going first).
+    if (who && desk.welcome?.later) stepWelcome();
 };
 
 // ---------------------------------------------------------------------
@@ -949,7 +952,10 @@ const drawCarried = () => {
     const key = JSON.stringify(words);
     if (line.dataset.said !== key) {
         line.dataset.said = key;
-        line.replaceChildren(el("p", { class: "grow" }, el("b", {}, words.said), " ", words.then, " ", el("code", { id: "carried-where" }, words.where), words.after), el("button", { class: "press quiet", type: "button", "data-do": "carried-no" }, words.no));
+        // (WHERE IT WOULD OPEN is behind "Details", closed until asked for. The stage is moved again when it opens.)
+        const details = el("details", {}, el("summary", {}, words.details), el("span", {}, words.then, " ", el("code", { id: "carried-where" }, words.where), words.hidden, words.after));
+        details.addEventListener("toggle", () => document.body.style.setProperty("--carried-h", `${line.offsetHeight}px`));
+        line.replaceChildren(el("p", { class: "grow" }, el("b", {}, words.said), " ", details), el("button", { class: "press quiet", type: "button", "data-do": "carried-no" }, words.no));
     }
     document.body.style.setProperty("--carried-h", `${line.offsetHeight}px`);
 };
@@ -1221,13 +1227,16 @@ const drawDesktop = () => {
     $("hello").textContent = who ? `Welcome to ${networkLabel()}` : "";
     $("lead").textContent = !who ? "" : apps.length ? "Pick somewhere to start." : dockRead ? "You have no apps yet. Add one from the App Store below." : dockTries ? "Waiting for the App Store to say which apps are yours…" : "";
     $("find-row").hidden = !who || !!stray;
-    // AN ADDRESS THAT NAMES AN ACCOUNT THAT IS NOT ONE OF THE APPS HERE: said, with a link to a tab of its own. Its
-    // site is not shown in this page and is told nothing.
-    if (who && stray)
+    // AN ADDRESS THAT NAMES AN ACCOUNT THAT IS NOT ONE OF THE APPS HERE: the person is told where the link leads, and
+    // one press opens that exact address in a tab of its own, on the press. Its site is not shown in this page and
+    // is told nothing.
+    if (who && stray) {
+        const words = strayWords(stray.app, `${stray.app}.${NETWORK}`, stray.unasked === true);
         $("lead").replaceChildren(
-            el("span", { id: "stray" }, strayWords(stray.app, stray.unasked === true)),
-            el("a", { id: "stray-open", href: `${originOf(stray.app, here)}${stray.path}`, target: "_blank", rel: "noopener noreferrer" }, `Open ${stray.app}.${NETWORK} in its own tab`),
+            el("span", { id: "stray" }, words.line),
+            el("a", { id: "stray-open", class: "press", href: `${originOf(stray.app, here)}${stray.path}`, target: "_blank", rel: "noopener noreferrer" }, words.press),
         );
+    }
     drawApps();
 };
 $<HTMLInputElement>("find").addEventListener("input", (event) => {
@@ -1306,18 +1315,24 @@ const tryAgain = (app: string) => {
 
 /** The itinerary is over (done, or left): nothing of it is kept, and no app stays at its welcome page. */
 const endWelcome = () => {
-    if (!desk.welcome) return;
+    // (One that waits for the dock's own page, desk.ts `later`, is not ended by where the person goes meanwhile.)
+    if (!desk.welcome || desk.welcome.later) return;
     delete desk.welcome;
     for (const app of Object.keys(desk.routes)) if (app !== active) dropWelcomePage(app);
     save();
 };
 
 /** The step the itinerary stands at, of the apps this network has. */
-const welcomeStep = () => (desk.welcome ? welcomeSteps(desk.welcome.inviter, apps.map((a) => a.app), desk.welcome.invite)[desk.welcome.at] : undefined);
+const welcomeStep = () => (desk.welcome && !desk.welcome.later ? welcomeSteps(desk.welcome.inviter, apps.map((a) => a.app), desk.welcome.invite)[desk.welcome.at] : undefined);
 
 /** Shows the step the itinerary stands at; after the last, the landing page. */
 const stepWelcome = () => {
     if (!who || !desk.welcome) return;
+    // (One that waited for the dock's own page: this is that time.)
+    if (desk.welcome.later) {
+        delete desk.welcome.later;
+        save();
+    }
     const step = welcomeStep();
     if (step) return show(step.app, step.path, true);
     endWelcome();
@@ -1709,6 +1724,23 @@ const readSoon = () => {
 };
 
 const hereNow = () => `${location.pathname}${location.search}${location.hash}`;
+
+// THE PRIVATE PART OF A LINK STAYS IN THIS TAB (kept-fragment.ts). Every place the dock gives to a page it sends the
+// tab to (sign-in, sign-up, a switch, "Account & keys") is `placeForRound()`: this address WITHOUT its fragment, the
+// fragment kept in this tab for the way back. Back at the same place, it is put on the address again, before
+// anything reads the address.
+const tabKeeper = (): Storage | undefined => {
+    try {
+        return window.sessionStorage;
+    } catch {
+        return undefined;
+    }
+};
+const placeForRound = () => roundPlace(tabKeeper(), hereNow(), Date.now());
+{
+    const back = location.hash.length < 2 ? takeFragment(tabKeeper(), `${location.pathname}${location.search}`, Date.now()) : "";
+    if (back) history.replaceState(history.state, "", `${location.pathname}${location.search}${back}`);
+}
 const networkLabel = () => brand.name ?? networkName ?? NETWORK;
 // (The network's profile was read, or is another: the bar, the landing page and what pwa.ts says are drawn again.)
 brand.onChange(() => {
@@ -2743,7 +2775,7 @@ document.addEventListener("click", (event) => {
         const name = t.dataset.continue;
         if (!who || apart === undefined || !isApp(name) || !partedNote(who, apart).presses.some((press) => press.account === name)) return;
         // (The account module's own round for "this app, as <name>": the same one the account sheet makes.)
-        return void account.switchTo(name, { path: `${location.pathname}${location.search}${location.hash}` });
+        return void account.switchTo(name, { path: placeForRound() });
     }
     if (t.dataset.open) {
         // A tile is a link (it can be opened in another tab); a plain press stays here.
@@ -2784,7 +2816,7 @@ document.addEventListener("click", (event) => {
     // ANOTHER ACCOUNT OF THIS DEVICE: the network's own round, at the top, which comes back TO THIS ADDRESS. The dock
     // then starts as that account and every app's frame is loaded anew ("Start", below): the app that was open is
     // opened again where it was, as the new account, and says itself what that place is for them.
-    if (t.dataset.switch) return void account.switchTo(t.dataset.switch, { path: hereNow() });
+    if (t.dataset.switch) return void account.switchTo(t.dataset.switch, { path: placeForRound() });
     // THE PERSON'S OWN PRESS on a published key's row, as the browser says it: the one thing that removes it.
     if (t.dataset.removeKey !== undefined) return removeKeyRow(t.dataset.removeKey, event.isTrusted === true);
     // THE PERSON'S OWN PRESS on a changed key: the one thing that lets this device use it.
@@ -2803,7 +2835,7 @@ document.addEventListener("click", (event) => {
             // back to this address. Never the account's menu: there is no account.)
             // (Not known yet who is there: the press is not taken.)
             if (!answered) return;
-            if (accountControl(who).is === "call") return void account.signIn({ path: hereNow() });
+            if (accountControl(who).is === "call") return void account.signIn({ path: placeForRound() });
             return panel === "me" ? closePanel() : openPanel("me");
         case "net":
             // (A visitor with an app in front: back to the dock's own first page, the welcome.)
@@ -2935,22 +2967,24 @@ document.addEventListener("click", (event) => {
             return closeOutside();
         case "sign-in":
             if (!answered) return;
-            return void account.signIn({ path: `${location.pathname}${location.search}${location.hash}` });
+            return void account.signIn({ path: placeForRound() });
         case "welcome-store":
             // (The welcome's way to the apps: the store's page, framed as any app's is. `showVisitor`.)
             return show(STORE_APP, "/", true);
         case "switch":
-            return void account.switchTo(undefined, { path: hereNow() });
+            return void account.switchTo(undefined, { path: placeForRound() });
         case "manage":
             // "Account & keys": in the dock's frame, like an app (desk.ts `KEYS_APP`). While this device's supervisor is
             // not entered as the dock's account no page is shown in the frame, and it is the sign-in page's own tab.
-            if (apart !== undefined || !who) return void account.manage({ path: `${location.pathname}${location.search}${location.hash}` });
+            if (apart !== undefined || !who) return void account.manage({ path: placeForRound() });
             closePanel();
             endWelcome();
             return show(KEYS_APP, undefined, true);
         case "sign-out":
             // (The role the person was in is left with them: the next log-in in this tab starts as the person.)
             forgetKeptRole();
+            // (Nothing of a link is kept for whoever is here next.)
+            forgetFragment(tabKeeper());
             return void account.signOut();
         case "slot-reload": {
             // (The person's own press on the dock's cover: the frame is made anew, at the place the dock has.)
@@ -3150,7 +3184,13 @@ window.addEventListener("message", (event: MessageEvent) => {
             // account's own site, an app the dock does not list) has a tab of its own.
             if (app !== active || !isApp(m.app)) return;
             // THE DOCK ITSELF: Home. (For the app a welcome stands at: that step is done. "The welcome", above.)
-            if (m.app === DOCK_APP) return homeAsked(app);
+            // (AN ADDRESS OF THE DOCK THAT NAMES AN APP'S PLACE, as a post's permalink does: that app, at that place.
+            // The asking app's own place is a move of its own; another app's is opened as any other is. desk.ts `placeInDock`.)
+            if (m.app === DOCK_APP) {
+                const place = placeInDock(m.path);
+                if (!place) return homeAsked(app);
+                return place.app === app ? show(app, place.path, true) : openFor(app, place.app, place.path);
+            }
             return openFor(app, m.app, isRoute(m.path) ? m.path : undefined);
         case "leave":
             // The app in front shows a page of its own at the top of the tab (desk.ts `appMayLeave`).
@@ -3171,7 +3211,7 @@ window.addEventListener("message", (event: MessageEvent) => {
         case "account":
             // The person pressed, in the app in front, for a round only a top-level page can make.
             if (app !== active) return;
-            if (m.want === "sign-in" || m.want === "switch") return who ? openPanel("me") : void account.signIn({ path: hereNow() });
+            if (m.want === "sign-in" || m.want === "switch") return who ? openPanel("me") : void account.signIn({ path: placeForRound() });
             if (m.want === "manage") return show(KEYS_APP, undefined, true);
             // "Account & keys" asks for the tab: for the passkey (always used on the vault's own page) or a step of the sign-in page (desk.ts `keysMayGo`).
             if (m.want === "go") return void (app === KEYS_APP && keysMayGo(m.href, here) && location.assign(m.href));
@@ -4151,6 +4191,8 @@ const start = (account_: string | null) => {
     if (!who) {
         // A VISITOR AT AN APP'S ADDRESS: the app's page, framed (`showVisitor`).
         const at = parse(location.pathname, location.search, location.hash);
+        // (Kept in this tab as where they were going: if they come back with an account, new or theirs, it is here.)
+        if (at) placeForRound();
         if (at) show(at.app, at.path, false);
         return;
     }
@@ -4270,9 +4312,16 @@ const start = (account_: string | null) => {
         // and the tab is at the dock's own page again. (At an app's address the app is shown: the step itself, or
         // wherever the person went.)
         const asked = who ? welcomeAsked(location.pathname, location.search, who) : undefined;
+        // WHERE THE NEW ACCOUNT WAS GOING before it signed up (desk.ts `nextAsked`): it is taken THERE, with the
+        // private part of the link this tab kept for that place (kept-fragment.ts), and the welcome waits for the
+        // next time the person is at the dock's own page.
+        // (As the sign-up service kept it; for an invitation that carries none, as this tab kept it when it sent the
+        // visitor away to sign in.)
+        const next = asked && !wanted ? (nextAsked(location.search) ?? nextKept(keptPlaceOf(tabKeeper(), Date.now()))) : undefined;
+        const nextPath = next ? `${next.path}${next.key === undefined ? "" : takeFragment(tabKeeper(), next.key, Date.now())}` : "";
         if (asked) history.replaceState(null, "", "/");
         if (asked && !asked.inviter) {
-            desk.welcome = asked;
+            desk.welcome = next ? welcomeLater(asked) : asked;
             save();
         } else if (asked) {
             // AN INVITER IS NAMED: a claim, until the invite's own record bears it out (invited.ts). Until then, and
@@ -4287,13 +4336,18 @@ const start = (account_: string | null) => {
             const made = (id: number) => (carry ? carry.ask(INVITE_APP, "made_me", { id }) : Promise.resolve(false)) as Promise<boolean>;
             void invitedBy(asked.inviter, asked.invite, account, made).then((invited) => {
                 // (Only if the account is still the one asked about and the person went nowhere meanwhile.)
+                if (next && invited && who === account && !desk.welcome) {
+                    desk.welcome = welcomeLater(welcomeBorneOut(asked, invited.fromHost));
+                    return save();
+                }
                 if (!invited || who !== account || active || desk.welcome || location.pathname !== "/") return;
                 desk.welcome = welcomeBorneOut(asked, invited.fromHost);
                 save();
                 stepWelcome();
             });
         }
-        if (desk.welcome && !wanted && location.pathname === "/") stepWelcome();
+        if (next) show(next.app, nextPath, true);
+        else if (desk.welcome && !wanted && location.pathname === "/") stepWelcome();
         void readFigures();
     };
     known();

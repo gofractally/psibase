@@ -79,7 +79,12 @@ fn waiting(chain: &Chain, token: u32, sender: AccountNumber, receiver: AccountNu
 }
 
 /// The addresses of every transfer of `sender`'s that waits for `receiver`, as the chain lists them.
-fn all_waiting(chain: &Chain, token: u32, sender: AccountNumber, receiver: AccountNumber) -> Vec<Address> {
+fn all_waiting(
+    chain: &Chain,
+    token: u32,
+    sender: AccountNumber,
+    receiver: AccountNumber,
+) -> Vec<Address> {
     let login = chain.login(sender, TOKENS).unwrap();
     let reply: serde_json::Value = chain
         .graphql_auth(
@@ -111,7 +116,13 @@ fn all_waiting(chain: &Chain, token: u32, sender: AccountNumber, receiver: Accou
 /// What the wallet's client plugin sends for `accept_all`
 /// (client-plugin/tests/wallet.rs holds the plugin to exactly these
 /// actions). Returns how many were taken.
-fn accept_all(chain: &Chain, token: u32, sender: AccountNumber, receiver: AccountNumber, amounts: &[u64]) -> usize {
+fn accept_all(
+    chain: &Chain,
+    token: u32,
+    sender: AccountNumber,
+    receiver: AccountNumber,
+    amounts: &[u64],
+) -> usize {
     use psibase::{ServiceWrapper, SignedTransaction, Transaction};
     let held = all_waiting(chain, token, sender, receiver);
     assert_eq!(held.len(), amounts.len(), "what waits for {receiver}");
@@ -160,7 +171,11 @@ fn accept_all(chain: &Chain, token: u32, sender: AccountNumber, receiver: Accoun
         proofs: Default::default(),
         subjectiveData: None,
     });
-    assert!(trace.error.is_none(), "accepting {taken} in one transaction: {:?}", trace.error);
+    assert!(
+        trace.error.is_none(),
+        "accepting {taken} in one transaction: {:?}",
+        trace.error
+    );
     taken
 }
 
@@ -305,8 +320,22 @@ fn scenario<'a>(token: u32) -> Scenario<'a> {
                 "two more that wait, accepted together in one transaction",
                 None,
                 Box::new(move |chain| {
-                    send(chain, token, ALICE, Address::own(BOB), 40_000, "four, which waits");
-                    send(chain, token, ALICE, Address::own(BOB), 60_000, "six, which waits");
+                    send(
+                        chain,
+                        token,
+                        ALICE,
+                        Address::own(BOB),
+                        40_000,
+                        "four, which waits",
+                    );
+                    send(
+                        chain,
+                        token,
+                        ALICE,
+                        Address::own(BOB),
+                        60_000,
+                        "six, which waits",
+                    );
                     assert_eq!(accept_all(chain, token, ALICE, BOB, &[40_000, 60_000]), 2);
                 }),
             ),
@@ -384,18 +413,30 @@ fn play(chain: &Chain, change: impl FnOnce(&mut Scenario)) -> Report {
 /// transaction (`tokens_client_api::ACCEPT_ALL_MOST`).
 /// FAULT: a bound the chain does not take in one transaction.
 #[psibase::test_case(packages("Tokens"))]
-fn sixteen_waiting_transfers_are_accepted_in_one_transaction(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn sixteen_waiting_transfers_are_accepted_in_one_transaction(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
     let token = a_chain_with_a_token(&chain);
     Wrapper::push_from(&chain, BOB).accept(token).get().unwrap();
     let most = tokens_client_plugin::api::ACCEPT_ALL_MOST as u64;
     let amounts: Vec<u64> = (1..=most).map(|i| i * 1_000).collect();
     for amount in &amounts {
-        send(&chain, token, ALICE, Address::own(BOB), *amount, "one of sixteen");
+        send(
+            &chain,
+            token,
+            ALICE,
+            Address::own(BOB),
+            *amount,
+            "one of sixteen",
+        );
     }
     assert_eq!(accept_all(&chain, token, ALICE, BOB, &amounts), 16);
     // (A query answers as of the last block made.)
     chain.start_block();
-    assert!(all_waiting(&chain, token, ALICE, BOB).is_empty(), "nothing waits after it");
+    assert!(
+        all_waiting(&chain, token, ALICE, BOB).is_empty(),
+        "nothing waits after it"
+    );
     Ok(())
 }
 

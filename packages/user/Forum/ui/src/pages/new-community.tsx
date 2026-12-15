@@ -29,7 +29,8 @@ export const NewCommunity = () => {
             <p className="text-muted-foreground mt-1">You become its admin. You can appoint moderators once people join.</p>
             <MetaFields meta={meta} onMeta={setMeta} slug={slug} onSlug={setSlug} />
             <AccessFields policy={policy} onPolicy={setPolicy} />
-            <div className="mt-[18px] flex items-center gap-2.5">
+            {/* (The way on is in view whatever the length of the form: the bar stays at the foot of the window.) */}
+            <div className="bg-background sticky bottom-0 z-10 -mx-6 mt-[18px] flex items-center gap-2.5 border-t px-6 py-3" data-testid="create-bar">
                 <Button asChild variant="outline" size="lg">
                     <Link to="/">Cancel</Link>
                 </Button>
