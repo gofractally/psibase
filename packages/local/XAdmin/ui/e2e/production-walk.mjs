@@ -476,6 +476,8 @@ export const pasteProducerKeys = async (text) => {
     const line = async (which) => (await W.page.locator(`[data-testid="producer-key-${which}"]`).innerText()).replace(/\s+/g, " ").trim();
     return { owner: await line("owner"), active: await line("active"), account: (await W.page.locator('[data-testid="producer-keys-read"] b').first().innerText()).trim() };
 };
+/** From here on the operator's tab reaches the network's sign-in page (until now it was kept from it, and counted). */
+export const letSignInThrough = () => W.context.unroute(W.signInPage, W.signInKept);
 export const pressHandOver = async () => {
     await changed("hand over", async () => {
         await W.page.click('[data-testid="producer-hand-over"]');
@@ -668,8 +670,18 @@ export const partOne = async (options = {}) => {
     await step("before anybody signs in the node answers x-admin's host and no other; its front page goes to x-admin", () => lockedAnswers("before the vault is made"));
 
     const exe = process.env.CHROME ?? path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
-    W.browser = await chromium.launch({ executablePath: exe, headless: true, args: trustOnly(ca) });
-    W.context = await W.browser.newContext();
+    // WALK_BROWSER=webkit: the same walk in WebKit, with a software passkey in place of a virtual device (which
+    // WebKit has none of: Vault/e2e/soft-passkey.mjs, beside this file as soft-passkey.mjs). WebKit cannot be told
+    // one CA's key: there the node's certificate is not checked by the browser (the walk's own requests still are).
+    if (process.env.WALK_BROWSER === "webkit") {
+        const { webkit } = await import(process.env.PLAYWRIGHT_CORE ?? "playwright-core");
+        W.browser = await webkit.launch({ headless: true });
+        W.context = await W.browser.newContext({ ignoreHTTPSErrors: true });
+        W.soft = await (await import("./soft-passkey.mjs")).softPasskeys(W.context, { prf: true });
+    } else {
+        W.browser = await chromium.launch({ executablePath: exe, headless: true, args: trustOnly(ca) });
+        W.context = await W.browser.newContext();
+    }
     await W.context.exposeBinding("__walkTouched", (_source, kind) => {
         W.touched[kind] += 1;
     });
@@ -683,13 +695,12 @@ export const partOne = async (options = {}) => {
         c.__walk = true;
     });
     // (On a node with a chain the admin pages' menu sends a visitor who is not signed in as a chain account to the chain's sign-in page: kept, and counted.)
-    await W.context.route(
-        (url) => url.host === `supervisor.${host}:${W.port}` && url.pathname === "/sign-in.html",
-        (route) => {
-            W.sentAway += 1;
-            return route.fulfill({ status: 204, body: "" });
-        },
-    );
+    W.signInPage = (url) => url.host === `supervisor.${host}:${W.port}` && url.pathname === "/sign-in.html";
+    W.signInKept = (route) => {
+        W.sentAway += 1;
+        return route.fulfill({ status: 204, body: "" });
+    };
+    await W.context.route(W.signInPage, W.signInKept);
     // (A browser far from the node: DELAY_MS. The handler before it, above, still sees its requests.)
     const delay = Number(options.delayMs ?? 0);
     if (delay > 0) await W.context.route("**/*", async (route) => (await new Promise((sent) => setTimeout(sent, delay)), route.fallback().catch(() => undefined)));
@@ -706,12 +717,14 @@ export const partOne = async (options = {}) => {
     W.page.on("response", (r) => {
         if (r.status() >= 400) W.seen.requests.push(`${at()} ${r.status()}: ${r.request().method()} ${r.url().slice(0, 200)}`);
     });
-    W.cdp = await W.context.newCDPSession(W.page);
-    await W.cdp.send("WebAuthn.enable");
-    const { authenticatorId } = await W.cdp.send("WebAuthn.addVirtualAuthenticator", {
-        options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true },
-    });
-    W.authenticatorId = authenticatorId;
+    if (!W.soft) {
+        W.cdp = await W.context.newCDPSession(W.page);
+        await W.cdp.send("WebAuthn.enable");
+        const { authenticatorId } = await W.cdp.send("WebAuthn.addVirtualAuthenticator", {
+            options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true },
+        });
+        W.authenticatorId = authenticatorId;
+    }
 
     await step("a visitor to the network's own address lands on the admin page's enrolment, and nothing else is drawn", async () => {
         await W.page.goto(`https://${host}:${W.port}/`);
@@ -825,6 +838,12 @@ export const partOne = async (options = {}) => {
         // THE ADMIN WHO PRESSED CREATE IS TOLD, even by a page that was loaded again before they left the end screen.
         // (The fault: the dashboard with nothing said, for somebody whose page was drawn again while the boot ended.)
         const told = (await W.page.locator('[data-testid="boot-installed"]').innerText()).replace(/\s+/g, " ");
+        // THE BOOT'S END OFFERS THE PRODUCER'S ACCOUNT TO THE ADMIN'S OWN PASSKEY, by its name, and says it can wait.
+        // (The fault: a chain left with its producer's account held by the node because nobody said it could be taken.)
+        const take = W.page.locator('[data-testid="boot-take-producer"]');
+        await take.waitFor({ timeout: T });
+        same((await take.locator('[data-testid="producer-take"]').innerText()).trim(), "Take the producer account with your passkey", "the button at the boot's end");
+        if (process.env.SHOTS) await W.page.screenshot({ path: `${process.env.SHOTS}/create-end-screen.png`, fullPage: true }).catch(() => undefined);
         await W.page.reload();
         await W.page.waitForSelector('[data-testid="boot-installed"]', { timeout: T });
         same((await W.page.locator('[data-testid="boot-installed"]').innerText()).replace(/\s+/g, " "), told, "the boot's end, on the page loaded again");
