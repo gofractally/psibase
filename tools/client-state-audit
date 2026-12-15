@@ -203,7 +203,7 @@ class Types:
                 return 0, None
             return self.packed(self.by_name[name], depth + 1)
         if kind == "Int":
-            return body["bits"] // 8, 0
+            return (body["bits"] + 7) // 8, 0
         if kind == "Float":
             return 8, 0
         if kind in ("Custom", "Enum", "Nested"):
