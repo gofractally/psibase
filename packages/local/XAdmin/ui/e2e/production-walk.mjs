@@ -996,19 +996,20 @@ export const partOne = async (options = {}) => {
         // THE ADMIN WHO PRESSED CREATE IS TOLD, even by a page that was loaded again before they left the end screen.
         // (The fault: the dashboard with nothing said, for somebody whose page was drawn again while the boot ended.)
         const told = (await W.page.locator('[data-testid="boot-installed"]').innerText()).replace(/\s+/g, " ");
-        // THE BOOT'S END IN ONE LINE, the names behind "Details" (closed), and WHAT COMES NEXT, in order, by the
-        // chain's own producer's name, with the two buttons for it. (The count is held against the names the page
-        // itself lists, and those against packages every chain has: the walk has no other reading of how many a
-        // set installs.)
-        // (The faults: a line of every package's name; an admin who tries the producer's name at Home first, for want
-        // of being told that the account is the node's until it is taken; a chain left with its producer's account
-        // held by the node because nobody said it could be taken; sign-up left closed because the account was taken first.)
+        // THE BOOT'S END IN ONE LINE, the names behind "Details" (closed), ONE sentence about the producer's
+        // account by its own name, and ONE BUTTON: "Take <producer> with your passkey"; "Later" is a small link.
+        // (The count is held against the names the page itself lists, and those against packages every chain has:
+        // the walk has no other reading of how many a set installs.)
+        // (The faults: a line of every package's name; a list of things for the admin to do, with a warning; other
+        // buttons beside the one; a chain left with its producer's account held by the node because nobody said it
+        // could be taken.)
         await W.page.waitForSelector('[data-testid="boot-take-producer"] [data-testid="producer-take"]', { timeout: T });
         const end = await W.page.evaluate(() => {
             const text = (testid) => (document.querySelector(`[data-testid="${testid}"]`)?.textContent ?? "").replace(/\s+/g, " ").trim();
             const details = document.querySelector('[data-testid="boot-installed-details"]');
             const names = document.querySelector('[data-testid="boot-installed-names"]');
-            return { open: details?.open, namesShown: !!names && (names.checkVisibility ? names.checkVisibility() : details?.open === true), names: text("boot-installed-names"), steps: [...document.querySelectorAll('[data-testid="boot-next"] li')].map((li) => li.textContent.replace(/\s+/g, " ").trim()), heading: (document.querySelector('[data-testid="boot-next"] p')?.textContent ?? "").trim(), held: text("boot-next-held"), go: text("boot-go-signup"), take: text("producer-take") };
+            const card = document.querySelector('[data-testid="boot-installed"]').closest('[class*="rounded"]') ?? document.body;
+            return { open: details?.open, namesShown: !!names && (names.checkVisibility ? names.checkVisibility() : details?.open === true), names: text("boot-installed-names"), held: text("boot-held"), take: text("producer-take"), later: text("boot-later"), next: document.querySelectorAll('[data-testid="boot-next"], [data-testid="boot-go-signup"]').length, buttons: [...document.querySelectorAll('[data-testid="boot-take-producer"] button, [data-testid="boot-later"]')].map((b) => b.textContent.trim()), homeLinks: [...card.querySelectorAll("a")].filter((a) => a.textContent.trim() === "Home").length, dashboards: [...card.querySelectorAll("button")].filter((b) => b.textContent.trim() === "Admin Dashboard").length };
         });
         const names = end.names.replace(/\. More can be installed from the Packages page\.$/, "").split(", ");
         same(told, `${names.length} packages installed. None failed, none skipped.`, "the boot's end, its one line");
@@ -1017,24 +1018,39 @@ export const partOne = async (options = {}) => {
         await W.page.click('[data-testid="boot-installed-details"] summary');
         expect(await W.page.locator('[data-testid="boot-installed-names"]').isVisible(), "Details, pressed, does not show the names");
         await W.page.click('[data-testid="boot-installed-details"] summary');
-        same(
-            [end.heading, ...end.steps, end.held, end.go, end.take],
-            ["What comes next", "Open sign-up and pay the sign-up account: Setup, Sign-up. (Do this first: after step 2 this page can no longer do it for you.)", `Take ${W.producer} with your passkey: the button below.`, `${W.producer} is held by this node until step 2: you cannot log in as it before then.`, "Go to Sign-up", `Take ${W.producer} with your passkey`],
-            "what comes next, and its two buttons",
-        );
-        expect((await W.page.locator('button:has-text("Admin Dashboard")').count()) === 1 && (await W.page.locator('a:has-text("Home")').count()) >= 1, "the end screen's links to Home and the dashboard");
+        same([end.held, end.take, end.later, end.buttons, end.next, end.homeLinks, end.dashboards], [`${W.producer} is held by this node. Take it with your passkey to use it.`, `Take ${W.producer} with your passkey`, "Later", [`Take ${W.producer} with your passkey`, "Later"], 0, 0, 0], "the boot's end: its sentence, its one button, Later, and nothing else to press");
+        // THE ONE BUTTON IS ON THE SCREEN WITHOUT SCROLLING, on a desktop's window and on a phone's.
+        // (The fault: the button that matters below the fold, found by nobody.)
+        for (const [width, height] of [[1280, 720], [390, 844]]) {
+            const was = W.page.viewportSize() ?? { width: 1280, height: 720 };
+            await W.page.setViewportSize({ width, height });
+            await W.page.waitForTimeout(300);
+            const box = await W.page.locator('[data-testid="boot-take-producer"] [data-testid="producer-take"]').boundingBox();
+            if (process.env.SHOTS) await W.page.screenshot({ path: `${process.env.SHOTS}/B-end-screen-${width}.png` }).catch(() => undefined);
+            await W.page.setViewportSize(was);
+            expect(box && box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= height, `at ${width}x${height} the button "Take ${W.producer} with your passkey" is at ${JSON.stringify(box)}: not on the screen without scrolling`);
+        }
         if (process.env.SHOTS) await W.page.screenshot({ path: `${process.env.SHOTS}/create-end-screen.png`, fullPage: true }).catch(() => undefined);
         await narrow("7-end-screen");
         if (narrowSaid.length) console.log(`     ON A 390px WINDOW: ${narrowSaid.join("; ")}`);
         await W.page.reload();
         await W.page.waitForSelector('[data-testid="boot-installed"]', { timeout: T });
         same((await W.page.locator('[data-testid="boot-installed"]').innerText()).replace(/\s+/g, " "), told, "the boot's end, on the page loaded again");
-        // "Go to Sign-up" IS SETUP WITH THE SIGN-UP TAB SELECTED. (The fault: the admin left at Setup's first tab.)
-        await W.page.click('[data-testid="boot-go-signup"]');
+        // "Later" IS THE DASHBOARD, which says the same in ONE BANNER with the same button, until the account is taken.
+        // (The fault: an admin who pressed Later and is never told again that the account is the node's.)
+        await W.page.click('[data-testid="boot-later"]');
+        await adminPages();
+        expect(W.page.url().includes("#/dashboard"), `Later went to ${W.page.url()}`);
+        const banner = W.page.locator('[data-testid="producer-take-banner"]');
+        await banner.waitFor({ timeout: T });
+        same([(await banner.locator('[data-testid="producer-take"]').innerText()).trim(), await banner.count()], [`Take ${W.producer} with your passkey`, 1], "the dashboard's banner and its button");
+        expect((await banner.innerText()).replace(/\s+/g, " ").includes(`${W.producer} is held by this node. Take it with your passkey to use it.`), `the banner says: ${(await banner.innerText()).replace(/\s+/g, " ")}`);
+        // (And the Setup address that names the Sign-up tab selects it: the settings stay where they were.)
+        await W.page.goto(adminUrl("#/configuration?tab=sign-up"));
+        await W.page.reload();
         await adminPages();
         await W.page.waitForSelector('[role="tab"][data-state="active"]', { timeout: T });
-        same((await W.page.locator('[role="tab"][data-state="active"]').innerText()).trim(), "Sign-up", "the tab selected after Go to Sign-up");
-        expect(W.page.url().includes("#/configuration"), `Go to Sign-up went to ${W.page.url()}`);
+        same((await W.page.locator('[role="tab"][data-state="active"]').innerText()).trim(), "Sign-up", "the tab an address names");
         same(await W.page.locator('[data-testid="boot-unfinished"]').count(), 0, "the notice of an unfinished boot, on a chain that is whole");
         // Having left it, Create's address is the admin pages': the boot's end is not shown twice, and Create never.
         await W.page.goto(adminUrl("#/setup/create"));
