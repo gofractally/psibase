@@ -60,8 +60,9 @@ fn cards(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
 /// those accounts: their packages cannot name the store (STORE.md).
 /// Not `profiles`: its pages are kept in `sites`, and the store lists an
 /// app with a site in Files.
-const PRODUCTION: [(&str, &str); 10] = [
+const PRODUCTION: [(&str, &str); 11] = [
     ("appstore", "App Store"),
+    ("auth-multi", "Shared accounts"),
     ("cli", "Terminal"),
     ("contacts", "Contacts"),
     ("favor", "Favor"),
@@ -141,6 +142,7 @@ fn a_chain_booted_with_the_production_set_has_its_apps_in_the_store() {
 fn a_chain_booted_with_the_development_set_has_its_apps_in_the_store() {
     let mut development = PRODUCTION.to_vec();
     development.push(("exchange", "Exchange"));
+    development.push(("union-vote", "Union Vote"));
     assert_eq!(store(&booted("DevDefault")), cards(&development));
 }
 
