@@ -133,25 +133,10 @@ pub fn json_string(text: &str) -> String {
     out
 }
 
-/// `http://` for a network on this computer, as a browser reaches it; `https://` everywhere else.
-pub fn scheme(host: &str) -> &'static str {
-    let name = host.rsplit_once(':').map_or(host, |(name, port)| {
-        if port.chars().all(|c| c.is_ascii_digit()) {
-            name
-        } else {
-            host
-        }
-    });
-    if name == "localhost" || name.ends_with(".localhost") || name == "127.0.0.1" {
-        "http://"
-    } else {
-        "https://"
-    }
-}
-
-/// The document. `host`: the invite service's host as the request named it.
-pub fn html(shown: &Shown, host: &str) -> String {
-    let origin = format!("{}{}", scheme(host), host);
+/// The document. `origin`: the invite service's own origin as the request
+/// reached it (scheme, host and port): the addresses the document gives of
+/// itself begin with it.
+pub fn html(shown: &Shown, origin: &str) -> String {
     let address = format!("{origin}/i/{}", shown.id);
     let (title, description) = (escape(&shown.title()), escape(&shown.description()));
     // No picture for an id that is no invite's.
@@ -264,7 +249,7 @@ mod tests {
 
     #[test]
     fn the_head_says_who_invites_and_what_comes_with_it() {
-        let html = html(&shown("open"), "invite.psibase.io");
+        let html = html(&shown("open"), "https://invite.psibase.io");
         assert!(
             html.contains(
                 r#"<meta property="og:title" content="@dantheman invited you to psibase">"#
@@ -283,11 +268,12 @@ mod tests {
         assert!(html
             .contains(r#"<meta property="og:url" content="https://invite.psibase.io/i/8f3k2a">"#));
         assert!(html.contains(r#"<script type="module" src="/accept.js">"#));
-        // A network on this computer is reached over http.
-        assert!(super::html(&shown("open"), "invite.psibase.localhost:8180")
-            .contains("http://invite.psibase.localhost:8180/i/8f3k2a.png"));
-        assert_eq!(scheme("localhost:8080"), "http://");
-        assert_eq!(scheme("invite.notlocalhost"), "https://");
+        // The origin is the one it was reached at, whatever the host is called: a network on this
+        // computer served over TLS gives https addresses.
+        // (The fault: the scheme chosen by the host's name.)
+        let local = super::html(&shown("open"), "https://invite.psibase.localhost:8180");
+        assert!(local.contains(r#"content="https://invite.psibase.localhost:8180/i/8f3k2a.png"#));
+        assert!(!local.contains("http://invite."));
     }
 
     #[test]
@@ -299,7 +285,7 @@ mod tests {
             ("unknown", "does not exist"),
         ];
         for (state, said) in words {
-            let html = html(&shown(state), "invite.psibase.io");
+            let html = html(&shown(state), "https://invite.psibase.io");
             assert!(html.contains(said), "{state}: {html}");
         }
         // The picture's address changes with the state, and with nothing that is not on the picture.
@@ -315,7 +301,7 @@ mod tests {
         other.gift = "5 PSI".into();
         assert_ne!(open.version(), other.version());
         // No picture is named for an id that is no invite's.
-        assert!(!html(&shown("unknown"), "invite.psibase.io").contains("og:image"));
+        assert!(!html(&shown("unknown"), "https://invite.psibase.io").contains("og:image"));
     }
 
     #[test]
@@ -342,7 +328,7 @@ mod tests {
         let mut odd = shown("open");
         odd.network = r#"</script><script>alert(1)</script>"&'"#.into();
         odd.secret = "</script><img src=x>".into();
-        let html = html(&odd, "invite.psibase.io");
+        let html = html(&odd, "https://invite.psibase.io");
         assert_eq!(html.matches("<script").count(), 3, "{html}");
         assert_eq!(html.matches("</script>").count(), 3);
         assert!(!html.contains("<img"));
