@@ -9,6 +9,9 @@
 //     INVITE_LINKS=<link>[,<link>] INVITE_MAKER=<account>   (none)   A PERSON'S INVITE, taken by a second new person:
 //                                         open invites that account made in the Invite app, one for each view (an
 //                                         invite is used once). With none, that step is said NOT RUN.
+//     MAKE_INVITE=1            (off)      the walk's own first person makes the invites, in the Invite app (a chain
+//                                         whose package set has it): the step above, and the same once more in a
+//                                         browser that kept the records of ANOTHER network at this address.
 //     LIMIT=<ms for one view>  (240000)   the walk ENDS at its limit, saying where it was: it never waits on
 //     PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core> (else: resolved from where this is run)
 //     PSIBASE_CA=<the DIRECTORY of the chain's certificate authority> (Chromium: the node's key is pinned from it)
@@ -51,8 +54,9 @@
 //      alone (nobody invited: no Contacts step, no Favor step).
 //   6. (INVITE_LINKS) A PERSON'S INVITE: its page names who invites and the favor that comes of it; the person who
 //      takes it is in Home as themselves, and the welcome has all three pages, Contacts and Favor about the inviter.
-//      (KNOWN, in WebKit: a sign-up that starts at an invite's link ends at Home not able to act as the person
-//      there. The step fails on it and says so in a line "KNOWN FAULT"; it holds in Chromium.)
+//      A sign-up that STARTS AT THE INVITE'S LINK never passed a page of Home before the account was made: the
+//      person presses nothing after making the passkey, the passkey is asked for once, and the only thing the node
+//      is asked that it has not got is whether a request of Home's waits (one 404, the question itself).
 //   5. signing out ends in Home as nobody; signing in again ends in Home as the person (a passkey, where the vault
 //      asks for one, is asked AT THE VAULT'S PAGE and nowhere else); the wallet shows the balance again and a
 //      second Send is taken.
@@ -637,47 +641,97 @@ const walk = async (view) => {
         });
 
         // A PERSON'S INVITE, taken by a second new person (their own browser profile and their own passkey device).
-        const link = LINKS[views.indexOf(view)];
-        if (!link) console.log(`NOT RUN [${view}] a person's invite: no link of one was given (INVITE_LINKS, INVITE_MAKER)`);
-        else {
+        /** The walk's first person makes an invite in the Invite app (Home's dock; the wallet asks them for what it gives). Its link. */
+        const makeInvite = async () => {
+            await page.goto(`${HOME}/@invite/`);
+            let frame;
+            for (const end = Date.now() + 60000; !(frame = page.frames().find((f) => f.parentFrame() === page.mainFrame() && f.url().startsWith(originOf("invite")))); ) {
+                // (Not one of their apps yet: the App Store's page, in Home, adds it.)
+                const add = page.frames().find((f) => f.parentFrame() === page.mainFrame() && f.url().startsWith(originOf("appstore")))?.locator('[data-testid="add-app"]');
+                if (add && (await add.isVisible().catch(() => false))) await press(add).catch(() => {});
+                check(Date.now() < end, `the Invite app did not come up in Home: "${(await text(page)).slice(0, 200)}"`);
+                await page.waitForTimeout(400);
+            }
+            await frame.locator("#create-invite").waitFor({ timeout: T });
+            await frame.waitForFunction(() => !/Reading/.test(document.getElementById("list")?.innerText ?? "Reading"), null, { timeout: T });
+            await frame.locator("#ready").evaluate((e) => (e.hidden = true)).catch(() => {});
+            await frame.locator("#fuel").fill("10");
+            await frame.locator("#gift").fill("1");
+            await press(frame.locator("#create-invite"));
+            await page.waitForSelector("#ask:not([hidden])", { timeout: T });
+            await page.waitForSelector("#ask:not(.hold)", { timeout: T });
+            const asked = page.frames().find((f) => f.parentFrame() === page.mainFrame() && f.url().startsWith(originOf("tokens")) && new URL(f.url()).pathname === "/approve.html");
+            check(asked, "the wallet did not ask for the invite's fuel and gift");
+            await press(asked.getByTestId("approve-yes"));
+            await frame.locator("#ready:not([hidden]) #link").waitFor({ timeout: T });
+            return (await frame.locator("#link").innerText()).trim();
+        };
+        /**
+         * A second new person takes `link`, the invite of `maker`. `stale`: in a browser that kept, for this address,
+         * the sign-in records of ANOTHER network (a chain that was started again at the same name): those are forgotten
+         * and the new account is not.
+         */
+        const takes = async (link, maker, stale) => {
             const B = `t${rand()}${view === "phone" ? "ph" : "wd"}`;
             // (The second person's windows are the walk's from here on: a failure is reported with theirs.)
-            const first = context;
+            const first = [context, page];
             context = await browser.newContext({ ...VIEWS[view], ignoreHTTPSErrors: engineName === "webkit" });
-            await softPasskeys(context, { prf: true, needsPress: true });
+            const deviceB = await softPasskeys(context, { prf: true, needsPress: true });
             await firstContact(context);
             hear(context);
-            page = await context.newPage();
-            try {
-                await step(`A PERSON'S INVITE (made by ${MAKER}): its page names @${MAKER} and "Favor from @${MAKER}"; a second new person takes it with a passkey, is in Home as themselves, and the welcome has all three pages, Contacts and Favor about @${MAKER}`, async () => {
-                    await page.goto(/^https?:/.test(link) ? link : `https://${link}`);
-                    const { invitation: said } = await through(B);
-                    check(said, "the link did not lead to an invitation's page");
-                    check(said.words.startsWith(`@${MAKER} has invited you to `) && said.title.includes(`@${MAKER}`), `the page of ${MAKER}'s invite says: "${said.words.slice(0, 200)}" (its title: "${said.title}")`);
-                    check(said.words.includes(`Favor from @${MAKER}`) && !/A welcome gift from/.test(said.words), `the page of ${MAKER}'s invite lists: "${said.words.slice(0, 400)}"`);
-                    const welcome = await welcomeOf(page);
-                    check(welcome?.inviter === MAKER && welcome.at === 0 && welcome.step?.app === "profiles", `Home's welcome after ${MAKER}'s invite: ${JSON.stringify(welcome)}; Home is at ${page.url().slice(0, 120)}`);
-                    await notNow("profiles");
-                    const contacts = await notNow("contacts", `@${MAKER}`);
-                    check(contacts.includes(`Add @${MAKER} as a contact?`), `Contacts' welcome page says: "${contacts.slice(0, 200)}"`);
-                    const favor = await notNow("favor", `@${MAKER}`);
-                    check(favor.includes(`@${MAKER}`) && !/Nobody was named/.test(favor), `Favor's welcome page says: "${favor.slice(0, 200)}"`);
-                    await page.waitForTimeout(1500);
-                    check(!(await welcomeOf(page, 0)), "the welcome goes on after Favor's page");
-                    return `${B}: "${said.words.slice(0, 120)}"; the welcome: Profile, Contacts ("${contacts.slice(0, 40)}"), Favor ("${favor.slice(0, 40)}")`;
+            if (stale)
+                await context.addInitScript(() => {
+                    if (!location.host.startsWith("supervisor.") || localStorage.getItem("walk.stale")) return;
+                    localStorage.setItem("walk.stale", "1");
+                    localStorage.setItem("psibase.network.v1", "ee".repeat(32));
+                    localStorage.setItem("psibase.accounts.v1", JSON.stringify({ accounts: [{ name: "gone", ownerSeq: "0", activeSeq: "0", held: true }], apps: { home: "gone" }, current: "gone" }));
                 });
-            } catch (e) {
-                // A KNOWN FAULT OF THE SIGN-IN, SAID AS ONE so that it is not read as the invite's: in WebKit a
-                // sign-up that STARTS AT AN INVITE'S LINK (and not at Home's own button) makes the account and
-                // arrives at Home, which then cannot act as the person there and starts no welcome.
-                if (engineName === "webkit" && (await visible(page, "[data-continue]")))
-                    console.log(`     KNOWN FAULT (WebKit, the sign-in's; not the invite's pages): after a sign-up that started at an invite's link, Home offers "${(await page.locator("[data-continue]").first().innerText().catch(() => "")).trim()}" and starts no welcome`);
-                throw e;
+            page = await context.newPage();
+            const heard = said.length;
+            try {
+                await step(
+                    `A PERSON'S INVITE (made by ${maker})${stale ? ", IN A BROWSER THAT KEPT ANOTHER NETWORK'S RECORDS" : ""}: its page names @${maker} and "Favor from @${maker}"; a second new person takes it with a passkey, is in Home as themselves with nothing more to press and no second use of the passkey, and the welcome has all three pages, Contacts and Favor about @${maker}`,
+                    async () => {
+                        await page.goto(/^https?:/.test(link) ? link : `https://${link}`);
+                        const { invitation: words, did } = await through(B);
+                        check(words, "the link did not lead to an invitation's page");
+                        check(words.words.startsWith(`@${maker} has invited you to `) && words.title.includes(`@${maker}`), `the page of ${maker}'s invite says: "${words.words.slice(0, 200)}" (its title: "${words.title}")`);
+                        check(words.words.includes(`Favor from @${maker}`) && !/A welcome gift from/.test(words.words), `the page of ${maker}'s invite lists: "${words.words.slice(0, 400)}"`);
+                        // NOTHING MORE TO PRESS, AND THE PASSKEY ONCE: the account's name, the button that opens the vault's
+                        // window, and the vault's one button there. Home asks for no sign-in "here".
+                        check(did.filter((d) => d.startsWith("pressed the vault's")).length === 1 && did.length <= 3, `on the way from the invite to Home the person: ${did.join(", ")}`);
+                        check(!deviceB.asked.some((a) => a.op === "get"), `the passkey was asked for again after it was made: ${deviceB.asked.map((a) => `${a.op} at ${new URL(a.top).host}`).join(", ")}`);
+                        check(!(await visible(page, "[data-continue]")), `Home offers "${(await page.locator("[data-continue]").first().innerText().catch(() => "")).trim()}": this browser cannot act as ${B} there`);
+                        const welcome = await welcomeOf(page);
+                        check(welcome?.inviter === maker && welcome.at === 0 && welcome.step?.app === "profiles", `Home's welcome after ${maker}'s invite: ${JSON.stringify(welcome)}; Home is at ${page.url().slice(0, 120)}`);
+                        await notNow("profiles");
+                        const contacts = await notNow("contacts", `@${maker}`);
+                        check(contacts.includes(`Add @${maker} as a contact?`), `Contacts' welcome page says: "${contacts.slice(0, 200)}"`);
+                        const favor = await notNow("favor", `@${maker}`);
+                        check(favor.includes(`@${maker}`) && !/Nobody was named/.test(favor), `Favor's welcome page says: "${favor.slice(0, 200)}"`);
+                        await page.waitForTimeout(1500);
+                        check(!(await welcomeOf(page, 0)), "the welcome goes on after Favor's page");
+                        // WHAT THE NODE WAS ASKED THAT IT HAD NOT GOT, of what the vault's documents hand each other: only
+                        // whether a request of Home's waited (none does: no page of Home was passed before the account).
+                        const empty = said.slice(heard).filter((line) => /^404 POST vault\/common\/transit\//.test(line));
+                        check(empty.every((line) => line === "404 POST vault/common/transit/otk/home/peek") && empty.length <= 1, `the vault asked the node for what could not be there: ${empty.join(", ")}`);
+                        return `${B}: "${words.words.slice(0, 120)}"; the welcome: Profile, Contacts ("${contacts.slice(0, 40)}"), Favor ("${favor.slice(0, 40)}"); the passkey was asked for ${deviceB.asked.length === 1 ? "once" : `${deviceB.asked.length} times, each to make it`}`;
+                    },
+                );
             } finally {
                 await context.close().catch(() => {});
-                context = first;
+                [context, page] = first;
             }
-        }
+        };
+        const link = LINKS[views.indexOf(view)];
+        if (process.env.MAKE_INVITE) {
+            let made;
+            await step(`${A} makes an invite in the Invite app`, async () => (made = await makeInvite()));
+            await takes(made, A, false);
+            await step(`${A} makes a second invite`, async () => (made = await makeInvite()));
+            await takes(made, A, true);
+        } else if (!link) console.log(`NOT RUN [${view}] a person's invite: no link of one was given (INVITE_LINKS, INVITE_MAKER) and the walk was not told to make one (MAKE_INVITE)`);
+        else await takes(link, MAKER, false);
     } catch {
         // (Said by the step that failed.)
     } finally {
