@@ -1,0 +1,19 @@
+# The tester program of tools/schema-docs that asks every query service for the query schema it publishes
+# (README.md beside the tool). Not a package of the tree: a workspace of its own, built into the build
+# directory by `schema-docs --extract-queries`.
+[package]
+name = "schema-docs-queries"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata.psibase]
+package-name = "SchemaDocsQueries"
+
+[dependencies]
+psibase = { path = "../../../rust/psibase" }
+psibase_service = { path = "../../../rust/psibase_service" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[workspace]

@@ -22,6 +22,7 @@
 #![allow(non_snake_case)]
 
 /// The root of the two doors.
+#[derive(Default)]
 pub struct Doors;
 
 #[psio::graphql_object]
@@ -38,7 +39,7 @@ impl Doors {
     }
 }
 
-#[psibase::service(name = "ti-hold+1")]
+#[psibase::service(name = "ti-hold+1", query = "crate::Doors")]
 mod service {
     use psibase::*;
     use std::collections::HashMap;

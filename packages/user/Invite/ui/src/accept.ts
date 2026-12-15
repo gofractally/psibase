@@ -32,7 +32,7 @@ import { arrivalPath, askNext } from "./arrival";
 import { NOT_IN_TIME, type Node, OUT_OF_FUEL, refusalOf, sendFresh } from "./create";
 import { identiconElement } from "./identicon";
 import { fromB64url, open, sign, toHex } from "./link";
-import { giveRows, headOf, hostGives, hostNameOf } from "./rows";
+import { giveRows, headOf, hostGives, hostNameOf, outOfFuel } from "./rows";
 
 type Record = {
     id: string;
@@ -320,10 +320,6 @@ const FAILED: { [code: string]: string } = {
     failed: "The account was not created. Press again.",
 };
 
-/** The invitation's prepaid fuel did not cover creating the account, twice: only its maker can do anything about it. */
-const outOfFuel = (inviter: string) =>
-    `The account was not created: the fuel this invitation carries for creating it did not cover the cost. Ask ${inviter ? `@${inviter}` : "whoever invited you"} for a new invitation.`;
-
 const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; publicKey: Uint8Array<ArrayBuffer> }, fail: (text: string) => void) => {
     const origin = hostOf("vault");
     let created = false;
@@ -384,7 +380,7 @@ const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; pu
             case "failed":
                 finished = true;
                 if (created) return void arrived(name, false);
-                fail(fuelShort ? outOfFuel(fromHost ? "" : record.inviter) : (FAILED[String(said.code)] ?? FAILED.failed));
+                fail(fuelShort ? outOfFuel(fromHost, record.inviter) : (FAILED[String(said.code)] ?? FAILED.failed));
                 return undefined;
             case "done":
                 finished = true;

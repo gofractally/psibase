@@ -6,7 +6,7 @@
 //! shown as the hash function gives it; a target and a rate as a number,
 //! most significant byte first.
 
-#[psibase::service(name = "mining+1")]
+#[psibase::service(name = "mining+1", query = "Query")]
 #[allow(non_snake_case)]
 mod service {
     use async_graphql::connection::{Connection, Edge};
@@ -134,6 +134,7 @@ mod service {
         closed: bool,
     }
 
+    #[derive(Default)]
     struct Query;
 
     #[Object]

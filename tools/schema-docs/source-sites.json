@@ -1,0 +1,307 @@
+[
+ {
+  "service": "tokens",
+  "what": "the emit site: every UI event of the service leaves here; the audience is the caller's argument",
+  "path": "packages/user/Tokens/service/src/chain.rs",
+  "line": 477,
+  "symbol": "fn emit(&mut self, audience: Audience, event: Event)",
+  "calls": "self\\.emit\\("
+ },
+ {
+  "service": "tokens",
+  "what": "the events (one variant each, with its fields)",
+  "path": "packages/user/Tokens/core/src/events.rs",
+  "line": 22,
+  "symbol": "pub enum Event {",
+  "max": 170
+ },
+ {
+  "service": "tokens",
+  "what": "the number of each event",
+  "path": "packages/user/Tokens/core/src/events.rs",
+  "line": 207,
+  "symbol": "pub fn index(&self) -> u8"
+ },
+ {
+  "service": "tokens",
+  "what": "the bytes of each event, as the packer writes them",
+  "path": "packages/user/Tokens/core/src/events.rs",
+  "line": 239,
+  "symbol": "pub fn data(&self) -> Vec<u8>",
+  "max": 120
+ },
+ {
+  "service": "tokens",
+  "what": "the record given to the node: readers, then the body",
+  "path": "packages/user/Tokens/core/src/events.rs",
+  "line": 534,
+  "symbol": "pub fn pack(audience: &Audience, event: &Event) -> Vec<u8>"
+ },
+ {
+  "service": "nft",
+  "what": "the emit site",
+  "path": "packages/user/Nft/service/src/events.rs",
+  "line": 186,
+  "symbol": "pub fn emit(event: &Event)"
+ },
+ {
+  "service": "nft",
+  "what": "the events",
+  "path": "packages/user/Nft/service/src/events.rs",
+  "line": 17,
+  "symbol": "pub enum Event {"
+ },
+ {
+  "service": "nft",
+  "what": "the number of each event",
+  "path": "packages/user/Nft/service/src/events.rs",
+  "line": 56,
+  "symbol": "pub fn index(&self) -> u8"
+ },
+ {
+  "service": "nft",
+  "what": "who may read each event",
+  "path": "packages/user/Nft/service/src/events.rs",
+  "line": 75,
+  "symbol": "pub fn audience(&self) -> Audience"
+ },
+ {
+  "service": "nft",
+  "what": "the bytes of each event, as the packer writes them",
+  "path": "packages/user/Nft/service/src/events.rs",
+  "line": 92,
+  "symbol": "pub fn data(&self) -> Vec<u8>",
+  "max": 80
+ },
+ {
+  "service": "symbol",
+  "what": "the emit site",
+  "path": "packages/user/Symbol/service/src/events.rs",
+  "line": 121,
+  "symbol": "pub fn emit(event: &Event)"
+ },
+ {
+  "service": "symbol",
+  "what": "the events",
+  "path": "packages/user/Symbol/service/src/events.rs",
+  "line": 18,
+  "symbol": "pub enum Event {"
+ },
+ {
+  "service": "symbol",
+  "what": "the number of each event",
+  "path": "packages/user/Symbol/service/src/events.rs",
+  "line": 40,
+  "symbol": "pub fn index(&self) -> u8"
+ },
+ {
+  "service": "symbol",
+  "what": "who may read each event",
+  "path": "packages/user/Symbol/service/src/events.rs",
+  "line": 59,
+  "symbol": "pub fn audience(&self) -> Audience"
+ },
+ {
+  "service": "symbol",
+  "what": "the bytes of each event, as the packer writes them",
+  "path": "packages/user/Symbol/service/src/events.rs",
+  "line": 63,
+  "symbol": "pub fn data(&self) -> Vec<u8>",
+  "max": 60
+ },
+ {
+  "service": "chat",
+  "what": "the emit site: the readers are the caller's argument",
+  "path": "packages/user/Chat/service/src/lib.rs",
+  "line": 377,
+  "symbol": "fn emit(event: &Event, to: &[AccountNumber])",
+  "calls": "\\bemit\\(&"
+ },
+ {
+  "service": "chat",
+  "what": "the number of each event",
+  "path": "packages/user/Chat/wire/src/lib.rs",
+  "line": 122,
+  "symbol": "pub mod index {"
+ },
+ {
+  "service": "chat",
+  "what": "the events",
+  "path": "packages/user/Chat/wire/src/lib.rs",
+  "line": 232,
+  "symbol": "pub enum Event {"
+ },
+ {
+  "service": "chat",
+  "what": "the bytes of each event, as the packer writes them",
+  "path": "packages/user/Chat/wire/src/lib.rs",
+  "line": 258,
+  "symbol": "pub fn data(&self) -> Vec<u8>"
+ },
+ {
+  "service": "chat",
+  "what": "the record given to the node",
+  "path": "packages/user/Chat/wire/src/lib.rs",
+  "line": 295,
+  "symbol": "pub fn pack(&self, to: &[Account]) -> Option<Vec<u8>>"
+ },
+ {
+  "service": "forum",
+  "what": "the emit site: every event an action of the rules reports",
+  "path": "packages/user/Forum/service/src/lib.rs",
+  "line": 111,
+  "symbol": "fn act<T>("
+ },
+ {
+  "service": "forum",
+  "what": "the events",
+  "path": "packages/user/Forum/core/src/events.rs",
+  "line": 46,
+  "symbol": "pub enum Event {"
+ },
+ {
+  "service": "forum",
+  "what": "the number of each event",
+  "path": "packages/user/Forum/core/src/events.rs",
+  "line": 54,
+  "symbol": "pub const CHANGED: u8 = 0;",
+  "max": 6,
+  "plain": true
+ },
+ {
+  "service": "forum",
+  "what": "the record given to the node, with who may read it",
+  "path": "packages/user/Forum/core/src/events.rs",
+  "line": 63,
+  "symbol": "pub fn pack(&self) -> Option<Vec<u8>>",
+  "max": 60
+ },
+ {
+  "service": "escrow",
+  "what": "the emit site",
+  "path": "packages/user/Escrow/service/src/chain.rs",
+  "line": 74,
+  "symbol": "fn stream(audience: &Audience, index: u8, data: &[u8])",
+  "calls": "\\bstream\\("
+ },
+ {
+  "service": "escrow",
+  "what": "where an event of the rules is given its audience and its bytes",
+  "path": "packages/user/Escrow/service/src/chain.rs",
+  "line": 144,
+  "symbol": "fn emit(&mut self, event: Event)",
+  "max": 60
+ },
+ {
+  "service": "escrow",
+  "what": "the events",
+  "path": "packages/user/Escrow/core/src/lib.rs",
+  "line": 221,
+  "symbol": "pub enum Event {",
+  "max": 60
+ },
+ {
+  "service": "ipfs",
+  "what": "an emit site: this account's files changed",
+  "path": "packages/user/Ipfs/service/src/store.rs",
+  "line": 131,
+  "symbol": "crate::UI_FILES_CHANGED,",
+  "before": 3,
+  "max": 12,
+  "plain": true
+ },
+ {
+  "service": "ipfs",
+  "what": "an emit site: this account's site changed",
+  "path": "packages/user/Ipfs/service/src/store.rs",
+  "line": 171,
+  "symbol": "crate::UI_SITE_CHANGED,",
+  "before": 5,
+  "max": 14,
+  "plain": true
+ },
+ {
+  "service": "ipfs",
+  "what": "the number and the data of the first event, as its comment says",
+  "path": "packages/user/Ipfs/service/src/lib.rs",
+  "line": 80,
+  "symbol": "pub const UI_FILES_CHANGED: u8 = 0;",
+  "before": 2,
+  "max": 3,
+  "plain": true
+ },
+ {
+  "service": "ipfs",
+  "what": "the number and the data of the second event, as its comment says",
+  "path": "packages/user/Ipfs/service/src/lib.rs",
+  "line": 85,
+  "symbol": "pub const UI_SITE_CHANGED: u8 = 1;",
+  "before": 3,
+  "max": 4,
+  "plain": true
+ },
+ {
+  "service": "vserver",
+  "what": "an emit site: what an account was billed",
+  "path": "packages/system/VirtualServer/service/src/events.rs",
+  "line": 61,
+  "symbol": "pub fn billed(closed: &Closed)",
+  "max": 16
+ },
+ {
+  "service": "vserver",
+  "what": "the record of that event",
+  "path": "packages/system/VirtualServer/service/src/events.rs",
+  "line": 27,
+  "symbol": "fn record(closed: &Closed) -> Billed"
+ },
+ {
+  "service": "vserver",
+  "what": "an emit site: the summary",
+  "path": "packages/system/VirtualServer/service/src/events.rs",
+  "line": 130,
+  "symbol": "pub fn summary(summary: &psibase::services::virtual_server::Summary)"
+ },
+ {
+  "service": "setcode",
+  "what": "the emit site (C++): to everybody",
+  "path": "packages/system/SetCode/src/SetCode.cpp",
+  "line": 113,
+  "symbol": "void codeChanged(const CodeRow& row)"
+ },
+ {
+  "service": "setcode",
+  "what": "the event's record and its bit (C++)",
+  "path": "packages/system/SetCode/include/services/system/SetCode.hpp",
+  "line": 66,
+  "symbol": "struct CodeChanged"
+ },
+ {
+  "service": "setcode",
+  "what": "the same emit site in the Rust implementation",
+  "path": "packages/system/SetCode/service-rs/src/lib.rs",
+  "line": 321,
+  "symbol": "fn code_changed(row: &CodeRow)"
+ },
+ {
+  "service": "setcode",
+  "what": "the event's record in the Rust implementation",
+  "path": "packages/system/SetCode/service-rs/src/lib.rs",
+  "line": 104,
+  "symbol": "pub struct CodeChanged {"
+ },
+ {
+  "service": "sites",
+  "what": "the emit site: to everybody",
+  "path": "packages/user/Sites/src/Sites.cpp",
+  "line": 404,
+  "symbol": "void fileChanged(AccountNumber site, std::string path, const Checksum256& contentHash)"
+ },
+ {
+  "service": "sites",
+  "what": "the event's record and its bit",
+  "path": "packages/user/Sites/include/services/user/Sites.hpp",
+  "line": 43,
+  "symbol": "struct SiteFileChanged"
+ }
+]

@@ -12,7 +12,7 @@ pub fn came_through_another_app(request: &psibase::HttpRequest) -> bool {
         .any(|header| header.matches(VIA_HEADER))
 }
 
-#[psibase::service(name = "exchange+1")]
+#[psibase::service(name = "exchange+1", query = "crate::gql::Query")]
 #[allow(non_snake_case)]
 pub mod service {
     use psibase::*;

@@ -140,6 +140,56 @@ pub fn graphql_sdl<Query: async_graphql::ObjectType + Default + 'static>() -> St
     async_graphql::Schema::new(Query::default(), EmptyMutation, EmptySubscription).sdl()
 }
 
+/// The schema of the queries with the `psio::graphql_object` root
+/// `Query`, as text (SDL): the schema [serve_pql] publishes packed at
+/// `/pql-schema`, which a client's compiled queries are checked against.
+pub fn pql_sdl<Query: psio::graphql::Object>() -> String {
+    match psio::graphql::schema_of::<Query>() {
+        Ok(schema) => psio::graphql::to_sdl(&schema),
+        Err(error) => panic!("the schema cannot be written: {error}"),
+    }
+}
+
+/// A service's declared query root
+/// (`#[psibase::service(query = "Query")]`), of either kind. Its schema
+/// text is `DeclaredRoot::<Query>::new().sdl()` with [PqlRootSdl] and
+/// [GraphqlRootSdl] in scope: the first where the root is a
+/// `psio::graphql_object` (also where it is both, as the root of a
+/// service with both doors is: the packed door's schema is the one its
+/// client plugin is built against), the second where it is only an
+/// `async_graphql::Object` with a `Default`.
+pub struct DeclaredRoot<Query>(std::marker::PhantomData<Query>);
+
+impl<Query> DeclaredRoot<Query> {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        DeclaredRoot(std::marker::PhantomData)
+    }
+}
+
+/// See [DeclaredRoot].
+pub trait PqlRootSdl {
+    fn sdl(&self) -> String;
+}
+
+impl<Query: psio::graphql::Object> PqlRootSdl for DeclaredRoot<Query> {
+    fn sdl(&self) -> String {
+        pql_sdl::<Query>()
+    }
+}
+
+/// See [DeclaredRoot]. (Implemented for the reference, so that a call
+/// on `&DeclaredRoot` finds [PqlRootSdl] first.)
+pub trait GraphqlRootSdl {
+    fn sdl(&self) -> String;
+}
+
+impl<Query: async_graphql::ObjectType + Default + 'static> GraphqlRootSdl for &DeclaredRoot<Query> {
+    fn sdl(&self) -> String {
+        graphql_sdl::<Query>()
+    }
+}
+
 /// Handle `/graphql` request
 ///
 /// This handles graphql requests, including fetching the schema.

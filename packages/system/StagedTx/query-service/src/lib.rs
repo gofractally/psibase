@@ -1,4 +1,4 @@
-#[psibase::service(name = "staged-tx+1")]
+#[psibase::service(name = "staged-tx+1", query = "Query")]
 #[allow(non_snake_case)]
 mod service {
     use async_graphql::{connection::Connection, *};
@@ -24,6 +24,7 @@ mod service {
         }
     }
 
+    #[derive(Default)]
     struct Query;
 
     #[async_graphql::Object]

@@ -42,7 +42,7 @@
 //! WHAT A READER LEARNS, plainly: any signed-in account can ask, of any
 //! account and any app it names, whether that account has a key there.
 
-#[psibase::service(name = "key-roots+1")]
+#[psibase::service(name = "key-roots+1", query = "Query")]
 #[allow(non_snake_case)]
 mod service {
     use key_roots::tables::{AccountTable, AppKeyTable, HistoryTable, RootsTable};

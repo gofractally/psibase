@@ -673,13 +673,14 @@ pub fn own_claim() -> Result<String, String> {
     }
 }
 
-#[psibase::service(name = "relay+1")]
+#[psibase::service(name = "relay+1", query = "Query")]
 #[allow(non_snake_case)]
 mod service {
     use super::*;
     use async_graphql::*;
     use psibase::*;
 
+    #[derive(Default)]
     struct Query;
 
     fn chain_of(hex: &str) -> async_graphql::Result<ChainId> {

@@ -1,10 +1,11 @@
-#[psibase::service(name = "auth-rcovr+1")]
+#[psibase::service(name = "auth-rcovr+1", query = "Query")]
 #[allow(non_snake_case)]
 mod service {
     use async_graphql::{connection::Connection, *};
     use auth_recover::service::{AuthRow, AuthTable};
     use psibase::{services::auth_sig::SubjectPublicKeyInfo, *};
 
+    #[derive(Default)]
     struct Query;
 
     #[Object]

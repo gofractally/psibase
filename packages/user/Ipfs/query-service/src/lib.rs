@@ -657,7 +657,7 @@ pub mod read {
     }
 }
 
-#[psibase::service(name = "ipfs+1")]
+#[psibase::service(name = "ipfs+1", query = "Query")]
 #[allow(non_snake_case)]
 mod service {
     use super::read;
@@ -801,6 +801,7 @@ mod service {
         })
     }
 
+    #[derive(Default)]
     struct Query;
 
     #[Object]

@@ -1,10 +1,11 @@
-#[psibase::service(name = "diff-adj+1")]
+#[psibase::service(name = "diff-adj+1", query = "Query")]
 #[allow(non_snake_case)]
 mod service {
     use async_graphql::*;
     use diff_adjust::tables::{RateLimit, RateLimitTable};
     use psibase::*;
 
+    #[derive(Default)]
     struct Query;
 
     #[Object]

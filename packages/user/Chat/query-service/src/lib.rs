@@ -42,7 +42,7 @@
 //!
 //! Every query is a key lookup or one bounded page of a range.
 
-#[psibase::service(name = "chat+1")]
+#[psibase::service(name = "chat+1", query = "Query")]
 #[allow(non_snake_case)]
 mod service {
     use chat::tables::{

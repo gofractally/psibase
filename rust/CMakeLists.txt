@@ -73,6 +73,15 @@ add_test(
 )
 set_tests_properties(client-state-audit client-state-audit-unit PROPERTIES TIMEOUT 300)
 
+# The tests of tools/schema-docs (the documents of every service's existing
+# interface, from its declared schemas: tools/schema-docs/README.md), on a
+# made-up package: no build is needed.
+add_test(
+    NAME schema-docs-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/schema-docs/test/test_schema_docs.py
+)
+set_tests_properties(schema-docs-unit PROPERTIES TIMEOUT 300)
+
 # The chosen tester (PSIBASE_TESTER, the top CMakeLists.txt) and what it needs
 # to find the build's packages.
 set_tests_properties(rs-test-psibase-macros rs-subjective-test rs-test-contract rs-test-contract-2

@@ -13,13 +13,14 @@
 //! folder `site` of this account's files in Files (`serve_site`), as any
 //! app's that keeps its site there. Nothing of www is in `sites`.
 
-#[psibase::service(name = "www")]
+#[psibase::service(name = "www", query = "Query")]
 #[allow(non_snake_case)]
 pub mod service {
     use async_graphql::*;
     use psibase::services::sites::Wrapper as Sites;
     use psibase::*;
 
+    #[derive(Default)]
     struct Query;
 
     #[Object]

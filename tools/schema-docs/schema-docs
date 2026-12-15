@@ -1,0 +1,1037 @@
+#!/usr/bin/env python3
+"""One Markdown document of the EXISTING interface of every service of a build, from its declared schemas.
+
+    schema-docs <build-dir> --out <dir> [--extract-queries [--boot PACKAGE ...]] [--psio-js <dir>]
+                [--queries <dir>] [--source <tree>] [--node PROGRAM] [--brotli PROGRAM] [--wasm-tools PROGRAM]
+                [--only ACCOUNT ...]
+
+TYPES come from BUILT ARTEFACTS ONLY: the packages of the build (<build-dir>/share/psibase/packages/*.psi:
+meta.json, service/<account>.json and .wasm, the client plugin's wasm) and what the build wrote beside
+them. Where the declared schema is silent (which implementations exist and which is shipped, an action's
+comment, HTTP routes, hand-packed UI events) the document says what the SOURCE TREE says, quoted and
+labelled with path:line (--source, default this tool's own tree); nothing is described by hand or
+invented. Writes <dir>/<account>.md for every service and <dir>/INDEX.md.
+
+What each section is made from, the optional inputs and their file names are in README.md beside this
+file. Python 3, standard library only (run it with -I); the client plugin's schema is read by Node 22
+(plugin-schema.mjs), a compressed site file by the `brotli` program, a legacy plugin's WIT by `wasm-tools`:
+a section whose reader is missing says so and is listed at the end of INDEX.md.
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def load_audit():
+    """tools/client-state-audit, as a module: its schema walk, its checks and its package reader."""
+    loader = importlib.machinery.SourceFileLoader("client_state_audit", os.path.join(HERE, "..", "client-state-audit"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("client_state_audit", loader))
+    was, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    loader.exec_module(module)
+    sys.dont_write_bytecode = was
+    return module
+
+
+audit = load_audit()
+
+
+def load_source():
+    loader = importlib.machinery.SourceFileLoader("schema_docs_source_tree", os.path.join(HERE, "source_tree.py"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("schema_docs_source_tree", loader))
+    was, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    loader.exec_module(module)
+    sys.dont_write_bytecode = was
+    return module
+
+
+source_tree = load_source()
+SITES = os.path.join(HERE, "source-sites.json")
+
+NOT_DECLARED = "not declared"
+
+# The refactor order of gofractally/psibase#2546, by service account; the rest follow alphabetically.
+ORDER = ["tokens", "accounts", "auth-sig", "auth-delg", "vserver", "invite", "packages"]
+# Who owns a package, where known (by package name); anything else is OWNER_ELSE, and a node-local Rust
+# service OWNER_LOCAL_RUST.
+OWNERS = {name: "social-42" for name in ("Home", "Chat", "Mailbox", "Hosts", "XFiles", "Teams", "Vault", "Profiles", "AppStore")}
+OWNER_ELSE, OWNER_LOCAL_RUST = "psibase-ea", "rust-d9"
+# Network packages the tester chain is not booted with by default, each with why.
+NOT_BOOTED = {}
+
+
+# ----------------------------------------------------------------------------------------------------
+# The Schema IR, as a service schema file and a plugin's schema both hold it
+
+
+def normal(node):
+    """A type node in the one spelling `{"value": {Kind: body}}`. (The JavaScript library that decodes a
+    plugin's packed schema writes `{"value": {"type": Kind, "value": body}}`.)"""
+    if isinstance(node, list):
+        return [normal(n) for n in node]
+    if not isinstance(node, dict):
+        return node
+    value = node.get("value")
+    if isinstance(value, dict) and set(value) == {"type", "value"} and isinstance(value["type"], str):
+        return {**{k: normal(v) for k, v in node.items() if k != "value"}, "value": {value["type"]: normal(value["value"])}}
+    return {k: normal(v) for k, v in node.items()}
+
+
+class Types:
+    """The named types of one schema. A reference (`Type`) names an entry of this schema and no other."""
+
+    def __init__(self, entries):
+        self.by_name = {}
+        for entry in entries:
+            # (The first definition of a name is the schema's; a schema does not define a name twice.)
+            self.by_name.setdefault(entry["name"], entry["type"])
+        self.sizes = audit.Types({"types": {"types": entries}})
+
+    @staticmethod
+    def kind(node):
+        (kind, body), = node["value"].items()
+        return kind, body
+
+    def text(self, node, depth=0):
+        """The type as it is declared, in one line. A named type is written by its name; one the schema
+        left unnamed (`@N`) is written out."""
+        kind, body = self.kind(node)
+        if depth > 12:
+            return "..."
+        if kind == "Type":
+            name = body["type"]
+            if name in self.by_name and name.startswith("@"):
+                return self.text(self.by_name[name], depth + 1)
+            return "`%s`" % name if name in self.by_name else "`%s` (a name this schema does not define)" % name
+        if kind == "Int":
+            return ("i" if body["isSigned"] else "u") + str(body["bits"])
+        if kind == "Float":
+            return "f%d" % (32 if int(body.get("exp", 11)) <= 8 else 64)
+        if kind == "Custom":
+            cid = body["id"]
+            if cid == "bool":
+                return "bool"
+            if cid in ("utf8", "string"):
+                return "text"
+            if cid == "hex":
+                return "bytes (%s)" % self.text(body["type"], depth + 1)
+            return "%s (%s)" % (cid, self.text(body["type"], depth + 1))
+        if kind == "List":
+            return "list of %s" % self.text(body["type"], depth + 1)
+        if kind == "BoundedList":
+            return "list of at most %s %s" % (body.get("maxCount", "?"), self.text(body["type"], depth + 1))
+        if kind == "Array":
+            return "array of %s %s" % (body["len"], self.text(body["type"], depth + 1))
+        if kind == "Option":
+            return "optional %s" % self.text(body["type"], depth + 1)
+        if kind in ("Object", "Struct"):
+            inner = ", ".join("%s: %s" % (m["name"], self.text(m["type"], depth + 1)) for m in body["members"])
+            return "{ %s }" % inner if inner else "{ }"
+        if kind == "Tuple":
+            return "( %s )" % ", ".join(self.text(m, depth + 1) for m in body["members"])
+        if kind == "Variant":
+            return "one of: %s" % " | ".join("%s %s" % (m["name"], self.text(m["type"], depth + 1)) for m in body["members"])
+        if kind == "Enum":
+            return "enum over %s { %s }" % (self.text(body["type"], depth + 1), ", ".join("%s = %s" % (m["name"], m.get("value")) for m in body["members"]))
+        if kind == "Nested":
+            return "packed bytes of %s" % self.text(body["type"], depth + 1)
+        return kind
+
+    def packed(self, node):
+        """Whether the packed value is of fixed size, and its largest size, as far as the declared type
+        tells: an upper estimate (tools/client-state-audit, `Types.packed`), not a layout."""
+        try:
+            fixed, rest = self.sizes.packed(node)
+        except (KeyError, TypeError, ValueError):
+            return NOT_DECLARED
+        if rest == 0:
+            return "fixed, %d bytes" % fixed
+        if rest is None:
+            return "variable, no bound declared"
+        return "variable, at most %d bytes" % (fixed + rest)
+
+    def members(self, node, depth=0):
+        """The members of a record (through names): [(name, type node)]; None for anything else."""
+        kind, body = self.kind(node)
+        if depth > 12:
+            return None
+        if kind == "Type":
+            return self.members(self.by_name[body["type"]], depth + 1) if body["type"] in self.by_name else None
+        if kind in ("Object", "Struct"):
+            return [(m["name"], m["type"]) for m in body["members"]]
+        return None
+
+    def named_in(self, node, found, depth=0):
+        """Every named (not `@N`) type reachable from node, in the order met: for the Types section."""
+        if isinstance(node, list):
+            for n in node:
+                self.named_in(n, found, depth)
+            return
+        if not isinstance(node, dict) or depth > 40:
+            return
+        value = node.get("value")
+        if isinstance(value, dict) and len(value) == 1:
+            (kind, body), = value.items()
+            if kind == "Type":
+                name = body.get("type")
+                if name in self.by_name:
+                    if not name.startswith("@"):
+                        if name in found:
+                            return
+                        found.append(name)
+                    self.named_in(self.by_name[name], found, depth + 1)
+                return
+        for v in node.values():
+            self.named_in(v, found, depth + 1)
+
+
+def cell(text):
+    return str(text).replace("|", "\\|").replace("\n", " ")
+
+
+def members_table(types, members):
+    lines = ["| name | type | packed size |", "|---|---|---|"]
+    for name, node in members:
+        lines.append("| `%s` | %s | %s |" % (name, cell(types.text(node)), types.packed(node)))
+    return lines
+
+
+def types_section(types, named, title):
+    lines = []
+    if not named:
+        return lines
+    lines += ["", title, "", "Each named type the sections above refer to, as the schema defines it."]
+    for name in named:
+        node = types.by_name[name]
+        lines += ["", "#### `%s`" % name, "", "%s. Packed: %s." % (cell(types.text(node)), types.packed(node))]
+        members = types.members(node)
+        if members:
+            lines += [""] + members_table(types, members)
+    return lines
+
+
+# ----------------------------------------------------------------------------------------------------
+# What a build holds
+
+
+class ServiceFile:
+    """service/<path>.json of a package."""
+
+    def __init__(self, package, file, document, wasm_size):
+        self.package = package
+        self.file = file
+        self.document = document
+        self.schema = document.get("schema")
+        self.account = self.schema["service"] if self.schema else None
+        self.wasm_size = wasm_size
+        self.types = Types(normal(self.schema["types"]["types"])) if self.schema else None
+
+    def events(self, kind):
+        out = {}
+        for name, e in (self.schema.get(kind) or {}).items():
+            out[name] = normal(e["type"] if isinstance(e, dict) and "type" in e and "value" not in e else e)
+        return out
+
+
+class Package:
+    def __init__(self, path):
+        self.file = os.path.basename(path)
+        with zipfile.ZipFile(path) as z:
+            self.names = z.namelist()
+            try:
+                self.meta = json.loads(z.read("meta.json"))
+            except (KeyError, ValueError):
+                self.meta = {}
+            self.name = self.meta.get("name") or self.file[:-4]
+            self.services = []
+            for name in sorted(self.names):
+                if name.startswith("service/") and name.endswith(".json"):
+                    wasm = name[:-5] + ".wasm"
+                    self.services.append(ServiceFile(self, name, json.loads(z.read(name)), z.getinfo(wasm).file_size if wasm in self.names else None))
+        self.path = path
+
+    def read(self, name):
+        with zipfile.ZipFile(self.path) as z:
+            return z.read(name)
+
+
+class Build:
+    def __init__(self, directory, packages_dir=None):
+        self.dir = directory
+        self.packages_dir = packages_dir or os.path.join(directory, "share", "psibase", "packages")
+        self.packages = [Package(os.path.join(self.packages_dir, f)) for f in sorted(os.listdir(self.packages_dir)) if f.endswith(".psi")]
+        self.rust = self.rust_built()
+
+    def rust_built(self):
+        """The service accounts a Rust build wrote a schema for (<target>/wasm32-wasip1/release/<crate>.schema.json)."""
+        found = set()
+        for top, dirs, files in os.walk(self.dir):
+            dirs[:] = [d for d in dirs if d not in ("deps", "incremental", "node_modules", ".fingerprint", "share")]
+            if top.endswith(os.path.join("wasm32-wasip1", "release")):
+                for f in files:
+                    if f.endswith(".schema.json"):
+                        try:
+                            with open(os.path.join(top, f), encoding="utf-8") as fh:
+                                found.add(json.load(fh).get("service"))
+                        except (OSError, ValueError):
+                            pass
+                dirs[:] = []
+        return found
+
+    def services(self):
+        """Every service file that has a schema and an account of its own (not a sub-account `a+1`)."""
+        return [s for p in self.packages for s in p.services if s.schema and "+" not in s.account]
+
+    def subs(self, account):
+        return [s for p in self.packages for s in p.services if s.schema and s.account.startswith(account + "+")]
+
+
+class Readers:
+    """The programs that read what Python's standard library cannot, each None when it is not there."""
+
+    def __init__(self, options):
+        self.node = options.get("--node") or shutil.which("node")
+        self.brotli = options.get("--brotli") or shutil.which("brotli")
+        self.wasm_tools = options.get("--wasm-tools") or shutil.which("wasm-tools")
+        self.psio_js = options.get("--psio-js")
+        self.queries = options.get("--queries")
+        # The source tree, for what no schema carries (None: the documents say "not declared" there).
+        self.tree = source_tree.Tree(options["--source"]) if options.get("--source") else None
+        self.sites = source_tree.read_sites(SITES) if self.tree else []
+        self.query_status = {}
+        self.query_source = {}
+        if self.queries and os.path.exists(os.path.join(self.queries, "status.json")):
+            with open(os.path.join(self.queries, "status.json"), encoding="utf-8") as f:
+                said = json.load(f)
+            self.query_status = {a: w + ", under the tester" for a, w in (said.get("status") or {}).items() if w != "extracted"}
+            self.query_source = said.get("source") or {}
+
+
+def unpacked(package, name, readers):
+    """(bytes, why not) of a package's file, unpacking `.br`."""
+    data = package.read(name)
+    if not name.endswith(".br"):
+        return data, ""
+    return audit.unbrotli(data, readers.brotli)
+
+
+def plugin_schema(wasm, readers):
+    """(the plugin's schema as JSON, why not)."""
+    index = os.path.join(readers.psio_js or "", "index.js")
+    if not readers.psio_js or not os.path.exists(index):
+        return None, "the built JavaScript PSIO library was not given (--psio-js: see README.md)"
+    if not readers.node:
+        return None, "no `node` program to call the plugin's `schema` export with"
+    with tempfile.NamedTemporaryFile(suffix=".wasm") as f:
+        f.write(wasm)
+        f.flush()
+        try:
+            done = subprocess.run([readers.node, os.path.join(HERE, "plugin-schema.mjs"), index, f.name], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return None, "the plugin's `schema` export could not be called: %s" % e
+    if done.returncode != 0:
+        return None, "the plugin's `schema` export gave no schema: %s" % done.stderr.decode(errors="replace").strip().splitlines()[-1:]
+    try:
+        return normal(json.loads(done.stdout)), ""
+    except ValueError:
+        return None, "what the plugin's `schema` export gave is not a schema"
+
+
+def legacy_wit(wasm, readers):
+    """(the WIT text of a legacy plugin's own exports, why not)."""
+    if not readers.wasm_tools:
+        return None, "no `wasm-tools` program to print the component's WIT with"
+    with tempfile.NamedTemporaryFile(suffix=".wasm") as f:
+        f.write(wasm)
+        f.flush()
+        try:
+            done = subprocess.run([readers.wasm_tools, "component", "wit", f.name], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return None, "`wasm-tools component wit` could not be run: %s" % e
+    if done.returncode != 0:
+        return None, "`wasm-tools component wit` failed on it"
+    return exported_wit(done.stdout.decode(errors="replace")), ""
+
+
+def exported_wit(text):
+    """Of a component's WIT, the world's `export` lines and the packages those exports name, whole."""
+    exports = re.findall(r"^\s*export ([\w:.\-]+)/", text, flags=re.M)
+    blocks = re.split(r"(?m)^(?=package )", text)
+    world = [b for b in blocks if b.startswith("package root:component")]
+    lines = [l for b in world for l in b.splitlines() if l.strip().startswith("export ")]
+    kept = [b.rstrip() for b in blocks if any(b.startswith("package %s " % e) or b.startswith("package %s@" % e) or b.startswith("package %s;" % e) for e in set(exports))]
+    return "\n".join(["// the component exports:"] + lines + [""] + kept).strip()
+
+
+# ----------------------------------------------------------------------------------------------------
+# One service's document
+
+
+class Result:
+    """A service's document, with what the index says of it."""
+
+    def __init__(self, service):
+        self.service = service
+        self.lines = []
+        self.missing = []       # (section, why) for the end of INDEX.md
+        self.facts = {}
+
+
+PLUGIN_NEW = re.compile(r"^(?:site|data)/([^/]+)/client/client-plugin\.wasm(\.br)?$")
+PLUGIN_OLD = re.compile(r"^(?:site|data)/([^/]+)/plugin\.wasm(\.br)?$")
+
+
+def plugins_of(build, account):
+    new = [(p, n) for p in build.packages for n in p.names if (PLUGIN_NEW.match(n) or [None, None])[1] == account]
+    old = [(p, n) for p in build.packages for n in p.names if (PLUGIN_OLD.match(n) or [None, None])[1] == account]
+    return new, old
+
+
+def declared_file(account, what):
+    """The name, in a package, of a file the build writes beside a service's schema: `service/<account>.<what>`,
+    a sub-account `a+1` as `service/a/1.<what>`."""
+    return "service/%s.%s" % (account.replace("+", "/"), what)
+
+
+def root_fields(sdl):
+    """How many fields the root query type of a schema written as SDL has: the type `schema { query: X }`
+    names, or `Query`. "extracted" when the text names no such type."""
+    named = re.search(r"schema\s*\{[^}]*\bquery\s*:\s*(\w+)", sdl)
+    root = re.search(r"(?m)^type %s\b[^{]*\{(.*?)^\}" % re.escape(named.group(1) if named else "Query"), sdl, flags=re.S)
+    if not root:
+        return "extracted"
+    return len(re.findall(r"(?m)^\s+\w+\s*(?:\(|:)", root.group(1)))
+
+
+def signature(types, name, params, result):
+    members = types.members(params) or []
+    return "`%s(%s)`%s" % (name, ", ".join(m for m, _ in members), " returns %s" % cell(types.text(result)) if result else "")
+
+
+def names_of(build, account):
+    """The account, and every name a package exports that account under (the name its source may use)."""
+    names = [account]
+    for package in build.packages:
+        for export in package.meta.get("exports") or []:
+            if export.get("service") == account and export.get("name") not in names:
+                names.append(export["name"])
+    return names
+
+
+def fenced(tree, path, line, language, limit=40, before=0, plain=False):
+    lines, cut = tree.excerpt(path, line, limit, before, plain)
+    return ["```%s" % language] + lines + (["// ... (the block goes on in the source)"] if cut else []) + ["```"]
+
+
+def language_of(path):
+    return "rust" if path.endswith(".rs") else "cpp"
+
+
+def findings(service, subs):
+    """The typed-API findings the declared schema shows: [(kind of finding, where)]. By the member's
+    declared type and, where said, its NAME; whether the service parses a text is not declared."""
+    found = []
+    for s in [service] + subs:
+        walk = audit.Service(s.file, s.schema)
+        for kind, item, node in walk.declared():
+            out = []
+            walk.types.leaves(node, "", out)
+            for member, declared, is_text in out:
+                says = audit.name_says(member)
+                where = "%s `%s`, `%s` (%s)" % (kind, item, member or "-", declared)
+                if is_text and "amount" in says:
+                    found.append(("an amount or number declared as text (by its name)", where))
+                elif is_text and "bytes" in says:
+                    found.append(("bytes or hex declared as text (by its name)", where))
+                elif is_text and "json" in says:
+                    found.append(("a serialized record declared as text (by its name)", where))
+                elif is_text:
+                    found.append(("text (whether the service parses it is not declared)", where))
+                elif declared in ("u8[]", "bytes") and not kind == "row" and declared == "u8[]":
+                    found.append(("untyped bytes (a list of u8 with no type named for its content)", where))
+            members = walk.types.members(node)
+            amounts = [n for n, t in members if walk.types.number(t) == "u64" and "amount" in audit.name_says(n)]
+            tokens = [n for n, t in members if walk.types.number(t) == "u32" and "token" in audit.name_says(n)]
+            if amounts and tokens:
+                found.append(("an amount beside a bare token id, as separate members", "%s `%s`: `%s` beside `%s`" % (kind, item, amounts[0], tokens[0])))
+    return found
+
+
+def document(build, service, readers, dependents, plugin_rows):
+    r = Result(service)
+    out = r.lines
+    package, types, schema, account = service.package, service.types, service.schema, service.account
+    subs = build.subs(account)
+    meta = package.meta
+    language = "Rust (the build wrote its `<crate>.schema.json`)" if account in build.rust else "%s (no Rust build output names this service; the package does not say what it is written in)" % NOT_DECLARED
+    r.facts["language"] = "Rust" if account in build.rust else NOT_DECLARED
+    tree = readers.tree
+    impls, shipped = [], None
+    r.facts["gaps"] = []
+    r.facts["disagree"] = []
+    r.facts["dual"] = False
+    if tree:
+        everything = tree.implementations(account, names_of(build, account))
+        impls = [i for i in everything if not i.interface]
+        shipped = next((i for i in impls if i.shipped), None)
+        if not shipped and len(impls) == 1:
+            shipped = impls[0]
+        if impls:
+            said = []
+            for i in everything:
+                state = "interface only" if i.interface else "shipped" if i.shipped else "not shipped" if i.shipped is False else "the build files do not say whether it is shipped"
+                said.append("%s (`%s:%d`%s; %s: %s)" % (i.language, i.path, i.line, "" if i.name == account else ", as `%s`" % i.name, state, i.why))
+            language = "<br>".join(said) + "<br>(from source and the build files)"
+            langs = sorted({i.language for i in impls})
+            r.facts["language"] = " and ".join(langs)
+            r.facts["dual"] = len(langs) > 1
+        else:
+            language = "no implementation found in the source tree by its account or export name (`%s`)" % "`, `".join(names_of(build, account))
+            r.facts["language"] = "not found in source"
+    r.facts["scope"] = meta.get("scope", NOT_DECLARED)
+
+    out += ["# `%s`" % account, "", "The existing interface of the service at the account `%s`, generated from the declared schema in the built package `%s` (`%s` in `%s`). Nothing here is written by hand; where the artefacts do not say something, this says \"%s\"." % (account, package.name, service.file, package.file, NOT_DECLARED), ""]
+
+    # 1 ------------------------------------------------------------------------------------------
+    out += ["## 1. Header", "", "| | |", "|---|---|",
+            "| package | `%s` |" % package.name,
+            "| service account | `%s` |" % account,
+            "| other services of the package | %s |" % (", ".join("`%s`" % s.account for s in package.services if s.schema and s.account != account) or "none"),
+            "| language | %s |" % language,
+            "| version | %s |" % (meta.get("version") or NOT_DECLARED),
+            "| scope | %s |" % meta.get("scope", NOT_DECLARED),
+            "| description (package meta) | %s |" % cell(meta.get("description") or NOT_DECLARED),
+            "| flags (service file) | %s |" % (", ".join("`%s`" % f for f in service.document.get("flags") or []) or "none"),
+            "| HTTP server registered (service file) | %s |" % ("`%s`" % service.document["server"] if service.document.get("server") else "none"),
+            "| service wasm | %s |" % ("%d bytes" % service.wasm_size if service.wasm_size is not None else NOT_DECLARED),
+            "| the package depends on | %s |" % (", ".join("`%s`" % d["name"] for d in meta.get("depends") or []) or "nothing"),
+            "| packages that depend on it | %s |" % (", ".join("`%s`" % d for d in dependents.get(package.name, [])) or "none"),
+            ""]
+
+    # 2 ------------------------------------------------------------------------------------------
+    actions = schema.get("actions") or {}
+    named = []
+    out += ["## 2. Actions", ""]
+    r.facts["actions"] = len(actions)
+    documented = tree.actions(shipped) if tree and shipped else {}
+    if not actions:
+        out += ["The schema declares no action.", ""]
+    elif tree and shipped:
+        out += ["Doc comments: the schema carries none. Each action's comment below is quoted from the source of the %s implementation, matched by the action's name." % shipped.language, ""]
+    else:
+        out += ["Doc comments: %s (the schema carries none for an action)." % NOT_DECLARED, ""]
+    for name in sorted(actions):
+        fn = actions[name]
+        params, result = normal(fn["params"]), normal(fn.get("result")) if fn.get("result") else None
+        out += ["### %s" % signature(types, name, params, result), ""]
+        members = types.members(params)
+        if members:
+            out += members_table(types, members) + [""]
+        elif members is not None:
+            out += ["No arguments.", ""]
+        else:
+            out += ["Arguments: %s. Packed: %s." % (cell(types.text(params)), types.packed(params)), ""]
+        out += ["Returns: %s%s" % ((cell(types.text(result)) + ". Packed: " + types.packed(result) + ".") if result else "nothing.", ""), ""]
+        if tree and shipped:
+            where = documented.get(name)
+            if where and where[2]:
+                out += ["> " + (line if line else "") for line in where[2]] + ["", "(from source: `%s:%d`)" % (where[0], where[1]), ""]
+                if "comments" not in r.facts["gaps"]:
+                    r.facts["gaps"].append("comments")
+            elif where:
+                out += ["No comment in source (`%s`%s)." % (where[0], ":%d" % where[1] if where[1] else ""), ""]
+            else:
+                out += ["No comment in source: no action of this name was found in `%s`." % shipped.dir, ""]
+        types.named_in(params, named)
+        if result:
+            types.named_in(result, named)
+
+    # 3 ------------------------------------------------------------------------------------------
+    out += ["## 3. Queries", ""]
+    query_file = None
+    for directory in [readers.queries] if readers.queries else []:
+        for ext in (".graphql", ".json"):
+            path = os.path.join(directory, account + ext)
+            if os.path.exists(path):
+                query_file = path
+    # What the build writes into the package for a service that declares its query root
+    # (`service/<account>.query.graphql`, a sub-account `a+1` as `service/a/1.query.graphql`) is preferred
+    # to anything asked of the running service.
+    in_package = [(s.package, declared_file(s.account, "query.graphql")) for s in [service] + subs]
+    in_package = [(p, n) for p, n in in_package if n in p.names]
+    r.facts["queries"] = None
+    if in_package:
+        for holder, name in in_package:
+            text = holder.read(name).decode(errors="replace")
+            out += ["The published query schema. Source: `%s` in `%s`, written by the build from the service's declared query root." % (name, holder.file), "", "```graphql", text.rstrip(), "```", ""]
+            r.facts["queries"] = root_fields(text)
+    elif query_file:
+        with open(query_file, encoding="utf-8") as f:
+            text = f.read()
+        out += ["The published query schema. Source: the built service's answer to %s under the tester, with no node (`%s`); the package carries no `query.graphql` for this account." % (readers.query_source.get(account, "its schema request"), query_file), "", "```graphql", text.rstrip(), "```", ""]
+        r.facts["queries"] = root_fields(text)
+    else:
+        why = readers.query_status.get(account) or ("a node-local service is in no chain the tester boots" if meta.get("scope") == "local" else "no extraction was run (`--extract-queries`)")
+        if "`GET /pql-schema` 404; `GET /graphql` 404" in (why or ""):
+            # Asked, and answered: the service publishes no query schema at either address.
+            out += ["No query schema is published: %s. The package carries no query schema file." % why, ""]
+            r.facts["queries"] = "none published"
+        else:
+            out += ["Query schema: not yet extracted (%s). The package carries no query schema file. A query service publishes its schema when it is asked (`GET /pql-schema`, or `GET /graphql` for a service of the older kind), not in a file." % why, ""]
+            r.missing.append(("3. Queries", "query schema: not yet extracted: " + re.sub(r"\(see [^)]*\)", "", why).strip()))
+    serving = [s for s in [service] + subs if "serveSys" in (s.schema.get("actions") or {})]
+    if serving:
+        out += ["HTTP: %s answer%s HTTP requests (the `serveSys` action). The routes are **not in a schema**: no artefact declares their paths, arguments or results." % (
+            ", ".join("`%s`" % s.account for s in serving), "s" if len(serving) == 1 else ""), ""]
+    else:
+        out += ["HTTP: no service of this account declares `serveSys`.", ""]
+    if tree and serving:
+        for served in serving:
+            for impl in tree.implementations(served.account, names_of(build, served.account)):
+                roots = tree.graphql_roots(impl)
+                if roots:
+                    out += ["A query root served from source, `%s` (%s):" % (served.account, impl.language), ""] + ["- `%s` (from source: `%s:%d`)" % (cell(text), path, line) for path, line, text in roots] + [""]
+                routes = tree.routes(impl)
+                if not routes:
+                    continue
+                out += ["Routes of `%s` (%s), found by pattern in the dispatcher's source (a path written as text beside `target`, `path` or a match arm; a route dispatched another way is not found). Each is **not in a schema**:" % (served.account, impl.language), "",
+                        "| path | method near it | what the comment above it says | from source |", "|---|---|---|---|"]
+                for route, methods, path, line, comment in routes:
+                    out += ["| `%s` | %s | %s | `%s:%d` |" % (route, ", ".join(methods) or "not stated near the line", cell(" ".join(comment)) if comment else "no comment above it", path, line)]
+                out += [""]
+                if "routes" not in r.facts["gaps"]:
+                    r.facts["gaps"].append("routes")
+    for s in subs:
+        other = sorted(a for a in (s.schema.get("actions") or {}) if a != "serveSys")
+        out += ["Sub-account `%s` (`%s`): %s." % (s.account, s.file, ("its other declared actions: " + ", ".join("`%s`" % a for a in other)) if other else "declares `serveSys` and no other action" if "serveSys" in (s.schema.get("actions") or {}) else "declares no action"), ""]
+
+    # 4 ------------------------------------------------------------------------------------------
+    out += ["## 4. Events", ""]
+    counts = {}
+    ui_files = [(s.package, declared_file(s.account, "ui-events.json")) for s in [service] + subs]
+    ui_files = [(p, n) for p, n in ui_files if n in p.names]
+    for kind, title in (("history", "History events"), ("merkle", "Merkle events"), ("ui", "UI events")):
+        events = service.events(kind)
+        counts[kind] = len(events)
+        out += ["### %s" % title, ""]
+        if kind == "ui" and ui_files:
+            # The UI-events document of the package: preferred to the schema's own `ui` member.
+            counts[kind] = 0
+            for holder, name in ui_files:
+                declared = json.loads(holder.read(name))
+                etypes = Types(normal((declared.get("types") or {}).get("types") or []))
+                enamed = []
+                out += ["Declared. Source: `%s` in `%s`, written by the build from the service's declared UI events (service `%s`)." % (name, holder.file, declared.get("service", NOT_DECLARED)), ""]
+                for event in declared.get("events") or []:
+                    enode = normal(event["type"])
+                    counts[kind] += 1
+                    out += ["#### `%s` (bit %s)" % (event.get("name"), event.get("bit")), ""]
+                    members = etypes.members(enode)
+                    if members:
+                        out += members_table(etypes, members) + [""]
+                    out += ["Type: %s. Packed: %s." % (cell(etypes.text(enode)), etypes.packed(enode)), ""]
+                    etypes.named_in(enode, enamed)
+                out += types_section(etypes, enamed, "#### Types of the UI events") + [""]
+            continue
+        if events and kind == "ui":
+            out += ["Declared. Source: the `ui` member of `%s`." % service.file, ""]
+        if not events:
+            if kind == "ui":
+                out += ["Undeclared: the package carries no `ui-events.json` for this account and the schema declares no UI event.%s" % ("" if tree else " Whether the service emits UI events (hand-packed, their types in no artefact) is %s." % NOT_DECLARED), ""]
+                if tree:
+                    sites = [e for e in readers.sites if e["service"] == account]
+                    calls = [c for i in impls for c in tree.emit_calls(i)]
+                    if sites:
+                        r.facts["gaps"].append("UI events")
+                        out += ["The service emits UI events. What follows is its source as it stands (each: from source; as the code packs it, not in a schema):", ""]
+                        for e in sites:
+                            out += ["**%s** (from source: `%s:%d`; as the code packs it, not in a schema)" % (e["what"], e["path"], e["line"]), ""]
+                            out += fenced(tree, e["path"], e["line"], language_of(e["path"]), e.get("max", 40), e.get("before", 0), e.get("plain", False)) + [""]
+                            if e.get("calls"):
+                                found = [(n + 1, l.strip()) for n, l in enumerate(tree.lines(e["path"])) if re.search(e["calls"], l) and n + 1 != e["line"]]
+                                out += ["It is called at (the audience, where it is the caller's, is in the call):", ""] + ["- `%s:%d`: `%s`" % (e["path"], n, cell(l)) for n, l in found] + [""]
+                        uncovered = [c for c in calls if not any(c[0] == e["path"] for e in sites)]
+                        if uncovered:
+                            out += ["Other emit calls in its source, not described above: %s." % ", ".join("`%s:%d`" % c for c in uncovered), ""]
+                    elif calls:
+                        r.facts["gaps"].append("UI events")
+                        out += ["The service emits UI events: emit calls at %s (from source; not in a schema). They are not yet described in `tools/schema-docs/source-sites.json`." % ", ".join("`%s:%d`" % c for c in calls), ""]
+                    elif impls:
+                        out += ["Emits no UI events (no emit call in source: %s)." % ", ".join("`%s`" % i.dir for i in impls), ""]
+                    else:
+                        out += ["Whether it emits UI events is not known: no implementation was found in the source tree.", ""]
+            else:
+                out += ["The schema declares none.", ""]
+            continue
+        for name in sorted(events):
+            node = events[name]
+            out += ["#### `%s`" % name, ""]
+            members = types.members(node)
+            if members:
+                out += members_table(types, members) + [""]
+            out += ["Type: %s. Packed: %s." % (cell(types.text(node)), types.packed(node)), ""]
+            types.named_in(node, named)
+    r.facts["events"] = counts
+
+    # 5 ------------------------------------------------------------------------------------------
+    out += ["## 5. Tables", "", "**Implementation detail, not a contract.** The declared schema carries them; a reader of the chain has the query schema (section 3), not these.", ""]
+    database = schema.get("database") or {}
+    if not any(database.values()):
+        out += ["The schema declares no table.", ""]
+    for db in sorted(database):
+        for table in database[db]:
+            node = normal(table["type"])
+            out += ["### `%s` (database `%s`, table %s)" % (table.get("name") or NOT_DECLARED, db, table.get("table", "?")), ""]
+            members = types.members(node)
+            if members:
+                out += members_table(types, members) + [""]
+            else:
+                out += ["Row: %s. Packed: %s." % (cell(types.text(node)), types.packed(node)), ""]
+            indexes = table.get("indexes")
+            out += ["Indexes: %s." % ("%d declared" % len(indexes) if isinstance(indexes, list) else NOT_DECLARED), ""]
+            types.named_in(node, named)
+
+    # 6 ------------------------------------------------------------------------------------------
+    out += ["## 6. Client plugin", ""]
+    new, old = plugins_of(build, account)
+    r.facts["plugin"] = "new" if new else "legacy" if old else "none"
+    if new and old:
+        r.facts["plugin"] = "new and legacy"
+    if not new and not old:
+        out += ["No client plugin: no package serves a plugin at this account.", ""]
+    for holder, name in new:
+        out += ["Client plugin: `%s` in `%s`." % (name, holder.file), ""]
+        wasm, why = unpacked(holder, name, readers)
+        ir, why = plugin_schema(wasm, readers) if wasm is not None else (None, why)
+        if ir is None:
+            out += ["Its interface: not extracted (%s)." % why, ""]
+            r.missing.append(("6. Client plugin", why))
+            continue
+        ptypes = Types(ir.get("types") or [])
+        pnamed = []
+        out += ["From the plugin's own `schema` export (%d bytes of wasm)." % len(wasm), ""]
+        for interface in ir.get("interfaces") or []:
+            out += ["### Interface `%s`" % interface["name"], ""]
+            for fn in interface.get("funcs") or []:
+                params = [(p["name"], p["type"]) for p in fn.get("params") or []]
+                result = fn.get("result")
+                out += ["#### `%s(%s)`%s" % (fn["name"], ", ".join(n for n, _ in params), " returns %s" % cell(ptypes.text(result)) if result else ""), ""]
+                if params:
+                    out += members_table(ptypes, params) + [""]
+                for _, node in params:
+                    ptypes.named_in(node, pnamed)
+                if result:
+                    ptypes.named_in(result, pnamed)
+        tables = [t["name"] for t in ir.get("types") or [] if t["name"].startswith("table.")]
+        if tables:
+            out += ["Host tables the plugin declares (rows it keeps through the host): %s." % ", ".join("`%s`" % t for t in tables), ""]
+            for t in tables:
+                ptypes.named_in({"value": {"Type": {"type": t}}}, pnamed)
+        out += types_section(ptypes, pnamed, "### Types of the plugin's interface") + [""]
+    for holder, name in old:
+        out += ["Legacy plugin (WIT): `%s` in `%s`." % (name, holder.file), ""]
+        wasm, why = unpacked(holder, name, readers)
+        wit, why = legacy_wit(wasm, readers) if wasm is not None else (None, why)
+        if wit is None:
+            out += ["Its WIT: not extracted (%s)." % why, ""]
+            r.missing.append(("6. Client plugin (legacy WIT)", why))
+        else:
+            out += ["```wit", wit, "```", ""]
+
+    # 7 ------------------------------------------------------------------------------------------
+    out += ["## 7. Audit", ""]
+    row = plugin_rows.get(account)
+    r.facts["audit failures"] = []
+    if row:
+        out += ["The row of `tools/client-state-audit` for the client plugin at this account (P pass, F fail, - not run, . does not apply, r reported only):", "",
+                "| " + " | ".join(audit.CHECKS) + " |", "|" + "---|" * len(audit.CHECKS), "| " + " | ".join(row[c][0] for c in audit.CHECKS) + " |", ""]
+        for c in audit.CHECKS:
+            if row[c][0] in ("F", "r") and row[c][1]:
+                out += ["- %s: %s" % (c, cell(row[c][1]))]
+        out += [""]
+        r.facts["audit failures"] = [c for c in audit.CHECKS if row[c][0] == "F"]
+    else:
+        out += ["`tools/client-state-audit` has no row for this account: it audits client plugins, and none is served here.", ""]
+    found = findings(service, subs)
+    r.facts["findings"] = len(found)
+    out += ["### Typed-API findings", "", "From the declared schema alone: each names the action, result, event or row, and the member. A finding marked \"by its name\" rests on what the member is CALLED; the schema does not say what a text holds.", ""]
+    if not found:
+        out += ["None.", ""]
+    else:
+        by = {}
+        for what, where in found:
+            by.setdefault(what, []).append(where)
+        for what in sorted(by):
+            out += ["**%s**" % what[0].upper() + what[1:] if False else "**%s**" % what, ""] + ["- %s" % w for w in by[what]] + [""]
+
+    if tree and impls:
+        out += ["### Source against the declared schema", "", "The actions each implementation declares in source (Rust: a `fn` under `#[action]`; C++: a `method(...)` of the reflection), against the schema's, by name.", ""]
+        for i in everything:
+            in_source = set(tree.actions(i))
+            only_schema, only_source = sorted(set(actions) - in_source), sorted(in_source - set(actions))
+            label = "%s at `%s`%s" % (i.language, i.path if i.interface else i.dir, " (interface only)" if i.interface else " (shipped)" if i.shipped else " (not shipped)" if i.shipped is False else "")
+            if not only_schema and not only_source:
+                out += ["- %s: the same %d actions." % (label, len(actions))]
+            else:
+                out += ["- %s: **differs**.%s%s" % (label, " In the schema and not in this source: %s." % ", ".join("`%s`" % a for a in only_schema) if only_schema else "", " In this source and not in the schema: %s." % ", ".join("`%s`" % a for a in only_source) if only_source else "")]
+                r.facts["disagree"].append("`%s` (%s%s, `%s`): %s" % (account, i.language, ", interface only" if i.interface else ", shipped" if i.shipped else ", not shipped" if i.shipped is False else "", i.path, "; ".join(filter(None, ["schema only: " + ", ".join(only_schema) if only_schema else "", "source only: " + ", ".join(only_source) if only_source else ""]))))
+        out += [""]
+
+    out += types_section(types, named, "## Types")
+    out += [""]
+    return r
+
+
+# ----------------------------------------------------------------------------------------------------
+# The index
+
+
+def ordered(results):
+    first = [r for a in ORDER for r in results if r.service.account == a]
+    rest = sorted((r for r in results if r.service.account not in ORDER), key=lambda r: r.service.account)
+    return first + rest
+
+
+def owner_of(result):
+    package = result.service.package
+    if package.name in OWNERS:
+        return OWNERS[package.name]
+    if package.meta.get("scope") == "local" and result.facts["language"] == "Rust":
+        return OWNER_LOCAL_RUST
+    return OWNER_ELSE
+
+
+def index(results, build):
+    lines = ["# Service schemas: index", "",
+             "Every service of the build, in the refactor order of gofractally/psibase#2546 (Tokens; Accounts, AuthSig, AuthDelegate; VirtualServer; Invite, Packages; then by account). Generated by `tools/schema-docs` from the built packages; each row's document is `<account>.md` beside this file.", "",
+             "| account | package | language | actions | queries | UI events | history / merkle events | plugin | audit failures | typed-API findings | schema gaps | owner |", "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for r in ordered(results):
+        f = r.facts
+        lines.append("| [`%s`](%s) | %s | %s | %d | %s | %s | %d / %d | %s | %s | %d | %s | %s |" % (
+            r.service.account, r.file, r.service.package.name, f["language"], f["actions"],
+            f["queries"] if f["queries"] is not None else "not extracted",
+            "%d declared" % f["events"]["ui"] if f["events"]["ui"] else "undeclared, emitted (source)" if "UI events" in (f.get("gaps") or []) else "undeclared",
+            f["events"]["history"], f["events"]["merkle"], f["plugin"],
+            " ".join(f["audit failures"]) or ("-" if f["plugin"] in ("none", "legacy") else "none"), f["findings"],
+            ", ".join(f.get("gaps") or []) or "none", owner_of(r)))
+    lines += ["", "Columns: `queries` is the number of root fields of the published query schema, where one was extracted. `UI events`: \"undeclared\" means the schema declares none; it does not mean the service emits none. `audit failures` are the failed checks of `tools/client-state-audit` for the client plugin at the account (\"-\": no client plugin to audit). `typed-API findings` counts the entries of the document's section 7; it is a count of members, not a measure.", ""]
+    lines += ["## Sections that could not be generated", ""]
+    missing = {}
+    for r in ordered(results):
+        for section, why in r.missing:
+            missing.setdefault((section, why), []).append(r.service.account)
+    if not missing:
+        lines += ["None.", ""]
+    for (section, why), accounts in sorted(missing.items()):
+        lines += ["- **%s**: %s. Services: %s." % (section, why, ", ".join("`%s`" % a for a in accounts))]
+    undeclared = [r.service.account for r in ordered(results) if not r.facts["events"]["ui"]]
+    lines += ["", "## Not declared, by section", "",
+              "- **2. Actions, doc comments**: no service schema carries a doc comment for an action; where a source tree was given they are quoted from source.",
+              "- **1. Header, language**: no implementation found in source, or no source tree given, for: %s." % (", ".join("`%s`" % r.service.account for r in ordered(results) if r.facts["language"] in (NOT_DECLARED, "not found in source")) or "none"),
+              "- **3. Queries, HTTP routes**: in no schema, for every service that declares `serveSys`.",
+              "- **3. Queries, no query schema published** (asked under the tester, answered 404 at `/pql-schema` and at `/graphql`): %s." % (", ".join("`%s`" % r.service.account for r in ordered(results) if r.facts["queries"] == "none published") or "none"),
+              "- **4. Events, UI events**: undeclared for: %s." % (", ".join("`%s`" % a for a in undeclared) or "none"),
+              ""]
+    dual = [r.service.account for r in ordered(results) if r.facts.get("dual")]
+    lines += ["`schema gaps` names what the document had to take from the source tree because no schema carries it (the actions' comments, UI events, HTTP routes): the gaps the refactor closes.", "",
+              "## Services with two implementations (C++ and Rust)", "", (", ".join("`%s`" % a for a in dual) or "None found.") + ("" if not dual else ". Each document's header names both, with paths, and which one the build ships."), "",
+              "## Where source and declared schema disagree", "", "By action name, for each implementation and each interface declaration found (section 7 of each document). A twin that is not shipped, and an interface other code calls through, are listed where they differ: by name only, so an action declared under another name in source shows as two differences.", ""]
+    disagree = [d for r in ordered(results) for d in r.facts.get("disagree") or []]
+    lines += (["- %s" % d for d in disagree] or ["None found."]) + [""]
+    without = [(p.name, s.file) for p in build.packages for s in p.services if not s.schema]
+    lines += ["## Service files with no schema", "", ("None: every `service/*.json` of the build carries a `schema`." if not without else "\n".join("- `%s` in `%s`" % (f, p) for p, f in without)), ""]
+    return lines
+
+
+# ----------------------------------------------------------------------------------------------------
+# The query schemas, asked of the built query services under the tester
+
+
+# Packages that are sets of other packages, or another chain's choice of them: `DevDefault` is booted, and
+# every other network package by its own name, so that a service no set brings is on the chain too.
+SETS = ("DevDefault", "ProdDefault", "PrivDefault", "TestDefault", "Minimal")
+
+
+def default_boot(build):
+    """`DevDefault`, then every other network package of the build by name (not the other sets)."""
+    return ["DevDefault"] + sorted(p.name for p in build.packages if p.meta.get("scope") != "local" and p.name not in SETS and p.name not in NOT_BOOTED)
+
+
+def extract_queries(build, readers, out, boot, limit):
+    """Runs query-schemas/ (a tester program: no node) and writes <out>/<account>.graphql for every account
+    whose host answered `GET /pql-schema` with a schema, and <out>/status.json with what each was answered.
+    Returns the words of what went wrong, or ""."""
+    cargo_psibase = os.path.join(build.dir, "rust", "release", "cargo-psibase")
+    psitest = os.path.join(build.dir, "rust", "rust-node-target", "release", "psitest-rs")
+    index = os.path.join(readers.psio_js or "", "index.js")
+    for needed, what in ((cargo_psibase, "cargo-psibase"), (psitest, "the tester"), (index, "the built JavaScript PSIO library (--psio-js)")):
+        if not os.path.exists(needed):
+            return "%s is not at %s" % (what, needed)
+    if not readers.node:
+        return "no `node` program"
+    accounts = sorted({s.account for s in build.services() if s.package.meta.get("scope") != "local"})
+    env = dict(os.environ, SCHEMA_DOCS_PACKAGES=",".join(boot), SCHEMA_DOCS_ACCOUNTS=",".join(accounts), PSIBASE_DATADIR=os.path.join(build.dir, "share", "psibase"))
+    os.makedirs(out, exist_ok=True)
+    log = os.path.join(out, "tester.log")
+    command = [cargo_psibase, "test", "--manifest-path", os.path.join(HERE, "query-schemas", "Cargo.toml"),
+               "--target-dir", os.path.join(build.dir, "schema-docs", "target"), "--psitest=" + psitest]
+    with open(log, "wb") as f:
+        try:
+            done = subprocess.run(command, env=env, stdout=f, stderr=subprocess.STDOUT, timeout=limit)
+        except subprocess.TimeoutExpired:
+            return "the tester program did not end in %d s (see %s)" % (limit, log)
+        except OSError as e:
+            return "the tester program could not be run: %s" % e
+    status, source = {}, {}
+    # The packages the booted set brings: an account of any other package is in no chain that was asked.
+    by_name = {p.name: p for p in build.packages}
+    brought, todo = set(), list(boot)
+    while todo:
+        name = todo.pop()
+        if name in brought or name not in by_name:
+            continue
+        brought.add(name)
+        todo += [d["name"] for d in by_name[name].meta.get("depends") or []]
+    package_of = {s.account: s.package.name for s in build.services() if s.package.meta.get("scope") != "local"}
+    with open(log, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            at = max(line.find("QUERY-SCHEMA "), line.find("GRAPHQL-SDL "))
+            if at < 0:
+                continue
+            parts = line[at:].split(None, 3)
+            if len(parts) < 3:
+                continue
+            kind, account, code, rest = parts[0], parts[1], parts[2], (parts[3].strip() if len(parts) > 3 else "")
+            if status.get(account) == "extracted":
+                continue
+            route = "/pql-schema" if kind == "QUERY-SCHEMA" else "/graphql"
+            if code != "200":
+                said = "with an error: " + rest[:120] if code == "error" else code
+                status[account] = (status[account] + "; " if account in status else "its host answered ") + "`GET %s` %s" % (route, said)
+                continue
+            if kind == "QUERY-SCHEMA":
+                raw = os.path.join(out, account + ".pql-schema")
+                with open(raw, "wb") as b:
+                    b.write(bytes.fromhex(rest))
+                sdl = subprocess.run([readers.node, os.path.join(HERE, "query-schema.mjs"), index, raw], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+                if sdl.returncode != 0:
+                    status[account] = "what its host answered `GET /pql-schema` with is no query schema: %s" % sdl.stderr.decode(errors="replace").strip()[:160]
+                    continue
+                text = sdl.stdout
+                source[account] = "`GET /pql-schema` (the packed schema, written as SDL by the JavaScript PSIO library)"
+            else:
+                text = bytes.fromhex(rest)
+                if b"type " not in text:
+                    status[account] = status.get(account, "its host answered ") + "; `GET /graphql` 200 with what is not GraphQL SDL"
+                    continue
+                source[account] = "`GET /graphql` (GraphQL SDL text, as the service wrote it)"
+            with open(os.path.join(out, account + ".graphql"), "wb") as g:
+                g.write(text)
+            status[account] = "extracted"
+    for account in accounts:
+        if package_of.get(account) not in brought:
+            status[account] = "its package `%s` is not among the packages the tester chain was booted with" % package_of.get(account)
+        status.setdefault(account, "the tester program did not ask it, or did not get that far (see %s)" % log)
+    with open(os.path.join(out, "status.json"), "w", encoding="utf-8") as f:
+        json.dump({"booted": boot, "status": status, "source": source}, f, indent=1, sort_keys=True)
+    if done.returncode != 0 and not any(v == "extracted" for v in status.values()):
+        return "the tester program failed (see %s)" % log
+    return ""
+
+
+# ----------------------------------------------------------------------------------------------------
+
+
+def generate(build, readers, only=None):
+    dependents = {}
+    for package in build.packages:
+        for d in package.meta.get("depends") or []:
+            dependents.setdefault(d["name"], []).append(package.name)
+    plugins, _legacy = audit.read_packages(build.packages_dir, readers.brotli)
+    rows = audit.audit(plugins, audit.Context(build.dir, {}))
+    results = []
+    for service in build.services():
+        if only and service.account not in only:
+            continue
+        results.append(document(build, service, readers, dependents, rows))
+    # One file a service: `<account>.md`, or `<account>.<Package>.md` where two packages hold a service
+    # at one account (a chain's and a node's own).
+    count = {}
+    for r in results:
+        count[r.service.account] = count.get(r.service.account, 0) + 1
+    for r in results:
+        r.file = "%s.md" % r.service.account if count[r.service.account] == 1 else "%s.%s.md" % (r.service.account, r.service.package.name)
+    return results
+
+
+def main(argv):
+    args, options, only = [], {}, []
+    it = iter(argv)
+    for a in it:
+        if a in ("--out", "--psio-js", "--queries", "--node", "--brotli", "--wasm-tools", "--packages", "--source"):
+            options[a] = next(it, None)
+            if options[a] is None:
+                return usage()
+        elif a == "--only":
+            only.append(next(it, ""))
+        elif a == "--extract-queries":
+            options[a] = True
+        elif a == "--boot":
+            options.setdefault(a, []).append(next(it, ""))
+        elif a.startswith("-"):
+            return usage()
+        else:
+            args.append(a)
+    if len(args) != 1 or "--out" not in options:
+        return usage()
+    build_dir = os.path.abspath(args[0])
+    # The source tree: this tool's own, unless another is named (`--source ""`: none).
+    options.setdefault("--source", os.path.abspath(os.path.join(HERE, "..", "..")))
+    if "--psio-js" not in options:
+        # The built JavaScript PSIO library, in the build directory: compiled there once (compile-psio-js.sh).
+        if not os.path.exists(os.path.join(build_dir, "schema-docs", "psio-js", "index.js")):
+            try:
+                subprocess.run([os.path.join(HERE, "compile-psio-js.sh"), build_dir], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        if os.path.exists(os.path.join(build_dir, "schema-docs", "psio-js", "index.js")):
+            options["--psio-js"] = os.path.join(build_dir, "schema-docs", "psio-js")
+    if "--queries" not in options and os.path.isdir(os.path.join(build_dir, "schema-docs", "queries")):
+        options["--queries"] = os.path.join(build_dir, "schema-docs", "queries")
+    try:
+        build = Build(build_dir, options.get("--packages"))
+    except OSError as e:
+        print("no packages to read: %s" % e, file=sys.stderr)
+        return 2
+    if options.get("--extract-queries"):
+        options.setdefault("--queries", os.path.join(build_dir, "schema-docs", "queries"))
+        wrong = extract_queries(build, Readers(options), options["--queries"], options.get("--boot") or default_boot(build), 2 * 60 * 60)
+        if wrong:
+            print("the query schemas were not extracted: %s" % wrong, file=sys.stderr)
+    results = generate(build, Readers(options), only)
+    os.makedirs(options["--out"], exist_ok=True)
+    for r in results:
+        with open(os.path.join(options["--out"], r.file), "w", encoding="utf-8") as f:
+            f.write("\n".join(r.lines).rstrip() + "\n")
+    if not only:
+        with open(os.path.join(options["--out"], "INDEX.md"), "w", encoding="utf-8") as f:
+            f.write("\n".join(index(results, build)).rstrip() + "\n")
+    print("%d documents written to %s%s" % (len(results), options["--out"], "" if only else ", and INDEX.md"))
+    return 0
+
+
+def usage():
+    print(__doc__.strip(), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

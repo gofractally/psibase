@@ -341,7 +341,7 @@ pub mod tokens_query {
     }
 }
 
-#[psibase::service(name = "invite+2")]
+#[psibase::service(name = "invite+2", query = "Query")]
 #[allow(non_snake_case)]
 mod service {
     use crate::page::Shown;

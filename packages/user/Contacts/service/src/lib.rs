@@ -15,7 +15,7 @@
 //! (`psibase::serve_pql`: `POST /pql`, `GET /pql-schema`). No query text is
 //! parsed here: the client's host compiles it against the published schema.
 
-#[psibase::service(name = "contacts")]
+#[psibase::service(name = "contacts", query = "Query")]
 #[allow(non_snake_case)]
 pub mod service {
     use psibase::services::accounts::Wrapper as Accounts;

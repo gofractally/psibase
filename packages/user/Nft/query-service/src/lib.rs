@@ -7,7 +7,7 @@
 
 mod events;
 
-#[psibase::service(name = "nft+1")]
+#[psibase::service(name = "nft+1", query = "Query")]
 #[allow(non_snake_case)]
 mod service {
     use nft::{

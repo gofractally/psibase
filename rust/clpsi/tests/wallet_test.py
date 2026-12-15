@@ -314,7 +314,7 @@ class User:
                         CLPSI_PASSPHRASE_STORE='file')
         USERS.append(self)
         unlock_vault(self.env)
-        self.node = (['-a', 'https://' + HOSTNAME + ':' + PORT, '--cacert', TCP_CA]
+        self.node = (['-a', 'https://' + HOSTNAME + ':' + PORT, '--ca', os.environ.get('PSIBASE_CA', '')]
                      if tcp else API)
         self.dev = ['--dev', 'tokens=' + DEV, '--dev', 'echo=' + ECHO, '--dev', 'echo2=' + ECHO,
                     # The plugins of the apps the wallet works with, and the

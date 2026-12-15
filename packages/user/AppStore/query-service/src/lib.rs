@@ -49,7 +49,7 @@ pub fn average_says(tenths: u32) -> String {
     }
 }
 
-#[psibase::service(name = "appstore+1")]
+#[psibase::service(name = "appstore+1", query = "Query")]
 mod service {
     use crate::listing::{self, Control};
     use crate::{MAX_MINE, MAX_PAGE, MAX_REVIEWS, MAX_SCAN};

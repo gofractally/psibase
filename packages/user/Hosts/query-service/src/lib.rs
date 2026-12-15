@@ -28,7 +28,7 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-#[psibase::service(name = "hosts+1")]
+#[psibase::service(name = "hosts+1", query = "Query")]
 mod service {
     use crate::{hex, MAX_PAGE, MAX_REVIEWS, MAX_SCAN};
     use hosts::admission::{self, Outcome};

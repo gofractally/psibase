@@ -1,7 +1,7 @@
 //! Key notes demonstration, app `notes-x`: its one query (pql) and its site.
 //! An account reads its own inbox: sealed notes, opened only on its devices.
 
-#[psibase::service(name = "notes-x+1")]
+#[psibase::service(name = "notes-x+1", query = "Query")]
 #[allow(non_snake_case)]
 mod service {
     use notes_x::tables::NoteTable;

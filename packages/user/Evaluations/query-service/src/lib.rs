@@ -1,4 +1,4 @@
-#[psibase::service(name = "evaluation+1")]
+#[psibase::service(name = "evaluation+1", query = "Query")]
 #[allow(non_snake_case)]
 mod service {
     use async_graphql::connection::Connection;
@@ -46,6 +46,7 @@ mod service {
         users: Vec<AccountNumber>,
     }
 
+    #[derive(Default)]
     struct Query;
 
     #[Object]

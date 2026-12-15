@@ -1101,13 +1101,14 @@ pub fn events_proven(emitter: AccountNumber, keys: &[Vec<u8>]) -> EventsAnswer {
     answer
 }
 
-#[psibase::service(name = "merkle+1")]
+#[psibase::service(name = "merkle+1", query = "Query")]
 #[allow(non_snake_case)]
 mod service {
     use super::*;
     use async_graphql::*;
     use psibase::*;
 
+    #[derive(Default)]
     struct Query;
 
     fn key_of(hex: &str) -> async_graphql::Result<Vec<u8>> {

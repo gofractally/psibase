@@ -58,7 +58,7 @@ pub struct CodeFile {
 #[allow(non_snake_case, unused_variables)]
 pub mod service {
     use super::{ChunkIn, CodeFile, EntryIn};
-    use crate::Checksum256;
+    use crate::{AccountNumber, Checksum256};
 
     /// Stores 1 or 2 chunks. `tier`: 0 objective, 1 replicated.
     #[action]
@@ -105,4 +105,77 @@ pub mod service {
     fn unpin(path: String) {
         unimplemented!()
     }
+
+    /// Releases what waits to be released, at most `max` steps. Anyone may
+    /// call it. True: something is left, call again.
+    #[action]
+    fn collect(max: u32) -> bool {
+        unimplemented!()
+    }
+
+    /// Copies the file or folder at `from` to `to`: the same id under one
+    /// more name.
+    #[action]
+    fn cp(from: String, to: String) {
+        unimplemented!()
+    }
+
+    /// The sender lets `app` store up to `quota` bytes in the folder
+    /// `apps/<app>` of the sender's files, or changes the quota.
+    #[action]
+    fn grant(app: AccountNumber, quota: u64) {
+        unimplemented!()
+    }
+
+    /// Makes an empty folder at `path` in the sender's files.
+    #[action]
+    fn mkdir(path: String) {
+        unimplemented!()
+    }
+
+    /// Moves the file or folder `fromName` of the folder `fromFolder` to
+    /// the name `toName` in the folder `toFolder`.
+    #[action]
+    fn mv(fromFolder: String, fromName: String, toFolder: String, toName: String) {
+        unimplemented!()
+    }
+
+    /// Ends `app`'s writes to the sender's files.
+    #[action]
+    fn revoke(app: AccountNumber) {
+        unimplemented!()
+    }
+
+    /// `setPath` at `apps/<app>/<path>` of the sender's files, for a write
+    /// the app asked for, within the sender's grant to `app`.
+    #[action]
+    fn setAppPath(app: AccountNumber, path: String, id: String) {
+        unimplemented!()
+    }
+
+    /// The network's default grant for `app`: `quota` bytes for every user
+    /// who has neither granted nor ended it. Only the service's own account.
+    #[action]
+    fn setDefault(app: AccountNumber, quota: u64) {
+        unimplemented!()
+    }
+
+    /// Something in `account`'s files changed. `root`: the id of the
+    /// account's top folder after it.
+    #[event(history)]
+    pub fn fileLog(
+        account: AccountNumber,
+        op: u8,
+        path: String,
+        to: String,
+        handle: String,
+        root: String,
+    ) {
+        unimplemented!()
+    }
+}
+
+#[test]
+fn verify_schema() {
+    crate::assert_schema_matches_package::<Wrapper>();
 }

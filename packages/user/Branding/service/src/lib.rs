@@ -169,7 +169,7 @@ pub const NAME_DAYS: u16 = 30;
 /// week. With proofs kept 30 days, four are live at any time.
 pub const REPUBLISH_AFTER: i64 = 7 * 86_400;
 
-#[psibase::service(name = "branding", tables = "tables")]
+#[psibase::service(name = "branding", tables = "tables", query = "Query")]
 mod service {
     use crate::tables::*;
     use async_graphql::Object;
@@ -433,6 +433,7 @@ mod service {
     #[event(history)]
     pub fn networkNameChanged(name: String) {}
 
+    #[derive(Default)]
     struct Query;
 
     #[Object]

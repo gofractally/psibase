@@ -216,7 +216,12 @@ pub fn is_node_own_row(key: &[u8]) -> bool {
     native_table_of(key).is_some_and(|table| NODE_OWN_NATIVE_TABLES.contains(&table))
 }
 
-#[psibase::service(name = "vserver", recursive = "true", tables = "tables::tables")]
+#[psibase::service(
+    name = "vserver",
+    recursive = "true",
+    tables = "tables::tables",
+    query = "crate::rpc::Query"
+)]
 mod service {
     use crate::billing;
     use crate::fuel;

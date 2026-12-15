@@ -61,7 +61,7 @@ pub fn step_name(step: u8) -> &'static str {
     }
 }
 
-#[psibase::service(name = "escrow+1")]
+#[psibase::service(name = "escrow+1", query = "Query")]
 mod service {
     use crate::logic::{self, Access, Deal, Entry, Parties, What};
     use crate::{page_size, step_name, MAX_EVENTS, MAX_SEEKS};
@@ -453,6 +453,7 @@ mod service {
         ))
     }
 
+    #[derive(Default)]
     struct Query {
         /// The account whose session the request carries, on the
         /// escrow's own host; nobody otherwise.
