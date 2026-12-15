@@ -753,7 +753,7 @@ try {
     await fromOutside(`${HOME}/@nosuchapp${rand().slice(0, 4)}/x?y`);
     const stray = await until(async () => ((await dock()).stray ? await dock() : undefined));
     hold(!!stray && stray.active === null && stray.carried === null, "an account the store does not list: the dock's plain line, no store page, nothing kept", await dock());
-    hold(await visible(page.locator("#stray")), "the line says it is not one of the apps here");
+    hold((await visible(page.locator("#stray"))) && (await page.locator("#stray").innerText()).startsWith("You were sent a link to nosuchapp") && (await page.locator("#stray-open").innerText()).trim() === "Open it", "the line says where the link leads, and one press, \"Open it\"", await page.locator("#lead").innerText());
     hold(page.frames().every((f) => f === page.mainFrame() || !f.url().includes("nosuchapp")), "no frame of it");
 
     hold(errors.length === 0, "no page raised an error", errors.slice(0, 3));

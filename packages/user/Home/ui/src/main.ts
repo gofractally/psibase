@@ -1227,13 +1227,16 @@ const drawDesktop = () => {
     $("hello").textContent = who ? `Welcome to ${networkLabel()}` : "";
     $("lead").textContent = !who ? "" : apps.length ? "Pick somewhere to start." : dockRead ? "You have no apps yet. Add one from the App Store below." : dockTries ? "Waiting for the App Store to say which apps are yours…" : "";
     $("find-row").hidden = !who || !!stray;
-    // AN ADDRESS THAT NAMES AN ACCOUNT THAT IS NOT ONE OF THE APPS HERE: said, with a link to a tab of its own. Its
-    // site is not shown in this page and is told nothing.
-    if (who && stray)
+    // AN ADDRESS THAT NAMES AN ACCOUNT THAT IS NOT ONE OF THE APPS HERE: the person is told where the link leads, and
+    // one press opens that exact address in a tab of its own, on the press. Its site is not shown in this page and
+    // is told nothing.
+    if (who && stray) {
+        const words = strayWords(stray.app, `${stray.app}.${NETWORK}`, stray.unasked === true);
         $("lead").replaceChildren(
-            el("span", { id: "stray" }, strayWords(stray.app, stray.unasked === true)),
-            el("a", { id: "stray-open", href: `${originOf(stray.app, here)}${stray.path}`, target: "_blank", rel: "noopener noreferrer" }, `Open ${stray.app}.${NETWORK} in its own tab`),
+            el("span", { id: "stray" }, words.line),
+            el("a", { id: "stray-open", class: "press", href: `${originOf(stray.app, here)}${stray.path}`, target: "_blank", rel: "noopener noreferrer" }, words.press),
         );
+    }
     drawApps();
 };
 $<HTMLInputElement>("find").addEventListener("input", (event) => {

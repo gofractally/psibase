@@ -429,8 +429,10 @@ export const outsideWords = (at: { app: string; name: string; host: string }): {
 /** How often the store is asked about one app before the dock says it could not be asked (main.ts `show`). */
 export const STORE_ASKS = 3;
 /**
- * THE DOCK'S LINE FOR AN ADDRESS IT FRAMES NOTHING FOR. The store ANSWERED that it does not list the app: it is not
- * one of the apps here. The store COULD NOT BE ASKED (`unasked`): the dock says only that, and concludes nothing
- * about the app.
+ * THE DOCK'S LINE AND ITS ONE PRESS FOR AN ADDRESS IT FRAMES NOTHING FOR (a page of an account that is not an app:
+ * an issuer's terms, say). The store ANSWERED that it does not list the account: the person is told where the link
+ * they were sent leads, and one press opens it. The store COULD NOT BE ASKED (`unasked`): the dock says only that,
+ * and concludes nothing about the account. `host` is the account's own host, as the address bar would show it.
  */
-export const strayWords = (app: string, unasked: boolean): string => (unasked ? `The App Store could not be asked about "${app}" just now. ` : `"${app}" is not one of the apps here. `);
+export const strayWords = (app: string, host: string, unasked: boolean): { line: string; press: string } =>
+    unasked ? { line: `The App Store could not be asked about "${app}" just now. `, press: `Open ${host} in its own tab` } : { line: `You were sent a link to ${host}. `, press: "Open it" };
