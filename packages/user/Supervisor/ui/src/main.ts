@@ -22,6 +22,7 @@ import { registerLiveApps } from "./live/feed";
 import { MainPage } from "./main-page";
 import { registerOwnEvents } from "./own-events";
 import { ENTERED, answerEntered, enteredMessage, handToVault } from "./entered-message";
+import { ROLES_ASK_REPLY, ROLES_SUBMIT_REPLY } from "./host/roles-submit";
 import { ofThisNetwork, serviceFromOrigin, underDock } from "./host/origin";
 import { chainMoved } from "./plugin/plugin-host";
 import { signedButApart } from "./signed-mark";
@@ -47,6 +48,9 @@ const shouldHandleMessage = (message: MessageEvent) => {
     if (message.origin === siblingUrl(null, "vault", null)) return false;
     // The switching page's one message is heard by its own listener, below.
     if (message.data?.type === ENTERED) return false;
+    // The dock's answers about a role in use (host/roles-submit.ts hears those, from the top window only): not
+    // calls either.
+    if (message.data?.type === ROLES_ASK_REPLY || message.data?.type === ROLES_SUBMIT_REPLY) return false;
     const fromTop = message.source == window.top;
     const fromParent = message.source == window.parent;
 
@@ -79,7 +83,7 @@ const normalizeCallArgs = (
 // When the supervisor is first loaded, all it does is register some handlers for
 //   calls from the parent window, and also tells the parent window that it's ready.
 addCallHandler(callHandlers, isFunctionCallRequest, (msg) =>
-    supervisor.entry(msg.origin, msg.data.id, normalizeCallArgs(msg.data.args)),
+    supervisor.entry(msg.origin, msg.data.id, normalizeCallArgs(msg.data.args), msg.data.atLeast),
 );
 addCallHandler(callHandlers, isPreLoadPluginsRequest, (msg) =>
     supervisor.preloadPlugins(

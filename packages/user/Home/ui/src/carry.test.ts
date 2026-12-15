@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import { type Asked, MESSAGE, NOT_CARRIED, REQUEST, carrier, userOfState } from "./carry";
 
-const made = (who: string | null = "alice") => {
+const made = (who: string | null = "alice", more: Partial<Parameters<typeof carrier>[0]> = {}) => {
     const posted: Record<string, unknown>[] = [];
     const told: { page: number; message: Record<string, unknown> }[] = [];
     const presented: Asked[] = [];
@@ -25,6 +25,7 @@ const made = (who: string | null = "alice") => {
         serves: (app) => !unserved.has(app),
         asks: (app) => !unasked.has(app),
         device: (user) => void devices.push(user),
+        ...more,
     });
     return { carry, posted, told, presented, dismissed, unserved, unasked, devices, unpublished, state };
 };
@@ -72,6 +73,24 @@ describe("an app's page speaks to the one supervisor through the dock", () => {
             { kind: "accounts", id: 5, accounts: ["alice"] },
         ]);
         expect(posted).toEqual([]);
+    });
+    it("in a role, who is signed in is answered BY APP, and not before it is known", async () => {
+        // THE FAULT THIS HOLDS: the auth service's own page answered the role account (every page was answered the
+        // same account, whichever app it was), or answered anything before the stack was confirmed.
+        let known: (who: string) => void = () => undefined;
+        const later = new Promise<string>((go) => (known = go));
+        const { carry, told } = made("alice", { shownTo: (app) => (app === "auth-multi" ? "alice" : app === "tokens" ? "larimerllc" : later) });
+        carry.from(1, "auth-multi", ask("session", { id: 1 }));
+        carry.from(2, "tokens", ask("session", { id: 2 }));
+        carry.from(3, "exchange", ask("session", { id: 3 }));
+        expect(told.map((t) => [t.page, t.message.payload])).toEqual([
+            [1, { kind: "session", id: 1, user: "alice", accounts: ["alice"] }],
+            [2, { kind: "session", id: 2, user: "larimerllc", accounts: ["larimerllc"] }],
+        ]);
+        known("larimerllc");
+        await later;
+        await Promise.resolve();
+        expect(told[2]).toEqual({ page: 3, message: { type: MESSAGE, channel: "c1", payload: { kind: "session", id: 3, user: "larimerllc", accounts: ["larimerllc"] } } });
     });
     it("two pages of one app (its tab, and its approval page on top of another app) never share a channel", () => {
         const { carry, posted, told } = made();
@@ -419,6 +438,20 @@ describe("THE DOCK'S OWN QUESTION of an app's plugin, for its bar (fuel, the sys
         carry.back(back("dock/vserver", { kind: "event", name: "network", json: "{}", session: 1 }));
         carry.back(back("vserver:1:c1", { kind: "event", name: "billed", json: "{}", session: 1 }));
         expect(heard).toBe(1);
+        carry.forgetOwn();
+    });
+    // FAULT CAUGHT: the block the host says an event is of is dropped on the way to its handler: what is read because
+    // of the event is then read as of any block, and answers what was true before the event's block was done.
+    it("THE BLOCK THE HOST SAYS AN EVENT IS OF reaches the handler; what is not a block is none", () => {
+        const { carry } = made();
+        const heard: (number | undefined)[] = [];
+        carry.on("vserver", "billed", (block) => void heard.push(block));
+        void carry.ask("vserver", "fuel").catch(() => undefined);
+        carry.back(back("dock/vserver", { kind: "event", name: "billed", json: "{}", session: 1, block: 6759 }));
+        carry.back(back("dock/vserver", { kind: "event", name: "billed", json: "{}", session: 1 }));
+        carry.back(back("dock/vserver", { kind: "event", name: "billed", json: "{}", session: 1, block: "6759" }));
+        carry.back(back("dock/vserver", { kind: "event", name: "billed", json: "{}", session: 1, block: -1 }));
+        expect(heard).toEqual([6759, undefined, undefined, undefined]);
         carry.forgetOwn();
     });
 });

@@ -1,3 +1,7 @@
+import { entryFloor } from "./host/read-at-least";
+import { type WireAction, type WireAnswer, answerOf, whyNotSent, whyNotWrapped } from "./host/roles-wire";
+import { answeredNo, failedBy, legacySaid, vaultNamed, vaultRefusal } from "./host/acting";
+import { ROLES_HOOK, headline as rolesHeadline, sitePath as rolesSitePath } from "./plugin/roles-host";
 import {
     type Refusal,
     QualifiedFunctionCallArgs,
@@ -158,6 +162,12 @@ class PromptSignal extends Error {
 const enterRequestOf = (answer: VaultAnswer): string | undefined =>
     answer.detail?.partition === true && typeof answer.detail.request === "string" ? answer.detail.request : undefined;
 
+/** A legacy page's call was stopped where its transaction would leave, because its app is used in a role (`roleCapture`). */
+class RoleSignal extends Error {
+    constructor() {
+        super("the dock sends this for the account you act as");
+    }
+}
 class VaultSignal extends Error {
     constructor(
         readonly key: string,
@@ -361,7 +371,11 @@ export class Supervisor implements AppInterface {
     }
 
     private replyToParent(id: string, result: any) {
-        if (id.startsWith(OWN_CALL)) return;
+        if (id.startsWith(OWN_CALL)) {
+            // (A call of this frame's own that waits for its answer: `ownCall`.)
+            if (this.ownResults.has(id)) this.ownResults.set(id, result);
+            return;
+        }
         assertTruthy(this.parentOrigination, "Unknown reply target");
         window.parent.postMessage(
             buildFunctionCallResponse(id, result),
@@ -443,6 +457,191 @@ export class Supervisor implements AppInterface {
         return getClientKeyBytes();
     }
 
+    // ------------------------------------------------- sends in a role
+    //
+    // THE DOCK UNWINDS A SEND IN A ROLE (Home; agents/app/notes/roles/auth-plugin-contract.wit). Two things it asks
+    // of this frame, and only the dock's own page may (host/frame.ts): the `wrap` of an account's own auth plugin,
+    // and the sending of what the bottom layer signs. Both are calls of the legacy kind, made as the dock's page:
+    // the plugin sees `home` as its caller, and what is sent is signed as the signed-in person by the path every
+    // legacy plugin's transaction takes (start-tx ... finish-tx). host/consent.ts is not part of that path and is
+    // not changed.
+
+    /** The answers of calls this frame made for itself and waits for (`ownCall`). */
+    private ownResults = new Map<string, any>();
+    /** What `rolesSend` is adding to the transaction of the call that is running. */
+    private rolesSending: { service: string; method: string; data: Uint8Array }[] | undefined;
+    /**
+     * WHO THE PLUGINS OF THE CALL THAT RUNS ARE TOLD IS SIGNED IN, where that is not the person (a role in use): set
+     * for one entry, from the dock's word for the page's app (`entry`) or from what the dock's own call names
+     * (`ownCall`). Read in `call`, where a plugin's question to `host:accounts` is answered (host/acting.ts
+     * `legacySaid`). Undefined: no role; the accounts plugin answers as ever.
+     */
+    private legacyTold: { as: string | undefined } | undefined;
+    /**
+     * THE BLOCK THE QUERIES OF THE CALL THAT RUNS MUST BE OF OR AFTER (host/read-at-least.ts): set for one call of
+     * this frame's own that reads BECAUSE OF AN EVENT (`rolesLevel` when an auth service said its members changed),
+     * and for a page's call that says its floor (`entry`); the plugins' queries then say it to the node and are not
+     * answered from what is remembered of an earlier block. Undefined: as ever.
+     */
+    readAtLeast: number | undefined;
+    /** The timer that says an entry has not finished after a while (`entry`): stopped where the wait is the person's. */
+    private slowTimer: number | undefined;
+    /**
+     * A LEGACY PAGE'S CALL WHILE THE DOCK SAYS ITS APP IS USED IN A ROLE (`entry`; host/roles-submit.ts `roleOfPage`).
+     * Set for that one call. The actions its plugins add are noted here as they are added (the service is the
+     * plugin's own, from the host's stack); NOTHING IS SIGNED (`sign` asks no vault and answers no signature of
+     * anybody's) and NOTHING IS PUSHED (`checkOutgoing` stops the push). The noted actions are then handed to the
+     * dock, which unwinds them through the stack, and the page's call is answered by how that ended.
+     */
+    private roleCapture: { actions: { service: string; method: string; data: string }[]; as: string | undefined; result?: any; stopped?: boolean } | undefined;
+
+    /** A call of the legacy kind made for the dock's page, in its turn, whose answer comes back here. A plugin's error is thrown as an Error with its words. */
+    /** Whether the plugin of `service` is loaded and exports `method` of the roles hook: from its own list of exports, nothing is called or loaded. */
+    rolesHookExported(service: string, method: string): boolean {
+        return this.plugins.find({ service, plugin: "plugin" })?.exports(ROLES_HOOK, method) ?? false;
+    }
+
+    /** Set while an own call runs: told by the plugins' host that a request went unanswered by the node. */
+    requestUnanswered?: () => void;
+
+    private async ownCall(callerOrigin: string, args: QualifiedFunctionCallArgs, sending?: { service: string; method: string; data: Uint8Array }[], told?: string, atLeast?: number): Promise<any> {
+        const id = `${OWN_CALL}${window.crypto.randomUUID()}`;
+        let unanswered = false;
+        const run = async () => {
+            this.ownResults.set(id, undefined);
+            // (A request this call makes that the node does not answer: plugin-host.ts `sendRequestNow`.)
+            this.requestUnanswered = () => void (unanswered = true);
+            this.rolesSending = sending;
+            this.legacyTold = told === undefined ? undefined : { as: told };
+            this.readAtLeast = atLeast;
+            try {
+                await this.lockedEntry(callerOrigin, id, args, performance.now());
+                return this.ownResults.get(id);
+            } finally {
+                this.requestUnanswered = undefined;
+                this.readAtLeast = undefined;
+                this.legacyTold = undefined;
+                this.rolesSending = undefined;
+                this.ownResults.delete(id);
+            }
+        };
+        const next = this.entryQueue.then(run, run);
+        this.entryQueue = next.catch(() => undefined);
+        const result = await next;
+        if (result instanceof Error || (result && typeof result === "object" && typeof result.name === "string" && /ErrorObject$/.test(result.name)))
+            // (WITH WHO PRODUCED IT, where a plugin did, and whether the node left a request of the call unanswered: host/acting.ts `answeredNo`)
+            throw failedBy(String(result.message ?? result).slice(0, 300), (result as { pluginId?: { service?: unknown } }).pluginId?.service, unanswered);
+        return result;
+    }
+
+    private rolesAdd(actions: { service: string; method: string; data: Uint8Array }[]): undefined {
+        assertTruthy(this.context, "Uninitialized call context");
+        for (const action of actions) {
+            // (The service of an action the transact plugin is given is its caller's: the host's own stack says it.)
+            this.context.stack.push(action.service, "roles");
+            try {
+                this.call(getCallArgs("transact", "plugin", "api", "add-action-to-transaction", [action.method, action.data]));
+            } finally {
+                this.context.stack.pop();
+            }
+        }
+        return undefined;
+    }
+
+    /** The auth service of `account` as the chain names it now (the accounts service's own plugin); undefined: no such account. */
+    private async rolesAuthService(callerOrigin: string, account: string, atLeast?: number): Promise<string | undefined> {
+        const said = await this.ownCall(callerOrigin, getCallArgs("accounts", "query", "api", "get-account", [account]), undefined, undefined, atLeast);
+        const service = said?.authService;
+        return typeof service === "string" && service ? service : undefined;
+    }
+
+    /**
+     * `wrap` OF THE AUTH PLUGIN OF `account`: which plugin that is is read from the chain HERE, so the whole of
+     * what the account sends reaches its own auth service's plugin and no other. Answers the service asked and
+     * what it said.
+     */
+    async rolesWrap(callerOrigin: string, account: string, parent: string | undefined, actions: WireAction[], said: Uint8Array | undefined): Promise<{ service: string; answer: WireAnswer }> {
+        if (serviceFromOrigin(callerOrigin) !== DOCK_APP) throw new Error("roles: only the dock unwinds a send");
+        const no = whyNotWrapped(account, actions);
+        if (no) throw new Error(`roles: ${no}`);
+        const service = await this.rolesAuthService(callerOrigin, account);
+        if (!service) throw new Error(`roles: ${account} is no account the chain names`);
+        const answer = await this.ownCall(
+            callerOrigin,
+            getCallArgs(service, "plugin", ROLES_HOOK, "wrap", [account, parent, actions.map((a) => ({ sender: a.sender, service: a.service, method: a.method, rawData: fromHex(a.data) })), said]),
+            undefined,
+            // (The layer's own plugin is told the rung below it: `parent`; none: the person, as ever.)
+            parent,
+        );
+        return { service, answer: answerOf(answer) };
+    }
+
+    /**
+     * WHAT AN ACTION SAYS, in the words of the service that owns it: its own plugin's `render` (roles-hook-auth),
+     * for a layer's ask page that asked the dock. Undefined: that service has no such plugin or gave no line, and
+     * the page keeps its plain line. The words are cut to a headline and a path of that service's own site.
+     */
+    async rolesRender(callerOrigin: string, action: WireAction): Promise<{ headline: string; detail: string | null } | undefined> {
+        if (serviceFromOrigin(callerOrigin) !== DOCK_APP) throw new Error("roles: only the dock unwinds a send");
+        try {
+            // ASKED ONLY OF A PLUGIN THAT EXPORTS THE HOOK, known from its own list of exports and not by trying: a
+            // service whose plugin has none (or has no plugin) is said in the plain line, silently.
+            const plugin = await toHomeAlias({ service: action.service, plugin: "plugin" });
+            // (In the one queue of entries, as every call is: a load never runs beside a call.)
+            const look = async () => {
+                this.setParentOrigination(callerOrigin);
+                await this.preload([plugin]);
+                return this.plugins.getPlugin(plugin).plugin.exports(ROLES_HOOK, "render");
+            };
+            const looked = this.entryQueue.then(look, look);
+            this.entryQueue = looked.catch(() => undefined);
+            if (!(await looked)) return undefined;
+            const said = await this.ownCall(callerOrigin, getCallArgs(action.service, "plugin", ROLES_HOOK, "render", [{ sender: action.sender, service: action.service, method: action.method, rawData: fromHex(action.data) }]), undefined, action.sender);
+            const line = rolesHeadline(said?.headline);
+            return line ? { headline: line, detail: rolesSitePath(said?.detail) ?? null } : undefined;
+        } catch {
+            return undefined;
+        }
+    }
+
+    /** THE LEVEL `person` has in `account`, as the plugin of that account's own auth service says NOW (`level` of roles-hook-auth); undefined: no such account. */
+    async rolesLevel(callerOrigin: string, account: string, person: string, atLeast?: number): Promise<{ service: string; level: string | undefined } | undefined> {
+        if (serviceFromOrigin(callerOrigin) !== DOCK_APP) throw new Error("roles: only the dock says which role is in use");
+        const service = await this.rolesAuthService(callerOrigin, account, atLeast);
+        if (!service) return undefined;
+        // (`atLeast`: asked because of an event; the plugin's read is of that block or after. host/read-at-least.ts)
+        try {
+            const said: unknown = await this.ownCall(callerOrigin, getCallArgs(service, "plugin", ROLES_HOOK, "level", [account, person]), undefined, undefined, atLeast);
+            return { service, level: typeof said === "string" ? said : undefined };
+        } catch (failure) {
+            // THE CALL FAILED THOUGH THE NODE ANSWERED ALL IT WAS ASKED: the service said no (a query it does not
+            // answer for this person). THAT IS READ, and it does not say the person may. host/acting.ts `answeredNo`
+            if (answeredNo(failure)) return { service, level: undefined };
+            throw failure;
+        }
+    }
+
+    /** The auth service of `account` as the chain says it now (for the dock's frame: which services are a rung's own). */
+    async rolesAuthOf(callerOrigin: string, account: string): Promise<string | undefined> {
+        if (serviceFromOrigin(callerOrigin) !== DOCK_APP) throw new Error("roles: only the dock says which role is in use");
+        return this.rolesAuthService(callerOrigin, account);
+    }
+
+    /**
+     * WHAT THE BOTTOM LAYER SIGNS IS SENT, as the signed-in person: actions of the auth service of `account` (the
+     * layer that answered them), and of no other service (host/roles-wire.ts `whyNotSent`).
+     */
+    async rolesSend(callerOrigin: string, person: string, account: string, actions: WireAction[]): Promise<void> {
+        if (serviceFromOrigin(callerOrigin) !== DOCK_APP) throw new Error("roles: only the dock unwinds a send");
+        const no = whyNotSent(person, await this.rolesAuthService(callerOrigin, account), actions);
+        if (no) throw new Error(`roles: ${no}`);
+        await this.ownCall(
+            callerOrigin,
+            getCallArgs("transact", "plugin", "api", "add-action-to-transaction", []),
+            actions.map((a) => ({ service: a.service, method: a.method, data: fromHex(a.data) })),
+        );
+    }
+
     getServiceStack(): string[] {
         assertTruthy(this.context, "Uninitialized call context");
         return this.context.stack.export();
@@ -520,6 +719,8 @@ export class Supervisor implements AppInterface {
      * with the signature there for it (`lockedEntry`), as for `vaultCall`.
      */
     sign(msg: Uint8Array, publicKey: Uint8Array | string): Uint8Array {
+        // IN A ROLE NOTHING IS SIGNED HERE: the vault is not asked, and what is handed back is no signature.
+        if (this.roleCapture) return new Uint8Array(64);
         const der = typeof publicKey === "string" ? pemBody(publicKey) : publicKey;
         const transient = this.transientKeys.get(idOfPublic(der));
         const request = {
@@ -604,6 +805,10 @@ export class Supervisor implements AppInterface {
         );
         if (!account) return JSON.stringify(signedOut);
 
+        // (In a role an app gets nothing of the person's keys: refused here, the vault is not asked. host/acting.ts.)
+        const refusal = vaultRefusal(service, (JSON.parse(request) as { op?: unknown }).op, this.legacyTold);
+        if (refusal) return JSON.stringify({ ok: false, code: "refused", message: refusal });
+
         const key = `${service}\n${account}\n${request}`;
         const answer = this.vaultAnswers.get(key);
         if (!answer) throw new VaultSignal(key, service, account, JSON.parse(request));
@@ -623,9 +828,11 @@ export class Supervisor implements AppInterface {
         // The vault's page for this account goes with the answers that lead
         // to it, so that an app need not know where the vault is.
         if (answer.ok && ["status", "export-ticket", "import-ticket", "destroy-ticket"].includes(JSON.parse(request).op)) {
+            // (In a role an app is not told the person, nor the person's page: host/acting.ts `vaultNamed`.)
+            const named = vaultNamed(service, account, vaultPage(account), this.legacyTold);
             return JSON.stringify({
                 ...answer,
-                value: { ...(answer.value as object), account, page: vaultPage(account) },
+                value: { ...(answer.value as object), account: named.account, page: named.page },
             });
         }
         return JSON.stringify(answer);
@@ -642,6 +849,18 @@ export class Supervisor implements AppInterface {
         assertTruthy(this.context, "Uninitialized call context");
 
         const { service, plugin, intf, method, params } = args;
+        // WHO IS SIGNED IN, ASKED BY A PLUGIN WHILE A ROLE IS IN USE: the account the page's app is told, never the
+        // person (host/acting.ts `legacySaid`). The supervisor's own reads (`supervisorCall`) are the person's, as ever.
+        if (this.legacyTold && service === "host" && plugin === "accounts") {
+            const stack = this.context.stack.export();
+            const said = legacySaid(stack[stack.length - 1] as string | undefined, this.legacyTold, intf, method);
+            if (said.do === "answer") return said.value;
+            if (said.do === "refuse") {
+                // (Said where somebody looking can read it: which plugin asked for what.)
+                console.debug(`Supervisor: ${String(stack[stack.length - 1])} asked host:accounts ${intf ?? ""}.${method} in a role: refused (${said.why})`);
+                throw new Error(`host:accounts ${intf ?? ""}.${method}: ${said.why}`);
+            }
+        }
         // A CLIENT PLUGIN'S TRANSACTION (hostSubmit): nothing is added to
         // it after the check. The legacy `finish-tx` asks the legacy
         // resource plugin to add a refill of fuel; for these transactions
@@ -663,8 +882,16 @@ export class Supervisor implements AppInterface {
         // transaction of an account with a refill due was refused). Both
         // names are answered, and e2e/client-host.mjs holds it to a billed
         // chain.
-        if (this.hostTx && (service === "vserver" || service === "virtual-server") && intf === "transact" && method === "auto-fill-gas-tank")
+        if ((this.hostTx || this.roleCapture) && (service === "vserver" || service === "virtual-server") && intf === "transact" && method === "auto-fill-gas-tank")
             return undefined;
+        // (IN A ROLE, `roleCapture`: an action a plugin adds is noted, as its own service's. It is still added, so that
+        // the plugins go on as ever up to the signature, which is where it ends.)
+        if (this.roleCapture && service === "transact" && method === "add-action-to-transaction") {
+            const stack = this.context.stack.export();
+            const by = stack[stack.length - 1];
+            const data: unknown = params?.[1];
+            if (typeof by === "string" && typeof params?.[0] === "string" && data instanceof Uint8Array) this.roleCapture.actions.push({ service: by, method: params[0], data: toHex(data) });
+        }
         const p = this.plugins.getAssertPlugin({ service, plugin });
 
         this.context.stack.push(args.service, toString(args));
@@ -1275,6 +1502,19 @@ export class Supervisor implements AppInterface {
     // plugin that sent nothing, or sent the transaction somewhere this
     // does not look, has not sent the checked transaction.
     checkOutgoing(req: HttpRequest): void {
+        // IN A ROLE NOTHING IS PUSHED FROM HERE: the call ends where its transaction would leave.
+        if (this.roleCapture) {
+            let at: string;
+            try {
+                at = new URL(req.uri, window.location.href).pathname;
+            } catch {
+                at = req.uri;
+            }
+            if (at.endsWith("/push_transaction")) {
+                this.roleCapture.stopped = true;
+                throw new RoleSignal();
+            }
+        }
         const guard = this.hostTx;
         if (!guard) return;
         let path: string;
@@ -1950,6 +2190,7 @@ export class Supervisor implements AppInterface {
         callerOrigin: string,
         id: string,
         args: QualifiedFunctionCallArgs,
+        atLeast?: number,
     ): Promise<any> {
         // When the page began to wait: the call may wait its turn first.
         const since = performance.now();
@@ -1957,16 +2198,33 @@ export class Supervisor implements AppInterface {
             // A call that has not finished after a while is very likely
             // waiting on something that will never arrive. It can only hold
             // up this tab, and this says what it is.
-            const slow = window.setTimeout(
+            const slow = (this.slowTimer = window.setTimeout(
                 () =>
                     console.error(
                         `Supervisor: the call ${args.service}:${args.plugin}/${args.intf ?? ""}.${args.method} from ${callerOrigin} has not finished after 30 s; later calls from this tab wait for it.`,
                     ),
                 30_000,
-            );
+            ));
             try {
                 await this.seedFromVault(callerOrigin).catch(() => undefined);
-                await this.lockedEntry(callerOrigin, id, args, since);
+                // A PAGE OF AN APP THE DOCK SHOWS: is that app used in a role just now? (The dock's word, asked for
+                // each call: host/roles-submit.ts. Not under the dock: nobody is asked.)
+                const app = serviceFromOrigin(callerOrigin);
+                const refuse = (words: string) => window.parent.postMessage(buildFunctionCallResponse(id, new PluginErrorObject({ service: "host", plugin: "roles" }, words)), callerOrigin);
+                const role = app && app !== DOCK_APP && underDock() ? await (await import("./host/roles-submit")).roleForCall(app, refuse) : ({ role: "none" } as const);
+                if (!role) return;
+                this.roleCapture = role.role === "role" ? { actions: [], as: role.as } : undefined;
+                this.legacyTold = role.role === "role" ? { as: role.as } : undefined;
+                // THE PAGE'S FLOOR (common-lib read-floor.ts: the block of the last event its plugin told it): what this
+                // call's plugins read is asked of that block or after. A page's own number, for its own call only.
+                this.readAtLeast = entryFloor(atLeast);
+                try {
+                    await this.lockedEntry(callerOrigin, id, args, since);
+                } finally {
+                    this.readAtLeast = undefined;
+                    this.legacyTold = undefined;
+                    this.roleCapture = undefined;
+                }
             } finally {
                 window.clearTimeout(slow);
             }
@@ -2054,7 +2312,10 @@ export class Supervisor implements AppInterface {
 
                             // Make a *synchronous* call into the plugin. It can be fully synchronous since everything was
                             //   preloaded.
-                            const result = this.call(args);
+                            // (A SEND AT THE BOTTOM OF AN UNWIND, `rolesSend`: the actions are added, each as its own service's.)
+                            if (this.roleCapture) this.roleCapture.actions = [];
+                            const result = this.rolesSending ? this.rolesAdd(this.rolesSending) : this.call(args);
+                            if (this.roleCapture) this.roleCapture.result = result;
 
                             // Closes the current tx context. If actions were added, tx is submitted.
                             const txResult = this.supervisorCall(
@@ -2143,7 +2404,18 @@ export class Supervisor implements AppInterface {
             this.replyToParent(id, result);
         } catch (e) {
             let result: any;
-            if (e instanceof PromptSignal && e.kind === "prompt") {
+            const capture = this.roleCapture;
+            if (capture?.stopped) {
+                // THE CALL'S TRANSACTION WAS STOPPED BECAUSE A ROLE IS IN USE: the dock unwinds what the plugins added,
+                // and the page is answered by how that ended (the call's own answer, or why nothing was sent).
+                this.roleCapture = undefined;
+                // (What follows waits for THE PERSON, at the dock's window: it is not a call that hangs.)
+                window.clearTimeout(this.slowTimer);
+                const { handToDock } = await import("./host/roles-submit");
+                const said = await handToDock(serviceFromOrigin(callerOrigin) ?? "", capture.actions, capture.as).catch((x: unknown) => ({ sent: false as const, message: String((x as Error)?.message ?? x) }));
+                // (A send that became a proposal is NOT answered as done: roles-submit.ts `callAnswer`, kind "proposed".)
+                result = said.sent ? capture.result : new PluginErrorObject({ service: "host", plugin: "roles" }, said.message);
+            } else if (e instanceof PromptSignal && e.kind === "prompt") {
                 result = new RedirectErrorObject(
                     { service: "host", plugin: "prompt" },
                     "user_prompt_request",

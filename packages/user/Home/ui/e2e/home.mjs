@@ -1967,6 +1967,11 @@ for (const each of LISTED)
         await question.waitFor({ timeout: 4000 }).catch(() => undefined);
         const unasked = (await question.isVisible()) ? (await page.locator("#ask > header").innerText()).replace(/\s+/g, " ") : "";
         check(!unasked, `a question came up over it, unasked: ${unasked}`);
+        // MERGE-QUESTION: head (afc1457ce4) removed the step "the press that needs another app's answer" here, with
+        // every `asks` entry of the welcome's apps; the roles branch kept the step and made its wait for the owner's
+        // approval page longer. Head's welcome expectations stand, so the step is not here: no app of the list has
+        // an `asks` to run it. If a welcome page is to press something that asks again, the roles side's version of
+        // the step (e7a9bc65f2, this place) is the one to bring back.
         check(new URL(page.url()).host === `home.${root}` && (await dockState(page)).active === each.app, "it is not in front in the dock");
         return `${asked}; "${text.slice(0, 70)}"`;
     }, false);

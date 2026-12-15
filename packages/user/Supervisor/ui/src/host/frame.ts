@@ -43,6 +43,7 @@
 // behind `transact`, and a client plugin's transaction is handed to it
 // (`legacy.submit`). The host never sees a key. (The design's vault, its
 // own origin running vault.wasm, replaces this; it is not built.)
+import { type WireAction, actionsOf, isAccount, saidOf } from "./roles-wire";
 import {
     CLIENT_PLUGIN_MESSAGE,
     type ClientPluginRequest,
@@ -58,8 +59,10 @@ import { enteredAs } from "./entered-as";
 import { failure } from "./failure";
 import { accountsOf } from "./accounts-of";
 import { refusedAs } from "./call-as";
+import { blockNumber } from "./floor";
 import { freshFloor, recordFloor } from "./floor-record";
 import { DOCK_APP, serviceFromOrigin } from "./origin";
+import { type Acting, type NotConfirmed, actingOf, hostKey, readOf, stackVerdict, toldAs } from "./acting";
 import { viewOf } from "./shell";
 import { type VaultSaid, sealAnswer, sealWhose } from "./seal";
 import { askTicket, ticketWhose } from "./intro-ticket";
@@ -94,7 +97,8 @@ export type Legacy = {
      * (consent.ts) itself, on what it is about to sign.
      */
     /** Resolves when applied, with the block the transaction is in (0: the node did not say) and the block the session then reads from. */
-    submit(origin: string, user: string, transaction: HostTransaction): Promise<{ block: number; floor: number }>;
+    /** `told`: the role account the plugin that made the transaction was told it runs as; absent: none; null: the app is the auth service of an account on the stack (it acts for the person). */
+    submit(origin: string, user: string, transaction: HostTransaction, told?: string | null): Promise<{ block: number; floor: number }>;
     /** Takes up, for `origin`'s app, a sign-in that this frame's own storage does not record yet (see `seeded`). Optional. */
     /** `again`: although it was taken up for this origin before (the app has just been entered as another account: `reread`). */
     seed?(origin: string, again?: boolean): Promise<void>;
@@ -123,6 +127,15 @@ export type Legacy = {
      * a page at its own address (./user-preferences.ts). Undefined: not to be had now. Optional.
      */
     preferences?(account: string, token: () => Promise<string | undefined>): Promise<Record<string, unknown> | undefined>;
+    /** A send in a role, unwound by the dock: `wrap` of the auth plugin of `account`, and the sending of what the bottom layer signs (supervisor.ts). Optional. */
+    rolesWrap?(origin: string, account: string, parent: string | undefined, actions: WireAction[], said: Uint8Array | undefined): Promise<unknown>;
+    rolesSend?(origin: string, person: string, account: string, actions: WireAction[]): Promise<void>;
+    /** What an action says, by the plugin of the service that owns it; undefined: it has no line for it. */
+    rolesRender?(origin: string, action: WireAction): Promise<{ headline: string; detail: string | null } | undefined>;
+    /** The level `person` has in `account`, by that account's own auth plugin, asked now (./acting.ts `mayBeTold`). */
+    rolesLevel?(origin: string, account: string, person: string, atLeast?: number): Promise<{ service: string; level: string | undefined } | undefined>;
+    /** The auth service of an account, as the chain says it now. */
+    rolesAuthOf?(origin: string, account: string): Promise<string | undefined>;
     /**
      * A page at its own address (not under the dock, not the terminal) is `account`'s from now: where this device
      * keeps nothing of the account's preferences the frame's own page learns them (host-entry.ts), so that every
@@ -152,6 +165,8 @@ type Page = {
     host: HostLike | undefined;
     /** Whom `host` runs as ("": nobody); undefined while there is no host. */
     user: string | undefined;
+    /** While a role is in use (./acting.ts): the account this page and its plugin are told, where it is not `user`. */
+    told?: string;
     closed: boolean;
     /**
      * What the store said of this page's app when the frame last read it
@@ -177,6 +192,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     const pages = new Map<string, Page>();
     /** One host per user ("": nobody). */
     const hosts = new Map<string, HostLike>();
+    /** THE ROLE IN USE, as the dock said it on its own channel (`roles-use`); none: undefined. (./acting.ts) */
+    let acting: Acting | undefined;
 
     // Left by an earlier form of this file: a token is not kept at rest.
     try {
@@ -220,7 +237,11 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         // (Loaded when the first transaction comes: a page that only reads does not pay for it.)
         const { checkSubmit } = await import("./consent");
         await checkSubmit(transaction, page, user, await chainIdPromise, await stores(origin, user), shell);
-        const { block, floor } = await legacy.submit(origin, user, transaction);
+        // (Whether the plugin that made it was told a role account: ./acting.ts `whereItGoes`.)
+        // (null: the page's app is the auth service of an account on the stack; it acts for the person, and nobody is asked.)
+        const asked = [...pages.values()].find((p) => p.channel === request.channel && p.origin === origin);
+        const told = asked?.told ?? (asked && acting && acting.person === user && asked.channel.shell === DOCK_APP && acting.auth.includes(asked.channel.app) ? null : undefined);
+        const { block, floor } = await legacy.submit(origin, user, transaction, told);
         // The receipt's block is written down for a host that starts in the next moment (this tab
         // reloaded: the host that holds the floor ends with it). A block number and a time, at this
         // origin: no credential, nothing of the page or of the transaction (floor-record.ts).
@@ -286,11 +307,12 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
      * `floor`: the block of the user's transaction of a moment ago, if there was one (floor-record.ts): a host
      * that starts now, or is joined now, reads nothing below it.
      */
-    const greeting = async (user: string, lock: string) => {
+    const greeting = async (user: string, lock: string, told?: string) => {
         const chain = await chainIdPromise;
         return {
             t: "hello",
             user,
+            ...(told ? { told } : {}),
             token: user ? undefined : loadGuestSession()?.token,
             chain,
             siblingTemplate: siblingUrl(null, APP_PLACEHOLDER, "/"),
@@ -306,7 +328,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     const refusedFrame = (reason: string) => console.error(`client host: the host refused this frame: ${reason}`);
 
     /** A host in this frame: where there is no SharedWorker, or when asked for (`?host=frame` in tests). The same messages, with both ends here. */
-    const local = async (user: string, origin: string): Promise<HostLike> => {
+    const local = async (user: string, origin: string, told?: string): Promise<HostLike> => {
         // The host itself (the broker's driver, the socket's codec) is
         // loaded only here: a frame that relays to the worker does not need it.
         const [{ makeDeps }, { ClientHost }] = await Promise.all([import("./deps"), import("./host")]);
@@ -316,6 +338,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 new ClientHost(
                     await makeDeps({
                         user: hello.user,
+                        ...(hello.told ? { told: hello.told } : {}),
                         token: services.token,
                         chain: hello.chain,
                         session: Date.now(),
@@ -330,15 +353,15 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             // This frame is gone when its host is.
             () => undefined,
         )(ports.host);
-        return remoteHost(ports.frame, await greeting(user, ""), sign(origin, user), tokenOf(origin, user), refusedFrame, outside, legacy.appKeys);
+        return remoteHost(ports.frame, await greeting(user, "", told), sign(origin, user), tokenOf(origin, user), refusedFrame, outside, legacy.appKeys);
     };
 
     /** PLAN A: the user's one host, in a SharedWorker shared by their tabs. */
-    const shared = async (user: string, origin: string): Promise<HostLike> => {
+    const shared = async (user: string, origin: string, told?: string): Promise<HostLike> => {
         const chain = await chainIdPromise;
         // The worker's script, built as a chunk of its own; its name is
         // what makes it one per user and chain.
-        const worker = new SharedWorker(workerUrl, { name: `psibase-client-host:${chain}:${user}` });
+        const worker = new SharedWorker(workerUrl, { name: `psibase-client-host:${chain}:${hostKey(user, told)}` });
         // Held for as long as this frame lives: the host learns that it is gone.
         // It is HELD before the host is told its name: a host that asked for
         // it first would be granted it at once and take this frame for gone
@@ -356,7 +379,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 post: (message: ToHost) => worker.port.postMessage(message),
                 onMessage: (handler) => worker.port.addEventListener("message", (e: MessageEvent<FromHost>) => handler(e.data)),
             },
-            await greeting(user, lock),
+            await greeting(user, lock, told),
             sign(origin, user),
             tokenOf(origin, user),
             refusedFrame,
@@ -370,25 +393,27 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         !!navigator.locks?.request &&
         new URLSearchParams(window.location.search).get("host") !== "frame";
 
-    const hostFor = async (user: string, origin: string): Promise<HostLike> => {
-        const existing = hosts.get(user);
+    const hostFor = async (user: string, origin: string, told?: string): Promise<HostLike> => {
+        // (One host for each account the plugins are told: a role's is another start of every plugin than the person's.)
+        const key = hostKey(user, told);
+        const existing = hosts.get(key);
         if (existing) return existing;
         let host: HostLike;
         if (useWorker) {
             try {
-                host = await shared(user, origin);
+                host = await shared(user, origin, told);
             } catch (e) {
                 console.warn("client host: no shared worker here, the host runs in this frame:", e);
-                host = await local(user, origin);
+                host = await local(user, origin, told);
             }
-        } else host = await local(user, origin);
+        } else host = await local(user, origin, told);
         // Made while this one waited.
-        const raced = hosts.get(user);
+        const raced = hosts.get(key);
         if (raced) {
             host.end();
             return raced;
         }
-        hosts.set(user, host);
+        hosts.set(key, host);
         return host;
     };
 
@@ -424,10 +449,14 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     // The token is read only if the host asks for it.
     const enter = async (page: Page, user?: string) => {
         const as = user ?? (await who(page));
-        const host = await hostFor(as, page.origin);
+        // WHILE A ROLE IS IN USE the plugin of an app the dock shows is told the role account (./acting.ts).
+        const told = toldAs(acting, as, page.channel);
+        const host = await hostFor(as, page.origin, told);
         if (page.closed) return;
         page.host = host;
         page.user = as;
+        if (told) page.told = told;
+        else delete page.told;
         host.attach(page.channel);
         if (as && page.channel.shell === undefined) legacy.learn?.(as, tokenOf(page.origin, as));
     };
@@ -517,6 +546,9 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 console.debug(`client host: the session is not answered here (${read.why})`);
                 return post({ kind: "session", id: request.id, unavailable: true });
             }
+            // (In a role the app is told the role account and no other: ./acting.ts.)
+            const told = read.session.user ? toldAs(acting, read.session.user, page.channel) : undefined;
+            if (told) return post({ kind: "session", id: request.id, user: told, accounts: [told] });
             return post({ kind: "session", id: request.id, user: read.session.user, accounts: read.session.accounts });
         }
         if (request.action === "accounts") {
@@ -576,7 +608,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         if (request.action === "seal" || request.action === "unseal") {
             // THE VAULT SEALS OR OPENS THE APP'S DATA (./seal.ts): whose it is, is decided HERE, from the origin that
             // posted, what this frame made the channel as, and whom its host runs as; nothing in the message names an app.
-            const whose = sealWhose(app, page.channel, page.host ? page.user : undefined, request);
+            const whose = sealWhose(app, page.channel, page.host ? page.user : undefined, request, page.told);
             if (!whose.ok) return post({ kind: "seal", id: request.id, ok: false, code: whose.code, message: whose.message });
             const said = legacy.seal ? await legacy.seal(whose.op, whose.account, whose.app, whose.name, whose.data).catch(() => ({ ok: false, code: "unavailable" })) : { ok: false, code: "unavailable" };
             // (The page left, or its host is another account's by now: what was opened for the one is not handed to the other.)
@@ -606,6 +638,74 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             if (page.closed || page.user !== whose.account) return;
             return post({ kind: "key-rows", id: request.id, ...said });
         }
+        if (request.action === "roles-use") {
+            // THE DOCK SAYS WHICH ROLE IS IN USE, or that none is (./acting.ts). On the dock's own channel and no
+            // other, for the account it is signed in as. Every page this frame serves then follows: one whose plugin
+            // is told another account than before is moved to that account's host (`changed`).
+            const user = page.host ? page.user : undefined;
+            if (app !== DOCK_APP || page.channel.app !== DOCK_APP || page.channel.shell !== undefined || page.channel.terminal === true || !user || request.as !== user)
+                return post({ kind: "roles", id: request.id, ok: false, code: "refused", message: "only the dock says which role is in use" });
+            // WHICH SERVICES ARE A RUNG'S OWN IS READ HERE, FROM THE CHAIN, RUNG BY RUNG: the auth service of the
+            // person and of each account on the stack, each asked NOW for the level of the one who entered it. The
+            // stack is the dock's word; neither the services nor the levels are. (./acting.ts)
+            let next: Acting | undefined;
+            // (WHY NOT, AS A CODE: "unread" where a read failed, "refused" where what was read does not say the person may. ./acting.ts `stackVerdict`)
+            let why: NotConfirmed | undefined;
+            if (request.account !== undefined) {
+                const stack = Array.isArray(request.stack) && request.stack.length > 0 && request.stack.length <= 8 && request.stack.every((a) => isAccount(a)) ? (request.stack as string[]) : [];
+                if (!stack.length || stack[stack.length - 1] !== request.account) why = { code: "refused", message: "not a role the host can read" };
+                else {
+                    // (`atLeast`: the dock asks BECAUSE OF AN EVENT of that block: each level is read at it or after. ./read-at-least.ts)
+                    const atLeast = blockNumber((request as { atLeast?: unknown }).atLeast) || undefined;
+                    const [own, ...rungs] = await Promise.all([
+                        readOf(legacy.rolesAuthOf?.(page.origin, user) ?? Promise.resolve(undefined)),
+                        ...stack.map((account, i) => readOf(legacy.rolesLevel?.(page.origin, account, i ? stack[i - 1] : user, atLeast) ?? Promise.resolve(undefined))),
+                    ]);
+                    if (page.closed || page.user !== user) return;
+                    why = stackVerdict(own, rungs);
+                    if (!why && !own.failed) next = actingOf(user, stack, [own.read, ...rungs.map((rung) => (rung.failed ? undefined : rung.read?.service))]);
+                    if (!why && !next) why = { code: "refused", message: "not a role the host can read" };
+                    // IT COULD NOT BE READ: NOTHING IS CONCLUDED AND NOTHING CHANGES HERE. What was in use stays in use
+                    // (a page that is up goes on being told what it was told, never the person in place of a role);
+                    // the dock sends nothing meanwhile and asks again.
+                    if (why?.code === "unread") return post({ kind: "roles", id: request.id, ok: false, code: why.code, message: why.message });
+                }
+            }
+            // (Refused: no role is in use here, whatever was before.)
+            acting = next;
+            await Promise.all([...pages.values()].filter((p) => p !== page && !p.closed).map((p) => (p.changing = p.changing.then(() => changed(p)).catch(() => undefined))));
+            if (page.closed || page.user !== user) return;
+            if (why) return post({ kind: "roles", id: request.id, ok: false, code: why.code, message: why.message });
+            // (Said back: the services that are a rung's own, so that the dock answers the same for a legacy page.)
+            return post({ kind: "roles", id: request.id, ok: true, value: acting ? { account: acting.account, stack: [...acting.stack], auth: [...acting.auth] } : null });
+        }
+        if (request.action === "roles-wrap" || request.action === "roles-send" || request.action === "roles-render") {
+            // A SEND IN A ROLE, UNWOUND BY THE DOCK (./roles-wire.ts): the `wrap` of an account's own auth plugin, and
+            // the sending of what the bottom layer signs. TO THE DOCK'S OWN CHANNEL AND NO OTHER, for the account it
+            // is signed in as.
+            const fail = (message: string) => post({ kind: "roles", id: request.id, ok: false, message: message.slice(0, 300) });
+            const user = page.host ? page.user : undefined;
+            if (app !== DOCK_APP || page.channel.app !== DOCK_APP || page.channel.shell !== undefined || page.channel.terminal === true) return fail("only the dock unwinds a send");
+            if (!user || request.as !== user) return fail("this page is not signed in as that account");
+            const actions = actionsOf(request.actions);
+            if (!isAccount(request.account) || !actions) return fail("not a send the host can read");
+            const account = request.account;
+            // (`roles-render`: one action, described by the plugin of the service that owns it, for a layer's ask page.)
+            if (request.action === "roles-render" && actions.length !== 1) return fail("one action is described at a time");
+            const doing =
+                request.action === "roles-wrap"
+                    ? legacy.rolesWrap?.(page.origin, account, isAccount(request.parent) ? request.parent : undefined, actions, saidOf(request.said))
+                    : request.action === "roles-render"
+                      ? legacy.rolesRender?.(page.origin, actions[0]).then((said) => said ?? null)
+                      : legacy.rolesSend?.(page.origin, user, account, actions).then(() => true);
+            if (!doing) return fail("this frame does not unwind sends");
+            const said = await doing.then(
+                (value) => ({ ok: true as const, value }),
+                (e: unknown) => ({ ok: false as const, message: String((e as Error)?.message ?? e).slice(0, 300) }),
+            );
+            if (page.closed || page.user !== user) return;
+            return post({ kind: "roles", id: request.id, ...said });
+        }
         if (request.action === "user-preferences") {
             // THE SIGNED-IN ACCOUNT'S PREFERENCES, for the page's first picture on a device the dock never said them to
             // (common-lib preferences.ts). Only what every page is told anyway (the dock's hello says the same), and
@@ -621,7 +721,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             return;
         }
         // A call made AS a named account: by that account's host, or not at all (call-as.ts).
-        const refused = page.host && page.user !== undefined ? refusedAs(request.as, page.user) : undefined;
+        const refused = page.host && page.user !== undefined ? refusedAs(request.as, page.told ?? page.user) : undefined;
         if (refused !== undefined)
             post({ kind: "reply", id: request.id, ok: false, source: "host", code: "another-account", message: refused });
         else if (page.host) page.host.call(page.channel, request.id, request.method, request.args);
@@ -696,7 +796,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         const host = page.host;
         const now = await who(page);
         if (page.closed || page.host !== host) return;
-        if (!host || hosts.get(now) === host) {
+        const told = toldAs(acting, now, page.channel);
+        if (!host || hosts.get(hostKey(now, told)) === host) {
             if (page.seen !== before) page.channel.send({ kind: "session-changed" });
             return;
         }
@@ -705,7 +806,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         page.user = undefined;
         page.channel.send({
             kind: "state",
-            state: { status: "starting", reason: "", user: now, service: page.channel.app, session: 0 },
+            state: { status: "starting", reason: "", user: told ?? now, service: page.channel.app, session: 0 },
         });
         const entered = enter(page, now).catch(couldNotStart(page));
         // A call made meanwhile waits for the new host.

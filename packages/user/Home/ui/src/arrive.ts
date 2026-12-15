@@ -38,8 +38,21 @@ import { STORE_APP, storePage } from "./store";
 /** The dock's own two: the store (what the dock's list is read from) and "Account & keys". They are in nobody's list and need no installing. */
 export const isOwn = (app: string): boolean => app === STORE_APP || app === KEYS_APP;
 
-/** Whether the dock may make a frame for `app`: it is in the account's own list as the store says it (`inDock`), or it is one of the dock's own two. */
-export const mayFrame = (app: { app: string; inDock: boolean }): boolean => app.inDock || isOwn(app.app);
+/**
+ * Whether the dock may make a frame for `app`: it is in the account's own list as the store says it (`inDock`), it
+ * is one of the dock's own two, or IT IS THE AUTH SERVICE OF THE ACCOUNT IN USE (`sessionAuth`: the person's, or the
+ * role's while in a role, as the accounts service says it). That last is where the account's own "Sign-in &
+ * security" page lives; it is in no list and named nowhere in the dock. ONLY THAT ONE: not another account's auth
+ * service, and not known until the accounts service has answered for THIS account.
+ *
+ * AND THE AUTH SERVICE OF EVERY ACCOUNT ON THE STACK IN USE, the person's own included (`stackAuth`: as the
+ * supervisor's frame read them FROM THE CHAIN when it confirmed the stack). Each is asked in turn when something is
+ * sent in a role (its ask page, its plugin), and each has its account's page. The chain names an account's auth
+ * service, and the chain is the authority: whether the store lists it, or the person has it in their list, is not
+ * asked. Still not: the auth service of an account that is not on the stack.
+ */
+export const mayFrame = (app: { app: string; inDock: boolean; sessionAuth?: string | undefined; stackAuth?: readonly string[] }): boolean =>
+    app.inDock || isOwn(app.app) || (!!app.sessionAuth && app.app === app.sessionAuth) || !!app.stackAuth?.includes(app.app);
 
 /**
  * WHETHER AN APP'S FRAME WAITS FOR THE STORE'S ANSWER (main.ts `show`). On a visit after the first the dock draws its
@@ -389,3 +402,12 @@ export const outsideWords = (at: { app: string; name: string; host: string }): {
     opens: " wants to open ",
     openFor: `${at.host} is open in another window, for ${namedApp(at.app, at.name)}`,
 });
+
+/** How often the store is asked about one app before the dock says it could not be asked (main.ts `show`). */
+export const STORE_ASKS = 3;
+/**
+ * THE DOCK'S LINE FOR AN ADDRESS IT FRAMES NOTHING FOR. The store ANSWERED that it does not list the app: it is not
+ * one of the apps here. The store COULD NOT BE ASKED (`unasked`): the dock says only that, and concludes nothing
+ * about the app.
+ */
+export const strayWords = (app: string, unasked: boolean): string => (unasked ? `The App Store could not be asked about "${app}" just now. ` : `"${app}" is not one of the apps here. `);

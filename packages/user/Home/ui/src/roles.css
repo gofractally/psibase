@@ -1,0 +1,70 @@
+/* ROLES IN THE DOCK (main.ts "ROLES"; roles-core.ts `barOf`). The account button says the role for as long as it
+   lasts: the path on a wide bar, the deepest name and the depth on a narrow one, the level's chip on both. AMBER IS
+   ON THE BUTTON ONLY: the bar keeps its own ground. */
+#me.path { --role: var(--warn); gap: 6px; padding: 0 8px; border: 1px solid color-mix(in srgb, var(--role) 60%, transparent); background: color-mix(in srgb, var(--role) 16%, transparent); max-width: min(70vw, 640px); }
+#me.path .crumbs { display: flex; align-items: center; gap: 6px; min-width: 0; }
+#me.path .crumb { display: flex; align-items: center; gap: 5px; min-width: 0; border-radius: 6px; }
+#me.path .crumb > span:last-child { overflow: hidden; text-overflow: ellipsis; max-width: 150px; }
+#me.path .crumb.last > span:last-child { font-weight: 650; }
+#me.path .crumb[data-crumb] { cursor: pointer; }
+#me.path .crumb[data-crumb]:hover > span:last-child { text-decoration: underline; }
+#me.path .crumb.gap, #me.path .sep { color: var(--dim); }
+#me.path .deep { display: none; }
+.lvl { flex: none; padding: 1px 8px; border-radius: 999px; background: var(--warn); color: var(--bar, #fff); font-size: 11px; font-weight: 700; letter-spacing: .01em; white-space: nowrap; }
+.lvl.view { background: var(--dim); }
+.mark.role { border-radius: 6px; }
+body[data-width="narrow"] #me.path { height: 44px; min-width: 0; padding: 0 8px; gap: 5px; }
+body[data-width="narrow"] #me.path .crumbs, body[data-width="narrow"] #me.path .caret { display: none; }
+body[data-width="narrow"] #me.path .deep { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 14px; }
+body[data-width="narrow"] #me.path .deep b { max-width: 88px; overflow: hidden; text-overflow: ellipsis; }
+body[data-width="narrow"] #me.path .deep i { font-style: normal; color: var(--dim); font-weight: 700; }
+/* (In a role the narrow bar gives the button the room it needs, as it does for the call to sign in.) */
+body[data-width="narrow"][data-role="1"] #top { grid-template-columns: auto minmax(0, 1fr) auto; }
+
+/* The Roles section of the account's panel. */
+.item.role-row { gap: 9px; }
+.item.role-row > div { display: grid; min-width: 0; }
+.item.role-row small { color: var(--dim); }
+.item .lvl { margin-left: auto; }
+.item .waits { margin-left: auto; font-size: 12px; font-weight: 650; color: var(--warn); white-space: nowrap; }
+.item .waits + .lvl { margin-left: 0; }
+.item .chev { color: var(--dim); margin-left: 4px; }
+.item.ret-row { font-weight: 650; color: var(--acc); }
+.said.bill { padding-top: 8px; }
+
+/* The approval window in a role: the dock's own line and presses under the owning app's description. */
+#ask-role { display: grid; gap: 10px; padding: 12px 16px 16px; border-top: 1px solid var(--line); }
+#ask-role .two-step { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--dim); }
+#ask-role .two-step .d { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--track); font-size: 11px; font-weight: 700; color: var(--text); }
+#ask-role .two-step .d.y { background: var(--warn); color: var(--bar, #fff); }
+#ask-role .row { justify-content: flex-end; margin-top: 0; }
+/* The step strip: the path's names, the layer in turn marked. */
+#ask-strip { order: 0; list-style: none; margin: 0; padding: 8px 14px; width: min(var(--ask-w), 100%); box-sizing: border-box; display: flex; flex-wrap: wrap; gap: 4px 6px; background: var(--card); border: 1px solid var(--line); border-top: 0; font-size: 12px; color: var(--dim); }
+#ask-strip li + li::before { content: "›"; margin-right: 6px; color: var(--dim); }
+#ask-strip li[data-state="now"] { color: var(--ink, inherit); font-weight: 650; }
+#ask-strip li[data-state="done"]::after { content: " ✓"; }
+/* A layer's own page is up: the target app's description keeps a short part above it. */
+#ask[data-layer]:not([data-layer=""]) #ask-body { flex-basis: 150px; }
+#ask-layer-box:empty { display: none; }
+/* (Two ids: the stage hides every frame in it that is not the app in front, dock.css `#stage iframe`.) */
+#ask #ask-layer { display: block; width: 100%; height: 300px; border: 0; background: var(--card); }
+#ask-role { padding: 0; gap: 0; }
+#ask-role-foot { display: grid; gap: 10px; padding: 12px 16px 16px; }
+/* (Under a layer's own page, which holds its own forward button: the dock's Cancel and Back in one compact row, not a second band.) */
+#ask[data-own] #ask-role:not([data-outcome="refused"]) #ask-role-foot { padding: 6px 12px 8px; gap: 4px; border-top: 1px solid var(--line); }
+#ask[data-own] #ask-role:not([data-outcome="refused"]) #ask-role-foot .press { padding: 5px 12px; min-height: 0; font-size: 13px; }
+body[data-width="narrow"] #ask-strip { width: 100%; border-left: 0; border-right: 0; }
+body[data-width="narrow"] #ask-layer { height: 260px; }
+/* A send in a role: the window has no page of another app's, only the layer's own. */
+#ask[data-own] #ask-body { display: none; }
+#ask[data-own] #ask-role { width: min(var(--ask-w), 100%); background: var(--card); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 12px 12px; overflow: hidden; }
+/* (As tall as the window leaves under its title, strip and foot: the layer's own page keeps its buttons in reach; a longer page scrolls in its frame.) */
+#ask[data-own] #ask-layer { height: min(640px, calc(100vh - 230px)); min-height: 220px; }
+/* The dock's own notice after a send in a role became a proposal. */
+#role-note { position: fixed; z-index: 30; left: 50%; bottom: 18px; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; max-width: min(560px, calc(100vw - 24px)); padding: 10px 14px; background: var(--card); color: var(--ink, inherit); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 28px rgba(0, 0, 0, .18); font-size: 14px; }
+
+/* A role left without the person asking: read and acknowledged before anything goes out as the person (main.ts `leftRole`). */
+#role-left { position: fixed; z-index: 40; inset: 0; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(10, 14, 20, .45); }
+#role-left .card { width: min(420px, 100%); padding: 20px; display: flex; flex-direction: column; gap: 16px; background: var(--card); color: var(--ink, inherit); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 12px 40px rgba(0, 0, 0, .28); }
+#role-left p { margin: 0; font-size: 15px; line-height: 1.45; overflow-wrap: anywhere; }
+#role-left .press { align-self: flex-end; min-width: 88px; }

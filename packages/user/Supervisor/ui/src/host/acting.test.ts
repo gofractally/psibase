@@ -1,0 +1,204 @@
+import { describe, expect, it } from "vitest";
+
+import { actingOf, hostKey, keysRefusal, mayBeTold, readOf, stackVerdict, failedBy, answeredNo, nodeAnswered, legacySaid, vaultNamed, vaultRefusal, toldAs, whereItGoes } from "./acting";
+
+const acting = actingOf("alice", ["larimerllc"], ["auth-sig", "auth-multi"])!;
+const deep = actingOf("alice", ["larimerllc", "tradeunion"], ["auth-sig", "auth-multi", "union-vote"])!;
+const carried = (app: string) => ({ app, shell: "home" });
+
+describe("who an app's plugin is told it runs as, while a role is in use", () => {
+    it("an app the dock shows is told the role account, never the person", () => {
+        // THE FAULT THIS HOLDS: an app plugin told the person while a role is in use.
+        expect(toldAs(acting, "alice", carried("tokens"))).toBe("larimerllc");
+    });
+    it("no role in use: told the account it is entered as", () => {
+        expect(toldAs(undefined, "alice", carried("tokens"))).toBeUndefined();
+    });
+    it("the auth services of the accounts on the stack learn the person", () => {
+        expect(toldAs(acting, "alice", carried("auth-multi"))).toBeUndefined();
+        expect(toldAs(acting, "alice", carried("auth-sig"))).toBeUndefined();
+    });
+    it("the auth service of another account (on no account of the stack) is an app like any other: told the role, not the person", () => {
+        // THE FAULT THIS HOLDS: an auth plugin of another account told the person.
+        expect(toldAs(acting, "alice", carried("union-vote"))).toBe("larimerllc");
+    });
+    it("the dock's own plugin, the terminal page and a page outside the dock are told the person", () => {
+        expect(toldAs(acting, "alice", { app: "home" })).toBeUndefined();
+        expect(toldAs(acting, "alice", carried("home"))).toBeUndefined();
+        expect(toldAs(acting, "alice", { app: "tokens", shell: "home", terminal: true })).toBeUndefined();
+        expect(toldAs(acting, "alice", { app: "tokens" })).toBeUndefined();
+        expect(toldAs(acting, "alice", { app: "tokens", shell: "x-term" })).toBeUndefined();
+    });
+    it("a role said for another person than the one the page is entered as tells nothing", () => {
+        expect(toldAs(acting, "bob", carried("tokens"))).toBeUndefined();
+        expect(toldAs(acting, "", carried("tokens"))).toBeUndefined();
+    });
+    it("the auth service of a deeper rung is told the rung directly below it, never the person", () => {
+        // alice > larimerllc > tradeunion. THE FAULT THIS HOLDS: the union's page is told the person.
+        expect(toldAs(deep, "alice", carried("union-vote"))).toBe("larimerllc");
+        // (The first account's own service is told the person; an ordinary app the account in use.)
+        expect(toldAs(deep, "alice", carried("auth-multi"))).toBeUndefined();
+        expect(toldAs(deep, "alice", carried("tokens"))).toBe("tradeunion");
+    });
+    it("a service that is the own one of several rungs: the deepest counts", () => {
+        const twice = actingOf("alice", ["llc-one", "llc-two"], ["auth-sig", "auth-multi", "auth-multi"])!;
+        expect(toldAs(twice, "alice", carried("auth-multi"))).toBe("llc-one");
+    });
+    it("a stack and its services are read strictly", () => {
+        expect(actingOf("alice", ["alice"], ["auth-sig", "auth-sig"])).toBeUndefined();
+        expect(actingOf("alice", ["Not A Name"], ["auth-sig", "auth-multi"])).toBeUndefined();
+        expect(actingOf("alice", ["larimerllc"], ["auth-sig"])).toBeUndefined();
+        expect(actingOf("alice", ["larimerllc"], ["auth-sig", 7])).toBeUndefined();
+        expect(actingOf("alice", [], ["auth-sig"])).toBeUndefined();
+        expect(actingOf("alice", undefined, [])).toBeUndefined();
+    });
+    it("a host for a role is another host than the person's", () => {
+        expect(hostKey("alice", undefined)).toBe("alice");
+        expect(hostKey("alice", "larimerllc")).not.toBe(hostKey("alice", undefined));
+        expect(hostKey("alice", "larimerllc")).not.toBe(hostKey("larimerllc", undefined));
+    });
+    it("the level bound: told only with at least View at every step of the stack", () => {
+        expect(mayBeTold(["approve"])).toBe(true);
+        expect(mayBeTold(["view", "propose"])).toBe(true);
+        // THE FAULT THIS HOLDS: a role told to an app although its auth service says the person has no level there.
+        expect(mayBeTold(["none"])).toBe(false);
+        expect(mayBeTold(["approve", "none"])).toBe(false);
+        expect(mayBeTold([undefined])).toBe(false);
+        expect(mayBeTold([])).toBe(false);
+    });
+    it("what a plugin made as a role goes to the dock's unwinding or nowhere: never to the person's key", () => {
+        expect(whereItGoes(false, false)).toBe("sign");
+        expect(whereItGoes(false, undefined)).toBe("sign");
+        expect(whereItGoes(true, true)).toBe("dock");
+        // THE FAULT THIS HOLDS: a transaction a plugin made as the role, signed with the person's key.
+        expect(whereItGoes(true, false)).toBe("nothing");
+        expect(whereItGoes(true, undefined)).toBe("nothing");
+        // (A page from before the role was entered: its plugin named the person; the dock would send it as the role.)
+        expect(whereItGoes(false, true)).toBe("nothing");
+    });
+});
+
+describe("who a legacy plugin is answered is signed in, while a role is in use", () => {
+    const told = { as: "larimerllc" };
+    it("a plugin that asks the host is answered the account its page is told, never the person", () => {
+        // THE FAULT THIS HOLDS: a legacy plugin in a role told the person (the accounts plugin run, which reads the
+        // person from its own records).
+        expect(legacySaid("union-vote", told, "api", "get-current-user")).toEqual({ do: "answer", value: "larimerllc" });
+        // (An app's plugin that asks through the accounts app's plugin is answered the same.)
+        expect(legacySaid("accounts", told, "api", "get-current-user")).toEqual({ do: "answer", value: "larimerllc" });
+        expect(legacySaid("union-vote", told, "active-app", "get-connected-accounts")).toEqual({ do: "answer", value: ["larimerllc"] });
+    });
+    it("the supervisor's own reads keep meaning the person: who signs, whose token, whose session", () => {
+        expect(legacySaid("supervisor", told, "api", "get-current-user")).toEqual({ do: "run" });
+        // (The host's own plugins pick whose token a plugin's query bears: the person's, in a role too.)
+        expect(legacySaid("host", told, "api", "get-current-user")).toEqual({ do: "run" });
+        // (The transaction's own machinery asks who signs: the person; a captured transaction is stopped before that.)
+        expect(legacySaid("transact", told, "api", "get-current-user")).toEqual({ do: "run" });
+    });
+    it("no role for this call: the accounts plugin answers as ever", () => {
+        expect(legacySaid("union-vote", undefined, "api", "get-current-user")).toEqual({ do: "run" });
+        expect(legacySaid("union-vote", undefined, "active-app", "login")).toEqual({ do: "run" });
+    });
+    it("rather nothing than the person: a role with no account named, and whatever changes or lists the person's session", () => {
+        expect(legacySaid("union-vote", { as: undefined }, "api", "get-current-user")).toMatchObject({ do: "refuse" });
+        expect(legacySaid("union-vote", told, "active-app", "login")).toMatchObject({ do: "refuse" });
+        expect(legacySaid("union-vote", told, "active-app", "connect-account")).toMatchObject({ do: "refuse" });
+        // (`admin` is the accounts plugin's own to gate: it answers only the network's privileged plugins.)
+        expect(legacySaid("accounts", told, "admin", "get-connected-accounts")).toEqual({ do: "run" });
+        expect(legacySaid("union-vote", told, "api", "is-logged-in")).toEqual({ do: "run" });
+    });
+});
+
+describe("whose vault an app is told it is", () => {
+    const page = "https://vault.example/?account=alice";
+    it("IN A ROLE AN APP IS TOLD THE ACCOUNT IT IS TOLD, AND NO PAGE: never the person, nor the page whose address names them", () => {
+        const named = vaultNamed("profiles", "alice", page, { as: "team" });
+        expect(named).toEqual({ account: "team" });
+        expect(JSON.stringify(named)).not.toContain("alice");
+        expect(vaultNamed("profiles", "alice", page, { as: undefined })).toEqual({});
+    });
+    it("with no role the person and their page are told, and the supervisor's, the host's and the transaction's own are told them in a role too", () => {
+        expect(vaultNamed("profiles", "alice", page, undefined)).toEqual({ account: "alice", page });
+        for (const own of ["supervisor", "host", "transact"]) expect(vaultNamed(own, "alice", page, { as: "team" })).toEqual({ account: "alice", page });
+    });
+});
+
+describe("the one rule of the person's keys in a role, by kind", () => {
+    // FAULT CAUGHT: the rule lists what it refuses (a kind added later, or one nobody classified, is let through),
+    // or the status is refused too, or it refuses where no role is in use.
+    it("answers only the kind `status`; every other kind, one added later and one not classified at all included, is refused in the words", () => {
+        for (const kind of ["uses the person's secrets", "sign", "a-kind-added-later", "", undefined, null, 0, "Status", "status "])
+            expect(keysRefusal(kind, { as: "team" }), String(kind)).toBe("Keys are not available while acting as team");
+        expect(keysRefusal("sign", { as: undefined })).toBe("Keys are not available while acting as another account");
+        expect(keysRefusal("status", { as: "team" })).toBeUndefined();
+        for (const kind of ["status", "sign", undefined]) expect(keysRefusal(kind, undefined)).toBeUndefined();
+    });
+});
+
+describe("the vault for an app in a role", () => {
+    const ops = ["public-key", "extended-public", "sign", "export-ticket", "import-ticket", "list-imported", "create-erasable", "list-erasable", "destroy-ticket", "derive-secret"];
+    it("EVERY OPERATION THAT READS OR USES THE PERSON'S SECRETS IS REFUSED IN PLAIN WORDS, and only the status is asked", () => {
+        for (const op of ops) expect(vaultRefusal("profiles", op, { as: "team" })).toBe("Keys are not available while acting as team");
+        expect(vaultRefusal("profiles", "an-operation-added-later", { as: "team" })).toBeDefined();
+        expect(vaultRefusal("profiles", "derive-secret", { as: undefined })).toBe("Keys are not available while acting as another account");
+        expect(vaultRefusal("profiles", "status", { as: "team" })).toBeUndefined();
+    });
+    it("with no role nothing is refused, nor for the supervisor's, the host's and the transaction's own callers", () => {
+        for (const op of [...ops, "status"]) expect(vaultRefusal("profiles", op, undefined)).toBeUndefined();
+        for (const own of ["supervisor", "host", "transact"]) expect(vaultRefusal(own, "sign", { as: "team" })).toBeUndefined();
+    });
+});
+
+
+describe("why a stack is not confirmed, as a code: could not be read, or read and it does not say the person may (stackVerdict)", () => {
+    const read = <T>(value: T) => ({ read: value });
+    const failed = { failed: true as const };
+    const rung = (service: string, level: string | undefined) => read({ service, level });
+    it("EVERY READ ANSWERED and every level at least View: confirmed", () => {
+        expect(stackVerdict(read("auth-sig"), [rung("auth-multi", "approve"), rung("union-vote", "view")])).toBeUndefined();
+    });
+    it("A READ FAILED (the node did not answer, a plugin could not be run): UNREAD, never a refusal", () => {
+        expect(stackVerdict(read("auth-sig"), [failed])?.code).toBe("unread");
+        expect(stackVerdict(failed, [rung("auth-multi", "approve")])?.code).toBe("unread");
+        expect(stackVerdict(read("auth-sig"), [rung("auth-multi", "approve"), failed])?.code).toBe("unread");
+        expect(stackVerdict(failed, [failed, failed])?.code).toBe("unread");
+    });
+    it("IT WAS READ AND DOES NOT SAY THE PERSON MAY: REFUSED (a level below View, no level, no such account, no service)", () => {
+        expect(stackVerdict(read("auth-sig"), [rung("auth-multi", "none")])?.code).toBe("refused");
+        expect(stackVerdict(read("auth-sig"), [rung("auth-multi", undefined)])?.code).toBe("refused");
+        expect(stackVerdict(read("auth-sig"), [read(undefined)])?.code).toBe("refused");
+        expect(stackVerdict(read(undefined), [rung("auth-multi", "approve")])?.code).toBe("refused");
+        expect(stackVerdict(read("auth-sig"), [])?.code).toBe("refused");
+    });
+    it("A REFUSAL THAT WAS READ COUNTS BEFORE A READ THAT FAILED: one rung says none, another could not be read", () => {
+        expect(stackVerdict(read("auth-sig"), [failed, rung("union-vote", "none")])?.code).toBe("refused");
+        expect(stackVerdict(failed, [rung("auth-multi", "none")])?.code).toBe("refused");
+    });
+    it("readOf: an asking that fails is a failed read; one that answers nothing is an answer", async () => {
+        expect(await readOf(Promise.reject(new Error("the node did not answer")))).toEqual({ failed: true, why: ": the node did not answer" });
+        expect(stackVerdict({ read: "auth-sig" }, [await readOf(Promise.reject(failedBy("no answer", "host")))])).toEqual({ code: "unread", message: "the sign-in service of an account on the way could not be read (host: no answer)" });
+        expect(await readOf(Promise.resolve(undefined))).toEqual({ read: undefined });
+        expect(await readOf(Promise.resolve("auth-sig"))).toEqual({ read: "auth-sig" });
+    });
+});
+
+describe("a failed level: the service said no, or the read failed (answeredNo, nodeAnswered)", () => {
+    it("A PLUGIN PRODUCED THE FAILURE AND THE NODE ANSWERED EVERY REQUEST: the service said no; that was read", () => {
+        // (As seen on a chain: the query comes back with an error of the query, given on by the host's door.)
+        expect(answeredNo(failedBy('Graphql query error: [{"message":"not authorized: a person is answered about itself"}]', "host", false))).toBe(true);
+        expect(answeredNo(failedBy("this account answers only its members", "auth-multi", false))).toBe(true);
+    });
+    it("A REQUEST OF THE CALL WENT UNANSWERED: the read failed, whoever produced the failure", () => {
+        expect(answeredNo(failedBy("Http request error: NetworkError", "host", true))).toBe(false);
+        expect(answeredNo(failedBy("x", "auth-multi", true))).toBe(false);
+    });
+    it("NOBODY'S PLUGIN PRODUCED IT (it could not be loaded or run): the read failed", () => {
+        expect(answeredNo(failedBy("the plugin could not be loaded", undefined, false))).toBe(false);
+        expect(answeredNo(new Error("x"))).toBe(false);
+        expect(answeredNo(undefined)).toBe(false);
+    });
+    it("THE NODE ANSWERED: any status it sent, its refusals among them; not where nothing came back or it could not be reached", () => {
+        for (const status of [200, 400, 401, 403, 404, 500]) expect(nodeAnswered(status)).toBe(true);
+        for (const status of [undefined, 0, 502, 503, 504]) expect(nodeAnswered(status)).toBe(false);
+    });
+});

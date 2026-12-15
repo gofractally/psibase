@@ -51,6 +51,7 @@ import { AUTO_FILL_KEY, AUTO_FILL_TABLE } from "./transaction";
 import type { VouchStore } from "./vouches";
 import { ALLOWING_MEANS, NOT_ALLOWED, type OutsideRequest, type OutsideResponse, allowanceText, requestFault } from "./outside";
 import type { OutsideStore } from "./outside-store";
+import { keysRefusal } from "./acting";
 import { type AppKeyRequest, type AppKeySaid, appKeyAnswer, appKeyRequest, ownKeysOf } from "./app-keys";
 import { isVaultKeyMethod, vaultKeyAnswer, vaultKeyRequest } from "./vault-keys";
 import { AskBounds, KEY_DIRECTORY, KEY_HELD, firstContactOf, keyAskAnswer, keyAskNames, keyAskRequest } from "./key-ask";
@@ -87,7 +88,8 @@ export type Payload =
      * app's name; no origin and no whole address is ever a plugin's or a page's word.
      */
     | { kind: "go"; app: string; path: string }
-    | { kind: "event"; session: number; name: string; json: string }
+    /** `block`: the block this page view has been shown something of when the event is passed on (its floor, ./floor.ts): who reads BECAUSE of the event reads at it or after. */
+    | { kind: "event"; session: number; name: string; json: string; block?: number }
     /** The app's plugin asks for its view on `route`, for the request `request`. */
     | { kind: "present"; session: number; route: string; request: string; asker: string; origin: string }
     /**
@@ -120,6 +122,10 @@ export type Payload =
     /** The frame's own answer to the dock's `key-rows` (./publish-roots.ts `keyRowsAsked`): the account's own published keys, an app each. */
     | { kind: "key-rows"; id: number; ok: true; rows: { app: string; kind: number; other?: true }[] }
     | { kind: "key-rows"; id: number; ok: false; code: "another-account" | "refused" | "unavailable"; message: string }
+    /** The frame's own answer to the dock's `roles-wrap` and `roles-send` (./roles-wire.ts): a send in a role, unwound by the dock. */
+    | { kind: "roles"; id: number; ok: true; value: unknown }
+    // (`code`: WHY a stack is not confirmed, where the request was `roles-use`: "unread" or "refused". ./acting.ts `stackVerdict`)
+    | { kind: "roles"; id: number; ok: false; code?: "unread" | "refused"; message: string }
     | { kind: "seal"; id: number; ok: true; data: string }
     | { kind: "seal"; id: number; ok: false; code: "locked" | "another-account" | "refused" | "unavailable"; message: string }
     | { kind: "user-preferences"; id: number; ok: true; preferences: Record<string, unknown> }
@@ -241,6 +247,12 @@ export type SubmitRequest = {
 export type HostDeps = {
     /** "": nobody is signed in; plugins then answer what is public. */
     user: string;
+    /**
+     * WHILE A ROLE IS IN USE (./acting.ts): the account the plugins and the pages are TOLD they run as (the broker's
+     * user, the state's). Everything this host does for them (the token of a query, the check of a transaction, the
+     * keys, the standing permissions) stays `user`'s. Absent: `user`.
+     */
+    told?: string;
     /** The chain's id, hex. */
     chain: string;
     /** The user's token as it is now (it is replaced when the node refuses it). */
@@ -364,6 +376,9 @@ export const validApp = (name: string) => name.length <= 10 && /^[a-z][a-z0-9]*(
  * is no longer open, or its page is not of the app the broker names as the
  * origin. The host knows which page made which call without the broker.
  */
+/** The `block` of an event a page is sent: the page view's floor as it is then; none where it has none. */
+export const eventBlock = (floor: number | undefined): { block?: number } => (blockNumber(floor) ? { block: floor as number } : {});
+
 export const pageThatAsked = (open: ReadonlyMap<number, { channel: Channel }>, root: number, origin: string): Channel | string => {
     if (!root) return `no page asked for this transaction`;
     const asked = open.get(root);
@@ -372,7 +387,12 @@ export const pageThatAsked = (open: ReadonlyMap<number, { channel: Channel }>, r
     return asked.channel;
 };
 
-type Sub = { call: number; app: string; answered: number | undefined; head: boolean; told: number; /** The query as this host compiled it for a service that takes pql (pql.ts): how its answer is read. */ compiled?: Compiled };
+type Sub = { call: number; app: string; answered: number | undefined; head: boolean; told: number; /** When its query was answered (the host's clock). */ at?: number; /** The query as this host compiled it for a service that takes pql (pql.ts): how its answer is read. */ compiled?: Compiled };
+
+/** A subscription that lasted this long after its answer was of use to its plugin (`letGo`). */
+export const KEPT_MS = 1000;
+/** Whether a subscription was answered and has been kept since for `KEPT_MS`. */
+export const keptLong = (sub: { head: boolean; at?: number }, now: number): boolean => !sub.head && sub.at !== undefined && now - sub.at >= KEPT_MS;
 
 /**
  * Whether a subscriber is sent an update of `block` that carries `events`
@@ -399,10 +419,10 @@ export class ClientHost {
     /** How often the vault is asked for an ask's sake (./key-ask.ts). */
     private readonly askBounds = new AskBounds(() => this.deps.now());
     private publications(): Publications<Channel> {
-        const { deps } = this;
+        const { deps, ownDoor } = this;
         return (this.pendingKeys ??= new Publications<Channel>({
             user: deps.user,
-            ...(deps.appKeys ? { appKeys: (request, page) => deps.appKeys!(request, page) } : {}),
+            ...(ownDoor ? { appKeys: (request, page) => ownDoor(request, page) } : {}),
             // (The host's own floor, or the block asked for where that is later: a client reads its own writes.)
             query: async (service, text, atLeast) => new TextDecoder().decode(await deps.query(service, GRAPHQL, new TextEncoder().encode(text), Math.max(this.anyFloor(), atLeast ?? 0))),
             tables: deps.tables,
@@ -455,10 +475,46 @@ export class ClientHost {
     private failedSubs = new Map<string, { count: number; at: number }>();
     /** The network's name and the block it is as of: asked once, and again after the socket is made again. */
     private network: Promise<{ name: string; block: number }> | undefined;
-    private deps: HostDeps;
+    /** (Without the vault's door: it is `ownDoor`, and a plugin's call has it from `keysFor` alone.) */
+    private deps: Omit<HostDeps, "appKeys">;
+    /**
+     * THE VAULT'S DOOR, for THIS HOST'S OWN uses and no plugin's call: the keys that ride the user's transaction
+     * (./publications.ts) and the check of what is signed (`stores`). They are the PERSON's, in a role too.
+     */
+    private readonly ownDoor: HostDeps["appKeys"];
 
     constructor(deps: HostDeps) {
-        this.deps = deps;
+        const { appKeys, ...rest } = deps;
+        this.deps = rest;
+        this.ownDoor = appKeys;
+    }
+
+    /**
+     * THE VAULT'S DOOR FOR A PLUGIN'S HOST CALL, the only way one has it. `kind`: what the call is classified as
+     * (./acting.ts `keysRefusal`): "status", or "uses the person's secrets", which is every call that does not say
+     * otherwise. WHILE THIS HOST'S PLUGINS ARE TOLD A ROLE (`deps.told`) the vault is still the person's, so every
+     * kind but "status" is refused here, in the one sentence, before anything is read or the vault is asked: the
+     * call is answered, and undefined comes back. So does a host without a vault ("no such method").
+     * A CALL ADDED LATER cannot reach the vault but through here (`deps` has no door), and is refused in a role
+     * unless it is shown to use nothing of the person's secrets and says "status".
+     */
+    private keysFor(call: HostCall, kind: "status" | "uses the person's secrets" = "uses the person's secrets"): NonNullable<HostDeps["appKeys"]> | undefined {
+        const door = this.ownDoor;
+        if (!door) return void this.fail(call.id, `${UNKNOWN_METHOD}${call.method}`);
+        return this.refusedInRole(call, kind) ? undefined : door;
+    }
+
+    /**
+     * THE RULE ITSELF, for a plugin's call (./acting.ts `keysRefusal`): true, and the call is answered with the one
+     * sentence, where this host's plugins are told a role and the call's kind is not "status". `keysFor` asks it; a
+     * call that uses the person's keys WITHOUT taking the door (`app_publish`: the key is queued and rides their next
+     * transaction; `app_seal`, `app_open`) asks it by itself, first.
+     */
+    private refusedInRole(call: HostCall, kind: "status" | "uses the person's secrets" = "uses the person's secrets"): boolean {
+        const refused = keysRefusal(kind, this.deps.told === undefined ? undefined : { as: this.deps.told });
+        if (refused === undefined) return false;
+        this.fail(call.id, failure("host", `${call.method}: ${refused}`));
+        return true;
     }
 
     // ----------------------------------------------------------- pages
@@ -651,7 +707,7 @@ export class ClientHost {
     private start(): Promise<void> {
         return (this.starting ??= this.deps
             .broker()
-            .then((module) => Broker.start(module, this.deps.user, this.deps.chain, (line) => this.deps.log(`[broker] ${line}`)))
+            .then((module) => Broker.start(module, this.deps.told ?? this.deps.user, this.deps.chain, (line) => this.deps.log(`[broker] ${line}`)))
             .then((broker) => {
                 this.broker = broker;
                 // A signed-in user's fuel is kept up by the resource app's plugin, asked by the broker itself.
@@ -707,7 +763,7 @@ export class ClientHost {
     // ------------------------------------------------- what comes out
 
     private stateFor(app: string, loaded: boolean): HostState {
-        const base = { user: this.deps.user, service: app, session: this.deps.session };
+        const base = { user: this.deps.told ?? this.deps.user, service: app, session: this.deps.session };
         if (!loaded) return { ...base, status: "starting", reason: "" };
         const s = this.socketState;
         if (!s || s.status === "live") return { ...base, status: "live", reason: "" };
@@ -763,7 +819,7 @@ export class ClientHost {
             } else
                 for (const channel of this.channels)
                     if (channel.app === app)
-                        channel.send({ kind: "event", session: this.deps.session, name: message.method, json: message.json });
+                        channel.send({ kind: "event", session: this.deps.session, name: message.method, json: message.json, ...eventBlock(this.floors.get(channel)) });
         }
         for (const call of outcome.hostCalls) this.hostCall(call);
         if (outcome.nextDeadline) this.wake(outcome.nextDeadline);
@@ -829,6 +885,19 @@ export class ClientHost {
     private hostCall(call: HostCall) {
         const id = call.id;
         if ((globalThis as any).HOST_TRACE) this.deps.log(`host call ${id} ${call.app} ${call.method} ${call.json.slice(0, 200)}`);
+        // A STREAM ITS ASKER LET GO OF (the broker's own word, a notification about the call `id`). It has no
+        // arguments, and the broker says of a body it has no shape for that it is unreadable: so it is taken
+        // here, before the arguments are looked at. (Looked at after them it was never heard: a subscription a
+        // plugin dropped stayed open on the node's socket, and nothing counted it: `letGo`.)
+        if (call.method === "cancelled") {
+            for (const [sub, entry] of this.subs)
+                if (entry.call === id) {
+                    this.subs.delete(sub);
+                    if (!entry.head) this.socket?.unsubscribe(sub);
+                    this.letGo(entry);
+                }
+            return;
+        }
         let args: any;
         try {
             args = JSON.parse(call.json);
@@ -855,14 +924,6 @@ export class ClientHost {
                 return void settle(this.readFor(call, args.request, blockNumber(Number(args.at_least))).then(stampedJson));
             case "subscribe":
                 return this.subscribe(call, args.request);
-            case "cancelled": {
-                for (const [sub, entry] of this.subs)
-                    if (entry.call === id) {
-                        this.subs.delete(sub);
-                        if (!entry.head) this.socket?.unsubscribe(sub);
-                    }
-                return;
-            }
             case "submit": {
                 // WHICH PAGE asked is established here: the broker says which
                 // of the calls the host started this transaction answers
@@ -1017,6 +1078,8 @@ export class ClientHost {
             // app's own) and that the kind is one of the two: the app is its word, never an argument.
             case "app_publish": {
                 if (call.notification) return;
+                // (IN A ROLE: refused. It would write the PERSON's key in the app beside what the role sends.)
+                if (this.refusedInRole(call)) return;
                 if (args.kind !== 1 && args.kind !== 2) return this.fail(id, failure("host", "app_publish: a published key is plain (1) or extended (2)"));
                 return void settle(this.publications().asked(call.app, args.kind as PublishKind));
             }
@@ -1025,8 +1088,8 @@ export class ClientHost {
             case "app_pub":
             case "app_xpub": {
                 if (call.notification) return;
-                const door = this.deps.appKeys;
-                if (!door) return this.fail(id, `${UNKNOWN_METHOD}${call.method}`);
+                const door = this.keysFor(call);
+                if (!door) return;
                 if (!this.deps.user) return this.fail(id, failure("not-signed-in", "sign in first"));
                 const request = appKeyRequest(call.method, call.app, args);
                 if (typeof request === "string") return this.fail(id, failure("host", `${call.method}: ${request}`));
@@ -1046,8 +1109,9 @@ export class ClientHost {
             case "vault_names":
             case "vault_ticket": {
                 if (call.notification || !isVaultKeyMethod(call.method)) return;
-                const door = this.deps.appKeys;
-                if (!door) return this.fail(id, `${UNKNOWN_METHOD}${call.method}`);
+                // (IN A ROLE, ./acting.ts: only the status is answered, the state and nothing else; the rest is refused.)
+                const door = this.keysFor(call, call.method === "vault_status" ? "status" : undefined);
+                if (!door) return;
                 const page = pageThatAsked(this.open, call.root, call.origin);
                 if (call.from !== call.app || typeof page === "string" || page.app !== call.app)
                     return this.fail(id, failure("host", `${call.method}: an app's keys are used only by its own plugin, for what its own page asked`));
@@ -1065,8 +1129,8 @@ export class ClientHost {
             case "key_answer":
             case "key_answer_open": {
                 if (call.notification) return;
-                const door = this.deps.appKeys;
-                if (!door) return this.fail(id, `${UNKNOWN_METHOD}${call.method}`);
+                const door = this.keysFor(call);
+                if (!door) return;
                 if (call.app !== KEY_DIRECTORY) return this.fail(id, failure("host", `${call.method}: only the key directory's plugin asks this`));
                 if (!this.deps.user) return this.fail(id, failure("not-signed-in", "sign in first"));
                 const method = call.method;
@@ -1354,6 +1418,15 @@ export class ClientHost {
                 // surface of its own to ask on yet, and never asks through
                 // a page. Unanswered is declined.
                 return this.fail(id, failure("declined", "this client cannot ask that question yet"));
+            // THE APP'S OWN SEALED DATA OF THE USER (`psibase_client_plugin::host::app_seal`, `app_open`): this host
+            // does not have them (a plugin is answered "no such method", below, and falls back). IN A ROLE THEY ARE
+            // REFUSED IN THE WORDS FIRST, by the rule and by name, so that whoever gives this host the two calls
+            // finds the refusal already here: opening uses the person's key, and a sealed box is not handed to an
+            // app in a role until its format is checked to carry nothing static of the person.
+            case "app_seal":
+            case "app_open":
+                if (call.notification || this.refusedInRole(call)) return;
+                return this.fail(id, `${UNKNOWN_METHOD}${call.method}`);
             default:
                 // A service this host does not have: said in the ONE form a plugin recognises
                 // (`psibase_client_plugin::Error::is_unknown_method`), with no kind before it, so
@@ -1673,11 +1746,11 @@ export class ClientHost {
 
     /** The check's stores as this host has them, for a transaction of the page `channel`. */
     private stores(channel: Channel): ConsentStores {
-        const { deps } = this;
+        const { deps, ownDoor } = this;
         return {
             // The vault's own answer, asked through the frame that has the page (it is the one that signs; a frame
             // of another page may go while it is asked). Only the user this host is for has a vault here.
-            ownKeys: async (user, app) => (deps.appKeys && user === deps.user ? ownKeysOf((request) => deps.appKeys!(request, channel), app) : undefined),
+            ownKeys: async (user, app) => (ownDoor && user === deps.user ? ownKeysOf((request) => ownDoor(request, channel), app) : undefined),
             verifiers: (app) => this.verifiers(app),
             // Only a document reads the key store: where this host cannot, the user it was
             // started for stands (the frame said who that is), and the frame that signs reads it.
@@ -1721,9 +1794,11 @@ export class ClientHost {
                     this.head = block;
                     this.saw(block);
                     // The block moved on for everybody, also for those it held nothing for.
-                    for (const sub of [...this.subs.values()])
+                    for (const sub of [...this.subs.values()]) {
+                        if (keptLong(sub, this.deps.now())) this.failedSubs.delete(sub.app);
                         if (sub.answered !== undefined && block > sub.answered && tellsOf(sub, block, 0))
                             this.reply(sub.call, "next", { block, answer: null, events: [] });
+                    }
                 },
                 answer: (number, block, status, body) => {
                     const sub = this.subs.get(number);
@@ -1758,7 +1833,8 @@ export class ClientHost {
                     this.saw(block);
                     // An answer used for the app's pages: they do not read below it (floor.ts, 3).
                     this.raise(this.pagesFor(sub.app, 0), block);
-                    this.failedSubs.delete(sub.app);
+                    // (That it was answered does not yet say it was of use to the plugin: `letGo`.)
+                    sub.at = this.deps.now();
                     this.reply(sub.call, "next", { block, answer: toHex(body), events: [] });
                 },
                 events: (number, block, bodies) => {
@@ -1785,6 +1861,20 @@ export class ClientHost {
                 },
             },
         ));
+    }
+
+    /**
+     * THE PLUGIN LET GO OF A SUBSCRIPTION. One it lets go of as soon as it was answered (`KEPT_MS`) came to nothing
+     * as much as one the node refused: the service answered, and the answer was no use to the plugin (a GraphQL
+     * answer that carries the service's refusal has status 200). It counts as failed, so that the plugin's next
+     * subscription waits (`retryAfter`) like any other that keeps failing. Without this a plugin that keeps its
+     * subscription up asked again at once, for ever, with a request to the node and an event to its pages in each
+     * turn (seen 2026-12-14: a wallet's query that its service refuses). One that was kept is the end of the count.
+     */
+    private letGo(sub: Sub) {
+        if (sub.head || sub.at === undefined) return;
+        if (keptLong(sub, this.deps.now())) this.failedSubs.delete(sub.app);
+        else this.subFailed(sub.app);
     }
 
     private subFailed(app: string) {
