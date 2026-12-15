@@ -982,14 +982,7 @@ export const runAccountStep = async (ctx: PageContext) => {
 
     // Shows whatever comes next for this guest.
     const refresh = async () => {
-        if (intent === "recover") {
-            // BACK FROM THE VAULT'S PAGE, where the passkey was used for a press of this step: the press is done
-            // now, with what the passkey unlocked there. It is not asked for again, and nothing is pressed twice.
-            const back = carriedPress(ctx.carried());
-            if (back?.press === "keys") return showHandedKeys(back.account);
-            if (back?.press === "recover") return recover(back.account, false);
-            return showRecoverName();
-        }
+        if (intent === "recover") return showRecoverName();
         if (intent === "import") {
             const convert = params.get("convert") === "1";
             if (convert && subject && !passkeyForConvert) {
@@ -1051,7 +1044,16 @@ export const runAccountStep = async (ctx: PageContext) => {
         const mayEnterAs = async (name: string) =>
             heldAccounts().includes(name) &&
             (await connectedAccounts(ctx.app).catch(() => [] as string[])).includes(name);
-        if (intent === "recover" && subject) {
+        // BACK FROM THE VAULT'S PAGE, where the passkey was used for a press of the Recover step: the press is done
+        // now, with what the passkey unlocked there. It is not asked for again, and nothing is pressed twice. This
+        // is so HOWEVER the step is entered: with the name typed here, or sent here for one account (the address
+        // names it, and would otherwise only bring the step's first screen for that account back).
+        const pressed = intent === "recover" ? carriedPress(ctx.carried()) : undefined;
+        if (pressed?.press === "keys") {
+            await showHandedKeys(pressed.account);
+        } else if (pressed?.press === "recover") {
+            await recover(pressed.account, false);
+        } else if (intent === "recover" && subject) {
             // Sent here for one account: no need to ask its name again.
             await recover(subject, !!state);
         } else if (switchTo && !intent && (await mayEnterAs(switchTo))) {
