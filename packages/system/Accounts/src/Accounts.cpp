@@ -9,7 +9,7 @@
 #include <services/system/Transact.hpp>
 
 static constexpr bool        enable_print               = false;
-static constexpr std::size_t MIN_ALLOWED_ACCOUNT_LENGTH = 8;
+static constexpr std::size_t MIN_ALLOWED_ACCOUNT_LENGTH = 4;
 
 using namespace psibase;
 
@@ -85,9 +85,9 @@ namespace SystemService
                                      name.base().str()));
          }
       }
-      // A preapproval with no spelling cannot establish that a hashed
-      // primary is outside the reserved namespace.
-      else if (name.isHashed() || name.str().starts_with("x-"))
+      // A hashed number does not show its spelling: the name market
+      // refuses a reserved spelling before it approves the number.
+      else if (name.str().starts_with("x-"))
       {
          check(getSender() == getReceiver(),
                "The 'x-' account prefix is reserved for infrastructure providers");
@@ -157,9 +157,14 @@ namespace SystemService
          {
             check(!strName.starts_with("x-"),
                   "The 'x-' account prefix is reserved for infrastructure providers");
-            check(strName.length() >= MIN_ALLOWED_ACCOUNT_LENGTH,
-                  "account name must be at least " + std::to_string(MIN_ALLOWED_ACCOUNT_LENGTH) +
-                      " characters: " + strName);
+            // Keep in step with psibase::services::accounts::is_free_account_name
+            // (rust/psibase/src/services/accounts.rs), the statement of the
+            // rule that the name market sells by.
+            check(strName.length() >= MIN_ALLOWED_ACCOUNT_LENGTH &&
+                      strName.find_first_of("0123456789") != strName.npos,
+                  "a free account name has at least " +
+                      std::to_string(MIN_ALLOWED_ACCOUNT_LENGTH) + " characters and a digit: " +
+                      strName + " is sold at the name market");
          }
       }
 

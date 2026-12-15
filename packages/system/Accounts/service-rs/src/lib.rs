@@ -82,7 +82,6 @@ pub mod service {
     use psibase::services::transact::auth_interface::AuthWrapper;
     use psibase::*;
 
-    const MIN_ALLOWED_ACCOUNT_LENGTH: usize = 8;
     const AUTH_NONE: AccountNumber = account!("auth-none");
     const AUTH_DELEGATE: AccountNumber = account!("auth-delg");
     const TRANSACT: AccountNumber = account!("transact");
@@ -217,12 +216,14 @@ pub mod service {
                     name.base()
                 ));
             }
-        } else if name.is_hashed() || name.to_string().starts_with("x-") {
+        } else if name.to_string().starts_with("x-") {
             check(
                 get_sender() == get_service(),
                 "The 'x-' account prefix is reserved for infrastructure providers",
             );
         } else {
+            // A hashed number does not show its spelling: the name market
+            // refuses a reserved spelling before it approves the number.
             check(
                 get_sender() == get_service() || get_sender() == account!("namemarket"),
                 "unauthorized",
@@ -281,10 +282,12 @@ pub mod service {
                     !str_name.starts_with("x-"),
                     "The 'x-' account prefix is reserved for infrastructure providers",
                 );
-                if str_name.len() < MIN_ALLOWED_ACCOUNT_LENGTH {
+                // The rule is stated once, in the psibase library: the
+                // name market sells by the same statement.
+                if !psibase::services::accounts::is_free_account_name(&str_name) {
                     abort_message(&format!(
-                        "account name must be at least {} characters: {}",
-                        MIN_ALLOWED_ACCOUNT_LENGTH, str_name
+                        "a free account name has at least {} characters and a digit: {} is sold at the name market",
+                        psibase::services::accounts::MIN_ALLOWED_ACCOUNT_LENGTH, str_name
                     ));
                 }
             }
