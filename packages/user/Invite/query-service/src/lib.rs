@@ -400,6 +400,10 @@ mod service {
         /// Whether what it held still waits to be given back: it ran out
         /// and nobody has sent `reclaim` yet.
         reclaimable: bool,
+        /// Whether a host's sign-up made it (`hostInvite`) and not a person:
+        /// then no favor comes of it, and `inviter` is the account that
+        /// host signs people up as, not somebody to name to the newcomer.
+        from_host: bool,
     }
 
     /// What making a gift invite takes, for the account that would make it.
@@ -509,6 +513,7 @@ mod service {
                 gift.account.to_string()
             },
             reclaimable: gift.state == invite::GIFT_OPEN && state == "expired",
+            from_host: gift.fromHost,
         }
     }
 
