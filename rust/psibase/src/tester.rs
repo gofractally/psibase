@@ -1043,6 +1043,84 @@ impl Chain {
         Ok(psio::from_pssz::<HttpReply>(&get_result_bytes(size))?)
     }
 
+    /// A request answered from the chain's state AS OF block `block_num`
+    /// exactly: what a query said when that block was the head, whatever
+    /// was pushed since. The blocks that can be asked are the last ones
+    /// the chain finished (256); any other is refused, never answered
+    /// from a later block.
+    ///
+    /// What is as of the block is the chain's state: every service's
+    /// tables. What a node keeps beside the state (the history index a
+    /// query service may read) is as it is now.
+    pub fn http_at(
+        &self,
+        block_num: u32,
+        request: &HttpRequest,
+    ) -> Result<HttpReply, anyhow::Error> {
+        let packed_request = psio::to_pssz(&request);
+        let fd = unsafe {
+            tester_raw::httpRequestAt(
+                self.chain_handle,
+                block_num,
+                packed_request.as_ptr(),
+                packed_request.len(),
+            )
+        };
+        if fd < 0 {
+            Err(anyhow!(
+                "the state as of block {block_num} is not kept: a chain can be asked as of the last 256 blocks it finished"
+            ))?;
+        }
+        let mut size: u32 = 0;
+        let err = unsafe { tester_raw::socketRecv(fd, &mut size) };
+        if err != 0 {
+            Err(anyhow!("Could not read response: {}", err))?;
+        }
+        Ok(psio::from_pssz::<HttpReply>(&get_result_bytes(size))?)
+    }
+
+    /// `get`, as of block `block_num` (see [Chain::http_at]).
+    pub fn get_at(
+        &self,
+        block_num: u32,
+        account: AccountNumber,
+        target: &str,
+    ) -> Result<HttpReply, anyhow::Error> {
+        self.http_at(
+            block_num,
+            &HttpRequest {
+                host: format!("{}.psibase.io", account),
+                method: "GET".into(),
+                target: target.into(),
+                contentType: "".into(),
+                body: <Vec<u8>>::new().into(),
+                headers: Vec::new(),
+            },
+        )
+    }
+
+    /// `graphql`, as of block `block_num` (see [Chain::http_at]).
+    pub fn graphql_at<T: DeserializeOwned>(
+        &self,
+        block_num: u32,
+        account: AccountNumber,
+        query: &str,
+    ) -> Result<T, anyhow::Error> {
+        let data = HttpBody::graphql(query);
+        self.http_at(
+            block_num,
+            &HttpRequest {
+                host: format!("{}.psibase.io", account),
+                method: "POST".into(),
+                target: "/graphql".into(),
+                contentType: data.contentType,
+                body: data.body,
+                headers: Vec::new(),
+            },
+        )?
+        .json()
+    }
+
     pub fn get(&self, account: AccountNumber, target: &str) -> Result<HttpReply, anyhow::Error> {
         self.get_auth(account, target, "")
     }

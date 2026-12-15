@@ -106,6 +106,16 @@ extern "C" {
         request_packed_size: usize,
     ) -> i32;
 
+    /// Runs an HttpRequest against the state as of block `block_num`
+    /// exactly, and returns a socket; -1 for a block the chain does not
+    /// keep the state of.
+    pub fn httpRequestAt(
+        chain_handle: u32,
+        block_num: u32,
+        request_packed: *const u8,
+        request_packed_size: usize,
+    ) -> i32;
+
     /// Reads a message from a socket
     pub fn socketRecv(fd: i32, size: *mut u32) -> u32;
 }

@@ -319,10 +319,13 @@ fn push_transaction(
 }
 
 /// `testerHttpRequest`
+/// `as_of`: the block whose state answers (`httpRequestAt`); `None`: the
+/// head's, with what the test wrote since.
 fn http_request(
     chain: &mut TestChain,
     sockets: &mut Vec<Option<Rc<HttpSocket>>>,
     packed: &[u8],
+    as_of: Option<u32>,
 ) -> HostResult<i32> {
     let start_time = Instant::now();
     if psio::validate_pssz::<HttpRequest>(packed).is_err() {
@@ -334,9 +337,18 @@ fn http_request(
     };
     let _scope = chain.scope();
 
+    // EXACTLY that block's state or a refusal: never a later one's.
+    let revision = match as_of {
+        None => chain.head.clone(),
+        Some(num) => match chain.as_of(num) {
+            Some(revision) => revision,
+            // (-1: the test is told, see `Chain::http_at`)
+            None => return Ok(-1),
+        },
+    };
     let bc = native(BlockContext::new(
         &chain.sys,
-        chain.head.clone(),
+        revision,
         chain.writer.clone(),
         true,
     ))?;
@@ -1063,7 +1075,32 @@ pub fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
                 Some(Some(chain)) => chain,
                 _ => return std_fail("chain does not exist or was destroyed"),
             };
-            http_request(chain, sockets, &packed)
+            http_request(chain, sockets, &packed, None)
+        },
+    )?;
+
+    // A request answered from the state as of a block the chain finished
+    // or applied, exactly: for one that is not kept, -1 and no socket.
+    linker.func_wrap(
+        M,
+        "httpRequestAt",
+        |mut caller: Caller<'_, State>,
+         chain: u32,
+         block_num: u32,
+         args: u32,
+         args_len: u32|
+         -> HostResult<i32> {
+            let span = check_span(memory_size(&mut caller), args, args_len)?;
+            let (memory, state) = memory_and_state(&mut caller);
+            let packed = slice(memory, span).to_vec();
+            let State {
+                chains, sockets, ..
+            } = state;
+            let chain = match chains.get_mut(chain as usize) {
+                Some(Some(chain)) => chain,
+                _ => return std_fail("chain does not exist or was destroyed"),
+            };
+            http_request(chain, sockets, &packed, Some(block_num))
         },
     )?;
 

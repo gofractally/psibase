@@ -325,6 +325,57 @@ fn ui_events_declared_once(chain: psibase::Chain) -> Result<(), psibase::Error> 
     Ok(())
 }
 
+/// A query is answered as of an earlier block exactly
+/// (`Chain::graphql_at`): what it said when that block was the head,
+/// whatever was pushed since; a block that is not kept is refused.
+#[psibase::test_case(packages("test_contract"))]
+fn a_query_as_of_an_earlier_block(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    use psibase::*;
+    use serde_json::Value;
+    let head = |chain: &psibase::Chain| {
+        chain
+            .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())
+            .unwrap()
+            .unwrap()
+            .head
+            .unwrap()
+            .header
+            .blockNum
+    };
+    let query = r#"query { getAccount(accountName: "asofalice") { accountNum } }"#;
+    let held = |reply: &Value| !reply["data"]["getAccount"].is_null();
+    let service = account!("accounts");
+
+    chain.finish_block();
+    let before = head(&chain);
+    chain.new_account(account!("asofalice"))?;
+    chain.finish_block();
+    let after = head(&chain);
+    assert!(after > before);
+    chain.start_block();
+    chain.finish_block();
+
+    let now: Value = chain.graphql(service, query)?;
+    assert!(held(&now), "{now}");
+    let then: Value = chain.graphql_at(before, service, query)?;
+    assert!(then["errors"].is_null(), "{then}");
+    assert!(!held(&then), "as of block {before}: {then}");
+    let since: Value = chain.graphql_at(after, service, query)?;
+    assert!(held(&since), "as of block {after}: {since}");
+    // (asking as of a block changes nothing: the head still answers)
+    let now: Value = chain.graphql(service, query)?;
+    assert!(held(&now), "{now}");
+
+    // A block the chain has not reached is refused, not answered from
+    // another one.
+    let refused = chain
+        .graphql_at::<Value>(head(&chain) + 1000, service, query)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("is not kept"), "{refused}");
+    Ok(())
+}
+
 #[psibase::test_case(packages("test_contract"))]
 fn test1(chain: psibase::Chain) -> Result<(), psibase::Error> {
     use psibase::*;
