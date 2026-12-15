@@ -58,7 +58,6 @@ import {
     setCurrent,
     loadDevice,
     loginFor,
-    tokenFor,
 } from "./device";
 import {
     Cancelled,
@@ -82,7 +81,6 @@ import {
     makePasskey,
     takeReturn,
     warmForLogIn,
-    warmSupervisor,
     readPasskey,
     tellVaultChosen,
     vaultHoldsRequestFor,
