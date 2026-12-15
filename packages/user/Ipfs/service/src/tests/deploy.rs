@@ -1411,3 +1411,109 @@ fn a_consent_names_the_vm_type_and_version_and_the_event_of_a_change_of_code_car
     );
     Ok(())
 }
+
+// ---- A deployed app and its place in the store ------------------------
+
+/// An app folder with a listing: `release`'s files and a `profile.json`.
+fn listed_release(chain: &Chain, who: AccountNumber, path: &str, code: &[u8], page: &str) -> Cid {
+    upload(
+        chain,
+        who,
+        path,
+        &[
+            ("psibase.json", b"{}", core::REPLICATED),
+            ("profile.json", b"{\"name\":\"To do\"}", core::REPLICATED),
+            ("server/service.wasm", code, core::OBJECTIVE),
+            ("server/query.wasm", code, core::OBJECTIVE),
+            ("site/index.html", page.as_bytes(), core::REPLICATED),
+        ],
+    )
+}
+
+/// What `psibase files list` sends: the app lists its site, by the words
+/// of the folder's `profile.json`.
+fn list(who: AccountNumber, name: &str) -> Action {
+    psibase::services::appstore::Wrapper::pack_from(who).list(
+        "/site".into(),
+        name.into(),
+        "A list".into(),
+        "productivity".into(),
+    )
+}
+
+// AN APP THAT PEOPLE HAVE MUST NOT LEAVE THE STORE BECAUSE ITS DEVELOPER
+// DEPLOYED A NEW RELEASE. The store's row is true only for the site it was
+// listed with (packages/user/AppStore/STORE.md): a deploy makes the folder
+// the account's site, which is another site, so a deploy BY ITSELF takes a
+// listed app out of the store, and out of the docks of the people who
+// added it, until `list` is sent. That is what `psibase files deploy`
+// sends today. What keeps the app listed is the listing sent IN THE
+// DEPLOY'S OWN TRANSACTION, after `ipfs.deploy`: this test holds that the
+// chain takes that transaction, and that with it the app is in the store
+// before the transaction and after it, under the new release's words.
+//
+// FAULTS: a `list` in the deploy's transaction refused, or judged against
+// the site of before the deploy (it would then list the old site, and the
+// app would be out of the store from the next block); the first half of
+// the test wrong about the rule, so that the remedy were not needed.
+#[psibase::test_case(packages("Ipfs", "SetCode", "AppStore"))]
+fn a_listed_app_stays_in_the_store_across_a_deploy_that_carries_its_listing(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use super::store_listings::store;
+    let (alice, query, _) = app_accounts(&chain);
+    let wasm = app_wasm();
+    let (code1, code2) = (build(&wasm, b"one", 0), build(&wasm, b"two", 0));
+    let here = |chain: &Chain| -> Vec<(String, String)> {
+        store(chain)
+            .into_iter()
+            .filter(|(account, _)| account == APP)
+            .collect()
+    };
+    let card = |name: &str| vec![(APP.to_string(), name.to_string())];
+    let release_of = |path: &str, code: &[u8]| {
+        vec![
+            auth(alice, alice, code),
+            auth(alice, query, code),
+            deploy(alice, path, true),
+        ]
+    };
+
+    // The first release: deployed, then listed, as two transactions.
+    listed_release(&chain, alice, "/rel-1", &code1, "<p>pages 1</p>");
+    sent(&chain, release_of("/rel-1", &code1));
+    assert_eq!(here(&chain), vec![], "a deploy lists nothing by itself");
+    sent(&chain, vec![list(alice, "To do")]);
+    assert_eq!(here(&chain), card("To do"));
+
+    // A NEW RELEASE DEPLOYED BY ITSELF: the app is out of the store.
+    listed_release(&chain, alice, "/rel-2", &code2, "<p>pages 2</p>");
+    sent(&chain, release_of("/rel-2", &code2));
+    assert_eq!(front_page(&chain, APP), "<p>pages 2</p>");
+    assert_eq!(
+        here(&chain),
+        vec![],
+        "the store's row is for the site of before the deploy"
+    );
+    sent(&chain, vec![list(alice, "To do")]);
+    assert_eq!(here(&chain), card("To do"));
+
+    // THE SAME WITH THE LISTING IN THE DEPLOY'S TRANSACTION: listed before
+    // it, listed after it, and under the new release's name.
+    listed_release(&chain, alice, "/rel-3", &code1, "<p>pages 3</p>");
+    let mut actions = release_of("/rel-3", &code1);
+    actions.push(list(alice, "To do 3"));
+    assert_eq!(here(&chain), card("To do"));
+    sent(&chain, actions);
+    assert_eq!(front_page(&chain, APP), "<p>pages 3</p>");
+    assert_eq!(here(&chain), card("To do 3"));
+
+    // And the roll-back, a deploy of a folder that is there already,
+    // with its listing in the same transaction.
+    let mut back = release_of("/rel-2", &code2);
+    back.push(list(alice, "To do"));
+    sent(&chain, back);
+    assert_eq!(front_page(&chain, APP), "<p>pages 2</p>");
+    assert_eq!(here(&chain), card("To do"));
+    Ok(())
+}

@@ -610,9 +610,16 @@ mytodoapp deployed from mytodoapp/todo-2 (folder bafybeic6wq…), in one transac
 
 - Only what changed is uploaded, and code that did not change is not set
   again.
-- **List it again after every deploy.** The store shows an app only with
-  the site it has now: between the deploy and the `list` the app is not in
-  the store, and not among the apps of the people who added it.
+- **Send the `list` at once after every deploy.** This is a fault of the
+  tool today, not a rule: `files deploy` does not carry the listing, and
+  the store's row is for the site the app was listed with, so from the
+  deploy until the `list` the app is not in the store, and not among the
+  apps of the people who added it. Run the two as one line
+  (`psibase files deploy … && psibase files list …`). The chain takes the
+  listing in the deploy's own transaction, after which the app is never
+  out of the store (`service/src/tests/deploy.rs`,
+  `a_listed_app_stays_in_the_store_across_a_deploy_that_carries_its_listing`);
+  the command is to send it that way.
 - **A page that is open is not told.** It goes on as it was loaded; the
   new release is there after the person loads it again.
 
@@ -634,8 +641,9 @@ mytodoapp/: 3 entries, folder id bafybeieoh2…
 
 `deploy --stored` needs no directory of your computer: the folder is read
 from the account's files. `files list` does need the directory (it has no
-`--stored`), so keep each release's directory, or its `profile.json`. A
-roll-back changes code and pages, not data.
+`--stored`), so keep each release's directory, or its `profile.json`; and
+a roll-back takes the app out of the store until that `list`, as any
+deploy does today. A roll-back changes code and pages, not data.
 
 ## Not built (later steps of #2482)
 

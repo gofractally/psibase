@@ -20,7 +20,7 @@ use std::io::Cursor;
 
 /// What the store lists: each app's account and the name on its card, by
 /// account. Asked of the store's own query, by nobody in particular.
-fn store(chain: &Chain) -> Vec<(String, String)> {
+pub(super) fn store(chain: &Chain) -> Vec<(String, String)> {
     let answer: serde_json::Value = chain
         .graphql(
             account!("appstore"),
