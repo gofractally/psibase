@@ -143,6 +143,12 @@
 
     window.TeamsData = {
         sample: true,
+        /** Sample data only: a teammate writes now (the preview's walk uses it to see what an arrival does to the page). */
+        arrive(team, conversation, author, text, parent) {
+            clock = Math.max(clock + 1000, now());
+            (conversations[key(team, conversation)] = conversations[key(team, conversation)] || []).push(Object.assign(line(author, 0, text), { at: clock, parent: parent || null }));
+            tell("changed", { team, conversation });
+        },
         on(name, handler) {
             (handlers[name] = handlers[name] || []).push(handler);
         },

@@ -304,6 +304,89 @@ const texts = (page, selector) => page.locator(selector).allInnerTexts();
     await close();
 }
 
+// ---- what arrives never takes away what the person is typing ----
+{
+    const { page, faults, close } = await open("light", 1280, 860);
+    await page.click('[data-conversation="dev"]');
+    await page.waitForSelector(".main h2:text('# dev')");
+    const arrive = (text, parent) => page.evaluate(([text, parent]) => window.TeamsData.arrive("t1", "dev", "mona", text, parent), [text, parent ?? null]);
+    const box = (where) => page.evaluate((where) => {
+        const field = document.querySelector(`${where} textarea`);
+        return { words: field.value, caret: field.selectionStart, focused: document.activeElement === field, same: field.__walk === true };
+    }, where);
+    const mark = (where) => page.evaluate((where) => void (document.querySelector(`${where} textarea`).__walk = true), where);
+    const field = page.locator(".main textarea");
+    await field.click();
+    await field.pressSequentially("Half a sentence");
+    for (let i = 0; i < 8; i++) await field.press("ArrowLeft");
+    await mark(".main");
+    await page.evaluate(() => void (document.querySelector(".main .lines .line").__walk = true));
+    await arrive("Arrived while you were typing.");
+    await page.waitForSelector(".main .line:has-text('Arrived while you were typing.')");
+    let now = await box(".main");
+    check("a message that arrives leaves the box being typed in as it is: its words, its caret, its focus, the same box", now.words === "Half a sentence" && now.caret === 7 && now.focused && now.same, now);
+    check("and the lines that were there are the same lines (words selected in one, a picture already loaded, stay)", await page.evaluate(() => document.querySelector(".main .lines .line").__walk === true), null);
+    await field.pressSequentially("X");
+    check("and what is typed next goes where the caret was", (await box(".main")).words === "Half a Xsentence", await box(".main"));
+    await page.evaluate(() => window.TeamsPage && document.dispatchEvent(new Event("visibilitychange")));
+    // A just-opened conversation: what was left unsent there is read a moment after its box is shown.
+    await page.evaluate(() => {
+        const draft = window.TeamsData.draft;
+        window.TeamsData.draft = (...where) => new Promise((done) => (window.__late = () => ((window.TeamsData.draft = draft), done("What was left unsent"))));
+    });
+    await page.click('[data-conversation="general"]');
+    await page.waitForSelector(".main h2:text('# general')");
+    await page.locator(".main textarea").pressSequentially("Typed in the first moment");
+    await page.evaluate(() => window.__late());
+    await page.waitForTimeout(100);
+    check("what is typed in a conversation's first moment is not replaced by what was left unsent there, read late", (await box(".main")).words === "Typed in the first moment", await box(".main"));
+    await page.locator(".main textarea").fill("");
+    await page.click('[data-conversation="dev"]');
+    await page.waitForSelector(".main h2:text('# dev')");
+    // The list of names under an @, and a picture waiting to be sent.
+    await field.fill("");
+    await field.pressSequentially("@ja");
+    await page.waitForSelector(".main .mentions:not([hidden]) li");
+    await page.setInputFiles('.main input[type="file"]', { name: "dot.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64") });
+    await page.waitForSelector(".main .chip");
+    await arrive("And another.");
+    await page.waitForSelector(".main .line:has-text('And another.')");
+    check("the list of names that was open stays open, and the picture waiting to be sent stays", (await page.locator(".main .mentions:not([hidden]) li").count()) > 0 && (await page.locator(".main .chip").count()) === 1 && (await box(".main")).words === "@ja", [await page.locator(".main .mentions").getAttribute("hidden"), await page.locator(".main .chip").count(), await box(".main")]);
+    await field.fill("");
+    // The emoji list.
+    await page.click('.main .composer button[aria-label="Add an emoji"]');
+    await page.waitForSelector(".emoji-picker");
+    await arrive("A third.");
+    await page.waitForSelector(".main .line:has-text('A third.')");
+    check("an emoji list that was open stays open", (await page.locator(".emoji-picker").count()) === 1, null);
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".emoji-picker", { state: "detached" });
+    // How far the person scrolled.
+    const scroll = () => page.evaluate(() => { const l = document.querySelector(".main .lines"); return { top: l.scrollTop, bottom: l.scrollHeight - l.scrollTop - l.clientHeight }; });
+    check("at the newest line, the page follows what arrives", (await scroll()).bottom < 4, await scroll());
+    await page.evaluate(() => (document.querySelector(".main .lines").scrollTop = 40));
+    await arrive("While you were reading further up.");
+    await page.waitForSelector(".main .line:has-text('While you were reading further up.')");
+    check("scrolled up to read, the person stays where they were", (await scroll()).top === 40, await scroll());
+    // The box of a thread.
+    await page.locator(".main .line", { hasText: "Arrived while you were typing." }).hover();
+    await page.locator(".main .line", { hasText: "Arrived while you were typing." }).locator('button[aria-label="Reply in a thread"]').click();
+    await page.waitForSelector(".thread textarea");
+    const root = await page.locator(".main .line", { hasText: "Arrived while you were typing." }).getAttribute("data-line");
+    const reply = page.locator(".thread textarea");
+    await page.check(".thread #also");
+    await reply.click();
+    await reply.pressSequentially("Half an answer");
+    for (let i = 0; i < 6; i++) await reply.press("ArrowLeft");
+    await mark(".thread");
+    await arrive("An answer that arrives.", root);
+    await page.waitForSelector(".thread .line:has-text('An answer that arrives.')");
+    now = await box(".thread");
+    check("an answer that arrives in the thread leaves its box as it is, and the choice to also send to the channel", now.words === "Half an answer" && now.caret === 8 && now.focused && now.same && (await page.isChecked(".thread #also")), [now, await page.isChecked(".thread #also")]);
+    check("nothing failed in the page", faults.length === 0, faults);
+    await close();
+}
+
 // ---- how long a conversation keeps its messages: the page's clock is moved, the page is not given a shorter limit ----
 {
     const { page, faults, close } = await open("light", 1280, 860, "", true);

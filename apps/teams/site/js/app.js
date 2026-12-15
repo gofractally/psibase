@@ -281,6 +281,8 @@
             }
             pictures.splice(0, sending.length);
             if (field.value.trim() === text) field.value = "";
+            // ("Also send to the channel" is asked of each answer anew.)
+            if (also) also.checked = false;
             drawTray();
             grow();
         };
@@ -306,7 +308,8 @@
             }
             drawTray();
         });
-        if (!options.parent) data.draft(state.team.id, where).then((text) => ((field.value = text), grow()));
+        // (What was typed and not sent comes back into an empty box only: never over what the person is typing now.)
+        if (!options.parent) data.draft(state.team.id, where).then((text) => field.value || ((field.value = text), grow()));
         return h(
             "form",
             { class: "composer", onsubmit: (e) => (e.preventDefault(), send()) },
@@ -567,15 +570,37 @@
         );
     };
     const back = (to) => h("button", { class: "plain back", "aria-label": "Back", onclick: () => pane(to) }, icon("back"));
+    // A BOX THE PERSON TYPES IN IS MADE ONCE AND STAYS. The lists and the lines are drawn again whenever something
+    // arrives (a teammate's message, who is here); the box a person is typing in is not: its words, its caret, its
+    // focus, the pictures waiting in it and its list of names stay as they are. A pane that is drawn again for the
+    // conversation it already shows gets an empty stand-in where its box is, and `draw` keeps the one on the page.
+    const boxFor = (key, where, options) => {
+        const there = [...root.querySelectorAll("form.composer")].some((form) => form.getAttribute("data-key") === key);
+        const box = there ? h("form", { class: "composer" }) : composer(where, options);
+        box.setAttribute("data-key", key);
+        return box;
+    };
+    // At the newest line, the person follows what arrives, and stays there when the box below grows or the
+    // on-screen keyboard takes room; once they scroll up to read, they stay where they are.
+    const following = (lines) => {
+        queueMicrotask(() => (lines.scrollTop = lines.scrollHeight));
+        lines.addEventListener("scroll", () => (lines.readingUp = lines.scrollHeight - lines.scrollTop - lines.clientHeight >= 60), { passive: true });
+        const newest = () => lines.readingUp || (lines.scrollTop = lines.scrollHeight);
+        if (window.ResizeObserver) new ResizeObserver(newest).observe(lines);
+        // (A picture takes its room when it has loaded, which is after its line was drawn.)
+        lines.addEventListener("load", newest, true);
+        return lines;
+    };
     const main = () => {
         if (!state.view) return h("main", { class: "main" });
         if (state.view.kind !== "conversation") return listView();
         const c = conversation(state.view.id);
         const lines = h("div", { class: "lines", role: "log", "aria-label": `Messages in ${label(c)}` }, state.lines.length ? drawLines(state.lines, c.id, false) : h("p", { class: "empty" }, c.direct ? `This is the start of your messages with ${c.name}.` : `This is the start of # ${c.name}.`));
-        queueMicrotask(() => (lines.scrollTop = lines.scrollHeight));
+        following(lines);
+        const key = `${state.team.id}/${c.id}`;
         return h(
             "main",
-            { class: "main" },
+            { class: "main", "data-key": key },
             h(
                 "header",
                 {},
@@ -585,7 +610,7 @@
                 h("button", { class: "plain members", "aria-label": "Members and details", title: "Members and details", onclick: () => details(c) }, icon("people"), h("span", {}, String(c.members.length))),
             ),
             lines,
-            composer(c.id, { placeholder: `Message ${label(c)}` }),
+            boxFor(key, c.id, { placeholder: `Message ${label(c)}` }),
         );
     };
     const LISTS = { threads: ["Threads", "No threads yet. Answer a message to start one."], drafts: ["Drafts & sent", "Nothing waiting to be sent."], saved: ["Saved", "Nothing saved. Save a message to find it here."] };
@@ -614,19 +639,52 @@
         const c = conversation(state.thread.conversation);
         const count = state.thread.replies.length;
         const lines = h("div", { class: "lines" }, drawLine(state.thread.root, c.id, false, true), h("div", { class: "day", role: "separator" }, h("span", {}, `${count} ${count === 1 ? "reply" : "replies"}`)), drawLines(state.thread.replies, c.id, true));
-        queueMicrotask(() => (lines.scrollTop = lines.scrollHeight));
+        following(lines);
+        const key = `${state.team.id}/${c.id}/${state.thread.root.id}`;
         return h(
             "aside",
-            { class: "thread", "aria-label": "Thread" },
+            { class: "thread", "aria-label": "Thread", "data-key": key },
             h("header", {}, back("main"), h("div", { class: "title" }, h("h2", {}, "Thread"), h("small", {}, label(c))), h("button", { class: "plain close", "aria-label": "Close thread", onclick: closeThread }, icon("close"))),
             lines,
-            composer(c.id, { placeholder: "Reply…", parent: state.thread.root.id, also: label(c) }),
+            boxFor(key, c.id, { placeholder: "Reply…", parent: state.thread.root.id, also: label(c) }),
         );
     };
     const draw = () => {
         root.removeAttribute("aria-busy");
         root.classList.toggle("with-thread", !!state.thread);
-        root.replaceChildren(rail(), state.team ? side() : h("aside", { class: "side" }), main(), threadPane() || "");
+        const next = [rail(), state.team ? side() : h("aside", { class: "side" }), main(), threadPane()];
+        const old = [...root.children];
+        if (old.length < 3) return root.replaceChildren(...next.filter(Boolean));
+        put(old[0], next[0]);
+        put(old[1], next[1]);
+        put(old[2], next[2]);
+        if (old[3] && next[3]) put(old[3], next[3]);
+        else if (old[3]) old[3].remove();
+        else if (next[3]) root.append(next[3]);
+    };
+    // Puts what was just built where the old one is, changing as little as there is to change: nothing where they
+    // are the same; a pane that shows the same conversation keeps its box and gets a new title and new lines; a
+    // list keeps how far the person scrolled it.
+    const put = (old, next) => {
+        if (old.outerHTML === next.outerHTML) return;
+        const key = old.getAttribute("data-key");
+        if (key && key === next.getAttribute("data-key") && old.children.length === 3 && next.children.length === 3) {
+            if (old.children[0].outerHTML !== next.children[0].outerHTML) old.children[0].replaceWith(next.children[0]);
+            const [lines, fresh] = [old.children[1], next.querySelector(":scope > .lines")];
+            if (lines.innerHTML !== fresh.innerHTML) {
+                // Line by line: a line that reads the same stays (with the words a person has selected in it, the
+                // button they tabbed to, its picture already loaded); only what changed or is new is put in.
+                const top = lines.scrollTop;
+                const [had, now] = [[...lines.children], [...fresh.children]];
+                now.forEach((line, i) => (had[i] ? had[i].outerHTML === line.outerHTML || had[i].replaceWith(line) : lines.append(line)));
+                had.slice(now.length).forEach((line) => line.remove());
+                lines.scrollTop = lines.readingUp ? top : lines.scrollHeight;
+            }
+            return;
+        }
+        const scrolled = [".scroll", ".entries"].map((selector) => [selector, old.querySelector(selector)]).filter(([, element]) => element && element.scrollTop > 0).map(([selector, element]) => [selector, element.scrollTop]);
+        old.replaceWith(next);
+        for (const [selector, top] of scrolled) if (next.querySelector(selector)) next.querySelector(selector).scrollTop = top;
     };
 
     // ---- what the person does ----

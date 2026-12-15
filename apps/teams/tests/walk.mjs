@@ -308,6 +308,33 @@ await step(b, `what ${bob} writes is on ${alice}'s open page within five seconds
     return `${took.join(" ms, ")} ms after his own page showed each`;
 });
 
+await step(a, `${alice} is half way through a line when ${bob}'s arrives: her words, her caret and her focus stay, and what she types next goes where her caret was; on a page just loaded, what she types in its first moment is what is sent`, async () => {
+    const field = a.teams.locator(".main textarea");
+    await field.click();
+    await field.pressSequentially("Half a sentence");
+    for (let i = 0; i < 8; i++) await field.press("ArrowLeft");
+    await a.teams.evaluate(() => void (document.querySelector(".main textarea").__walk = true));
+    await say(b.teams, ".main", "Written while she types.");
+    await until(`his line on ${alice}'s page`, async () => (await texts(a.teams, ".main .line p")).some((t) => t.includes("Written while she types.")), 30000);
+    const box = await a.teams.evaluate(() => {
+        const field = document.querySelector(".main textarea");
+        return { words: field.value, caret: field.selectionStart, focused: document.activeElement === field, same: field.__walk === true };
+    });
+    check(box.words === "Half a sentence" && box.caret === 7 && box.focused && box.same, `her box after his line arrived: ${JSON.stringify(box)}`);
+    await field.pressSequentially("X");
+    await field.press("Enter");
+    await has(a.teams, ".main", "Half a Xsentence");
+    // A page just loaded, and no waiting: the conversation is pressed and written in at once, while its lines are still being read.
+    await say(b.teams, ".main", "And one before she loads again.");
+    await openTeams(a, alice, false);
+    await a.teams.click('[data-conversation="general"]');
+    await say(a.teams, ".main", "Typed in the first moment.");
+    await has(a.teams, ".main", "Typed in the first moment.");
+    await has(b.teams, ".main", "Typed in the first moment.");
+    await has(a.teams, ".main", "And one before she loads again.");
+    return `her box: ${JSON.stringify(box)}`;
+});
+
 await step(a, `what is written where ${alice} is not looking is counted on that channel's row, and the count goes when she opens it`, async () => {
     await a.teams.click('[data-conversation="dev"]');
     await until("# dev", async () => (await a.teams.locator(".main h2").innerText()) === "# dev", 90000);
