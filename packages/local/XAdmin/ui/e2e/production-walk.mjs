@@ -851,8 +851,24 @@ export const partOne = async (options = {}) => {
         same(field, { type: "text", autocomplete: "one-time-code", others: 0, masked: "disc" }, "the one-time password's field");
         await W.page.fill("#admin-login-password", password);
         await W.page.click('button:has-text("Enrol a passkey")');
-        // A node with no chain shows the set-up's first screen, or the admin pages
-        await W.page.waitForSelector('[data-sidebar="sidebar"], [data-slot="sidebar"], :text("Create network")', { timeout: T });
+        // ON A NODE WITH NO CHAIN THE ADMIN LANDS ON THE CHOICE, "Create network" or "Join network", and not on the
+        // admin pages with a warning that there is no chain.
+        // (The fault, met by hand in Safari on 2026-12-15: the dashboard and "No chain running", for an admin who
+        // had just enrolled on a node with no chain.)
+        const landed = async (how) => {
+            await W.page.waitForSelector('[data-sidebar="sidebar"], [data-slot="sidebar"], :text("Create network")', { timeout: T });
+            // (Where the page settles: a redirect that comes a moment after the first picture is the landing too.)
+            await W.page.waitForTimeout(1500);
+            const choice = await W.page.locator(':text("Create network")').first().isVisible().catch(() => false);
+            const words = (await W.page.locator("body").innerText()).replace(/\s+/g, " ").trim().slice(0, 160);
+            expect(choice && new URL(W.page.url()).hash === "#/setup", `${how}, the admin is at ${W.page.url()} and the page says: ${words}`);
+        };
+        await landed("after the enrolment, from the node's own address");
+        // AND WHATEVER ADDRESS THE BROWSER CAME WITH: one it kept from a chain that ran at this address before (the
+        // dashboard's, as a browser restores a tab or completes an address), loaded on the node that has no chain.
+        await W.page.goto(adminUrl("#/dashboard"));
+        await W.page.reload();
+        await landed("with the dashboard's address, kept from an earlier chain at this address");
         // (The fault: the passkey asked twice, once to be made and once more to unlock.)
         same(touches(), { create: 1, get: 0 }, "touches of the passkey");
         const view = await vaultView();
