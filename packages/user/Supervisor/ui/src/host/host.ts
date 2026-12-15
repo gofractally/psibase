@@ -973,7 +973,9 @@ export class ClientHost {
                 // after what the plugins built and before the first check, so that every check and the last
                 // comparison see one list. Nothing is added from the terminal page, to what is to be confirmed,
                 // for `key-roots`' own page, or where the vault or the directory did not answer: the user's
-                // transaction then goes exactly as it was.
+                // transaction then goes exactly as it was. And NOT WHILE THE PLUGINS ARE TOLD A ROLE (`deps.told`):
+                // that transaction is wrapped and sent as the role, and the keys are the person's; they wait for
+                // the person's next own transaction.
                 const publications = this.publications();
                 let added: Awaited<ReturnType<Publications<Channel>["suffix"]>> = { actions: [], account: false, carrier: "" };
                 /** Whether the transaction passed this host's own check and was handed on to be signed and pushed. */
@@ -983,7 +985,7 @@ export class ClientHost {
                 return void settle(
                     // The floor holds for a WRITE as for a read: not sent while the node's head is below it.
                     this.reachedFloor()
-                        .then(() => publications.suffix(channel.app, actions.length, !isTerminal(channel) && !call.confirm, channel, (call.fuel ?? 0) > 0))
+                        .then(() => publications.suffix(channel.app, actions.length, !isTerminal(channel) && !call.confirm && this.deps.told === undefined, channel, (call.fuel ?? 0) > 0))
                         .then((suffix) => {
                             added = suffix;
                             actions.push(...suffix.actions.map((a) => ({ ...a, data: Uint8Array.from(a.data) })));
