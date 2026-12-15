@@ -17,7 +17,7 @@
 //                     words): the app in front is told once each way and its work runs once on return
 //   the dock's own page in front (Home)   both are `false`
 //
-//   node front.mjs <port> [appA appB]     (default: forum tokens)
+//   node front.mjs <port> [appA appB]     (default: tokens profiles, two apps a new account has without adding any)
 //
 // Environment: PSIBASE_HOST (default psibase.localhost), PSIBASE_SCHEME (https, or http for a chain that listens in
 // plain HTTP on *.localhost), PLAYWRIGHT_CORE (a directory that holds node_modules/playwright-core), CHROME,
@@ -37,7 +37,7 @@ if (!/^\d+$/.test(port ?? "")) {
     console.error("usage: node front.mjs <port> [appA appB]   (there is no default port)");
     process.exit(2);
 }
-const [A, B] = [process.argv[3] ?? "forum", process.argv[4] ?? "tokens"];
+const [A, B] = [process.argv[3] ?? "tokens", process.argv[4] ?? "profiles"];
 const HOST = process.env.PSIBASE_HOST ?? "psibase.localhost";
 const SCHEME = process.env.PSIBASE_SCHEME ?? "https";
 const root = `${HOST}:${port}`;

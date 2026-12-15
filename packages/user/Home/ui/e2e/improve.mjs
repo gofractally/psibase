@@ -39,7 +39,9 @@
 //
 // Environment: as front.mjs (PSIBASE_HOST, PSIBASE_SCHEME, PLAYWRIGHT_CORE, CHROME, NODE_EXTRA_CA_CERTS), and SHOTS (a
 // directory for the pictures; default /tmp/home-dock/improve). The chain must have sign-up open (the development
-// provider). Prints `ok` / `FAIL` a line a check and a count last; exits 1 if any failed. It changes nothing of the
+// provider) AND A NETWORK PROFILE WITH A LOGO: the walk waits for the logo in the bar (`#net-logo`), and on a chain
+// whose network has no profile the bar draws a letter instead and the walk stops there after the sign-up.
+// Prints `ok` / `FAIL` a line a check and a count last; exits 1 if any failed. It changes nothing of the
 // chain but the account it makes. NOT RUN IN SAFARI, FIREFOX, OR ON A PHONE: Chromium is told it is each of them.
 import { createHash } from "node:crypto";
 import fs from "node:fs";
