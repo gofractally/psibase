@@ -44,6 +44,20 @@ const one = await import("./production-walk-node.mjs");
 // THE PATH OF A PERSON WHO IS NOT TOLD THE STEPS, as a tool that needs nothing but a page: part 1 calls it AT THE
 // BOOT'S END, before Home's walk library can be loaded (that library wants a running node).
 const HANDOVER = '[data-testid="handover-page"]';
+/** What an element says NOW, or "" where it is not there: asked of the page at once, with no wait for what is absent by design. */
+const textNow = (of, selector) => of.evaluate((sel) => document.querySelector(sel)?.innerText?.replace(/\s+/g, " ").trim() ?? "", selector).catch(() => "");
+/**
+ * The hand-over's own page, as it stands. The page itself is waited for (its phase); its key lines are drawn a
+ * moment after it wherever it has keys (every phase but "refused" and "nothing"), and are waited for there and
+ * only there; what a phase does not show is read as "" at once. A STEP THAT EXPECTS A LINE HOLDS IT TO ITS WORDS:
+ * a line that should be there and is not reads "" and fails that check.
+ */
+const handoverPageOf = async (of, timeout) => {
+    const phase = await of.locator(HANDOVER).getAttribute("data-phase", { timeout }).catch(() => null);
+    if (phase && phase !== "refused" && phase !== "nothing") await of.waitForSelector('[data-testid="producer-key-owner"]', { timeout: 10000 }).catch(() => undefined);
+    const [title, refused, owner, active] = await Promise.all(["handover-title", "producer-return-refused", "producer-key-owner", "producer-key-active"].map((id) => textNow(of, `[data-testid="${id}"]`)));
+    return { phase, title, refused, owner, active };
+};
 const makeUnprompted = ({ page, root, PRODUCER, shots, touched, stuck }) => {
     const hostOf = () => new URL(page.url()).host;
     const seen = (selector) => page.locator(selector).first().isVisible().catch(() => false);
@@ -51,13 +65,7 @@ const makeUnprompted = ({ page, root, PRODUCER, shots, touched, stuck }) => {
         if (!ok) throw new Error(what);
     };
     const shot = (name) => page.screenshot({ path: `${shots}/${name}.png`, fullPage: true }).catch(() => {});
-    const handoverPage = async () => ({
-        phase: await page.locator(HANDOVER).getAttribute("data-phase", { timeout: 60000 }).catch(() => null),
-        title: (await page.locator('[data-testid="handover-title"]').innerText().catch(() => "")).trim(),
-        refused: (await page.locator('[data-testid="producer-return-refused"]').innerText().catch(() => "")).trim(),
-        owner: (await page.locator('[data-testid="producer-key-owner"]').innerText().catch(() => "")).trim(),
-        active: (await page.locator('[data-testid="producer-key-active"]').innerText().catch(() => "")).trim(),
-    });
+    const handoverPage = () => handoverPageOf(page, 60000);
     const W = {
         get touched() {
             return touched();
@@ -228,7 +236,7 @@ const SIGN_IN = `https://supervisor.${root}/sign-in.html`;
 const NOT_FROM_ADMIN = "This request did not come from this node's admin page.";
 const NOT_ASKED_HERE = "This link did not come from a request made on this page.";
 /** What the sign-in page says in its notice. */
-const noticeOf = async (of) => (await of.locator("#acct-notice:not([hidden]), #mg-notice:not([hidden]), #notice:not([hidden])").first().innerText().catch(() => "")).replace(/\s+/g, " ").trim();
+const noticeOf = (of) => textNow(of, "#acct-notice:not([hidden]), #mg-notice:not([hidden]), #notice:not([hidden])");
 /** An entry link as the admin page writes one. */
 const entry = (change = {}) => `${SIGN_IN}?${new URLSearchParams({ handover: PRODUCER, return: `${ADMIN}/`, state: createHash("sha256").update(`made up ${Math.random()}`).digest("base64url"), ...change })}`;
 /** The sign-in page, having been given an entry link, is its ordinary self with the one line, and offers nothing. */
@@ -330,16 +338,15 @@ const takeKept = async () => {
 /** A key's short id, worked out here apart from the pages: SHA-256 over the DER bytes, 8 hex characters in two groups. */
 const shortIdOf = (hex) => createHash("sha256").update(Buffer.from(hex, "hex")).digest("hex").slice(0, 8).replace(/^(....)/, "$1 ");
 /** The chain's key record of the producer's account, as the key service says it. */
-const keyRecord = async () => JSON.parse((await one.askChain(`auth-sig.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: `{ account(name: "${PRODUCER}") { owner { key seq } active { key seq } } }` })).text).data?.account ?? null;
+const keyRecord = async () => {
+    const reply = await one.askChain(`auth-sig.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: `{ account(name: "${PRODUCER}") { owner { key seq } active { key seq } } }` });
+    // (An answer that is no answer is not "no record": the step fails with what the chain said.)
+    check(reply.status === 200 && JSON.parse(reply.text).data, `the key service answered ${reply.status}: ${reply.text.slice(0, 200)}`);
+    return JSON.parse(reply.text).data.account ?? null;
+};
 const BANNER_TAKE = '[data-testid="producer-take-banner"] [data-testid="producer-take"]';
-/** The hand-over's own page, as it stands. */
-const handoverPage = async (of = page) => ({
-    phase: await of.locator(HANDOVER).getAttribute("data-phase", { timeout: T }).catch(() => null),
-    title: (await of.locator('[data-testid="handover-title"]').innerText().catch(() => "")).trim(),
-    refused: (await of.locator('[data-testid="producer-return-refused"]').innerText().catch(() => "")).trim(),
-    owner: (await of.locator('[data-testid="producer-key-owner"]').innerText().catch(() => "")).trim(),
-    active: (await of.locator('[data-testid="producer-key-active"]').innerText().catch(() => "")).trim(),
-});
+/** The hand-over's own page, as it stands (`handoverPageOf`). */
+const handoverPage = (of = page) => handoverPageOf(of, T);
 
 if (BRANCHES) {
     await step(p, `ONE WAY ONLY: Setup, Sign-up's "Producer account" says the node holds ${PRODUCER} and offers the one button "Take ${PRODUCER} with your passkey"; there is no field to paste keys into, and nothing else to press`, async () => {
@@ -370,7 +377,7 @@ if (BRANCHES) {
             await of.waitForSelector(HANDOVER, { timeout: T });
             await of.waitForTimeout(1500);
             const at = await handoverPage(of);
-            check(at.phase === "refused" && at.refused === NOT_ASKED_HERE && at.owner === "", `${how}: the page is "${at.phase}" and says "${at.refused || at.title}"`);
+            check(at.phase === "refused" && at.title === "Nothing was done" && at.refused === NOT_ASKED_HERE && at.owner === "" && at.active === "", `${how}: the page is "${at.phase}" and says "${at.title}": "${at.refused}" ${at.owner}`);
             check(of.url() === `${ADMIN}/#/handover`, `${how}: the address bar: ${of.url().slice(0, 160)}`);
             const record = await keyRecord();
             check(record === null, `${how}: a key now controls ${PRODUCER}: ${JSON.stringify(record).slice(0, 160)}`);
@@ -510,7 +517,7 @@ if (BRANCHES) {
         await page.goto(`${ADMIN}/#keys=${encodeURIComponent(block)}&state=${state}`);
         let box = await one_button("Hand over", "ready");
         const ready = await handoverPage();
-        check(ready.title === `${PRODUCER}'s passkey is ready` && ready.owner === `owner: ${shortIdOf(owner.key)}`, `the page says "${ready.title}" with "${ready.owner}"`);
+        check(ready.title === `${PRODUCER}'s passkey is ready` && ready.owner === `owner: ${shortIdOf(owner.key)}` && ready.active === `active: ${shortIdOf(active.key)}`, `the page says "${ready.title}" with "${ready.owner}"`);
         check(W.touched.get === before.get && (await keyRecord()) === null, "the return whose consent was used asked for the passkey or sent something by itself");
         check(page.url() === `${ADMIN}/#/handover`, `the tab is at ${page.url()}`);
         await shot("C-ready-hand-over");
@@ -542,7 +549,7 @@ if (BRANCHES) {
         await page.reload();
         box = await one_button("Hand over", "ready");
         const again = await handoverPage();
-        check(page.url() === `${ADMIN}/#/handover` && again.owner === `owner: ${shortIdOf(owner.key)}` && again.active === `active: ${shortIdOf(active.key)}`, `loaded again, the tab is at ${page.url()} and the page shows "${again.owner}; ${again.active}"`);
+        check(page.url() === `${ADMIN}/#/handover` && again.title === `${PRODUCER}'s passkey is ready` && again.owner === `owner: ${shortIdOf(owner.key)}` && again.active === `active: ${shortIdOf(active.key)}`, `loaded again, the tab is at ${page.url()} and the page shows "${again.owner}; ${again.active}"`);
         check(W.touched.get - before.get === 1 && (await keyRecord()) === null, "the tab loaded again asked for the passkey or sent something by itself");
         // THE PUSH IS APPLIED AND THE PAGE IS TOLD IT FAILED: the answer to the push is taken away, once, after the
         // node gave it. The page asks the chain, finds the account on exactly the keys that came back, and ends on
@@ -564,11 +571,16 @@ if (BRANCHES) {
         const taken = await page.evaluate(() => window.__answerTaken);
         check(taken === 200, `the walk did not take the push's answer away (the node answered ${taken})`);
         const ended = await handoverPage();
-        check(ended.phase === "done" && ended.title === `${PRODUCER} is yours.`, `after a push that was applied and whose answer was lost, the page is "${ended.phase}" and says "${ended.title}": ${(await page.locator('[data-testid="handover-said"]').innerText().catch(() => "")).trim()}`);
+        check(ended.phase === "done" && ended.title === `${PRODUCER} is yours.`, `after a push that was applied and whose answer was lost, the page is "${ended.phase}" and says "${ended.title}": ${await textNow(page, '[data-testid="handover-said"]')}`);
         check((await page.evaluate(() => Object.keys(window.sessionStorage).filter((k) => k.startsWith("x-admin.handover")))).length === 0, "the tab still keeps something of the hand-over after it is done");
         await p.context.unroute((url) => url.pathname === "/push_transaction", holdOnce).catch(() => undefined);
         const done_ = await handoverPage();
-        const record = await keyRecord();
+        // (The page has read the keys from the chain already; the walk's own reading, a moment later, is asked for a
+        // few seconds, and what it first said is kept.)
+        let record = await keyRecord();
+        const first = record === null ? "at first the key service said the account has no record; " : "";
+        for (let i = 0; i < 20 && record === null; i += 1) (await page.waitForTimeout(500)), (record = await keyRecord());
+        if (first) console.log(`     ${first}it had one ${record ? "within ten seconds" : "at no time"}`);
         const derOf = (pem) => Buffer.from(String(pem).replace(/-----[^-]+-----|\s/g, ""), "base64").toString("hex");
         check(done_.title === `${PRODUCER} is yours.` && record && derOf(record.owner.key) === owner.key && derOf(record.active.key) === active.key, `the page says "${done_.title}"; the chain's keys: ${JSON.stringify(record).slice(0, 160)}`);
         // (One touch for each press of "Hand over": the one that failed, and the one that went through.)

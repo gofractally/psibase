@@ -337,7 +337,15 @@ export const adminToken = async (kind) => {
     return value;
 };
 /** A request to one of the chain's services as the admin: a chain that asks visitors to sign in answers nobody else. */
-export const askChain = async (name, target, init = {}) => ask(name, target, { ...init, headers: { ...init.headers, Authorization: `Bearer ${await adminToken("chain")}` } });
+export const askChain = async (name, target, init = {}) => {
+    const asked = async () => ask(name, target, { ...init, headers: { ...init.headers, Authorization: `Bearer ${await adminToken("chain")}` } });
+    const reply = await asked();
+    if (reply.status !== 401) return reply;
+    // (The node keeps a few chain tokens for a session and the admin page takes one at each load: the walk's own
+    // may have given way to a newer one. Asked once more with a new token; a second 401 is the answer.)
+    delete W.tokens.chain;
+    return asked();
+};
 /** A request of the admin page's to another of the node's own services (`x-…`), made by the page itself: its origin, the node token, and the browser's own rules for reading the answer. */
 export const pageAskNode = async (service, target, { method = "GET", body } = {}) => {
     const token = await adminToken("node");
@@ -1123,8 +1131,10 @@ export const partOne = async (options = {}) => {
                 step: (await next.locator('[data-testid="boot-failure-step"]').innerText()).trim(),
             };
             W.sentAgain = then;
-            same(then.said, seen.note, "what the next screen says");
+            expect(seen.note.includes("exactly as it was, and it would be refused again: nothing can be changed"), `the first screen's note: ${seen.note}`);
+            same(then.said, seen.note.replace(", and it would be refused again", ". It was sent again and refused again"), "what the next screen says");
             same(then.step, seen.step, "the step the next screen names");
+            same(then.words, seen.words, "the chain's words the second time");
             same(JSON.parse((await pageGet("/boot")).text).finished, false, "whether the boot finished after the step was sent again");
             asking = false;
             await others;
@@ -1146,7 +1156,7 @@ export const partOne = async (options = {}) => {
             };
             console.log(`     THE TWO SENDS OF THE REFUSED TRANSACTION, for the node's owner:\n${JSON.stringify(W.resend, null, 2).split("\n").map((l) => `       ${l}`).join("\n")}`);
             console.log(`     with the sign-up account set to producers, Create said: "${W.signupRefused}"`);
-            console.log(`     the page: "${seen.step}": "${seen.words}"; ${seen.note}; sent again: answered ${second.answered.status} in ${second.answered.afterMs} ms, and the page says "${then.words}" with the same note`);
+            console.log(`     the page: "${seen.step}": "${seen.words}"; ${seen.note}; sent again: answered ${second.answered.status} in ${second.answered.afterMs} ms, and the page says "${then.words}": ${then.said.slice(0, 160)}…`);
             return;
         }
         if (options.dropWatch) {
