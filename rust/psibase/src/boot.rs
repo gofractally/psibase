@@ -485,7 +485,11 @@ pub fn create_boot_transactions_as<R: Read + Seek>(
 /// [`create_boot_transactions_as`] with an OPENING: actions that are the
 /// boot's last before it is finished ([`get_initial_actions`]). An opening
 /// action that fails leaves a chain that cannot be finished, and it must
-/// not rely on a signature: a boot's actions carry none.
+/// not rely on a signature: a boot's actions carry none. The opening is
+/// one transaction, and is refused if its actions' data add up to more
+/// than the size at which the builder cuts between groups (1 MiB): that
+/// size is where a boot is cut, not a cap, and a larger group would be
+/// neither refused nor cut here and would fail only at the node.
 #[allow(clippy::too_many_arguments)]
 pub fn create_boot_transactions_with<R: Read + Seek>(
     block_signing_key: &Option<AnyPublicKey>,
@@ -527,6 +531,10 @@ pub fn create_boot_transactions_with<R: Read + Seek>(
     )?];
 
     const TARGET_SIZE: usize = 1024 * 1024;
+    anyhow::ensure!(
+        opening.iter().map(|act| act.rawData.len()).sum::<usize>() <= TARGET_SIZE,
+        "the opening is too large for one transaction"
+    );
     let mut builder = TransactionBuilder::new(TARGET_SIZE, |actions| {
         Ok(SignedTransaction {
             transaction: psio::pssz::Nested::new(&without_tapos(actions, expiration)).unwrap(),
@@ -911,6 +919,40 @@ mod tests {
                     .collect()
             };
         assert_eq!(packed(&as_before), packed(&plain));
+    }
+
+    /// An opening too large for one transaction is refused when the boot is
+    /// built, in words; one that just fits is not.
+    #[test]
+    fn an_opening_too_large_for_one_transaction_is_refused() {
+        let producer: AccountNumber = "prod".parse().unwrap();
+        let of = |bytes: usize| {
+            let mut packages = [package("Accounts", "network")];
+            create_boot_transactions_with(
+                &None,
+                ProducerAccount::Open,
+                producer,
+                false,
+                TimePointSec::default(),
+                &mut packages,
+                &EssentialServices::empty(),
+                0,
+                vec![Action {
+                    sender: producer,
+                    service: "tokens".parse().unwrap(),
+                    method: "big".into(),
+                    rawData: vec![0u8; bytes].into(),
+                }],
+            )
+        };
+        assert!(of(1024 * 1024).is_ok());
+        let refused = of(1024 * 1024 + 1)
+            .err()
+            .expect("an opening over the limit was taken");
+        assert_eq!(
+            refused.to_string(),
+            "the opening is too large for one transaction"
+        );
     }
 
     /// A producer's account a node holds the key of: the account is on
