@@ -15,6 +15,7 @@ import {
     GroupTitle,
 } from "@/components/balance-groups";
 import { AlwaysAcceptOffer } from "@/components/pending-transfers";
+import { AcceptAll } from "@/components/accept-all";
 import { RowActionDialog } from "@/components/row-action-dialog";
 import { Back, Panel } from "@/components/screen";
 import { SetUpEscrow } from "@/components/set-up-escrow";
@@ -495,6 +496,11 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
                         />
                     </div>
                 )}
+                {/* The transfers that wait for the user of this token, in
+                    one transaction: above the groups they are rows of. */}
+                <div className="px-3.5 pb-3 empty:hidden" data-testid="accept-all-of-token">
+                    <AcceptAll wallet={wallet} user={user} tokenId={tokenId} />
+                </div>
                 {groups.data ? (
                     <BalanceGroups
                         groups={groups.data}

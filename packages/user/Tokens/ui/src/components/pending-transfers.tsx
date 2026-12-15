@@ -3,6 +3,8 @@ import type { PendingTransfer, Wallet } from "@/lib/schemas";
 import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
+import { AcceptAll } from "@/components/accept-all";
+
 import { useCommand } from "@/hooks/use-command";
 import { commands } from "@/lib/commands";
 import { formatAmount } from "@/lib/decimal";
@@ -60,6 +62,14 @@ const Waiting = ({
             <div className="mt-1 text-xs" data-testid="pending-frozen">
                 The token's issuer has frozen this transfer: it can be
                 neither accepted nor sent back until it is unfrozen.
+            </div>
+        ) : transfer.settling ? (
+            // THE PLUGIN'S PENDING STATE ("Accept all" sent it): nothing
+            // is offered on it until the transaction's events take it
+            // away, or the plugin says it was not applied.
+            <div className="mt-1 text-xs" data-testid="pending-settling">
+                Being accepted: it is in your balance as soon as its
+                transaction is in a block.
             </div>
         ) : (
             <>
@@ -210,6 +220,7 @@ export const WaitingForYou = ({
             ))}
             {incoming.length > 0 && (
                 <div className="space-y-2.5" data-testid="waiting-for-you">
+                    <AcceptAll wallet={wallet} user={user} tokenId={tokenId} />
                     {incoming.map((p) => {
                         const first = isFirst(p.tokenId);
                         // The issuer's terms are on the token's own
