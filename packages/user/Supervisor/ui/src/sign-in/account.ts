@@ -18,7 +18,7 @@ import { takeSent } from "./switch-sent";
 import { tellVaultChosen } from "./passkey";
 import { clearGuestSession, rootHost } from "../guest-session";
 import { signupFailed } from "./failed";
-import { handedWords, idLine, keysBlock, standingOf } from "./handed-keys";
+import { RECOVER, SHOW_KEYS, carriedPress, carryOf, handedWords, idLine, keysBlock, standingOf } from "./handed-keys";
 import { publicKeyPem, sha256Hex } from "./key-format";
 import {
     ANY_NAME_RULE,
@@ -608,7 +608,8 @@ export const runAccountStep = async (ctx: PageContext) => {
         notice();
         let unlocked: Unlocked | undefined;
         try {
-            unlocked = await ctx.unlock("Confirm with your passkey", `It shows this passkey's keys for ${name}.`, name);
+            // (The passkey is used on the vault's page: the press is carried there and back, `refresh`.)
+            unlocked = await ctx.unlock("Confirm with your passkey", `It shows this passkey's keys for ${name}.`, name, carryOf(SHOW_KEYS, name));
             const keys = await accountKeys(unlocked, name, 0n, 0n);
             const block = keysBlock(name, keys.owner, keys.active);
             const words = handedWords(name);
@@ -880,6 +881,7 @@ export const runAccountStep = async (ctx: PageContext) => {
                     "Confirm with your passkey",
                     `Checking whether it controls ${name}.`,
                     name,
+                    carryOf(RECOVER, name),
                 );
                 const found = await keysFor(net, unlocked, name);
                 if (found) {
@@ -980,7 +982,14 @@ export const runAccountStep = async (ctx: PageContext) => {
 
     // Shows whatever comes next for this guest.
     const refresh = async () => {
-        if (intent === "recover") return showRecoverName();
+        if (intent === "recover") {
+            // BACK FROM THE VAULT'S PAGE, where the passkey was used for a press of this step: the press is done
+            // now, with what the passkey unlocked there. It is not asked for again, and nothing is pressed twice.
+            const back = carriedPress(ctx.carried());
+            if (back?.press === "keys") return showHandedKeys(back.account);
+            if (back?.press === "recover") return recover(back.account, false);
+            return showRecoverName();
+        }
         if (intent === "import") {
             const convert = params.get("convert") === "1";
             if (convert && subject && !passkeyForConvert) {
