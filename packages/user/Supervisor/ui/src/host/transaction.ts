@@ -8,6 +8,7 @@
 // bytes the Rust types packed (transaction.test.ts). Reading is STRICT:
 // bytes that are not exactly one such record are an error, never a part.
 import * as psio from "../../../../../../external/psio/js/src/index";
+import { actionMethod } from "../method-number";
 
 const { record, field, list, optional, nested } = psio;
 const { bytes, utf8, u8, u16, u32, u64, i64, bool } = psio;
@@ -75,7 +76,7 @@ export const accountNumber = (name: string): bigint | undefined => {
     return result << 8n;
 };
 /** A method's name as its number (the chain's MethodNumber). */
-export const methodNumber = (name: string): bigint => psio.methodToNumber(name);
+export { methodNumber } from "../method-number";
 
 /**
  * The packed `Transaction` of these actions. `tapos` and the claims are
@@ -97,7 +98,7 @@ export const packTransaction = (
         actions: actions.map((a) => ({
             sender: number(a.sender),
             service: number(a.service),
-            method: typeof a.method === "bigint" ? a.method : methodNumber(a.method),
+            method: actionMethod(a.method),
             rawData: a.data,
         })),
         claims: claims.map((c) => ({ service: c.service, rawData: c.data })),

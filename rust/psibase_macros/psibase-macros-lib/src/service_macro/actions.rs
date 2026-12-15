@@ -108,7 +108,7 @@ pub fn process_action_callers(
     invoke_args: &proc_macro2::TokenStream,
 ) {
     let name = &f.sig.ident;
-    let name_str = name.to_string();
+    let name_str = super::method_name(name);
     let method_number =
         quote! {#psibase_mod::MethodNumber::new(#psibase_mod::method_raw!(#name_str))};
     let inputs = caller_inputs(f);
@@ -161,7 +161,7 @@ pub fn process_action_schema(
     insertions: &mut proc_macro2::TokenStream,
 ) {
     let name = &f.sig.ident;
-    let name_str = name.to_string();
+    let name_str = super::method_name(name);
 
     *insertions = quote! {
         #insertions
@@ -212,8 +212,7 @@ pub fn psio_interface_fn(f: &mut ItemFn) -> proc_macro2::TokenStream {
     }
 }
 
-/// Two actions of one service may not share a method number: the
-/// dispatcher could reach only one of them.
+/// Actions in one service or events in one log must have distinct IDs.
 ///
 /// `method_number` is PSIO's method-name coder
 /// (`psio::compress_name::method_to_number`), handed in by the proc-macro
@@ -222,13 +221,18 @@ pub fn check_method_number(
     method_number: &dyn Fn(&str) -> u64,
     f: &ItemFn,
     seen: &mut IndexMap<u64, Ident>,
+    kind: &str,
 ) {
     let name = &f.sig.ident;
-    let number = method_number(&name.to_string());
+    let number = method_number(&super::method_name(name));
+    if number == 0 {
+        abort!(name, "invalid method name `{}`", name);
+    }
     if let Some(first) = seen.get(&number) {
         abort!(
             name,
-            "actions `{}` and `{}` have the same method number; rename one of them",
+            "{} `{}` and `{}` have the same method number; rename one of them",
+            kind,
             first,
             name
         );

@@ -175,7 +175,13 @@ mod tests {
 
     #[test]
     fn the_shared_crate_knows_the_events_numbers() {
+        use psibase::ToServiceSchema;
+
+        let schema = crate::service::Wrapper::schema();
+        let mut ids = std::collections::BTreeSet::new();
         for (name, number) in exchange_core::events::NUMBERS {
+            assert!(schema.history.contains_key(name), "missing event {name}");
+            assert!(ids.insert(number), "duplicate event ID for {name}");
             assert_eq!(psibase::MethodNumber::from(name).value, number, "{name}");
         }
     }

@@ -30,34 +30,40 @@ class TestName(unittest.TestCase):
     def test_method(self):
         self.assertEqual(psio.method_to_number(""), 0)
         self.assertEqual(psio.number_to_method(0), "")
-        self.assertEqual(psio.method_to_number("a"), 32783)
-        self.assertEqual(psio.number_to_method(32783), "a")
-        self.assertEqual(psio.method_to_number("b"), 196)
-        self.assertEqual(psio.number_to_method(196), "b")
-        self.assertEqual(psio.method_to_number("c"), 32884)
-        self.assertEqual(psio.number_to_method(32884), "c")
-        self.assertEqual(psio.method_to_number("spiderman"), 311625498215)
-        self.assertEqual(psio.number_to_method(311625498215), "spiderman")
-        self.assertEqual(psio.method_to_number("anthonystark"), 50913722085663764)
-        self.assertEqual(psio.number_to_method(50913722085663764), "anthonystark")
-        self.assertEqual(psio.method_to_number("natasharomanoff"), 6905860632893337981)
-        self.assertEqual(psio.method_to_number("#psaoryoiluhlrpyn"), 6905860632893337981)
-        self.assertEqual(psio.number_to_method(6905860632893337981), "#psaoryoiluhlrpyn")
-        self.assertEqual(psio.method_to_number("NATASHAROMANOFF"), 679355919866582572)
-        self.assertEqual(psio.method_to_number("abcdefghijklmnopqrstuvwxyz"), 2393445670689189432)
-        # psio::compress_name: a name that does not decode back from its
-        # compressed number is hashed; a digit or '_' is the letter of its
-        # symbol; text that names no method is 0.
         for text, number in [
-                ("checkFirstAuth", 0xcd29c38cde224f8e), ("cpu_min_unit", 0x13fb233a1d98cbd8),
-                ("frozenAccounts", 0x27303f52c1c094da), ("get_resources", 0xd5137f98107c0181),
-                ("getSymbolType", 0xd55df3070b8758eb), ("regEvIdx", 0x413db64868a8ec0f),
-                ("removeCallback", 0x978d530fdfe275cb), ("rowsBySecondary", 0x83a92f4d480665a6),
-                ("create_request", 0xf997f22d796b5e2b), ("set_paid_occ", 0x15d82d05366fa15c),
-                ("Transfer", 0xce42aab641), ("grryhn4d3x0", 0x1077e590319b98c2),
-                ("#abc", 0), ("#eeeeeeeeeeeeeeee", 0), ("x--b", 0)]:
+                ("a", 0x0004000000000000),
+                ("b", 0x02cc000000000000),
+                ("c", 0x0430000000000000),
+                ("abc123", 0x000e482e49e10800),
+                ("spiderman", 0x20569e3aaa800000),
+                ("brucewayne", 0x038b22411f2d4000),
+                ("anthonystark", 0x0186a0bcd9a78000),
+                ("natasharomanoff", 0xded68ba823f6317d),
+                ("NATASHAROMANOFF", 0xded68ba823f6317d),
+                ("abcdefghijklmnopqrstuvwxyz", 0xa1373a280ea02e38),
+                ("getSymbolType", 0x481ed021d9a00000),
+                ("closeP2P", 0x05bb9c7c6c000000),
+                ("checkFirstAuth", 0x33e09fe300000000),
+                ("cpu_min_unit", 0x065ce7ad621c0000),
+                ("regEvIdx", 0x1c9a4d8ae1f00000),
+                ("get_resources", 0x4809f40000000000),
+                ("removeCallback", 0x667aa3061b000000),
+                ("frozenAccounts", 0x4741b20000000000),
+                ("rowsBySecondary", 0x1db9603a1b9df3bb),
+                ("create_request", 0x3aa96b0000000000),
+                ("set_paid_occ", 0x6dcbc650c1e080c0),
+                ("Transfer", 0x77e0000000000000),
+                ("grryhn4d3x0", 0x8b530dd19e38c2e3),
+                ("setMaxServicesPerTransaction", 0x6ddae86449f1db80),
+                ("setPublicKeyWithRecoveryPartner", 0x6ddec9da1b10380a),
+                ("#abc", 0), ("#0123456789abcdef", 0), ("x--b", 0)]:
             self.assertEqual(psio.method_to_number(text), number, text)
-        self.assertEqual(psio.number_to_method(0xd55df3070b8758eb), "#hmlnslheseoypnnp")
+            if number:
+                rendered = psio.number_to_method(number)
+                self.assertEqual(psio.method_to_number(rendered), number)
+                if not psio.is_hash_name(number):
+                    self.assertEqual(rendered, text.lower())
+        self.assertEqual(psio.number_to_method(0xd1a24054a986cd32), "#d1a24054a986cd32")
 
 if __name__ == '__main__':
     unittest.main()

@@ -9,17 +9,22 @@ from psibase import Action, Claim, ServiceSchema, SignedTransaction, Transaction
 
 class TestPsibaseTypes(unittest.TestCase):
     def test_action(self):
-        packed = '1C00000000B82A1B83AEDF04003019CAC1149308D3D50000000000001C0000000000'
+        packed = '1C00000000B82A1B83AEDF04003019CAC11493080000000000B0290C1C0000000000'
         self.assertEqual(psio.to_pssz(Action('alice', 'ink', 'foo', '0000')).hex().upper(), packed)
         self.assertEqual(psio.to_pssz(Action('alice', 'ink', 'foo', rawData=b'\0\0')).hex().upper(), packed)
         self.assertEqual(psio.to_ijson(psio.from_pssz(Action, bytes.fromhex(packed))),
                          '{"sender":"alice","service":"ink","method":"foo","rawData":"0000"}')
+    def test_invalid_method(self):
+        for text in ("#bad", "#0000000000000000", "foo-bar", "a" * 257):
+            with self.assertRaises(ValueError):
+                Action('alice', 'ink', text, '0000')
+
     def test_transaction(self):
         tapos = {"expiration": "1970-01-01T00:00:00Z", "refBlockSuffix": 0, "refBlockIndex": 0, "flags": 0}
         trx = Transaction(tapos, [Action('alice', 'ink', 'foo', '0000')], [{"service": "verify-k1", "rawData": "02030405"}])
         self.assertEqual(psio.to_pssz(trx).hex().upper(),
                          '17000000000000000000000000000000000000170000003D00000004000000'
-                         '1C00000000B82A1B83AEDF04003019CAC1149308D3D50000000000001C0000000000'
+                         '1C00000000B82A1B83AEDF04003019CAC11493080000000000B0290C1C0000000000'
                          '040000000C00000000FC0547810E700E0C00000002030405')
         self.assertEqual(trx.claims, [Claim('verify-k1', bytes.fromhex('02030405'))])
     def test_cpp_transactions(self):
@@ -54,6 +59,9 @@ class TestPsibaseTypes(unittest.TestCase):
                       "ir_version": 1},
             "actions": {"credit": {"params": {"value": {"Type": {"type": "@0"}}}, "result": {"value": {"Type": {"type": "@2"}}}}},
             "history": {}, "merkle": {}, "database": None}
+        duplicate = {**document, "actions": {**document["actions"], "Credit": document["actions"]["credit"]}}
+        with self.assertRaisesRegex(ValueError, "duplicate action ID"):
+            ServiceSchema(duplicate)
         credit = ServiceSchema(document).actions[psio.method_to_number('credit')]
         packed = '1000B82A1B83AEDF040500000000000000'
         self.assertEqual(credit.params.json_to_pssz('{"to":"alice","amount":5}').hex().upper(), packed)

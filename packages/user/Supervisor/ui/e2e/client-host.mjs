@@ -307,7 +307,8 @@ const accountNumber = (name) => {
     return result << 8n;
 };
 // Method numbers as the Rust type gave them (src/host/transaction.fixture.json).
-const METHOD = { transfer: 885881747009n, refresh_res: 67632748937170514n };
+const { methods } = JSON.parse(fs.readFileSync(path.join(here, "../src/host/transaction.fixture.json"), "utf8"));
+const METHOD = { transfer: BigInt(methods.transfer), refresh_res: BigInt(methods.refresh_res) };
 const SERVICES = Object.fromEntries(["tokens", "vserver", "symbol", "transact", "accounts", "auth-sig"].map((name) => [accountNumber(name), name]));
 /** Every transaction pushed by any page, frame or worker of this browser, in order. */
 const pushes = [];

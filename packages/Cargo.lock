@@ -3635,7 +3635,6 @@ dependencies = [
  "psibase",
  "psibase-plugin-workspace-hack",
  "psio",
- "regex",
  "serde",
  "serde_json",
  "sha2",

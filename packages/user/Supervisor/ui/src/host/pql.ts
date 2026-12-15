@@ -32,6 +32,7 @@
 // psio's (external/psio/js: pql.ts); nothing of pql is written here. The
 // terminal's host does the same with psio's Rust (rust/clpsi/src/pql.rs),
 // and pql-fixture.json holds what that one sends and reads.
+import { methodName, methodNumber } from "../method-number";
 import * as psio from "../../../../../../external/psio/js/src/index";
 import { accountName, accountNumber } from "../account-number";
 import { PQL } from "./door";
@@ -58,8 +59,8 @@ const handlers: psio.PsszCustomHandlers = {
         },
     },
     MethodNumber: {
-        toText: (value) => psio.numberToMethod(numberOf(value)),
-        fromText: (text) => ({ value: psio.methodToNumber(text) }),
+        toText: (value) => methodName(numberOf(value)),
+        fromText: (text) => ({ value: methodNumber(text) }),
     },
 };
 

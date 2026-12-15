@@ -270,17 +270,17 @@ TEST_CASE("MethodNumber: PSSZ is the 64-bit value, little-endian")
 {
    static_assert(psio::Reflected<MethodNumber>);
    static_assert(psio::is_dwnc_v<MethodNumber>);
-   CHECK(pssz(MethodNumber{"transfer"}) == "41b6aa42ce000000");
+   CHECK(pssz(MethodNumber{"transfer"}) == "000000000000e077");
    CHECK(pssz(MethodNumber{}) == "0000000000000000");
-   CHECK(pssz(MethodNumber{"someVeryLongMethodNameThatHashes"}) == "65c102ee92116fad");
+   CHECK(pssz(MethodNumber{"someVeryLongMethodNameThatHashes"}) == "32cd86a95440a2d1");
    CHECK(psio::size_of(psio::pssz{}, MethodNumber{"transfer"}) == 8);
    CHECK_FALSE(psszValid<MethodNumber>("41b6aa42ce0000"));
-   CHECK_FALSE(psszValid<MethodNumber>("41b6aa42ce00000000"));
+   CHECK_FALSE(psszValid<MethodNumber>("000000000000e07700"));
 }
 
 TEST_CASE("MethodNumber: key is the value, big-endian, and sorts like it")
 {
-   CHECK(key(MethodNumber{"transfer"}) == "000000ce42aab641");
+   CHECK(key(MethodNumber{"transfer"}) == "77e0000000000000");
    CHECK(key(MethodNumber{}) == "0000000000000000");
    CHECK_FALSE(keyValid<MethodNumber>("000000ce42aab6"));
 
@@ -293,7 +293,7 @@ TEST_CASE("MethodNumber: key is the value, big-endian, and sorts like it")
 
    // (service, method): the key of a pair is the two keys in order.
    CHECK(hex(psio::to_key(std::tuple{AccountNumber{"alice"}, MethodNumber{"transfer"}})) ==
-         "04dfae831b2ab800000000ce42aab641");
+         "04dfae831b2ab80077e0000000000000");
 }
 
 TEST_CASE("MethodNumber: I-JSON is the name")
@@ -302,11 +302,11 @@ TEST_CASE("MethodNumber: I-JSON is the name")
    CHECK(ijson(MethodNumber{}) == R"("")");
    CHECK(ijson(MethodNumber{"setcode"}) == R"("setcode")");
    // A name that does not compress is written as its hash...
-   CHECK(ijson(MethodNumber{"someVeryLongMethodNameThatHashes"}) == R"("#nradiemmicaayrpu")");
+   CHECK(ijson(MethodNumber{"someVeryLongMethodNameThatHashes"}) == R"("#d1a24054a986cd32")");
    // ...and read from either spelling.
    CHECK(fromIjson<MethodNumber>(R"("someVeryLongMethodNameThatHashes")") ==
          MethodNumber{"someVeryLongMethodNameThatHashes"});
-   CHECK(fromIjson<MethodNumber>(R"("#nradiemmicaayrpu")") ==
+   CHECK(fromIjson<MethodNumber>(R"("#d1a24054a986cd32")") ==
          MethodNumber{"someVeryLongMethodNameThatHashes"});
    // An identifier as written in source names the same method.
    CHECK(fromIjson<MethodNumber>(R"("setCode")") == MethodNumber{"setcode"});
@@ -319,9 +319,9 @@ TEST_CASE("MethodNumber: text that names no method is rejected")
             R"("bad name")",           // outside the alphabet
             R"("a-b")",
             R"("tränsfer")",
-            R"("#abc")",               // a hash form is '#' and 16 letters
+            R"("#abc")",               // a hash form is '#' and 16 lowercase hex digits
             R"("#zzzzzzzzzzzzzzzz")",  // letters outside the hash alphabet
-            R"("#aaaaaaaaaaaaaaab")",  // not the hash form of a hashed name
+            R"("#7000000000000000")",  // not the hash form of a hashed name
             R"("#")",
             "7",
             "null",
@@ -575,7 +575,7 @@ TEST_CASE("Leaf types: schema-driven codecs agree with the typed ones")
    // The names and the times are inline, fixed width. The record's header is
    // one byte (the type-derived width): 1 + 8 * 6 + 20 + 32 + 64.
    CHECK(bytes.size() == 165);
-   CHECK(hex(bytes).substr(0, 2 + 16 + 16) == "a4" "00b82a1b83aedf04" "41b6aa42ce000000");
+   CHECK(hex(bytes).substr(0, 2 + 16 + 16) == "a4" "00b82a1b83aedf04" "000000000000e077");
    REQUIRE(psio::validate<Leaves>(psio::pssz{}, std::span<const char>{bytes}).ok());
    CHECK(psio::decode<Leaves>(psio::pssz{}, std::span<const char>{bytes}) == value);
    REQUIRE(ir::validate_pssz(schema, root, std::span<const char>{bytes}).ok());
@@ -615,7 +615,7 @@ TEST_CASE("Leaf types: schema-driven codecs agree with the typed ones")
    text.clear();
    REQUIRE(ir::pssz_to_json(schema, root, psio::ijson{}, std::span<const char>{bytes}, text).ok());
    CHECK(text.starts_with(
-       R"({"account":{"value":"351191174077921280"},"method":{"value":885881747009},)"));
+       R"({"account":{"value":"351191174077921280"},"method":{"value":"8637904085296611328"},)"));
    packed.clear();
    REQUIRE(ir::json_to_pssz(schema, root, psio::ijson{}, std::span<const char>{text}, packed).ok());
    CHECK(packed == bytes);
