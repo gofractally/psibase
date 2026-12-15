@@ -1010,9 +1010,14 @@
                 border-top: 1px solid var(--si-card-border);
             }
 
+            /* (In Home's frame there is no card: the foot has the page's own ground.) */
+            #signin[data-layout="dock"]:has(#view-manage:not([hidden])) .si-foot {
+                background: var(--si-bg);
+            }
+
             #signin .si-kept {
                 margin-top: 22px;
-                padding-top: 16px;
+                padding: 16px 0 14px;
                 border-top: 1px solid var(--si-card-border);
                 text-align: left;
             }
@@ -1230,6 +1235,11 @@
                     background: var(--si-bg-2);
                     border-top: 1px solid var(--si-card-border);
                     border-bottom: 0;
+                }
+
+                /* (The accounts screen's foot rests on the tabs, not under them.) */
+                #signin[data-layout="dock"]:has(#view-manage:not([hidden])) .si-foot {
+                    bottom: calc(49px + env(safe-area-inset-bottom));
                 }
 
                 #signin[data-layout="dock"] .si-tab {
