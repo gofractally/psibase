@@ -39,6 +39,7 @@ impl Boot for XAdminPlugin {
         block_signing_key: Option<Pem>,
         producer_account_key: Option<Pem>,
         compression_level: u32,
+        opening: Option<Opening>,
     ) -> Result<(Tx, Vec<(Tx, u32, u32)>, Vec<String>), String> {
         let initial_key = parse_public_key_pem(block_signing_key)?;
         let tx_key = parse_public_key_pem(producer_account_key)?;
@@ -94,7 +95,16 @@ impl Boot for XAdminPlugin {
             Some(key) => ProducerAccount::HeldByNode(key),
             None => ProducerAccount::Open,
         };
-        let (boot_transactions, groups) = create_boot_transactions_as(
+        // WHAT THE BOOT DOES LAST, as the producer's account (world.wit,
+        // `opening`): the sign-up account made and given fuel, its
+        // acceptance of the network's token (its own act), its balance, and
+        // the miner's pot. After every package's own last step, so the
+        // token exists and the producer's account holds the treasury.
+        let last_actions = match opening {
+            Some(opening) => opening_actions(prod, opening)?,
+            None => Vec::new(),
+        };
+        let (boot_transactions, groups) = create_boot_transactions_with(
             &initial_key,
             producer_account,
             prod.into(),
@@ -103,6 +113,7 @@ impl Boot for XAdminPlugin {
             &mut packages[..],
             &essential,
             compression_level,
+            last_actions,
         )
         .map_err(|e| e.to_string())?;
 
@@ -136,6 +147,60 @@ impl Boot for XAdminPlugin {
 
         Ok((boot_transactions, transactions, labels))
     }
+}
+
+/// THE OPENING'S ACTIONS, in their order (world.wit, `opening`).
+///
+/// THE SIGN-UP ACCOUNT IS MADE BY `accounts` ITSELF, as the boot makes the
+/// account that holds the node's key for the producer: `accounts` sends
+/// `newAccount` (a name is the accounts service's own to give, whatever
+/// the rule for names anybody may take is or becomes: eight characters
+/// today), with an auth service that is not auth-sig; the account sets its
+/// key; and it is then put on auth-sig. Nothing here leans on a name
+/// being free to take, and nothing is kept between actions (an approval
+/// given in one transaction is gone in the next, and a boot's actions are
+/// cut into transactions by size).
+fn opening_actions(prod: AccountNumber, opening: Opening) -> Result<Vec<Action>, String> {
+    let signup = account(&opening.signup_account)?;
+    let key = public_key(opening.signup_key)?;
+    let mut actions = vec![
+        services::accounts::Wrapper::pack().newAccount(
+            signup,
+            services::auth_delegate::SERVICE,
+            services::accounts::NewAccountMode::RequireNew,
+        ),
+        set_key_action(signup, &key),
+        set_auth_service_action(signup, services::auth_sig::SERVICE),
+        payment(
+            prod,
+            services::virtual_server::fuel_address(signup, None),
+            opening.token,
+            opening.fuel,
+            "fuel for the sign-up account",
+        )?,
+        services::tokens::Wrapper::pack_from(signup).accept(opening.token),
+        services::tokens::Wrapper::pack_from(signup)
+            .setState(opening.token, services::tokens::STATE_ACCEPT),
+    ];
+    if opening.balance > 0 {
+        actions.push(payment(
+            prod,
+            services::tokens::Address::own(signup),
+            opening.token,
+            opening.balance,
+            "for the sign-up account to give",
+        )?);
+    }
+    if opening.pot > 0 {
+        actions.push(payment(
+            prod,
+            services::tokens::Address::own(account("mining")?),
+            opening.token,
+            opening.pot,
+            "for the miner's pot",
+        )?);
+    }
+    Ok(actions)
 }
 
 fn account(name: &str) -> Result<AccountNumber, String> {
@@ -317,3 +382,60 @@ impl Packages for XAdminPlugin {
 }
 
 bindings::export!(XAdminPlugin with_types_in bindings);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// THE SIGN-UP ACCOUNT IS MADE AS `accounts`, and before anything is
+    /// sent as it or paid to it. (The faults: an account made as the
+    /// producer's account, which the rule for the names anybody may take
+    /// can refuse, leaving a chain that cannot be finished; an action as
+    /// the account before it exists.)
+    #[test]
+    fn the_opening_makes_the_signup_account_as_accounts_and_first() {
+        let prod: AccountNumber = "prod".parse().unwrap();
+        let pair = p256_pem();
+        let actions = opening_actions(
+            prod,
+            Opening {
+                signup_account: "signupsvc".into(),
+                signup_key: pair,
+                token: 1,
+                fuel: 10,
+                balance: 20,
+                pot: 30,
+            },
+        )
+        .unwrap();
+        let signup: AccountNumber = "signupsvc".parse().unwrap();
+        let said: Vec<(String, String, String)> = actions
+            .iter()
+            .map(|a| (a.sender.to_string(), a.service.to_string(), a.method.to_string()))
+            .collect();
+        let s = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+        assert_eq!(
+            said,
+            vec![
+                s("accounts", "accounts", "newAccount"),
+                s("signupsvc", "auth-sig", "setKeys"),
+                s("signupsvc", "accounts", "setAuthServ"),
+                s("prod", "tokens", "transfer"),
+                s("signupsvc", "tokens", "accept"),
+                s("signupsvc", "tokens", "setState"),
+                s("prod", "tokens", "transfer"),
+                s("prod", "tokens", "transfer"),
+            ]
+        );
+        assert!(!actions.iter().any(|a| a.method.to_string() == "newAccount" && a.sender != services::accounts::SERVICE));
+        assert!(actions.iter().position(|a| a.sender == signup).unwrap() > 0);
+        // (No balance and no pot: neither payment.)
+        let bare = opening_actions(prod, Opening { signup_account: "signupsvc".into(), signup_key: p256_pem(), token: 1, fuel: 10, balance: 0, pot: 0 }).unwrap();
+        assert_eq!(bare.len(), 6);
+    }
+
+    /// A P-256 public key, PEM (a fixed one: the generator point).
+    fn p256_pem() -> String {
+        "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEaxfR8uEsQkf4vOblY6RA8ncDfYEt\n6zOg9KE5RdiYwpZP40Li/hp/m47n60p8D54WK84zV2sxXs7LtkBoN79R9Q==\n-----END PUBLIC KEY-----\n".to_string()
+    }
+}

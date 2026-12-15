@@ -4,12 +4,14 @@ import { PackageInfo } from "@/types";
 
 import { queryClient } from "@shared/lib/query-client";
 
+import { SIGNUP_ACCOUNT, canBeMade, openingFor } from "./boot-opening";
 import { type BootPlan, type BootSender } from "./boot-run";
 import { within } from "./boot-state";
 import { producerNameRefusal, refuseNodeServices } from "./chain-packages";
 import { chain } from "./chain-endpoints";
 import { exportKeyToPEM } from "./keys";
 import { queryKeys } from "./query-keys";
+import { signupAdmin } from "./signup-admin";
 
 type BootChainParams = {
     packages: PackageInfo[];
@@ -84,6 +86,24 @@ export const prepareBoot = async ({
         throw new Error(`The block-signing key could not be read: ${words(e)}`);
     }
 
+    // WHAT THE BOOT DOES LAST BY ITSELF (src/lib/boot-opening.ts): the sign-up account the node names, on the key
+    // the node signs as it with, and the miner's pot. Where the node gives no key, or the packages make no token,
+    // the boot goes on without it and Setup, Sign-up does it by hand.
+    const signup = signupAdmin();
+    const inviter = await within(
+        ANSWER,
+        "asking which account signs people up",
+        (async () => {
+            // (The setting's first value, `signup`, is an account every chain has: a name of this node's own instead.)
+            const config = await signup.config();
+            if (!canBeMade(config.inviter)) await signup.save({ ...config, inviter: SIGNUP_ACCOUNT });
+            const info = await signup.inviter();
+            return { account: info.account, key: info.key };
+        })(),
+    ).catch(() => undefined);
+    const { opening, why } = openingFor(packages.map((pack) => pack.name), inviter);
+    if (!opening) console.warn(`The boot does not open sign-up by itself: ${why}.`);
+
     try {
         const [boot_transaction, transactions, labels] = boot.bootTransactions(
             producerName,
@@ -91,6 +111,7 @@ export const prepareBoot = async ({
             blockSigningPubKeyPem,
             txSigningPubKeyPem,
             compression,
+            opening,
         );
         return {
             boot: boot_transaction,

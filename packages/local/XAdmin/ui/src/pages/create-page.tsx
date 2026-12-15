@@ -1,3 +1,5 @@
+import { switchSignupOn } from "@/lib/boot-opening";
+import { signupAdmin } from "@/lib/signup-admin";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
@@ -281,8 +283,10 @@ export const CreatePage = () => {
         if (!booted || wentOn.current) return;
         wentOn.current = true;
         toast({ title: "Success", description: "Successfully booted chain." });
+        // (The boot made and paid the sign-up account: the node's own switch is set, with no prompt. lib/boot-opening.ts)
+        void switchSignupOn(signupAdmin() as never, isDev).catch((e) => console.warn("Sign-up was not switched on after the boot:", e));
         next();
-    }, [booted, toast, next]);
+    }, [booted, toast, next, isDev]);
 
     if (currentStep === Step.BootComplete) {
         release.current?.();
