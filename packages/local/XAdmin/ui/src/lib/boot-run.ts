@@ -105,8 +105,21 @@ export interface BootView {
         /** The actions on the way to the failure, then the words (src/lib/action-stack.ts). */
         lines: string[];
         controls: BootControl[];
+        /**
+         * THE CHAIN REFUSED THE BOOT'S OWN LAST STEP ([`OPENING_LABEL`]): what the boot does after every package
+         * is installed, as the producer's account. Nothing about it changes when it is sent again (it can only be
+         * sent as it is, and the chain it runs on is the same), and it cannot be left out, so this chain cannot
+         * finish its boot: the page says so, and that the way on is to start over ([`CANNOT_FINISH`]).
+         */
+        cannotFinish?: true;
     };
 }
+
+/** The label of the boot's own last step (rust/psibase/src/boot.rs, the opening's group). */
+export const OPENING_LABEL = "Opening the network";
+/** What the page says of a chain whose boot the chain itself refused to finish. */
+export const CANNOT_FINISH =
+    "This network cannot be finished. Its last step was refused, a step can only be sent again exactly as it was, and it would be refused again: nothing can be changed or left out now. Start over: stop this node, start it again with an empty data folder, and create the network again. What was refused is written above; put that right first. Nothing of value is lost: this network has no accounts or balances of anybody's yet.";
 
 export const FIRST_LABEL = "Initializing chain";
 /** What is said of a push that got no answer at all. */
@@ -243,11 +256,13 @@ export const bootRun = (
 
     const show = () => onView(view());
 
-    const fail = (words: string, lines: string[]) => {
+    /** `refused`: the chain answered, and its answer was a refusal (not a request that got no answer). */
+    const fail = (words: string, lines: string[], refused = false) => {
         const [done, started] = range();
+        const failed = labels.slice(done, Math.max(started, done + 1));
         phase = "failed";
         failedBefore = words;
-        failure = { step: labels.slice(done, Math.max(started, done + 1)).join(", "), words, lines, controls: ["try-again"] };
+        failure = { step: failed.join(", "), words, lines, controls: ["try-again"], ...(refused && failed.includes(OPENING_LABEL) ? { cannotFinish: true as const } : {}) };
         show();
     };
 
@@ -298,7 +313,7 @@ export const bootRun = (
                 if (trace.error) {
                     // Sent again, and the chain says it is past it: it was applied the first time.
                     const pastIt = at >= 0 && failedBefore !== undefined && !PAST_IT.test(failedBefore) && PAST_IT.test(trace.error);
-                    if (!pastIt) return fail(trace.error, failureLines(trace));
+                    if (!pastIt) return fail(trace.error, failureLines(trace), true);
                 }
                 failedBefore = undefined;
                 at += 1;

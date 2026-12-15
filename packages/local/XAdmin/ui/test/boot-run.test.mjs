@@ -209,3 +209,58 @@ test("a node that has not yet taken the producer's name refuses the first block:
     assert.equal(never.asked(), 6);
     assert.equal(never.waits.length, 5);
 });
+
+// THE BOOT'S OWN LAST STEP IS REFUSED BY THE CHAIN ("Opening the network": what the boot does after every package is
+// installed). It can only be sent again as it is, on the same chain, so it is refused again, and it cannot be left
+// out: the chain cannot finish its boot.
+// FAULTS: the page telling its person to keep pressing "Try again" on a chain that can never go on, with no word
+// that the way on is to start over; the same said of a step that only got no answer, or of a package's step (which
+// is not known to be beyond help), sending somebody to throw away a chain for nothing.
+test("the chain refuses the boot's last step, the opening: the view says this boot cannot finish, and the page's words say to start over", async () => {
+    const { CANNOT_FINISH, OPENING_LABEL } = await import("../src/lib/boot-run.ts");
+    const opening = (answers) => {
+        const views = [];
+        const asked = [];
+        const ask = async (url, init) => {
+            const n = new Uint8Array(init.body)[0];
+            asked.push(n);
+            const next = (answers[n] ?? []).shift();
+            if (next === "lost") throw new TypeError("Failed to fetch");
+            return next ? next() : applied();
+        };
+        const p = plan();
+        p.labels.push(OPENING_LABEL);
+        p.transactions.push({ bytes: new Uint8Array([5]), completed: 4, started: 5 });
+        const run = bootRun(p, { pushBoot: async () => ({ actionTraces: [] }), push: (bytes) => pushToBlock(ask, PUSH, bytes) }, (view) => views.push(view));
+        return { run, views, asked };
+    };
+    // Refused by the chain: cannot finish.
+    const w = opening({ 5: [() => refused("account already exists"), () => refused("account already exists")] });
+    await w.run.start();
+    const view = w.views.at(-1);
+    assert.equal(view.phase, "failed");
+    assert.equal(view.failure.step, "Opening the network");
+    assert.equal(view.failure.words, "account already exists");
+    assert.equal(view.failure.cannotFinish, true);
+    assert.deepEqual(view.failure.controls, ["try-again"], "a failure with nothing to press");
+    assert.match(CANNOT_FINISH, /cannot be finished/);
+    assert.match(CANNOT_FINISH, /Start over: stop this node, start it again with an empty data folder, and create the network again\./);
+    // (Sent again all the same: the same bytes, the same refusal, the same view.)
+    await w.run.tryAgain();
+    assert.deepEqual(w.asked.slice(-2), [5, 5]);
+    assert.equal(w.views.at(-1).failure.cannotFinish, true);
+    // No answer at all to the same step: not known to be refused, so not said to be beyond help.
+    const lost = opening({ 5: ["lost"] });
+    await lost.run.start();
+    assert.equal(lost.views.at(-1).phase, "failed");
+    assert.equal(lost.views.at(-1).failure.cannotFinish, undefined);
+    // A package's step refused: "Try again", as before.
+    const pack = opening({ 2: [() => refused("transaction has expired")] });
+    await pack.run.start();
+    assert.equal(pack.views.at(-1).failure.step, "Installing Docs");
+    assert.equal(pack.views.at(-1).failure.cannotFinish, undefined);
+    // And a boot whose opening is taken ends as any other.
+    const whole = opening({});
+    await whole.run.start();
+    assert.equal(whole.views.at(-1).phase, "done");
+});

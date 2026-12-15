@@ -22,7 +22,7 @@ import { PrevNextButtons } from "@/components/prev-next-buttons";
 import { Steps } from "@/components/steps";
 
 import { ANSWER, bootSender, prepareBoot } from "@/lib/boot-chain";
-import { type BootRun, type BootView, bootRun } from "@/lib/boot-run";
+import { type BootRun, type BootView, CANNOT_FINISH, bootRun } from "@/lib/boot-run";
 import { within } from "@/lib/boot-state";
 import {
     bootPackageList,
@@ -322,7 +322,12 @@ export const CreatePage = () => {
                     words={view.failure.words}
                     lines={view.failure.lines}
                     steps={view.steps}
-                    note="The chain is part-way through its boot and takes nothing else until every step below is done: a step cannot be skipped, and the boot cannot stop here. Try again sends this step again exactly as it was; a step is never applied twice. Keep this tab open: the boot's transactions exist only in it."
+                    note={
+                        view.failure.cannotFinish
+                            ? CANNOT_FINISH
+                            : "The chain is part-way through its boot and takes nothing else until every step below is done: a step cannot be skipped, and the boot cannot stop here. Try again sends this step again exactly as it was; a step is never applied twice. Keep this tab open: the boot's transactions exist only in it."
+                    }
+                    cannotFinish={view.failure.cannotFinish}
                     onTryAgain={() => void run.current?.tryAgain()}
                 />
             </SetupWrapper>

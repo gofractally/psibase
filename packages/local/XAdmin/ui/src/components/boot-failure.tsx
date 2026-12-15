@@ -39,6 +39,8 @@ interface Props {
     steps?: BootView["steps"];
     /** What the state of the chain is, and what "Try again" does. */
     note: string;
+    /** The chain refused the boot's own last step: this boot cannot finish, and the note says to start over. */
+    cannotFinish?: boolean;
     onTryAgain: () => void;
 }
 
@@ -46,9 +48,9 @@ interface Props {
  * A step of the boot failed (src/lib/boot-run.ts): which, the words, where
  * every step stands, and "Try again". Never a screen with nothing to press.
  */
-export const BootFailure = ({ step, words, lines, steps, note, onTryAgain }: Props) => (
+export const BootFailure = ({ step, words, lines, steps, note, cannotFinish, onTryAgain }: Props) => (
     <div className="flex h-full items-center">
-        <Card className="mx-auto mt-4 w-full max-w-xl" data-testid="boot-failure">
+        <Card className="mx-auto mt-4 w-full max-w-xl" data-testid="boot-failure" data-cannot-finish={cannotFinish ? "true" : undefined}>
             <CardHeader>
                 <CardTitle className="flex items-center gap-2">
                     <CircleAlert className="text-destructive h-5 w-5" />
@@ -84,8 +86,9 @@ export const BootFailure = ({ step, words, lines, steps, note, onTryAgain }: Pro
                 )}
             </CardContent>
             <CardFooter>
-                <Button onClick={onTryAgain} data-testid="boot-try-again">
-                    Try again
+                {/* (Where the boot cannot finish, sending the step again is not the way on: it is offered, and not as the thing to do.) */}
+                <Button onClick={onTryAgain} variant={cannotFinish ? "outline" : "default"} data-testid="boot-try-again">
+                    {cannotFinish ? "Send it again anyway" : "Try again"}
                 </Button>
             </CardFooter>
         </Card>
