@@ -114,6 +114,9 @@ export const waitingNote = (row: Waiting): string =>
 
 export const NOTHING_WAITING = "No transfer is waiting to be opened. Paste a transfer's link to open one.";
 export const SHOWN_NOT_KEPT = "Sign in to keep it in this list, and to receive it.";
+/** Under a transfer whose link opened the page, for somebody signed in: it is shown, and kept only on their press. */
+export const LINK_BROUGHT = "A link brought you this transfer. It is not in your list yet.";
+export const KEEP_TRANSFER = "Keep this transfer";
 export const SIGN_IN = "Sign in to send, and to see what arrived for you.";
 export const FORGOTTEN = "That transfer is no longer listed here. It can still be received with its link.";
 export const VOIDED =
@@ -200,6 +203,10 @@ export const youComeBack = (kept: boolean) => `You are taken to your wallet to d
 /** Back from the wallet, while the send is tried again. */
 export const TRYING_AGAIN = "Back from your wallet: sending now.";
 /** Back from the wallet a second time for the same send: the person presses. */
+/** Over the send form when an address filled it (another app's link): the same words as the wallet's Send says. */
+export const FILLED_BY_LINK = "The link you opened filled in this form. Check who receives it and how much before you send.";
+/** Back from the wallet long after the press: the form is filled, and nothing is sent by itself. */
+export const SEND_KEPT_TOO_LONG = "That was more than ten minutes ago. Check the form and press Send.";
 export const PRESS_SEND_AGAIN = "Your wallet still asks. After you have decided there, press Send.";
 
 /**

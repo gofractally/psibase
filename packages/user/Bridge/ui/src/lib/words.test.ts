@@ -199,14 +199,14 @@ describe("when the wallet needs the person", () => {
         const held = new Map<string, string>();
         const kept = { getItem: (k: string) => held.get(k) ?? null, setItem: (k: string, v: string) => void held.set(k, v), removeItem: (k: string) => void held.delete(k) };
         const draft = { token: "cfe", amount: "10", chain: "bb".repeat(32), provider: "chain-b.example", receiver: "bob", days: "3", from: { trustee: "alice", kind: 16, tag: "72656e74000000000000000000000000" }, label: "CFE" };
-        keepDraft("alice", draft, kept);
-        expect(takeDraft("bob", kept)).toBeNull();
-        expect(takeDraft("alice", kept)).toEqual({ ...draft, again: false });
-        expect(takeDraft("alice", kept)).toBeNull();
-        keepDraft("alice", { ...draft, again: true }, kept);
-        expect(takeDraft("alice", kept)).toEqual({ ...draft, again: true });
+        keepDraft("alice", draft, 1000, kept);
+        expect(takeDraft("bob", 2000, kept)).toBeNull();
+        expect(takeDraft("alice", 2000, kept)).toEqual({ draft: { ...draft, again: false }, fresh: true });
+        expect(takeDraft("alice", 2000, kept)).toBeNull();
+        keepDraft("alice", { ...draft, again: true }, 1000, kept);
+        expect(takeDraft("alice", 2000, kept)).toEqual({ draft: { ...draft, again: true }, fresh: true });
         held.set("bridge:send-draft:alice", "not json");
-        expect(takeDraft("alice", kept)).toBeNull();
+        expect(takeDraft("alice", 2000, kept)).toBeNull();
     });
 });
 
