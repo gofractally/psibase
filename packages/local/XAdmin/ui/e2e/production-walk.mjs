@@ -42,6 +42,12 @@
 //                  a person's passkey), at Configuration → Sign-up, "Producer
 //                  account" (two more touches). Needs OPEN_SIGNUP=1 before it:
 //                  after it the page opens no sign-up
+//   CREATE_GIFT, CREATE_FUND, CREATE_POT   the sign-up choices typed on Create's
+//                  summary before Boot is pressed: the gift to each new
+//                  person, what is paid into the sign-up account, what is
+//                  paid into the miner's pot (default: nothing is typed, the
+//                  fields are left as the page fills them). With any of them
+//                  the walk also types amounts the page must refuse
 //   SIGNUP_GIFT    the gift to each new account, typed at the Sign-up settings
 //                  before they are saved (default: what the page has)
 //   SIGNUP_FUNDS   the amount "To hand out", typed before "Open sign-up"
@@ -967,6 +973,67 @@ export const partOne = async (options = {}) => {
         // (The fault: "admin is a name this network reserves" shown over a summary that names another producer.)
         same(await W.page.locator('[data-testid="producer-name-refused"]').count(), 0, `the refusal of "admin", shown after the name was changed to ${W.producer}`);
         await narrow("5-confirm");
+        // THE SIGN-UP CHOICES ARE ON THIS SCREEN, FILLED IN, and "Boot" is its one button: nothing has to be typed
+        // and nothing more pressed. The line under them says how many new people the first payment is enough for.
+        // (The faults, met by hand on 2026-12-15: the gift and the payments fixed by the boot, to be changed
+        // afterwards at a settings page in an order a person had to be told; fields that push "Boot" off the screen.)
+        const fields = async () => ({ gift: await W.page.locator('[data-testid="create-gift"]').inputValue(), fund: await W.page.locator('[data-testid="create-fund"]').inputValue(), pot: await W.page.locator('[data-testid="create-pot"]').inputValue() });
+        const line = async () => (await W.page.locator('[data-testid="create-signup-covers"]').innerText({ timeout: T })).replace(/\s+/g, " ").trim();
+        await W.page.waitForSelector('[data-testid="create-gift"]', { timeout: T });
+        same(await fields(), { gift: "100", fund: "100000", pot: "1000000" }, "the sign-up choices as the summary starts");
+        same(await line(), "Enough for about 902 new people.", "the line under the sign-up choices, as the summary starts");
+        const typed = { gift: options.createGift, fund: options.createFund, pot: options.createPot };
+        if (Object.values(typed).some((v) => v !== undefined)) {
+            // WHAT CANNOT BE PAID IS REFUSED IN WORDS THAT NAME THE LIMIT, and nothing is sent.
+            // (The fault: a boot sent that pays more than the producer's account holds: it stops in its last step
+            // and leaves a chain that cannot be finished.)
+            await W.page.fill('[data-testid="create-fund"]', "497500000");
+            same((await W.page.locator('[data-testid="create-signup-refused"]').innerText({ timeout: T })).trim(), "The sign-up account and the miner's pot together can be paid 498,000,000 PSI at most: your account starts with 500,000,000 PSI and pays both.", "the refusal of payments the producer's account cannot make");
+            await W.page.click('[data-testid="setup-buttons"] button:has-text("Boot")');
+            await W.page.waitForTimeout(1500);
+            expect(await W.page.locator('[data-testid="setup-buttons"] button:has-text("Boot")').isVisible(), "Boot went on with payments the page had refused");
+            same(JSON.parse((await pageGet("/native/admin/status")).text).includes("needgenesis"), true, "the node still has no chain after the refusal of the payments");
+            await W.page.fill('[data-testid="create-fund"]', "100000");
+            await W.page.fill('[data-testid="create-gift"]', "ten");
+            same((await W.page.locator('[data-testid="create-signup-refused"]').innerText({ timeout: T })).trim(), 'Gift to each new person: "ten" is not an amount. Use digits only, such as 100 or 2.5.', "the refusal of a gift that is not an amount");
+            // A payment too small for anybody is allowed, and said plainly; one the account's fuel limits says so.
+            await W.page.fill('[data-testid="create-gift"]', "10000");
+            await W.page.fill('[data-testid="create-fund"]', "5000");
+            same(await line(), "Enough for 0 new people.", "the line for a payment too small for one new person");
+            await W.page.fill('[data-testid="create-gift"]', "0");
+            await W.page.fill('[data-testid="create-fund"]', "100000");
+            same(await line(), "Enough for about 1,846 new people. Limited by the sign-up account's fuel.", "the line where the account's fuel is the limit");
+            await W.page.fill('[data-testid="create-gift"]', "100");
+            for (const [field, value] of Object.entries(typed)) if (value !== undefined) await W.page.fill(`[data-testid="create-${field}"]`, value);
+        }
+        // (What the page says now, before there is a chain: held, further on, to what the node says after the boot.)
+        W.created = {
+            fields: await fields(),
+            line: await line(),
+            ...(await W.page.locator('[data-testid="create-signup-covers"]').evaluate((p) => ({ count: p.dataset.count, each: p.dataset.each }))),
+        };
+        console.log(`     the summary: gift ${W.created.fields.gift}, sign-up account ${W.created.fields.fund}, pot ${W.created.fields.pot}: "${W.created.line}"`);
+        // ONE PRIMARY BUTTON, "Boot", and it and the three fields are in the window at 1280x720 and at 390x844.
+        for (const [width, height] of [[1280, 720], [390, 844]]) {
+            const was = W.page.viewportSize() ?? { width: 1280, height: 720 };
+            await W.page.setViewportSize({ width, height });
+            await W.page.waitForTimeout(400);
+            try {
+                if (process.env.SHOTS) await W.page.screenshot({ path: `${process.env.SHOTS}/create-fields-${width}.png` }).catch(() => undefined);
+                const drawn = await W.page.evaluate(() => {
+                    const box = (el) => (({ top, bottom, left, right }) => ({ top, bottom, left, right }))(el.getBoundingClientRect());
+                    const primary = [...document.querySelectorAll("button, a")].filter((b) => /(^|\s)bg-primary(\s|$)/.test(b.className) && b.checkVisibility() && !b.disabled);
+                    return { primary: primary.map((b) => ({ label: b.textContent.replace(/\s+/g, " ").trim(), ...box(b) })), fields: ["gift", "fund", "pot"].map((f) => box(document.querySelector(`[data-testid="create-${f}"]`))), covers: box(document.querySelector('[data-testid="create-signup-covers"]')), scrolled: document.scrollingElement.scrollTop };
+                });
+                same(drawn.primary.map((b) => b.label), ["Boot"], `at ${width}x${height}, the summary's primary buttons`);
+                // (Said when the step ends, and fails it: the boot is still walked.)
+                for (const [what, b] of [["Boot", drawn.primary[0]], ["the gift's field", drawn.fields[0]], ["the sign-up account's field", drawn.fields[1]], ["the pot's field", drawn.fields[2]], ["the line under them", drawn.covers]])
+                    if (!(b.top >= 0 && b.left >= 0 && b.bottom <= height && b.right <= width)) createSaid.push(`at ${width}x${height} ${what} is not in the window without scrolling: ${JSON.stringify(b)}`);
+            } finally {
+                await W.page.setViewportSize(was);
+                await W.page.waitForTimeout(200);
+            }
+        }
         // (The fault: a step that asks for a security device, or offers to make a block key.)
         const words = await W.page.locator("body").innerText();
         expect(!/security device|PKCS|hardware key/i.test(words), "the Create flow speaks of a security device");
@@ -1182,6 +1249,26 @@ export const partOne = async (options = {}) => {
     });
     // (The plant's walk ends here: its chain can never be finished.)
     if (options.openingFails) return { walk: { passed: results.passed, failed: [...results.failed], touches: touches() }, openingFailed: W.openingFailed ?? null, node: { pid: W.pid } };
+    await step(`WHAT THE SUMMARY SAID BEFORE THE BOOT IS WHAT THE NODE SAYS AFTER IT: the gift is ${W.created?.fields.gift}, the sign-up account holds ${W.created?.fields.fund}, and it is enough for exactly the number of new people the summary gave, with no passkey touched for any of it`, async () => {
+        // (The faults: the amounts typed on the summary not the ones the boot paid or the node gives; the page's
+        // count made with other terms than this chain's (src/lib/signup-count.ts keeps the two amounts a page
+        // cannot ask for before there is a chain: THIS is where they are held to the service's own).)
+        let inviter;
+        for (let i = 0; i < 60; i += 1) {
+            inviter = JSON.parse((await pageAskNode("x-signup", "/inviter")).text);
+            if (inviter.ready && inviter.covers != null) break;
+            await pause(500);
+        }
+        expect(inviter.ready === true, `the sign-up account as the node sees it after the boot: ${JSON.stringify(inviter).slice(0, 400)}`);
+        const units = (decimal) => String(BigInt(String(decimal).split(".")[0]) * 10000n + BigInt((String(decimal).split(".")[1] ?? "").padEnd(4, "0")));
+        same(units(inviter.balance), units(W.created.fields.fund), "the sign-up account's balance, against what the summary said it would be paid");
+        same(units(inviter.invite_cost), W.created.each, "what one invitation takes as the node says it, against what the summary counted with (the token's smallest units)");
+        const status = JSON.parse((await ask(`x-signup.${host}`, "/status", { headers: { Accept: "application/json" } })).text);
+        same(status.gift, W.created.fields.gift, "GET x-signup/status, the gift");
+        same(JSON.parse((await pageAskNode("x-signup", "/config")).text).gift, W.created.fields.gift, "the node's own setting, the gift");
+        same(String(inviter.covers), W.created.count, "how many new people the node says the account is enough for, against the summary's count");
+        same(touches(), { create: 1, get: 0 }, "touches of the passkey, with the sign-up choices in place");
+    });
     await step("the node says the boot ran to its end; the page loaded again shows the boot's end until the admin leaves it, and then the admin pages, not Create", async () => {
         // (The faults: a page that knows the boot's end only from its own memory, so that a reload cannot tell a whole
         // chain from one left part-way; a node that says a whole chain is part-way.)
@@ -1518,6 +1605,12 @@ export const partOne = async (options = {}) => {
         expect(inviter.ready === true && inviter.token === 1 && Number(inviter.balance ?? 0) > 0, `the sign-up account as the node sees it: ${JSON.stringify(inviter).slice(0, 400)}`);
         // (No passkey was touched for it: the Create step holds that the boot's end was reached with the enrolment's
         // one touch and no other.)
+        // THE SIGN-UP TAB SHOWS THE SERVICE'S OWN COUNT (the page computes none after the boot), and it is the
+        // number the summary gave before there was a chain.
+        const funds = (await W.page.locator('[data-testid="signup-funds"]').innerText({ timeout: T })).replace(/\s+/g, " ");
+        expect(funds.includes(`enough for ${inviter.covers} more invitations`), `the Sign-up tab's line: ${funds}`);
+        same(String(inviter.covers), W.created.count, "the count on the Sign-up tab, against the summary's before the boot");
+        same(await W.page.locator('[data-testid="signup-gift"]').inputValue(), W.created.fields.gift, "the gift shown at the Sign-up settings");
         console.log(`     the sign-up account ${inviter.account} holds ${inviter.balance} ${inviter.unit ?? ""} and fuel ${inviter.fuel}; enough for ${inviter.covers} invitations`);
     });
 
@@ -1951,7 +2044,7 @@ const main = async () => {
     const keep = process.env.KEEP_RUNNING === "1";
     let handoff;
     try {
-        handoff = await partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: process.env.PACKAGE_SET ?? "prod", openSignup: process.env.OPEN_SIGNUP === "1", openingFails: process.env.OPENING_FAILS === "1", handOver: process.env.HAND_OVER === "1", stallLastPush: process.env.STALL_LAST_PUSH === "1", delayMs: process.env.DELAY_MS, dropWatch: process.env.DROP_WATCH === "1", createWait: process.env.STALL_LAST_PUSH === "1" || process.env.DROP_WATCH === "1" ? 6 * 60 * 1000 : undefined, node: process.env.PSINODE_BIN || undefined, extraArgs: (process.env.PSINODE_ARGS ?? "").split(" ").filter(Boolean) });
+        handoff = await partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: process.env.PACKAGE_SET ?? "prod", openSignup: process.env.OPEN_SIGNUP === "1", openingFails: process.env.OPENING_FAILS === "1", createGift: process.env.CREATE_GIFT || undefined, createFund: process.env.CREATE_FUND || undefined, createPot: process.env.CREATE_POT || undefined, handOver: process.env.HAND_OVER === "1", stallLastPush: process.env.STALL_LAST_PUSH === "1", delayMs: process.env.DELAY_MS, dropWatch: process.env.DROP_WATCH === "1", createWait: process.env.STALL_LAST_PUSH === "1" || process.env.DROP_WATCH === "1" ? 6 * 60 * 1000 : undefined, node: process.env.PSINODE_BIN || undefined, extraArgs: (process.env.PSINODE_ARGS ?? "").split(" ").filter(Boolean) });
         console.log(JSON.stringify(handoff, null, 2));
         if (keep) {
             const file = `${W.chainDir}.handoff.json`;

@@ -1,4 +1,4 @@
-import { SIGNUP_ACCOUNT, canBeMade, switchSignupOn } from "@/lib/boot-opening";
+import { CHOICE_DEFAULTS, type ChoiceFields, SIGNUP_ACCOUNT, canBeMade, coversWords, signupChoices, switchSignupOn } from "@/lib/boot-opening";
 import { signupAdmin } from "@/lib/signup-admin";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -95,6 +95,12 @@ export const CreatePage = () => {
 
     const { toast } = useToast();
 
+    // THE SIGN-UP CHOICES, asked once, here, with the defaults filled in (src/lib/boot-opening.ts): what the boot
+    // pays the sign-up account and the miner's pot, and the gift the node gives each new person.
+    const [choiceFields, setChoiceFields] = useState<ChoiceFields>({ ...CHOICE_DEFAULTS });
+    /** What the stepper's check and the boot read: the choices as they are when Boot is pressed; nothing where the boot opens no sign-up. */
+    const choicesRef = useRef<ReturnType<typeof signupChoices>>({});
+
     const { data: config } = useConfig();
 
     const chainTypeForm = useForm<z.infer<typeof chainTypeSchema>>({
@@ -122,6 +128,8 @@ export const CreatePage = () => {
                 // is refused here, when Boot is pressed: before anything
                 // is set on the node, fetched, built or sent.
                 [Step.PreBootConfirmation]: async () => {
+                    // (Said under the fields themselves, before anything is asked of the node.)
+                    if (choicesRef.current.refusal) return false;
                     let taken: string | undefined;
                     let signupTaken: string | undefined;
                     try {
@@ -206,6 +214,20 @@ export const CreatePage = () => {
     indexRef.current = index ?? [];
     rowsRef.current = rows;
 
+    // (What the boot will be of: the fields are shown for what it will pay. A set with no token opens no sign-up;
+    // one with no mining service pays no pot.)
+    const bootNames = useMemo(() => {
+        try {
+            return bootPackageList(index ?? [], Object.keys(rows), getRequiredPackages).map((pack) => pack.name);
+        } catch {
+            return [];
+        }
+    }, [index, rows]);
+    const withSignup = bootNames.includes("Genesis");
+    const withPot = bootNames.includes("Mining");
+    const checked = useMemo(() => (withSignup ? signupChoices(choiceFields, withPot) : {}), [withSignup, withPot, choiceFields]);
+    choicesRef.current = checked;
+
     useEffect(() => {
         if (currentStep === Step.PreBootConfirmation) {
             const state = suggestedSelection.reduce(
@@ -267,6 +289,7 @@ export const CreatePage = () => {
                     blockSigningPubKey,
                     txSigningPubKeyPem: accountKeyPem,
                     compression: isDev ? 4 : 7,
+                    choices: choicesRef.current.choices,
                 });
                 setBootedPackages(requiredPackages.map((pack) => pack.name));
                 // (Kept by the tab until its person has been shown the boot's end, whatever becomes of this page.)
@@ -478,6 +501,18 @@ export const CreatePage = () => {
                                 rows={rows}
                                 setRows={setRows}
                                 packages={packages}
+                                signup={
+                                    withSignup
+                                        ? {
+                                              fields: choiceFields,
+                                              onChange: (change) => setChoiceFields((was) => ({ ...was, ...change })),
+                                              withPot,
+                                              refusal: checked.refusal,
+                                              ...(checked.choices ? coversWords(checked.choices.covers) : {}),
+                                              covers: checked.choices?.covers,
+                                          }
+                                        : undefined
+                                }
                             />
                         )}
                         {/* Directly under the step's form, and scrolled with it: not pinned to the window's bottom. */}
