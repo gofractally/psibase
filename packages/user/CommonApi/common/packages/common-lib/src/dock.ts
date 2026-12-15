@@ -201,6 +201,20 @@ export const withDockReturn = (path: string): string => {
     return `${before}${before.includes("?") ? "&" : "?"}${DOCK_RETURN}=1${at < 0 ? "" : path.slice(at)}`;
 };
 
+/**
+ * THIS APP'S ADDRESS IN THE DOCK for a path of its own: `https://home.<network>/@<app><path>#<hash>`. WHAT A PERSON IS
+ * HANDED (an invite link, a permalink) IS THIS, never the app's own origin: an address of the app's own host opened
+ * where that host has no session is sent round by the node and loses what follows `#` on the way; the dock's address
+ * keeps it. `path` begins with `/` and may carry a query; `hash` is what follows `#` (with or without the `#`).
+ * `at`: the app's own page (its host is `<app>.<network>`).
+ */
+export const appAddressInDock = (path: string, hash = "", at: { protocol: string; host: string } = window.location): string => {
+    const host = at.host;
+    const app = host.slice(0, host.indexOf("."));
+    const after = hash.replace(/^#/, "");
+    return `${at.protocol}//${DOCK_APP}.${host.slice(host.indexOf(".") + 1)}/@${app}${path.startsWith("/") ? path : `/${path}`}${after ? `#${after}` : ""}`;
+};
+
 /** A top-level page whose address carries the mark goes to the dock, at this app and this path less the mark. `true`: it is leaving. */
 export const returnToDock = (w: Pick<Window, "location" | "top"> & { self?: unknown } = window): boolean => {
     try {
@@ -209,9 +223,7 @@ export const returnToDock = (w: Pick<Window, "location" | "top"> & { self?: unkn
         if (!query.has(DOCK_RETURN)) return false;
         query.delete(DOCK_RETURN);
         const rest = query.toString();
-        const host = w.location.host;
-        const app = host.slice(0, host.indexOf("."));
-        w.location.replace(`${w.location.protocol}//${DOCK_APP}.${host.slice(host.indexOf(".") + 1)}/@${app}${w.location.pathname}${rest ? `?${rest}` : ""}${w.location.hash}`);
+        w.location.replace(appAddressInDock(`${w.location.pathname}${rest ? `?${rest}` : ""}`, w.location.hash, w.location));
         return true;
     } catch {
         return false;

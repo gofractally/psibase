@@ -4,3 +4,7 @@
 export const clientPlugin = (): never => {
     throw new Error("the unit tests have no plugin");
 };
+
+// (What is plain arithmetic on an address is the library's own, from its source: a test of a link Forum hands out is
+// a test of the address a person gets.)
+export { appAddressInDock } from "../../../../CommonApi/common/packages/common-lib/src/dock";

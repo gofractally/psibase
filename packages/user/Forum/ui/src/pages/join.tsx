@@ -40,7 +40,12 @@ export const JoinPage = () => {
                 ) : !user ? (
                     <p className="text-muted-foreground">Sign in, then open this link again to join.</p>
                 ) : !secret ? (
-                    <p className="text-muted-foreground">This address is not a whole invite link: the part after # is missing.</p>
+                    <>
+                        <p className="my-3 font-medium" data-testid="join-incomplete">
+                            This invite link is incomplete.
+                        </p>
+                        <p className="text-muted-foreground">Part of it was lost on the way here. Ask the person who sent it to send the link again.</p>
+                    </>
                 ) : (
                     <>
                         <p className="my-3">You have an invite link to this community.</p>
