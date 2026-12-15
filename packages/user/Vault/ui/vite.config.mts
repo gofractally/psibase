@@ -1,11 +1,12 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "path";
 import { defineConfig } from "vite";
 
 import {
+    contentName,
     createPsibaseConfig,
     createSharedViteConfig,
+    hasHashedName,
     verifyViteCache,
     warmList,
 } from "../../../vite.shared";
@@ -58,7 +59,9 @@ export default defineConfig((config) => ({
                     const frames = fs.readdirSync(assets).filter((name) => /^frame-[\w-]+\.js$/.test(name));
                     if (frames.length !== 1) throw new Error(`the build has ${frames.length} files of the frame's: one was expected`);
                     const old = frames[0];
-                    const named = `frame-${createHash("sha256").update(fs.readFileSync(path.join(assets, old))).digest("hex").slice(0, 12)}.js`;
+                    // (In the shape of every name made from contents, so that the node serves it as one that never changes.)
+                    const named = path.basename(contentName("frame", ".js", fs.readFileSync(path.join(assets, old))));
+                    if (!hasHashedName(`assets/${named}`)) throw new Error(`the frame's new name ${named} is not the shape of a name made from contents`);
                     fs.renameSync(path.join(assets, old), path.join(assets, named));
                     let told = 0;
                     const tell = (dir: string) => {
