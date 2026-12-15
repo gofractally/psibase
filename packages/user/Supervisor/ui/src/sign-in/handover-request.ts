@@ -134,8 +134,12 @@ export const returnAddress = (request: HandoverRequest, block: string): string =
 /** The words of the offer and of the return. `root`: the network's root, as the person sees it. */
 export const handoverWords = (account: string, root: string) => ({
     asked: `The node's admin page asked for ${account}'s public keys`,
-    /** What the two buttons do, and what happens after. */
-    detail: `Make a passkey for ${account} on this device, or use one you already have. Its public keys go back to ${ADMIN_HOST}.${root}, where you press Hand over.`,
+    /** The hand-over screen's heading, what it is for, and (small) where the tab goes after. */
+    title: `Take ${account} with your passkey`,
+    detail: `Make a passkey for ${account} on this device. You then return to the admin page to finish.`,
+    returns: `Returns to ${ADMIN_HOST}.${root}`,
+    /** Under "Returning to the admin page…", with the two short ids. */
+    ready: `${account}'s passkey is ready`,
     back: `Return to ${ADMIN_HOST}.${root}`,
     /** The first press: a passkey is made, and the button says so. Nothing is asked of the device before a press. */
     make: `Make a passkey for ${account}`,

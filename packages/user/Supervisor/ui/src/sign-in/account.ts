@@ -638,7 +638,10 @@ export const runAccountStep = async (ctx: PageContext) => {
                 // admin page, with the keys' block and the admin page's own value in its fragment. The keys are
                 // public keys; nothing changes on the chain until the admin presses Hand over there.
                 const told = handoverWords(name, rootHost());
-                frame(told.returning, told.asked);
+                frame(told.returning, told.ready);
+                // (Nothing else is offered on the way back: not who is signed in here, nor signing out.)
+                $("foot-id").textContent = "";
+                $("btn-forget").hidden = true;
                 const list = $("acct-list");
                 list.textContent = "";
                 const ids = document.createElement("ul");

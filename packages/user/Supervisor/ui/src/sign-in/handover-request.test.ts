@@ -164,8 +164,7 @@ describe("a request from the node's admin page for this passkey's keys for an ac
 
     it("the words: who asked, the two buttons by what they do, the retry, and the return", () => {
         const words = handoverWords("prod", ROOT);
-        expect([words.asked, words.make, words.use, words.again, words.returning]).toEqual(["The node's admin page asked for prod's public keys", "Make a passkey for prod", "Use a passkey I already have", "Try again", "Returning to the admin page…"]);
-        expect(words.detail).toContain(`x-admin.${ROOT}`);
+        expect([words.title, words.detail, words.returns, words.make, words.use, words.again, words.returning, words.ready]).toEqual(["Take prod with your passkey", "Make a passkey for prod on this device. You then return to the admin page to finish.", `Returns to x-admin.${ROOT}`, "Make a passkey for prod", "Use a passkey I already have", "Try again", "Returning to the admin page…", "prod's passkey is ready"]);
         expect(RETURNS_AFTER_MS).toBeGreaterThanOrEqual(1000);
     });
 

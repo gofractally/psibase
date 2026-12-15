@@ -304,7 +304,7 @@ await step(p, `THE OPERATOR presses "Take the producer account with your passkey
     check(await seen('[data-testid="producer-keys"]'), "the paste field is gone");
     first = await take("make");
     await whole(first, "the first take");
-    check(first.screen.title === `The node's admin page asked for ${PRODUCER}'s public keys` && first.screen.make === `Make a passkey for ${PRODUCER}` && first.screen.use === "Use a passkey I already have" && first.screen.others === 0 && first.screen.notice === "", `the hand-over's first screen: ${JSON.stringify(first.screen)}`);
+    check(first.screen.title === `Take ${PRODUCER} with your passkey` && first.screen.detail === `Make a passkey for ${PRODUCER} on this device. You then return to the admin page to finish.` && first.screen.make === `Make a passkey for ${PRODUCER}` && first.screen.use === "Use a passkey I already have" && first.screen.others === 0 && first.screen.notice === "", `the hand-over's first screen: ${JSON.stringify(first.screen)}`);
     check(first.asksBeforePress.create === 0 && first.asksBeforePress.get === 0, `before any press the device was asked: ${JSON.stringify(first.asksBeforePress)}`);
     // THE COUNT: one press on the sign-in page; the passkey made once, and asked for at most once more.
     check(first.signInPresses === 1, `the sign-in page took ${first.signInPresses} presses: ${first.did.join("; ")}`);

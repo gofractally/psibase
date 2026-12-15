@@ -1404,8 +1404,9 @@ const offerOwnAccount = (name: string) =>
 const offerHandover = (account: string, after?: { making: boolean; said?: string }) => {
     const words = handoverWords(account, rootHost());
     document.title = `${words.make} · ${rootName}`;
-    $("handover-title").textContent = words.asked;
+    $("handover-title").textContent = words.title;
     $("handover-detail").textContent = words.detail;
+    $("handover-returns").textContent = words.returns;
     const notice = $("handover-notice");
     notice.textContent = after ? (after.said ?? (after.making ? words.notMade : words.notUsed)) : "";
     notice.hidden = !after;
