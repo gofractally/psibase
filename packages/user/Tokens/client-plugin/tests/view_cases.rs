@@ -1457,7 +1457,14 @@ fn forms() -> Vec<Value> {
     // Everything that waits and can be accepted as it is, in one transaction.
     let taken = |rows: usize, eligible: u32| ticket::Claimable {
         rows: (0..rows)
-            .map(|i| (1, "bob".to_string(), format!("{i:032x}"), "1.0000".to_string()))
+            .map(|i| {
+                (
+                    1,
+                    "bob".to_string(),
+                    format!("{i:032x}"),
+                    "1.0000".to_string(),
+                )
+            })
             .collect(),
         eligible,
         sums: vec![format!("{rows}.0000 PSI"), "3.00 CAT".to_string()],
