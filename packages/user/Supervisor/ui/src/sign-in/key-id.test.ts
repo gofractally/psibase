@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { p256 } from "@noble/curves/p256";
 import { secp256k1 } from "@noble/curves/secp256k1";
+import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex, concatBytes } from "@noble/hashes/utils";
 
 import { keyId, keyName } from "./key-id";
@@ -21,37 +22,22 @@ describe("a key's id on the keys screen", () => {
         // (The fault: "number 0", which reads as "no key".)
         expect(keyName("signing", 0n)).not.toMatch(/number/);
     });
-    it("the short form is the start of the key's own text, after what every key of its kind begins with", () => {
+    it("THE ID is the first 8 hex characters of SHA-256 over the key's DER bytes as the chain holds them, in two groups of four", () => {
+        // A fixed key: secp256k1's generator, its point compressed, as SubjectPublicKeyInfo. Its id was worked out
+        // outside this code (`xxd -r -p | shasum -a 256`).
+        const fixed = "3036301006072a8648ce3d020106052b8104000a0322000279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+        // (The fault: an id by another rule than the hand-over pages' (handed-keys.ts `shortIdOf`, the admin
+        // page's Producer account), so that one key has two ids on two screens.)
+        expect(keyId(fixed).short).toBe("eac0 4812");
+        // PEM of the same bytes, and hex in capitals: the same key, the same id
+        expect(keyId(pem(Uint8Array.from(fixed.match(/.{2}/g)!, (b) => parseInt(b, 16)))).short).toBe("eac0 4812");
+        expect(keyId(fixed.toUpperCase()).short).toBe("eac0 4812");
+        // (The fault: the hash of the key written another way, e.g. its point written in full: other bytes, another id.)
         for (const make of [r1, k1]) {
-            const a = keyId(pem(make(1)));
-            const b = keyId(pem(make(2)));
-            // (The fault: a short form taken from the constant beginning, the same for every key.)
-            expect(a.short).not.toBe(b.short);
-            expect(a.short).toHaveLength(5);
-            // It is in the full text, where the key's own part begins
-            const body = a.full.replace(/-----[A-Z ]+-----|\s/g, "");
-            const fixed = keyId(pem(make(3))).full.replace(/-----[A-Z ]+-----|\s/g, "");
-            let common = 0;
-            while (body[common] === fixed[common]) common += 1;
-            expect(body.indexOf(a.short)).toBeLessThanOrEqual(common);
-            expect(body.slice(body.indexOf(a.short), body.indexOf(a.short) + 5)).toBe(a.short);
-        }
-    });
-    it("a key the chain writes short (its point compressed) has an id that is all its own", () => {
-        // SubjectPublicKeyInfo of a compressed point: the same header with its two lengths 32 less
-        const short = (header: Uint8Array) => Uint8Array.from(header, (b, i) => (i === 1 || i === header.length - 2 ? b - 32 : b));
-        const makers: [Uint8Array, (secret: Uint8Array) => Uint8Array][] = [
-            [short(P256), (secret) => p256.getPublicKey(secret, true)],
-            [short(K1), (secret) => secp256k1.getPublicKey(secret, true)],
-        ];
-        for (const [header, point] of makers) {
-            const ids = [1, 2, 3, 4, 5, 6].map((n) => keyId(pem(spki(header, point(Uint8Array.from({ length: 32 }, (_, i) => (i === 31 ? n : 7)))))));
-            for (const id of ids) expect(id.short).toHaveLength(5);
-            // (The fault: an id that begins in the header and the byte before the key's own number, so that
-            // every key's id begins with the same four characters, "IgAC", and two keys read as one.)
-            expect(new Set(ids.map((id) => id.short.slice(0, 2))).size).toBeGreaterThan(3);
-            expect(new Set(ids.map((id) => id.short)).size).toBe(6);
-            for (const id of ids) expect(id.full.replace(/-----[A-Z ]+-----|\s/g, "")).toContain(id.short);
+            const der = make(1);
+            const digest = bytesToHex(sha256(der));
+            expect(keyId(pem(der)).short).toBe(`${digest.slice(0, 4)} ${digest.slice(4, 8)}`);
+            expect(keyId(pem(make(2))).short).not.toBe(keyId(pem(der)).short);
         }
     });
     it("the full form is exactly the key, as PEM, whichever way the node wrote it", () => {

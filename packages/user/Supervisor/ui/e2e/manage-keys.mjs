@@ -141,6 +141,7 @@ await step(a, `the keys of ${A} are a table, "Key Name" and "Key ID": each key b
     // What a key's text is, as bytes: the chain gives it as PEM or as hex of the same bytes
     const bytes = (key) => (key.includes("BEGIN") ? Buffer.from(key.replace(/-----[A-Z ]+-----/g, "").replace(/\s+/g, ""), "base64") : Buffer.from(key.trim(), "hex")).toString("hex");
     const shown = [];
+    const ids = [];
     for (const [use, key, name] of [["signing", r.active, `Signing key #${r.active.seq}`], ["owner", r.owner, `Owner key #${r.owner.seq}`]]) {
         const row = table.locator(`[data-key="${use}"]`);
         const said = (await row.locator("td").first().innerText()).trim();
@@ -148,14 +149,17 @@ await step(a, `the keys of ${A} are a table, "Key Name" and "Key ID": each key b
         check(said === name, `the ${use} key is named "${said}", not "${name}"`);
         const id = row.locator(`[data-testid="key-id-${use}"]`);
         const short = (await id.innerText()).trim();
-        check(/^\(.{5}…\)$/.test(short), `the ${use} key's id is shown as "${short}"`);
+        // THE ID IS THE ONE EVERY SCREEN SHOWS FOR THE KEY: the first 8 hex characters of SHA-256 over the key's DER
+        // bytes as the chain holds them, in two groups of four. Worked out here from the chain's own answer.
+        // (The fault: an id by another rule than the hand-over pages', so that one key has two ids.)
+        const digest = crypto.createHash("sha256").update(Buffer.from(bytes(key.key), "hex")).digest("hex");
+        check(short === `(${digest.slice(0, 4)} ${digest.slice(4, 8)})`, `the ${use} key's id is shown as "${short}", not "(${digest.slice(0, 4)} ${digest.slice(4, 8)})"`);
         check((await id.getAttribute("aria-label")) === `Show the full key for ${name}`, `the id's label is "${await id.getAttribute("aria-label")}"`);
         check(!(await row.locator(`[data-testid="key-full-${use}"]`).isVisible()), `the ${use} key is shown in full before it is asked for`);
         await id.click();
         const full = (await row.locator(`[data-testid="key-full-${use}"]`).innerText()).trim();
         // (The fault: the page showing a key other than the account's.)
         check(bytes(full) === bytes(key.key), `the ${use} key shown in full is not the chain's key for ${A}`);
-        check(full.replace(/-----[A-Z ]+-----|\s/g, "").includes(short.slice(1, 6)), `the id "${short}" is not part of the key shown`);
         // (The fault: a key whose lines break where the panel ends and not where the key's text does.)
         const [high, unbroken] = await row.locator(`[data-testid="key-full-${use}"]`).evaluate((pre) => {
             const high = pre.offsetHeight;
@@ -172,9 +176,10 @@ await step(a, `the keys of ${A} are a table, "Key Name" and "Key ID": each key b
         await id.click();
         check(!(await row.locator(`[data-testid="key-full-${use}"]`).isVisible()), `the ${use} key is still shown after its id was pressed again`);
         shown.push(`${name} ${short}`);
+        ids.push(short);
     }
     // (The fault: an id taken from what every key begins with.)
-    check(new Set(shown.map((x) => x.split(" ").pop())).size === 2, `the two keys have one id: ${shown.join(", ")}`);
+    check(new Set(ids).size === 2, `the two keys have one id: ${shown.join(", ")}`);
     return shown.join("; ");
 });
 
