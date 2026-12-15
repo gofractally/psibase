@@ -315,6 +315,19 @@ const fuelOf = (account) => {
 };
 const fuel = {};
 
+// THE PACKAGE IS NOT IN EVERY CHAIN'S BOOT (tools/apps-demo/demo-chain.sh has none): without it the escrow's host
+// answers "NOTHING HERE YET" to everyone, the sign-ups pass and every step after them waits out its time. Said at
+// once instead, and the walk ends there. (Asked of the command line, where there is one; 0d fails without it.)
+if (cli) {
+    const installed = await step("0", "the Escrow package is installed on this chain", null, async () => {
+        const list = cli.run(["list", "--installed"]);
+        if (!/^\s*Escrow\s/m.test(list)) throw new Error("the Escrow package is not installed on this chain; run: psibase install Escrow");
+    });
+    if (!installed) {
+        await browser.close();
+        process.exit(1);
+    }
+}
 await step("0a", `the buyer signs up as ${M} and lands on the escrow site`, m, async () => {
     await signUp(m, M);
     return await snap(m, "signed-up");
