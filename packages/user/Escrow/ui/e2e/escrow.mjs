@@ -17,8 +17,8 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
+import { carryOn } from "../../../Supervisor/ui/e2e/signup-steps.mjs";
 import { FUEL_KIND, findCli } from "../../../Tokens/ui/e2e/chain-cli.mjs";
-import { claimWelcome } from "../../../Tokens/ui/e2e/welcome.mjs";
 
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
 const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
@@ -48,10 +48,9 @@ const browser = await chromium.launch({ executablePath: exe, headless: true });
 // People
 
 const problems = [];
-const person = async (label) => {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 1000 }, colorScheme: "dark" });
-    const page = await context.newPage();
-    const p = { context, label, page, log: [], loads: 0 };
+/** This script's ears on a page of a person (the page they start in, and the vault's window they go on in after a sign-up). */
+const listen = (p, page) => {
+    const label = p.label;
     page.on("console", (m) => {
         p.log.push(`console.${m.type()} ${m.text().slice(0, 300)}`);
         if (m.type() === "error") problems.push(`[${label}] console.error ${m.text().slice(0, 300)}`);
@@ -62,9 +61,15 @@ const person = async (label) => {
     });
     // Documents loaded (reloads included); not the router's own moves.
     page.on("load", () => p.loads++);
+};
+const person = async (label) => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 1000 }, colorScheme: "dark" });
+    const page = await context.newPage();
+    const p = { context, label, page, log: [], loads: 0 };
+    listen(p, page);
     const cdp = await context.newCDPSession(page);
     await cdp.send("WebAuthn.enable");
-    await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
         options: {
             protocol: "ctap2",
             ctap2Version: "ctap2_1",
@@ -77,6 +82,8 @@ const person = async (label) => {
             automaticPresenceSimulation: true,
         },
     });
+    // (The device: its passkeys are this page's. A sign-up ends in the vault's window, which is given its own.)
+    p.device = { cdp, authenticatorId };
     return p;
 };
 
@@ -127,37 +134,16 @@ const signUp = async (p, name) => {
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
     await page.waitForSelector("#start-providers button", { timeout: 60000 });
     await page.click("#start-providers button >> nth=0");
-    const visible = (sel) => page.locator(sel).isVisible().catch(() => false);
-    const end = Date.now() + 90000;
-    let approved = false;
-    let created = false;
-    let how = false;
-    let named = false;
-    let kept = false;
-    while (!onApp(page)) {
-        if (Date.now() > end) throw new Error("sign-up did not reach the escrow site");
-        if (!approved && (await visible("#login"))) {
-            await page.fill("#login", name);
-            await page.click("#approve");
-            approved = true;
-        } else if (!created && (await visible("#acct-create:not([disabled])"))) {
-            await page.click("#acct-create");
-            created = true;
-        } else if (!how && new URL(page.url()).host.startsWith("x-signup.") && (await visible("#providers button"))) {
-            await page.click("#providers button >> nth=0");
-            how = true;
-        } else if (!named && new URL(page.url()).host.startsWith("x-signup.") && (await visible("#form:not([hidden]) #create"))) {
-            if ((await page.inputValue("#handle")) !== name) await page.fill("#handle", name);
-            await page.waitForSelector("#create:not([disabled])", { timeout: T });
-            await page.click("#create");
-            named = true;
-        } else if (!kept && (await visible("#fb-keep:not([hidden]) #fb-kept"))) {
-            await page.click("#fb-kept");
-            kept = true;
-        }
-        await page.waitForTimeout(250);
-    }
-    await page.locator(`[data-testid="whoami"] [data-account="${name}"]`).waitFor({ timeout: 60000 });
+    // The sign-up service's first page, its provider, the invite's own page, where the name is chosen, the vault's
+    // window, where the passkey is made, Home, and on to the escrow site (signup-steps.mjs; gofractally/psibase#2532).
+    const visitor = { context: p.context, page, ...p.device, log: [], visited: [], hasPrf: true, handle: name };
+    await carryOn(visitor, name, { host: `escrow.${root}` });
+    // THE PERSON'S PAGE IS THE VAULT'S WINDOW FROM HERE: it went on to Home and then to the escrow site, and the
+    // passkey is on that window's device.
+    p.page = visitor.page;
+    p.device = { cdp: visitor.cdp, authenticatorId: visitor.authenticatorId };
+    listen(p, p.page);
+    await p.page.locator(`[data-testid="whoami"] [data-account="${name}"]`).waitFor({ timeout: 60000 });
 };
 
 /**
@@ -328,7 +314,6 @@ const fuelOf = (account) => {
     return Number(found.amount?.value ?? found.value ?? found);
 };
 const fuel = {};
-const startFuel = {};
 
 await step("0a", `the buyer signs up as ${M} and lands on the escrow site`, m, async () => {
     await signUp(m, M);
@@ -336,34 +321,22 @@ await step("0a", `the buyer signs up as ${M} and lands on the escrow site`, m, a
 });
 await step("0b", `the seller signs up as ${N}`, n, async () => signUp(n, N));
 await step("0c", `the agent signs up as ${EA}`, ea, async () => signUp(ea, EA));
-await step("0d", "BILLING IS ON: the network has a token and each new account has fuel waiting in its escrow with the billing service", null, async () => {
+// THE SIGN-UP IS THE ACCOUNT'S FIRST BILLED TRANSACTION (gofractally/psibase#2532): signed in the vault's window, it
+// accepts the network's token and takes the invite's gift, 100.0000 PSI, which are the account's own when it first
+// sees a page. Billing took the fuel escrow, whole, into the account's credit to charge that transaction, so the
+// escrow is empty from the start and says nothing more in this walk: what a later transaction costs is in the credit,
+// which is told to the account alone. (Before, a sign-up transacted nothing: the fuel waited in the escrow, the
+// 100.0000 waited held by genesis, and steps 0d.1, 1a and 7b said "billed" by the escrow's being taken. 0d.1, the
+// claim in the wallet through welcome.mjs, has nothing left to claim and is gone; 1a keeps what the page shows; 7b
+// is gone: see the note where it was.)
+await step("0d", "BILLING IS ON: the network has a token, and each new account's sign-up was billed: nothing is left waiting in its fuel escrow with the billing service", null, async () => {
     if (!cli) throw new Error("no command-line client (PSIBASE, CHAIN_DIR)");
     if (!PSI) throw new Error("the chain has no network token: it does not bill");
     for (const account of [M, N, EA]) {
         fuel[account] = fuelOf(account);
-        startFuel[account] = fuel[account];
-        if (!(fuel[account] > 0)) throw new Error(`${account} has no fuel: ${fuel[account]}`);
+        if (fuel[account] !== 0) throw new Error(`${account} has fuel waiting in its escrow after its sign-up: ${fuel[account]}`);
     }
-    return `token ${PSI}; fuel at sign-up: buyer ${fuel[M]}, seller ${fuel[N]}, agent ${fuel[EA]} (smallest units)`;
-});
-// A SIGN-UP ACCEPTS NOTHING FOR THE ACCOUNT (gofractally/psibase#2404):
-// its 100.0000 PSI wait, held by genesis, and its own balance is 0. A deal
-// is paid from the buyer's own balance, and what the seller collects lands
-// in the seller's: each of the two accepts PSI and claims the welcome
-// payment first, in the wallet, as a person does (wallet.mjs asserts what
-// the wallet shows before). The agent does neither: it holds no PSI in
-// this walk, and acts on its fuel alone without ever accepting the token.
-await step("0d.1", "the buyer and the seller each open the wallet, accept PSI and claim the welcome payment there (their first transaction: billed to the fuel held for them), and come back to the escrow site", null, async () => {
-    const out = [];
-    for (const [p, account] of [[m, M], [n, N]]) {
-        out.push(`${p.label}: ${await claimWelcome(p.page, { root, psi: PSI })}`);
-        const after = fuelOf(account);
-        if (!(after < fuel[account])) throw new Error(`the claim was not billed to ${account}: its fuel escrow is as it was (${after})`);
-        fuel[account] = after;
-        await p.page.goto(`${APP}/`);
-        await p.page.locator(`[data-testid="whoami"] [data-account="${account}"]`).waitFor({ timeout: 60000 });
-    }
-    return out.join("; ");
+    return `token ${PSI}; in the fuel escrow after sign-up: buyer ${fuel[M]}, seller ${fuel[N]}, agent ${fuel[EA]} (smallest units)`;
 });
 await step("0e", "a signed-in account with no deals is told so, and the page says it is live", m, async (page) => {
     await main(page).locator('[data-testid="no-deals"]').waitFor({ timeout: T });
@@ -377,13 +350,6 @@ await step("1a", "the agent registers, and is listed with what it says of itself
     await page.click('[data-testid="register"]');
     await main(page).locator('[data-testid="registered"]').waitFor({ timeout: T });
     await main(page).locator(`[data-testid="agent"][data-agent="${EA}"]`).getByText("fair and slow").waitFor({ timeout: T });
-    // The agent's first transaction: billing took its fuel escrow into
-    // its credit to charge it (what it cost is in the credit, not here).
-    const after = fuelOf(EA);
-    const taken = fuel[EA] - after;
-    if (!(taken > 0)) throw new Error(`registering was not billed to the agent: its fuel escrow is as it was (${fuel[EA]} before, ${after} after)`);
-    fuel[EA] = after;
-    return `the transaction was billed to the agent: ${taken} left its fuel escrow for its credit with the billing service (${after} waits there now)`;
 });
 await step("1b", "the buyer's Agents page lists the agent WITHOUT loading again (the public agentSet event)", m, async (page) => {
     await nav(page, "Agents");
@@ -657,15 +623,9 @@ await step("7c", "the buyer looks for funds set aside for the escrow with no dea
     await main(page).locator('[data-testid="look-set-aside"]').click();
     await main(page).locator('[data-testid="none-set-aside"]').waitFor({ timeout: T });
 });
-await step("7b", "BILLING: every account of the walk was billed (its fuel escrow was taken into its credit) and none ran out", null, async () => {
-    // Nobody ran out: a transaction its payer's credit and escrow cannot
-    // pay is refused whole, and every step above was applied. What is
-    // left of each credit is told to its account alone.
-    const waits = { [M]: fuelOf(M), [N]: fuelOf(N), [EA]: fuelOf(EA) };
-    const moved = (who, start) => `${start - waits[who]} of ${start} taken into its credit (${waits[who]} waits)`;
-    for (const who of [M, N, EA]) if (!(waits[who] < startFuel[who])) throw new Error(`${who} was never billed: its fuel escrow is as it was at sign-up (${waits[who]})`);
-    return `buyer ${moved(M, startFuel[M])}, seller ${moved(N, startFuel[N])}, agent ${moved(EA, startFuel[EA])}`;
-});
+// (7b, "every account of the walk was billed (its fuel escrow was taken into its credit) and none ran out", is gone:
+// the escrow is taken at the sign-up now (0d), before this walk's first transaction, so it cannot say that a
+// transaction of this walk was billed. What would say it is the account's credit, which the account alone is told.)
 
 // ---------------------------------------------------------------------
 // (STOP_AT_FAIL: a run made to look at one failure ends at it.)
