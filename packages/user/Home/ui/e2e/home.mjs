@@ -49,7 +49,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { chainTool } from "./chain-tool.mjs";
-import { HOME, SHIM, T, carryOn, check, done, dockState, frameOf, needsNewAccounts, originOf, person, rand, root, shots, step } from "./lib.mjs";
+import { HOME, SHIM, T, carryOn, check, done, dockState, frameOf, needsNewAccounts, originOf, person, pressSignInAtWww, rand, root, shots, step } from "./lib.mjs";
 
 const A = `dk${rand()}`;
 // THE ASKING APP STANDS AT THE ACCOUNT `bridge`. The dock shows only the apps of its list, so the test's asking app
@@ -193,12 +193,10 @@ const atHome = (who) => async () => new URL(page.url()).host === `home.${root}` 
 /**
  * A NEW ACCOUNT, AND WHERE ITS SIGN-UP ENDS. Every new account enters by an invite (gofractally/psibase#2532): the
  * vault's window ends in Home at `/?welcome=<inviter>&invite=<id>`, signed in, and the visitor STAYS there (lib.mjs
- * `signUpAtWww` takes them on to the landing page at once, and so never sees the welcome). The address they arrived at.
+ * `signUpAtWww` ends there too, and its walks go on to another page at once). The address they arrived at.
  */
 const signUp = async (q, name) => {
-    await q.page.goto(`${originOf("www")}/`);
-    await q.page.locator("[data-sign-in]").first().click();
-    await q.page.waitForURL((u) => u.host !== `www.${root}`, { timeout: T });
+    await pressSignInAtWww(q.page);
     q.arrived = undefined;
     const from = q.navigations.length;
     await carryOn(q, name, async () => q.arrived !== undefined, 90000);
