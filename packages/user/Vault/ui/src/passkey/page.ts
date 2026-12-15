@@ -217,7 +217,7 @@ onPasskeyWithoutSecret(async (evidence) => {
                     e.preventDefault();
                     key.type = "password";
                     submittedToPasswordManager(key);
-                    screen("One moment", "Making your keys on this device.", true);
+                    screen("One moment", "Making your keys.", true);
                     resolve();
                 };
                 form.hidden = false;
@@ -255,7 +255,7 @@ onPasskeyWithoutSecret(async (evidence) => {
                         return;
                     }
                     submittedToPasswordManager(input);
-                    screen("One moment", "Making your keys on this device.", true);
+                    screen("One moment", "Making your keys.", true);
                     resolve(text);
                 };
                 $("fb-cancel").onclick = () => reject(new Cancelled());
@@ -383,7 +383,7 @@ const create = async () => {
             userIdFor(account, chain, query.get("fresh") === "1"),
         ),
     );
-    screen("One moment", "Making your keys on this device.", true);
+    screen("One moment", "Making your keys.", true);
     const unlocked = await unlockWith(prf);
     let sealedGrant: string | undefined;
     if (isNew) {
@@ -492,7 +492,7 @@ const backWith = (code: string) => {
  * says (`say` in the address, then each status line of its answer).
  */
 const waiting = (name: string, host: string, said: string) => {
-    screen(`Creating ${name}`, "Your keys were made on this device. The network is creating the account.", true);
+    screen(`Creating ${name}`, "Your keys are made. The network is creating the account.", true);
     $("said-by").textContent = `${host} says:`;
     $("said").textContent = said;
     $("said-box").hidden = !said;
@@ -557,7 +557,7 @@ const signUp = async (via: Channel) => {
         if (e instanceof Cancelled) return backWith("cancelled");
         throw e;
     }
-    screen("One moment", "Making your keys on this device.", true);
+    screen("One moment", "Making your keys.", true);
     const unlocked = await unlockWith(prf);
     let sealed: { message: string; key: string } | undefined;
     let login: string;
@@ -695,7 +695,7 @@ const withExisting = async () => {
         () => readPasskey(credential ? fromB64Url(credential) : undefined),
         query.get("ask") === "1",
     );
-    screen("One moment", "Making your keys on this device.", true);
+    screen("One moment", "Making your keys.", true);
     const described = await holdAndDescribe(await unlockWith(prf), { passwordUsed });
     await leaveWith(described.handle);
 };

@@ -1254,7 +1254,7 @@ const WATCH_SIGNUP = () => {
                     title,
                     saidMarkup: document.getElementById("said")?.children.length ?? -1,
                     own: own.length,
-                    keys: /never leave/.test(own[0] ?? ""),
+                    keys: /only your public keys/.test(own[0] ?? ""),
                     backup: /backup/.test(own[2] ?? ""),
                 });
                 if (now !== told.wait) console.log(`SIGNUP_WAIT ${(told.wait = now)}`);
