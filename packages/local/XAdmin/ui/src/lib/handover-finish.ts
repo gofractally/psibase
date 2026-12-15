@@ -9,7 +9,7 @@
 //
 // Nothing here reads `window`: the page gives its `fetch`, its push and its passkey (test/handover-finish.test.mjs
 // gives its own).
-import { BEGIN_PATH, COMPLETE_PATH, FINISH_PATH } from "./handover-return.ts";
+import { BEGIN_PATH, COMPLETE_PATH, FINISH_PATH, forgetHandover } from "./handover-return.ts";
 
 export type Finished =
     | { is: "done" }
@@ -88,4 +88,14 @@ export const beginAgain = async (how: {
     }
     if (!reply.ok) return { is: "failed", words: await wordsOf(reply) };
     return completeHandover(how);
+};
+
+/**
+ * "CANCEL", on the page that offers the one press: the tab keeps nothing of the hand-over any more (the keys that
+ * came back, a request), and the node is told the request is over, so that the link that began it offers nothing.
+ * Nothing was sent to the chain by it; the account is as it was.
+ */
+export const cancelHandover = async (how: { post: Post; store: Pick<Storage, "getItem" | "setItem" | "removeItem">; state: string }): Promise<void> => {
+    forgetHandover(how.store);
+    await how.post(FINISH_PATH, { state: how.state }).catch(() => undefined);
 };

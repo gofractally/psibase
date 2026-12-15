@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { beginAgain, completeHandover } from "../src/lib/handover-finish.ts";
+import { beginAgain, cancelHandover, completeHandover } from "../src/lib/handover-finish.ts";
 
 const STATE = "q7Vd0hJm2r_x-AbCdEfGhIjKlMnOpQrStUvWxYz01234";
 const BLOCK = { account: "prod", owner: { key: "aa", seq: "0" }, active: { key: "bb", seq: "0" }, proof: { owner: "cc", active: "dd" } };
@@ -119,4 +119,24 @@ test("the one press: the passkey once, the SAME request and account begun again 
     assert.deepEqual(refused.asked.map(([path]) => path), ["/handover/begin"]);
     // (A passkey that was not touched is the caller's to say: it is not swallowed here.)
     await assert.rejects(beginAgain({ ...how, touch: async () => Promise.reject(new Error("closed")) }), /closed/);
+});
+
+// FAULTS: "Cancel" that leaves the keys that came back in the tab (a load of the hand-over's page then offers them
+// again); the node not told, so that the link that began the request still offers.
+test("Cancel: the tab keeps nothing of the hand-over, and the node is told the request is over", async () => {
+    const held = new Map([
+        ["x-admin.handover-returned", JSON.stringify({ account: "prod", state: STATE, text: "{}", expires: 9 })],
+        ["x-admin.handover-request", JSON.stringify({ account: "prod", state: STATE, expires: 9 })],
+        ["something-else", "kept"],
+    ]);
+    const store = { getItem: (k) => held.get(k) ?? null, setItem: (k, v) => void held.set(k, v), removeItem: (k) => void held.delete(k) };
+    const n = node({});
+    await cancelHandover({ post: n.post, store, state: STATE });
+    assert.deepEqual([...held.keys()], ["something-else"]);
+    assert.deepEqual(n.asked, [["/handover/finish", { state: STATE }]]);
+    assert.equal(n.pushed.length, 0);
+    // The node not reached: the tab has let go all the same.
+    held.set("x-admin.handover-returned", "{}");
+    await cancelHandover({ post: async () => Promise.reject(new Error("Failed to fetch")), store, state: STATE });
+    assert.deepEqual([...held.keys()], ["something-else"]);
 });

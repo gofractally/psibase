@@ -9,7 +9,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleAlert, CircleCheck, KeyRound, Loader2 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
-import { Link, Navigate } from "react-router-dom";
+import { Link, Navigate, useNavigate } from "react-router-dom";
 
 import { siblingUrl } from "@psibase/common-lib";
 
@@ -22,7 +22,7 @@ import { producerStandingKey, useProducerStanding } from "../hooks/use-producer-
 import { handoverWords } from "../lib/boot-end";
 import { shortId } from "../lib/handover-block";
 import { adminFetch } from "../lib/admin-fetch";
-import { type Finished, beginAgain, completeHandover } from "../lib/handover-finish";
+import { type Finished, beginAgain, cancelHandover, completeHandover } from "../lib/handover-finish";
 import { type Returned, forgetKeys, homeAs, mayFinish, returned } from "../lib/handover-return";
 import { pushToBlock } from "../lib/push-to-block";
 import { vaultAdmin } from "../lib/vault-admin";
@@ -132,6 +132,21 @@ export const HandoverPage = () => {
         if (mayFinish(back.state)) void completeHandover(given()).then(settle);
     }, [back, given, settle]);
 
+    // "CANCEL": the tab keeps nothing of this hand-over any more, the node is told, and the admin is at the dashboard.
+    const navigate = useNavigate();
+    const cancel = (
+        <Button
+            variant="link"
+            data-testid="handover-cancel"
+            onClick={() => {
+                if (back.is !== "keys") return;
+                void cancelHandover({ post, store: window.sessionStorage, state: back.state }).then(() => navigate("/dashboard", { replace: true }));
+            }}
+        >
+            Cancel
+        </Button>
+    );
+
     const words = handoverWords(back.is === "keys" ? back.block.account : producer);
     const dashboard = (
         <Button asChild variant="link" data-testid="handover-dashboard">
@@ -164,9 +179,12 @@ export const HandoverPage = () => {
                 icon={<KeyRound className="h-12 w-12" />}
                 title={words.ready}
                 footer={
-                    <Button className="w-full" data-testid="handover-hand-over" disabled={!contents} onClick={() => void handOver()}>
-                        Hand over
-                    </Button>
+<>
+                        <Button className="w-full" data-testid="handover-hand-over" disabled={!contents} onClick={() => void handOver()}>
+                            Hand over
+                        </Button>
+                        {cancel}
+                    </>
                 }
             >
                 <Ids ids={ids} />
@@ -179,9 +197,12 @@ export const HandoverPage = () => {
                 icon={<CircleAlert className="h-12 w-12" />}
                 title={words.failed}
                 footer={
-                    <Button className="w-full" data-testid="handover-hand-over" disabled={!contents} onClick={() => void handOver()}>
-                        Hand over
-                    </Button>
+<>
+                        <Button className="w-full" data-testid="handover-hand-over" disabled={!contents} onClick={() => void handOver()}>
+                            Hand over
+                        </Button>
+                        {cancel}
+                    </>
                 }
             >
                 <CardDescription data-testid="handover-said">{said}</CardDescription>

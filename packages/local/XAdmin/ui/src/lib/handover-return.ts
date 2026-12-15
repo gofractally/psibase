@@ -34,6 +34,9 @@
 // then on the same page with the same keys, where one press finishes it,
 // and not back among the settings. Nothing in it can be used for anything
 // but that: the node signs for these keys only under an admin's touch.
+// They are kept no longer when the hand-over is done ([`forgetKeys`]), when
+// the admin presses "Cancel" or signs out ([`forgetHandover`]), and ten
+// minutes after they came back, wherever the page then is ([`forgetOld`]).
 //
 // THE PATH OF THIS PAGE THAT A RETURN COMES TO is its root, "/", with no
 // query: the sign-in page returns nowhere else of this host. (This page's
@@ -199,6 +202,40 @@ export const keysTakenBefore = (how: { store: Store; now: number; fragment: stri
 /** The hand-over is done: the keys that came back are kept no longer. */
 export const forgetKeys = (store: Store) => void store.removeItem(BACK);
 
+/** "Cancel", and sign-out: nothing of a hand-over is kept by the tab, neither a request nor keys that came back. */
+export const forgetHandover = (store: Store) => {
+    store.removeItem(KEY);
+    store.removeItem(BACK);
+};
+
+/**
+ * TEN MINUTES AFTER THEY CAME BACK the keys are kept no longer, wherever the page is: asked as the page is loaded
+ * and while it is open (main.tsx). What is kept that cannot be read goes too.
+ */
+export const forgetOld = (store: Store, now: number) => {
+    const text = store.getItem(BACK);
+    if (text === null) return;
+    try {
+        const { expires } = JSON.parse(text) as Partial<KeptBack>;
+        if (typeof expires === "number" && now <= expires && now >= expires - REQUEST_LASTS_MS) return;
+    } catch {
+        // (Not what this page keeps.)
+    }
+    store.removeItem(BACK);
+};
+
+/**
+ * SIGN-OUT: the node's sign-out, and then, whether or not the node was reached, nothing of a hand-over is kept by
+ * the tab (admin-login/gate.tsx).
+ */
+export const signOutForgetting = (signOut: () => Promise<void>, store: Store | undefined) => async (): Promise<void> => {
+    try {
+        await signOut();
+    } finally {
+        if (store) forgetHandover(store);
+    }
+};
+
 /**
  * THE HAND-OVER IS SENT AT MOST ONCE FOR A REQUEST: the page that finishes by itself asks here before it sends, and
  * is told yes once for each value. (The request itself is used up when its return is taken, so a reload of the
@@ -227,6 +264,7 @@ export const takeReturnOnLoad = (how: {
     location: Pick<Location, "hash" | "pathname" | "search">;
     history: Pick<History, "replaceState">;
 }): Returned => {
+    forgetOld(how.store, how.now);
     const returned = takeReturn({ store: how.store, now: how.now, fragment: how.location.hash });
     if (returned.is !== "nothing") how.history.replaceState(null, "", `${how.location.pathname}${how.location.search}${PLACE_AFTER_RETURN}`);
     // (Nothing in the address: the tab may be loaded again on the hand-over's page, with keys taken before.)

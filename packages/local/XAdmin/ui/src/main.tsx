@@ -10,7 +10,7 @@ import { queryClient } from "@shared/lib/query-client";
 import "@shared/styles/globals.css";
 
 import { AdminLoginGate } from "./admin-login/gate";
-import { setReturned, takeReturnOnLoad } from "./lib/handover-return";
+import { forgetOld, setReturned, takeReturnOnLoad } from "./lib/handover-return";
 import { Routing } from "./routing";
 
 // A RETURN FROM THE SIGN-IN PAGE with the person's keys for the producer's
@@ -29,6 +29,8 @@ if (tabStore) {
     // (The node's record of the request stays until the hand-over is
     // finished with it: pages/handover-page.tsx.)
     setReturned(back);
+    // (Keys that came back are kept ten minutes at most, whether or not the page is loaded again in that time.)
+    window.setInterval(() => forgetOld(tabStore, Date.now()), 30_000);
 }
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(

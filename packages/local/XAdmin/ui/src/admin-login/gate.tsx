@@ -87,6 +87,7 @@ import {
     setAdminSignedIn,
 } from "../lib/admin-fetch";
 import { oneAtATime } from "../lib/admin-watch";
+import { signOutForgetting } from "../lib/handover-return";
 import {
     afterRead,
     notKnownWords,
@@ -98,6 +99,15 @@ import {
     workHeld,
 } from "../lib/new-build-page";
 import { EnrollScreen, NotArmedScreen, Screen, SignInScreen } from "./screens";
+
+/** The tab's own storage, where the browser gives one. */
+const tabStore = () => {
+    try {
+        return window.sessionStorage;
+    } catch {
+        return undefined;
+    }
+};
 
 const node = adminLogin();
 
@@ -282,9 +292,10 @@ export const AdminLoginGate = ({ children }: { children: ReactNode }) => {
                       signOut: async () => {
                           // The node ends the session's tokens with it;
                           // the page lets go of its copies whether or not
-                          // the node was reached.
+                          // the node was reached, and of what the tab
+                          // keeps of a hand-over (lib/handover-return.ts).
                           try {
-                              await node.signOut();
+                              await signOutForgetting(() => node.signOut(), tabStore())();
                           } finally {
                               forgetAdminTokens();
                           }

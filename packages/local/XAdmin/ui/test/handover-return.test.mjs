@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { createECDH, generateKeyPairSync } from "node:crypto";
 import test from "node:test";
 
-import { NOT_ASKED_HERE, REQUEST_LASTS_MS, forgetKeys, forgetRequest, homeAs, keysTakenBefore, mayFinish, requestKeys, takeReturn, takeReturnOnLoad } from "../src/lib/handover-return.ts";
+import { NOT_ASKED_HERE, REQUEST_LASTS_MS, forgetHandover, forgetKeys, forgetOld, forgetRequest, homeAs, keysTakenBefore, mayFinish, requestKeys, signOutForgetting, takeReturn, takeReturnOnLoad } from "../src/lib/handover-return.ts";
 
 const der = (curve) => generateKeyPairSync("ec", { namedCurve: curve }).publicKey.export({ type: "spki", format: "der" });
 const hex = (bytes) => Buffer.from(bytes).toString("hex");
@@ -245,6 +245,71 @@ test("the keys that came back are kept by the tab until the hand-over is done: a
     forged.setItem("x-admin.handover-returned", JSON.stringify({ account: "prod", state: "A".repeat(43), text: JSON.stringify({ account: "prod" }), expires: 1_000_500 + REQUEST_LASTS_MS }));
     assert.deepEqual(keysTakenBefore({ store: forged, now: 1_000_600, fragment: "#/handover" }), { is: "nothing" });
     assert.equal(forged.held.size, 0);
+});
+
+/** A tab whose request was answered: it keeps the keys that came back (taken at 1_000_500). */
+const tabWithKeys = () => {
+    const store = tab();
+    const state = ask(store, "prod", 1_000_000).searchParams.get("state");
+    assert.equal(takeReturn({ store, now: 1_000_500, fragment: back(blockFor("prod"), state) }).is, "keys");
+    assert.equal(store.held.has("x-admin.handover-returned"), true);
+    return { store, state };
+};
+
+// FAULT: the keys that came back left in the tab after the hand-over went through.
+test("the keys that came back are kept no longer once the hand-over is done", () => {
+    const { store } = tabWithKeys();
+    forgetKeys(store);
+    assert.equal(store.held.size, 0);
+});
+
+// FAULT: keys left in the tab for as long as it lives, because nobody loaded the hand-over's page again: removed
+// only where they are read.
+test("ten minutes after they came back the keys are kept no longer, wherever the page is, loaded again or left open", () => {
+    // Left open: the page asks while it is open.
+    const open = tabWithKeys().store;
+    forgetOld(open, 1_000_500 + REQUEST_LASTS_MS);
+    assert.equal(open.held.has("x-admin.handover-returned"), true, "gone before their time");
+    forgetOld(open, 1_000_500 + REQUEST_LASTS_MS + 1);
+    assert.equal(open.held.has("x-admin.handover-returned"), false);
+    // Loaded again at another place of the page.
+    const loaded = tabWithKeys().store;
+    assert.equal(takeReturnOnLoadOf(loaded, "#/dashboard", 1_000_500 + REQUEST_LASTS_MS + 1, []).is, "nothing");
+    assert.equal(loaded.held.has("x-admin.handover-returned"), false);
+    // A clock put back, and what is not this page's record: gone too. Nothing kept: nothing done.
+    const early = tabWithKeys().store;
+    forgetOld(early, 1_000_499);
+    assert.equal(early.held.has("x-admin.handover-returned"), false);
+    const other = tab();
+    other.setItem("x-admin.handover-returned", "not json");
+    forgetOld(other, 5);
+    assert.equal(other.held.size, 0);
+    forgetOld(tab(), 5);
+});
+
+// FAULT: an admin signs out and the next person at this tab finds the keys (and a request) of a hand-over.
+test("sign-out: nothing of a hand-over is kept by the tab, whether or not the node was reached", async () => {
+    const { store } = tabWithKeys();
+    ask(store);
+    takeReturn({ store, now: 2_000_000, fragment: back(blockFor("prod"), "A".repeat(43)) });
+    store.setItem("x-admin.handover-returned", "{}");
+    assert.equal(store.held.size, 2);
+    let asked = 0;
+    await signOutForgetting(async () => void (asked += 1), store)();
+    assert.equal(asked, 1, "the node was not asked to sign out");
+    assert.equal(store.held.size, 0);
+    // The node not reached: forgotten all the same, and the failure is the caller's to see.
+    const down = tabWithKeys().store;
+    await assert.rejects(signOutForgetting(async () => Promise.reject(new Error("unreachable")), down)(), /unreachable/);
+    assert.equal(down.held.size, 0);
+    // (A browser that gives no storage: the sign-out goes through.)
+    await signOutForgetting(async () => undefined, undefined)();
+    // (The same letting-go by itself.)
+    const both = tabWithKeys().store;
+    ask(both);
+    both.setItem("x-admin.handover-returned", "{}");
+    forgetHandover(both);
+    assert.equal(both.held.size, 0);
 });
 
 // FAULT: the hand-over sent twice for one request (a page drawn twice; a retry racing the first).
