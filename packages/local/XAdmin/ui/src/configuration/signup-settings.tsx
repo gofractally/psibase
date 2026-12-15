@@ -25,7 +25,9 @@ import {
 import {
     GITHUB,
     GITHUB_SECRET,
+    NOBODY_CAN_SIGN_UP,
     githubClientId,
+    nobodyCanSignUp,
     withGithubClientId,
 } from "../lib/signup-providers";
 import { vaultAdmin } from "../lib/vault-admin";
@@ -127,6 +129,25 @@ export const SignupSettingsContent = ({
                     account&apos;s balance.
                 </p>
             </div>
+
+            {nobodyCanSignUp(view, secrets?.secrets) && (
+                <div className="max-w-xl rounded-md border p-3 text-sm" role="status" data-testid="signup-no-provider">
+                    <p>{NOBODY_CAN_SIGN_UP}</p>
+                    <Button
+                        type="button"
+                        variant="link"
+                        className="h-auto p-0"
+                        data-testid="signup-no-provider-go"
+                        onClick={() => {
+                            const box = document.getElementById("signup-github-id");
+                            box?.scrollIntoView({ block: "center" });
+                            box?.focus();
+                        }}
+                    >
+                        Set up &quot;Sign in with GitHub&quot;
+                    </Button>
+                </div>
+            )}
 
             <div className="grid max-w-xl gap-1.5">
                 <Label>This node&apos;s key for the sign-up account</Label>
