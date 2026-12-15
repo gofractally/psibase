@@ -1,0 +1,50 @@
+[package]
+name = "union-vote"
+description = "union-vote: members with votes, motions with a voting period, and the send of a motion that passed"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+server = "r-union-vote"
+# The site, kept in Files: Union Vote's pages (../site), its plugin (`/plugin.wasm`: ../plugin/dist) and its
+# terminal side (`/client/client-plugin.wasm`, `/cli/cli.wasm`: ../client-plugin/dist). The build puts the
+# three wasm files there: `cargo component build -r --target wasm32-wasip1 -p union-vote-plugin` (copied to
+# ../plugin/dist/plugin.wasm) and `cargo build -r --target wasm32-unknown-unknown -p union-vote-client-plugin
+# -p union-vote-cli-view` (copied to ../client-plugin/dist/client/client-plugin.wasm and .../cli/cli.wasm).
+# There is no CMake rule for it yet.
+site-store = "files"
+data = [
+    { src = "../site", dst = "/" },
+    { src = "../plugin/dist", dst = "/" },
+    { src = "../client-plugin/dist", dst = "/" },
+]
+# The store's listing rides in the site (../site: `profile.json` and `appstore/`), and the package lists
+# itself with the store's `listIfReady` (`list`, which answers false with no error while the site is not
+# there), in BOTH scripts: an install on a running chain names the site before its postinstall and lists
+# there; a boot stores every site after every postinstall and lists in the postboot. The name, line and
+# category are the ones of ../site/profile.json.
+postinstall = [
+    # The registry asks `roleInfo` only of a service that said it answers (`roles::informs`).
+    { sender = "union-vote", service = "roles", method = "informs", data = { answers = true } },
+    { sender = "union-vote", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Union Vote", line = "Members hold votes; the account acts by a motion that passed.", category = "tools" } },
+]
+postboot = [
+    { sender = "union-vote", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Union Vote", line = "Members hold votes; the account acts by a motion that passed.", category = "tools" } },
+]
+
+[dependencies]
+roles = { path = "../../../system/Roles/service", version = "0.29.0" }
+event-wire = { path = "../../EventWire", version = "0.29.0" }
+psio.workspace = true
+psibase.workspace = true
+psibase_service.workspace = true
+psibase_macros.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+psibase-user-workspace-hack.workspace = true
+
+[dev-dependencies]
+union-vote-pkg = { path = "..", version = "0.29.0" }
+p256 = { version = "0.13", features = ["ecdsa", "pem", "ecdsa-core"] }

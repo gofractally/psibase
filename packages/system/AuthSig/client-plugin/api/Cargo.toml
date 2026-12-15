@@ -1,0 +1,12 @@
+[package]
+name = "auth-sig-client-api"
+description = "The interface of auth-sig's client plugin: an account's sign-in and security as the chain has it, and what waits on a recovery partner"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+workspace = "../../../../user"
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }

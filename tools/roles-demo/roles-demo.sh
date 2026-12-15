@@ -1,0 +1,164 @@
+#!/bin/bash
+# A demo state for the pages of shared accounts (gofractally/psibase#2536),
+# on a chain made by tools/page-load/boot-chain.sh.
+#
+#   roles-demo.sh <build-dir> <chain-dir> [packages-dir]
+#
+#   <build-dir>     the build whose psibase command and packages booted the chain
+#   <chain-dir>     the chain's directory (its socket is asked)
+#   [packages-dir]  where Roles.psi and MultiAuth.psi are (default: this
+#                   tree's build/packages/system/target/wasm32-wasip1/release/packages,
+#                   which `cargo-psibase package` or the packages' tests fill)
+#
+# Building the two packages without a full build of the tree (from
+# packages/system, with a finished build's cargo-psibase):
+#
+#   cargo-psibase package --manifest-path MultiAuth/Cargo.toml \
+#       --target-dir ../../build/packages/system/target
+#   cargo-psibase package --manifest-path Roles/Cargo.toml \
+#       --target-dir ../../build/packages/system/target
+#
+# The network's name is PSIBASE_HOST, as for boot-chain.sh (default
+# psibase.localhost).
+#
+# What it leaves:
+#
+#   alice, bob, carol, dave   accounts on auth-any (nothing signs for them)
+#   acme                      under auth-multi: 2 of alice, bob, carol approve;
+#                             dave views
+#   proposal "expired"        by alice, 60 seconds to live, never approved by a second
+#   proposal "executed"       by alice, approved by bob, SENT by an unsigned
+#                             transaction whose one action is acme -> sendPreApproved
+#   proposal "open"           by alice: waits for bob (or carol)
+#   proposal "control"        by carol: makes dave a proposer; changes who
+#                             controls the account; waits for alice or bob
+#
+# Each proposal's action is `acme -> nft::mint`, whose packed arguments
+# are in actions.json beside this script (the packages' tests check that
+# they are what the services pack).
+#
+# It takes a little over a minute: the first proposal has to run out.
+# Nothing is signed, so it is for a chain booted WITHOUT BOOT_KEY. It
+# stops at the first step that fails and says which.
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd -P)
+USAGE="usage: roles-demo.sh <build-dir> <chain-dir> [packages-dir]"
+BUILD=$(cd "${1:?$USAGE}" && pwd -P)
+DIR=$(cd "${2:?$USAGE}" && pwd -P)
+PKGS=${3:-$HERE/../../build/packages/system/target/wasm32-wasip1/release/packages}
+HOST=${PSIBASE_HOST:-psibase.localhost}
+CLI=$BUILD/rust/release/psibase
+[ -S "$DIR/socket" ] || { echo "no node socket at $DIR/socket" >&2; exit 1; }
+for p in Roles MultiAuth; do
+    [ -f "$PKGS/$p.psi" ] || { echo "no $p.psi in $PKGS: build it (see the head of this script)" >&2; exit 1; }
+done
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/roles-demo.XXXXXX")
+trap 'rm -rf -- "$WORK"' EXIT
+P() { local sub=$1; shift; "$CLI" "$sub" "$@" -a "http://$HOST/" --proxy "unix:$DIR/socket"; }
+step() { echo "== $*"; }
+# Pushes the actions on stdin as one transaction, unsigned. Prints the
+# return value of the first action whose method is $1 (or nothing).
+push() {
+    local method=${1:-}
+    if ! P push --trace json - > "$WORK/push.json" 2> "$WORK/push.err"; then
+        cat "$WORK/push.err" "$WORK/push.json" >&2
+        return 1
+    fi
+    [ -z "$method" ] || python3 - "$method" "$WORK/push.json" <<'PY'
+import json, sys
+method, path = sys.argv[1], sys.argv[2]
+def walk(x):
+    if isinstance(x, dict):
+        a = x.get("action")
+        if isinstance(a, dict) and a.get("method") == method and x.get("retval") is not None:
+            print(x["retval"]); raise SystemExit
+        for v in x.values(): walk(v)
+    elif isinstance(x, list):
+        for v in x: walk(v)
+walk(json.load(open(path)))
+PY
+}
+hex() { python3 -c "import json,sys;print(json.load(open('$HERE/actions.json'))[sys.argv[1]])" "$1"; }
+
+step "installing Roles and MultiAuth"
+SRC=$WORK/packages
+mkdir "$SRC"
+cp "$PKGS/Roles.psi" "$PKGS/MultiAuth.psi" "$SRC/"
+python3 - "$PKGS" "$SRC" <<'PY'
+import json, sys
+src, dst = sys.argv[1], sys.argv[2]
+index = [p for name in ("roles-index.json", "auth-multi-index.json")
+         for p in json.load(open(f"{src}/{name}")) if p["name"] in ("Roles", "MultiAuth")]
+seen, out = set(), []
+for p in index:
+    if p["name"] not in seen:
+        seen.add(p["name"]); out.append(p)
+json.dump(out, open(f"{dst}/index.json", "w"))
+PY
+P install --package-source "$BUILD/share/psibase/packages" --package-source "$SRC" -y Roles MultiAuth > "$WORK/install.log" 2>&1 \
+    || { echo "install failed:" >&2; tail -20 "$WORK/install.log" >&2; exit 1; }
+
+step "accounts"
+for a in alice bob carol dave acme; do
+    P create -i "$a" > "$WORK/create.log" 2>&1 || { echo "creating $a failed (it may exist already):" >&2; tail -3 "$WORK/create.log" >&2; }
+done
+
+# Billing is on from the boot: each account pays for its own
+# transactions, acme for its sends. Fuel for each, from the treasury.
+TOKEN=$(echo '[{"sender":"prod","service":"genesis","method":"get_token","data":{}}]' | push get_token || true)
+if [ -n "$TOKEN" ] && [ "$TOKEN" != None ]; then
+    step "fuel (token $TOKEN)"
+    for a in alice bob carol dave acme; do
+        printf '[{"sender":"prod","service":"tokens","method":"transfer","data":{"token_id":%s,"from":{"trustee":"prod","beneficiary":"prod","kind":0,"tag":""},"to":{"trustee":"vserver","beneficiary":"%s","kind":31,"tag":""},"amount":{"value":%s},"memo":"fuel for the roles demo","data":"","flags":0,"terms":0}}]' \
+            "$TOKEN" "$a" "${DEMO_FUEL:-10000000}" | push
+    done
+else
+    echo "   (no network token: billing is not on, nothing to buy)"
+fi
+
+step "acme: 2 of alice, bob, carol approve; dave views"
+m() { printf '{"account":"%s","key":null,"level":%s,"label":"%s"}' "$1" "$2" "$3"; }
+cat <<JSON | push
+[{"sender":"acme","service":"auth-multi","method":"setRecord","data":{"account":"acme",
+  "members":[$(m alice 3 ""),$(m bob 3 ""),$(m carol 3 ""),$(m dave 1 "auditor")],
+  "needed":2,"control":2,"public":false,"lifetime":604800}},
+ {"sender":"acme","service":"accounts","method":"setAuthServ","data":{"authService":"auth-multi"}},
+ {"sender":"alice","service":"auth-multi","method":"refresh","data":{"account":"acme"}}]
+JSON
+
+propose() { # who, reason, action key, lifetime (JSON: a number or null) -> id
+    local method=${5:-mint} service=${6:-nft}
+    printf '[{"sender":"%s","service":"auth-multi","method":"propose","data":{"account":"acme","actions":[{"sender":"acme","service":"%s","method":"%s","rawData":"%s"}],"reason":"%s","lifetime":%s}}]' \
+        "$1" "$service" "$method" "$(hex "$3")" "$2" "$4" | push propose
+}
+approve() { printf '[{"sender":"%s","service":"auth-multi","method":"approve","data":{"id":%s}}]' "$1" "$2" | push; }
+
+step "a proposal that will run out in 60 seconds"
+EXPIRED=$(propose alice "Mint a badge for the spring fair" mint 60)
+START=$(date +%s)
+
+step "a proposal approved by two, then sent by an unsigned transaction of acme"
+EXECUTED=$(propose alice "Mint the membership badge" mint null)
+approve bob "$EXECUTED"
+printf '[{"sender":"acme","service":"auth-multi","method":"sendPreApproved","data":{"id":%s}}]' "$EXECUTED" | push
+
+step "an open proposal that waits for bob"
+OPEN=$(propose alice "Mint a badge for the new office" mint null)
+
+step "an open change of control that waits for alice or bob"
+CONTROL=$(propose carol "Let dave propose" make_dave_a_proposer null setRecord auth-multi)
+
+WAIT=$((62 - ($(date +%s) - START)))
+if [ "$WAIT" -gt 0 ]; then step "waiting $WAIT s for proposal $EXPIRED to run out"; sleep "$WAIT"; fi
+echo '[{"sender":"dave","service":"auth-multi","method":"sweep","data":{"most":10}}]' | push
+
+cat <<TXT
+
+acme (auth-multi): alice, bob, carol approve (2 needed); dave views
+  proposal $EXPIRED   expired   (history)
+  proposal $EXECUTED   executed  (history; sent unsigned as acme)
+  proposal $OPEN   open      waits for bob or carol
+  proposal $CONTROL   open      changes control; waits for alice or bob
+queries: https://auth-multi.$HOST/graphql (as text) or /pql ; the registry: https://roles.$HOST/graphql
+TXT

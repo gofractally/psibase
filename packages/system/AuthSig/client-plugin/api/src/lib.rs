@@ -1,0 +1,76 @@
+//! The interface of auth-sig's client plugin (`/client/client-plugin.wasm`).
+//!
+//! auth-sig is the account service of an account that signs with a key.
+//! Its client side reads: an account's record as of the current block
+//! (state, the two keys, the recovery partner, the two waits, a change
+//! that is pending), and what a recovery partner is told about the
+//! accounts it stands for. Every read is of the chain; nothing is kept.
+//!
+//! It changes nothing yet. What only the account's owner key may sign is
+//! done where that key is (the sign-in page's "Account & keys"); what a
+//! recovery partner answers is still sent by the older plugin
+//! (`/plugin.wasm`, interface `partner`).
+
+use psibase_client_plugin::interface;
+use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+
+pub const SERVICE: &str = "auth-sig";
+
+/// A key of an account, as far as a screen says it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct KeyInfo {
+    /// The service that verifies signatures made with the key.
+    pub verifier: String,
+    /// The sequence value the key was derived with.
+    pub sequence: u64,
+    /// The last characters of the key's text: enough to tell two keys apart by eye.
+    pub ending: String,
+}
+
+/// A change that waits for the recovery partner, or for the wait to run out.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Pending {
+    /// "ownerKeys", "partner" or "delays".
+    pub kind: String,
+    /// partner: who is asked for; empty: no partner.
+    pub partner: String,
+    /// delays: the waits asked for; 0 with another kind.
+    pub pause_seconds: u32,
+    pub freeze_seconds: u32,
+    /// When it was asked: the chain's time, as it writes it.
+    pub requested: String,
+}
+
+/// An account's sign-in and security, as of the current block.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Status {
+    pub account: String,
+    /// False: the account does not sign with a key (auth-sig has no record of it). Nothing else is then said.
+    pub found: bool,
+    /// "normal", "paused" or "frozen".
+    pub state: String,
+    /// When the pause or the freeze ends by itself; empty: no such time.
+    pub until: String,
+    pub sign_in: KeyInfo,
+    pub owner: KeyInfo,
+    /// The recovery partner; empty: none.
+    pub partner: String,
+    pub pause_seconds: u32,
+    pub freeze_seconds: u32,
+    pub pending: Option<Pending>,
+    /// How many sets of new keys wait for the partner while the account is frozen.
+    pub recovery_requests: u32,
+}
+
+interface! {
+    pub trait Api = "auth-sig" {
+        fn login(user: String, service: String, chain: String);
+        /// The record of `account`; of the signed-in account when it is empty.
+        fn status(account: String) -> Status;
+        /// The accounts the signed-in account is the recovery partner of.
+        /// The chain answers it to that account alone.
+        fn partner_of() -> Vec<String>;
+        /// Those of them that wait on it: paused (with what is pending) or frozen.
+        fn waiting() -> Vec<Status>;
+    }
+}
