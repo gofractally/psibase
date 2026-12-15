@@ -70,7 +70,6 @@ BUILD = os.path.realpath(given('PAIR_BUILD', 'a build tree with the node, the ps
 WORK = os.environ.get('PAIR_WORK', BUILD + '/demo/clpsi-two')
 PORT = {'open': os.environ.get('PORT_OPEN', '8871'), 'closed': os.environ.get('PORT_CLOSED', '8873')}
 CA_DIR = given('PSIBASE_CA', 'the directory of the certificate authority the two networks are booted with')
-CA = CA_DIR + '/ca.pem'
 DIR = {'open': WORK + '/a', 'closed': WORK + '/b'}
 HOST = {'open': 'open.localhost', 'closed': 'closed.localhost'}
 ADDRESS = {name: HOST[name] + ':' + PORT[name] for name in HOST}
@@ -188,7 +187,7 @@ def run(home):
     suffix = '%d' % (int(time.time()) % 100000)
     # (New names for each run on a pair that was kept.)
     alice, bob = 'alice' + suffix, 'bob' + suffix
-    cacert = ['--cacert', CA]
+    ca = ['--ca', CA_DIR]
 
     # ---- the accounts: alice on open; alice (another key) and bob on closed ----
     public = home.ok('key', 'generate', alice)
@@ -209,7 +208,7 @@ def run(home):
         'amount': {'value': 1000000}, 'memo': 'for the test', 'data': '', 'flags': 0, 'terms': 0}}]))
 
     print('N1  one home, two networks')
-    shown = home.ok('-a', API['open'], *cacert, 'login', alice)
+    shown = home.ok('-a', API['open'], *ca, 'login', alice)
     check('signed in as ' + alice in shown, 'alice signs in on open: the home\'s own network', shown)
     claim_welcome(home, alice)
     check(lines_of(home.ok('whoami')) == ['%s on %s' % (alice, API['open'])], 'whoami: one network')
