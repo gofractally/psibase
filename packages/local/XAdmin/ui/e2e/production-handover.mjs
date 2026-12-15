@@ -104,13 +104,12 @@ await step(p, `A PERSON, on a device of their own with no passkey yet: the netwo
     return `${did.join("; ")}; "${title}"; the button: "${(await page.locator('[data-handed="show"]').innerText()).trim()}"`;
 });
 
-await step(p, "the person presses it and touches their passkey: the page shows the two keys by number and short id, and one block to copy", async () => {
+await step(p, "the person presses it ONCE and touches their passkey: the page shows the two keys by number and short id, and one block, which Copy puts on the clipboard", async () => {
     // (The faults: keys shown without the passkey; a block that is not the keys listed.)
     const did = [];
     const from = p.navigations.length;
     await page.click('[data-handed="show"]');
     let said = "";
-    let again = 0;
     for (const end = Date.now() + 120000; !(await seen('li[data-handed="owner"]')); ) {
         // (What the page says while it does not show them is kept: it is the finding if this step fails.)
         const notice = (await page.locator("#acct-notice:not([hidden]), #notice:not([hidden])").first().innerText().catch(() => "")).replace(/\s+/g, " ").trim();
@@ -119,19 +118,14 @@ await step(p, "the person presses it and touches their passkey: the page shows t
         if (hostOf() === `vault.${root}` && (await seen("#act:not([hidden])"))) {
             await page.click("#act").catch(() => {});
             did.push(`the vault's button ("${(await page.locator("#act").innerText().catch(() => "")).trim()}")`);
-        } else if (again < 2 && hostOf() === `supervisor.${root}` && p.navigations.slice(from).some((n) => n.top && new URL(n.url).host === `vault.${root}`) && (await seen('[data-handed="show"]'))) {
-            // BACK FROM THE VAULT'S PAGE, WHERE THE PASSKEY WAS TOUCHED, THE OFFER IS SHOWN AGAIN and not the keys
-            // (seen 2026-12-14: the page does not carry the press across the visit to the vault's page). The
-            // person presses it a second time; the passkey is not asked for again.
-            await page.waitForTimeout(1500);
-            if (await seen('li[data-handed="owner"]')) continue;
-            await page.click('[data-handed="show"]').catch(() => {});
-            again += 1;
-            did.push("back from the vault's page the offer was shown again: pressed it again");
+        } else if (hostOf() === `supervisor.${root}` && p.navigations.slice(from).some((n) => n.top && new URL(n.url).host === `vault.${root}`) && (await seen('[data-handed="show"]'))) {
+            // BACK FROM THE VAULT'S PAGE WITH THE OFFER SHOWN AGAIN and not the keys: THE PRESS WAS LOST across the
+            // visit (seen 2026-12-14, before the page carried it). One press is all a person makes.
+            await page.waitForTimeout(3000);
+            if (!(await seen('li[data-handed="owner"]'))) await stuck("ONE press of \"Show this passkey's keys\" did not show them: back from the vault's page the offer is there again", did);
         }
         await page.waitForTimeout(300);
     }
-    shown.presses = 1 + again;
     shown.owner = (await page.locator('li[data-handed="owner"]').innerText()).replace(/\s+/g, " ").trim();
     shown.active = (await page.locator('li[data-handed="active"]').innerText()).replace(/\s+/g, " ").trim();
     shown.block = await page.locator('pre[data-handed="block"]').evaluate((pre) => pre.textContent);
@@ -140,8 +134,17 @@ await step(p, "the person presses it and touches their passkey: the page shows t
     check(block.account === PRODUCER && typeof block.owner?.key === "string" && typeof block.active?.key === "string", `the block: ${shown.block.slice(0, 200)}`);
     check((await passkeys()).length === 1, `the device has ${(await passkeys()).length} passkeys`);
     check(await seen('[data-handed="copy"]') && (await seen('[data-handed="again"]')), "the page has no Copy or no Recover");
+    // "Copy the keys" puts that block, to the character, on the clipboard.
+    // (The fault: a person pasting something other than what the page lists.)
+    await p.context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: new URL(page.url()).origin });
+    await page.click('[data-handed="copy"]');
+    for (const end = Date.now() + 5000; Date.now() < end && shown.copied !== shown.block; ) {
+        shown.copied = await page.evaluate(() => navigator.clipboard.readText()).catch((e) => `(the clipboard could not be read: ${e.message})`);
+        if (shown.copied !== shown.block) await page.waitForTimeout(300);
+    }
+    check(shown.copied === shown.block, `Copy put on the clipboard: ${String(shown.copied).slice(0, 200)}`);
     await shot("handover-2-keys");
-    return `${shown.owner}; ${shown.active}; a block of ${shown.block.length} characters for ${block.account}; "Show" pressed ${shown.presses} time(s) (${did.join("; ") || "no further press"})`;
+    return `${shown.owner}; ${shown.active}; a block of ${shown.block.length} characters for ${block.account}; ONE press of "Show" (${did.join("; ") || "nothing else pressed"}); Copy put ${shown.copied === shown.block ? "the same block" : "NOT the block"} on the clipboard`;
 });
 
 await step(p, "THE OPERATOR pastes the block into the admin page, Producer account: the two short ids there EQUAL the two the sign-in page showed", async () => {
@@ -165,10 +168,11 @@ await step(p, "Hand over, with ONE touch of the ADMIN's passkey: the admin page 
     return said;
 });
 
-await step(p, `the person presses "Recover ${PRODUCER}" again: they are signed in, and in Home AS ${PRODUCER}`, async () => {
+await step(p, `the person presses "Recover ${PRODUCER}", ONCE: they are signed in, and in Home AS ${PRODUCER}`, async () => {
     // (The faults: keys set on the chain that are not the ones the passkey derives again, so that the account
     // was handed to nobody; a sign-in that ends as another account, or as nobody.)
     const did = [];
+    const from = p.navigations.length;
     await page.click('[data-handed="again"]');
     const atHome = async () => hostOf() === `home.${root}` && (await page.evaluate(() => window.__home?.account).catch(() => undefined)) === PRODUCER;
     for (const end = Date.now() + 150000; !(await atHome()); ) {
@@ -183,11 +187,16 @@ await step(p, `the person presses "Recover ${PRODUCER}" again: they are signed i
         } else if (await seen("#fb-keep:not([hidden]) #fb-kept")) {
             await page.click("#fb-kept").catch(() => {});
             did.push("kept");
+        } else if (hostOf() === `supervisor.${root}` && p.navigations.slice(from).some((n) => n.top && new URL(n.url).host === `vault.${root}`) && (await seen('[data-handed="again"]'))) {
+            // (The same fault at this press: back from the vault's page with "Recover" to be pressed again.)
+            await page.waitForTimeout(3000);
+            if ((await seen('[data-handed="again"]')) && hostOf() === `supervisor.${root}`) await stuck(`ONE press of "Recover ${PRODUCER}" did not sign in: back from the vault's page it is there to be pressed again`, did);
         }
         await page.waitForTimeout(300);
     }
+    check(!did.includes("Continue as"), `the sign-in asked for a second choice: ${did.join(", ")}`);
     await shot("handover-3-home-as-producer");
-    return `${did.join(", ") || "no further press"}; the dock's account: ${await page.evaluate(() => window.__home.account)}`;
+    return `ONE press (${did.join(", ") || "nothing else pressed"}); the dock's account: ${await page.evaluate(() => window.__home.account)}`;
 });
 
 await step(p, `AS ${PRODUCER}, FROM THE WALLET IN HOME: 5 of the network's token sent to the miner's pot, ONE transaction signed in the person's browser, which the chain took (the pot holds 5 more)`, async () => {
