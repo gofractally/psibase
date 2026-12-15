@@ -1750,41 +1750,14 @@ fn local_folder(args: &FilesArgs) -> Result<LocalFolder, anyhow::Error> {
         ));
     }
     let files = read_folder(&dir)?;
-    let manifest = match files
-        .iter()
-        .find(|(name, _)| name.strip_prefix('/') == Some(APP_MANIFEST))
-    {
-        Some((_, bytes)) => Some(AppManifest::parse(
-            std::str::from_utf8(bytes).map_err(|_| anyhow!("{APP_MANIFEST} is not text"))?,
-        )?),
-        None => None,
-    };
-    let mut objective: Vec<String> = args
+    let objective: Vec<String> = args
         .objective
         .iter()
         .map(|name| format!("/{}", name.trim_start_matches('/')))
         .collect();
-    if let Some(manifest) = &manifest {
-        manifest.check_folder(args.sender, &files)?;
-        objective.extend(
-            manifest
-                .code_files()
-                .into_iter()
-                .map(|(_, name)| format!("/{name}")),
-        );
-    }
-    for name in &objective {
-        if !files.iter().any(|(path, _)| path == name) {
-            return Err(anyhow!(
-                "there is no file {} in {}",
-                &name[1..],
-                dir.display()
-            ));
-        }
-    }
-    let plan = psibase::SitePlan::with_tiers(args.sender, files.clone(), |path| {
-        objective.iter().any(|name| name == path)
-    })?;
+    let psibase::app_deploy::LocalApp { manifest, plan } =
+        psibase::app_deploy::read_folder(args.sender, files.clone(), &objective)
+            .with_context(|| format!("{} cannot be stored as it is", dir.display()))?;
     Ok(LocalFolder {
         path,
         manifest,
@@ -1940,16 +1913,19 @@ async fn files_upload(args: &FilesArgs) -> Result<(), anyhow::Error> {
     }
     println!("to upload (nothing is sent yet): {} of {} chunks ({} of {} bytes), {} file trees, {} folders", size.chunks_sent, size.chunks, size.chunk_bytes_sent, size.chunk_bytes, size.nodes_sent, size.folders_sent);
 
-    let chunk_actions = plan.chunk_actions(account, &have);
-    let structure = plan.structure_actions(account, &have);
-    let (chunks_to_send, structure_to_send) = (chunk_actions.len(), structure.len());
+    let at_path = folder_at(api, &mut client, account, &folder.path).await?;
+    let upload =
+        psibase::app_deploy::upload(plan, account, &have, &folder.path, at_path.as_deref());
+    let (chunks_to_send, structure_to_send) = (
+        upload.chunks.len(),
+        upload.structure.iter().map(Vec::len).sum::<usize>(),
+    );
     let (mut chunks_done, mut structure_done) = (0usize, 0usize);
     let outcome = upload_steps(
         args,
         &mut client,
         &folder,
-        chunk_actions,
-        structure,
+        upload,
         &mut chunks_done,
         &mut structure_done,
     )
@@ -1976,16 +1952,14 @@ async fn upload_steps(
     args: &FilesArgs,
     client: &mut reqwest::Client,
     folder: &LocalFolder,
-    chunk_actions: Vec<Action>,
-    mut structure: Vec<Action>,
+    upload: psibase::app_deploy::Upload,
     chunks_done: &mut usize,
     structure_done: &mut usize,
 ) -> Result<(), anyhow::Error> {
-    let api = &args.node_args.api;
     let account = args.sender;
     let plan = &folder.plan;
     // Chunks: any order, each action (at most two chunks) a transaction of its own.
-    for group in chunk_actions.chunks(4) {
+    for group in upload.chunks.chunks(4) {
         try_join_all(
             group
                 .iter()
@@ -1995,38 +1969,24 @@ async fn upload_steps(
         *chunks_done += group.len();
     }
     // File trees and folders: in order, each naming what is stored before it.
-    while !structure.is_empty() {
-        let mut n = 0;
-        let mut bytes = 0;
-        while n < structure.len() && n < 32 && bytes < 256 * 1024 {
-            bytes += structure[n].rawData.len();
-            n += 1;
-        }
-        send_actions(args, client, structure.drain(..n).collect()).await?;
+    for batch in upload.structure {
+        let n = batch.len();
+        send_actions(args, client, batch).await?;
         *structure_done += n;
     }
     // The folder gets its name in the account's files: one write.
-    if folder_at(api, client, account, &folder.path)
-        .await?
-        .as_deref()
-        == Some(plan.id.to_string().as_str())
-    {
-        println!(
+    match upload.name {
+        None => println!(
             "{account}{} is this folder already: nothing to do",
             folder.path
-        );
-    } else {
-        send_actions(
-            args,
-            client,
-            vec![psibase::services::ipfs::Wrapper::pack_from(account)
-                .setPath(folder.path.clone(), plan.id.to_string())],
-        )
-        .await?;
-        println!(
-            "Uploaded. {account}{} is now folder {}",
-            folder.path, plan.id
-        );
+        ),
+        Some(action) => {
+            send_actions(args, client, vec![action]).await?;
+            println!(
+                "Uploaded. {account}{} is now folder {}",
+                folder.path, plan.id
+            );
+        }
     }
     Ok(())
 }
@@ -2087,29 +2047,7 @@ async fn stored_entry(
     Ok(answer.resolve.map(|found| (found.kind, found.handle)))
 }
 
-/// What a deploy works from: the folder's place in the account's files,
-/// its id, what its app.json says, each code file's hash, its site's id.
-struct AppFolder {
-    path: String,
-    id: String,
-    manifest: psibase::app_folder::AppManifest,
-    /// (sub, path in the folder, the sha-256 of the file's bytes)
-    code: Vec<(u8, String, [u8; 32])>,
-    /// The folder carries `server/nodelocal.wasm`.
-    node_local: bool,
-    /// The folder has a `terms-of-service.md`.
-    terms: bool,
-    /// The folder's `profile.json`, as the store lists the app. None: it
-    /// has none. `Err`: it has one the store would not take, and why.
-    profile: Option<Result<psibase::app_profile::AppProfile, String>>,
-}
-
-/// A folder's `profile.json`, read.
-fn profile_of(bytes: &[u8]) -> Result<psibase::app_profile::AppProfile, String> {
-    use psibase::app_profile::{AppProfile, APP_PROFILE};
-    let text = std::str::from_utf8(bytes).map_err(|_| format!("{APP_PROFILE} is not text"))?;
-    AppProfile::parse(text).map_err(|e| e.to_string())
-}
+use psibase::app_deploy::{profile_of, AppFolder};
 
 /// The id of the folder the store shows `account` from now. None: the
 /// store does not show it (it is not listed, its listing is no longer
@@ -2140,43 +2078,6 @@ async fn listed_version(
     .await
     .ok()?;
     answer.app.map(|page| page.card.version)
-}
-
-/// What a deploy does about the app's place in the store.
-#[derive(Debug, PartialEq)]
-enum Relist {
-    /// Nothing: the store does not show the app from its site, or the
-    /// site stays the folder it is.
-    No,
-    /// The listing is sent again in the deploy's own transaction, with
-    /// these words: the store shows the app from the new site.
-    With(psibase::app_profile::AppProfile),
-    /// The app leaves the store with this deploy, and why.
-    Leaves(String),
-}
-
-/// A store row of an app folder names the site by its id, and the store
-/// shows the app only while the site still is that folder. So a deploy
-/// that makes another folder the site takes the app out of the store
-/// unless the same transaction lists it again.
-fn relist(
-    listed: Option<&str>,
-    site_before: Option<&str>,
-    deployed: &str,
-    profile: &Option<Result<psibase::app_profile::AppProfile, String>>,
-) -> Relist {
-    use psibase::app_profile::APP_PROFILE;
-    let from_site = listed.is_some() && listed == site_before;
-    if !from_site || site_before == Some(deployed) {
-        return Relist::No;
-    }
-    match profile {
-        Some(Ok(profile)) => Relist::With(profile.clone()),
-        Some(Err(why)) => Relist::Leaves(format!(
-            "the folder's {APP_PROFILE} is not one the store takes ({why})"
-        )),
-        None => Relist::Leaves(format!("the folder has no {APP_PROFILE}")),
-    }
 }
 
 /// An app folder that is in the account's files already, read from the chain.
@@ -2315,39 +2216,7 @@ async fn local_app_folder(
             ));
         }
     }
-    let mut code = Vec::new();
-    for (sub, name) in manifest.code_files() {
-        let bytes = &folder
-            .files
-            .iter()
-            .find(|(path, _)| path[1..] == name)
-            .expect("checked when the folder was read")
-            .1;
-        // (Raw .wasm: the hash setCode records is the hash of the file's bytes. Compressed code, #2480, changes this line.)
-        code.push((sub, name, Sha256::digest(bytes).into()));
-    }
-    let node_local = folder
-        .files
-        .iter()
-        .any(|(path, _)| path[1..] == *psibase::app_folder::NODE_LOCAL_FILE);
-    let terms = folder
-        .files
-        .iter()
-        .any(|(path, _)| path[1..] == *psibase::files_format::APP_TERMS);
-    let profile = folder
-        .files
-        .iter()
-        .find(|(path, _)| path[1..] == *psibase::app_profile::APP_PROFILE)
-        .map(|(_, bytes)| profile_of(bytes));
-    Ok(AppFolder {
-        path: folder.path,
-        id,
-        manifest,
-        code,
-        node_local,
-        terms,
-        profile,
-    })
+    AppFolder::of_files(&folder.path, &id, manifest, &folder.files)
 }
 
 async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
@@ -2374,26 +2243,16 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
     let site_before = folder_at(api, &mut client, account, "/site").await?;
 
     let listed = listed_version(api, &mut client, account).await;
-    let relist = relist(
-        listed.as_deref(),
+    // (the one transaction, and what it does about the app's place in the
+    // store: psibase::app_deploy, which every client of a deploy shares)
+    let deploy = psibase::app_deploy::deploy(
+        account,
+        &folder,
+        &code,
         site_before.as_deref(),
-        &id,
-        &folder.profile,
+        listed.as_deref(),
     );
-
-    let mut actions = deploy_actions(account, &folder.path, manifest, &code);
-    if let Relist::With(profile) = &relist {
-        // In the deploy's own transaction: the store never shows the app
-        // from a site it no longer has, and never stops showing it.
-        actions.push(
-            psibase::services::appstore::Wrapper::pack_from(account).list(
-                "/site".to_string(),
-                profile.name.clone(),
-                profile.summary.clone(),
-                profile.category.clone(),
-            ),
-        );
-    }
+    let actions = deploy.actions.clone();
     if let Err(error) = send_actions(args, &client, actions).await {
         eprintln!(
             "NOT DEPLOYED. Nothing changed: the code and the site of {account} are as they were."
@@ -2417,43 +2276,43 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
             println!("  code   {target}: unchanged, skipped ({})", file.name);
         }
     }
-    if site_before.as_deref() == Some(id.as_str()) {
+    if !deploy.site_changes {
         println!("  site   unchanged, skipped (this folder is the account's site already)");
     } else {
         println!("  site   {account}/site is now this folder: its pages are under site/, the rest is served from its own place");
     }
-    match &relist {
-        // What the store shows is asked again after the deploy. A
+    {
+        use psibase::app_deploy::StoreOutcome;
+        // What the store shows is asked again after the deploy (a
         // roll-back to the folder the store's row names makes that row
-        // true again: an app that had left the store is back in it. An
-        // app the store still does not show, with a profile the store
-        // would take, gets a reminder: a deploy lists nothing by itself
-        // (an app that left the store with an earlier release looks the
-        // same from here as one that was never listed).
-        Relist::No if listed.is_none() => {
-            let now = listed_version(api, &mut client, account).await;
-            if now.is_some() {
-                println!(
-                    "  store  {account} is in the app store again: this folder is the one its listing names"
-                );
-            } else if matches!(folder.profile, Some(Ok(_))) {
-                println!(
-                    "  store  {account} is not in the app store. To list this release: psibase files list{}",
-                    match &args.dir {
-                        Some(dir) => format!(" {}", dir.display()),
-                        None => " <the release's directory>".to_string(),
-                    }
-                )
+        // true again), only where that can change what is said.
+        let listed_after = match deploy.relist {
+            psibase::app_deploy::Relist::No if listed.is_none() => {
+                listed_version(api, &mut client, account).await.is_some()
             }
+            _ => listed.is_some(),
+        };
+        let outcome = deploy.store_outcome(
+            listed.is_some(),
+            listed_after,
+            matches!(folder.profile, Some(Ok(_))),
+        );
+        match &outcome {
+            None => {}
+            Some(StoreOutcome::NotListed) => println!(
+                "  store  {}. To list this release: psibase files list{}",
+                StoreOutcome::NotListed.said(account),
+                match &args.dir {
+                    Some(dir) => format!(" {}", dir.display()),
+                    None => " <the release's directory>".to_string(),
+                }
+            ),
+            Some(left @ StoreOutcome::Left(_)) => println!(
+                "  STORE  {}. Add one and list it again (psibase files list)",
+                left.said(account)
+            ),
+            Some(other) => println!("  store  {}", other.said(account)),
         }
-        Relist::No => {}
-        Relist::With(profile) => println!(
-            "  store  {}: {account} is listed in the app store from {account}/site ({}), with this release",
-            profile.name, profile.category
-        ),
-        Relist::Leaves(why) => println!(
-            "  STORE  {account} HAS LEFT THE APP STORE with this release: it was listed from the site it had, and {why}. Add one and list it again (psibase files list)"
-        ),
     }
     if code
         .iter()
@@ -4168,55 +4027,4 @@ async fn main() -> Result<(), anyhow::Error> {
     }
 
     Ok(())
-}
-
-#[cfg(test)]
-mod relist_tests {
-    use super::{relist, Relist};
-    use psibase::app_profile::AppProfile;
-
-    fn profile() -> AppProfile {
-        AppProfile::parse(r#"{"name":"Notes","summary":"Keep notes","category":"tools"}"#).unwrap()
-    }
-
-    #[test]
-    fn a_deploy_that_changes_the_site_of_a_listed_app_lists_it_again() {
-        let good = Some(Ok(profile()));
-        // Listed from its site, and the site becomes another folder
-        assert_eq!(
-            relist(Some("old"), Some("old"), "new", &good),
-            Relist::With(profile())
-        );
-        // The same folder again: the listing stays true by itself
-        assert_eq!(relist(Some("old"), Some("old"), "old", &good), Relist::No);
-        // Not shown by the store: a deploy lists nothing on its own
-        assert_eq!(relist(None, Some("old"), "new", &good), Relist::No);
-        assert_eq!(relist(None, None, "new", &good), Relist::No);
-        // Listed from a folder of its own (an app installed as a
-        // package): the site's change does not touch the listing
-        assert_eq!(
-            relist(Some("listing"), Some("old"), "new", &good),
-            Relist::No
-        );
-    }
-
-    #[test]
-    fn without_a_profile_the_app_leaves_the_store_and_the_deploy_says_so() {
-        assert_eq!(
-            relist(Some("old"), Some("old"), "new", &None),
-            Relist::Leaves("the folder has no profile.json".to_string())
-        );
-        let Relist::Leaves(why) = relist(
-            Some("old"),
-            Some("old"),
-            "new",
-            &Some(Err("no such category".to_string())),
-        ) else {
-            panic!()
-        };
-        assert_eq!(
-            why,
-            "the folder's profile.json is not one the store takes (no such category)"
-        );
-    }
 }
