@@ -85,6 +85,10 @@ fn process_mod(
     let history_events = proc_macro2::TokenStream::from_str(&options.history_events).unwrap();
     let merkle_events = proc_macro2::TokenStream::from_str(&options.merkle_events).unwrap();
     let event_structs_mod = proc_macro2::TokenStream::from_str(&options.event_structs).unwrap();
+    let ui_events = match &options.ui_events {
+        Some(path) => proc_macro2::TokenStream::from_str(path).unwrap(),
+        None => quote! { #psibase_mod::NoUiEvents },
+    };
     let wrapper = proc_macro2::TokenStream::from_str(&options.wrapper).unwrap();
     let structs = proc_macro2::TokenStream::from_str(&options.structs).unwrap();
     let mut tables = options
@@ -454,6 +458,7 @@ fn process_mod(
                 type HistoryEvents = #history_events;
                 type MerkleEvents = #merkle_events;
                 type Database = #database_wrapper;
+                type UiEvents = #ui_events;
                 const SERVICE: #psibase_mod::AccountNumber = Self::#constant;
             }
         });

@@ -113,6 +113,30 @@ pub struct ServiceSchema {
     pub database: Option<DatabaseMap>,
 }
 
+/// The UI events a service declares (`#[psibase::ui_events]`): a document
+/// of its own beside the service's schema. (`ServiceSchema` is the twin of
+/// the C++ record, which the package and event services read and which
+/// has no such member: a member added here alone would be a record the
+/// two sides no longer agree on.)
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct UiEventsSchema {
+    /// The service's account
+    pub service: AccountNumber,
+    /// The Schema IR document the events' types resolve in
+    pub types: psio::pssz::schema_ir::Schema,
+    /// The events, in bit order
+    pub events: Vec<crate::UiEventInfo>,
+}
+
 /// The entry of `map` whose name has the method number `method`. The key of
 /// an action or event is its name exactly as declared; a caller holds its
 /// number.
@@ -361,6 +385,7 @@ pub trait ToServiceSchema {
     type MerkleEvents: ToEventsSchema;
     type Actions: ToActionsSchema;
     type Database: ToDatabaseSchema;
+    type UiEvents: crate::ToUiEventsSchema;
     const SERVICE: AccountNumber;
     fn schema() -> ServiceSchema {
         let mut builder = SchemaBuilder::new();
@@ -376,6 +401,17 @@ pub trait ToServiceSchema {
             merkle,
             database,
         }
+    }
+    /// The UI events the service declares. `None`: it names none
+    /// (`#[psibase::service(ui_events = "..")]`).
+    fn ui_events_schema() -> Option<UiEventsSchema> {
+        let mut builder = SchemaBuilder::new();
+        let events = <Self::UiEvents as crate::ToUiEventsSchema>::to_schema(&mut builder)?;
+        Some(UiEventsSchema {
+            service: Self::SERVICE,
+            types: builder.finish(),
+            events,
+        })
     }
     fn actions_schema() -> ServiceSchema {
         let mut builder = SchemaBuilder::new();
