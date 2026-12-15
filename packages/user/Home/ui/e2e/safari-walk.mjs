@@ -339,7 +339,7 @@ const walk = async (view) => {
     const through = async (who) => {
         const did = [];
         const end = Date.now() + 120000;
-        let started, approved, created, how, named, kept, closing, invitation;
+        let started, approved, created, how, named, kept, closing, invitation, pressedAt;
         while (!(named && (await atHomeAs(page, who)))) {
             if (Date.now() > end) throw new Error(`the sign-up did not end in Home as ${who} (did: ${did.join(", ") || "nothing"})`);
             const h = hostOf(page);
@@ -348,6 +348,7 @@ const walk = async (view) => {
                 await press(page.locator("#start-providers button").first());
                 started = true;
                 did.push("chose a way to sign up");
+                pressedAt = Date.now();
             } else if (!approved && (await visible(page, "#login"))) {
                 // (The development provider's own page: who the provider says this is.)
                 await page.fill("#login", who);
@@ -369,17 +370,20 @@ const walk = async (view) => {
                 page = vault;
                 named = true;
                 did.push("named the account on the invitation; its button opened the vault's window");
+                pressedAt = Date.now();
                 closing = invite;
             } else if (named && h.startsWith("vault.") && (await visible(page, "#act:not([hidden])"))) {
                 // The vault's page asks for the press a passkey needs: the one press of the passkey itself.
                 const words = (await page.locator("#act").innerText()).trim();
                 await press(page.locator("#act"));
                 did.push(`pressed the vault's "${words}"`);
+                pressedAt = Date.now();
                 await page.waitForTimeout(500);
             } else if (!kept && (await visible(page, "#fb-keep:not([hidden]) #fb-kept"))) {
                 await press(page.locator("#fb-kept"));
                 kept = true;
                 did.push("kept the password the vault showed");
+                pressedAt = Date.now();
             } else if (named && (await visible(page, `button.si-btn:has-text("Continue as")`))) {
                 throw new Error(`after signing up, the sign-in page asks which account to continue as: the person is not signed in (did: ${did.join(", ")})`);
             } else if (named && h === `supervisor.${root}` && (await visible(page, "#view-welcome:not([hidden]) #start-name"))) {
@@ -393,7 +397,8 @@ const walk = async (view) => {
         }
         // The invitation's window says the account is made and that it can be closed: it is closed.
         await closing?.close().catch(() => {});
-        return { did, invitation };
+        // (`took`: from the person's last press to Home as them; where that press made the passkey, its making and the account's are in it.)
+        return { did, invitation, took: Date.now() - pressedAt };
     };
     /** What the invitation's page of the first sign-up said. */
     let invitation;
@@ -417,7 +422,7 @@ const walk = async (view) => {
             check(made.length === 1, `the device has ${made.length} passkeys after the sign-up`);
             check(made[0].rpId === `vault.${name}` || made[0].rpId === name, `the passkey is for ${made[0].rpId}`);
             check(device.asked.every((a) => new URL(a.top).host === `vault.${root}`), `a passkey was asked for under ${device.asked.map((a) => a.top).join(", ")}`);
-            return `${A}: ${did.join("; ")}`;
+            return `${A}: ${did.join("; ")}; in Home ${(came.took / 1000).toFixed(1)} s after their last press`;
         });
 
         await step(`the node refused nothing of the sign-in, and Home does not say this browser cannot act as them`, async () => {
@@ -693,13 +698,14 @@ const walk = async (view) => {
                     `A PERSON'S INVITE (made by ${maker})${stale ? ", IN A BROWSER THAT KEPT ANOTHER NETWORK'S RECORDS" : ""}: its page names @${maker} and "Favor from @${maker}"; a second new person takes it with a passkey, is in Home as themselves with nothing more to press and no second use of the passkey, and the welcome has all three pages, Contacts and Favor about @${maker}`,
                     async () => {
                         await page.goto(/^https?:/.test(link) ? link : `https://${link}`);
-                        const { invitation: words, did } = await through(B);
+                        const { invitation: words, did, took } = await through(B);
                         check(words, "the link did not lead to an invitation's page");
                         check(words.words.startsWith(`@${maker} has invited you to `) && words.title.includes(`@${maker}`), `the page of ${maker}'s invite says: "${words.words.slice(0, 200)}" (its title: "${words.title}")`);
                         check(words.words.includes(`Favor from @${maker}`) && !/A welcome gift from/.test(words.words), `the page of ${maker}'s invite lists: "${words.words.slice(0, 400)}"`);
                         // NOTHING MORE TO PRESS, AND THE PASSKEY ONCE: the account's name, the button that opens the vault's
-                        // window, and the vault's one button there. Home asks for no sign-in "here".
-                        check(did.filter((d) => d.startsWith("pressed the vault's")).length === 1 && did.length <= 3, `on the way from the invite to Home the person: ${did.join(", ")}`);
+                        // window, and the vault's one button there (which it does not show where the press that opened its
+                        // window still counts as the person's). Home asks for no sign-in "here".
+                        check(did.filter((d) => d.startsWith("pressed the vault's")).length <= 1 && did.length <= 3, `on the way from the invite to Home the person: ${did.join(", ")}`);
                         check(!deviceB.asked.some((a) => a.op === "get"), `the passkey was asked for again after it was made: ${deviceB.asked.map((a) => `${a.op} at ${new URL(a.top).host}`).join(", ")}`);
                         check(!(await visible(page, "[data-continue]")), `Home offers "${(await page.locator("[data-continue]").first().innerText().catch(() => "")).trim()}": this browser cannot act as ${B} there`);
                         const welcome = await welcomeOf(page);
@@ -715,7 +721,7 @@ const walk = async (view) => {
                         // whether a request of Home's waited (none does: no page of Home was passed before the account).
                         const empty = said.slice(heard).filter((line) => /^404 POST vault\/common\/transit\//.test(line));
                         check(empty.every((line) => line === "404 POST vault/common/transit/otk/home/peek") && empty.length <= 1, `the vault asked the node for what could not be there: ${empty.join(", ")}`);
-                        return `${B}: "${words.words.slice(0, 120)}"; the welcome: Profile, Contacts ("${contacts.slice(0, 40)}"), Favor ("${favor.slice(0, 40)}"); the passkey was asked for ${deviceB.asked.length === 1 ? "once" : `${deviceB.asked.length} times, each to make it`}`;
+                        return `${B}: "${words.words.slice(0, 120)}"; the welcome: Profile, Contacts ("${contacts.slice(0, 40)}"), Favor ("${favor.slice(0, 40)}"); the passkey was asked for ${deviceB.asked.length === 1 ? "once" : `${deviceB.asked.length} times, each to make it`}; in Home ${(took / 1000).toFixed(1)} s after their last press`;
                     },
                 );
             } finally {
