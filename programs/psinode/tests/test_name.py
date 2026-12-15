@@ -6,27 +6,28 @@ import psio
 
 class TestName(unittest.TestCase):
     def test_account(self):
-        self.assertEqual(name.account_to_number(""), 0)
-        self.assertEqual(name.number_to_account(0), "")
-        self.assertEqual(name.account_to_number("a"), 331048532879956736)
-        self.assertEqual(name.number_to_account(331048532879956736), "a")
-        self.assertEqual(name.account_to_number("b"), 364153386167952384)
-        self.assertEqual(name.number_to_account(364153386167952384), "b")
-        self.assertEqual(name.account_to_number("c"), 397258239455948032)
-        self.assertEqual(name.number_to_account(397258239455948032), "c")
-        self.assertEqual(name.account_to_number("abc123"), 342084831226198272)
-        self.assertEqual(name.number_to_account(342084831226198272), "abc123")
-        self.assertEqual(name.account_to_number("spiderman"), 950660654012764416)
-        self.assertEqual(name.number_to_account(950660654012764416), "spiderman")
-        self.assertEqual(name.account_to_number("a+0"), 331048532879956736)
-        self.assertEqual(name.account_to_number("a+42"), 331048532879956736 + 42)
-        self.assertEqual(name.number_to_account(331048532879956736 + 42), "a+42")
-        self.assertEqual(name.account_to_number("a+9"), 331048532879956736 + 9)
-        self.assertEqual(name.number_to_account(331048532879956736 + 9), "a+9")
-        self.assertEqual(name.account_to_number("a+90"), 331048532879956736 + 90)
-        self.assertEqual(name.number_to_account(331048532879956736 + 90), "a+90")
-        self.assertEqual(name.account_to_number("spiderman+255"), 950660654012764416 + 255)
-        self.assertEqual(name.number_to_account(950660654012764416 + 255), "spiderman+255")
+        for base, expected in [
+            ("", 0),
+            ("a", 0x0300000000000000),
+            ("b", 0x59c0000000000000),
+            ("c", 0x4a40000000000000),
+            ("abc123", 0x0c13948400000000),
+            ("alice", 0x09178f0000000000),
+            ("spiderman", 0x2c998346a4000000),
+            ("abcdefghijk", 0xa1be8b7143eea400),
+            ("0123456789abcdefghijklmn", 0xd9a27b319e8f2c00),
+        ]:
+            text = base if expected < (1 << 63) else f"#{expected:016x}"
+            for sub in (range(256) if base else [0]):
+                suffix = f"+{sub}" if sub else ""
+                self.assertEqual(name.account_to_number(base + suffix), expected + sub)
+                self.assertEqual(name.account_to_number(text + suffix), expected + sub)
+                self.assertEqual(name.number_to_account(expected + sub), text + suffix)
+        for invalid in ("a+0", "a+256", "a+01", "a+-1", "a--b", "-a", "a-", "a" * 25,
+                        "#0000000000000000", "#8000000000000001"):
+            with self.assertRaises(name.InvalidName):
+                name.account_to_number(invalid)
+
     def test_method(self):
         self.assertEqual(psio.method_to_number(""), 0)
         self.assertEqual(psio.number_to_method(0), "")

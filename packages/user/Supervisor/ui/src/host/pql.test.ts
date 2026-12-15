@@ -44,6 +44,7 @@ const service = (publishes: keyof typeof schemas | undefined | "unasked" | "a pa
         post: async (app, contentType, body, _tellRefused, atLeast): Promise<Stamped> => {
             if (contentType === GRAPHQL) {
                 sent.push(`POST ${app}/graphql ${text(body)}`);
+                if (app === "accounts") return { body: bytes('{"data":{"accountNames":["abcdefghijklmnopqrstuvwx"]}}'), block: 44 };
                 if (!state.textDoor) throw new Error("refused: the node refused the query (404): The resource '/graphql' was not found");
                 return { body: bytes('{"data":{"old":1}}'), block: 9, id: ID };
             }
@@ -82,6 +83,56 @@ describe("GraphQL text for a service that publishes a pql schema", () => {
         // One of the chain's own types as an argument and in the answer: an account by its name.
         expect((await ask(pql, '{ owner(account: "alice") }')).json).toBe('{"data":{"owner":"alice"}}');
         expect(sent).toEqual(["GET forum/pql-schema", `POST forum/pql ${first} at 60`, 'POST forum/pql { owner(account: "alice") }']);
+    });
+    it("resolves tagged AccountNumber results in Accounts with the answer's block before returning JSON", async () => {
+        const owner = fixture.cases.find((c) => c.text.includes("owner(account:"))!;
+        const name = "abcdefghijklmnopqrstuvwx";
+        const wire = (id: bigint) => {
+            const data = new Uint8Array(8);
+            new DataView(data.buffer).setBigUint64(0, id, true);
+            return toHex(data);
+        };
+        const sub = accountNumber(name) + 255n;
+        const replace = (hex: string) => hex.replace(wire(accountNumber("alice")), wire(sub));
+        const calls: string[] = [];
+        const pql = createPql({
+            schema: async () => schemas.root,
+            post: async (app, contentType, body, _, block) => {
+                if (app === "accounts") {
+                    expect(contentType).toBe(GRAPHQL);
+                    expect(block).toBe(61);
+                    calls.push(text(body));
+                    return { body: bytes(JSON.stringify({ data: { accountNames: [name] } })), block: 62 };
+                }
+                expect(toHex(body)).toBe(replace(owner.request));
+                return { body: fromHex(replace(owner.answer)), block: 61 };
+            },
+        });
+        const read = () => ask(pql, owner.text.replace("alice", name + "+255"));
+        expect((await read()).json).toBe(JSON.stringify({ data: { owner: name + "+255" } }));
+        await read();
+        expect(calls).toEqual(['{ accountNames(accountNames:["#866c01c5bde3a700"]) }']);
+        pql.resetNames();
+        await read();
+        expect(calls).toHaveLength(2);
+    });
+    it("restores account fields a plugin formatted again without touching memos, nested JSON in text or numbers", async () => {
+        const { pql, sent } = service("root");
+        const id = "#866c01c5bde3a700";
+        const name = "abcdefghijklmnopqrstuvwx";
+        const memo = JSON.stringify({ issuer: id });
+        const answer = (issuer: string) => JSON.stringify({ memo, name: id, rows: [{ issuer, trustee: issuer + "+7", memo: id }] })
+            .replace('"rows":', '"big":18446744073709551615,"rows":');
+        expect(pql.displayAccounts("other", answer(id))).toBe(answer(id));
+        expect(sent).toEqual([]);
+        const first = pql.displayAccounts("tokens", answer(id));
+        const next = pql.displayAccounts("tokens", "{}");
+        expect(next).toBeInstanceOf(Promise);
+        expect(pql.displayAccounts("other", "{}")).toBe("{}");
+        expect(await first).toBe(answer(name));
+        expect(await next).toBe("{}");
+        expect(pql.displayAccounts("exchange", answer(id))).toBe(answer(name).replace(name + "+7", id + "+7"));
+        expect(sent).toHaveLength(1);
     });
     it("a signed-in query is the same text; who asks is the session's, which goes with the request", async () => {
         const { pql } = service("root", "root", "alice");
@@ -333,6 +384,21 @@ describe("a plugin's subscription in GraphQL text (host.ts)", () => {
         h.arrives({ type: "events", sub: 1, block: 45, bodies: [new Uint8Array([1, 2])] });
         expect(JSON.parse(h.replies[1].json)).toEqual({ block: 45, answer: null, events: ["0102"] });
     });
+    it("keeps events behind an answer waiting for a tagged account name", async () => {
+        const owner = fixture.cases.find((c) => c.text.includes("owner(account:"))!;
+        const h = made("root");
+        await h.subscribe(owner.text);
+        const answer = fromHex(owner.answer);
+        new DataView(answer.buffer).setBigUint64(answer.length - 8, accountNumber("abcdefghijklmnopqrstuvwx"), true);
+        h.arrives({ type: "result", sub: 1, block: 44, status: 200, body: answer });
+        h.arrives({ type: "events", sub: 1, block: 45, bodies: [new Uint8Array([1, 2])] });
+        expect(h.replies).toHaveLength(0);
+        await vi.waitFor(() => expect(h.replies).toHaveLength(2));
+        expect(h.replies.map((r) => JSON.parse(r.json))).toEqual([
+            { block: 44, answer: toHex(bytes('{"data":{"owner":"abcdefghijklmnopqrstuvwx"}}')), events: [] },
+            { block: 45, answer: null, events: ["0102"] },
+        ]);
+    });
     it("for a text service: the text, to `/graphql`, as it always was", async () => {
         const h = made(undefined);
         expect(await h.subscribe(query)).toEqual([{ sub: 1, service: 1n, target: "/graphql", body: query }]);
@@ -424,6 +490,8 @@ describe("an app whose subscriptions or reads keep failing (host.ts)", () => {
                     throw new Error("refused: it cannot be made ready");
                 },
                 forget: () => undefined,
+                resetNames: () => undefined,
+                displayAccounts: (_app, json) => json,
             },
         });
         // The first is tried at once, and fails.

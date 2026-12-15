@@ -648,7 +648,7 @@ async fn receive_with(
         Some(token) => shown(token, units).await?,
         None => (first_name(&body), first_arrival(&body, units)),
     };
-    if said.receiver != user.to_string() {
+    if AccountNumber::from_exact(&said.receiver).ok() != Some(user) {
         return Ok(Received {
             text: format!(
                 "Received: {amount} {name} is waiting for {}, who takes it into their balance.",

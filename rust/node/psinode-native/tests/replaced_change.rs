@@ -352,6 +352,13 @@ impl Producing {
     }
 }
 
+fn both_verify_services() -> [AccountNumber; 2] {
+    // Consensus lists services by numeric account, independent of spelling.
+    let mut expected = [account("verify-x"), account("verify-y")];
+    expected.sort_unstable();
+    expected
+}
+
 fn services(header: &BlockHeader) -> Vec<AccountNumber> {
     header
         .newConsensus
@@ -485,10 +492,7 @@ fn a_block_asked_for_producers_and_a_verify_service_announces_the_producers() {
     let (header6, state6) = node.finish(bc);
     let state6 = state6.expect("block 6 is produced");
     assert_eq!(names(&header6), 3);
-    assert_eq!(
-        services(&header6),
-        [account("verify-x"), account("verify-y")]
-    );
+    assert_eq!(services(&header6), both_verify_services());
     let mut code = code_hashes(&header6).expect("the code of both");
     code.sort();
     let mut both = vec![psibase::sha256(&x), psibase::sha256(&y)];
@@ -538,10 +542,7 @@ fn a_verify_service_installed_while_a_change_is_pending_is_announced_after_it() 
     assert!(bc.services_change_due.get());
     let (header5, state5) = node.finish(bc);
     assert!(state5.is_some(), "the producer refused its own block 5");
-    assert_eq!(
-        services(&header5),
-        [account("verify-x"), account("verify-y")]
-    );
+    assert_eq!(services(&header5), both_verify_services());
     assert_eq!(code_hashes(&header5), Some(vec![psibase::sha256(&y)]));
     assert_eq!(node.chain.get_head_state().block_num(), 5);
     assert_eq!(node.stored_head(), 5);
@@ -569,10 +570,7 @@ fn two_verify_services_with_the_first_change_ended_in_between() {
     assert!(!bc.services_change_due.get());
     node.put(&bc, &Producing::verify_service("verify-y", &y));
     let (header5, state5) = node.finish(bc);
-    assert_eq!(
-        services(&header5),
-        [account("verify-x"), account("verify-y")]
-    );
+    assert_eq!(services(&header5), both_verify_services());
     assert_eq!(code_hashes(&header5), Some(vec![psibase::sha256(&y)]));
     assert!(state5.is_some(), "the producer refused block 5");
     assert_eq!(node.chain.get_head_state().block_num(), 5);

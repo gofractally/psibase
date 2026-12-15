@@ -54,6 +54,7 @@
 //   terminal and talks somebody into typing HIS code and sending him the
 //   text), so it is offered only after the delivery was tried, and behind
 //   a warning that says what the text gives away.
+import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { accountNumber, bytesToHex, ownerSecret, publicKeyHex, vaultSecretOf } from "../passkey/account-keys";
 import { looksLikeWif, wifDecode, wifEncode } from "../passkey/common-lib";
 import { accountOfUserId } from "../passkey/labels";
@@ -74,9 +75,9 @@ import { secretForTerminal } from "./terminal-secret";
  */
 const LIFETIME_S = 300;
 
-// An account's name as the chain has it: at most ten characters (the
+// An account's name as the chain has it: at most 24 characters (the
 // vault's own name-to-number function refuses a longer one).
-const ACCOUNT_NAME = /^[a-z][a-z0-9-]{0,9}$/;
+const ACCOUNT_NAME = accountNamePattern;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 

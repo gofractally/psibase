@@ -1,192 +1,175 @@
-#[derive(Default, Clone, Copy)]
-struct NameCount {
-    with_sep: u64,
-    without_sep: u64,
+//! Static first-order arithmetic coder for the 55-bit AccountNumber payload.
+//! Encoding is integer-only, including during constant evaluation. A row
+//! contains 38 four-bit frequency exponents followed by a little-endian total.
+
+const SYMBOLS: &[u8; 38] = b"\0eaorintsldhmcuygbpkw-f12v0j3z9x47856q";
+const MODEL: &[u8; 798] = include_bytes!("account-model.bin");
+const ROW_SIZE: usize = 21;
+const QUARTER: u64 = 1 << 30;
+const HALF: u64 = 2 * QUARTER;
+const MASK: u64 = 2 * HALF - 1;
+pub(crate) const BITS: u32 = 55;
+
+const fn frequency(row: usize, symbol: usize) -> u64 {
+    let byte = MODEL[row + symbol / 2];
+    1 << ((byte >> ((symbol & 1) * 4)) & 15)
 }
 
-pub struct NameEncoder<const N: usize> {
-    num_regular_chars: u64,
-    tail_counts: [NameCount; N],
+const fn total(row: usize) -> u64 {
+    MODEL[row + 19] as u64 | (MODEL[row + 20] as u64) << 8
 }
 
-impl<const N: usize> NameEncoder<N> {
-    pub const fn new(num_regular_chars: u64) -> Self {
-        let mut tail_counts = [NameCount {
-            with_sep: 0,
-            without_sep: 0,
-        }; N];
-        tail_counts[0].with_sep = 1;
-        tail_counts[0].without_sep = 0;
+// Read the packed row directly. The first frequency in each byte is
+// stored in its low nibble.
+const fn cumulative(row: usize, symbol: usize) -> u64 {
+    let mut sum = 0;
+    let mut j = 0;
+    while j < symbol / 2 {
+        let pair = MODEL[row + j];
+        sum += (1 << (pair & 15)) + (1 << (pair >> 4));
+        j += 1;
+    }
+    if symbol & 1 != 0 {
+        sum += frequency(row, symbol - 1);
+    }
+    sum
+}
 
-        let mut i = 1;
-        loop {
-            if i == N {
-                break;
-            }
-            tail_counts[i].without_sep = num_regular_chars * tail_counts[i - 1].with_sep;
-            tail_counts[i].with_sep =
-                tail_counts[i - 1].without_sep + tail_counts[i].without_sep + 1;
-            i = i + 1;
-        }
-        NameEncoder {
-            num_regular_chars,
-            tail_counts,
+const fn lookup() -> [u8; 78] {
+    let mut table = [0; 78]; // '-' through 'z'
+    let mut i = 1;
+    while i < SYMBOLS.len() {
+        table[(SYMBOLS[i] - b'-') as usize] = i as u8;
+        i += 1;
+    }
+    table
+}
+const LOOKUP: [u8; 78] = lookup();
+
+// Inclusive 32-bit interval. A normalized interval has width > 2^30,
+// so all positive frequencies have a non-empty subinterval. The largest
+// intermediate (2^32 * row total) fits in 64 bits.
+#[derive(Copy, Clone)]
+struct Interval {
+    low: u64,
+    high: u64,
+}
+impl Interval {
+    const FULL: Self = Self { low: 0, high: MASK };
+
+    const fn narrow(self, row: usize, symbol: usize, start: u64) -> Self {
+        let width = self.high - self.low + 1;
+        Self {
+            low: self.low + width * start / total(row),
+            high: self.low + width * (start + frequency(row, symbol)) / total(row) - 1,
         }
     }
 
-    pub const fn max(&self) -> u64 {
-        self.num_regular_chars * self.tail_counts[N - 1].with_sep
+    const fn common_bit(self) -> bool {
+        (self.low ^ self.high) & HALF == 0
     }
 
-    pub fn encode<I: IntoIterator<Item = u64>>(&self, s: I, sep_idx: u64) -> u64 {
-        let mut result: u64 = 0;
-        let mut maxlen = N;
-        let mut allows_sep = false;
-        let mut allows_end = true;
-        for idx in s {
-            if maxlen == 0 || idx >= self.num_regular_chars + 1 || idx == sep_idx && !allows_sep {
-                return u64::MAX;
+    const fn middle_half(self) -> bool {
+        self.low >= QUARTER && self.high < 3 * QUARTER
+    }
+
+    const fn shift(self, offset: u64) -> Self {
+        Self {
+            low: ((self.low - offset) << 1) & MASK,
+            high: (((self.high - offset) << 1) | 1) & MASK,
+        }
+    }
+}
+
+const fn emit(code: u64, one: bool, pending: u32) -> u64 {
+    // Deferred bits are the complement of the next emitted bit.
+    let first = 1u64 << pending;
+    (code << (pending + 1)) | if one { first } else { first - 1 }
+}
+
+/// The input is a validated base spelling in the first len bytes of text.
+/// Symbol zero is the initial context and the end-of-name marker.
+pub(crate) const fn encode(text: &[u8], len: usize) -> Option<u64> {
+    let mut interval = Interval::FULL;
+    let mut row = 0;
+    let mut code = 0;
+    let mut pending = 0;
+    let mut used = 0;
+    let mut pos = 0;
+    while pos <= len {
+        let symbol = if pos == len {
+            0
+        } else {
+            LOOKUP[(text[pos] - b'-') as usize] as usize
+        };
+        interval = interval.narrow(row, symbol, cumulative(row, symbol));
+        row = symbol * ROW_SIZE;
+        while interval.common_bit() || interval.middle_half() {
+            // Every shift commits one bit, even if it cannot be emitted yet.
+            // Two more are always needed for termination.
+            if used == BITS - 2 {
+                return None;
             }
-            // Count the prefix
-            if allows_end {
-                result += 1
-            }
-            // Count names with lower chars in this position
-            if idx <= sep_idx {
-                result += idx * self.tail_counts[maxlen - 1].with_sep
+            used += 1;
+            if interval.common_bit() {
+                code = emit(code, interval.low >= HALF, pending);
+                pending = 0;
+                interval = interval.shift(0);
             } else {
-                result += (idx - 1) * self.tail_counts[maxlen - 1].with_sep;
-                if allows_sep {
-                    result += self.tail_counts[maxlen - 1].without_sep
-                }
+                pending += 1;
+                interval = interval.shift(QUARTER);
             }
-            allows_sep = idx != sep_idx;
-            allows_end = allows_sep;
-            maxlen -= 1;
         }
-        if allows_end {
-            result
-        } else {
-            u64::MAX
-        }
+        pos += 1;
     }
-
-    pub fn decode<'a>(&'a self, value: u64, sep_idx: u64) -> DecodeIterator<'a, N> {
-        if value > self.max() || value == 0 {
-            DecodeIterator {
-                parent: self,
-                maxlen: N,
-                allows_sep: true,
-                value: 0,
-                sep_idx,
-            }
-        } else {
-            DecodeIterator {
-                parent: self,
-                maxlen: N,
-                allows_sep: false,
-                value: value - 1,
-                sep_idx,
-            }
-        }
-    }
+    code = emit(code, interval.low >= QUARTER, pending + 1);
+    Some(code << (BITS - used - 2))
 }
 
-pub struct DecodeIterator<'a, const N: usize> {
-    parent: &'a NameEncoder<N>,
-    maxlen: usize,
-    allows_sep: bool,
-    value: u64,
-    sep_idx: u64,
-}
-
-impl<'a, const N: usize> Iterator for DecodeIterator<'a, N> {
-    type Item = u64;
-    fn next(&mut self) -> Option<u64> {
-        if self.value == 0 && self.allows_sep {
-            None
-        } else {
-            if self.allows_sep {
-                self.value -= 1
+/// Only the canonical encoding of a valid spelling has a text form.
+/// Keep the output and input bounded even for arbitrary wire values.
+pub(crate) fn decode(payload: u64) -> Option<String> {
+    let mut bits = payload << (64 - BITS);
+    let mut value = bits >> 32;
+    bits <<= 32;
+    let mut interval = Interval::FULL;
+    let mut row = 0;
+    let mut bytes = [0; crate::account_number::MAX_ACCOUNT_NAME_LENGTH as usize];
+    for pos in 0..=bytes.len() {
+        let width = interval.high - interval.low + 1;
+        let scaled = ((value - interval.low + 1) * total(row) - 1) / width;
+        let mut symbol = 0;
+        let mut start = 0;
+        while start + frequency(row, symbol) <= scaled {
+            start += frequency(row, symbol);
+            symbol += 1;
+        }
+        if symbol == 0 {
+            let name = std::str::from_utf8(&bytes[..pos]).ok()?;
+            if crate::account_number::is_account_name(name) && encode(&bytes, pos) == Some(payload)
+            {
+                return Some(name.to_owned());
             }
-            let tail = self.parent.tail_counts[self.maxlen - 1].with_sep;
-            let mut idx: u64 = 0;
-            if self.allows_sep {
-                let tail_sep = self.parent.tail_counts[self.maxlen - 1].without_sep;
-                if self.value >= tail * self.sep_idx + tail_sep {
-                    self.value -= tail_sep;
-                    idx += 1;
-                }
-            } else if self.value >= tail * self.sep_idx {
-                idx += 1
-            }
-            idx += self.value / tail;
-            self.value %= tail;
-            self.allows_sep = idx != self.sep_idx;
-            self.maxlen -= 1;
-            Some(idx)
+            return None;
+        }
+        *bytes.get_mut(pos)? = SYMBOLS[symbol];
+        interval = interval.narrow(row, symbol, start);
+        row = symbol * ROW_SIZE;
+        while interval.common_bit() || interval.middle_half() {
+            let offset = if interval.common_bit() { 0 } else { QUARTER };
+            interval = interval.shift(offset);
+            value = (((value - offset) << 1) | (bits >> 63)) & MASK;
+            bits <<= 1;
         }
     }
+    None
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    const CHARS: &'static str = "-abcdef";
-    const MAXLEN: usize = 5;
-    fn is_valid(s: &str, chars: &str, maxlen: usize) -> bool {
-        if s.is_empty() {
-            return true;
-        }
-        if s.len() > maxlen {
-            return false;
-        }
-        if s.contains(|c| !chars.contains(c)) {
-            return false;
-        }
-        if s.starts_with("-") || s.ends_with("-") {
-            return false;
-        }
-        if s.contains("--") {
-            return false;
-        }
-        true
-    }
-    fn generate(buf: &mut String, out: &mut Vec<String>, n: usize) {
-        if n == 0 {
-            if is_valid(buf, CHARS, MAXLEN) {
-                out.push(buf.clone())
-            }
-        } else {
-            for ch in CHARS.chars() {
-                buf.push(ch);
-                generate(buf, out, n - 1);
-                buf.pop();
-            }
-        }
-    }
-    #[test]
-    fn test_name() {
-        const N: usize = 5;
-        let e = NameEncoder::<N>::new(6);
-        let mut expected = Vec::new();
-        let mut buf = String::new();
-        for i in 0..=N {
-            generate(&mut buf, &mut expected, i);
-        }
-        expected.sort();
-        assert_eq!(e.max(), (expected.len() - 1) as u64);
-        for (i, s) in expected.iter().enumerate() {
-            assert_eq!(
-                e.encode(s.chars().map(|ch| CHARS.find(ch).unwrap() as u64), 0),
-                i as u64
-            );
-            assert_eq!(
-                &e.decode(i as u64, 0)
-                    .map(|idx| &CHARS[idx as usize..(idx + 1) as usize])
-                    .collect::<String>(),
-                s
-            );
-        }
+#[test]
+fn model_totals_are_exact() {
+    for row in (0..MODEL.len()).step_by(ROW_SIZE) {
+        assert_eq!(total(row), cumulative(row, SYMBOLS.len()));
+        assert!(total(row) <= 32768);
     }
 }

@@ -33,10 +33,12 @@ The starting mass factors are 0.30 for previous weights, 0.17 for RPC, 0.15 for 
 
 ## Reproduce and retune
 
+The pinned model uses a frozen snapshot of 579 core spellings. The `codex/account-names` branch added the `newNamed` action and the `accountNames` query. All four codecs recover the lowercase spelling of all 581 names without hashing. Reproduce the model with the checked-in snapshot. Run `corpus.py` only when preparing a retune, since it overwrites that snapshot.
+
 ```sh
 python3 tools/methods/train.py --check
 python3 external/psio/tools/method_model.py --check
-python3 external/psio/tools/check-methods.py tools/methods/data/core.txt
+printf 'newNamed\naccountNames\n' | python3 external/psio/tools/check-methods.py tools/methods/data/core.txt /dev/stdin
 python3 tools/methods/train.py --words 0 64 128 192 256 320 340 384 512 768 1024
 python3 tools/methods/report.py
 ```

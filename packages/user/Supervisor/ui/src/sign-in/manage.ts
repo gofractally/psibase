@@ -428,7 +428,7 @@ export const runManageStep = async (ctx: PageContext) => {
             const form = el("form", { class: "si-inline" });
             const input = el("input", { class: "si-input" });
             input.placeholder = "new partner's account";
-            input.maxLength = 10;
+            input.maxLength = 24;
             input.autocapitalize = "none";
             input.spellcheck = false;
             const submit = el("button", {

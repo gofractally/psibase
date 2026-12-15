@@ -1,3 +1,4 @@
+import { accountNamePattern, appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 // A GRANT: what the vault's own page places in one app's partition so that
 // the vault's frame there can work (gofractally/psibase#2334, "keys in each
 // app's partition", section 1). It is for one account in one app, and holds
@@ -12,7 +13,7 @@
 //   version 1
 //     u8        1
 //     [32]      chain id
-//     name      account            (u8 length, then that many bytes; 1 to 18)
+//     name      account            (u8 length, then that many bytes; 1 to 24)
 //     name      app
 //     u32le     epoch              (the account's, when the grant was made)
 //     u64le     time               (seconds since 1970, when it was made)
@@ -55,7 +56,7 @@ export interface Grant {
     erasable: Record<string, Uint8Array>;
 }
 
-const NAME = /^[a-z][a-z0-9-]{0,17}$/;
+const namePattern = (what: string) => what === "app" ? appNamePattern : accountNamePattern;
 const utf8 = new TextEncoder();
 const text = new TextDecoder("utf-8", { fatal: true });
 
@@ -69,7 +70,7 @@ export const encodeGrant = (g: Grant): Uint8Array => {
     const u8 = (v: number) => parts.push(Uint8Array.of(v));
     const u16 = (v: number) => parts.push(Uint8Array.of(v & 0xff, v >>> 8));
     const name = (n: string, what: string) => {
-        if (!NAME.test(n)) throw new Error(`a grant's ${what} is an account name`);
+        if (!namePattern(what).test(n)) throw new Error(`a grant's ${what} is an account name`);
         const b = utf8.encode(n);
         u8(b.length);
         parts.push(b);
@@ -138,7 +139,7 @@ export const decodeGrant = (bytes: Uint8Array): Grant => {
     };
     const name = (what: string) => {
         const n = text.decode(take(u8()));
-        if (!NAME.test(n)) throw new Error(`a grant's ${what} is not an account name`);
+        if (!namePattern(what).test(n)) throw new Error(`a grant's ${what} is not an account name`);
         return n;
     };
     const name8 = () => {

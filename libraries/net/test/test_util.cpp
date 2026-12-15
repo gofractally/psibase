@@ -14,6 +14,7 @@
 #include <services/system/VerifyR1.hpp>
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -68,12 +69,45 @@ void pushTransaction(BlockContext* ctx, Transaction trx)
    ctx->pushTransaction(std::move(strx), trace, std::nullopt);
 }
 
+namespace
+{
+   thread_local unsigned scriptedDepth = 0;
+}
+
+ScriptedProducers::ScriptedProducers()
+{
+   ++scriptedDepth;
+}
+ScriptedProducers::~ScriptedProducers()
+{
+   --scriptedDepth;
+}
+
+AccountNumber scriptProducer(std::string_view name)
+{
+   if (scriptedDepth && name.size() == 1 && name.front() >= 'a' && name.front() <= 'g')
+   {
+      // Assign roles once. Keep the order in which each script sends
+      // votes, including deliberate repetitions and inversions.
+      static const auto roles = []
+      {
+         std::array<AccountNumber, 7> ids;
+         for (std::size_t i = 0; i < ids.size(); ++i)
+            ids[i] = AccountNumber{std::string_view{"abcdefg"}.substr(i, 1)};
+         std::sort(ids.begin(), ids.end());
+         return ids;
+      }();
+      return roles[name.front() - 'a'];
+   }
+   return AccountNumber{name};
+}
+
 std::vector<psibase::AccountNumber> makeAccounts(
     const std::vector<std::string_view>& producer_names)
 {
    std::vector<psibase::AccountNumber> result;
    for (auto prod : producer_names)
-      result.push_back(psibase::AccountNumber{prod});
+      result.push_back(scriptProducer(prod));
    return result;
 }
 
@@ -199,7 +233,7 @@ TestBlock makeBlock(const BlockInfo&                   info,
    newBlock.block.header.previous  = info.blockId;
    newBlock.block.header.blockNum  = info.header.blockNum + 1;
    newBlock.block.header.time      = info.header.time + Seconds(1);
-   newBlock.block.header.producer  = AccountNumber{producer};
+   newBlock.block.header.producer  = scriptProducer(producer);
    newBlock.block.header.term      = view;
    newBlock.block.header.commitNum = commitNum;
    if (newState.next && newState.next->blockNum <= info.header.commitNum)
@@ -307,7 +341,7 @@ std::vector<ProducerConfirm> makeProducerConfirms(const std::vector<std::string_
    std::vector<ProducerConfirm> result;
    for (auto name : names)
    {
-      result.push_back(ProducerConfirm{AccountNumber{name}});
+      result.push_back(ProducerConfirm{scriptProducer(name)});
    }
    return result;
 }
@@ -329,18 +363,18 @@ auto sign(T&& message)
 SignedMessage<PrepareMessage> makePrepare(const BlockMessage& block, std::string_view producer)
 {
    BlockInfo info{block.block->block().header().unpack()};
-   return sign(PrepareMessage{info.blockId, AccountNumber{producer}});
+   return sign(PrepareMessage{info.blockId, scriptProducer(producer)});
 }
 
 SignedMessage<CommitMessage> makeCommit(const BlockMessage& block, std::string_view producer)
 {
    BlockInfo info{block.block->block().header().unpack()};
-   return sign(CommitMessage{info.blockId, AccountNumber{producer}});
+   return sign(CommitMessage{info.blockId, scriptProducer(producer)});
 }
 
 ViewChangeMessage makeViewChange(std::string_view producer, TermNum view)
 {
-   return ViewChangeMessage{view, AccountNumber{producer}};
+   return ViewChangeMessage{view, scriptProducer(producer)};
 }
 
 ViewChangeMessage makeViewChange(std::string_view                        producer,
@@ -349,10 +383,10 @@ ViewChangeMessage makeViewChange(std::string_view                        produce
                                  std::initializer_list<std::string_view> preparers)
 {
    ViewChangeMessage result{
-       view, AccountNumber{producer}, {}, prepared.blockId, prepared.header.term};
+       view, scriptProducer(producer), {}, prepared.blockId, prepared.header.term};
    for (auto p : preparers)
    {
-      result.prepares.push_back({AccountNumber{p}, {}});
+      result.prepares.push_back({scriptProducer(p), {}});
    }
    return result;
 }

@@ -955,7 +955,7 @@ const instanceSaid = (state: PeerState, instance: unknown) => {
     state.instance = instance;
     for (const waits of state.instanceWaits?.splice(0) ?? []) waits(instance);
 };
-const ACCOUNT_NAME = /^[a-z][a-z0-9-]{0,9}$/;
+const ACCOUNT_NAME = /^(?=.{1,24}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 /** What the dock said to this page about the introducer (already known to be the dock's word). */
 export const peerHeard = (state: PeerState, said: { type?: unknown; id?: unknown; ok?: unknown; value?: unknown; code?: unknown; message?: unknown; from?: unknown; data?: unknown; instance?: unknown }) => {

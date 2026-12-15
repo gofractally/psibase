@@ -11,9 +11,10 @@
 // is in the middle of. An account never sees another's.
 
 /** An account's name, and so a label of a host name: nothing else is made into an address. */
+import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { type Approved, cleanApproved } from "./hosts-core";
 
-const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
+const ACCOUNT = appNamePattern;
 export const isApp = (name: unknown): name is string => typeof name === "string" && ACCOUNT.test(name) && !name.endsWith("-");
 
 /** The most a route may be: what a frame reports is its own words. */

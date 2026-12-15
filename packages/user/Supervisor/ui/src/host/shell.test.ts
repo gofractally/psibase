@@ -26,7 +26,7 @@ describe("which app a channel is the view of", () => {
             for (const named of ["tokens", origin, "cli"]) expect(viewOf(origin, named), `${origin} names ${named}`).toBeUndefined();
     });
     it("REFUSED: a name that cannot be an app's, from the terminal page too", () => {
-        for (const named of ["tokens/view", "", "Tokens", "x-admin", "a--b", "abcdefghijk", 7, null, {}, ["tokens"]]) expect(viewOf("cli", named)).toBeUndefined();
+        for (const named of ["tokens/view", "", "Tokens", "x-admin", "a--b", "a".repeat(25), 7, null, {}, ["tokens"]]) expect(viewOf("cli", named)).toBeUndefined();
     });
     it("only the one name is the mark", () => {
         expect(isShell("cli")).toBe(true);

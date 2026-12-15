@@ -7,7 +7,7 @@ use crate::services::{
 use crate::site_files::{remove_site_action, SitePlan};
 use crate::{
     action_data_from_json, action_handlers_recording, nested_calls, new_account_owned_action,
-    preapprove_action, reg_server, set_code_action, solve_dependencies, version_match,
+    preapprove_action, reg_server, set_code_action, solve_dependencies, version_match, AccountName,
     AccountNumber, Action, AnyPublicKey, Checksum256, CodeRow, GenesisService, MethodNumber,
     NullSchemaFetcher, PackageDisposition, PackageOp, PackagePreference, SchemaFetcher,
     ServiceSchema, ServiceWrapper, Version,
@@ -326,6 +326,9 @@ impl ServiceInfo {
 pub struct PackagedService<R: Read + Seek> {
     archive: zip::read::ZipArchive<R>,
     meta: Meta,
+    /// The on-chain package schema uses numbers. Keep the original spelling
+    /// of each hashed account until the registration actions are packed.
+    names: HashMap<AccountNumber, AccountName>,
     services: Vec<(AccountNumber, usize, ServiceInfo)>,
     data: Vec<(AccountNumber, usize)>,
     /// The files of `site/<account>/`: an account's site, kept in Files.
@@ -600,6 +603,28 @@ impl<R: Read + Seek> PackagedService<R> {
         let meta_contents =
             std::io::read_to_string(archive.by_index(meta_index.ok_or(Error::MissingMeta)?)?)?;
         let meta: Meta = psio::from_ijson(&meta_contents)?;
+        let mut names = HashMap::new();
+        if meta.accounts.iter().any(AccountNumber::is_hashed) {
+            #[derive(Deserialize)]
+            struct Spellings {
+                accounts: Vec<String>,
+            }
+            let spellings: Spellings = serde_json::from_str(&meta_contents)?;
+            if spellings.accounts.len() != meta.accounts.len() {
+                return Err(anyhow!("inconsistent accounts in meta.json"));
+            }
+            for (&id, text) in meta.accounts.iter().zip(&spellings.accounts) {
+                if id.is_hashed() {
+                    let name = text.parse::<AccountName>().with_context(|| {
+                        format!("meta.json requires the full account name for {id}")
+                    })?;
+                    if name.number() != id || names.insert(id, name).is_some_and(|old| old != name)
+                    {
+                        return Err(anyhow!("conflicting account names for {id} in meta.json"));
+                    }
+                }
+            }
+        }
         let mut services = vec![];
         for (account, file) in service_files {
             if !meta.accounts.contains(&account) {
@@ -637,6 +662,7 @@ impl<R: Read + Seek> PackagedService<R> {
         Ok(PackagedService {
             archive: archive,
             meta: meta,
+            names,
             services: services,
             data: data,
             site,
@@ -868,6 +894,10 @@ impl<R: Read + Seek> PackagedService<R> {
     pub fn get_accounts(&self) -> &[AccountNumber] {
         &self.meta.accounts
     }
+
+    pub fn account_name(&self, id: AccountNumber) -> AccountName {
+        self.names.get(&id).copied().unwrap_or_else(|| id.into())
+    }
     pub fn get_services(&self) -> &[AccountNumber] {
         &self.meta.services
     }
@@ -998,7 +1028,11 @@ impl<R: Read + Seek> PackagedService<R> {
         if let Some(preapprove) = preapprove_action(sender, account) {
             actions.push(preapprove)
         }
-        actions.push(new_account_owned_action(sender, account, sender));
+        actions.push(new_account_owned_action(
+            sender,
+            self.account_name(account),
+            sender,
+        ));
         Ok(())
     }
 

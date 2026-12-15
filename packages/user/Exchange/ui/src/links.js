@@ -78,7 +78,7 @@ export function walletAccount(token, tag = '', location = globalThis.location) {
 // the page knows it of the names it writes itself (this app, the wallet)
 // and never guesses it of a name it was given. It is NEVER applied to text a
 // user or another app wrote: a memo is not searched for @words.
-const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
+const ACCOUNT = /^(?=.{1,24}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const escapeHtml = text => String(text).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 /** The site of an app: `https://<account>.<root>`; null for what is not an account name. */
 export function appSite(name, location = globalThis.location) {

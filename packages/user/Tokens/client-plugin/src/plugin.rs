@@ -910,6 +910,17 @@ fn chain_address(place: &Place) -> Result<Address> {
     })
 }
 
+/// Preserve validated names in approval records. A hash literal is not a
+/// spelling a user can approve, and the host keys permissions by spelling.
+fn place_name(name: &str) -> Result<String> {
+    let name = name.trim();
+    logic::account(name)?;
+    if name.starts_with('#') {
+        return Err(Error::new("Use the account's full name."));
+    }
+    Ok(name.to_owned())
+}
+
 /// An address an app gave, as the chain writes it: both accounts are
 /// account names, the tag nothing or 32 hex digits.
 fn place_of(address: &api::Address) -> Result<Place> {
@@ -917,8 +928,8 @@ fn place_of(address: &api::Address) -> Result<Place> {
         .map(logic::tag_text)
         .ok_or_else(|| Error::new("an address's tag is nothing or 32 hex digits"))?;
     Ok(Place {
-        trustee: logic::account(&address.trustee)?.to_string(),
-        beneficiary: logic::account(&address.beneficiary)?.to_string(),
+        trustee: place_name(&address.trustee)?,
+        beneficiary: place_name(&address.beneficiary)?,
         kind: address.kind,
         tag,
     })
@@ -1042,7 +1053,7 @@ async fn give_payment_permission(
     days: u32,
 ) -> Result<()> {
     use crate::errors::ErrorType;
-    let app = logic::account(app)?.to_string();
+    let app = place_name(app)?;
     if app == host::service() {
         return Err(ErrorType::StandingForSelf.into());
     }
@@ -1180,7 +1191,7 @@ async fn give_permission(app: &str, token: u32, each: &str, total: &str, days: u
     use crate::errors::ErrorType;
     // The name as the chain writes it, which is how the app is known when
     // its plugin calls.
-    let app = logic::account(app)?.to_string();
+    let app = place_name(app)?;
     if app == host::service() {
         return Err(ErrorType::StandingForSelf.into());
     }
@@ -2840,13 +2851,14 @@ impl ApiHandler for Tokens {
     ) -> Result<Receipt> {
         own_view_only()?;
         let me = signed_in()?;
-        let (to, memo) = (logic::account(&to)?, memo(&memo_text)?);
+        let (recipient, memo) = (logic::account(&to)?, memo(&memo_text)?);
+        let to = to.trim();
         let info = known_token(token).await?;
         let units = units_of(&amount, info.precision)?;
         let action = Service::pack().transfer(
             token,
             Address::own(me),
-            Address::own(to),
+            Address::own(recipient),
             Quantity::new(units),
             memo,
             vec![],
@@ -2857,11 +2869,7 @@ impl ApiHandler for Tokens {
             },
             0,
         );
-        let did = done(
-            format!("Sent {} to @{to}", amt(units, &info)),
-            &[&to.to_string()],
-        )
-        .of_a_send();
+        let did = done(format!("Sent {} to @{to}", amt(units, &info)), &[to]).of_a_send();
         command(
             did,
             format!("send {} {} to {to}", amount.trim(), info.label()),
@@ -3012,7 +3020,7 @@ impl ApiHandler for Tokens {
         // Into an escrow the user is the trustee of, or where the terms
         // cannot be read, nothing is stated (0).
         let mut terms = 0;
-        if me.to_string() != custodian {
+        if me != to.trustee {
             let query = logic::custody_query(&host::user(), token, &custodian, kind)?;
             if let Ok(answer) = host::query(query).await {
                 terms = logic::custody_from_json(&answer)

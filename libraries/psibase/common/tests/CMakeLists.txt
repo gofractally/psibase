@@ -5,6 +5,7 @@ if(DEFINED IS_NATIVE)
     find_package(Threads REQUIRED)
     add_executable(psibase-common-tests
         name.cpp
+        account_index.cpp
         token.cpp
         wif.cpp
         site_files.cpp

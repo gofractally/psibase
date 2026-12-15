@@ -166,6 +166,19 @@ fn text_forms_in_arguments() {
 // ── An action, a transaction ────────────────────────────────────────────────
 
 #[test]
+fn hashed_accounts_and_methods_round_trip_in_the_same_action() {
+    let named = r#"{"sender":"0ff1ciai","service":"abcdefghijklmnopqrstuvwx+255","method":"someVeryLongMethodNameThatHashes","rawData":"0102AB"}"#;
+    let ids = r##"{"sender":"#b196094bd0f1eb00","service":"#866c01c5bde3a700+255","method":"#d1a24054a986cd32","rawData":"0102AB"}"##;
+    let action: Action = psio::from_ijson(named).unwrap();
+    pinned(&action, ids);
+    // A diagnostic rendering must preserve the exact bytes a client signs.
+    assert_eq!(
+        psio::to_pssz(&action),
+        psio::to_pssz(&psio::from_ijson::<Action>(ids).unwrap())
+    );
+}
+
+#[test]
 fn an_action_and_a_transaction() {
     let action = Action {
         sender: account("alice"),
@@ -374,16 +387,15 @@ fn a_table_row() {
         authService: account("auth-sig"),
         authSequence: 3,
         txSequence: 5,
+        fullName: psibase::pack_account_name("alice"),
     };
-    pinned(
-        &row,
-        r#"{"accountNum":"alice","authService":"auth-sig","authSequence":3,"txSequence":5}"#,
-    );
+    let text = r#"{"accountNum":"alice","authService":"auth-sig","authSequence":3,"txSequence":5,"fullName":"27293587024678689474868987983856402432"}"#;
+    pinned(&row, text);
     assert_eq!(
         reread::<Account>(
-            r#"{"accountNum":"alice","authService":"auth-sig","authSequence":"3","txSequence":5}"#
+            r#"{"accountNum":"alice","authService":"auth-sig","authSequence":"3","txSequence":5,"fullName":"27293587024678689474868987983856402432"}"#
         ),
-        r#"{"accountNum":"alice","authService":"auth-sig","authSequence":3,"txSequence":5}"#
+        text
     );
 
     // A row with a digest and a time: a staged transaction's header.

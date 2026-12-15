@@ -188,7 +188,7 @@ describe("the direct reader fails closed", () => {
         await fails({ local: (await made({ user: new Uint8Array([0xff, 0xfe]) })).local, clientKey: KEY }, /not an account's name/);
         await fails({ local: (await made({ user: text.encode("Alice Smith") })).local, clientKey: KEY }, /not an account's name/);
         await fails({ local: (await made({ user: new Uint8Array(0) })).local, clientKey: KEY }, /not an account's name/);
-        await fails({ local: (await made({ user: text.encode("elevenchars") })).local, clientKey: KEY }, /not an account's name/);
+        await fails({ local: (await made({ user: text.encode("a".repeat(25)) })).local, clientKey: KEY }, /not an account's name/);
         await fails({ local: (await made({ user: text.encode("a--b") })).local, clientKey: KEY }, /not an account's name/);
     });
     it("a token record of another layout (a length before the text, bytes that are not text, nothing)", async () => {

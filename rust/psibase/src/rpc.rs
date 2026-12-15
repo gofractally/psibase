@@ -762,13 +762,36 @@ pub trait ChainUrl {
 
 impl ChainUrl for AccountNumber {
     fn url(self, base_url: &reqwest::Url) -> Result<reqwest::Url, anyhow::Error> {
+        crate::AccountName::from(self).url(base_url)
+    }
+}
+
+impl ChainUrl for crate::AccountName {
+    fn url(self, base_url: &reqwest::Url) -> Result<reqwest::Url, anyhow::Error> {
         let Some(url::Host::Domain(host)) = base_url.host() else {
             Err(Error::NoDomain)?
         };
+        let name = self.to_string();
+        if name.is_empty() || name.starts_with('#') {
+            return Err(anyhow::anyhow!("an app URL needs the full account name"));
+        }
         let mut url = base_url.clone();
-        url.set_host(Some(&(format!("{}.{}", self, host))))?;
+        url.set_host(Some(&(format!("{name}.{host}"))))?;
         Ok(url)
     }
+}
+
+#[test]
+fn app_urls_use_the_full_spelling() {
+    let network = reqwest::Url::parse("https://example.org:8080/").unwrap();
+    let app = "abcdefghijklmnopqrstuvwx"
+        .parse::<crate::AccountName>()
+        .unwrap();
+    assert!(app.number().url(&network).is_err());
+    assert_eq!(
+        app.url(&network).unwrap().as_str(),
+        "https://abcdefghijklmnopqrstuvwx.example.org:8080/"
+    );
 }
 
 pub async fn gql_query<T: DeserializeOwned>(

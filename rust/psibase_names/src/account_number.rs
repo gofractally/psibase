@@ -1,77 +1,197 @@
-use crate::name_encoder::NameEncoder;
-
-const ACCOUNT_ENCODER: NameEncoder<10> = NameEncoder::new(36);
-
-const CHARS: &'static str = "-0123456789abcdefghijklmnopqrstuvwxyz";
-
-const SUBACCOUNT_SEPARATOR: &'static str = "+";
-
-fn char_index(ch: u8) -> u64 {
-    let ch = ch as char;
-    let offset_from = |base: char| ch as u64 - base as u64;
-    if ch == '-' {
-        0
-    } else if ch >= '0' && ch <= '9' {
-        offset_from('0') + 1
-    } else if ch >= 'a' && ch <= 'z' {
-        offset_from('a') + 11
-    } else if ch >= 'A' && ch <= 'Z' {
-        offset_from('A') as u64 + 11
-    } else {
-        u64::MAX
-    }
-}
+use crate::name_encoder;
 
 pub const MIN_ACCOUNT_NAME_LENGTH: u8 = 1;
-pub const MAX_ACCOUNT_NAME_LENGTH: u8 = 10;
+pub const MAX_ACCOUNT_NAME_LENGTH: u8 = 24;
 
-fn account_number_has_valid_format(s: &str) -> bool {
-    if s.starts_with('-') || s.ends_with('-') || s.contains("--") {
+const CHARS: &[u8; 37] = b"-0123456789abcdefghijklmnopqrstuvwxyz";
+const HASH_FLAG: u64 = 1 << 63;
+const PAYLOAD_MASK: u64 = (1 << name_encoder::BITS) - 1;
+
+const fn digit(c: u8) -> u8 {
+    match c {
+        b'-' => 1,
+        b'0'..=b'9' => c - b'0' + 2,
+        b'a'..=b'z' => c - b'a' + 12,
+        _ => 0,
+    }
+}
+
+const fn valid_base(bytes: &[u8], len: usize) -> bool {
+    if len == 0 || len > MAX_ACCOUNT_NAME_LENGTH as usize || bytes[len - 1] == b'-' {
         return false;
     }
-
-    s.bytes().all(|ch| char_index(ch) != u64::MAX)
+    let mut i = 0;
+    while i < len {
+        let c = bytes[i];
+        if digit(c) == 0 || (c == b'-' && (i == 0 || bytes[i - 1] == b'-')) {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
-/// Convert an account number from string to `u64`.
-///
-/// Psibase account numbers are 64-bit values which are compressed
-/// from strings (names). Names may be 0 to 10 characters long and
-/// contain the characters `a-z`, `0-9`, and `-` (hyphen). Names
-/// must not start or end with '-' or contain two consecutive '-'s
-///
-/// The empty name `""` is value 0, and so is any text that is not a name.
-pub fn account_number_from_str(s: &str) -> u64 {
-    if let Some((base, sub)) = s.split_once(SUBACCOUNT_SEPARATOR) {
-        // A subaccount that is not a number from 0 to 255 names no account.
-        return match sub.parse::<u8>() {
-            Ok(sub) => account_number_from_str(base) + sub as u64,
-            Err(_) => 0,
-        };
+/// Whether this is a canonical primary account spelling. Empty names,
+/// hash literals and numbered subaccounts are never primary spellings.
+pub const fn is_account_name(s: &str) -> bool {
+    valid_base(s.as_bytes(), s.len())
+}
+
+/// The account row's lossless base-38 field. Zero is reserved for invalid
+/// input. Digits 1..37 follow ASCII order and 0 pads to 24 places on the right.
+pub const fn pack_account_name(s: &str) -> u128 {
+    if !is_account_name(s) {
+        return 0;
     }
-    if s.is_empty()
-        || s.len() > MAX_ACCOUNT_NAME_LENGTH as usize
-        || !account_number_has_valid_format(s)
-    {
+    let mut value = 0u128;
+    let mut i = 0;
+    while i < MAX_ACCOUNT_NAME_LENGTH as usize {
+        value *= 38;
+        if i < s.len() {
+            value += digit(s.as_bytes()[i]) as u128;
+        }
+        i += 1;
+    }
+    value
+}
+
+/// Decode a full name from the account row. Malformed values, including
+/// nonzero digits after padding, yield an empty string.
+pub fn unpack_account_name(mut value: u128) -> String {
+    let mut bytes = [0u8; MAX_ACCOUNT_NAME_LENGTH as usize];
+    let mut len = 0;
+    for i in (0..bytes.len()).rev() {
+        let d = (value % 38) as usize;
+        value /= 38;
+        if d != 0 {
+            bytes[i] = CHARS[d - 1];
+            if len == 0 {
+                len = i + 1;
+            }
+        }
+    }
+    if value != 0 || !valid_base(&bytes, len) {
+        return String::new();
+    }
+    String::from_utf8(bytes[..len].to_vec()).unwrap()
+}
+
+// The raw SeaHash used by PSIO's method codec. It is private there, and the
+// vault compiles this module stand-alone. Account names need at most three
+// little-endian words. Hash exactly the canonical base spelling.
+const fn seahash(bytes: &[u8], len: usize) -> u64 {
+    const fn mix(mut x: u64) -> u64 {
+        const P: u64 = 0x6eed_0e9d_a4d9_4a4f;
+        x = x.wrapping_mul(P);
+        x ^= (x >> 32) >> (x >> 60);
+        x.wrapping_mul(P)
+    }
+    let mut state = [
+        0x16f1_1fe8_9b0d_677c,
+        0xb480_a793_d8e6_c86c,
+        0x6fe2_e5aa_f078_ebc9,
+        0x14f9_94a4_c525_9381,
+    ];
+    let mut i = 0;
+    while i < len {
+        let mut word = 0;
+        let mut j = 0;
+        while j < 8 && i + j < len {
+            word |= (bytes[i + j] as u64) << (j * 8);
+            j += 1;
+        }
+        state[i / 8] = mix(state[i / 8] ^ word);
+        i += 8;
+    }
+    mix(state[0] ^ state[1] ^ state[2] ^ state[3] ^ len as u64)
+}
+
+// The diagnostic form spells the entire tagged primary (including the
+// low zero byte). The numbered suffix always remains outside the hex.
+const fn hash_literal(bytes: &[u8], len: usize) -> u64 {
+    if len != 17 {
+        return 0;
+    }
+    let mut i = 1;
+    let mut value = 0u64;
+    while i < len {
+        let d = match bytes[i] {
+            b'0'..=b'9' => bytes[i] - b'0',
+            b'a'..=b'f' => bytes[i] - b'a' + 10,
+            _ => return 0,
+        };
+        value = (value << 4) | d as u64;
+        i += 1;
+    }
+    if value & (HASH_FLAG | 255) == HASH_FLAG {
+        value
+    } else {
+        0
+    }
+}
+
+/// Compute the 64-bit account ID from a canonical spelling or a tagged
+/// diagnostic literal, optionally followed by +1 through +255. The empty
+/// sentinel and any malformed text map to zero.
+pub const fn account_number_from_str(s: &str) -> u64 {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_ACCOUNT_NAME_LENGTH as usize + 4 {
+        return 0;
+    }
+    let mut len = 0;
+    while len < bytes.len() && bytes[len] != b'+' {
+        len += 1;
+    }
+    let mut sub = 0u64;
+    if len < bytes.len() {
+        let mut i = len + 1;
+        if i == bytes.len() || bytes[i] == b'0' {
+            return 0;
+        }
+        while i < bytes.len() {
+            if !bytes[i].is_ascii_digit() {
+                return 0;
+            }
+            sub = sub * 10 + (bytes[i] - b'0') as u64;
+            if sub > 255 {
+                return 0;
+            }
+            i += 1;
+        }
+    }
+    let base = if bytes[0] == b'#' {
+        hash_literal(bytes, len)
+    } else if valid_base(bytes, len) {
+        match name_encoder::encode(bytes, len) {
+            Some(code) => code << 8,
+            None => HASH_FLAG | ((seahash(bytes, len) & PAYLOAD_MASK) << 8),
+        }
+    } else {
+        0
+    };
+    if base == 0 {
         0
     } else {
-        ACCOUNT_ENCODER.encode(s.bytes().map(|b| char_index(b)), 0) << 8
+        base | sub
     }
 }
 
-/// Convert `u64` account number to string.
-///
-/// This doesn't do any checking; if `value` isn't valid, then
-/// this will return a string which doesn't round-trip back to
-/// `value`.
+/// Render an ID without consulting the account table. Return its canonical
+/// spelling when reversible, the tagged hex form for hashed IDs, and the
+/// empty string for the null sentinel or a noncanonical arithmetic payload.
 pub fn account_number_to_string(value: u64) -> String {
-    if (value & 0xff) != 0 {
-        return account_number_to_string(value & !0xff)
-            + SUBACCOUNT_SEPARATOR
-            + &(value & 0xff).to_string();
+    let base = value & !255;
+    let mut name = if base & HASH_FLAG != 0 {
+        format!("#{base:016x}")
+    } else if let Some(decoded) = name_encoder::decode(base >> 8) {
+        decoded
+    } else {
+        return String::new();
+    };
+    let sub = value & 255;
+    if sub != 0 {
+        name.push('+');
+        name.push_str(&sub.to_string());
     }
-    ACCOUNT_ENCODER
-        .decode(value >> 8, 0)
-        .map(|idx| CHARS.as_bytes()[idx as usize] as char)
-        .collect()
+    name
 }

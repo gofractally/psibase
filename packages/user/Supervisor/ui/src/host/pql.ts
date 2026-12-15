@@ -34,8 +34,10 @@
 // and pql-fixture.json holds what that one sends and reads.
 import { methodName, methodNumber } from "../method-number";
 import * as psio from "../../../../../../external/psio/js/src/index";
-import { accountName, accountNumber } from "../account-number";
+import { accountName, accountNumberFromString } from "../account-number";
+import { accountResolver } from "../../../../../shared-ui/lib/account-resolver";
 import { PQL } from "./door";
+import { viewDirectory } from "./view-accounts";
 import { failure } from "./events";
 import type { Stamped } from "./host";
 
@@ -49,11 +51,11 @@ const OTHER_DEFINITIONS = "the service refused the query as compiled for other f
 // without them an account's name cannot be written as an argument. Each is
 // a record of one number on the wire.
 const numberOf = (value: unknown): bigint => (typeof value === "bigint" ? value : BigInt((value as { value: bigint | number }).value));
-const handlers: psio.PsszCustomHandlers = {
+const handlers = {
     AccountNumber: {
         toText: (value) => accountName(numberOf(value)),
         fromText: (text) => {
-            const number = accountNumber(text);
+            const number = accountNumberFromString(text);
             if (number === 0n && text !== "") throw new Error(`"${text}" is not an account's name`);
             return { value: number };
         },
@@ -62,7 +64,7 @@ const handlers: psio.PsszCustomHandlers = {
         toText: (value) => methodName(numberOf(value)),
         fromText: (text) => ({ value: methodNumber(text) }),
     },
-};
+} satisfies psio.PsszCustomHandlers;
 
 /** How deps.ts tells a path the node does not have (`failure("refused", "the node refused the query (404)...")`). */
 const NO_DOOR = failure("refused", "the node refused the query (404)");
@@ -75,7 +77,7 @@ const notCompiled = (why: string) => refused(`the query does not meet the servic
 export type Compiled = {
     body: Uint8Array;
     /** The GraphQL answer (JSON) of the service's reply; undefined: it has other field definitions. Throws for a reply that cannot be read. */
-    read(reply: Uint8Array): Uint8Array | undefined;
+    read(reply: Uint8Array, block?: number): Uint8Array | Promise<Uint8Array> | undefined;
 };
 
 export type PqlDeps = {
@@ -100,6 +102,13 @@ export const schemaHoldOff = (count: number) => Math.min(60_000, 1000 * 2 ** Mat
 export type Pql = ReturnType<typeof createPql>;
 
 export const createPql = (deps: PqlDeps) => {
+    const names = () => accountResolver(async (query, block) => {
+        const { body } = await deps.post("accounts", GRAPHQL, text(query), false, block);
+        return JSON.parse(new TextDecoder().decode(body)).data?.accountNames;
+    });
+    let resolve = names();
+    let display = viewDirectory(resolve);
+
     /** What is known of each service: its schema, or null: it takes text. */
     const doors = new Map<string, psio.PqlSchema | null>();
     const asking = new Map<string, Promise<psio.PqlSchema | null | "unasked">>();
@@ -172,10 +181,16 @@ export const createPql = (deps: PqlDeps) => {
         const made = psio.compileQuery(schema, query, { handlers });
         return {
             body: made.request,
-            read: (reply) => {
+            read: (reply, block) => {
                 if (otherSchema(reply)) return undefined;
                 // 64-bit integers as JSON numbers, as a text door writes them.
-                return text(psio.readAnswer(schema, made, reply, { handlers, plain: true }));
+                return resolve((nameOf) => text(psio.readAnswer(schema, made, reply, {
+                    handlers: {
+                        ...handlers,
+                        AccountNumber: { ...handlers.AccountNumber, toText: (value) => nameOf(numberOf(value)) },
+                    },
+                    plain: true,
+                })), block);
             },
         };
     };
@@ -235,7 +250,7 @@ export const createPql = (deps: PqlDeps) => {
             const reply = await deps.post(app, PQL, made.body, tellRefused, atLeast);
             let answer: Uint8Array | undefined;
             try {
-                answer = made.read(reply.body);
+                answer = await made.read(reply.body, reply.block);
             } catch (error) {
                 throw unread(app, error);
             }
@@ -275,6 +290,12 @@ export const createPql = (deps: PqlDeps) => {
                     if (asked !== "unasked") schema = asked;
                 }
             }
+        },
+        displayAccounts: (app: string, json: string, block?: number) => display(app, json, block),
+        // Drop the connection's cache on a fork or chain reset, including in-flight lookups.
+        resetNames: () => {
+            resolve = names();
+            display = viewDirectory(resolve);
         },
         /** The next query of `app` asks which door it has. */
         forget: (app: string) => void doors.delete(app),

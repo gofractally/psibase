@@ -2,6 +2,7 @@
 // list, adding, changing and removing, saving the list and bringing it in.
 // Every action is a method of the client plugin; what is shown is read
 // again when the plugin says it changed, never from a command's own return.
+import { accountNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { MoreHorizontal } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -100,7 +101,7 @@ export const App = ({ plugin, dock }: { plugin: ContactsPlugin; dock?: Dock }) =
         if (!account || !user) return;
         named.current = null;
         window.history.replaceState(null, "", window.location.pathname);
-        if (/^[a-z][a-z0-9-]{0,17}$/.test(account)) void plugin.call("contact", { account }).then((contact) => contact && setOpen({ kind: "change", contact }), () => undefined);
+        if (accountNamePattern.test(account)) void plugin.call("contact", { account }).then((contact) => contact && setOpen({ kind: "change", contact }), () => undefined);
     }, [user, plugin]);
 
     const showProfiles = async (on: boolean) => {

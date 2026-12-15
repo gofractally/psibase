@@ -50,8 +50,8 @@ const vaultKeys = (user: string, app: string): OwnKeys => ({
 // `the_publish_actions_arguments_are_these_bytes`): a first-contact key of 65 bytes 0x11; for the app `shop`, a plain
 // key of 33 bytes 0x22 and an extended one of 65 bytes 0x33.
 const PACKED_ACCOUNT = `050000000205000000${"11".repeat(65)}`;
-const PACKED_PLAIN = `0d000000001ebe0e3f85180d010d000000${"22".repeat(33)}`;
-const PACKED_EXTENDED = `0d000000001ebe0e3f85180d020d000000${"33".repeat(65)}`;
+const PACKED_PLAIN = `0d000000000000000098062a010d000000${"22".repeat(33)}`;
+const PACKED_EXTENDED = `0d000000000000000098062a020d000000${"33".repeat(65)}`;
 const PACKED_ROOTS = `0d00000000000000010d0000004e000000${"11".repeat(65)}${"22".repeat(65)}`;
 /** The three actions the host adds: the account's two older key roots, its first-contact key, and the user's key in an app. */
 const pubRoots = (user = "alice") => act("key-roots", "set", packSetRoots(rootsOf(user).enc, rootsOf(user).sig));
@@ -117,7 +117,7 @@ describe("OWN: a page's own app's actions, unasked", () => {
         const r = await checkHostTransaction(mixed, claims([act("shop"), act("shop")]), stores);
         expect(!r.ok && r.why).toMatch(/sent by another account is not signed as alice/);
         expect(await check([act("shop")], { user: "" })).toMatch(/nobody is signed in/);
-        for (const page of ["", "Shop", "shop/view", "x-admin", "a".repeat(11)]) expect(await check([act("shop")], { page })).toMatch(/not an app's/);
+        for (const page of ["", "Shop", "shop/view", "x-admin", "a".repeat(25)]) expect(await check([act("shop")], { page })).toMatch(/not an app's/);
     });
     it("refused: bytes that are not a transaction, and one with no action", async () => {
         const { stores } = await world();

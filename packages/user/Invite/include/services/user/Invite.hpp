@@ -165,6 +165,12 @@ namespace UserService
                          SystemService::AuthSig::KeySpec     owner,
                          SystemService::AuthSig::KeySpec     active);
 
+         /// Redeem an invite for a hashed primary account. Its full spelling
+         /// travels to Accounts. The credential and recovery rules are unchanged.
+         void newNamed(std::string                     name,
+                       SystemService::AuthSig::KeySpec owner,
+                       SystemService::AuthSig::KeySpec active);
+
          /// The sender accepts an invite.
          /// Calling this action also requires that the sender authorizes the transaction with the
          /// proof for the credential associated with the invite.
@@ -226,6 +232,12 @@ namespace UserService
             };
          };
          // clang-format on
+
+        private:
+         void redeem(psibase::AccountNumber          account,
+                     std::optional<std::string>      spelling,
+                     SystemService::AuthSig::KeySpec owner,
+                     SystemService::AuthSig::KeySpec active);
       };
 
       // clang-format off
@@ -239,6 +251,7 @@ namespace UserService
          method(getGiftCost),
          method(createAccount, account, accountKey),
          method(newAccount, account, owner, active),
+         method(newNamed, attr(name, utf8), owner, active),
          method(accept, inviteId),
          method(delInvite, inviteId),
          method(reclaim, inviteId),

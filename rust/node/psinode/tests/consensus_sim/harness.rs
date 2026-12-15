@@ -46,7 +46,7 @@ use psinode_net::{
     SignedMessage, ViewChangeMessage,
 };
 use psinode_storage::{DatabaseConfig, OpenMode};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -58,6 +58,11 @@ use std::time::Duration;
 // ---------------------------------------------------------------------------
 
 pub fn account(name: &str) -> AccountNumber {
+    if let [role @ b'a'..=b'g'] = name.as_bytes() {
+        if let Some(ids) = SCRIPTED_ROLES.get() {
+            return ids[usize::from(*role - b'a')];
+        }
+    }
     name.parse().unwrap()
 }
 
@@ -81,6 +86,9 @@ pub fn mock_transact() -> Vec<u8> {
 }
 
 thread_local! {
+    // SingleNode scripts use a..g as roles in increasing producer-ID order.
+    // Leave real names alone in the network simulations and the fuzzer.
+    static SCRIPTED_ROLES: Cell<Option<[AccountNumber; 7]>> = const { Cell::new(None) };
     /// Who the thread is running (a node's name, or "main").
     static HOST: RefCell<String> = const { RefCell::new(String::new()) };
     /// The last lines logged, for the report of a failure.
@@ -1832,10 +1840,33 @@ pub struct SingleNode {
     pub sim: Sim,
     pub link: usize,
     client: Option<usize>,
+    _roles: ScriptedRoles,
+}
+
+struct ScriptedRoles;
+
+impl ScriptedRoles {
+    fn enter() -> Self {
+        // Both a..d and b..e are scripted BFT sets. Assign the ranks once,
+        // before creating any blocks. A proof's supplied order (including
+        // deliberate duplicates and inversions) must stay exactly as written.
+        assert!(SCRIPTED_ROLES.get().is_none());
+        let mut ids = ["a", "b", "c", "d", "e", "f", "g"].map(account);
+        ids.sort_unstable();
+        SCRIPTED_ROLES.set(Some(ids));
+        Self
+    }
+}
+
+impl Drop for ScriptedRoles {
+    fn drop(&mut self) {
+        SCRIPTED_ROLES.set(None);
+    }
 }
 
 impl SingleNode {
     pub fn new(producers: &[&str]) -> SingleNode {
+        let roles = ScriptedRoles::enter();
         let mut sim = Sim::new(seed_or(1));
         sim.add("a");
         let puppet = sim.add_puppet("main");
@@ -1846,6 +1877,7 @@ impl SingleNode {
             sim,
             link,
             client: None,
+            _roles: roles,
         }
     }
 

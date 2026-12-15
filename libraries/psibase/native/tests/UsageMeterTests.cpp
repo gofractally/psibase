@@ -719,9 +719,10 @@ TEST_CASE("usage meter: a run origin names an account, under its own key, or is 
    // No account
    CHECK_THROWS_WITH(f.write(RunOriginRow{7, AccountNumber{}}, xRun),
                      Catch::Matchers::ContainsSubstring("does not name an account"));
-   // A number that is not the number of a name
-   AccountNumber notAName{"alice"};
-   notAName.value = ~std::uint64_t{0};
+   // The largest untagged payload is noncanonical. All tagged hashes
+   // have a valid numeric spelling, including the all-ones value.
+   AccountNumber notAName;
+   notAName.value = (std::uint64_t{1} << 63) - 1;
    REQUIRE(AccountNumber{notAName.str()}.value != notAName.value);
    CHECK_THROWS_WITH(f.write(RunOriginRow{7, notAName}, xRun),
                      Catch::Matchers::ContainsSubstring("does not name an account"));

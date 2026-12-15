@@ -2952,7 +2952,7 @@ impl Broker {
 /// Whether `name` can be an app: a psibase account name, by a rule at
 /// least as strict as the chain's (`account_number_from_str`,
 /// rust/psibase_names/src/account_number.rs, and `Accounts::newAccount`):
-/// lowercase letters, digits and hyphens, at most 10 characters, not
+/// lowercase letters, digits and hyphens, at most 24 characters, not
 /// ending with a hyphen and with no two hyphens together. Stricter than
 /// the chain in three ways: it begins with a LETTER (the chain's encoding
 /// also takes a digit first), it is never a sub-account (`name+N`), and
@@ -2963,7 +2963,7 @@ impl Broker {
 pub fn valid_app(name: &str) -> bool {
     let bytes = name.as_bytes();
     !bytes.is_empty()
-        && bytes.len() <= 10
+        && bytes.len() <= 24
         && bytes[0].is_ascii_lowercase()
         && bytes[bytes.len() - 1] != b'-'
         && !name.contains("--")
@@ -4561,8 +4561,8 @@ mod tests {
             "a-",
             "1a",
             "a.b",
-            "abcdefghijk",
-            "abcdefghijklmnopqr",
+            "abcdefghijklmnopqrstuvwxy",
+            "#866c01c5bde3a700",
             "a--b",
             "a+1",
             "x-events",
@@ -4587,6 +4587,7 @@ mod tests {
             "x",
             "xa-b",
             "abcdefghij",
+            "abcdefghijklmnopqrstuvwx",
             "common-api",
             "a-b-c",
         ] {

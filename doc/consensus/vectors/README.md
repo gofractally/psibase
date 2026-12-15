@@ -283,6 +283,14 @@ cd rust/node
 PSIBASE_WRITE_PEER_VECTORS=1 cargo test --offline --locked --release -p psinode-difftest --test peer_vectors
 ```
 
+The December 9 capture predates the account number change. Its signed bytes
+pin the original numbers of `a`, `b`, `c`, `d` and `verify-k1`. The C++ and
+Rust test readers keep those five label-to-number pairs locally. They check
+the captured IDs and signatures and render the expected account tokens in
+the log with the current formatter. Newly generated examples use the current
+codec. Retire the two test tables when replacing this capture. Never rewrite
+the signed frames to make their diagnostic text match.
+
 Without the variable the same test fails when the file is not what it would
 write. Then run both readers:
 

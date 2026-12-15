@@ -1,3 +1,4 @@
+import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import type { Fuel, TokenInfo, TokenState, Wallet } from "./schemas";
 
 import { formatAmount, fromUnits, sumAmounts } from "./decimal";
@@ -196,4 +197,4 @@ export const zeroOf = (token: TokenInfo | undefined) =>
     fromUnits(0n, token?.precision ?? 0);
 
 /** An account name as a person may type it; the plugin checks for real. */
-export const ACCOUNT_PATTERN = /^[a-z0-9][a-z0-9-]{0,17}$/;
+export const ACCOUNT_PATTERN = accountNamePattern;

@@ -2542,9 +2542,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(said.len(), 1);
-        // AN APP THAT IS NO ACCOUNT is refused, for both uses, before anything is derived: 0, and numbers
-        // that are no name's (a name reads back as another number, or as none).
-        for app in [0u64, u64::MAX, u64::MAX - 0xff, 1 << 63] {
+        // Every tagged hash is a canonical number, including subaccount 255.
+        // This check cannot tell whether the corresponding account exists.
+        for app in [1 << 63, u64::MAX - 0xff, u64::MAX] {
+            assert!(super::is_account(app), "{app}");
+        }
+        // Both operations reject the null account, a subaccount with no
+        // primary, and noncanonical arithmetic codes before deriving keys.
+        for app in [0u64, 1, 255, 256, (1 << 63) - 1] {
             assert!(!super::is_account(app), "{app}");
             let bytes = psio::to_pssz(&Use {
                 app,
