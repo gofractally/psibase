@@ -1342,6 +1342,29 @@ export const partOne = async (options = {}) => {
             await adminPages();
             await W.page.waitForSelector('[role="tab"][data-state="active"]', { timeout: T });
             same((await W.page.locator('[role="tab"][data-state="active"]').innerText()).trim(), "Sign-up", "the tab an address names");
+            // ON SETUP THE SAME LINE AND ITS BUTTON ARE AT THE TOP, in the window as the page opens, at 1280x720 and at
+            // 390x844: the account is not taken only by a button some 2,200 px down the Sign-up tab.
+            // (The fault: an operator on Setup who is never shown, without scrolling, that the account is still the node's.)
+            for (const [width, height] of [[1280, 720], [390, 844]]) {
+                const was = W.page.viewportSize() ?? { width: 1280, height: 720 };
+                await W.page.setViewportSize({ width, height });
+                await W.page.waitForTimeout(400);
+                try {
+                    await W.page.evaluate(() => window.scrollTo(0, 0));
+                    const top = await W.page.evaluate(() => {
+                        const box = (el) => (el ? (({ top, bottom, left, right }) => ({ top, bottom, left, right }))(el.getBoundingClientRect()) : null);
+                        const banner = document.querySelector('[data-testid="producer-take-banner"]');
+                        return { banner: box(banner), button: box(banner?.querySelector('[data-testid="producer-take"]')), words: (banner?.textContent ?? "").replace(/\s+/g, " "), scrolled: document.scrollingElement.scrollTop };
+                    });
+                    expect(top.words.includes(`${W.producer} is held by this node. Take it with your passkey to use it.`), `at ${width}x${height} Setup's top says: ${top.words}`);
+                    for (const [what, b] of [["the line", top.banner], ["its button", top.button]])
+                        expect(b && top.scrolled === 0 && b.top >= 0 && b.left >= 0 && b.bottom <= height && b.right <= width, `at ${width}x${height}, on Setup, ${what} that ${W.producer} is held by this node is not in the window as the page opens: ${JSON.stringify(b)}`);
+                    if (process.env.SHOTS) await W.page.screenshot({ path: `${process.env.SHOTS}/setup-take-${width}.png` }).catch(() => undefined);
+                } finally {
+                    await W.page.setViewportSize(was);
+                    await W.page.waitForTimeout(200);
+                }
+            }
         }
         same(await W.page.locator('[data-testid="boot-unfinished"]').count(), 0, "the notice of an unfinished boot, on a chain that is whole");
         // Having left it, Create's address is the admin pages': the boot's end is not shown twice, and Create never.
