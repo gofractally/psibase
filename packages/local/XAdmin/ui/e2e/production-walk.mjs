@@ -1089,10 +1089,13 @@ export const partOne = async (options = {}) => {
             // THE NODE: a chain, whose boot is not finished and has one transaction left.
             const boot = JSON.parse((await pageGet("/boot")).text);
             same([boot.chain, boot.finished, boot.left], [true, false, 1], "where the node says the boot stands");
-            // SENT AGAIN ALL THE SAME, AS IT IS: it is refused again, or (as this node does) not answered; either
-            // way the next screen still says this network cannot be finished and to start over, and the boot is
-            // where it was.
-            // (The fault: the person who pressed it left on a screen that says to keep waiting, or to try again.)
+            // SENT AGAIN ALL THE SAME, AS IT IS: the node answers AT ONCE with the same refusal (from its record of
+            // the failure: gofractally/psibase#2548; before that it held the request until the node stopped), and
+            // the screen is the same one: this network cannot be finished, start over; the boot is where it was.
+            // (The faults: a second sending that is held with no answer; the person who pressed it left on a
+            // screen that says to keep waiting, or to try again.)
+            // (The second sending is the one more push the page makes.)
+            const sends = pushesSeen.length;
             const sentAgainAt = Date.now();
             // (Whether the node answers anything else meanwhile: asked every ten seconds until the next screen.)
             const meanwhile = [];
@@ -1108,10 +1111,20 @@ export const partOne = async (options = {}) => {
                 }
             })();
             await card.locator('[data-testid="boot-try-again"]').click();
-            const next = W.page.locator('[data-testid="boot-failure"][data-cannot-finish="true"], [data-testid="boot-late"][data-cannot-finish="true"]');
-            await next.waitFor({ timeout: 120000 });
-            const then = { screen: await next.getAttribute("data-testid"), said: (await next.locator('[data-testid="boot-failure-note"], [data-testid="boot-late-note"]').innerText()).replace(/\s+/g, " ").trim() };
+            for (let i = 0; i < 100 && (pushesSeen.length === sends || !pushesSeen.at(-1).answered); i += 1) await pause(100);
+            const second = pushesSeen.length > sends ? pushesSeen.at(-1) : undefined;
+            expect(second?.answered && !second.answered.none && second.answered.afterMs < 5000, `the second sending of the refused transaction: ${second ? (second.answered ? `answered ${JSON.stringify(second.answered)}` : "not answered in 10 s") : "not sent"}`);
+            const next = W.page.locator('[data-testid="boot-failure"][data-cannot-finish="true"]');
+            await next.waitFor({ timeout: 10000 });
+            const then = {
+                screen: await next.getAttribute("data-testid"),
+                said: (await next.locator('[data-testid="boot-failure-note"]').innerText()).replace(/\s+/g, " ").trim(),
+                words: (await next.locator('[data-testid="boot-failure-words"]').innerText()).trim(),
+                step: (await next.locator('[data-testid="boot-failure-step"]').innerText()).trim(),
+            };
+            W.sentAgain = then;
             same(then.said, seen.note, "what the next screen says");
+            same(then.step, seen.step, "the step the next screen names");
             same(JSON.parse((await pageGet("/boot")).text).finished, false, "whether the boot finished after the step was sent again");
             asking = false;
             await others;
@@ -1133,7 +1146,7 @@ export const partOne = async (options = {}) => {
             };
             console.log(`     THE TWO SENDS OF THE REFUSED TRANSACTION, for the node's owner:\n${JSON.stringify(W.resend, null, 2).split("\n").map((l) => `       ${l}`).join("\n")}`);
             console.log(`     with the sign-up account set to producers, Create said: "${W.signupRefused}"`);
-            console.log(`     the page: "${seen.step}": "${seen.words}"; ${seen.note}; sent again: ${then.screen === "boot-late" ? "not answered in a minute, and the page says the same" : "refused again, and the page says the same"}`);
+            console.log(`     the page: "${seen.step}": "${seen.words}"; ${seen.note}; sent again: answered ${second.answered.status} in ${second.answered.afterMs} ms, and the page says "${then.words}" with the same note`);
             return;
         }
         if (options.dropWatch) {
