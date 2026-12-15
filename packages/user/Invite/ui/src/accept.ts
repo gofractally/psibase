@@ -271,7 +271,7 @@ const start = async () => {
     const fail = (text: string, detail?: string) => {
         busy = false;
         // (The chain's own words for a refusal that has no sentence of its own: behind "Details", as text.)
-        drawFailure(alert, text, detail, (tag) => document.createElement(tag));
+        drawFailure<HTMLElement>(alert, text, detail, (tag) => document.createElement(tag), (into, ...parts) => into.append(...parts));
         alert.hidden = false;
         go.textContent = "Create passkey";
         input.disabled = false;

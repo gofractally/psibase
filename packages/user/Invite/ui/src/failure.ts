@@ -4,13 +4,14 @@
  * and never into the sentence.
  */
 
-/** As much of an element as the drawing uses. */
-export type Drawn = { textContent: string | null; id: string; append(...nodes: Drawn[]): void };
+/** As much of an element as the drawing writes. */
+export type Drawn = { textContent: string | null; id: string };
 
-/** Makes an element; a `details` is made closed by every browser, and nothing here opens it. */
-export type Make = (tag: "details" | "summary" | "p") => Drawn;
-
-export const drawFailure = (alert: Drawn, text: string, detail: string | undefined, make: Make): void => {
+/**
+ * `make` makes an element (a `details` is made closed by every browser, and nothing here opens it); `put` appends
+ * elements to one.
+ */
+export const drawFailure = <E extends Drawn>(alert: E, text: string, detail: string | undefined, make: (tag: "details" | "summary" | "p") => E, put: (into: E, ...parts: E[]) => void): void => {
     alert.textContent = text;
     if (!detail) return;
     const why = make("details");
@@ -20,6 +21,6 @@ export const drawFailure = (alert: Drawn, text: string, detail: string | undefin
     const words = make("p");
     words.id = "why-text";
     words.textContent = detail;
-    why.append(summary, words);
-    alert.append(why);
+    put(why, summary, words);
+    put(alert, why);
 };
