@@ -253,7 +253,10 @@ After either, the transaction may still be applied. There is no lookup by
 id. A caller that must know **pushes the same bytes again**: while the
 transaction is in a block that is not yet final it is answered from the
 record (`block`: ok, with that block), on a node that has the record; if it
-is still queued the caller joins the wait; once it is final and forgotten
+is still queued the caller joins the wait; if it failed in a block on this
+node (`failed`) it is answered at once with that failure again, from the
+record, whatever the push waits for, and is not tried again (a retry is a
+new transaction); once it is final and forgotten
 the trial refuses it as a duplicate (`trial_failed`, the error says it is
 already in the chain); and past its expiration it is `expired`.
 
