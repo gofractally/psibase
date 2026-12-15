@@ -28,6 +28,8 @@ export interface FailedStep {
     actionIndex?: number;
     service?: string;
     method?: string;
+    /** Who refused, where the node said: a service of the chain (its own rule: the same again) or the node itself. */
+    cause?: "service" | "node";
 }
 
 export interface TransactionTrace {
@@ -82,5 +84,5 @@ export const failureLines = (trace: TransactionTrace): string[] => {
 export const refusedTrace = (step: FailedStep, words: string): TransactionTrace => ({
     actionTraces: [],
     error: words,
-    refused: { actionIndex: step.actionIndex, service: step.service, method: step.method },
+    refused: { actionIndex: step.actionIndex, service: step.service, method: step.method, ...(step.cause ? { cause: step.cause } : {}) },
 });

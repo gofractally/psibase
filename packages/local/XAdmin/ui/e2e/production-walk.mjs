@@ -27,6 +27,21 @@
 //                  to this node" gets no answer, and one of its readings of
 //                  the vault is answered 503, as from a node too busy to
 //                  answer: the boot has to go on to its end all the same
+//   OPENING_FAILS=1  A TEST-ONLY PLANT, on a chain of its own: the node's
+//                  answer to "which account signs people up" is changed on
+//                  its way to the page to name an account a package already
+//                  made, so that the boot's own last step ("Opening the
+//                  network") is refused by the chain. (First, the node's
+//                  own setting is given such a name: Create is then
+//                  stopped at Boot, before anything is sent.) The walk holds the
+//                  page to what it says then (this network cannot be
+//                  finished: start over) and ENDS THERE: nothing after
+//                  Create is walked
+//   HAND_OVER=1    at the end, also pay the miner's pot and HAND THE PRODUCER'S
+//                  ACCOUNT OVER to keys the walk makes (standing for the keys of
+//                  a person's passkey), at Configuration → Sign-up, "Producer
+//                  account" (two more touches). Needs OPEN_SIGNUP=1 before it:
+//                  after it the page opens no sign-up
 //   SIGNUP_GIFT    the gift to each new account, typed at the Sign-up settings
 //                  before they are saved (default: what the page has)
 //   SIGNUP_FUNDS   the amount "To hand out", typed before "Open sign-up"
@@ -42,7 +57,9 @@
 // NO KEY AND NO SECRET IS WRITTEN TO DISK BY THIS WALK, but the TLS
 // listener's own key (which the node reads from a file and which signs
 // nothing of the chain). The producer's account and its blocks are on keys
-// of the node's vault.
+// of the node's vault. (With HAND_OVER=1 the walk's OWN stand-in for a
+// person's key is written in the chain directory, for the command line to
+// sign with, and goes with that directory: it is no key of the node's.)
 //
 // VISITORS: a chain booted from the page asks every visitor to sign in (the
 // node's identity gate, x-http's `/identity_gate`), and the operator turns
@@ -75,7 +92,7 @@
 //
 // Each step says the fault it is there to catch.
 import { execFileSync, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import fs from "node:fs";
 import https from "node:https";
 import http from "node:http";
@@ -303,7 +320,7 @@ const pageGet = (target) => W.page.evaluate(async (t) => {
  * minutes (the node keeps only a few per session), and forgotten when the
  * node stops.
  */
-const adminToken = async (kind) => {
+export const adminToken = async (kind) => {
     W.tokens ??= {};
     const held = W.tokens[kind];
     if (held && Date.now() - held.since < 180000) return held.value;
@@ -320,7 +337,15 @@ const adminToken = async (kind) => {
     return value;
 };
 /** A request to one of the chain's services as the admin: a chain that asks visitors to sign in answers nobody else. */
-export const askChain = async (name, target, init = {}) => ask(name, target, { ...init, headers: { ...init.headers, Authorization: `Bearer ${await adminToken("chain")}` } });
+export const askChain = async (name, target, init = {}) => {
+    const asked = async () => ask(name, target, { ...init, headers: { ...init.headers, Authorization: `Bearer ${await adminToken("chain")}` } });
+    const reply = await asked();
+    if (reply.status !== 401) return reply;
+    // (The node keeps a few chain tokens for a session and the admin page takes one at each load: the walk's own
+    // may have given way to a newer one. Asked once more with a new token; a second 401 is the answer.)
+    delete W.tokens.chain;
+    return asked();
+};
 /** A request of the admin page's to another of the node's own services (`x-…`), made by the page itself: its origin, the node token, and the browser's own rules for reading the answer. */
 export const pageAskNode = async (service, target, { method = "GET", body } = {}) => {
     const token = await adminToken("node");
@@ -449,6 +474,62 @@ export const payMinerPot = async (amount) => {
     return { before, after };
 };
 
+/**
+ * THE PRODUCER ACCOUNT's block at Sign-up (the hand-over), driven for a walk that has the person's half elsewhere:
+ * `producerStanding()` what the page reads from the chain ("held", "handed-over", "other") and says of it;
+ * the hand-over itself goes by "Take" and a return with keys and their proofs (`heldKey`, `provenBlock`).
+ */
+export const producerStanding = async () => {
+    await openTab("Sign-up");
+    const block = W.page.locator('[data-testid="producer-account"]');
+    await block.waitFor({ timeout: T });
+    return { standing: await block.getAttribute("data-standing"), said: (await W.page.locator('[data-testid="producer-standing"]').innerText()).trim() };
+};
+/** From here on the operator's tab reaches the network's sign-in page (until now it was kept from it, and counted). */
+export const letSignInThrough = () => W.context.unroute(W.signInPage, W.signInKept);
+/** The chain's id, as the chain says it to a page (64 hex digits). */
+export const chainId = async () => {
+    const said = String(JSON.parse((await askChain(`transact.${W.host}`, "/common/chainid")).text)).toLowerCase();
+    expect(/^[0-9a-f]{64}$/.test(said), `the chain's id: ${said.slice(0, 100)}`);
+    return said;
+};
+const K1_ORDER = BigInt("0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141");
+/**
+ * A secp256k1 key of a walk's own that SOMEBODY HOLDS (the walk), as the network's Vault writes one (DER, the point
+ * compressed, lowercase hex), its proof for a request (its signature over
+ * SHA-256("psibase handover v1" 00 chain-id len account len state), r then s, s in the lower half, lowercase hex),
+ * and its private half as a key file's text. Worked out here apart from the pages and the node.
+ */
+export const heldKey = () => {
+    const pair = generateKeyPairSync("ec", { namedCurve: "secp256k1" });
+    const jwk = pair.publicKey.export({ format: "jwk" });
+    const x = Buffer.from(jwk.x, "base64url"), y = Buffer.from(jwk.y, "base64url");
+    const key = Buffer.concat([Buffer.from("3036301006072a8648ce3d020106052b8104000a032200", "hex"), Buffer.from([2 | (y.at(-1) & 1)]), x]).toString("hex");
+    const proof = (chain, account, state) => {
+        const signed = Buffer.concat([Buffer.from("psibase handover v1"), Buffer.from([0]), Buffer.from(chain, "hex"), Buffer.from([account.length]), Buffer.from(account), Buffer.from([state.length]), Buffer.from(state)]);
+        // (`sign` hashes what it is given with SHA-256: the signature is over the digest itself.)
+        const rs = sign("sha256", signed, { key: pair.privateKey, dsaEncoding: "ieee-p1363" });
+        let low = BigInt(`0x${rs.subarray(32).toString("hex")}`);
+        if (low > K1_ORDER / 2n) low = K1_ORDER - low;
+        return rs.subarray(0, 32).toString("hex") + low.toString(16).padStart(64, "0");
+    };
+    // (The key file, as the Vault's "Export signing key" writes one: PKCS#8 whose public key is the COMPRESSED point.
+    // The command line claims the public key in the form it finds in the file, and the chain holds the compressed one.)
+    const pem = () => {
+        const der = Buffer.concat([
+            Buffer.from("30640201003010" + "06072a8648ce3d0201" + "06052b8104000a" + "044d304b020101" + "0420", "hex"),
+            Buffer.from(pair.privateKey.export({ format: "jwk" }).d, "base64url"),
+            Buffer.from("a124032200", "hex"),
+            Buffer.from(key.slice(46), "hex"),
+        ]);
+        return `-----BEGIN PRIVATE KEY-----\n${der.toString("base64").match(/.{1,64}/g).join("\n")}\n-----END PRIVATE KEY-----\n`;
+    };
+    return { key, proof, pem };
+};
+/** The block a return carries: two keys and each one's proof (`by`: whose proofs they are, where not their own). */
+export const provenBlock = (chain, account, state, owner, active, by = { owner, active }) =>
+    JSON.stringify({ account, owner: { key: owner.key, seq: "0" }, active: { key: active.key, seq: "0" }, proof: { owner: by.owner.proof(chain, account, state), active: by.active.proof(chain, account, state) } });
+
 /** `prepare` and `activate` have no control on the page yet: the page's own session and a touch through the page's own passkey, sent as the page's client code sends them. */
 const labelled = async (method, label) => {
     await changed(`${method} ${label}`, async () => {
@@ -534,6 +615,90 @@ const cliRefused = (args, input) => {
 /** For a walk that goes on from this one in the same process (production-join.mjs): this walk's state, its steps and its checks. */
 export const walk = () => W;
 export { step, results, expect, same, pause };
+
+/**
+ * WEBKIT UNDER PLAYWRIGHT ONLY, as Home's safari-walk.mjs has it (this is that walk's `firstContact`, word for word):
+ * the browser is told to accept the node's certificate (`ignoreHTTPSErrors`), and WebKit under Playwright does not
+ * extend that to a SHARED WORKER's first contact with a host. The host of client plugins runs in a shared worker, so
+ * on a fresh network name its first requests have no answer ("Load failed"; seen as Home saying "The App Store could
+ * not be read just now" for the producer, 2026-12-15). Here a request of the worker's that has no answer has a
+ * document of the same origin ask that host once, and is made again. A browser that trusts the certificate never
+ * takes this path; nothing of it is in the product.
+ */
+const firstContact = async (context) => {
+    const inWorker = () => {
+        const channel = new BroadcastChannel("walk-first-contact");
+        const waiting = new Map();
+        let n = 0;
+        channel.onmessage = (e) => waiting.get(e.data?.done)?.();
+        // (The host's socket, which the worker opens later: its host is asked now. And what becomes of each socket is said.)
+        channel.postMessage({ ask: ++n, origin: self.location.origin.replace("//supervisor.", "//x-events.") });
+        const Socket = self.WebSocket;
+        self.WebSocket = class extends Socket {
+            constructor(...args) {
+                super(...args);
+                this.addEventListener("error", () => channel.postMessage({ note: `the worker's socket to ${args[0]} failed` }));
+            }
+        };
+        const real = self.fetch;
+        self.fetch = async (...args) => {
+            try {
+                return await real(...args);
+            } catch (e) {
+                // (A request that failed, and not one the node refused: it has no answer at all.)
+                const url = String(args[0]?.url ?? args[0]);
+                const origin = new URL(url, self.location.href).origin;
+                const mine = ++n;
+                await new Promise((done) => {
+                    waiting.set(mine, done);
+                    setTimeout(done, 5000);
+                    channel.postMessage({ ask: mine, origin });
+                });
+                waiting.delete(mine);
+                return real(...args).catch((again) => {
+                    channel.postMessage({ note: `a request of the worker's failed again after a document asked its host: ${url.slice(0, 100)} (${again.message})` });
+                    throw again;
+                });
+            }
+        };
+    };
+    await context.route(/\/assets\/worker-[^/]*\.js$/, async (route) => {
+        const response = await route.fetch();
+        await route.fulfill({ response, body: `(${inWorker})();\n${await response.text()}` });
+    });
+    await context.addInitScript(() => {
+        if (!location.host.startsWith("supervisor.")) return;
+        const channel = new BroadcastChannel("walk-first-contact");
+        channel.onmessage = async (e) => {
+            if (e.data?.note) console.warn(`walk: ${e.data.note}`);
+            if (!e.data?.ask) return;
+            // (The events host is reached by a socket: a socket of the document's own is what lets the worker's through.)
+            if (new URL(e.data.origin).host.startsWith("x-events."))
+                await new Promise((done) => {
+                    try {
+                        const socket = new WebSocket(`${e.data.origin.replace("https:", "wss:")}/subscribe`);
+                        socket.onopen = () => (socket.close(), done());
+                        socket.onerror = done;
+                        setTimeout(done, 4000);
+                    } catch {
+                        done();
+                    }
+                });
+            // (A SYNCHRONOUS request: the worker reaches the host after this one, and not after a `fetch`. Seen, not explained.)
+            let how;
+            try {
+                const ask = new XMLHttpRequest();
+                ask.open("GET", `${e.data.origin}/common/chainid`, false);
+                ask.send();
+                how = `answered ${ask.status}`;
+            } catch (x) {
+                how = `could not be asked: ${x.message}`;
+            }
+            if (!how.startsWith("answered")) console.warn(`walk: ${e.data.origin} asked by a document for the worker: ${how}`);
+            channel.postMessage({ done: e.data.ask });
+        };
+    });
+};
 
 export const partOne = async (options = {}) => {
     const { chromium } = await import(process.env.PLAYWRIGHT_CORE ?? "playwright-core");
@@ -628,8 +793,25 @@ export const partOne = async (options = {}) => {
     await step("before anybody signs in the node answers x-admin's host and no other; its front page goes to x-admin", () => lockedAnswers("before the vault is made"));
 
     const exe = process.env.CHROME ?? path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
-    W.browser = await chromium.launch({ executablePath: exe, headless: true, args: trustOnly(ca) });
-    W.context = await W.browser.newContext();
+    // WALK_BROWSER=webkit: the same walk in WebKit, with a software passkey in place of a virtual device (which
+    // WebKit has none of: Vault/e2e/soft-passkey.mjs, beside this file as soft-passkey.mjs). WebKit cannot be told
+    // one CA's key: there the node's certificate is not checked by the browser (the walk's own requests still are).
+    if (process.env.WALK_BROWSER === "webkit") {
+        const { webkit } = await import(process.env.PLAYWRIGHT_CORE ?? "playwright-core");
+        W.browser = await webkit.launch({ headless: true });
+        W.context = await W.browser.newContext({ ignoreHTTPSErrors: true });
+        W.soft = await (await import("./soft-passkey.mjs")).softPasskeys(W.context, { prf: true });
+        // (Playwright's WebKit only, and not the product: see `firstContact`.)
+        await firstContact(W.context);
+        // (What the pages asked of the passkey is the software device's own record there.)
+        Object.defineProperty(W, "touched", {
+            configurable: true,
+            get: () => ({ create: W.soft.asked.filter((a) => a.op === "create").length, get: W.soft.asked.filter((a) => a.op === "get").length }),
+        });
+    } else {
+        W.browser = await chromium.launch({ executablePath: exe, headless: true, args: trustOnly(ca) });
+        W.context = await W.browser.newContext();
+    }
     await W.context.exposeBinding("__walkTouched", (_source, kind) => {
         W.touched[kind] += 1;
     });
@@ -643,13 +825,12 @@ export const partOne = async (options = {}) => {
         c.__walk = true;
     });
     // (On a node with a chain the admin pages' menu sends a visitor who is not signed in as a chain account to the chain's sign-in page: kept, and counted.)
-    await W.context.route(
-        (url) => url.host === `supervisor.${host}:${W.port}` && url.pathname === "/sign-in.html",
-        (route) => {
-            W.sentAway += 1;
-            return route.fulfill({ status: 204, body: "" });
-        },
-    );
+    W.signInPage = (url) => url.host === `supervisor.${host}:${W.port}` && url.pathname === "/sign-in.html";
+    W.signInKept = (route) => {
+        W.sentAway += 1;
+        return route.fulfill({ status: 204, body: "" });
+    };
+    await W.context.route(W.signInPage, W.signInKept);
     // (A browser far from the node: DELAY_MS. The handler before it, above, still sees its requests.)
     const delay = Number(options.delayMs ?? 0);
     if (delay > 0) await W.context.route("**/*", async (route) => (await new Promise((sent) => setTimeout(sent, delay)), route.fallback().catch(() => undefined)));
@@ -666,12 +847,14 @@ export const partOne = async (options = {}) => {
     W.page.on("response", (r) => {
         if (r.status() >= 400) W.seen.requests.push(`${at()} ${r.status()}: ${r.request().method()} ${r.url().slice(0, 200)}`);
     });
-    W.cdp = await W.context.newCDPSession(W.page);
-    await W.cdp.send("WebAuthn.enable");
-    const { authenticatorId } = await W.cdp.send("WebAuthn.addVirtualAuthenticator", {
-        options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true },
-    });
-    W.authenticatorId = authenticatorId;
+    if (!W.soft) {
+        W.cdp = await W.context.newCDPSession(W.page);
+        await W.cdp.send("WebAuthn.enable");
+        const { authenticatorId } = await W.cdp.send("WebAuthn.addVirtualAuthenticator", {
+            options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true },
+        });
+        W.authenticatorId = authenticatorId;
+    }
 
     await step("a visitor to the network's own address lands on the admin page's enrolment, and nothing else is drawn", async () => {
         await W.page.goto(`https://${host}:${W.port}/`);
@@ -681,11 +864,50 @@ export const partOne = async (options = {}) => {
         same(await W.page.locator('[data-sidebar="sidebar"], [data-slot="sidebar"], [role="tablist"]').count(), 0, "elements of the admin pages");
     });
 
+    // ON A PHONE'S WIDTH (390), each screen of the set-up as it is drawn: a picture where SHOTS names a directory,
+    // and whether the page is wider than the window. `hold`: what must be so of the screen at that width.
+    const narrowSaid = (W.narrow = []);
+    const narrow = async (name, hold) => {
+        const was = W.page.viewportSize() ?? { width: 1280, height: 720 };
+        await W.page.setViewportSize({ width: 390, height: 844 });
+        await W.page.waitForTimeout(400);
+        try {
+            if (process.env.SHOTS) await W.page.screenshot({ path: `${process.env.SHOTS}/narrow-${name}.png`, fullPage: true }).catch(() => undefined);
+            const wide = await W.page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+            if (wide > 1) narrowSaid.push(`${name}: the page is ${wide}px wider than a 390px window`);
+            if (hold) await hold();
+        } finally {
+            await W.page.setViewportSize(was);
+            await W.page.waitForTimeout(200);
+        }
+    };
+
     await step("the one-time password enrols the passkey and unlocks the node with ONE touch", async () => {
+        await narrow("1-enrol");
+        // THE ONE-TIME PASSWORD'S FIELD IS A ONE-TIME CODE'S TO A BROWSER, with no user name beside it.
+        // (The fault: a password field, which a browser offers to save: a password that this form uses up.)
+        const field = await W.page.locator("#admin-login-password").evaluate((input) => ({ type: input.type, autocomplete: input.autocomplete, others: [...input.form.querySelectorAll("input")].length - 1, masked: getComputedStyle(input).webkitTextSecurity }));
+        same(field, { type: "text", autocomplete: "one-time-code", others: 0, masked: "disc" }, "the one-time password's field");
         await W.page.fill("#admin-login-password", password);
         await W.page.click('button:has-text("Enrol a passkey")');
-        // A node with no chain shows the set-up's first screen, or the admin pages
-        await W.page.waitForSelector('[data-sidebar="sidebar"], [data-slot="sidebar"], :text("Create network")', { timeout: T });
+        // ON A NODE WITH NO CHAIN THE ADMIN LANDS ON THE CHOICE, "Create network" or "Join network", and not on the
+        // admin pages with a warning that there is no chain.
+        // (The fault, met by hand in Safari on 2026-12-15: the dashboard and "No chain running", for an admin who
+        // had just enrolled on a node with no chain.)
+        const landed = async (how) => {
+            await W.page.waitForSelector('[data-sidebar="sidebar"], [data-slot="sidebar"], :text("Create network")', { timeout: T });
+            // (Where the page settles: a redirect that comes a moment after the first picture is the landing too.)
+            await W.page.waitForTimeout(1500);
+            const choice = await W.page.locator(':text("Create network")').first().isVisible().catch(() => false);
+            const words = (await W.page.locator("body").innerText()).replace(/\s+/g, " ").trim().slice(0, 160);
+            expect(choice && new URL(W.page.url()).hash === "#/setup", `${how}, the admin is at ${W.page.url()} and the page says: ${words}`);
+        };
+        await landed("after the enrolment, from the node's own address");
+        // AND WHATEVER ADDRESS THE BROWSER CAME WITH: one it kept from a chain that ran at this address before (the
+        // dashboard's, as a browser restores a tab or completes an address), loaded on the node that has no chain.
+        await W.page.goto(adminUrl("#/dashboard"));
+        await W.page.reload();
+        await landed("with the dashboard's address, kept from an earlier chain at this address");
         // (The fault: the passkey asked twice, once to be made and once more to unlock.)
         same(touches(), { create: 1, get: 0 }, "touches of the passkey");
         const view = await vaultView();
@@ -697,8 +919,30 @@ export const partOne = async (options = {}) => {
 
     await step(`Create: a chain of the ${set === "dev" ? "Development" : "Production"} set is booted from the page, with no key chosen or typed for its blocks`, async () => {
         if (!W.page.url().includes("#/setup")) await W.page.goto(adminUrl("#/setup"));
+        await W.page.waitForSelector(':text("Create network")', { timeout: T });
+        await narrow("2-mode");
         await W.page.click(':text("Create network")');
+        await W.page.waitForSelector('button:has(h2:text-is("Production"))', { timeout: T });
+        // THE BOOT TEMPLATE'S CARDS ON A NARROW WINDOW, one under another: each is as tall as what it says, and
+        // none lies over the next or over the Back/Continue row.
+        // (The fault: cards that take no height of their own in a column, their text drawn over what follows.)
+        await narrow("3-template", async () => {
+            const drawn = await W.page.evaluate(() => {
+                const box = (el) => (({ top, bottom, left, right }) => ({ top, bottom, left, right }))(el.getBoundingClientRect());
+                const cards = [...document.querySelectorAll("button")].filter((b) => b.querySelector("h2"));
+                return { cards: cards.map((c) => ({ title: c.querySelector("h2").textContent, ...box(c), needs: c.scrollHeight, has: c.clientHeight })), row: ((row) => (row ? box(row) : null))(document.querySelector('[data-testid="setup-buttons"]')) };
+            });
+            expect(drawn.cards.length >= 2, `the template's cards: ${JSON.stringify(drawn.cards)}`);
+            const over = (a, b) => a.bottom > b.top + 1 && a.top < b.bottom - 1 && a.right > b.left + 1 && a.left < b.right - 1;
+            for (const [i, card] of drawn.cards.entries()) {
+                expect(card.has + 1 >= card.needs && card.bottom - card.top > 60, `at 390px the card "${card.title}" is ${Math.round(card.bottom - card.top)}px tall and its text needs ${card.needs}px`);
+                for (const next of drawn.cards.slice(i + 1)) expect(!over(card, next), `at 390px the card "${card.title}" lies over "${next.title}"`);
+                expect(drawn.row && !over(card, drawn.row), `at 390px the card "${card.title}" lies over the Back/Continue row`);
+            }
+        });
         await W.page.click(`button:has(h2:text-is("${set === "dev" ? "Development" : "Production"}"))`);
+        await W.page.waitForSelector('input[placeholder="Block producer name"]', { timeout: T });
+        await narrow("4-producer-name");
         // A PRODUCER NAME THE NETWORK RESERVES IS REFUSED BEFORE ANYTHING IS SENT.
         // (The fault: the boot sent with such a name, which stops in its last
         // step and leaves a chain that cannot be finished.)
@@ -712,6 +956,11 @@ export const partOne = async (options = {}) => {
         await W.page.click('[data-testid="setup-buttons"] button:has-text("Back")');
         await W.page.fill('input[placeholder="Block producer name"]', W.producer);
         await W.page.click('[data-testid="setup-buttons"] button:has-text("Continue")');
+        await W.page.waitForSelector('[data-testid="setup-buttons"] button:has-text("Boot")', { timeout: T });
+        // THE REFUSAL WAS OF THE NAME THAT WAS REFUSED: with another name chosen, it is not said any more.
+        // (The fault: "admin is a name this network reserves" shown over a summary that names another producer.)
+        same(await W.page.locator('[data-testid="producer-name-refused"]').count(), 0, `the refusal of "admin", shown after the name was changed to ${W.producer}`);
+        await narrow("5-confirm");
         // (The fault: a step that asks for a security device, or offers to make a block key.)
         const words = await W.page.locator("body").innerText();
         expect(!/security device|PKCS|hardware key/i.test(words), "the Create flow speaks of a security device");
@@ -759,10 +1008,157 @@ export const partOne = async (options = {}) => {
                     return reply;
                 };
             });
+        // THE BOOT'S OWN LAST STEP IS MADE TO FAIL (asked for with OPENING_FAILS=1; a plant, nothing of the tree is
+        // changed): the page asks the node which account signs people up, and the answer is changed on its way to
+        // name an account a package of the boot makes. The opening then makes an account that exists.
+        // THE SIGN-UP ACCOUNT IS SET TO A NAME ONE OF THE BOOT'S PACKAGES MAKES (in the same mode, first: the node's
+        // own setting, set as an operator sets it): Create is stopped when Boot is pressed, with the words, and
+        // NOTHING IS SENT: the node has no chain and no producer name. The setting is then put back.
+        // (The fault: the boot sent, and stopped in its own last step by "account already exists": a chain that
+        // can never be finished, which is what the plant below then shows.)
+        if (options.openingFails) {
+            const asSet = JSON.parse((await pageAskNode("x-signup", "/config")).text);
+            const { oauth_callback: _said, ...settings } = asSet;
+            const set = async (inviter) => same((await pageAskNode("x-signup", "/config", { method: "PUT", body: JSON.stringify({ ...settings, inviter }) })).status, 200, `setting the sign-up account to ${inviter}`);
+            await set("producers");
+            const pushes = [];
+            const sent = (r) => r.method() === "POST" && /\/push_(boot|transaction)$/.test(new URL(r.url()).pathname) && pushes.push(r.url());
+            W.page.on("request", sent);
+            await W.page.click('[data-testid="setup-buttons"] button:has-text("Boot")');
+            const refused = (await W.page.locator('[data-testid="signup-account-refused"]').innerText({ timeout: T })).replace(/\s+/g, " ").trim();
+            same(refused, "The sign-up account is set to producers, which is the account of the package Producers. Change the sign-up account's name under Setup, Sign-up, and create the network again. Nothing was sent to the chain.", "what Create says of the sign-up account");
+            await W.page.waitForTimeout(3000);
+            W.page.off("request", sent);
+            same(pushes, [], "what was sent to the chain");
+            same(JSON.parse((await pageGet("/config")).text).producer, "", "the node's producer name after the refusal");
+            same(JSON.parse((await pageGet("/native/admin/status")).text).includes("needgenesis"), true, "the node still has no chain after the refusal");
+            expect(await W.page.locator('[data-testid="setup-buttons"] button:has-text("Boot")').isVisible(), "the Boot button is gone after the refusal");
+            W.signupRefused = refused;
+            await set(asSet.inviter);
+            same(JSON.parse((await pageAskNode("x-signup", "/config")).text).inviter, asSet.inviter, "the sign-up account's name, put back");
+        }
+        // (For the node's owner: every push of the boot as the page sent it and as it was answered.)
+        const pushesSeen = [];
+        if (options.openingFails) {
+            W.page.on("request", (r) => {
+                const at = new URL(r.url());
+                if (r.method() !== "POST" || !/^\/push_(boot|transaction)$/.test(at.pathname)) return;
+                const seen = { at: Date.now(), line: `POST ${at.pathname}${at.search} (host ${at.host})`, bytes: r.postDataBuffer()?.length ?? null, sha256: r.postDataBuffer() ? createHash("sha256").update(r.postDataBuffer()).digest("hex") : null, headers: r.headers(), answered: null };
+                pushesSeen.push(seen);
+                r.response().then(
+                    (reply) => (seen.answered = reply ? { status: reply.status(), afterMs: Date.now() - seen.at } : { none: true, afterMs: Date.now() - seen.at, why: r.failure()?.errorText ?? null }),
+                    (e) => (seen.answered = { none: true, afterMs: Date.now() - seen.at, why: String(e?.message ?? e).slice(0, 120) }),
+                );
+            });
+        }
+        if (options.openingFails)
+            await W.page.evaluate(() => {
+                const real = window.fetch;
+                window.fetch = async (input, init) => {
+                    const reply = await real(input, init);
+                    const address = new URL(String(input?.url ?? input), window.location.href);
+                    if (!address.host.startsWith("x-signup.") || address.pathname !== "/inviter" || !reply.ok) return reply;
+                    const said = await reply.json();
+                    window.__planted = (window.__planted ?? 0) + 1;
+                    return new Response(JSON.stringify({ ...said, account: "producers" }), { status: 200, headers: { "Content-Type": "application/json" } });
+                };
+            });
         await W.page.click('[data-testid="setup-buttons"] button:has-text("Boot")');
+        if (!options.stallLastPush && !options.dropWatch) await W.page.waitForTimeout(1500).then(() => narrow("6-booting"));
         // (The fault: a key for the account made in the page, shown to be saved, and typed back.)
         // (The boot's end, or a failure with "Try again". A step that is only late says so and goes on waiting: that is not an end.)
-        await W.page.waitForSelector('[data-testid="boot-installed"], :text("Private Key"), :text("Secure your block producer account"), [data-testid="boot-failure"] button:has-text("Try again")', { timeout: options.createWait ?? 15 * 60 * 1000 });
+        await W.page.waitForSelector('[data-testid="boot-installed"], :text("Private Key"), :text("Secure your block producer account"), [data-testid="boot-failure"] [data-testid="boot-try-again"]', { timeout: options.createWait ?? 15 * 60 * 1000 });
+        if (options.openingFails) {
+            // WHAT A PERSON SEES WHEN THE BOOT'S LAST STEP IS REFUSED: which step, the chain's own words, that this
+            // network cannot be finished, and what to do: start over. Not "Try again" as the thing to do.
+            // (The fault: a page that says to try again, for ever, on a chain that can never take the step.)
+            expect((await W.page.evaluate(() => window.__planted ?? 0)) > 0, "the walk did not change the node's answer about the sign-up account");
+            const card = W.page.locator('[data-testid="boot-failure"]');
+            const seen = {
+                step: (await card.locator('[data-testid="boot-failure-step"]').innerText({ timeout: T })).trim(),
+                words: (await card.locator('[data-testid="boot-failure-words"]').innerText()).trim(),
+                note: (await card.locator('[data-testid="boot-failure-note"]').innerText()).replace(/\s+/g, " ").trim(),
+                cannotFinish: await card.getAttribute("data-cannot-finish"),
+                button: (await card.locator('[data-testid="boot-try-again"]').innerText()).trim(),
+                steps: await card.locator('[data-testid="boot-steps"] li').evaluateAll((all) => all.map((li) => `${li.querySelector("span.flex-1")?.textContent}: ${li.dataset.status}`)),
+            };
+            W.openingFailed = seen;
+            await W.page.screenshot({ path: `${process.env.SHOTS ?? "/tmp"}/boot-cannot-finish.png`, fullPage: true }).catch(() => {});
+            // (The boot's last transaction carries the opening with the steps just before it: the page names them all.)
+            expect(/(^|, )Opening the network failed$/.test(seen.step), `the step the page names: "${seen.step}"`);
+            expect(seen.words !== "", "the page says none of the chain's words");
+            same(seen.cannotFinish, "true", "whether the page says this boot cannot finish");
+            expect(/^This network cannot be finished\./.test(seen.note) && seen.note.includes("Start over: stop this node, start it again with an empty data folder, and create the network again."), `the page's note: ${seen.note}`);
+            expect(!/Try again/.test(seen.note) && seen.button !== "Try again", `the page still offers "Try again" as the thing to do: button "${seen.button}"`);
+            // Every step is installed or failed, the failed ones last, and the opening among them.
+            const firstFailed = seen.steps.findIndex((x) => x.endsWith(": failed"));
+            expect(seen.steps.at(-1) === "Opening the network: failed" && firstFailed > 0 && seen.steps.slice(0, firstFailed).every((x) => x.endsWith(": done")) && seen.steps.slice(firstFailed).every((x) => x.endsWith(": failed")), `the steps: ${seen.steps.slice(-9).join("; ")}`);
+            same(seen.words, "account already exists", "the chain's words");
+            // THE NODE: a chain, whose boot is not finished and has one transaction left.
+            const boot = JSON.parse((await pageGet("/boot")).text);
+            same([boot.chain, boot.finished, boot.left], [true, false, 1], "where the node says the boot stands");
+            // SENT AGAIN ALL THE SAME, AS IT IS: the node answers AT ONCE with the same refusal (from its record of
+            // the failure: gofractally/psibase#2548; before that it held the request until the node stopped), and
+            // the screen is the same one: this network cannot be finished, start over; the boot is where it was.
+            // (The faults: a second sending that is held with no answer; the person who pressed it left on a
+            // screen that says to keep waiting, or to try again.)
+            // (The second sending is the one more push the page makes.)
+            const sends = pushesSeen.length;
+            const sentAgainAt = Date.now();
+            // (Whether the node answers anything else meanwhile: asked every ten seconds until the next screen.)
+            const meanwhile = [];
+            let asking = true;
+            const others = (async () => {
+                while (asking) {
+                    for (const target of ["/boot", "/native/admin/status"]) {
+                        const from = Date.now();
+                        const reply = await pageGet(target).catch((e) => ({ status: `no answer: ${String(e?.message ?? e).slice(0, 80)}`, text: "" }));
+                        meanwhile.push(`+${Math.round((from - sentAgainAt) / 1000)} s GET x-admin${target}: ${reply.status} in ${Date.now() - from} ms${target === "/boot" ? ` ${reply.text.slice(0, 80)}` : ""}`);
+                    }
+                    await pause(10000);
+                }
+            })();
+            await card.locator('[data-testid="boot-try-again"]').click();
+            for (let i = 0; i < 100 && (pushesSeen.length === sends || !pushesSeen.at(-1).answered); i += 1) await pause(100);
+            const second = pushesSeen.length > sends ? pushesSeen.at(-1) : undefined;
+            expect(second?.answered && !second.answered.none && second.answered.afterMs < 5000, `the second sending of the refused transaction: ${second ? (second.answered ? `answered ${JSON.stringify(second.answered)}` : "not answered in 10 s") : "not sent"}`);
+            const next = W.page.locator('[data-testid="boot-failure"][data-cannot-finish="true"]');
+            await next.waitFor({ timeout: 10000 });
+            const then = {
+                screen: await next.getAttribute("data-testid"),
+                said: (await next.locator('[data-testid="boot-failure-note"]').innerText()).replace(/\s+/g, " ").trim(),
+                words: (await next.locator('[data-testid="boot-failure-words"]').innerText()).trim(),
+                step: (await next.locator('[data-testid="boot-failure-step"]').innerText()).trim(),
+            };
+            W.sentAgain = then;
+            expect(seen.note.includes("exactly as it was, and it would be refused again: nothing can be changed"), `the first screen's note: ${seen.note}`);
+            same(then.said, seen.note.replace(", and it would be refused again", ". It was sent again and refused again"), "what the next screen says");
+            same(then.step, seen.step, "the step the next screen names");
+            same(then.words, seen.words, "the chain's words the second time");
+            same(JSON.parse((await pageGet("/boot")).text).finished, false, "whether the boot finished after the step was sent again");
+            asking = false;
+            await others;
+            const last = pushesSeen.slice(-2);
+            W.resend = {
+                tree: (() => {
+                    try {
+                        return execFileSync("git", ["-C", options.build, "rev-parse", "--short=10", "HEAD"], { encoding: "utf8" }).trim();
+                    } catch {
+                        return null;
+                    }
+                })(),
+                node: { path: W.commandLine[0], built: fs.statSync(W.commandLine[0]).mtime.toISOString(), log: path.join(W.chainDir, "node.log") },
+                pushes: pushesSeen.length,
+                first: last.length === 2 ? last[0] : null,
+                second: last.at(-1),
+                sameBytes: last.length === 2 && last[0].sha256 === last[1].sha256,
+                meanwhile,
+            };
+            console.log(`     THE TWO SENDS OF THE REFUSED TRANSACTION, for the node's owner:\n${JSON.stringify(W.resend, null, 2).split("\n").map((l) => `       ${l}`).join("\n")}`);
+            console.log(`     with the sign-up account set to producers, Create said: "${W.signupRefused}"`);
+            console.log(`     the page: "${seen.step}": "${seen.words}"; ${seen.note}; sent again: answered ${second.answered.status} in ${second.answered.afterMs} ms, and the page says "${then.words}": ${then.said.slice(0, 160)}…`);
+            return;
+        }
         if (options.dropWatch) {
             expect(dropped.state === 1 && dropped.vault === 1, `the walk did not cut off the page's questions: ${JSON.stringify(dropped)}`);
             console.log(`     one question of who the visitor is was cut off and one reading of the vault answered 503, during the boot's ${dropped.pushes} transactions`);
@@ -772,11 +1168,13 @@ export const partOne = async (options = {}) => {
             expect(stalled, "the walk did not hold back the answer to the boot's last transaction: the node never said the boot was finished after a push");
             console.log(`     the answer to the last transaction was held back; the page showed the boot's end ${Math.round((Date.now() - stalled) / 1000)} s after`);
         }
-        if (await W.page.locator('button:has-text("Try again")').count()) throw new Error(`the boot stopped: ${(await W.page.locator("body").innerText()).replace(/\s+/g, " ").slice(0, 900)}`);
+        if (await W.page.locator('[data-testid="boot-try-again"]').count()) throw new Error(`the boot stopped: ${(await W.page.locator("body").innerText()).replace(/\s+/g, " ").slice(0, 900)}`);
         same(await W.page.locator(':text("Private Key"), :text("Secure your block producer account")').count(), 0, "screens that show a key of the account's");
         // (The fault: a second touch asked for by the boot.)
         same(touches(), { create: 1, get: 0 }, "touches of the passkey after the boot");
     });
+    // (The plant's walk ends here: its chain can never be finished.)
+    if (options.openingFails) return { walk: { passed: results.passed, failed: [...results.failed], touches: touches() }, openingFailed: W.openingFailed ?? null, node: { pid: W.pid } };
     await step("the node says the boot ran to its end; the page loaded again shows the boot's end until the admin leaves it, and then the admin pages, not Create", async () => {
         // (The faults: a page that knows the boot's end only from its own memory, so that a reload cannot tell a whole
         // chain from one left part-way; a node that says a whole chain is part-way.)
@@ -785,11 +1183,72 @@ export const partOne = async (options = {}) => {
         // THE ADMIN WHO PRESSED CREATE IS TOLD, even by a page that was loaded again before they left the end screen.
         // (The fault: the dashboard with nothing said, for somebody whose page was drawn again while the boot ended.)
         const told = (await W.page.locator('[data-testid="boot-installed"]').innerText()).replace(/\s+/g, " ");
-        await W.page.reload();
-        await W.page.waitForSelector('[data-testid="boot-installed"]', { timeout: T });
-        same((await W.page.locator('[data-testid="boot-installed"]').innerText()).replace(/\s+/g, " "), told, "the boot's end, on the page loaded again");
-        await W.page.click('button:has-text("Admin Dashboard")');
-        await adminPages();
+        // THE BOOT'S END IN ONE LINE, the names behind "Details" (closed), ONE sentence about the producer's
+        // account by its own name, and ONE BUTTON: "Take <producer> with your passkey"; "Later" is a small link.
+        // (The count is held against the names the page itself lists, and those against packages every chain has:
+        // the walk has no other reading of how many a set installs.)
+        // (The faults: a line of every package's name; a list of things for the admin to do, with a warning; other
+        // buttons beside the one; a chain left with its producer's account held by the node because nobody said it
+        // could be taken.)
+        await W.page.waitForSelector('[data-testid="boot-take-producer"] [data-testid="producer-take"]', { timeout: T });
+        const end = await W.page.evaluate(() => {
+            const text = (testid) => (document.querySelector(`[data-testid="${testid}"]`)?.textContent ?? "").replace(/\s+/g, " ").trim();
+            const details = document.querySelector('[data-testid="boot-installed-details"]');
+            const names = document.querySelector('[data-testid="boot-installed-names"]');
+            const card = document.querySelector('[data-testid="boot-installed"]').closest('[class*="rounded"]') ?? document.body;
+            return { open: details?.open, namesShown: !!names && (names.checkVisibility ? names.checkVisibility() : details?.open === true), names: text("boot-installed-names"), held: text("boot-held"), take: text("producer-take"), later: text("boot-later"), next: document.querySelectorAll('[data-testid="boot-next"], [data-testid="boot-go-signup"]').length, buttons: [...document.querySelectorAll('[data-testid="boot-take-producer"] button, [data-testid="boot-later"]')].map((b) => b.textContent.trim()), homeLinks: [...card.querySelectorAll("a")].filter((a) => a.textContent.trim() === "Home").length, dashboards: [...card.querySelectorAll("button")].filter((b) => b.textContent.trim() === "Admin Dashboard").length };
+        });
+        const names = end.names.replace(/\. More can be installed from the Packages page\.$/, "").split(", ");
+        same(told, `${names.length} packages installed. None failed, none skipped.`, "the boot's end, its one line");
+        expect(names.length > 20 && ["Accounts", "Tokens", "Packages"].every((name) => names.includes(name)), `the names behind Details: ${end.names.slice(0, 300)}`);
+        same([end.open, end.namesShown], [false, false], "Details: open, and its names drawn, before anybody pressed it");
+        await W.page.click('[data-testid="boot-installed-details"] summary');
+        expect(await W.page.locator('[data-testid="boot-installed-names"]').isVisible(), "Details, pressed, does not show the names");
+        await W.page.click('[data-testid="boot-installed-details"] summary');
+        same([end.held, end.take, end.later, end.buttons, end.next, end.homeLinks, end.dashboards], [`${W.producer} is held by this node. Take it with your passkey to use it.`, `Take ${W.producer} with your passkey`, "Later", [`Take ${W.producer} with your passkey`, "Later"], 0, 0, 0], "the boot's end: its sentence, its one button, Later, and nothing else to press");
+        // THE ONE BUTTON IS ON THE SCREEN WITHOUT SCROLLING, on a desktop's window and on a phone's.
+        // (The fault: the button that matters below the fold, found by nobody.)
+        for (const [width, height] of [[1280, 720], [390, 844]]) {
+            const was = W.page.viewportSize() ?? { width: 1280, height: 720 };
+            await W.page.setViewportSize({ width, height });
+            await W.page.waitForTimeout(300);
+            const box = await W.page.locator('[data-testid="boot-take-producer"] [data-testid="producer-take"]').boundingBox();
+            if (process.env.SHOTS) await W.page.screenshot({ path: `${process.env.SHOTS}/B-end-screen-${width}.png` }).catch(() => undefined);
+            await W.page.setViewportSize(was);
+            expect(box && box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= height, `at ${width}x${height} the button "Take ${W.producer} with your passkey" is at ${JSON.stringify(box)}: not on the screen without scrolling`);
+        }
+        if (process.env.SHOTS) await W.page.screenshot({ path: `${process.env.SHOTS}/create-end-screen.png`, fullPage: true }).catch(() => undefined);
+        await narrow("7-end-screen");
+        if (narrowSaid.length) console.log(`     ON A 390px WINDOW: ${narrowSaid.join("; ")}`);
+        // (`atBootEnd`: a walk that goes on FROM THIS SCREEN, by its one button, with nothing pressed since "Boot"
+        // but Details: production-handover.mjs. The account is then taken, and what follows here is not walked.)
+        if (options.atBootEnd) {
+            await options.atBootEnd(W);
+            W.tookAtBootEnd = true;
+            // (The tab is wherever that walk ended: back at the admin pages, where the steps that follow are.)
+            await W.page.goto(adminUrl("#/dashboard"));
+            await adminPages();
+            return;
+        } else {
+            await W.page.reload();
+            await W.page.waitForSelector('[data-testid="boot-installed"]', { timeout: T });
+            same((await W.page.locator('[data-testid="boot-installed"]').innerText()).replace(/\s+/g, " "), told, "the boot's end, on the page loaded again");
+            // "Later" IS THE DASHBOARD, which says the same in ONE BANNER with the same button, until the account is taken.
+            // (The fault: an admin who pressed Later and is never told again that the account is the node's.)
+            await W.page.click('[data-testid="boot-later"]');
+            await adminPages();
+            expect(W.page.url().includes("#/dashboard"), `Later went to ${W.page.url()}`);
+            const banner = W.page.locator('[data-testid="producer-take-banner"]');
+            await banner.waitFor({ timeout: T });
+            same([(await banner.locator('[data-testid="producer-take"]').innerText()).trim(), await banner.count()], [`Take ${W.producer} with your passkey`, 1], "the dashboard's banner and its button");
+            expect((await banner.innerText()).replace(/\s+/g, " ").includes(`${W.producer} is held by this node. Take it with your passkey to use it.`), `the banner says: ${(await banner.innerText()).replace(/\s+/g, " ")}`);
+            // (And the Setup address that names the Sign-up tab selects it: the settings stay where they were.)
+            await W.page.goto(adminUrl("#/configuration?tab=sign-up"));
+            await W.page.reload();
+            await adminPages();
+            await W.page.waitForSelector('[role="tab"][data-state="active"]', { timeout: T });
+            same((await W.page.locator('[role="tab"][data-state="active"]').innerText()).trim(), "Sign-up", "the tab an address names");
+        }
         same(await W.page.locator('[data-testid="boot-unfinished"]').count(), 0, "the notice of an unfinished boot, on a chain that is whole");
         // Having left it, Create's address is the admin pages': the boot's end is not shown twice, and Create never.
         await W.page.goto(adminUrl("#/setup/create"));
@@ -891,15 +1350,22 @@ export const partOne = async (options = {}) => {
             return JSON.parse(reply.text).data;
         };
         // the producer's account is on auth-delegate (the faults: left open on auth-any; put on auth-sig with a key directly, which could not be handed over without a wait)
-        same((await graphql("accounts", `{ getAccount(accountName: "${W.producer}") { authService } }`)).getAccount?.authService, "auth-delg", "the producer account's auth service");
-        // owned by fndrkey (the fault: owned by root, that is by whoever signs blocks)
-        same((await graphql("auth-delg", `{ owner(account: "${W.producer}") { owner } }`)).owner?.owner, "fndrkey", "the producer account's owner");
-        // and fndrkey is on auth-sig with the vault's key (the faults: a key made in the page; another key of the vault's)
-        same((await graphql("accounts", '{ getAccount(accountName: "fndrkey") { authService } }')).getAccount?.authService, "auth-sig", "fndrkey's auth service");
-        const record = JSON.stringify((await graphql("auth-sig", '{ account(name: "fndrkey") { owner { key } active { key } } }')).account ?? {});
-        const der = Buffer.from(account.public, "hex");
-        const bare = (text) => text.replace(/\\n|[^A-Za-z0-9+/]/g, "").toLowerCase();
-        expect(bare(record).split(bare(der.toString("base64"))).length === 3 || record.toLowerCase().split(account.public.toLowerCase()).length === 3, `fndrkey's owner and active keys are not the vault's node.account.producer: ${record.slice(0, 400)}`);
+        // (Taken at the boot's end by the walk that goes on from there: the account is then on keys of its own.)
+        if (W.tookAtBootEnd) same((await graphql("accounts", `{ getAccount(accountName: "${W.producer}") { authService } }`)).getAccount?.authService, "auth-sig", "the producer account's auth service, after it was taken");
+        else {
+            same((await graphql("accounts", `{ getAccount(accountName: "${W.producer}") { authService } }`)).getAccount?.authService, "auth-delg", "the producer account's auth service");
+            // owned by fndrkey (the fault: owned by root, that is by whoever signs blocks)
+            same((await graphql("auth-delg", `{ owner(account: "${W.producer}") { owner } }`)).owner?.owner, "fndrkey", "the producer account's owner");
+        }
+        // (After the account is taken the account that held the node's key for it is on auth-none: production-handover.mjs.)
+        if (!W.tookAtBootEnd) {
+            // and fndrkey is on auth-sig with the vault's key (the faults: a key made in the page; another key of the vault's)
+            same((await graphql("accounts", '{ getAccount(accountName: "fndrkey") { authService } }')).getAccount?.authService, "auth-sig", "fndrkey's auth service");
+            const record = JSON.stringify((await graphql("auth-sig", '{ account(name: "fndrkey") { owner { key } active { key } } }')).account ?? {});
+            const der = Buffer.from(account.public, "hex");
+            const bare = (text) => text.replace(/\\n|[^A-Za-z0-9+/]/g, "").toLowerCase();
+            expect(bare(record).split(bare(der.toString("base64"))).length === 3 || record.toLowerCase().split(account.public.toLowerCase()).length === 3, `fndrkey's owner and active keys are not the vault's node.account.producer: ${record.slice(0, 400)}`);
+        }
         // The node's config file holds no key
         const config = fs.existsSync(path.join(chainDir, "config")) ? fs.readFileSync(path.join(chainDir, "config"), "utf8") : "";
         expect(!/^\s*key\s*=/m.test(config), "the node's config file has a key in it");
@@ -941,6 +1407,36 @@ export const partOne = async (options = {}) => {
     const signupConfig = async () => JSON.parse((await pageAskNode("x-signup", "/config")).text);
     const offered = async () => JSON.parse((await ask(`x-signup.${host}`, "/status", { headers: { Accept: "application/json" } })).text).providers;
     const githubsIn = (config) => config.providers.filter((p) => p.name === "github").map((p) => ({ name: p.name, client_id: p.client_id }));
+    if (set !== "dev")
+        await step("Sign-up as the boot of a Production network leaves it: on and paid for, with ONE plain notice at its top that nobody new can sign up by themselves yet, and a link to the GitHub box", async () => {
+            // (The fault: "sign-up is on" read as "people can sign up", on a node that offers a visitor nothing to
+            // sign up with: no provider is set and the development sign-in is off.)
+            await openTab("Sign-up");
+            const notice = W.page.locator('[data-testid="signup-no-provider"]');
+            await notice.waitFor({ timeout: T });
+            same(await notice.count(), 1, "notices at the top of Sign-up");
+            same(
+                (await notice.locator("p").innerText()).replace(/\s+/g, " ").trim(),
+                'Sign-up is on and paid for, but nobody new can sign up by themselves yet: this node has no way set up for a new person to show they are a person. Set up "Sign in with GitHub" below. Until then, people join by an invitation made in Home.',
+                "the notice's words",
+            );
+            // At the top: above the key, the switches and the GitHub box.
+            const above = await W.page.evaluate(() => {
+                const top = (id) => document.querySelector(`[data-testid="${id}"]`)?.getBoundingClientRect().top;
+                return { notice: top("signup-no-provider"), github: top("signup-github"), open: top("signup-open") };
+            });
+            expect(above.notice < above.open && above.notice < above.github, `the notice is not above the rest of Sign-up: ${JSON.stringify(above)}`);
+            const config = await signupConfig();
+            same([config.open, config.dev_provider], [true, false], "sign-up and the development sign-in, as the notice is shown");
+            same(await offered(), [], "what a visitor is offered to sign up with");
+            // The link goes to the GitHub box: its field is on the screen and has the cursor.
+            await W.page.click('[data-testid="signup-no-provider-go"]');
+            await W.page.waitForFunction(() => document.activeElement?.id === "signup-github-id", null, { timeout: T });
+            const box = await W.page.locator("#signup-github-id").boundingBox();
+            const { height } = W.page.viewportSize();
+            expect(box && box.y >= 0 && box.y + box.height <= height, `after the link the GitHub box is at ${JSON.stringify(box)}: not on the screen`);
+        });
+
     await step("the operator types a GitHub client ID at the Sign-up settings: it is kept, the page says what to register at GitHub and that the secret is not set, and no visitor is offered GitHub yet", async () => {
         await openTab("Sign-up");
         await W.page.fill('[data-testid="signup-github-id"]', githubId);
@@ -960,6 +1456,8 @@ export const partOne = async (options = {}) => {
         expect((await secret.innerText()).includes("x-signup.github"), `the page does not name the secret to set: ${await secret.innerText()}`);
         // (The fault: a provider offered that cannot finish a sign-in.)
         same((await offered()).filter((p) => p.name === "github"), [], "GitHub among what a visitor is offered, with no secret set");
+        // (An id with no secret is offered to nobody: the notice is still there.)
+        if (set !== "dev") same(await W.page.locator('[data-testid="signup-no-provider"]').count(), 1, "the notice, with a client ID and no secret");
         // The link goes to where the secret is set
         await W.page.click('[data-testid="signup-github-to-secrets"]');
         await W.page.waitForSelector('[data-testid="secret-add"]', { timeout: T });
@@ -984,17 +1482,34 @@ export const partOne = async (options = {}) => {
         same((await offered()).filter((p) => p.name === "github"), [{ name: "github", label: "GitHub" }], "GitHub among what a visitor is offered");
         await openTab("Sign-up");
         await W.page.waitForSelector('[data-testid="signup-github-secret"][data-set="yes"]', { timeout: T });
+        // A PROVIDER IS SET: the notice is gone. (The fault: the notice left up over a node people can sign up at.)
+        await W.page.waitForTimeout(1500);
+        same(await W.page.locator('[data-testid="signup-no-provider"]').count(), 0, "the notice, with GitHub's client ID and secret set");
     });
 
     let signupKey = "";
-    await step("the sign-up settings show the key the node signs as the sign-up account with, and that the account does not have it yet", async () => {
+    await step("THE BOOT OPENED SIGN-UP BY ITSELF: the sign-up account is on the chain with the key the node signs as it with, it holds what it gives, sign-up is switched on, the development sign-in is not, and nobody pressed anything or touched a passkey for it", async () => {
+        // (The faults, met by hand on 2026-12-15: a chain whose admin had to find and press "Open sign-up" and "Pay
+        // the account" among the settings, and did not; a development sign-in switched on for a production chain.)
         await openTab("Sign-up");
         signupKey = (await W.page.locator('[data-testid="signup-key"]').inputValue({ timeout: T })).trim();
         expect(signupKey.includes("BEGIN PUBLIC KEY"), `the key shown: ${signupKey.slice(0, 60)}`);
         const view = await vaultView();
         expect((view.keys ?? []).some((k) => k.label === "x-signup.inviter"), "the vault holds no x-signup.inviter");
-        // (The fault: a key the service made and keeps for itself.)
-        same(await W.page.locator('[data-testid="signup-key-standing"]').getAttribute("data-ok"), "no", "the account's standing before it exists");
+        await W.page.waitForSelector('[data-testid="signup-key-standing"][data-ok="yes"]', { timeout: T }).catch(() => undefined);
+        same(await W.page.locator('[data-testid="signup-key-standing"]').getAttribute("data-ok"), "yes", "the sign-up account's standing after the boot");
+        let config;
+        for (let i = 0; i < 40; i += 1) {
+            config = await signupConfig();
+            if (config.open) break;
+            await pause(500);
+        }
+        same([config.open, config.dev_provider, config.inviter], [true, set === "dev", "signupsvc"], "sign-up switched on, the development sign-in, and the account's name, after the boot");
+        const inviter = JSON.parse((await pageAskNode("x-signup", "/inviter")).text);
+        expect(inviter.ready === true && inviter.token === 1 && Number(inviter.balance ?? 0) > 0, `the sign-up account as the node sees it: ${JSON.stringify(inviter).slice(0, 400)}`);
+        // (No passkey was touched for it: the Create step holds that the boot's end was reached with the enrolment's
+        // one touch and no other.)
+        console.log(`     the sign-up account ${inviter.account} holds ${inviter.balance} ${inviter.unit ?? ""} and fuel ${inviter.fuel}; enough for ${inviter.covers} invitations`);
     });
 
     await step("the operator turns sign-up on with the development provider at the admin page", async () => {
@@ -1042,21 +1557,8 @@ export const partOne = async (options = {}) => {
     // (node.account.producer) after a touch each. No key file, no command
     // line, nothing sent as root.
     W.signup = { open: false, why: "Open sign-up was not asked for (OPEN_SIGNUP=1 asks): it needs the producer's account to be the vault key's, which the boot does not leave it yet" };
-    if (options.openSignup) await step("Open sign-up: the sign-up account is made and paid as the producer's account, each transaction signed by the vault after one touch", async () => {
+    if (options.openSignup) await step("with the development sign-in the operator switched on, sign-up is open to visitors: the account the boot made and paid invites", async () => {
         await openTab("Sign-up");
-        if (signupFunds) await W.page.fill('[data-testid="signup-fund-balance"]', signupFunds);
-        const before = touches();
-        await W.page.click('[data-testid="signup-open-chain"]');
-        try {
-            await W.page.waitForSelector('[data-testid="signup-said"]:text-is("The sign-up account is made and paid.")', { timeout: 150000 });
-        } catch (e) {
-            const said = await W.page.locator('[data-testid="signup-said"]').innerText().catch(() => "");
-            W.signup.why = `Open sign-up stopped: ${said || e.message}`;
-            throw new Error(W.signup.why);
-        }
-        const after = touches();
-        // (The faults: a transaction signed with no touch; one touch kept for the second transaction.)
-        same({ create: after.create - before.create, get: after.get - before.get }, { create: 0, get: 2 }, "touches of the passkey for two transactions");
         await W.page.waitForSelector('[data-testid="signup-key-standing"][data-ok="yes"]', { timeout: T });
         let status;
         for (let i = 0; i < 40; i += 1) {
@@ -1259,6 +1761,133 @@ export const partOne = async (options = {}) => {
         await visitorRefused("after the restart");
     });
 
+    // THE HAND-OVER: the producer's account goes from the key in the node's vault to keys of the person's own.
+    // The person's half (their passkey's keys for the account, which the sign-in page hands back with a proof
+    // for each) is stood in for: the walk holds two keys and writes the return itself.
+    W.producerStanding = "held";
+    if (options.handOver) {
+        const chainSays = async (service, query) => {
+            const reply = await askChain(`${service}.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: query });
+            expect(reply.status === 200, `${service}: ${reply.status} ${reply.text.slice(0, 200)}`);
+            return JSON.parse(reply.text).data;
+        };
+        const person = { owner: heldKey(), active: heldKey() };
+        const short = (hex) => createHash("sha256").update(Buffer.from(hex, "hex")).digest("hex").slice(0, 8).replace(/^(....)/, "$1 ");
+        const block = () => W.page.locator('[data-testid="producer-account"]');
+        const HANDOVER = '[data-testid="handover-page"]';
+
+        await step("before the hand-over the operator can still pay the miner's pot from this page (the boot paid it already): 1000 more, as the producer's account, with one touch", async () => {
+            // (The fault: the page's own way of paying the pot lost while the node holds the account.)
+            const said = await payMinerPot("1000");
+            expect(/^The pot holds 1,001,000 /.test(said.after), `after the payment the page said: ${said.after}`);
+        });
+
+        await step(`Producer account: the page says ${W.producer} is held by this node and offers ONE thing, "Take ${W.producer} with your passkey"; there is no field to paste keys into and no other way`, async () => {
+            // (The fault: a second way to hand the account over, by keys typed or pasted, which nothing checks: no
+            // proof that anybody holds them, and a transaction the page builds itself.)
+            await openTab("Sign-up");
+            await block().waitFor({ timeout: T });
+            same(await block().getAttribute("data-standing"), "held", "the standing the page reads from the chain");
+            expect((await W.page.locator('[data-testid="producer-standing"]').innerText()).startsWith(`${W.producer} is held by this node`), "the page does not say who holds the account");
+            same(await block().locator("textarea, input, [data-testid='producer-keys'], [data-testid='producer-hand-over']").count(), 0, "fields and other controls in the Producer account block");
+            same(await block().locator("button").evaluateAll((all) => all.map((b) => b.textContent.replace(/\s+/g, " ").trim())), [`Take ${W.producer} with your passkey`], "the buttons of the Producer account block");
+            expect(!/paste|copy the block/i.test(await block().innerText()), `the block still speaks of pasting: ${(await block().innerText()).replace(/\s+/g, " ").slice(0, 300)}`);
+        });
+
+        await step(`"Take ${W.producer} with your passkey": ONE touch of the admin's passkey, given to the node; the keys come back with their proofs (the person's half is stood in for: keys this walk holds) and the account is handed over BY ITSELF; the page says "${W.producer} is yours.", and Setup reads from the chain that it is handed over`, async () => {
+            // (The faults: a hand-over with no touch, or with two; a page that says "handed over" from its own memory;
+            // an id computed another way than the sign-in page's.)
+            let state;
+            await changed("take", async () => {
+                const begun = W.page.waitForResponse((r) => new URL(r.url()).pathname === "/handover/begin" && r.request().method() === "POST", { timeout: T });
+                await block().locator('[data-testid="producer-take"]').click();
+                const reply = await begun;
+                same(reply.status(), 204, "the node's answer to the request");
+                state = await W.page.waitForFunction(() => JSON.parse(window.sessionStorage.getItem("x-admin.handover-request") ?? "null")?.state, null, { timeout: T }).then((h) => h.jsonValue());
+            });
+            const before = touches();
+            const link = adminUrl(`#keys=${encodeURIComponent(provenBlock(await chainId(), W.producer, state, person.owner, person.active))}&state=${state}`);
+            await W.page.goto("about:blank");
+            await W.page.goto(link);
+            try {
+                await W.page.waitForSelector(`${HANDOVER}[data-phase="done"]`, { timeout: 120000 });
+            } catch (e) {
+                throw new Error(`the hand-over's page: ${(await W.page.locator(HANDOVER).innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 300) || e.message}`);
+            }
+            same((await W.page.locator('[data-testid="handover-title"]').innerText()).trim(), `${W.producer} is yours.`, "what the hand-over's page says");
+            same([(await W.page.locator('[data-testid="producer-key-owner"]').innerText()).trim(), (await W.page.locator('[data-testid="producer-key-active"]').innerText()).trim()], [`owner: ${short(person.owner.key)}`, `active: ${short(person.active.key)}`], "the keys as the page shows them");
+            same(touches(), before, "touches of the passkey at the return");
+            await W.page.goto(adminUrl("#/configuration"));
+            await adminPages();
+            await openTab("Sign-up");
+            await W.page.waitForSelector('[data-testid="producer-account"][data-standing="handed-over"]', { timeout: 60000 });
+            const said = (await W.page.locator('[data-testid="producer-standing"]').innerText()).trim();
+            same(said, `${W.producer} is handed over to your passkey. To enter Home as ${W.producer}: open Home, press "Sign in", type ${W.producer}, press "Log in" and use that passkey.`, "what the page says after it");
+            same(await block().locator("button, textarea, input").count(), 0, "controls of the hand-over still offered");
+            W.producerStanding = "handed-over";
+        });
+
+        await step("THE CHAIN: the producer's account is on auth-sig with exactly those two keys, and the account that held the node's key for it can never act again", async () => {
+            // (The faults: other keys than the ones that came back; one key in both places; the node's key left naming an account.)
+            same((await chainSays("accounts", `{ getAccount(accountName: "${W.producer}") { authService } }`)).getAccount?.authService, "auth-sig", "the producer account's auth service");
+            const record = (await chainSays("auth-sig", `{ account(name: "${W.producer}") { owner { key seq } active { key seq } } }`)).account;
+            const derOf = (pem) => Buffer.from(String(pem).replace(/-----[^-]+-----|\\n|\s/g, ""), "base64").toString("hex");
+            expect(record && derOf(record.owner.key) === person.owner.key && derOf(record.active.key) === person.active.key, `auth-sig's record of ${W.producer} does not hold the keys that came back: ${JSON.stringify(record).slice(0, 400)}`);
+            same([String(record.owner.seq), String(record.active.seq)], ["0", "0"], "the keys' numbers on chain");
+            same((await chainSays("accounts", '{ getAccount(accountName: "fndrkey") { authService } }')).getAccount?.authService, "auth-none", "the auth service of the account that held the node's key");
+        });
+
+        await step("after the hand-over the page offers none of what the chain would refuse: no Open sign-up or Pay the account, no Pay the miner's pot; each says to send from the Wallet", async () => {
+            // (The fault: a button whose transaction the chain refuses, and an operator who does not know why.)
+            await openTab("Sign-up");
+            const sentence = `The producer account is yours now: send from your Wallet as ${W.producer}.`;
+            same((await W.page.locator('[data-testid="miner-pot-instead"]').innerText({ timeout: T })).trim(), sentence, "what the Faucet block says");
+            same((await W.page.locator('[data-testid="signup-instead"]').innerText({ timeout: T })).trim(), sentence, "what the sign-up account's block says");
+            same(await W.page.locator('[data-testid="miner-pot-pay"], [data-testid="miner-pot-amount"], [data-testid="signup-open-chain"], [data-testid="signup-fund-balance"]').count(), 0, "bootstrap controls still offered");
+        });
+
+        await step("a transaction as the producer's account SIGNED BY THE PERSON'S KEY is taken by the chain", async () => {
+            // (The fault: an account handed to keys that cannot act as it.)
+            const file = path.join(chainDir, "walk-person-active.pem");
+            fs.writeFileSync(file, person.active.pem(), { mode: 0o600 });
+            // (And the owner key, for a walk that goes on from here as the person: production-upgrade.mjs.)
+            fs.writeFileSync(path.join(chainDir, "walk-person-owner.pem"), person.owner.pem(), { mode: 0o600 });
+            const before = touches();
+            const out = execFileSync(
+                W.tools.psibase,
+                ["push", "-a", `https://${W.host}:${W.port}/`, "--ca", W.caCert, "--token", await adminToken("chain"), "--sign", file, "--sequenced", "-"],
+                { input: JSON.stringify([{ sender: W.producer, service: "http", method: "setPublic", data: { isPublic: false } }]), encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], timeout: 120000 },
+            );
+            same(touches(), before, "touches of the admin's passkey for the person's own transaction");
+            console.log(`     the command line: ${out.split("\n").filter(Boolean).slice(-1)[0]?.slice(0, 160) ?? "(no words)"}`);
+        });
+
+        await step("a transaction as the producer's account SIGNED THROUGH THE NODE'S VAULT is refused by the chain", async () => {
+            // (The fault: the node's key still an authority of the account after it was handed over.)
+            // The page no longer offers such a transaction. It is made to: its question to the chain about the
+            // account's auth service is answered HERE, as it was before the hand-over, so that the Faucet block
+            // shows its button again; the press then goes the whole way (a touch, the vault's signature, the push).
+            const accounts = `https://accounts.${host}:${W.port}/graphql`;
+            const allowed = { "Access-Control-Allow-Origin": `https://x-admin.${host}:${W.port}`, "Access-Control-Allow-Credentials": "true", "Access-Control-Allow-Headers": "authorization, content-type, accept", "Access-Control-Allow-Methods": "POST, GET, OPTIONS" };
+            await W.context.route(accounts, (route) => route.fulfill({ status: 200, contentType: "application/json", headers: allowed, body: route.request().method() === "OPTIONS" ? "" : JSON.stringify({ data: { getAccount: { authService: "auth-delg" } } }) }));
+            try {
+                await W.page.waitForSelector('[data-testid="miner-pot-pay"]:not([disabled])', { timeout: 30000 });
+                const before = touches();
+                await W.page.fill('[data-testid="miner-pot-amount"]', "1");
+                await W.page.click('[data-testid="miner-pot-pay"]');
+                await W.page.waitForFunction(() => /authoriz|refused|failed/i.test(document.querySelector('[data-testid="miner-pot-said"]')?.textContent ?? "") || document.querySelector('[data-testid="miner-pot-said"]')?.textContent?.trim() === "The pot is paid.", null, { timeout: 120000 });
+                const said = (await W.page.locator('[data-testid="miner-pot-said"]').innerText()).trim();
+                expect(said !== "The pot is paid.", "a payment signed by the node's vault was taken after the hand-over");
+                expect(/authoriz/i.test(said), `the chain's refusal, as the page says it: ${said}`);
+                same(touches().get - before.get, 1, "touches: the vault did sign");
+                console.log(`     the chain said: ${said.slice(0, 200)}`);
+            } finally {
+                await W.context.unroute(accounts);
+            }
+            await W.page.locator('[data-testid="miner-pot-instead"]').waitFor({ timeout: 30000 });
+        });
+    }
+
     // What the hand-off says of the gate is x-http's answer to the admin page, or why there is none
     let gateOn = null;
     let gateWhy = "";
@@ -1288,7 +1917,7 @@ export const partOne = async (options = {}) => {
         signup: W.signup.open
             ? { open: true, url: `https://x-signup.${host}:${W.port}/`, provider: "dev", inviter: W.signup.inviter, gift: W.signup.gift, fuel: W.signup.fuel, holds: W.signup.holds ?? null }
             : /* as it is today */ { open: false, openWhy: W.signup.why, url: null, urlWhy: "sign-up is not open", provider: "dev", inviter: W.inviter ?? null, ...(W.inviter ? {} : { inviterWhy: "the sign-up settings were not saved" }), gift: null, giftWhy: "sign-up is not open", fuel: null, fuelWhy: "sign-up is not open" },
-        chain: { producer: W.producer, tokenId, ...(tokenId === null ? { tokenIdWhy } : {}), packageSet, producerHolds: null, producerHoldsWhy: "nothing on this node says another account's balance to its admin: the token service answers an address only to its trustee and its beneficiary, and the admin's chain token is not the producer's account" },
+        chain: { producer: W.producer, tokenId, ...(tokenId === null ? { tokenIdWhy } : {}), packageSet, producerStanding: W.producerStanding, producerHolds: null, producerHoldsWhy: "nothing on this node says another account's balance to its admin: the token service answers an address only to its trustee and its beneficiary, and the admin's chain token is not the producer's account" },
         admin: { unlocked: view.state === "unlocked", vault: view.state ?? null, development: view.development === true, url: adminUrl() },
         xfiles: { installed: null, installedWhy: "x-files is not part of this line", hostAccount: null, hostAccountWhy: "x-files is not part of this line", hostAccountKey: null, hostAccountKeyWhy: "x-files is not part of this line", relaySecretSet: null, relaySecretSetWhy: "x-files is not part of this line", relayUrl: null, relayUrlWhy: "x-files is not part of this line" },
         node: { pid: W.pid, commandLine: W.commandLine, environment: { PSIBASE_ADMIN_ENROLL_PASSWORD: "(spent: the passkey is enrolled)", PSINODE_RS_PREFIX: build } },
@@ -1313,7 +1942,7 @@ const main = async () => {
     const keep = process.env.KEEP_RUNNING === "1";
     let handoff;
     try {
-        handoff = await partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: process.env.PACKAGE_SET ?? "prod", openSignup: process.env.OPEN_SIGNUP === "1", stallLastPush: process.env.STALL_LAST_PUSH === "1", delayMs: process.env.DELAY_MS, dropWatch: process.env.DROP_WATCH === "1", createWait: process.env.STALL_LAST_PUSH === "1" || process.env.DROP_WATCH === "1" ? 6 * 60 * 1000 : undefined, node: process.env.PSINODE_BIN || undefined, extraArgs: (process.env.PSINODE_ARGS ?? "").split(" ").filter(Boolean) });
+        handoff = await partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: process.env.PACKAGE_SET ?? "prod", openSignup: process.env.OPEN_SIGNUP === "1", openingFails: process.env.OPENING_FAILS === "1", handOver: process.env.HAND_OVER === "1", stallLastPush: process.env.STALL_LAST_PUSH === "1", delayMs: process.env.DELAY_MS, dropWatch: process.env.DROP_WATCH === "1", createWait: process.env.STALL_LAST_PUSH === "1" || process.env.DROP_WATCH === "1" ? 6 * 60 * 1000 : undefined, node: process.env.PSINODE_BIN || undefined, extraArgs: (process.env.PSINODE_ARGS ?? "").split(" ").filter(Boolean) });
         console.log(JSON.stringify(handoff, null, 2));
         if (keep) {
             const file = `${W.chainDir}.handoff.json`;

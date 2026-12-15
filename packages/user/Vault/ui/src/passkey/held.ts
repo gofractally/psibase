@@ -26,7 +26,7 @@ const DB = "psibase-passkey";
 const STORE = "held";
 const KEEP_MS = 10 * 60 * 1000;
 
-interface Held {
+export interface Held {
     key: CryptoKey;
     iv: Uint8Array;
     data: ArrayBuffer;
@@ -98,10 +98,13 @@ const sweep = async () => {
     }
 };
 
-/** Keeps what `unlocked` holds; the handle is what it is asked for by. */
-export const hold = async (unlocked: Unlocked, facts: Omit<Facts, "credentialId" | "userId" | "notes" | "notesWritten"> = {}): Promise<string> => {
-    await sweep().catch(() => undefined);
-    const handle = hex(crypto.getRandomValues(new Uint8Array(24)));
+type Kept = Unlocked & { facts: Facts; /** When the passkey was used, at the latest. */ heldSince: number };
+
+/**
+ * What is kept of `unlocked` under `handle`, sealed (no storage is touched: `hold` puts it away). The root and the
+ * chain's id go in whole: whatever is worked out later from what is kept is what the passkey itself gives.
+ */
+export const sealHeld = async (unlocked: Unlocked, facts: Omit<Facts, "credentialId" | "userId" | "notes" | "notesWritten">, handle: string, until: number): Promise<Held> => {
     const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const payload: Payload = {
@@ -118,33 +121,11 @@ export const hold = async (unlocked: Unlocked, facts: Omit<Facts, "credentialId"
         key,
         new TextEncoder().encode(JSON.stringify(payload)),
     );
-    const held: Held = { key, iv, data, until: Date.now() + KEEP_MS };
-    await run("readwrite", (s) => s.put(held, handle));
-    return handle;
+    return { key, iv, data, until };
 };
 
-export const release = async (handle: string): Promise<void> => {
-    try {
-        await run("readwrite", (s) => s.delete(handle));
-    } catch {
-        // Nothing was kept, or this browser has no such storage.
-    }
-};
-
-/** What is kept under `handle`: use it and wipe it. Nothing if it is gone or past its time. */
-export const take = async (handle: string): Promise<(Unlocked & { facts: Facts; /** When the passkey was used, at the latest. */ heldSince: number }) | undefined> => {
-    if (typeof handle !== "string" || !/^[0-9a-f]{48}$/.test(handle)) return undefined;
-    let held: Held | undefined;
-    try {
-        held = await run<Held | undefined>("readonly", (s) => s.get(handle));
-    } catch {
-        return undefined;
-    }
-    if (!held) return undefined;
-    if (!(Date.now() < held.until)) {
-        await release(handle);
-        return undefined;
-    }
+/** What `held` keeps, opened under the handle it was sealed for; nothing if it is not that. */
+export const openHeld = async (held: Held, handle: string): Promise<Kept | undefined> => {
     try {
         const plain = await crypto.subtle.decrypt(
             { name: "AES-GCM", iv: new Uint8Array(held.iv), additionalData: bound(handle) },
@@ -173,6 +154,40 @@ export const take = async (handle: string): Promise<(Unlocked & { facts: Facts; 
     } catch {
         return undefined;
     }
+};
+
+/** Keeps what `unlocked` holds; the handle is what it is asked for by. */
+export const hold = async (unlocked: Unlocked, facts: Omit<Facts, "credentialId" | "userId" | "notes" | "notesWritten"> = {}): Promise<string> => {
+    await sweep().catch(() => undefined);
+    const handle = hex(crypto.getRandomValues(new Uint8Array(24)));
+    const held = await sealHeld(unlocked, facts, handle, Date.now() + KEEP_MS);
+    await run("readwrite", (s) => s.put(held, handle));
+    return handle;
+};
+
+export const release = async (handle: string): Promise<void> => {
+    try {
+        await run("readwrite", (s) => s.delete(handle));
+    } catch {
+        // Nothing was kept, or this browser has no such storage.
+    }
+};
+
+/** What is kept under `handle`: use it and wipe it. Nothing if it is gone or past its time. */
+export const take = async (handle: string): Promise<Kept | undefined> => {
+    if (typeof handle !== "string" || !/^[0-9a-f]{48}$/.test(handle)) return undefined;
+    let held: Held | undefined;
+    try {
+        held = await run<Held | undefined>("readonly", (s) => s.get(handle));
+    } catch {
+        return undefined;
+    }
+    if (!held) return undefined;
+    if (!(Date.now() < held.until)) {
+        await release(handle);
+        return undefined;
+    }
+    return openHeld(held, handle);
 };
 
 // ------------------------------------------------ carried to another place

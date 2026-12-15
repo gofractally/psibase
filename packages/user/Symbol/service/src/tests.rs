@@ -1316,3 +1316,23 @@ fn every_query_is_answered_as_pql_and_as_text_through_the_node(
     );
     Ok(())
 }
+
+#[psibase::test_case(packages("Symbol"))]
+fn a_length_put_on_sale_can_be_taken_off(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let alice = account!("alice");
+    chain.new_account(alice)?;
+    let own = Wrapper::push_from(&chain, Wrapper::SERVICE);
+    let tokens = ::tokens::Wrapper::push_from(&chain, alice);
+    let net = tokens
+        .create(
+            psibase::services::token_types::Precision::new(2).unwrap(),
+            1_000_000_000.into(),
+        )
+        .get()?;
+    own.setSaleToken(net).get()?;
+    own.sellLength(3, 2500.into(), 24, 2500.into()).get()?;
+    own.delLength(3).get()?;
+    // and it can be put on sale again
+    own.sellLength(3, 2500.into(), 24, 2500.into()).get()?;
+    Ok(())
+}

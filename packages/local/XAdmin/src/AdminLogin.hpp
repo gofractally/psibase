@@ -2,12 +2,15 @@
 
 #include <psibase/Rpc.hpp>
 #include <psibase/nativeTables.hpp>
+#include <psio/json_value.hpp>
 
 #include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 // The direct admin of a node: one passkey, enrolled with a one-time
 // password, and the cookie session a sign-in with it gives
@@ -96,6 +99,39 @@ namespace LocalService::AdminLogin
    /// pages.
    std::optional<psibase::HttpReply> serveVault(const psibase::HttpRequest&  req,
                                                 const std::function<bool()>& authorized);
+
+   /// WHO HAS THE NODE'S VAULT ACT, for x-admin's own handlers that ask it
+   /// for an admin (the hand-over, Handover.cpp). On a node a passkey
+   /// unlocks: the passkey's session the request carries (`credential`,
+   /// and `session`, the session's id), from the admin host's own pages;
+   /// what it asks of the vault needs a touch. On a test node
+   /// (--insecure-test-mode) with no such session: no credential and an
+   /// empty `session`; the vault asks for no touch there and the request
+   /// is the node's socket's. Nothing for anybody else: a chain account
+   /// appointed as admin, a token, a socket of a node that is not a test
+   /// node.
+   struct VaultActor
+   {
+      std::string                      session;
+      std::optional<std::vector<char>> credential;
+   };
+   std::optional<VaultActor> vaultActor(const psibase::HttpRequest& req);
+
+   /// Spends an admin's touch on ONE signature to come (the vault's
+   /// `grant-signature`, VAULT.md section 7): by the keys of `labels`
+   /// (`node.account.<name>`, separated by commas), for `purpose`, bound
+   /// to `binding` (32 bytes). `touch` is the request's {"nonce", "box"},
+   /// which there must be exactly when `actor` has a credential. Nothing
+   /// if the vault made the grant; otherwise the reply that says why not.
+   /// The touch is used up by this and is kept nowhere.
+   std::optional<psibase::HttpReply> grantSignature(const VaultActor&       actor,
+                                                    const psio::json_value* touch,
+                                                    std::string_view        labels,
+                                                    std::string_view        purpose,
+                                                    std::span<const char>   binding);
+
+   /// {"error": message}, never kept, readable by no other origin
+   psibase::HttpReply refusal(psibase::HttpStatus status, std::string_view message);
 
    /// The routes under /admin-login/. `authorized` says whether the request
    /// passes x-admin's admin check; it is asked only by the state route.

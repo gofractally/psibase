@@ -38,12 +38,19 @@ class Build:
         self.packages = os.path.join(self.dir, "share", "psibase", "packages")
         os.makedirs(self.packages)
 
-    def package(self, name, account, schema=None, wasm="plugin-host-only.bin", compressed=False, service_wasm=b""):
+    def package(self, name, account, schema=None, wasm="plugin-host-only.bin", compressed=False, service_wasm=b"", ui="beside"):
+        """`ui`: the service's UI-events file. "beside": the fixture beside the schema, if there is one (as a
+        build writes it for a service that declares events); bytes: that content; None: no file."""
         with zipfile.ZipFile(os.path.join(self.packages, name + ".psi"), "w") as z:
             z.writestr("meta.json", json.dumps({"name": name}))
             if schema:
                 z.writestr("service/%s.json" % account, fixture(schema))
                 z.writestr("service/%s.wasm" % account, service_wasm)
+                beside = schema[:-len(".json")] + ".ui-events.json"
+                if ui == "beside" and os.path.exists(os.path.join(FIXTURES, beside)):
+                    ui = fixture(beside)
+                if isinstance(ui, bytes):
+                    z.writestr("service/%s.ui-events.json" % account, ui)
             if wasm:
                 # (Uncompressed under data/, as Profiles' and Sites' plugins are packaged; `.br` under site/.)
                 z.writestr(("site/%s/client/client-plugin.wasm.br" if compressed else "data/%s/client/client-plugin.wasm") % account, fixture(wasm))
@@ -131,8 +138,33 @@ class Checks(unittest.TestCase):
     def test_S5_does_not_apply_to_a_service_that_declares_no_UI_event(self):
         self.assertEqual(Build().package("Memo", "memo", "memo.json").cell("memo", "S5")[0], ".")
 
-    def test_S6_is_not_built_which_is_not_a_pass(self):
-        self.assertEqual(Build().package("Typed", "typed", "typed.json").cell("typed", "S6")[0], "-")
+    def test_UI_events_are_read_from_the_file_a_build_writes_beside_the_schema(self):
+        # (The fault: reading a `ui` member of the service schema, which no build writes: S5 and the
+        # sizes blank for every package.)
+        build = Build().package("Typed", "typed", "typed.json")
+        plugins, _legacy = audit.read_packages(build.packages, None)
+        (service,) = plugins[0].services
+        self.assertEqual(sorted(service.events("ui")), ["moved", "paid"])
+        self.assertEqual(sorted(size for _, _, size in audit.ui_event_sizes(plugins[0])), [16, 24])
+        self.assertEqual(build.cell("typed", "S5")[0], "P")
+        row = [line for line in audit.table(plugins, build.cells(), [])[1:] if line.startswith("typed ")][0].split()
+        self.assertEqual(row[-2:], ["24", "2/0/0"])
+
+    def test_S5_holds_an_event_of_the_UI_events_file_to_the_limit(self):
+        said = Build().package("UiOpen", "uiopen", "ui-unbounded.json").cell("uiopen", "S5")
+        self.assertEqual(said[0], "F")
+        self.assertIn("uiopen paid (no bound)", said[1])
+
+    def test_a_service_with_no_UI_events_file_or_an_empty_one_declares_none(self):
+        for ui in (None, b"", b"\n"):
+            build = Build().package("Typed", "typed", "typed.json", ui=ui)
+            plugins, _legacy = audit.read_packages(build.packages, None)
+            self.assertEqual(plugins[0].services[0].events("ui"), {})
+            self.assertEqual(build.cell("typed", "S5"), (".", "no UI event is declared"))
+            self.assertEqual([s.name for s in plugins[0].services], ["typed"])
+
+    def test_S6_is_not_built_for_anyone_which_is_neither_a_pass_nor_not_run(self):
+        self.assertEqual(Build().package("Typed", "typed", "typed.json").cell("typed", "S6")[0], "n")
 
     def test_a_plugin_packaged_apart_from_its_service_is_held_to_that_services_schema(self):
         # (The fault: a plugin whose service is in another package reading as "no schema: nothing to check".)
@@ -192,8 +224,18 @@ class ResultRule(unittest.TestCase):
         self.assertEqual(len(broken), 1)
         self.assertIn("does not pass D3", broken[0])
 
+    def test_a_check_that_is_not_built_for_anyone_does_not_block_a_compliant_plugin(self):
+        self.assertEqual(audit.judge(rows(a={"S6": "n"}), ["a"], {}), [])
+
+    def test_a_check_blocks_a_compliant_plugin_again_once_it_has_a_runner(self):
+        # (The day S6 is built it answers P, F or -: a plugin it was not run for leaves the file.)
+        for said in ("-", "F"):
+            broken = audit.judge(rows(a={"S6": said}), ["a"], {})
+            self.assertEqual(len(broken), 1)
+            self.assertIn("a is in compliant.txt and does not pass S6", broken[0])
+
     def test_fails_when_a_plugin_on_neither_list_has_a_failure(self):
-        broken = audit.judge(rows(new={"S1": "F", "S6": "-"}), [], {})
+        broken = audit.judge(rows(new={"S1": "F", "S6": "n"}), [], {})
         self.assertEqual(len(broken), 1)
         self.assertIn("new is a new plugin (on neither list) and fails S1", broken[0])
 
@@ -281,7 +323,7 @@ class Run(unittest.TestCase):
         self.assertIn("NOT CHECKED AGAINST A BASE", said)
         self.assertTrue(os.path.exists(os.path.join(build.dir, "client-state", "report.md")))
         row = [line for line in said.splitlines() if line.startswith("typed ")][0].split()
-        self.assertEqual(row[:9], ["typed", "Typed", "none", "P", "r", "P", "P", "P", "-"])
+        self.assertEqual(row[:9], ["typed", "Typed", "none", "P", "r", "P", "P", "P", "n"])
 
     def test_exit_1_for_a_new_plugin_that_fails_and_for_a_name_beyond_the_ceiling(self):
         build = Build().package("TextAmt", "textamt", "amount-as-text.json")
@@ -296,7 +338,15 @@ class Run(unittest.TestCase):
     def test_exit_1_for_a_compliant_plugin_while_any_check_is_not_run(self):
         code, said = self.run_tool(Build().package("Typed", "typed", "typed.json"), compliant="typed\n")
         self.assertEqual(code, 1, said)
-        self.assertIn("typed is in compliant.txt and does not pass S6 D1", said)
+        self.assertIn("typed is in compliant.txt and does not pass D1", said)
+
+    def test_exit_0_for_a_compliant_plugin_whose_only_unrun_check_is_not_built_for_anyone(self):
+        build = Build().package("Typed", "typed", "typed.json").result("Typed", {check: "pass" for check in audit.DYNAMIC})
+        code, said = self.run_tool(build, compliant="typed\n")
+        self.assertEqual(code, 0, said)
+        row = [line for line in said.splitlines() if line.startswith("typed ")][0].split()
+        self.assertEqual(row[2], "picture")
+        self.assertEqual(row[8], "n")
 
 
 if __name__ == "__main__":

@@ -203,4 +203,42 @@ mod tests {
         );
         Ok(())
     }
+
+    /// A GROUP IS NEVER CUT: pushed as one, its actions are in one
+    /// transaction, and what was there before it is flushed first where the
+    /// two together pass the limit. The same actions pushed one by one are
+    /// cut where the limit falls. (A boot's opening relies on it: an
+    /// account approved by the accounts service and then made, within one
+    /// transaction; package groups rely on the same.)
+    #[test]
+    fn test_tx_builder_group_is_not_cut() -> Result<(), anyhow::Error> {
+        let mut as_group = TransactionBuilder::new(100, mktx);
+        as_group.set_label("1".to_string());
+        as_group.push(mkact(60))?;
+        as_group.push(vec![mkact(30), mkact(31)])?;
+        assert_eq!(
+            as_group.finish()?,
+            vec![(
+                "1".to_string(),
+                vec![mktx(vec![mkact(60)])?, mktx(vec![mkact(30), mkact(31)])?],
+                false
+            )]
+        );
+
+        // One by one: the first goes with what was there, and the second is cut off.
+        let mut singly = TransactionBuilder::new(100, mktx);
+        singly.set_label("1".to_string());
+        singly.push(mkact(60))?;
+        singly.push(mkact(30))?;
+        singly.push(mkact(31))?;
+        assert_eq!(
+            singly.finish()?,
+            vec![(
+                "1".to_string(),
+                vec![mktx(vec![mkact(60), mkact(30)])?, mktx(vec![mkact(31)])?],
+                false
+            )]
+        );
+        Ok(())
+    }
 }

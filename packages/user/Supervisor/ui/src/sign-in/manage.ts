@@ -7,7 +7,7 @@
 import { noteRelogin } from "./switch-sent";
 import { enterParams } from "./enter";
 import { type KeySpec, publicKeyPem } from "./key-format";
-import { type KeyUse, keyId, keyName } from "./key-id";
+import { keysView } from "./keys-view";
 import { ANY_NAME_RULE, type PageContext, el, linkButton, setLinks } from "./context";
 import {
     type ChainRecord,
@@ -230,70 +230,16 @@ export const runManageStep = async (ctx: PageContext) => {
     const row = (label: string, value: string) =>
         el("div", { class: "si-row" }, el("span", { text: label }), el("strong", { text: value }));
 
-    // THE ACCOUNT'S KEYS, as a small table: "Key Name" (what the key does and
-    // its number on the chain, key-id.ts) and "Key ID" (the key's short id, the one
-    // every screen shows for it, as a button: pressed, the whole public key is
-    // shown under it, to select or copy; pressed again, it is put away).
-    // The keys are the ones the chain's record of the account has: the one
-    // its devices sign with, and the owner key.
-    const keysTable = (record: ChainRecord) => {
-        const table = el("table", { class: "si-keys" });
-        table.setAttribute("data-testid", "keys");
-        // (The whole width of the panel, where the facts are laid in two columns: a key shown in full needs it.)
-        table.style.cssText = "grid-column:1 / -1;width:100%;border-collapse:collapse;text-align:left;margin:0.5rem 0";
-        const head = el("tr", {}, el("th", { text: "Key Name" }), el("th", { text: "Key ID" }));
-        for (const th of Array.from(head.children) as HTMLElement[]) {
-            th.setAttribute("scope", "col");
-            th.style.cssText = "font-weight:600;padding:0.25rem 0.5rem 0.25rem 0";
-        }
-        table.append(el("thead", {}, head));
-        const uses: [KeyUse, ChainRecord["active"]][] = [
-            ["signing", record.active],
-            ["owner", record.owner],
-        ];
-        for (const [use, key] of uses) {
-            const name = keyName(use, key.seq);
-            const id = keyId(key.key);
-            const button = el("button", { class: "si-link", type: "button", text: id.short ? `(${id.short})` : "(show)" });
-            button.setAttribute("data-testid", `key-id-${use}`);
-            button.setAttribute("aria-expanded", "false");
-            button.setAttribute("aria-label", `Show the full key for ${name}`);
-            const full = el("pre", { text: id.full.trim() });
-            full.setAttribute("data-testid", `key-full-${use}`);
-            full.style.cssText = "white-space:pre-wrap;word-break:break-all;user-select:all;margin:0.25rem 0;font-size:0.8em";
-            const copy = el("button", { class: "si-link", type: "button", text: "Copy" });
-            copy.setAttribute("data-testid", `key-copy-${use}`);
-            copy.setAttribute("aria-label", `Copy the full key for ${name}`);
-            copy.addEventListener("click", () => {
-                void navigator.clipboard?.writeText(id.full).then(
-                    () => (copy.textContent = "Copied"),
-                    () => (copy.textContent = "Select the key above to copy it"),
-                );
-            });
-            const shown = el("div", {}, full, copy);
-            shown.hidden = true;
-            button.addEventListener("click", () => {
-                shown.hidden = !shown.hidden;
-                button.setAttribute("aria-expanded", String(!shown.hidden));
-                button.setAttribute("aria-label", `${shown.hidden ? "Show" : "Hide"} the full key for ${name}`);
-                if (shown.hidden) copy.textContent = "Copy";
-            });
-            const nameCell = el("td", { text: name });
-            const idCell = el("td", {}, button);
-            for (const cell of [nameCell, idCell]) cell.style.cssText = "padding:0.25rem 0.5rem 0.25rem 0;vertical-align:top";
-            nameCell.style.whiteSpace = "nowrap";
-            idCell.style.width = "100%";
-            // (The key in full has a row of its own, the table's width: a line of it is 64 characters.)
-            const fullCell = el("td", {}, shown);
-            fullCell.colSpan = 2;
-            fullCell.style.padding = "0";
-            // One body for each key: its row, and the row its full text is shown in
-            const group = el("tbody", {}, el("tr", {}, nameCell, idCell), el("tr", {}, fullCell));
-            group.setAttribute("data-key", use);
-            table.append(group);
-        }
-        return table;
-    };
+    // THE ACCOUNT'S KEYS (keys-view.ts): the ones the chain's record of the account has, the one its devices sign
+    // with first, then the owner key.
+    const keysTable = (record: ChainRecord) =>
+        keysView(
+            [
+                { use: "signing", key: record.active.key, seq: record.active.seq },
+                { use: "owner", key: record.owner.key, seq: record.owner.seq },
+            ],
+            navigator.clipboard ? (text) => navigator.clipboard.writeText(text) : undefined,
+        );
 
     const stateText = (record: ChainRecord) => {
         if (record.state === "frozen") return "Frozen";

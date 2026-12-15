@@ -138,6 +138,10 @@ pub mod tables {
                 RATE_OF_CHANGE,
                 RATE_OF_CHANGE,
             );
+            // The price's rule is administered by whoever HOLDS its NFT,
+            // which `diff-adj` offers to its creator: this service takes
+            // it, or it could never take the length off sale (`delete`).
+            Nft::call().debit(nft_id, "the price of a length of symbol".into());
             let new_instance = Self::new(symbol_length, nft_id);
             new_instance.save();
             crate::events::emit(&crate::events::Event::LengthListed {

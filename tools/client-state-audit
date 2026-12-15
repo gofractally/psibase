@@ -12,7 +12,8 @@ Prints one table, a row per client plugin and a column per check, writes it to
 argument it cannot read. What each check is, what a cell means and the result rule are in
 tools/client-state/README.md; the rule in short:
 
-  compliant.txt            a plugin named there has no F and no - (not run is not a pass)
+  compliant.txt            a plugin named there has no F and no - (not run is not a pass; `n`, a check
+                           that is not built for anyone, holds nobody back until it is built)
   known-noncompliant.txt   `name: checks`: the plugin fails exactly those checks, no other and no fewer
   neither                  a plugin on neither list has no F: a new plugin comes in clean
   only shrink              known-noncompliant.txt is within CEILING below, and within --base FILE when given
@@ -35,6 +36,9 @@ CHECKS = STATIC + DYNAMIC
 
 # A cell: (value, words). Values:
 PASS, FAIL, NOT_RUN, NA, REPORTED = "P", "F", "-", ".", "r"
+# A check that no runner exists for yet: not run for ANYONE, so it holds nobody back (it does not block a
+# line of compliant.txt). The day its runner exists it answers P, F or - like the rest, and blocks again.
+NOT_BUILT = "n"
 
 # THE CEILING ("only shrink"): the first known-noncompliant list, as it was when the audit was first run
 # (bytemaster/head 36886ff82b). known-noncompliant.txt may hold no name and no check that is not here.
@@ -240,36 +244,49 @@ class Types:
         return 0, None
 
 
+# What a build writes a service's declared UI events to, beside its schema (service/<account>.json)
+UI_EVENTS_FILE = ".ui-events.json"
+
+
 class Service:
     """One service schema of a package, as built."""
 
-    def __init__(self, file, schema):
+    def __init__(self, file, schema, ui=None):
         self.file = file
         self.name = schema["service"]
         self.schema = schema
         self.types = Types(schema)
+        # The service's declared UI events are a file of their own in a package
+        # (service/<account>.ui-events.json: `types`, and `events` as a list of {bit, name, type}), with
+        # type names of their own: never looked up in the service schema's types. No file, or an empty
+        # one: the service declares none.
+        self.ui_types = Types(ui) if ui else None
+        self.ui = {e["name"]: e["type"] for e in (ui.get("events") or [])} if ui else {}
 
     def events(self, kind):
+        if kind == "ui":
+            return dict(self.ui)
         return {name: (e["type"] if isinstance(e, dict) and "type" in e else e) for name, e in (self.schema.get(kind) or {}).items()}
 
     def declared(self):
-        """Everything the service declares: (kind, item, type node). Actions' arguments and results, events, rows."""
+        """Everything the service declares: (kind, item, type node, the types the node is read with).
+        Actions' arguments and results, events, rows."""
         for action, fn in (self.schema.get("actions") or {}).items():
-            yield "action", action, fn["params"]
+            yield "action", action, fn["params"], self.types
             if fn.get("result"):
-                yield "result", action, fn["result"]
+                yield "result", action, fn["result"], self.types
         for kind in ("ui", "history", "merkle"):
             for event, node in self.events(kind).items():
-                yield "event", event, node
+                yield "event", event, node, self.ui_types if kind == "ui" else self.types
         for rows in (self.schema.get("database") or {}).values():
             for table in rows:
-                yield "row", table.get("name") or str(table["table"]), table["type"]
+                yield "row", table.get("name") or str(table["table"]), table["type"], self.types
 
     def text_leaves(self):
         """Every member declared as text: (leaf as an allow-file writes it, member)."""
-        for kind, item, node in self.declared():
+        for kind, item, node, types in self.declared():
             out = []
-            self.types.leaves(node, "", out)
+            types.leaves(node, "", out)
             for member, _typ, is_text in out:
                 if is_text:
                     yield "%s %s %s %s" % (self.name, kind, item, member or "-"), member
@@ -403,10 +420,12 @@ def read_packages(directory, brotli):
                 package = file[:-4]
             services = []
             for name in sorted(names):
-                if name.startswith("service/") and name.endswith(".json"):
+                if name.startswith("service/") and name.endswith(".json") and not name.endswith(UI_EVENTS_FILE):
                     schema = json.loads(z.read(name)).get("schema")
                     if schema:
-                        services.append(Service(name, schema))
+                        beside = name[:-len(".json")] + UI_EVENTS_FILE
+                        declared = z.read(beside) if beside in names else b""
+                        services.append(Service(name, schema, json.loads(declared) if declared.strip() else None))
                         everywhere.append(services[-1])
                 if name.startswith("service/") and name.endswith(".wasm"):
                     sizes[name[len("service/"):-len(".wasm")]] = z.getinfo(name).file_size
@@ -485,10 +504,10 @@ def s2(plugin, context):
         return NA, "the package has no service schema"
     found = []
     for service in plugin.services:
-        for kind, item, node in service.declared():
-            members = service.types.members(node)
-            amounts = [n for n, t in members if service.types.number(t) == "u64" and "amount" in name_says(n)]
-            tokens = [n for n, t in members if service.types.number(t) == "u32" and "token" in name_says(n)]
+        for kind, item, node, types in service.declared():
+            members = types.members(node)
+            amounts = [n for n, t in members if types.number(t) == "u64" and "amount" in name_says(n)]
+            tokens = [n for n, t in members if types.number(t) == "u32" and "token" in name_says(n)]
             if amounts and tokens:
                 found.append("%s %s %s (%s beside %s)" % (service.name, kind, item, amounts[0], tokens[0]))
     return REPORTED, some(found) if found else "none"
@@ -520,7 +539,7 @@ UI_EVENT_LIMIT = 2048
 def ui_event_sizes(plugin):
     for service in plugin.services:
         for event, node in service.events("ui").items():
-            fixed, rest = service.types.packed(node)
+            fixed, rest = service.ui_types.packed(node)
             yield service.name, event, None if rest is None else fixed + rest
 
 
@@ -535,7 +554,7 @@ def s5(plugin, context):
 
 
 def s6(plugin, context):
-    return NOT_RUN, "not built: it needs a runner for the plugin's `schema` export"
+    return NOT_BUILT, "not built: it needs a runner for the plugin's `schema` export"
 
 
 def dynamic(check):
@@ -650,7 +669,7 @@ def table(plugins, cells, compliant):
 
 
 LEGEND = [
-    "P pass   F fail   - not run (S6: not built; D1-D10: needs the harness)   . does not apply   r reported only",
+    "P pass   F fail   - not run (D1-D10: needs the harness)   n not built for anyone (S6): holds nobody back   . does not apply   r reported only",
     "declared: `picture` for a plugin in compliant.txt, `none` otherwise. Sizes in bytes, reported and never failed.",
 ]
 

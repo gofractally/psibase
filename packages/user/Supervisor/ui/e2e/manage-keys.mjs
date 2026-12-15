@@ -125,7 +125,7 @@ await step(a, `sign out other devices: ${A}'s signing key is replaced after one 
     return `"${said}"; signing key #${r.active.seq}`;
 });
 
-await step(a, `the keys of ${A} are a table, "Key Name" and "Key ID": each key by what it does and its number as #N, and its id pressed shows the account's own public key`, async (page) => {
+await step(a, `the keys of ${A} are rows of the panel under "Key name" and "Key ID": each key by what it does and its number as #N, and its id pressed shows the account's own public key under its row`, async (page) => {
     await manage(page, A);
     const table = page.locator('[data-testid="keys"]');
     await table.waitFor({ timeout: T });
@@ -133,8 +133,11 @@ await step(a, `the keys of ${A} are a table, "Key Name" and "Key ID": each key b
     // so that a key shown in full breaks in the middle of its first line.)
     const [wide, within] = [await table.boundingBox(), await table.locator("xpath=..").boundingBox()];
     check(wide.width >= within.width * 0.9, `the table is ${Math.round(wide.width)} px wide in a panel of ${Math.round(within.width)} px`);
-    const headings = (await table.locator("thead th").allInnerTexts()).map((t) => t.trim());
-    check(JSON.stringify(headings) === JSON.stringify(["Key Name", "Key ID"]), `the table's headings are ${JSON.stringify(headings)}`);
+    // (As written, not as drawn: the caption is shown in capitals.)
+    const headings = (await table.locator(".si-mkeys-head span").allTextContents()).map((t) => t.trim());
+    check(JSON.stringify(headings) === JSON.stringify(["Key name", "Key ID"]), `the caption says ${JSON.stringify(headings)}`);
+    // (The fault: a table again.)
+    check((await table.locator("table, th, td").count()) === 0, "the keys are a table");
     // (The chain's own record of the two keys, asked of the chain and not of the page.)
     const asked = await a.context.request.post(`${S}://auth-sig.${root}/graphql`, { headers: { "Content-Type": "application/graphql" }, data: `{ account(name: "${A}") { owner { key seq } active { key seq } } }` });
     const r = (await asked.json()).data.account;
@@ -144,7 +147,7 @@ await step(a, `the keys of ${A} are a table, "Key Name" and "Key ID": each key b
     const ids = [];
     for (const [use, key, name] of [["signing", r.active, `Signing key #${r.active.seq}`], ["owner", r.owner, `Owner key #${r.owner.seq}`]]) {
         const row = table.locator(`[data-key="${use}"]`);
-        const said = (await row.locator("td").first().innerText()).trim();
+        const said = (await row.locator(".si-mkey-name").evaluate((span) => span.firstChild.textContent)).trim();
         // (The fault: "number 0", which reads as "no key".)
         check(said === name, `the ${use} key is named "${said}", not "${name}"`);
         const id = row.locator(`[data-testid="key-id-${use}"]`);
@@ -153,7 +156,10 @@ await step(a, `the keys of ${A} are a table, "Key Name" and "Key ID": each key b
         // bytes as the chain holds them, in two groups of four. Worked out here from the chain's own answer.
         // (The fault: an id by another rule than the hand-over pages', so that one key has two ids.)
         const digest = crypto.createHash("sha256").update(Buffer.from(bytes(key.key), "hex")).digest("hex");
-        check(short === `(${digest.slice(0, 4)} ${digest.slice(4, 8)})`, `the ${use} key's id is shown as "${short}", not "(${digest.slice(0, 4)} ${digest.slice(4, 8)})"`);
+        check(short === `${digest.slice(0, 4)} ${digest.slice(4, 8)}`, `the ${use} key's id is shown as "${short}", not "${digest.slice(0, 4)} ${digest.slice(4, 8)}"`);
+        // (The id at the panel's right edge, the name at its left.)
+        const [rowBox, idBox, nameBox] = [await row.boundingBox(), await id.boundingBox(), await row.locator(".si-mkey-name").boundingBox()];
+        check(Math.abs(rowBox.x + rowBox.width - (idBox.x + idBox.width)) <= 1 && Math.abs(nameBox.x - rowBox.x) <= 1, `the ${use} key's name is at ${Math.round(nameBox.x - rowBox.x)} px from the left and its id ends ${Math.round(rowBox.x + rowBox.width - idBox.x - idBox.width)} px from the right`);
         check((await id.getAttribute("aria-label")) === `Show the full key for ${name}`, `the id's label is "${await id.getAttribute("aria-label")}"`);
         check(!(await row.locator(`[data-testid="key-full-${use}"]`).isVisible()), `the ${use} key is shown in full before it is asked for`);
         await id.click();

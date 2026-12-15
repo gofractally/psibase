@@ -228,7 +228,7 @@ gives to x-admin alone. Paths are x-admin's own. Bodies are never logged.
 | `challenge` | the kind: a sign-in's or a touch's | a fresh node key and nonce (section 2). The two kinds are kept apart (16 outstanding of each), so that sign-ins, which anybody begins, cannot push out an admin's touch; one kind is not taken for the other |
 | `unlock` | credential id, enrolled name, nonce, box | makes the vault on a node that has none (the reply says MADE), unlocks it, or records the passkey as waiting; x-admin passes only a credential that is enrolled as an admin passkey |
 | `state` | | `none`, `locked` or `unlocked`; the admins (credential id, name, sealed or waiting); while unlocked the keys (label, curve, epoch, prepared, taken in or made, public key) and the labels of the secrets. No private half and no secret's value, ever |
-| `lock` | | forgets everything in memory |
+| `lock` | | forgets everything in memory: the keys, every grant, and every challenge of the touch kind (a touch made before a lock does nothing after the next unlock). A sign-in's challenges stay |
 | `approve`, `remove-admin` | a touch, a credential id | gives a waiting passkey the master key; takes a copy away |
 | `set-secret`, `remove-secret` | a touch, a label (and the value) | |
 | `import` | a touch, a label, the key's text | the label is that key from here on |
@@ -236,6 +236,25 @@ gives to x-admin alone. Paths are x-admin's own. Bodies are never logged.
 | `prepare`, `activate` | a touch, a label | rotation, two steps |
 | `account-key` | a label `node.account.<name>` | that key's public key, the key made at the first ask |
 | `sign-as-accounts` | a touch, labels `node.account.<name>` separated by commas, a 32-byte digest | the digest signed by each, 64 bytes each, in that order |
+| `grant-signature` | a touch, labels `node.account.<name>` separated by commas, a purpose (1 to 64 lower-case letters, digits and `-`), a 32-byte binding | the touch is spent on ONE signing to come, by exactly those labels in that order, for that purpose, bound to that value. Kept in memory for 10 minutes, at most 8 at once; the same three again replace the first; gone at a lock |
+| `sign-granted` | NO touch: the labels, the purpose, the binding, a 32-byte digest | if exactly that was granted and is unused and not too old: the digest signed by each, 64 bytes each, and the grant is used up. Anything else is refused and uses up nothing |
+
+A grant is for an act that finishes when no admin is at the page (the
+browser has gone to another page and come back): the touch is taken when
+the admin says so and is spent at once, so nothing the browser holds
+afterwards can be used for anything. The binding is the asker's: the hash
+of its own record of the act. The vault cannot see that the digest is what
+the grant was made for; that is x-admin's SERVICE to see to, which builds
+what it signs. So `sign-granted` and `grant-signature` are never passed
+through to a browser by name: the service makes the grant in its own
+handler and redeems it in its own.
+
+A grant carries no session of its own: the vault knows the labels, the
+purpose and the binding, not which admin's session asked. WHICH session
+may redeem a grant is the caller's check (x-admin keeps the session with
+its own record of the act). That holds while x-admin is the only caller
+of the vault's admin methods; a second caller would need the vault to
+keep the asker with the grant.
 
 x-admin adds what the page needs to say: whether THIS session's
 credential is sealed, waiting or unknown, and why it cannot unlock.

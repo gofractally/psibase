@@ -32,7 +32,24 @@ import {
     type View,
 } from "./context";
 import { clearHostState } from "../host/storage-keys";
+import {
+    type HandoverRequest,
+    type KeyRecord,
+    offersHandover,
+    NOT_FROM_ADMIN,
+    REQUEST as HANDOVER_REQUEST,
+    forgetRequest,
+    handoverWords,
+    isMaking,
+    isPending,
+    keepRequest,
+    keptRequest,
+    mentionsHandover,
+    noteMaking,
+    readHandoverRequest,
+} from "./handover-request";
 import { ACCOUNT_NAME, readDestination, resolveAppOrigin, siblingOrigin } from "./destination";
+import { logInLink, logInWords } from "./login-link";
 import { enterParams, enteringAgain, fromEnteringPage, lastStep, vaultPageAddress, viaEnteringPage } from "./enter";
 import { clearFast } from "./fast-switch";
 import { DOCK_ORIGIN, fromDock, inDock, keysOpened, leave } from "./in-dock";
@@ -102,6 +119,26 @@ const rootName = root.replace(/:\d+$/, "");
 // The app and path come from the URL, and are checked (destination.ts).
 const query = new URLSearchParams(window.location.search);
 
+// A REQUEST FROM THE NODE'S ADMIN PAGE for this passkey's public keys for an account (handover-request.ts):
+// `handover`, `return`, `state`. It is read once, here, and taken out of the address at once, so that a reload, a
+// copied link and whatever this page does next (a provider's sign-in also comes back with a `state`) never see it.
+// One that is not whole and exactly as that file says is dropped the same way, and the page is its ordinary self.
+//
+// What a request that is taken leads to is in `start`: the Recover step (account.ts) for that account, which the
+// node must first say its admin page asked for. A request that is not taken is said in one line on the page's
+// ordinary first screen.
+let handoverArrived: { request?: HandoverRequest } | undefined;
+/** A request arrived and was not taken: said, once, on whichever of this page's own screens the visit ends on. */
+let handoverRefused = false;
+if (mentionsHandover(query)) {
+    const request = window.top === window ? readHandoverRequest(query, window.location.protocol, rootHost()) : undefined;
+    for (const name of Object.values(HANDOVER_REQUEST)) query.delete(name);
+    const rest = query.toString();
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${rest ? `?${rest}` : ""}`);
+    forgetRequest(window.sessionStorage);
+    handoverArrived = { ...(request ? { request } : {}) };
+}
+
 const destination = readDestination(query);
 
 // The host the app's pages are at, which is the name the visitor sees. It
@@ -142,6 +179,7 @@ const views: View[] = [
     "refused",
     "unsupported",
     "leave",
+    "handover",
 ];
 
 const show = (view: View) => {
@@ -232,7 +270,10 @@ const forgetPasskeyHint = () => {
 // name that is not an account greys the button out and is said to be none,
 // as for a stranger, and the ways to make an account are the accounts' two
 // other buttons.
-const logInScreen = step === "account" && query.get("intent") === "login" && !query.get("name");
+// (With `name=<account>` the form comes with that name in it, and "Log in" is the one press: login-link.ts. The
+// name is the only thing taken from the address, and nothing is asked of the passkey before the press.)
+const logIn = logInLink(query);
+const logInScreen = logIn.screen;
 const LOG_IN = "Log in";
 /** What is said of a name that is no account, where one cannot be made from it. */
 const noSuchAccount = async (name: string) => {
@@ -421,6 +462,7 @@ const renderWelcome = () => {
     renderProviders();
     const name = $<HTMLInputElement>("start-name");
     if (!logInScreen && !name.value && holder.name) name.value = holder.name;
+    if (logIn.name && !name.value) name.value = logIn.name;
     setButton(LOG_IN);
     void labelButtonForName();
     if (accountStep) {
@@ -449,10 +491,13 @@ const renderWelcome = () => {
         setBelow("");
     }
     if (logInScreen) {
-        $("headline").textContent = "Log in to another account";
-        $("lede").textContent = "Enter its username. Its passkey signs you in.";
-        // (To the accounts: the step before this one is not an entry of its own to go back to.)
-        setBelow("", { label: "Back", run: () => go("account") });
+        const words = logInWords(logIn.name, !!loadGuestSession());
+        $("headline").textContent = words.headline;
+        $("lede").textContent = words.lede;
+        // (To the accounts: the step before this one is not an entry of its own to go back to. Sent here for one
+        // account and signed in to nothing: there are no accounts to go back to, and "Log in" is the one button.)
+        if (words.back) setBelow("", { label: "Back", run: () => go("account") });
+        else setBelow("");
     }
 
     if (destination.explicit) {
@@ -1358,6 +1403,36 @@ const offerOwnAccount = (name: string) =>
         { label: "Sign in with a key file", run: () => void takeOverWith(name, "import") },
     );
 
+/**
+ * THE ADMIN PAGE'S REQUEST, for a visitor who is not signed in here (handover-request.ts): a screen of its own,
+ * who asked, and TWO BUTTONS. Nothing is asked of the device before a press: "Make a passkey for <account>" makes
+ * one (what the admin page sent the person here for), "Use a passkey I already have" asks the device for one.
+ * `after`: a press that came to nothing: said, and the making offered again as "Try again".
+ */
+const offerHandover = (account: string, after?: { making: boolean; said?: string }) => {
+    const words = handoverWords(account, rootHost());
+    document.title = `${words.make} · ${rootName}`;
+    $("handover-title").textContent = words.title;
+    $("handover-detail").textContent = words.detail;
+    $("handover-returns").textContent = words.returns;
+    const notice = $("handover-notice");
+    notice.textContent = after ? (after.said ?? (after.making ? words.notMade : words.notUsed)) : "";
+    notice.hidden = !after;
+    const make = $<HTMLButtonElement>("handover-make");
+    make.textContent = after?.making ? words.again : words.make;
+    make.onclick = () => {
+        noteMaking(window.sessionStorage, true);
+        void takeOverWith(account, "recover");
+    };
+    const use = $<HTMLButtonElement>("handover-use");
+    use.textContent = words.use;
+    use.onclick = () => {
+        noteMaking(window.sessionStorage, false);
+        void takeOverWith(account, "recover");
+    };
+    show("handover");
+};
+
 const takeOverWith = async (
     name: string,
     intent: "recover" | "import",
@@ -1365,20 +1440,38 @@ const takeOverWith = async (
 ) => {
     setNotice();
     let unlocked: Unlocked | undefined;
+    let handing = false;
     try {
         const resume: Resume = { kind: "takeover", name, intent };
-        if (back?.error) throw back.error;
         // Recovering an account is for someone whose passkey for it is
         // gone: a new passkey is made for the account, one that replaces
         // no other (`fresh`), and the recovery installs its keys. A key
         // file needs no passkey of the account's: the passkey this browser
         // last used gives the session, and one is made only if there is none.
         chosenLabel = { account: name, name, displayName: name, fresh: true };
+        // FOR THE ADMIN PAGE'S REQUEST (handover-request.ts) THE PERSON CHOSE, on the hand-over's screen: a passkey
+        // is made, or the device is asked for one it has. A press that comes to nothing, here or on the vault's
+        // page, stays on that screen, where it can be made again.
+        handing = intent === "recover" && !!keptRequest(window.sessionStorage, name, Date.now(), window.location.protocol, rootHost());
+        const making = handing && isMaking(window.sessionStorage);
+        const none = (e: unknown) => e instanceof Cancelled || e instanceof NoPasskeyChosen;
         if (back?.unlocked) {
             unlocked = back.unlocked;
+        } else if (handing) {
+            if (back?.error && !none(back.error)) throw back.error;
+            if (back?.error) return offerHandover(name, { making });
+            try {
+                // (To use one: whichever the device offers for the network; none that this browser remembers is named to it.)
+                unlocked = making ? await newPasskey(resume, false) : await obtainPasskey("existing", resume);
+            } catch (e) {
+                if (!none(e)) throw e;
+                return offerHandover(name, { making });
+            }
         } else if (intent === "recover") {
+            if (back?.error) throw back.error;
             unlocked = await newPasskey(resume, false);
         } else {
+            if (back?.error) throw back.error;
             try {
                 unlocked = await obtainPasskey("auto", resume);
             } catch (e) {
@@ -1391,6 +1484,10 @@ const takeOverWith = async (
         saveGuestSession(session);
         await nameForPlugins(session);
         window.localStorage.setItem(HAS_PASSKEY_KEY, session.credentialId);
+        // (THE ADMIN PAGE'S REQUEST: what the passkey unlocked at this press stays with the vault for the step that
+        // follows, which reads the account's public keys from it and gives it up: the passkey is not asked for a
+        // second time. account.ts `showHandedKeys`. The vault keeps it ten minutes at most.)
+        if (handing) unlocked.kept = true;
         unlocked.wipe();
         go("account", { intent, account: name });
     } catch (e) {
@@ -1400,6 +1497,8 @@ const takeOverWith = async (
             show("unsupported");
             return;
         }
+        // (The admin page's request: whatever went wrong is said on its own screen, where the press can be made again.)
+        if (handing) return offerHandover(name, { making: isMaking(window.sessionStorage), said: describeFailure(e) });
         renderWelcome();
         setNotice(describeFailure(e));
     }
@@ -1774,6 +1873,40 @@ const start = async () => {
             window.history.replaceState(window.history.state, "", `${window.location.pathname}?${query}`);
         }
     }
+    // THE NODE'S ADMIN PAGE SENT THE VISITOR HERE for this passkey's keys for an account (handover-request.ts). It
+    // is taken only if the node says so, asked on the admin page's host of this network. Then it is the Recover step
+    // for that account: reached with the passkey this browser has, or, where it has none, with one made now (as
+    // "Recover it" does). The step offers the keys only for an account no key controls, and asks the node again.
+    // Not taken: the first screen, and one line.
+    if (handoverArrived) {
+        const request = handoverArrived.request;
+        handoverArrived = undefined;
+        const taken = !!request && (await isPending(request, rootHost(), (url, init) => fetch(url, init)));
+        // NOT TAKEN: the page goes on as its ordinary self, all of it (what a visitor came back from the vault's
+        // page with, signing out, a person who is signed in sent on to their app), and says one line where it ends
+        // on one of its own screens (`start`'s end).
+        if (!taken) handoverRefused = true;
+        // FOR AN ACCOUNT A KEY ALREADY CONTROLS nothing is offered and nothing is said, pending or not: the ordinary
+        // page. The key record is read BEFORE anything is offered, signed in or not (`offersHandover`: a node that
+        // lets no visitor read it is taken at its word that its admin page asked; the Recover step reads the record
+        // again, with a session, before any key is shown: account.ts).
+        const record: KeyRecord = !taken
+            ? "none"
+            : await fetchRecord(siblingOrigin("auth-sig"), request!.account, session?.token).then(
+                  (found): KeyRecord => (found ? "keyed" : "none"),
+                  (): KeyRecord => "unreadable",
+              );
+        if (offersHandover(taken, record)) {
+            keepRequest(window.sessionStorage, request!, Date.now());
+            if (session) {
+                go("account", { intent: "recover", account: request!.account });
+                return;
+            }
+            // (Not signed in here: the hand-over's own screen, and nothing asked of the device before a press.)
+            offerHandover(request!.account);
+            return;
+        }
+    }
     if (back?.resume.kind === "signup") {
         // The sign-up it was for is gone (its session ran out).
         back.unlocked?.wipe();
@@ -2022,4 +2155,15 @@ const start = async () => {
     }
 };
 
-void start();
+void start().then(() => {
+    if (!handoverRefused) return;
+    handoverRefused = false;
+    // (On the first screen, the account step's, or the person's accounts: whichever is shown. A visit that left
+    // for an app says nothing.)
+    const shown = (view: string) => document.getElementById(view)?.hidden === false;
+    const line = document.getElementById(shown("view-account") ? "acct-notice" : shown("view-manage") ? "mg-notice" : "notice");
+    if (line) {
+        line.textContent = NOT_FROM_ADMIN;
+        line.hidden = false;
+    }
+});

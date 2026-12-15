@@ -91,7 +91,7 @@ export const asProducer = async (how: AsProducer) => {
     const vault = vaultAdmin();
     const producerKey = await accountKeyPem(post, PRODUCER_ACCOUNT_KEY);
     const send = async (what: string, build: (at: Awaited<ReturnType<typeof head>>) => Uint8Array) => {
-        how.progress(`${what}: touch your passkey to sign as ${how.producer}.`);
+        how.progress(how.development ? `${what}.` : `${what}: touch your passkey to sign as ${how.producer}.`);
         const transaction = build(await head());
         const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", transaction as BufferSource));
         const body = {

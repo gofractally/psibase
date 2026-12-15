@@ -25,54 +25,6 @@
    ]
   },
   "actions": {},
-  "ui": {
-   "paid": {
-    "value": {
-     "Object": {
-      "members": [
-       {
-        "name": "to",
-        "type": {
-         "value": {
-          "Custom": {
-           "type": {
-            "value": {
-             "Int": {
-              "bits": 64,
-              "isSigned": false
-             }
-            }
-           },
-           "id": "AccountNumber"
-          }
-         }
-        },
-        "attributes": []
-       },
-       {
-        "name": "memo",
-        "type": {
-         "value": {
-          "List": {
-           "type": {
-            "value": {
-             "Int": {
-              "bits": 8,
-              "isSigned": false
-             }
-            }
-           }
-          }
-         }
-        },
-        "attributes": []
-       }
-      ],
-      "attributes": []
-     }
-    }
-   }
-  },
   "history": {},
   "merkle": {},
   "database": {

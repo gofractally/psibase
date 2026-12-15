@@ -2124,6 +2124,31 @@ namespace
          }
       }
 
+      // A client that waits, for a transaction this node applied in a
+      // block where it FAILED, and has no record of in the chain: it is
+      // told now, from the record of that failure (onTrx keeps it until
+      // the transaction expires). The node still has the transaction and
+      // offers it to no later block, so nothing else would answer before
+      // it expires. (A record of its success, where there is one too, is
+      // the one that counts: see sendReplies.)
+      if (client && !WriteOnly{RTransact::service, KvMode::read}.open<TxSuccessTable>().getView(id))
+      {
+         std::optional<psio::shared_pssz<TxFailedRecord>> failed;
+         PSIBASE_SUBJECTIVE_TX
+         {
+            failed = Session{}.open<TxFailedTable>().getView(id);
+            if (failed)
+               addClient(id, trx, *client);
+         }
+         if (failed)
+         {
+            sendReply(id, Answer{.level   = PushLevel::block,
+                                 .outcome = outcomeFailed,
+                                 .trace   = (*failed)->trace()});
+            return false;
+         }
+      }
+
       bool result = true;
       // The transaction is past its trial and its signature checks (it is
       // queued, now or before): whoever waits for `speculative` is told.

@@ -37,3 +37,33 @@ test("the field cleared takes the github provider away, and nothing else", () =>
     // (The fault: a github provider kept with an empty id, which the service lists and cannot use.)
     assert.deepEqual(withGithubClientId([{ name: "github", client_id: "x" }], ""), []);
 });
+
+// SIGN-UP ON, AND NO WAY THROUGH IT: the boot switches sign-up on and pays for it, and a node nobody set a provider
+// on offers a visitor nothing to sign up with.
+// FAULTS: the operator told nothing, so that "sign-up is on" reads as "people can sign up"; the notice left up after
+// GitHub is set up (id and secret), or shown where the development sign-in lets anybody through, or shown before
+// the node has said which providers it offers.
+test("the notice: sign-up on, the development sign-in off, and no provider with both its id and its secret", async () => {
+    const { NOBODY_CAN_SIGN_UP, nobodyCanSignUp } = await import("../src/lib/signup-providers.ts");
+    const on = { open: true, dev_provider: false, providers: [] };
+    const github = { name: "github", client_id: "Iv1.abc" };
+    assert.equal(nobodyCanSignUp(on, []), true);
+    // An id with no secret is not offered to anybody: still nobody.
+    assert.equal(nobodyCanSignUp({ ...on, providers: [github] }, [{ name: "github", secret_set: false }]), true);
+    // A secret with no id saved: still nobody.
+    assert.equal(nobodyCanSignUp(on, [{ name: "github", secret_set: true }]), true);
+    assert.equal(nobodyCanSignUp({ ...on, providers: [{ name: "github", client_id: "" }] }, [{ name: "github", secret_set: true }]), true);
+    // Both: gone.
+    assert.equal(nobodyCanSignUp({ ...on, providers: [github] }, [{ name: "github", secret_set: true }]), false);
+    // Another provider's secret does not make github offered.
+    assert.equal(nobodyCanSignUp({ ...on, providers: [github] }, [{ name: "other", secret_set: true }, { name: "github", secret_set: false }]), true);
+    // The development sign-in on, or sign-up off: no notice.
+    assert.equal(nobodyCanSignUp({ ...on, dev_provider: true }, []), false);
+    assert.equal(nobodyCanSignUp({ ...on, open: false }, []), false);
+    // Not known yet what the node offers: nothing is said.
+    assert.equal(nobodyCanSignUp(on, undefined), false);
+    assert.equal(
+        NOBODY_CAN_SIGN_UP,
+        'Sign-up is on and paid for, but nobody new can sign up by themselves yet: this node has no way set up for a new person to show they are a person. Set up "Sign in with GitHub" below. Until then, people join by an invitation made in Home.',
+    );
+});
