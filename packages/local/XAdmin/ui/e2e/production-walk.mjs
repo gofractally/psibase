@@ -1248,14 +1248,28 @@ export const partOne = async (options = {}) => {
     });
 
     let signupKey = "";
-    await step("the sign-up settings show the key the node signs as the sign-up account with, and that the account does not have it yet", async () => {
+    await step("THE BOOT OPENED SIGN-UP BY ITSELF: the sign-up account is on the chain with the key the node signs as it with, it holds what it gives, sign-up is switched on, the development sign-in is not, and nobody pressed anything or touched a passkey for it", async () => {
+        // (The faults, met by hand on 2026-12-15: a chain whose admin had to find and press "Open sign-up" and "Pay
+        // the account" among the settings, and did not; a development sign-in switched on for a production chain.)
         await openTab("Sign-up");
         signupKey = (await W.page.locator('[data-testid="signup-key"]').inputValue({ timeout: T })).trim();
         expect(signupKey.includes("BEGIN PUBLIC KEY"), `the key shown: ${signupKey.slice(0, 60)}`);
         const view = await vaultView();
         expect((view.keys ?? []).some((k) => k.label === "x-signup.inviter"), "the vault holds no x-signup.inviter");
-        // (The fault: a key the service made and keeps for itself.)
-        same(await W.page.locator('[data-testid="signup-key-standing"]').getAttribute("data-ok"), "no", "the account's standing before it exists");
+        await W.page.waitForSelector('[data-testid="signup-key-standing"][data-ok="yes"]', { timeout: T }).catch(() => undefined);
+        same(await W.page.locator('[data-testid="signup-key-standing"]').getAttribute("data-ok"), "yes", "the sign-up account's standing after the boot");
+        let config;
+        for (let i = 0; i < 40; i += 1) {
+            config = await signupConfig();
+            if (config.open) break;
+            await pause(500);
+        }
+        same([config.open, config.dev_provider, config.inviter], [true, set === "dev", "signupsvc"], "sign-up switched on, the development sign-in, and the account's name, after the boot");
+        const inviter = JSON.parse((await pageAskNode("x-signup", "/inviter")).text);
+        expect(inviter.ready === true && inviter.token === 1 && Number(inviter.balance ?? 0) > 0, `the sign-up account as the node sees it: ${JSON.stringify(inviter).slice(0, 400)}`);
+        // (No passkey was touched for it: the Create step holds that the boot's end was reached with the enrolment's
+        // one touch and no other.)
+        console.log(`     the sign-up account ${inviter.account} holds ${inviter.balance} ${inviter.unit ?? ""} and fuel ${inviter.fuel}; enough for ${inviter.covers} invitations`);
     });
 
     await step("the operator turns sign-up on with the development provider at the admin page", async () => {
@@ -1303,21 +1317,8 @@ export const partOne = async (options = {}) => {
     // (node.account.producer) after a touch each. No key file, no command
     // line, nothing sent as root.
     W.signup = { open: false, why: "Open sign-up was not asked for (OPEN_SIGNUP=1 asks): it needs the producer's account to be the vault key's, which the boot does not leave it yet" };
-    if (options.openSignup) await step("Open sign-up: the sign-up account is made and paid as the producer's account, each transaction signed by the vault after one touch", async () => {
+    if (options.openSignup) await step("with the development sign-in the operator switched on, sign-up is open to visitors: the account the boot made and paid invites", async () => {
         await openTab("Sign-up");
-        if (signupFunds) await W.page.fill('[data-testid="signup-fund-balance"]', signupFunds);
-        const before = touches();
-        await W.page.click('[data-testid="signup-open-chain"]');
-        try {
-            await W.page.waitForSelector('[data-testid="signup-said"]:text-is("The sign-up account is made and paid.")', { timeout: 150000 });
-        } catch (e) {
-            const said = await W.page.locator('[data-testid="signup-said"]').innerText().catch(() => "");
-            W.signup.why = `Open sign-up stopped: ${said || e.message}`;
-            throw new Error(W.signup.why);
-        }
-        const after = touches();
-        // (The faults: a transaction signed with no touch; one touch kept for the second transaction.)
-        same({ create: after.create - before.create, get: after.get - before.get }, { create: 0, get: 2 }, "touches of the passkey for two transactions");
         await W.page.waitForSelector('[data-testid="signup-key-standing"][data-ok="yes"]', { timeout: T });
         let status;
         for (let i = 0; i < 40; i += 1) {

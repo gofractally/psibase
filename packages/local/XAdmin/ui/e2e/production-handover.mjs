@@ -105,13 +105,13 @@ const refusedEntry = async (of, how) => {
 };
 
 const shown = {};
-await step(p, "before the hand-over the operator pays the miner's pot from the admin page, as the producer's account, with one touch", async () => {
-    // (The fault: an order of steps in which what only the admin page can do is left undone.)
-    const said = await one.payMinerPot("1000");
-    check(/^The pot holds 1,000 /.test(said.after), `after the payment the page said: ${said.after}`);
+await step(p, "THE BOOT PAID THE MINER'S POT BY ITSELF: the mining service holds 1,000,000 of the network's token, and nobody pressed anything for it", async () => {
+    // (The fault, met by hand: a chain whose admin was left to find \"Pay the miner's pot\" among the settings.)
+    const holds = await potHolds();
+    check(holds === 10_000_000_000n, `the mining service holds ${holds} units: not the 1,000,000.0000 the boot pays`);
     const standing = await one.producerStanding();
     check(standing.standing === "held", `the admin page reads the producer's account as "${standing.standing}": ${standing.said}`);
-    return `${said.after} ${standing.said}`;
+    return `the pot's service holds ${holds} units; ${standing.said}`;
 });
 
 await step(v, `A LINK ANYBODY CAN WRITE: the sign-in page given "${PRODUCER}", this node's admin page as the return and a made-up value says "${NOT_FROM_ADMIN}" and offers nothing: typed cold, followed from another app of this network, and from a page of no site`, async () => {
