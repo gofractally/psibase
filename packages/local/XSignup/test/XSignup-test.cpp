@@ -115,10 +115,11 @@ namespace
       std::string                 guest;
       std::optional<RecoveryInfo> recovery;
       AccountNumber               inviter;
+      std::string                 host;
       std::string                 gift;
       std::string                 fuel;
       std::string                 unit;
-      PSIO_REFLECT(Status, open, providers, guest, recovery, inviter, gift, fuel, unit)
+      PSIO_REFLECT(Status, open, providers, guest, recovery, inviter, host, gift, fuel, unit)
    };
    struct InviterInfo
    {
@@ -665,6 +666,9 @@ TEST_CASE("x-signup: the node makes the invite of a ticket, and the account it m
    auto status = f.status();
    CHECK(status.open);
    CHECK(status.inviter == inviter);
+   // The host's own name, as its visitors reach it: who a person signed up through.
+   // (The fault: a page left with an account's name, `signupsvc`, to show for it.)
+   CHECK(status.host == "psibase.io");
    CHECK(status.gift == "100");
    CHECK(status.unit == "PSI");
    CHECK(!status.fuel.empty());
@@ -689,6 +693,12 @@ TEST_CASE("x-signup: the node makes the invite of a ticket, and the account it m
    // The link's secret was never sent, and nothing of an answer is one.
    auto record = f.gift(made.id);
    CHECK(record.inviter == inviter);
+   // IT IS A HOST'S INVITE, by the invite's own record: a page reads that and
+   // compares no account's name. And no favor comes of it.
+   // (The faults: a host's invite that reads as a person's; a favor promised
+   // toward the account the host signs people up as.)
+   CHECK(record.fromHost);
+   CHECK(record.favor == 0);
    CHECK(record.state == GiftState::open);
    CHECK(record.gift.value == 100 * psi);
    CHECK(record.fuel.value > 0);
@@ -725,6 +735,7 @@ TEST_CASE("x-signup: the node makes the invite of a ticket, and the account it m
    record = f.gift(made.id);
    CHECK(record.state == GiftState::used);
    CHECK(record.account == AccountNumber{});
+   CHECK(record.fromHost);
 
    // ONE IDENTITY, ONE ACCOUNT: the invite was used, and this sign-in gets
    // no other, with the same key or another.

@@ -287,6 +287,15 @@ impl World {
         });
         Invite::pack_from(INVITER).giftInvite(id, payload, Quantity::new(FUEL), Quantity::new(GIFT))
     }
+    /// The invite `id` as a host's sign-up makes it: `hostInvite`, the same
+    /// arguments. (By the action's name, as the sign-up service sends it.)
+    fn host_invite(&self, id: u32, key: &Key) {
+        self.pay_in(FUEL + GIFT + self.cost);
+        let mut action = self.gift_invite_action(id, key);
+        action.method = psibase::MethodNumber::from("hostInvite");
+        let trace = self.push(vec![action], &[]);
+        assert!(trace.error.is_none(), "{:?}", trace.error_text());
+    }
     /// The inviter pays for and makes the invite `id`, whose key is `key`.
     fn gift_invite(&self, id: u32, key: &Key) {
         self.pay_in(FUEL + GIFT + self.cost);
@@ -366,6 +375,10 @@ impl World {
     /// hands `/pql` and `/pql-schema` to `invite+2`): what a preview page
     /// reads, as nobody.
     fn preview(&self, id: u32) -> serde_json::Value {
+        self.preview_of(id, "id inviter token precision fuel fuelUnits gift giftUnits favor favorUnits favorSymbol expires state account")
+    }
+    /// The same, of these fields.
+    fn preview_of(&self, id: u32, fields: &str) -> serde_json::Value {
         let door = |post: psio::graphql::Post| -> Result<Vec<u8>, String> {
             let reply = match post {
                 psio::graphql::Post::Schema => self.chain.get(INVITE, "/pql-schema"),
@@ -388,9 +401,7 @@ impl World {
             }
             Ok(reply.body.to_vec())
         };
-        let query = format!(
-            "{{ giftInvite(id: {id}) {{ id inviter token precision fuel fuelUnits gift giftUnits favor favorUnits favorSymbol expires state account }} }}"
-        );
+        let query = format!("{{ giftInvite(id: {id}) {{ {fields} }} }}");
         let handlers = psibase::schema_handlers();
         let answer = psio::graphql::Client::plain_json()
             .graphql::<String>(
@@ -2078,6 +2089,67 @@ fn a_booted_default_set_signs_up_by_invite(set: &str) {
     );
     assert!(first.error.is_none(), "{:?}", first.error_text());
     assert_eq!(w.balance(newcomer), GIFT);
+}
+
+/// AN INVITE A HOST'S SIGN-UP MAKES (`hostInvite`) gives the new account
+/// what a gift invite gives, says of itself that it is a host's, and
+/// records NO favor: a favor is good will between people, and the account a
+/// host's sign-up invites as is not the other side of one.
+#[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
+fn a_host_invite_creates_a_funded_account_and_records_no_favor(chain: Chain) -> Result<(), Error> {
+    let w = World::new(chain);
+    let newcomer = account!("newcomer");
+    let (invite_key, owner, active) = (Key::new(), Key::new(), Key::new());
+
+    // It costs its maker what a gift invite costs.
+    let before = w.balance(INVITER);
+    w.host_invite(1, &invite_key);
+    assert_eq!(before - w.balance(INVITER), FUEL + GIFT + w.cost);
+
+    // WHAT A PAGE READS, with no account's name to compare: that the invite
+    // is a host's sign-up's, and that no favor comes with it.
+    // (The faults: a host's invite that reads as a person's; one that still
+    // promises a favor.)
+    let said = w.preview_of(1, "fromHost favor favorUnits fuel gift state");
+    println!("{said}");
+    assert_eq!(said["fromHost"], true);
+    assert_eq!(
+        (said["favor"].as_str(), said["favorUnits"].as_str()),
+        (Some("0.00000000"), Some("0"))
+    );
+    assert_eq!(
+        (said["fuel"].as_str(), said["gift"].as_str()),
+        (Some("100.0000"), Some("100.0000"))
+    );
+    // (The fault: every gift invite marked as a host's.)
+    w.gift_invite(2, &Key::new());
+    assert_eq!(w.preview_of(2, "fromHost")["fromHost"], false);
+
+    let created = w.push(
+        vec![w.new_account_action(newcomer, &owner, &active)],
+        &[&invite_key],
+    );
+    assert!(created.error.is_none(), "{:?}", created.error_text());
+    // The account has what the invite carried: the fuel, and the gift waiting.
+    assert_eq!(w.fuel(newcomer), FUEL);
+    let waits = w.waiting(newcomer);
+    assert_eq!(waits.len(), 1, "{waits:?}");
+    assert_eq!(
+        (waits[0].trustee, waits[0].beneficiary, waits[0].amount),
+        (INVITE, newcomer, GIFT)
+    );
+    // NO FAVOR: no line between the two at all.
+    // (The fault: a favor recorded toward the account the host signs people up as.)
+    assert!(
+        w.line(INVITER, newcomer).is_none(),
+        "a favor was recorded for a host's invite"
+    );
+    let after = w.preview_of(1, "fromHost state");
+    assert_eq!(
+        (after["fromHost"].as_bool(), after["state"].as_str()),
+        (Some(true), Some("used"))
+    );
+    Ok(())
 }
 
 #[test]
