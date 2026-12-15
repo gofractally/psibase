@@ -100,6 +100,30 @@ namespace LocalService
    using AdminRunTable = psibase::Table<AdminRunRow, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(AdminRunTable)
 
+   /// THE ONE REQUEST, IF ANY, THAT THE ADMIN PAGE HAS OUT for a person's
+   /// keys for an account (the hand-over of the producer's account). The
+   /// admin page sends its person to the network's sign-in page with
+   /// `account` and `state` (a random value the page made), and registers
+   /// the pair here first (`POST /handover/begin`, an admin's). The
+   /// sign-in page, which a link from anywhere can reach with any pair,
+   /// offers nothing until this node says the pair is one its admin page
+   /// has out (`GET /handover/pending`, open to anybody: all it says is
+   /// "this pair is pending" or not). `POST /handover/finish` (an
+   /// admin's) ends it.
+   ///
+   /// One row: a new request takes the place of the one before. It is the
+   /// session's: a node that starts again has none. `expires`:
+   /// microseconds since 1970, ten minutes after it was begun.
+   struct HandoverRequestRow
+   {
+      std::string  account;
+      std::string  state;
+      std::int64_t expires = 0;
+      PSIO_REFLECT(HandoverRequestRow, account, state, expires)
+   };
+   using HandoverRequestTable = psibase::Table<HandoverRequestRow, psibase::SingletonKey{}>;
+   PSIO_REFLECT_TYPENAME(HandoverRequestTable)
+
    /// A challenge that was issued and not yet used. `challenge` is 32 random
    /// bytes in base64url. `vaultNonce`, of a sign-in challenge: the nonce of
    /// the challenge the node's vault gave with it (32 bytes), which names
@@ -195,7 +219,8 @@ namespace LocalService
       using Session    = psibase::SessionTables<AdminOptionsTable,
                                                 AdminEnrollTriesTable,
                                                 AdminChallengeTable,
-                                                AdminRunTable>;
+                                                AdminRunTable,
+                                                HandoverRequestTable>;
       /// Returns true if the account or the remote end of socket is a node admin
       bool isAdmin(std::optional<psibase::AccountNumber>          account,
                    std::optional<std::int32_t>                    socket,

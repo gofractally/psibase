@@ -2467,6 +2467,142 @@ TEST_CASE("x-admin: where the chain's boot stands is the node's to say")
    }
 }
 
+// THE ADMIN PAGE'S REQUEST FOR A PERSON'S KEYS (HandoverRequestRow): an
+// admin registers a pair, anybody may ask whether a pair is the one that
+// is out, an admin ends it.
+TEST_CASE("x-admin: the admin page's request for a person's keys is the node's to vouch for")
+{
+   Fixture f;
+   f.start(password);
+   const std::string state  = "q7Vd0hJm2r_x-AbCdEfGhIjKlMnOpQrStUvWxYz01234";
+   const std::string other  = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+   const std::string signIn = "https://supervisor.psibase.io";
+   auto header = [](const HttpReply& reply, std::string_view name) -> std::string
+   {
+      for (const auto& h : reply.headers)
+         if (h.matches(name))
+            return h.value;
+      return {};
+   };
+   auto pending = [&](const std::string& account, const std::string& value,
+                      std::vector<HttpHeader> headers = {})
+   {
+      // (Asked by a browser that is nobody to this node: not its socket,
+      // no cookie, no token.)
+      headers.push_back(remote);
+      return f.send("GET", "/handover/pending?account=" + account + "&state=" + value, "",
+                    std::move(headers));
+   };
+   auto begin = [&](const std::string& account, const std::string& value,
+                    std::vector<HttpHeader> headers = {})
+   {
+      return f.post("/handover/begin",
+                    std::format(R"({{"account":"{}","state":"{}"}})", account, value),
+                    std::move(headers));
+   };
+
+   SECTION("nothing is pending until an admin begins a request")
+   {
+      CHECK(pending("prod", state).status == HttpStatus::notFound);
+   }
+   SECTION("a pair an admin began is pending for exactly that pair, and says nothing else")
+   {
+      CHECK(begin("prod", state).status == HttpStatus::noContent);
+      auto reply = pending("prod", state);
+      CHECK(reply.status == HttpStatus::noContent);
+      CHECK(reply.body.empty());
+      // (The fault: a pair somebody made up, or the right value for another
+      // account, vouched for: the sign-in page would offer on a link's word.)
+      CHECK(pending("prod", other).status == HttpStatus::notFound);
+      CHECK(pending("mallory", state).status == HttpStatus::notFound);
+      CHECK(pending("prod", state.substr(0, 42)).status == HttpStatus::notFound);
+      CHECK(pending("prod", "").status == HttpStatus::notFound);
+      CHECK(pending("", state).status == HttpStatus::notFound);
+      CHECK(pending("prod", other).body.empty());
+      // And it is still pending: asking does not use it up.
+      CHECK(pending("prod", state).status == HttpStatus::noContent);
+   }
+   SECTION("only an admin begins or finishes one")
+   {
+      // (The fault: anybody registering a pair of their own, which the
+      // sign-in page would then take for the admin page's.)
+      CHECK(begin("prod", state, {remote}).status == HttpStatus::unauthorized);
+      CHECK(pending("prod", state).status == HttpStatus::notFound);
+      CHECK(begin("prod", state).status == HttpStatus::noContent);
+      CHECK(f.post("/handover/finish", "", {remote}).status == HttpStatus::unauthorized);
+      CHECK(pending("prod", state).status == HttpStatus::noContent);
+      CHECK(f.send("GET", "/handover/begin").status == HttpStatus::methodNotAllowed);
+      CHECK(pending("prod", state).status == HttpStatus::noContent);
+   }
+   SECTION("a newer request takes the place of the one before")
+   {
+      CHECK(begin("prod", state).status == HttpStatus::noContent);
+      CHECK(begin("prod", other).status == HttpStatus::noContent);
+      // (The fault: an old value, which a link may still carry, good for as
+      // long as any request is out.)
+      CHECK(pending("prod", state).status == HttpStatus::notFound);
+      CHECK(pending("prod", other).status == HttpStatus::noContent);
+   }
+   SECTION("a finished request is not pending")
+   {
+      CHECK(begin("prod", state).status == HttpStatus::noContent);
+      CHECK(f.post("/handover/finish", "").status == HttpStatus::noContent);
+      // (The fault: the entry link good a second time, after its return was taken.)
+      CHECK(pending("prod", state).status == HttpStatus::notFound);
+      // Finishing when nothing is out is no error.
+      CHECK(f.post("/handover/finish", "").status == HttpStatus::noContent);
+   }
+   SECTION("a request runs out after ten minutes")
+   {
+      CHECK(begin("prod", state).status == HttpStatus::noContent);
+      auto table = XAdmin{}.open<HandoverRequestTable>();
+      auto row   = table.get({});
+      REQUIRE(row.has_value());
+      auto now = std::chrono::duration_cast<std::chrono::microseconds>(
+                     std::chrono::system_clock::now().time_since_epoch())
+                     .count();
+      // (Ten minutes from when it was begun, give or take the test's own time.)
+      CHECK(row->expires > now + std::int64_t{9} * 60 * 1'000'000);
+      CHECK(row->expires <= now + std::int64_t{10} * 60 * 1'000'000);
+      row->expires = now - 1;
+      table.put(*row);
+      CHECK(pending("prod", state).status == HttpStatus::notFound);
+   }
+   SECTION("what is not an account's name or a plain value is not begun")
+   {
+      for (const std::string bad :
+           {std::string{"short"}, std::string{"has space in it 0123456789"},
+            std::string{"amp&ersand0123456789"}, std::string(65, 'a')})
+         CHECK(begin("prod", bad).status == HttpStatus::badRequest);
+      CHECK(begin("Not A Name", state).status == HttpStatus::badRequest);
+      CHECK(begin("", state).status == HttpStatus::badRequest);
+      CHECK(pending("prod", state).status == HttpStatus::notFound);
+   }
+   SECTION("the answer is readable by the sign-in page's origin and by no other")
+   {
+      CHECK(begin("prod", state).status == HttpStatus::noContent);
+      auto mine = pending("prod", state, {{"Origin", signIn}});
+      CHECK(mine.status == HttpStatus::noContent);
+      CHECK(header(mine, "access-control-allow-origin") == signIn);
+      CHECK(header(mine, "access-control-allow-credentials") == "");
+      // (The fault: any page of any site, or any other app of this network,
+      // able to read whether a pair is pending.)
+      for (const std::string origin :
+           {std::string{"https://evil.example"}, std::string{"https://tokens.psibase.io"},
+            std::string{"https://supervisor.other.io"}, std::string{"http://supervisor.psibase.io"},
+            std::string{"https://supervisor.psibase.io.evil.example"}, std::string{"null"}})
+      {
+         auto reply = pending("prod", state, {{"Origin", origin}});
+         CHECK(header(reply, "access-control-allow-origin") == "");
+      }
+      CHECK(header(pending("prod", state), "access-control-allow-origin") == "");
+      // A page that is refused the answer is refused it for a pair that is
+      // not pending too: the header does not depend on the answer.
+      CHECK(header(pending("prod", other, {{"Origin", signIn}}), "access-control-allow-origin") ==
+            signIn);
+   }
+}
+
 // ------------------------------------------------------------ the node's vault
 
 TEST_CASE("node vault: the request and the reply are packed as the vault module packs them")
