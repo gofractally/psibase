@@ -2,7 +2,7 @@ import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex } from "@noble/hashes/utils";
 import { describe, expect, it } from "vitest";
 
-import { handedWords, idLine, keysBlock, shortIdOf, standingOf } from "./handed-keys";
+import { RECOVER, SHOW_KEYS, carriedPress, carryOf, handedWords, idLine, keysBlock, shortIdOf, standingOf } from "./handed-keys";
 
 // Two DER SubjectPublicKeyInfo keys (P-256, compressed point), as the vault writes them: made up, and different.
 const OWNER = "3039301306072a8648ce3d020106082a8648ce3d03010703220002" + "11".repeat(32);
@@ -45,6 +45,17 @@ describe("an account that is being handed to this passkey", () => {
         expect(idLine("owner", { key: OWNER, seq: "0" })).toBe(`owner #0: ${shortIdOf(OWNER)}`);
         expect(idLine("active", { key: ACTIVE, seq: "12" })).toBe(`active #12: ${shortIdOf(ACTIVE)}`);
         expect(idLine("owner", { key: "00", seq: "0" })).toBe("owner #0: 6e34 0b9c");
+    });
+    it("A PRESS IS CARRIED ACROSS THE VISIT TO THE VAULT'S PAGE: back from it, the keys are shown, or the account recovered, with no second press", () => {
+        expect(carriedPress(carryOf(SHOW_KEYS, "prod"))).toEqual({ press: "keys", account: "prod" });
+        expect(carriedPress(carryOf(RECOVER, "prod"))).toEqual({ press: "recover", account: "prod" });
+    });
+    it("nothing is carried on for no press, for another step's press, or for what is no account's name", () => {
+        expect(carriedPress(undefined)).toBeUndefined();
+        expect(carriedPress({ what: "rotate", account: "prod" })).toBeUndefined();
+        expect(carriedPress({ what: SHOW_KEYS, account: "Prod" })).toBeUndefined();
+        expect(carriedPress({ what: SHOW_KEYS, account: "" })).toBeUndefined();
+        expect(carriedPress({ what: RECOVER, account: "a b" })).toBeUndefined();
     });
     it("the words say both things: nothing changes until the account's own authority sets the keys, and this is for an account being handed over, not taken", () => {
         const words = handedWords("prod");
