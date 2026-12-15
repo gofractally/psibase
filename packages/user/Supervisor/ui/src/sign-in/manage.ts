@@ -247,7 +247,6 @@ export const runManageStep = async (ctx: PageContext) => {
             th.style.cssText = "font-weight:600;padding:0.25rem 0.5rem 0.25rem 0";
         }
         table.append(el("thead", {}, head));
-        const body = el("tbody");
         const uses: [KeyUse, ChainRecord["active"]][] = [
             ["signing", record.active],
             ["owner", record.owner],
@@ -280,15 +279,19 @@ export const runManageStep = async (ctx: PageContext) => {
                 if (shown.hidden) copy.textContent = "Copy";
             });
             const nameCell = el("td", { text: name });
-            const idCell = el("td", {}, button, shown);
+            const idCell = el("td", {}, button);
             for (const cell of [nameCell, idCell]) cell.style.cssText = "padding:0.25rem 0.5rem 0.25rem 0;vertical-align:top";
             nameCell.style.whiteSpace = "nowrap";
             idCell.style.width = "100%";
-            const tr = el("tr", {}, nameCell, idCell);
-            tr.setAttribute("data-key", use);
-            body.append(tr);
+            // (The key in full has a row of its own, the table's width: a line of it is 64 characters.)
+            const fullCell = el("td", {}, shown);
+            fullCell.colSpan = 2;
+            fullCell.style.padding = "0";
+            // One body for each key: its row, and the row its full text is shown in
+            const group = el("tbody", {}, el("tr", {}, nameCell, idCell), el("tr", {}, fullCell));
+            group.setAttribute("data-key", use);
+            table.append(group);
         }
-        table.append(body);
         return table;
     };
 

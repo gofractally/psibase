@@ -142,7 +142,7 @@ await step(a, `the keys of ${A} are a table, "Key Name" and "Key ID": each key b
     const bytes = (key) => (key.includes("BEGIN") ? Buffer.from(key.replace(/-----[A-Z ]+-----/g, "").replace(/\s+/g, ""), "base64") : Buffer.from(key.trim(), "hex")).toString("hex");
     const shown = [];
     for (const [use, key, name] of [["signing", r.active, `Signing key #${r.active.seq}`], ["owner", r.owner, `Owner key #${r.owner.seq}`]]) {
-        const row = table.locator(`tr[data-key="${use}"]`);
+        const row = table.locator(`[data-key="${use}"]`);
         const said = (await row.locator("td").first().innerText()).trim();
         // (The fault: "number 0", which reads as "no key".)
         check(said === name, `the ${use} key is named "${said}", not "${name}"`);
@@ -156,6 +156,16 @@ await step(a, `the keys of ${A} are a table, "Key Name" and "Key ID": each key b
         // (The fault: the page showing a key other than the account's.)
         check(bytes(full) === bytes(key.key), `the ${use} key shown in full is not the chain's key for ${A}`);
         check(full.replace(/-----[A-Z ]+-----|\s/g, "").includes(short.slice(1, 6)), `the id "${short}" is not part of the key shown`);
+        // (The fault: a key whose lines break where the panel ends and not where the key's text does.)
+        const [high, unbroken] = await row.locator(`[data-testid="key-full-${use}"]`).evaluate((pre) => {
+            const high = pre.offsetHeight;
+            const was = pre.style.whiteSpace;
+            pre.style.whiteSpace = "pre";
+            const unbroken = pre.offsetHeight;
+            pre.style.whiteSpace = was;
+            return [high, unbroken];
+        });
+        check(high === unbroken, `the ${use} key shown in full is ${high} px high; with no line of it broken it is ${unbroken} px`);
         check(await row.locator(`[data-testid="key-copy-${use}"]`).isVisible(), "no Copy beside the key");
         // (For a person to look at once: the table with one key shown in full.)
         if (use === "signing") await snap(a, "keys-table-revealed");
