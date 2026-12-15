@@ -24,9 +24,11 @@ const check = (what, ok, seen) => {
     if (!ok) failed++;
 };
 const browser = await chromium.launch({ args: ["--host-resolver-rules=MAP teams.localhost 127.0.0.1"] });
-const open = async (scheme, width, height, query = "") => {
+const open = async (scheme, width, height, query = "", clock = false) => {
     const context = await browser.newContext({ ignoreHTTPSErrors: true, colorScheme: scheme, viewport: { width, height }, deviceScaleFactor: 2 });
     const page = await context.newPage();
+    // (A clock the walk can move: the page's own Date and timers, from before its first script.)
+    if (clock) await page.clock.install();
     const faults = [];
     page.on("pageerror", (e) => faults.push(String(e)));
     page.on("console", (m) => m.type() === "error" && faults.push(m.text()));
@@ -299,6 +301,90 @@ const texts = (page, selector) => page.locator(selector).allInnerTexts();
     await page.click('[data-conversation="dev"]');
     await page.waitForSelector(".main h2:text('# dev')");
     await shot(page, "03-narrow-dark");
+    await close();
+}
+
+// ---- how long a conversation keeps its messages: the page's clock is moved, the page is not given a shorter limit ----
+{
+    const { page, faults, close } = await open("light", 1280, 860, "", true);
+    const openDetails = async () => {
+        await page.click(".main .members");
+        await page.waitForSelector(".card .history .says:not(:text('…'))");
+    };
+    const leaveAndComeBack = async (conversation) => {
+        await page.click('[data-conversation="general"]');
+        await page.waitForSelector(".main h2:text('# general')");
+        await page.click(`[data-conversation="${conversation}"]`);
+        await page.waitForSelector(`.main h2:text('# ${conversation}')`);
+    };
+    const words = () => texts(page, ".main .lines > .line p");
+    await page.click('[data-conversation="dev"]');
+    await page.waitForSelector(".main h2:text('# dev')");
+    await page.fill(".main textarea", "Mine, before the limit.");
+    await page.press(".main textarea", "Enter");
+    await page.waitForSelector(".main .line:has-text('Mine, before the limit.')");
+    const before = await words();
+    await openDetails();
+    check("a channel's details say how long its messages are kept, and somebody who may change it can", (await page.locator(".card .history .says").innerText()) === "Messages are kept forever." && (await page.locator('.card select[name="keep"] option').allInnerTexts()).join() === "Forever,1 year,90 days,30 days,7 days,1 day", await page.locator(".card .history").innerText());
+    check("the details say what the person's own messages there take", /^Your messages here use about \d+ (bytes|KB) of your storage/.test(await page.locator(".card .storage").innerText()), await page.locator(".card .storage").innerText());
+    await shot(page, "09-history-details");
+    await page.selectOption('.card select[name="keep"]', "7");
+    await page.waitForSelector(".card .warning");
+    check("a shorter time is asked once more, in words that say it cannot be undone", (await page.locator(".card .warning").innerText()) === "Messages older than 7 days will be removed for everyone. This cannot be undone.", await page.locator(".card .warning").innerText());
+    await shot(page, "09b-history-confirm");
+    await page.click(".card .history .quiet");
+    check("Cancel changes nothing", (await page.locator(".card .history .says").innerText()) === "Messages are kept forever." && (await page.locator('.card select[name="keep"]').inputValue()) === "0", await page.locator(".card .history").innerText());
+    await page.selectOption('.card select[name="keep"]', "7");
+    await page.click("#remove-older");
+    await page.waitForSelector("#notice");
+    check("confirmed, it says what holds now", (await page.locator("#notice").innerText()) === "Messages older than 7 days are removed", await page.locator("#notice").innerText());
+    await page.waitForSelector(".main .event");
+    check("the change is a line in the channel, and nothing three days old is gone", /set history to 7 days$/.test(await page.locator(".main .event").innerText()) && (await words()).join("|") === before.join("|"), [await texts(page, ".main .event"), await words()]);
+    await shot(page, "09c-history-set");
+
+    // Eight days later.
+    await page.clock.fastForward(8 * 24 * 60 * 60 * 1000);
+    await leaveAndComeBack("dev");
+    check("eight days later nothing older than seven days is shown, whoever wrote it", (await words()).length === 0 && (await page.locator(".main .event").count()) === 0, [await words(), await texts(page, ".main .event")]);
+    await page.fill(".main textarea", "After the limit.");
+    await page.press(".main textarea", "Enter");
+    await page.waitForSelector(".main .line:has-text('After the limit.')");
+    await openDetails();
+    const free = page.locator("#free-space");
+    check("the details offer to free the space of the person's own messages past the limit", /^Free up space: \d+ messages? past the limit$/.test(await free.innerText().catch(() => "")), await page.locator(".card .history").innerText());
+    await shot(page, "09d-history-free");
+    await free.click();
+    await page.waitForSelector("#notice:has-text('Freed about')");
+    await openDetails();
+    check("once freed there is nothing more to free", (await page.locator("#free-space").count()) === 0 && (await page.locator(".card .history .says").innerText()) === "Messages older than 7 days are removed.", await page.locator(".card .history").innerText());
+
+    // Longer again: not asked twice, and nothing comes back.
+    await page.selectOption('.card select[name="keep"]', "0");
+    await page.waitForSelector("#notice:has-text('kept forever')");
+    await leaveAndComeBack("dev");
+    check("a longer time is set without another question and brings nothing back", (await words()).join("|") === "After the limit." && /set history to forever$/.test((await texts(page, ".main .event")).join()), [await words(), await texts(page, ".main .event")]);
+
+    // Somebody else's channel: said, not changed.
+    await page.click('.rail [data-team="t2"]');
+    await page.waitForFunction(() => document.querySelector(".side h1").textContent === "Garden Club");
+    await page.click('[data-conversation="general"]');
+    await openDetails();
+    check("where the person may not change it, the details say who can and offer no control", (await page.locator('.card select[name="keep"]').count()) === 0 && /can change this\.$/.test(await page.locator(".card .history small").innerText()), await page.locator(".card .history").innerText());
+    await page.click('.card button[aria-label="Close"]');
+
+    // Chosen when a channel is made.
+    await page.click('.rail [data-team="t1"]');
+    await page.waitForFunction(() => document.querySelector(".side h1").textContent === "Fractally");
+    await page.click(".side .channels .add");
+    await page.fill('.card input[name="name"]', "short-lived");
+    check("making a channel, History is there and closed", (await page.locator(".card details.more").count()) === 1 && !(await page.locator('.card details.more select[name="keep"]').isVisible()), null);
+    await page.click(".card details.more summary");
+    await page.selectOption('.card details.more select[name="keep"]', "1");
+    await page.click(".card .primary");
+    await page.waitForSelector(".main h2:text('# short-lived')");
+    await openDetails();
+    check("a channel made with a limit has it", (await page.locator(".card .history .says").innerText()) === "Messages older than 1 day are removed.", await page.locator(".card .history").innerText());
+    check("nothing failed in the page", faults.length === 0, faults);
     await close();
 }
 

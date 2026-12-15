@@ -187,6 +187,12 @@
     };
 
     /** Lines with a rule at each new day; a line right after one of the same author is drawn without the name again. */
+    // How long a conversation may keep its messages: days -> the words for it (0: forever).
+    const KEEP = { 0: "Forever", 365: "1 year", 90: "90 days", 30: "30 days", 7: "7 days", 1: "1 day" };
+    const KEEP_ORDER = [0, 365, 90, 30, 7, 1];
+    const keepSelect = (days) => h("select", { name: "keep", "aria-label": "Keep messages for" }, KEEP_ORDER.map((d) => h("option", Object.assign({ value: String(d) }, d === days ? { selected: "" } : {}), KEEP[d])));
+    const keepSays = (days) => (days ? `Messages older than ${KEEP[days] || `${days} days`} are removed.` : "Messages are kept forever.");
+    const sizeOf = (bytes) => (bytes < 1024 ? `${bytes} bytes` : bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
     const drawLines = (lines, where, inThread) => {
         const out = [];
         let before = null;
@@ -194,6 +200,12 @@
             if (!inThread && (!before || startOfDay(before.at) !== startOfDay(line.at))) {
                 out.push(h("div", { class: "day", role: "separator" }, h("span", {}, dayLabel(line.at))));
                 before = null;
+            }
+            if (line.history !== null && line.history !== undefined) {
+                // No message: somebody set how long this conversation keeps its messages.
+                out.push(h("p", { class: "event", "data-line": line.id }, `${person(line.author).name} set history to ${KEEP[line.history] ? KEEP[line.history].toLowerCase() : `${line.history} days`}`));
+                before = null;
+                continue;
             }
             const compact = !!before && before.author === line.author && line.at - before.at < 5 * 60_000 && !line.parent && !before.parent;
             out.push(drawLine(line, where, compact, inThread));
@@ -411,13 +423,14 @@
             [
                 fieldOf("name", "Name", { required: true, placeholder: "for example: design" }, "Names are lower-case, with hyphens for spaces.", typed.channelName),
                 fieldOf("about", "What it is for (optional)", { maxlength: "80" }),
+                h("details", { class: "more" }, h("summary", {}, "History"), h("label", { class: "field" }, h("span", {}, "Keep messages for"), keepSelect(0), h("small", {}, "Older messages are removed for everyone. You can change this later."))),
             ],
             "Create channel",
-            async ({ name: asTyped, about }, close) => {
+            async ({ name: asTyped, about, keep }, close) => {
                 const name = typed.done(typed.channelName(asTyped).text);
                 if (!name) throw new Error("Give the channel a name");
                 if (state.team.channels.some((c) => c.name === name)) throw new Error(`There is a channel named ${name} already`);
-                const id = await data.createChannel(state.team.id, name, about);
+                const id = await data.createChannel(state.team.id, name, about, Number(keep) || 0);
                 close();
                 await openConversation(id);
             },
@@ -428,15 +441,61 @@
             close();
             notice(said);
         });
+    // How long the conversation keeps its messages, in its details: said to everyone, changed by those who may.
+    // Making it shorter removes messages for good, so that is asked once more before it is done.
+    const historyOf = (c, close) => {
+        const box = h("section", { class: "history" }, h("h3", {}, "History"), h("p", { class: "says" }, "…"));
+        const show = (...children) => box.replaceChildren(h("h3", {}, "History"), ...children);
+        const done = async (promise) => {
+            try {
+                const sentence = await promise;
+                close();
+                notice(sentence);
+                await refresh();
+            } catch (error) {
+                show(h("p", { class: "problem", role: "alert" }, error.message));
+            }
+        };
+        const draw = (now) => {
+            const names = now.managers.map((a) => person(a).name).join(" and ");
+            const select = now.mayChange ? keepSelect(now.days) : null;
+            if (select)
+                select.onchange = () => {
+                    const days = Number(select.value);
+                    const shorter = days !== 0 && (now.days === 0 || days < now.days);
+                    if (!shorter) return done(data.setHistory(state.team.id, c.id, days));
+                    show(
+                        h("p", { class: "warning", role: "alert" }, `Messages older than ${KEEP[days]} will be removed for everyone. This cannot be undone.`),
+                        h("footer", {}, h("button", { type: "button", class: "quiet", onclick: () => draw(now) }, "Cancel"), h("button", { type: "button", class: "primary danger", id: "remove-older", onclick: () => done(data.setHistory(state.team.id, c.id, days)) }, "Remove older messages")),
+                    );
+                };
+            show(
+                h("p", { class: "says" }, keepSays(now.days)),
+                select ? h("label", { class: "field" }, h("span", {}, "Keep messages for"), select, h("small", {}, "A longer time does not bring back messages that were already removed.")) : h("small", {}, `${names || "Whoever made this channel"} can change this.`),
+                h("p", { class: "storage" }, `Your messages here use about ${sizeOf(now.usedBytes)} of your storage${now.usedBytes ? " (pictures not counted)" : ""}.`),
+                now.pastLimit ? h("button", { type: "button", class: "quiet", id: "free-space", onclick: () => done(data.freeSpace(state.team.id, c.id)) }, `Free up space: ${now.pastLimit} ${now.pastLimit === 1 ? "message" : "messages"} past the limit`) : null,
+            );
+        };
+        data.history(state.team.id, c.id).then(draw, (error) => show(h("p", { class: "problem" }, error.message)));
+        return box;
+    };
     const details = (c) =>
-        dialog(label(c), () =>
+        dialog(label(c), (close) =>
             h(
                 "div",
                 { class: "details" },
                 c.about ? h("p", {}, c.about) : null,
                 h("h3", {}, `${c.members.length} ${c.members.length === 1 ? "member" : "members"}`),
                 h("ul", { class: "members" }, c.members.map((a) => person(a)).map((p) => h("li", {}, avatar(p, "small"), h("b", {}, p.name), h("span", {}, `@${p.account}`), dot(p.here), h("span", { class: "presence" }, presence(p.here))))),
-                h("details", {}, h("summary", {}, "Details"), h("p", {}, "Messages here are kept in each member's own files, locked with a key that only the members of this team hold."), h("p", {}, "A dot beside a name says the person has Teams open now. It is shown for teammates who have you in their contacts; of anybody else nothing is known.")),
+                historyOf(c, close),
+                h(
+                    "details",
+                    {},
+                    h("summary", {}, "Details"),
+                    h("p", {}, "Messages here are kept in each member's own files, locked with a key that only the members of this team hold."),
+                    h("p", {}, "A dot beside a name says the person has Teams open now. It is shown for teammates who have you in their contacts; of anybody else nothing is known."),
+                    h("p", {}, "When messages are kept for a limited time, older ones stop being shown to everyone at once. Each person's own copies are taken out of their own files the next time they write in this team, or when they press \"Free up space\". Nobody can delete another member's files: a teammate who does not open Teams keeps their old messages stored, hidden from everyone and still using their storage, until they open it again."),
+                ),
             ),
         );
     const editLine = (where, line) =>

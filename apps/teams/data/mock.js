@@ -15,6 +15,9 @@
     // A fixed "now" so that the pictures of the mock do not change by the hour.
     const NOW = Date.UTC(2026, 11, 14, 21, 40);
     let clock = NOW;
+    // The made-up team's time: NOW when the page was loaded, and running with the page's clock from there.
+    const loaded = Date.now();
+    const now = () => NOW + (Date.now() - loaded);
     let nextId = 1000;
     const id = () => `m${nextId++}`;
 
@@ -101,6 +104,34 @@
     const key = (team, conversation) => `${team}/${conversation}`;
     const teamOf = (team) => teams.find((t) => t.id === team);
 
+    // HOW LONG A CONVERSATION KEEPS ITS MESSAGES, as the plugin has it (client-plugin/src/fold.rs): the changes of
+    // the limit in order, each [at, days, by] (0 days: forever). Nothing older than the latest line any limit drew
+    // while it stood is shown, and a thread goes with its first message.
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const limits = {};
+    const makers = { "t1/general": "dan", "t1/dev": "james", "t1/random": "dan", "t1/frontend": "mona", "t2/general": "aiko" };
+    const managersOf = (team, conversation) => (conversation.startsWith("@") ? [ME, conversation.slice(1)] : [...new Set([makers[key(team, conversation)], makers[key(team, "general")]].filter(Boolean))]);
+    const cutoffOf = (team, conversation) => {
+        const changes = limits[key(team, conversation)] || [];
+        const at_now = Math.max(clock, now());
+        let line = 0;
+        changes.forEach(([at, days], i) => {
+            if (!days || at > at_now) return;
+            const stoodUntil = i + 1 < changes.length ? Math.min(changes[i + 1][0], at_now) : at_now;
+            line = Math.max(line, stoodUntil - days * DAY_MS);
+        });
+        return line;
+    };
+    /** The lines of a conversation that are inside its limit, with a line for each change of the limit. */
+    const kept = (team, conversation) => {
+        const all = conversations[key(team, conversation)] || [];
+        const line = cutoffOf(team, conversation);
+        const gone = new Set(all.filter((l) => l.at < line).map((l) => l.id));
+        const changes = (limits[key(team, conversation)] || []).filter(([at]) => at >= line).map(([at, days, by], i) => Object.assign(copy(blank), { id: `k-${conversation}-${i}`, author: by, at, history: days }));
+        return all.filter((l) => l.at >= line && !gone.has(l.parent)).concat(changes).sort((a, b) => a.at - b.at);
+    };
+    const blank = { text: "", edited: false, reactions: [], pictures: [], mentions: [], thread: null, also: false, parent: null, history: null };
+
     /** A line as the page is given it: with what its thread holds, for a line that has answers. */
     const dressed = (all, l) => {
         const answers = all.filter((r) => r.parent === l.id);
@@ -131,12 +162,12 @@
         },
         /** The lines of a conversation, oldest first. A reply is in it only if it was also sent to the conversation. */
         lines(team, conversation) {
-            const all = conversations[key(team, conversation)] || [];
+            const all = kept(team, conversation);
             delete unread[key(team, conversation)];
             return soon(all.filter((l) => !l.parent || l.also).map((l) => dressed(all, l)));
         },
         thread(team, conversation, root) {
-            const all = conversations[key(team, conversation)] || [];
+            const all = kept(team, conversation);
             const first = all.find((l) => l.id === root);
             return soon(first ? { root: dressed(all, first), replies: all.filter((l) => l.parent === root).map((l) => dressed(all, l)) } : null);
         },
@@ -170,7 +201,7 @@
         },
         send(team, conversation, message) {
             const all = (conversations[key(team, conversation)] = conversations[key(team, conversation)] || []);
-            clock += 1000;
+            clock = Math.max(clock + 1000, now());
             all.push(Object.assign(line(ME, 0, message.text), { at: clock, mentions: message.mentions || [], pictures: message.pictures || [], parent: message.parent || null, also: !!message.also }));
             delete drafts[key(team, conversation)];
             tell("changed", { team, conversation });
@@ -207,7 +238,29 @@
             tell("teams");
             return soon(t.id);
         },
-        createChannel(team, name, about) {
+        history(team, conversation) {
+            const changes = limits[key(team, conversation)] || [];
+            const line = cutoffOf(team, conversation);
+            const mine = (conversations[key(team, conversation)] || []).filter((l) => l.author === ME);
+            const managers = managersOf(team, conversation);
+            return soon({ days: changes.length ? changes[changes.length - 1][1] : 0, managers, mayChange: managers.includes(ME), usedBytes: mine.reduce((sum, l) => sum + 120 + l.text.length, 0), pastLimit: mine.filter((l) => l.at < line).length });
+        },
+        setHistory(team, conversation, days) {
+            if (!managersOf(team, conversation).includes(ME)) return Promise.reject(new Error(`only ${managersOf(team, conversation).join(" and ")} can change how long messages are kept here`));
+            (limits[key(team, conversation)] = limits[key(team, conversation)] || []).push([(clock = Math.max(clock + 1000, now())), days, ME]);
+            tell("changed", { team, conversation });
+            return soon(days ? `Messages older than ${days} ${days === 1 ? "day" : "days"} are removed` : "Messages are kept forever from now on");
+        },
+        freeSpace(team, conversation) {
+            const line = cutoffOf(team, conversation);
+            const all = conversations[key(team, conversation)] || [];
+            const gone = all.filter((l) => l.author === ME && l.at < line);
+            conversations[key(team, conversation)] = all.filter((l) => !gone.includes(l));
+            return soon(gone.length ? `Freed about ${Math.ceil(gone.reduce((sum, l) => sum + 120 + l.text.length, 0) / 1024)} KB of your storage` : "Nothing of yours here is past the limit");
+        },
+        createChannel(team, name, about, days) {
+            makers[key(team, name)] = ME;
+            if (days) limits[key(team, name)] = [[(clock = Math.max(clock + 1000, now())), days, ME]];
             const t = teamOf(team);
             const channel = { id: name, name, about, members: [ME], joined: true };
             t.channels.push(channel);

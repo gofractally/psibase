@@ -407,6 +407,40 @@ p {
     border-radius: 14px;
     padding: 2px 12px;
 }
+.event {
+    margin: 6px 16px;
+    color: var(--dim);
+    font-size: 13px;
+    text-align: center;
+}
+.card select {
+    width: 100%;
+    min-height: 44px;
+    padding: 8px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg);
+    color: inherit;
+    font: inherit;
+}
+.card .history,
+.card details.more {
+    display: grid;
+    gap: 10px;
+}
+.card details.more summary {
+    min-height: 32px;
+    cursor: pointer;
+    color: var(--link);
+}
+.card .warning {
+    color: var(--danger);
+    font-weight: 600;
+}
+.primary.danger {
+    background: var(--danger);
+    color: #fff;
+}
 .line {
     position: relative;
     display: grid;
