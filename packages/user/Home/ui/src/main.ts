@@ -2981,10 +2981,10 @@ document.addEventListener("click", (event) => {
             endWelcome();
             return show(KEYS_APP, undefined, true);
         case "sign-out":
-            // (The role the person was in is left with them: the next log-in in this tab starts as the person.)
-            forgetKeptRole();
             // (Nothing of a link is kept for whoever is here next.)
             forgetFragment(tabKeeper());
+            // (The role the person was in is left with them: the next log-in in this tab starts as the person.)
+            forgetKeptRole();
             return void account.signOut();
         case "slot-reload": {
             // (The person's own press on the dock's cover: the frame is made anew, at the place the dock has.)
