@@ -341,7 +341,7 @@ const signUp = async (p) => {
             await page.click("#providers button >> nth=0");
             how = true;
         } else if (!named && host.startsWith("x-signup.") && (await visible("#form:not([hidden]) #create"))) {
-            if ((await page.inputValue("#name")) !== p.name) await page.fill("#name", p.name);
+            if ((await page.inputValue("#handle")) !== p.name) await page.fill("#handle", p.name);
             await page.waitForSelector("#create:not([disabled])", { timeout: T });
             await page.click("#create");
             named = true;
@@ -1725,7 +1725,7 @@ if (process.env.DOCK !== "0") {
                 await page.click("#providers button >> nth=0");
                 how = true;
             } else if (!named && host.startsWith("x-signup.") && (await visible("#form:not([hidden]) #create"))) {
-                if ((await page.inputValue("#name")) !== p.name) await page.fill("#name", p.name);
+                if ((await page.inputValue("#handle")) !== p.name) await page.fill("#handle", p.name);
                 await page.waitForSelector("#create:not([disabled])", { timeout: T });
                 await page.click("#create");
                 named = true;

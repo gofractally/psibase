@@ -14,6 +14,7 @@
 // A new account's active key then goes into the supervisor's key store.
 import { noteRelogin, noteTakeover } from "./switch-sent";
 import { enterParams } from "./enter";
+import { IMPORT_WORDS, quietField } from "./name-fields";
 import { takeSent } from "./switch-sent";
 import { handoverKeys, lastHandle, tellVaultChosen, unlockedByHandle } from "./passkey";
 import { clearGuestSession, rootHost } from "../guest-session";
@@ -736,13 +737,10 @@ export const runAccountStep = async (ctx: PageContext) => {
         );
         const list = $("acct-list");
         list.textContent = "";
-        const name = document.createElement("input");
+        // (Whose key it is: a name, and no sign-in of a password manager's. What the field says to a browser is `IMPORT_WORDS`.)
+        const name = quietField(document.createElement("input"), IMPORT_WORDS);
         name.className = "si-input";
-        name.id = "import-name";
-        name.placeholder = "account name";
         name.maxLength = 10;
-        name.autocapitalize = "none";
-        name.spellcheck = false;
         name.value = subject;
         const key = document.createElement("textarea");
         key.className = "si-input si-textarea";
@@ -764,7 +762,8 @@ export const runAccountStep = async (ctx: PageContext) => {
         hint.className = "si-hint";
         hint.textContent =
             "Owner or signing key, secp256k1 or P-256. Only paste a key on a device you trust: this page can read it.";
-        list.append(name, key, go, hint);
+        // (What is said is above the fields: a list a browser draws under one covers none of it.)
+        list.append(hint, name, key, go);
         list.hidden = false;
         links(loadDevice().accounts.length ? backLink : guestLink);
     };

@@ -11,6 +11,7 @@ import { useConnection } from "@/hooks/use-connection";
 import { useCommand, useForum, useVersion } from "@/hooks/use-forum";
 import { ROLE_NAME, ago, count } from "@/lib/format";
 import { joinLink } from "@/lib/handed-link";
+import { INVITE_WORDS, quietProps } from "@/lib/quiet";
 import { type Member, ROLE } from "@/plugin";
 import { Button } from "@shared/shadcn/ui/button";
 import {
@@ -95,7 +96,7 @@ const Invitations = ({ here }: { here: Here }) => {
     return (
         <div className="mb-3">
             <div className="flex flex-wrap items-center gap-2">
-                <Input value={name} placeholder="account name" aria-label="Account name" className="w-[190px]" onChange={(e) => setName(e.target.value)} />
+                <Input value={name} className="w-[190px]" onChange={(e) => setName(e.target.value)} {...quietProps(INVITE_WORDS)} />
                 <Button
                     variant="outline"
                     disabled={!account || inviting.pending}

@@ -121,15 +121,15 @@ export const carryOn = async (p, name, { password, host, switching = false } = {
                 p.how = { said: (await page.locator("#lede").innerText()).trim(), ways: await page.locator("#providers button").allInnerTexts() };
                 await page.click("#providers button >> nth=0");
             });
-        } else if (new URL(page.url()).host.startsWith("invite.") && (await visible(page, "form #name:not([disabled])"))) {
+        } else if (new URL(page.url()).host.startsWith("invite.") && (await visible(page, "form #handle:not([disabled])"))) {
             // EVERY NEW ACCOUNT ENTERS BY AN INVITE (gofractally/psibase#2532): the sign-up service made one, and
             // this is its own page. The name, and the button that opens the vault's window for the passkey. THE
             // VISITOR GOES ON IN THAT WINDOW (it ends in Home, signed in), so it is their page from here on; the
             // invite's page, which says the account is made, is closed.
             await once("name", async () => {
-                p.nameForm = { proposed: await page.inputValue("#name"), said: (await page.locator("h1").innerText()).trim() };
-                await page.fill("#name", name);
-                await page.waitForFunction((want) => document.getElementById("name-says")?.textContent?.includes(`${want} is free`), name, { timeout: T });
+                p.nameForm = { proposed: await page.inputValue("#handle"), said: (await page.locator("h1").innerText()).trim() };
+                await page.fill("#handle", name);
+                await page.waitForFunction((want) => document.getElementById("handle-says")?.textContent?.includes(`${want} is free`), name, { timeout: T });
                 p.nameForm.button = (await page.locator('form button[type="submit"]').innerText()).trim();
                 const invitePage = page;
                 const { vault } = await openVault(p, page);

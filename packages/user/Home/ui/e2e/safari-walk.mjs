@@ -360,11 +360,11 @@ const walk = async (view) => {
             } else if (!how && signup && (await visible(page, "#providers button"))) {
                 await press(page.locator("#providers button").first());
                 how = true;
-            } else if (!named && h.startsWith("invite.") && (await visible(page, "form #name:not([disabled])"))) {
+            } else if (!named && h.startsWith("invite.") && (await visible(page, "form #handle:not([disabled])"))) {
                 // (What the invitation's page says before it is answered, and its tab's title: held by the steps after.)
             invitation = { title: await page.title(), words: (await page.locator("#invite").innerText()).replace(/\s+/g, " ").trim() };
-            await page.fill("#name", who);
-                await page.waitForFunction((want) => document.getElementById("name-says")?.textContent?.includes(`${want} is free`), who, { timeout: T });
+            await page.fill("#handle", who);
+                await page.waitForFunction((want) => document.getElementById("handle-says")?.textContent?.includes(`${want} is free`), who, { timeout: T });
                 const invite = page;
                 const [vault] = await Promise.all([context.waitForEvent("page", { timeout: T }), press(page.locator('form button[type="submit"]'))]);
                 page = vault;

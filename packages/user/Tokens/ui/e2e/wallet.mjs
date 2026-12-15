@@ -674,6 +674,42 @@ const amount = (units) => {
     return `${text.slice(0, -4).replace(/\B(?=(\d{3})+(?!\d))/g, ",")}.${text.slice(-4)}`;
 };
 
+await step("3b.0", 'Send\'s "To" is nobody\'s sign-in to a browser (no name, an example as its placeholder, what is said above it), and leaving Send leaves the field: nothing is focused and the field is out of the page', a, async (page) => {
+    await nav(page, "Send");
+    await see(page, "They may need to accept it");
+    const to = page.locator("#send-to");
+    await to.waitFor({ timeout: T });
+    const said = await to.evaluate((el) => ({
+        name: el.getAttribute("name"),
+        type: el.getAttribute("type"),
+        placeholder: el.getAttribute("placeholder"),
+        label: el.getAttribute("aria-label"),
+        autocomplete: el.getAttribute("autocomplete"),
+        autocorrect: el.getAttribute("autocorrect"),
+        autocapitalize: el.getAttribute("autocapitalize"),
+        spellcheck: el.getAttribute("spellcheck"),
+        other: el.getAttribute("data-form-type"),
+        // (What is said of the field, and whether it is above it.)
+        hint: document.getElementById("send-to-says")?.textContent ?? "",
+        hintAbove: (document.getElementById("send-to-says")?.getBoundingClientRect().bottom ?? Infinity) <= el.getBoundingClientRect().top,
+    }));
+    const READ = /user|name|account|login|log-in|sign-?in|e-?mail|password|passkey/i;
+    for (const what of ["name", "placeholder", "label"]) if (said[what] && READ.test(said[what])) throw new Error(`the field's ${what} is "${said[what]}"`);
+    if (said.name !== null) throw new Error(`the field has a name: "${said.name}"`);
+    if (said.autocomplete !== "off" || said.autocorrect !== "off" || said.autocapitalize !== "none" || said.spellcheck !== "false" || said.other !== "other") throw new Error(`the field says ${JSON.stringify(said)}`);
+    if (!said.hint || !said.hintAbove) throw new Error(`what is said of the field is not above it: ${JSON.stringify(said)}`);
+    await to.click();
+    await to.pressSequentially("al");
+    if (!(await page.evaluate(() => document.activeElement?.id === "send-to"))) throw new Error("the field was not focused by a press on it");
+    // THE VIEW CHANGES (the tab bar's Wallet): the field is left and gone.
+    await page.locator('[data-testid="tabbar"]').getByRole("link", { name: "Wallet", exact: true }).click();
+    await main(page).locator('[data-testid="actions"]').waitFor({ timeout: T });
+    const after = await page.evaluate(() => ({ focused: document.activeElement?.tagName ?? "", id: document.activeElement?.id ?? "", there: !!document.getElementById("send-to") }));
+    if (after.there) throw new Error("the field is still in the page after the view changed");
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(after.focused)) throw new Error(`a field is still focused after the view changed: ${after.focused}#${after.id}`);
+    return `the field says ${JSON.stringify(said)}; after the view changed: ${JSON.stringify(after)}`;
+});
+
 await step("3b.1", "A sends 25.5 to B with a memo; A is taken to the token, where it shows as sent and waiting, with its memo", a, async (page) => {
     await nav(page, "Send");
     await see(page, "They may need to accept it");

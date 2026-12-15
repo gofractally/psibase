@@ -18,6 +18,8 @@ import { TokenPage } from "@/pages/token";
 
 import { Layout } from "@/components/layout";
 
+import { leavingOnViewChange } from "@/lib/quiet";
+
 /**
  * The approval page is a document of its own, /approve.html (see that
  * file). An address written without ".html" reaches this page instead, and
@@ -65,3 +67,7 @@ export const router = createBrowserRouter([
         ],
     },
 ]);
+
+// AS THE VIEW CHANGES the field the person was in is left: a list a browser drew over it (its saved accounts, over
+// Send's "To") goes with the focus, and the view that is left takes the field out of the page.
+router.subscribe(leavingOnViewChange());

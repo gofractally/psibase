@@ -231,9 +231,9 @@ const carrying = (p, secret) =>
  */
 const acceptInvite = async (p, name) => {
     const { page, context } = p;
-    await page.waitForSelector("#name", { timeout: T });
-    await page.fill("#name", name);
-    await page.waitForFunction((want) => document.getElementById("name-says")?.textContent?.includes(`${want} is free`), name, { timeout: T });
+    await page.waitForSelector("#handle", { timeout: T });
+    await page.fill("#handle", name);
+    await page.waitForFunction((want) => document.getElementById("handle-says")?.textContent?.includes(`${want} is free`), name, { timeout: T });
     const [vault] = await Promise.all([context.waitForEvent("page", { timeout: T }), page.click('button[type="submit"]')]);
     watch(vault, p.log);
     // (The vault's window is another page of the same device: its passkeys are there too.)
@@ -288,7 +288,7 @@ await step(a, "the development provider vouches, and the visitor is at the invit
     check(/^\/i\/[0-9a-z]{1,7}$/.test(at.pathname), `not an invite's address: ${at.pathname}`);
     check(/^[A-Za-z0-9_-]{22}$/.test(at.hash.slice(1)), "the link's secret is not in the fragment");
     inviteA = parseInt(at.pathname.slice(3), 36);
-    await page.waitForSelector("#name", { timeout: T });
+    await page.waitForSelector("#handle", { timeout: T });
     const said = await bodyText(page);
     check(said.includes(`@${INVITER} has invited you to ${host}`), `the invite's page does not say who invites: "${said.slice(0, 200)}"`);
     if (GIFT !== "0") check(new RegExp(`Welcome gift\\s*${GIFT} PSI`).test(said), `the invite's page does not show the gift: "${said.slice(0, 300)}"`);
@@ -415,7 +415,7 @@ await step(a, "before it is used, its maker is told of nothing, and nobody else 
 const b = await person("B");
 await step(b, `a second visitor opens her link and becomes ${B}: an account whose recovery partner is ${CAROL}`, async (page) => {
     await page.goto(linkB);
-    await page.waitForSelector("#name", { timeout: T });
+    await page.waitForSelector("#handle", { timeout: T });
     const said = await bodyText(page);
     check(said.includes(`@${CAROL} has invited you to ${host}`), `the invite's page: "${said.slice(0, 200)}"`);
     const home = await acceptInvite(b, B);

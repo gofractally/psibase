@@ -223,7 +223,7 @@ const signUp = async (p, name) => {
         } else if (!named && new URL(page.url()).host.startsWith("x-signup.") && (await visible("#form:not([hidden]) #create"))) {
             // Its second: the username, and the button that goes on to
             // the passkey.
-            if ((await page.inputValue("#name")) !== name) await page.fill("#name", name);
+            if ((await page.inputValue("#handle")) !== name) await page.fill("#handle", name);
             await page.waitForSelector("#create:not([disabled])", { timeout: T });
             await page.click("#create");
             named = true;

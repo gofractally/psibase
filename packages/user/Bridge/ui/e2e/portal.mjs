@@ -133,7 +133,7 @@ const signUp = async (root, name) => {
         else if (!how && host.startsWith("x-signup.") && (await visible("#providers button"))) { await page.click("#providers button >> nth=0"); how = true; }
         else if ((!named || Date.now() - namedAt > 15000) && host.startsWith("x-signup.") && (await visible("#form:not([hidden]) #create"))) {
             // (Again, where the passkey's page sent the person back here.)
-            if ((await page.inputValue("#name")) !== name) await page.fill("#name", name);
+            if ((await page.inputValue("#handle")) !== name) await page.fill("#handle", name);
             await page.waitForSelector("#create:not([disabled])", { timeout: T });
             await page.click("#create");
             named = true;

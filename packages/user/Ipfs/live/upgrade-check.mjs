@@ -59,7 +59,7 @@ try {
         else if (!created && (await visible("#acct-create:not([disabled])"))) { await page.click("#acct-create"); created = true; }
         else if (!how && signup && (await visible("#providers button"))) { await page.click("#providers button >> nth=0"); how = true; }
         else if (!named && signup && (await visible("#form:not([hidden]) #create"))) {
-            if ((await page.inputValue("#name")) !== name) await page.fill("#name", name);
+            if ((await page.inputValue("#handle")) !== name) await page.fill("#handle", name);
             await page.waitForSelector("#create:not([disabled])", { timeout: T });
             await page.click("#create");
             named = true;

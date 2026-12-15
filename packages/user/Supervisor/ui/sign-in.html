@@ -800,6 +800,16 @@
                 white-space: nowrap;
             }
 
+            /* (The buttons Safari draws inside a field it takes for a sign-in's or a contact's: a field that takes
+               somebody else's name is nobody's sign-in. The same rule as common-lib's QUIET_FIELD_CSS.) */
+            input[data-form-type="other"]::-webkit-credentials-auto-fill-button,
+            input[data-form-type="other"]::-webkit-contacts-auto-fill-button {
+                visibility: hidden;
+                display: none !important;
+                pointer-events: none;
+                position: absolute;
+                right: 0;
+            }
             #signin .si-input,
             #signin .si-input:focus {
                 flex: 1 1 170px;

@@ -46,6 +46,9 @@ import {
     switchFirst,
 } from "./ask";
 
+// (In a frame this page is a question's sheet: approve.html ends it shortly after its last line.)
+if (framed()) document.documentElement.dataset.framed = "";
+
 type Page = {
     first: number | null;
     after: string | null;

@@ -227,9 +227,9 @@ const signUp = async (name, tab) => {
             await tab.locator("#providers button >> nth=0").click();
             how = true;
             await sleep(800);
-        } else if (!invitePage && host.startsWith("invite.") && (await visible(tab.locator("form #name:not([disabled])")))) {
-            await tab.fill("#name", name);
-            await tab.waitForFunction((want) => document.getElementById("name-says")?.textContent?.includes(`${want} is free`), name, { timeout: T });
+        } else if (!invitePage && host.startsWith("invite.") && (await visible(tab.locator("form #handle:not([disabled])")))) {
+            await tab.fill("#handle", name);
+            await tab.waitForFunction((want) => document.getElementById("handle-says")?.textContent?.includes(`${want} is free`), name, { timeout: T });
             const [vault] = await Promise.all([context.waitForEvent("page", { timeout: T }), tab.click('form button[type="submit"]')]);
             vault.on("pageerror", (e) => errors.push(e.message.slice(0, 200)));
             vault.on("framenavigated", (f) => {

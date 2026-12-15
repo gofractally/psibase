@@ -31,6 +31,7 @@ import { fetchHead } from "../../../CommonApi/common/packages/common-lib/src/tap
 import { arrivalPath, askNext } from "./arrival";
 import { NOT_IN_TIME, type Node, OUT_OF_FUEL, refusalOf, sendFresh } from "./create";
 import { identiconElement } from "./identicon";
+import { LABEL, RULE, WORDS, asTyped, leaveField, nameField } from "./name-field";
 import { fromB64url, open, sign, toHex } from "./link";
 import { giveRows, headOf, hostGives, hostNameOf, outOfFuel } from "./rows";
 
@@ -121,6 +122,8 @@ let kindKnown = false;
 const HOST = hostNameOf(location.host);
 
 const head = (title: string) => {
+    // (The view changes: a field the person was in is left before it goes out of the page.)
+    leaveField();
     main.replaceChildren();
     const { account, words } = headOf(fromHost || !kindKnown, record.inviter, record.state, title, record.network);
     if (account) main.append(identiconElement(account, 72));
@@ -188,21 +191,14 @@ const start = async () => {
 
     const form = el("form");
     form.noValidate = true;
-    const label = el("label", "Choose your name");
-    label.htmlFor = "name";
+    const label = el("label", LABEL);
+    label.htmlFor = WORDS.id!;
     const field = el("div", undefined, "field");
-    const input = el("input");
-    input.id = "name";
-    input.name = "username";
-    input.autocomplete = "username";
-    input.autocapitalize = "none";
-    input.spellcheck = false;
-    input.maxLength = 18;
-    input.inputMode = "text";
-    input.setAttribute("aria-describedby", "name-says");
+    const input = nameField(el("input"));
+    input.setAttribute("aria-describedby", "handle-says");
     field.append(el("span", "@"), input);
-    const says = el("p", "8 to 10 lowercase letters, digits or hyphens.", "says");
-    says.id = "name-says";
+    const says = el("p", RULE, "says");
+    says.id = "handle-says";
     says.setAttribute("role", "status");
     const go = el("button", "Create passkey", "button primary");
     go.type = "submit";
@@ -211,7 +207,9 @@ const start = async () => {
     const alert = el("p", "", "alert");
     alert.setAttribute("role", "alert");
     alert.hidden = true;
-    form.append(label, field, says, alert, go, note);
+    // WHAT IS SAID IS ABOVE THE FIELD (the rule, what is wrong, what failed): a list a browser draws under a field
+    // covers the button for a moment, never words the person has to read.
+    form.append(label, says, alert, field, go, note);
     main.append(form);
 
     if (!window.PublicKeyCredential || !navigator.credentials) {
@@ -234,7 +232,7 @@ const start = async () => {
         checked = "";
         draw();
         says.className = "says";
-        if (!name) return void (says.textContent = "8 to 10 lowercase letters, digits or hyphens.");
+        if (!name) return void (says.textContent = RULE);
         await new Promise((r) => setTimeout(r, 180));
         if (mine !== turn) return;
         try {
@@ -252,9 +250,9 @@ const start = async () => {
         draw();
     };
     input.addEventListener("input", () => {
-        // (What an account's name is written in: typing a capital gives its small letter.)
-        const lower = input.value.toLowerCase().replace(/\s/g, "");
-        if (lower !== input.value) input.value = lower;
+        // (What an account's name is written in: typing a capital gives its small letter, and what no name has is not taken.)
+        const typed = asTyped(input.value);
+        if (typed !== input.value) input.value = typed;
         alert.hidden = true;
         void check();
     });
@@ -285,6 +283,8 @@ const start = async () => {
         if (!opened) return fail("Your browser did not open the window where the passkey is made. Allow pop-ups for this page and press again.");
         busy = true;
         alert.hidden = true;
+        // (The person goes on in the other window: the field is left, and a list a browser drew over it goes with the focus.)
+        leaveField();
         input.disabled = true;
         go.textContent = "Continue in the other window…";
         draw();
@@ -413,6 +413,7 @@ const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; pu
 
 /** The account exists. The vault's window has gone on to Home as the account (`there`), or was closed before it did. */
 const arrived = (name: string, there: boolean) => {
+    leaveField();
     main.replaceChildren(identiconElement(name, 72));
     const line = el("h1");
     line.append("Welcome, ", el("b", `@${name}`));

@@ -9,6 +9,7 @@ import { CategoryTag, FieldLabel, Hint, Page, Pill } from "@/components/bits";
 import { AccessFields, HuePicker, MetaFields, type Policy } from "@/components/community-form";
 import { type Here, useHere } from "@/hooks/use-community";
 import { useCommand, useForum } from "@/hooks/use-forum";
+import { NEW_OWNER_WORDS, quietProps } from "@/lib/quiet";
 import type { Category, Community, Meta } from "@/plugin";
 import { Button } from "@shared/shadcn/ui/button";
 import { Input } from "@shared/shadcn/ui/input";
@@ -29,7 +30,7 @@ const CategoryForm = ({ category, here, close }: { category: Category; here: Her
     return (
         <div className="bg-muted/40 my-2 rounded-[10px] border p-3">
             <div className="flex flex-wrap items-center gap-2">
-                <Input value={c.name} placeholder="Name" aria-label="Category name" maxLength={32} className="w-[200px]" onChange={(e) => setC({ ...c, name: e.target.value })} />
+                <Input value={c.name} placeholder="Announcements" aria-label="Category" maxLength={32} autoComplete="off" className="w-[200px]" onChange={(e) => setC({ ...c, name: e.target.value })} />
                 <Input
                     value={c.description}
                     placeholder="What belongs here"
@@ -107,7 +108,7 @@ const Transfer = ({ here }: { here: Here }) => {
                 be a member.
             </p>
             <div className="mt-2 flex flex-wrap items-center gap-2">
-                <Input value={name} placeholder="account name" aria-label="New owner" className="w-[200px]" onChange={(e) => setName(e.target.value)} />
+                <Input value={name} className="w-[200px]" onChange={(e) => setName(e.target.value)} {...quietProps(NEW_OWNER_WORDS)} />
                 <Button variant="outline" onClick={() => setOpen(false)}>
                     Cancel
                 </Button>

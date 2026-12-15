@@ -60,15 +60,16 @@ h1 b { color: var(--ink); font-weight: 700; }
 .gives dd { display: flex; align-items: center; justify-content: flex-end; padding-left: 1rem; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
 .gives small { display: block; margin-top: 0.15rem; font-size: 0.8rem; color: var(--muted); }
 form { margin-top: 1.5rem; display: flex; flex-direction: column; }
-label { font-size: 0.85rem; color: var(--muted); margin: 0 0 0.4rem 0.15rem; }
+label { font-size: 0.85rem; color: var(--muted); margin: 0 0 0.2rem 0.15rem; }
 .field { display: flex; align-items: center; gap: 0.5rem; min-height: 48px; padding: 0 0.9rem; background: var(--panel); border: 1.5px solid var(--line); border-radius: 12px; }
 .field:focus-within { border-color: var(--accent); }
 .field span { color: var(--muted); }
 .field input { flex: 1; min-width: 0; min-height: 44px; border: 0; outline: 0; background: none; color: var(--ink); font: inherit; }
-.says { margin: 0.45rem 0 0 0.15rem; min-height: 1.3em; font-size: 0.85rem; color: var(--muted); }
+/* What is said of the name is ABOVE its field: a list a browser draws under the field covers none of it. */
+.says { margin: 0 0 0.45rem 0.15rem; min-height: 1.3em; font-size: 0.85rem; color: var(--muted); }
 .says.ok { color: var(--ok); }
 .says.bad { color: var(--bad); }
-.alert { margin: 0.75rem 0 0; padding: 0.7rem 0.9rem; border-radius: 12px; background: var(--alert); color: var(--alert-ink); font-size: 0.95rem; }
+.alert { margin: 0 0 0.6rem; padding: 0.7rem 0.9rem; border-radius: 12px; background: var(--alert); color: var(--alert-ink); font-size: 0.95rem; }
 .button {
     display: flex; align-items: center; justify-content: center;
     min-height: 50px; margin-top: 1rem; padding: 0 1rem;
@@ -80,5 +81,7 @@ label { font-size: 0.85rem; color: var(--muted); margin: 0 0 0.4rem 0.15rem; }
 .button.ghost { background: var(--panel); color: var(--ink); }
 .button:disabled { opacity: 0.45; cursor: default; }
 .button:focus-visible, .field input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* (The buttons Safari draws inside a field it takes for a sign-in's: this field is nobody's sign-in.) */
+.field input::-webkit-credentials-auto-fill-button, .field input::-webkit-contacts-auto-fill-button { visibility: hidden; display: none !important; pointer-events: none; position: absolute; right: 0; }
 .note { margin: 0.9rem 0.15rem 0; font-size: 0.8rem; color: var(--muted); }
 [hidden] { display: none !important; }

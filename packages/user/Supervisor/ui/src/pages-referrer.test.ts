@@ -16,6 +16,7 @@ const APART: Record<string, string> = {
     "outside.html": "asks hosts outside the network, which are told nothing: no-referrer",
     "cli-login.html": "its address carries the terminal's one-time code: no-referrer",
     "password-field-test.html": "a test page, not shipped to a visitor's flow",
+    "name-field-test.html": "a test page with no script and no request of its own, not shipped to a visitor's flow",
 };
 
 describe("the supervisor's pages state their own referrer policy", () => {

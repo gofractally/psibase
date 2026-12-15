@@ -165,7 +165,7 @@ const signUp = async (name) => {
             how = true;
             await sleep(800);
         } else if (!named && signup && (await visible(page.locator("#form:not([hidden]) #create")))) {
-            if ((await page.inputValue("#name")) !== name) await page.fill("#name", name);
+            if ((await page.inputValue("#handle")) !== name) await page.fill("#handle", name);
             await page.waitForSelector("#create:not([disabled])", { timeout: T });
             await page.locator("#create").click();
             named = true;

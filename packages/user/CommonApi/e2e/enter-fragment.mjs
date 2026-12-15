@@ -214,9 +214,9 @@ const through = async (who) => {
         } else if (!how && signup && (await visible(page, "#providers button"))) {
             await press(page.locator("#providers button").first());
             how = true;
-        } else if (!named && h.startsWith("invite.") && (await visible(page, "form #name:not([disabled])"))) {
-            await page.fill("#name", who);
-            await page.waitForFunction((want) => document.getElementById("name-says")?.textContent?.includes(`${want} is free`), who, { timeout: T });
+        } else if (!named && h.startsWith("invite.") && (await visible(page, "form #handle:not([disabled])"))) {
+            await page.fill("#handle", who);
+            await page.waitForFunction((want) => document.getElementById("handle-says")?.textContent?.includes(`${want} is free`), who, { timeout: T });
             const invite = page;
             const [vault] = await Promise.all([context.waitForEvent("page", { timeout: T }), press(page.locator('form button[type="submit"]'))]);
             page = vault;

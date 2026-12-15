@@ -322,7 +322,7 @@ const signUp = async (name) => {
         else if (host.startsWith("x-signup.") && (await visible("#providers button"))) await once("provider", () => page.click("#providers button >> nth=0"));
         else if (host.startsWith("x-signup.") && (await visible("#form:not([hidden]) #create")))
             await once("name", async () => {
-                if ((await page.inputValue("#name")) !== name) await page.fill("#name", name);
+                if ((await page.inputValue("#handle")) !== name) await page.fill("#handle", name);
                 await page.waitForSelector("#create:not([disabled])", { timeout: T });
                 await page.click("#create");
             });
