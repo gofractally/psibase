@@ -65,6 +65,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { HOME, person, signUpAtWww, rand, shots, T, browser, frameOf, root } from "./lib.mjs";
+import { walkLimit } from "./walk-limit.mjs";
 const need = (name) => process.env[name] || (console.error(`roles: ${name} is not set (see the top of this file)`), process.exit(2));
 const A = ["-a", `http://${process.env.PSIBASE_HOST}/`, "--proxy", `unix:${need("ROLES_SOCKET")}`];
 const FUEL = process.env.ROLES_FUEL || fileURLToPath(new URL("../../../../../tools/apps-demo/fuel.sh", import.meta.url));
@@ -132,7 +133,9 @@ console.log("signed up", name, "| team", team, "| union", union, "| hold", hold,
 
 const { page } = p;
 let failed = 0;
-const say = (ok, words) => (ok || failed++, console.log(ok ? "ok  " : "FAIL", words));
+// (THE WALK ENDS: a limit on the whole of it and on each step, walk-limit.mjs. Each line said starts the next step's.)
+const limit = walkLimit({ name: "roles", page, log: p.log, failed: () => failed });
+const say = (ok, words) => (ok || failed++, limit.said(words), console.log(ok ? "ok  " : "FAIL", words));
 const shot = (step) => page.screenshot({ path: path.join(shots, `roles-${step}.png`) });
 const rolePath = () => page.evaluate(() => window.__home.role?.path ?? null);
 const within = (promise, ms, otherwise) => Promise.race([promise, new Promise((r) => setTimeout(() => r(otherwise), ms))]);
@@ -267,7 +270,7 @@ try {
     arrived = await arriveAt(ownService);
     say(!!arrived.frame && arrived.dock.active === ownService && arrived.dock.stray === null && (await rolePath())?.length === 2, `c1. IN THE TEAM, AN ARRIVAL BY ADDRESS AT THE PERSON'S OWN AUTH SERVICE (${ownService}) IS FRAMED: ${JSON.stringify(arrived.dock)}; role: ${JSON.stringify(await rolePath())}`);
     // c2. THE STACK CANNOT BE READ: every query to the team's own auth service fails in the browser (the node is up).
-    const unread = (route) => (route.request().method() === "POST" ? route.abort("failed") : route.continue());
+    const unread = (route) => (route.request().method() === "POST" ? (limit.intercepts(route.request()), route.abort("failed")) : route.continue());
     await page.context().route(`https://auth-multi.${root}/**`, unread);
     const before2 = p.log.filter((l) => /Publishing transaction/.test(l)).length;
     await page.goto("about:blank");
@@ -510,9 +513,12 @@ try {
 } catch (e) {
     failed++;
     console.log("FAILED AT", String(e).slice(0, 500));
-    console.log("role:", JSON.stringify(await rolePath().catch(() => "?")), "| ask:", await strip().catch(() => "?"), "| the console's last lines:\n" + p.log.slice(-25).join("\n").slice(0, 3500));
-    await shot("failed").catch(() => undefined);
+    // (Asked of a page that may be hung: each with a limit of its own.)
+    console.log("role:", JSON.stringify(await limit.within(rolePath(), 5000, "(no answer in 5 s)")), "| ask:", await limit.within(strip(), 5000, "(no answer in 5 s)"), "| the console's last lines:\n" + p.log.slice(-25).join("\n").slice(0, 3500));
+    console.log(limit.pending());
+    await limit.within(shot("failed"), 10000, undefined);
 }
 console.log(failed ? `${failed} failed` : "all held");
-await browser.close();
+limit.done();
+await limit.within(browser.close(), 15000, undefined);
 process.exit(failed ? 1 : 0);

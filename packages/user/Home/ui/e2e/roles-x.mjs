@@ -40,6 +40,7 @@
 // public key, signature, names and tickets were answered to the app in the role, the key THE SAME AS THE PERSON'S.
 import { execFileSync } from "node:child_process";
 import { HOME, person, signUpAtWww, rand, T, browser, frameOf } from "./lib.mjs";
+import { walkLimit } from "./walk-limit.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -83,7 +84,9 @@ cli(["push", "-"], JSON.stringify([{ sender: "prod", service: "auth-multi", meth
 console.log("signed up", name, "made", team);
 const { page } = p;
 let failed = 0;
-const say = (ok, words) => (ok || failed++, console.log(ok ? "ok  " : "FAIL", words));
+// (THE WALK ENDS: a limit on the whole of it and on each step, walk-limit.mjs. Each line said starts the next step's.)
+const limit = walkLimit({ name: "roles-x", page, log: p.log, failed: () => failed });
+const say = (ok, words) => (ok || failed++, limit.said(words), console.log(ok ? "ok  " : "FAIL", words));
 const APP = "profiles";
 /** The exports called: [service, plugin, interface, method, params]. `as`: the account the page is told. */
 const calls = (as) => [
@@ -260,6 +263,9 @@ try {
 } catch (e) {
     failed++;
     console.log("FAILED AT", String(e).slice(0, 400));
+    console.log(limit.pending());
 }
 console.log(failed ? `${failed} failed` : "all held");
-await browser.close();
+limit.done();
+await limit.within(browser.close(), 15000, undefined);
+process.exit(failed ? 1 : 0);
