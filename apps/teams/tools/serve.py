@@ -20,6 +20,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         ".js": "text/javascript",
         ".css": "text/css",
         ".svg": "image/svg+xml",
+        ".png": "image/png",
         ".webmanifest": "application/manifest+json",
         ".wasm": "application/wasm",
     }

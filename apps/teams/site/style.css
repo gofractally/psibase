@@ -964,17 +964,21 @@ header .members {
     .tabs button.current {
         color: var(--side-current);
     }
+    /* A tapped message's buttons lie OVER the page, as with a pointer: if they took room of their own, everything
+       below would move the moment another thing is touched, and the finger would press what slid under it. */
     .actions {
-        position: static;
-        grid-column: 2;
-        display: none;
-        border: 0;
-        box-shadow: none;
-        background: none;
-        padding: 0;
-        margin-left: -10px;
+        top: -34px;
+        right: 8px;
+        z-index: 2;
     }
     .actions button {
+        width: 44px;
+        height: 44px;
+    }
+    .emoji-picker {
+        grid-template-columns: repeat(6, 44px);
+    }
+    .emoji-picker button {
         width: 44px;
         height: 44px;
     }
@@ -995,6 +999,7 @@ header .members {
         min-height: 44px;
     }
     .card input:not([type="checkbox"]),
+    .card select,
     .card textarea {
         font-size: 16px;
     }

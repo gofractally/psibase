@@ -13,7 +13,9 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 const require = createRequire(join(process.env.PLAYWRIGHT ?? process.cwd(), "x.js"));
-const { chromium } = require("playwright-core");
+const { chromium, webkit } = require("playwright-core");
+// ENGINE=webkit walks the same steps in WebKit (Safari's engine: must be supported, on a phone above all).
+const ENGINE = process.env.ENGINE === "webkit" ? "webkit" : "chromium";
 const base = process.argv[2];
 const SHOTS = process.env.SHOTS ?? "tests/out";
 mkdirSync(SHOTS, { recursive: true });
@@ -23,9 +25,11 @@ const check = (what, ok, seen) => {
     console.log(`${ok ? "ok  " : "FAIL"} ${what}${ok ? "" : `  (saw: ${JSON.stringify(seen)})`}`);
     if (!ok) failed++;
 };
-const browser = await chromium.launch({ args: ["--host-resolver-rules=MAP teams.localhost 127.0.0.1"] });
+const browser = ENGINE === "webkit" ? await webkit.launch() : await chromium.launch({ args: ["--host-resolver-rules=MAP teams.localhost 127.0.0.1"] });
 const open = async (scheme, width, height, query = "", clock = false) => {
-    const context = await browser.newContext({ ignoreHTTPSErrors: true, colorScheme: scheme, viewport: { width, height }, deviceScaleFactor: 2 });
+    // (A screen as narrow as a phone's is a touch screen: its steps tap, and nothing there may need a pointer that hovers.)
+    const phone = width <= 700 ? { hasTouch: true, isMobile: true } : {};
+    const context = await browser.newContext({ ignoreHTTPSErrors: true, colorScheme: scheme, viewport: { width, height }, deviceScaleFactor: 2, ...phone });
     const page = await context.newPage();
     // (A clock the walk can move: the page's own Date and timers, from before its first script.)
     if (clock) await page.clock.install();
@@ -271,27 +275,60 @@ const texts = (page, selector) => page.locator(selector).allInnerTexts();
     const small = await page.evaluate(() => [...document.querySelectorAll(".side li button, .tabs button")].filter((b) => b.getBoundingClientRect().height < 44).length);
     check("every row and tab is at least 44 high", small === 0, small);
     await shot(page, "03-narrow-lists");
-    await page.click('[data-conversation="dev"]');
+    await page.tap('[data-conversation="dev"]');
     await page.waitForSelector(".main h2:text('# dev')");
     check("a conversation takes the whole screen", (await shown()).join() === "main", await shown());
     await shot(page, "03-narrow-conversation");
     const tapped = page.locator(".main .line", { hasText: "Release notes are drafted" });
     check("a message's buttons are out of the way until it is tapped", !(await tapped.locator(".actions").isVisible()), true);
-    await tapped.locator("p").click();
+    const below = () => page.locator(".main .line", { hasText: "the invite page needs your look" }).evaluate((n) => Math.round(n.getBoundingClientRect().top)).catch(() => null);
+    const before = [await tapped.evaluate((n) => Math.round(n.getBoundingClientRect().bottom)), await below()];
+    await tapped.locator("p").tap();
+    check("showing them moves nothing on the page (a finger on its way to something else still lands on it)", JSON.stringify([await tapped.evaluate((n) => Math.round(n.getBoundingClientRect().bottom)), await below()]) === JSON.stringify(before), [before, await tapped.evaluate((n) => Math.round(n.getBoundingClientRect().bottom)), await below()]);
     check("tapped, its buttons are shown, each at least 44 across", (await tapped.locator(".actions").isVisible()) && (await tapped.locator(".actions button").evaluateAll((all) => all.every((b) => b.getBoundingClientRect().width >= 44 && b.getBoundingClientRect().height >= 44))), null);
     await shot(page, "03-narrow-message-buttons");
+    // Everything a finger presses in a conversation is big enough for one, and nothing is off the screen.
+    const fits = () => page.evaluate(() => ({ wide: document.documentElement.scrollWidth, screen: innerWidth, box: Math.round(document.querySelector(".main .composer").getBoundingClientRect().bottom), tall: innerHeight }));
+    const smallOnes = (selector) => page.evaluate((selector) => [...document.querySelectorAll(selector)].filter((b) => b.getBoundingClientRect().width > 0 && (b.getBoundingClientRect().width < 44 || b.getBoundingClientRect().height < 44)).map((b) => `${b.getAttribute("aria-label") || b.textContent.trim().slice(0, 20)} ${Math.round(b.getBoundingClientRect().width)}x${Math.round(b.getBoundingClientRect().height)}`), selector);
+    check("the conversation is no wider than the screen and its box is on it", (await fits()).wide <= 390 && (await fits()).box <= 844, await fits());
+    check("Back, the people button, and the box's buttons are each at least 44 across", (await smallOnes(".main > header button, .main .tools button")).length === 0, await smallOnes(".main > header button, .main .tools button"));
+    check("pictures are chosen from the phone's own pictures: the field takes pictures only", (await page.getAttribute('.main input[type="file"]', "accept")) === "image/png,image/jpeg,image/webp", null);
+    await tapped.locator('button[aria-label="Add a reaction"]').first().tap();
+    await page.waitForSelector(".emoji-picker");
+    const picker = await page.evaluate(() => { const b = document.querySelector(".emoji-picker").getBoundingClientRect(); return { left: Math.round(b.left), right: Math.round(b.right), top: Math.round(b.top), bottom: Math.round(b.bottom) }; });
+    check("the emoji list is wholly on the screen, each emoji at least 44 across", picker.left >= 0 && picker.right <= 390 && picker.top >= 0 && picker.bottom <= 844 && (await smallOnes(".emoji-picker button")).length === 0, [picker, await smallOnes(".emoji-picker button")]);
+    await shot(page, "03-narrow-emoji");
+    await page.locator(".emoji-picker button").first().tap();
+    await page.waitForSelector(".emoji-picker", { state: "detached" });
+    check("a tapped emoji is put on the message", await tapped.locator(".reaction.mine").first().waitFor({ timeout: 5000 }).then(() => true, () => false), null);
+    await page.tap(".main .members");
+    await page.waitForSelector(".card");
+    const card = await page.evaluate(() => { const b = document.querySelector(".card").getBoundingClientRect(); return { left: Math.round(b.left), right: Math.round(b.right), top: Math.round(b.top), bottom: Math.round(b.bottom) }; });
+    check("the channel's details are wholly on the screen, with a Close a finger can press", card.left >= 0 && card.right <= 390 && card.top >= 0 && card.bottom <= 844 && (await smallOnes('.card button[aria-label="Close"]')).length === 0, [card, await smallOnes('.card button[aria-label="Close"]')]);
+    await shot(page, "03-narrow-details");
+    await page.tap('.card button[aria-label="Close"]');
+    await page.waitForSelector(".card", { state: "detached" });
+    // A phone's keyboard: Return is a new line, the arrow sends.
+    await page.tap(".main textarea");
+    await page.type(".main textarea", "One line");
+    await page.keyboard.press("Enter");
+    await page.type(".main textarea", "and a second");
+    check("on a phone's keyboard, Return makes a new line and sends nothing", (await page.inputValue(".main textarea")) === "One line\nand a second" && !(await texts(page, ".main .line p")).some((t) => t.includes("One line")), await page.inputValue(".main textarea"));
+    await page.tap(".main .send");
+    await page.waitForSelector(".main .line:has-text('and a second')");
+    check("the arrow sends both lines as one message", (await page.inputValue(".main textarea")) === "", await page.inputValue(".main textarea"));
     await page.fill(".main textarea", "");
     await page.type(".main textarea", "@ja");
     await page.waitForSelector(".main .mentions:not([hidden]) li");
     await shot(page, "03-narrow-mention-list");
     await page.fill(".main textarea", "");
-    await page.locator(".main .line", { hasText: "the invite page needs your look" }).locator(".thread-summary").click();
+    await page.locator(".main .line", { hasText: "the invite page needs your look" }).locator(".thread-summary").tap();
     await page.waitForSelector(".thread .day span");
     check("a thread takes the whole screen", (await shown()).join() === "thread", await shown());
     await shot(page, "03-narrow-thread");
-    await page.click(".thread .back");
+    await page.tap(".thread .back");
     check("Back returns to the conversation", (await shown()).join() === "main", await shown());
-    await page.click(".main .back");
+    await page.tap(".main .back");
     check("Back again returns to the lists", (await shown()).join() === "rail,side", await shown());
     check("nothing failed in the page", faults.length === 0, faults);
     await close();
@@ -301,6 +338,26 @@ const texts = (page, selector) => page.locator(selector).allInnerTexts();
     await page.click('[data-conversation="dev"]');
     await page.waitForSelector(".main h2:text('# dev')");
     await shot(page, "03-narrow-dark");
+    await close();
+}
+
+// ---- on a phone's home screen ----
+{
+    const { page, close } = await open("light", 390, 844);
+    const seen = await page.evaluate(async () => {
+        const touch = document.querySelector('link[rel="apple-touch-icon"]');
+        const icon = touch ? await fetch(touch.href) : null;
+        const manifest = await (await fetch(document.querySelector('link[rel="manifest"]').href)).json();
+        const sizes = [];
+        for (const one of manifest.icons.filter((i) => i.type === "image/png")) {
+            const answer = await fetch(one.src);
+            const picture = answer.ok ? await createImageBitmap(await answer.blob()) : null;
+            sizes.push(picture ? `${picture.width}x${picture.height}` : `no ${one.src}`);
+        }
+        const drawn = icon && icon.ok ? await createImageBitmap(await icon.blob()) : null;
+        return { touch: drawn ? `${drawn.width}x${drawn.height} ${icon.headers.get("content-type")}` : "none", sizes, display: manifest.display, fit: document.querySelector('meta[name="viewport"]').content.includes("viewport-fit=cover") };
+    });
+    check("the page names a 180 PNG for an iPhone's home screen, and its manifest a 192 and a 512 PNG that are those sizes", seen.touch === "180x180 image/png" && seen.sizes.join() === "192x192,512x512" && seen.display === "standalone" && seen.fit, seen);
     await close();
 }
 

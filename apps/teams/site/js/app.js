@@ -236,10 +236,12 @@
     };
 
     // ---- the composer ----
+    // A touch screen with nothing that hovers: what is typed comes from a keyboard on the screen.
+    const onScreenKeys = () => window.matchMedia("(pointer: coarse) and (hover: none)").matches;
     const composer = (where, options) => {
         const pictures = [];
         const tray = h("div", { class: "tray" });
-        const field = h("textarea", { rows: "1", placeholder: options.placeholder, "aria-label": options.placeholder });
+        const field = h("textarea", { rows: "1", placeholder: options.placeholder, "aria-label": options.placeholder, enterkeyhint: onScreenKeys() ? "enter" : "send" });
         const popup = h("ul", { class: "mentions", role: "listbox", hidden: true });
         const also = options.also ? h("input", { type: "checkbox", id: "also" }) : null;
         const drawTray = () =>
@@ -289,12 +291,17 @@
         field.addEventListener("input", () => (grow(), suggest(), options.parent || data.setDraft(state.team.id, where, field.value)));
         field.addEventListener("keydown", (e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
-                e.preventDefault();
                 const first = popup.hidden ? null : popup.querySelector("li");
+                // (On a phone's keyboard Return is a new line, as in every messenger there: the arrow sends.)
+                if (!first && onScreenKeys()) return;
+                e.preventDefault();
                 if (first) choose(first.getAttribute("data-account"));
                 else send();
             } else if (e.key === "Escape") popup.hidden = true;
         });
+        // (Safari gives a ticked box and a pressed button no focus: the person goes on typing, and Enter sends, only
+        // if the field is given it back.)
+        if (also) also.addEventListener("change", () => field.focus());
         const file = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp", hidden: true, multiple: true });
         file.addEventListener("change", async () => {
             const chosen = [...file.files];
@@ -307,6 +314,7 @@
                 }
             }
             drawTray();
+            field.focus();
         });
         // (What was typed and not sent comes back into an empty box only: never over what the person is typing now.)
         if (!options.parent) data.draft(state.team.id, where).then((text) => field.value || ((field.value = text), grow()));
@@ -583,12 +591,16 @@
     // At the newest line, the person follows what arrives, and stays there when the box below grows or the
     // on-screen keyboard takes room; once they scroll up to read, they stay where they are.
     const following = (lines) => {
-        queueMicrotask(() => (lines.scrollTop = lines.scrollHeight));
-        lines.addEventListener("scroll", () => (lines.readingUp = lines.scrollHeight - lines.scrollTop - lines.clientHeight >= 60), { passive: true });
-        const newest = () => lines.readingUp || (lines.scrollTop = lines.scrollHeight);
-        if (window.ResizeObserver) new ResizeObserver(newest).observe(lines);
+        // (Whether the person scrolled up is read from where the list is, not from scroll events, which a browser
+        // sends when it pleases: they are reading further up if the list is away from its end AND not where this
+        // page last put it.)
+        lines.newest = () => ((lines.scrollTop = lines.scrollHeight), (lines.put = lines.scrollTop));
+        lines.readingUp = () => lines.scrollHeight - lines.scrollTop - lines.clientHeight >= 60 && lines.scrollTop !== lines.put;
+        const follow = () => lines.readingUp() || lines.newest();
+        queueMicrotask(lines.newest);
+        if (window.ResizeObserver) new ResizeObserver(follow).observe(lines);
         // (A picture takes its room when it has loaded, which is after its line was drawn.)
-        lines.addEventListener("load", newest, true);
+        lines.addEventListener("load", follow, true);
         return lines;
     };
     const main = () => {
@@ -674,11 +686,12 @@
             if (lines.innerHTML !== fresh.innerHTML) {
                 // Line by line: a line that reads the same stays (with the words a person has selected in it, the
                 // button they tabbed to, its picture already loaded); only what changed or is new is put in.
-                const top = lines.scrollTop;
+                const [up, top] = [lines.readingUp(), lines.scrollTop];
                 const [had, now] = [[...lines.children], [...fresh.children]];
                 now.forEach((line, i) => (had[i] ? had[i].outerHTML === line.outerHTML || had[i].replaceWith(line) : lines.append(line)));
                 had.slice(now.length).forEach((line) => line.remove());
-                lines.scrollTop = lines.readingUp ? top : lines.scrollHeight;
+                if (up) lines.scrollTop = top;
+                else lines.newest();
             }
             return;
         }
