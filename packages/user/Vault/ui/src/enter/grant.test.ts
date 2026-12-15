@@ -47,8 +47,8 @@ describe("a grant", () => {
     });
     it("of another version is not read, and nothing of it is guessed", () => {
         const bytes = encodeGrant(grant());
-        bytes[0] = 2;
-        expect(() => decodeGrant(bytes)).toThrow(/version 2/);
+        bytes[0] = 3;
+        expect(() => decodeGrant(bytes)).toThrow(/version 3/);
         bytes[0] = 0;
         expect(() => decodeGrant(bytes)).toThrow(/version 0/);
     });
@@ -82,5 +82,64 @@ describe("a grant", () => {
         const at = twice.length - 2 - (1 + 10 + 2 + 1) + 1 + 9;
         twice[at] = "1".charCodeAt(0);
         expect(() => decodeGrant(twice)).toThrow(/twice/);
+    });
+});
+
+// THE DOCK'S GRANT (version 2): version 1 and P, the vault secret from the passkey, after the settings key. It is the
+// dock's and no other app's, in what is written and in what is read.
+describe("the dock's grant", () => {
+    const dock = (): Grant => ({ ...grant(), app: "home", portable: fill(6) });
+    it("has this encoding (version 2): version 1's fields, with P after the settings key", () => {
+        expect(hex(encodeGrant(dock()))).toBe(
+            "02" +
+                "07".repeat(32) +
+                "05616c696365" +
+                "04686f6d65" +
+                "03000000" +
+                "00d2496b00000000" +
+                "01".repeat(32) +
+                "01" +
+                "02".repeat(32) +
+                "03".repeat(32) +
+                "04".repeat(32) +
+                "06".repeat(32) +
+                "0100" + "0a696d706f727465642f31" + "0f00" + "6162616e646f6e206162696c697479" +
+                "0100" + "0a6572617361626c652f61" + "05".repeat(32),
+        );
+    });
+    it("is read back as it was written, and without P it is version 1 as any app's", () => {
+        expect(decodeGrant(encodeGrant(dock()))).toEqual(dock());
+        const { portable: _, ...plain } = dock();
+        const bytes = encodeGrant(plain);
+        expect(bytes[0]).toBe(1);
+        expect(decodeGrant(bytes)).toEqual(plain);
+        expect("portable" in decodeGrant(bytes)).toBe(false);
+    });
+    it("NO OTHER APP'S GRANT CARRIES P: one is not written, and bytes that say so are not read", () => {
+        expect(() => encodeGrant({ ...dock(), app: "btcwallet" })).toThrow(/only the dock's grant/);
+        expect(() => encodeGrant({ ...dock(), app: "homes" })).toThrow(/only the dock's grant/);
+        // The dock's grant's bytes with another app's name in them (same length: `hom3`).
+        const bytes = encodeGrant(dock());
+        const nameAt = 1 + 32 + 6 + 1;
+        expect(new TextDecoder().decode(bytes.slice(nameAt, nameAt + 4))).toBe("home");
+        bytes[nameAt + 3] = "3".charCodeAt(0);
+        expect(() => decodeGrant(bytes)).toThrow(/not the dock's/);
+        // And an app's version 1 grant that is called version 2 is not read as one with P in it.
+        const called = encodeGrant(grant());
+        called[0] = 2;
+        expect(() => decodeGrant(called)).toThrow(/not the dock's/);
+    });
+    it("P is 32 bytes; cut short anywhere, or with anything after its last field, it is an error", () => {
+        expect(() => encodeGrant({ ...dock(), portable: new Uint8Array(31) })).toThrow(/32 bytes/);
+        const bytes = encodeGrant(dock());
+        for (let n = 0; n < bytes.length; ++n) expect(() => decodeGrant(bytes.slice(0, n)), `at ${n}`).toThrow();
+        const more = new Uint8Array(bytes.length + 1);
+        more.set(bytes);
+        expect(() => decodeGrant(more)).toThrow(/more in it/);
+        // (The dock's version 1 grant called version 2: its phrases are read where P would be, and it does not end where it should.)
+        const { portable: _, ...plain } = dock();
+        const called = encodeGrant(plain);
+        called[0] = 2;
+        expect(() => decodeGrant(called)).toThrow();
     });
 });

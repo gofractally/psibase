@@ -11,9 +11,10 @@ import { bytesToHex } from "@noble/hashes/utils";
 
 import { serviceSecret, stateKey } from "../derive";
 import { signingKeyForGrant } from "../keystore";
-import { chainId, idOf, settingsKeyOf } from "../session";
+import { chainId, idOf, portableForDockGrant, settingsKeyOf } from "../session";
 import * as store from "../store";
 import { put } from "../transit";
+import { DOCK_APP } from "./dock";
 import { presentEpoch } from "./epoch";
 import { MAX_SEALED_TEXT, encodeGrant } from "./grant";
 import { type Request, type Sealed, sealFor } from "./transport";
@@ -58,6 +59,9 @@ export const sealedGrantFor = async (v: Uint8Array, request: Request, account: s
             .filter(([k]) => k.startsWith(`${app}\n`))
             .map(([k, value]) => [k.slice(app.length + 1), value]);
     const hex = (s: string) => Uint8Array.from(s.match(/../g) ?? [], (b) => parseInt(b, 16));
+    // P, in the dock's grant and no other (grant.ts, version 2). Where P is not in this vault yet: none, and the
+    // dock's grant is then as any app's.
+    const portable = app === DOCK_APP ? await portableForDockGrant(account, v) : undefined;
     const plain = encodeGrant({
         chainId: chain,
         account,
@@ -71,6 +75,7 @@ export const sealedGrantFor = async (v: Uint8Array, request: Request, account: s
         // (its V is from before 2026-12-10 and the passkey has not been used here since): none, written as 32
         // zero bytes, which the frame there answers as "use the passkey once" (keystore.ts).
         settingsKey: (await settingsKeyOf(account, app, v)) ?? new Uint8Array(32),
+        ...(portable ? { portable } : {}),
         imported: Object.fromEntries(own(contents.imported)),
         erasable: Object.fromEntries(own(contents.erasable).map(([k, e]) => [k, hex(e)])),
     });
@@ -80,6 +85,7 @@ export const sealedGrantFor = async (v: Uint8Array, request: Request, account: s
         return sealed;
     } finally {
         plain.fill(0);
+        portable?.fill(0);
         signingKey.secret.fill(0);
         vs.fill(0);
     }

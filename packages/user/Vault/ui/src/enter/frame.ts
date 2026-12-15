@@ -139,6 +139,7 @@ const finish = async (app: string, sealed: unknown): Promise<object> => {
             await (await import("./kept")).keepGrant(grant);
             grant.signingKey.secret.fill(0);
             grant.serviceSecret.fill(0);
+            grant.portable?.fill(0);
         } catch {
             // Not sealed to this frame's key, or not a grant: nothing that opens.
             return again();
@@ -174,6 +175,7 @@ const collect = async (app: string): Promise<object> => {
         await (await import("./kept")).keepGrant(grant);
         grant.signingKey.secret.fill(0);
         grant.serviceSecret.fill(0);
+        grant.portable?.fill(0);
         await dropPending();
         return { type: "enter/collected" };
     } catch {

@@ -10,7 +10,7 @@ import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 import { createBase58check } from "@scure/base";
 
 import { ERASABLE, IMPORTED, type KeyRef, Keys, VaultError } from "./core";
-import { type Epochs, grantOf } from "./enter/kept";
+import { type Epochs, grantOf, wipeGrant } from "./enter/kept";
 import { requestForNoKey } from "./enter/request";
 import { signedTicket } from "./enter/ticket";
 import { accountNumber } from "./derive";
@@ -98,7 +98,11 @@ export const answer = async (service: string, account: string, request: Op, epoc
         // is not "this account has no vault". It is answered as a vault that
         // has to be opened first, with this frame's request, so that the one
         // who asked has the visitor taken to where the keys are placed.
-        if (await grantOf(await chainHex(), account, epochs)) return { state: "unlocked", partition: true };
+        const placed = await grantOf(await chainHex(), account, epochs);
+        if (placed) {
+            wipeGrant(placed);
+            return { state: "unlocked", partition: true };
+        }
         throw await notPlaced(account);
     }
 
@@ -155,6 +159,7 @@ export const answer = async (service: string, account: string, request: Op, epoc
             );
         } finally {
             grant.signingKey.secret.fill(0);
+            grant.portable?.fill(0);
         }
     }
 

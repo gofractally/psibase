@@ -36,7 +36,7 @@ import { CLIENT_HOST_ANSWERS, CLIENT_HOST_PROTOCOL, CLIENT_HOST_READY, isClientP
 import { answerEntered, enteredMessage, handToVault } from "./entered-message";
 import { createClientPluginHost } from "./host/frame";
 import { isDockOutsideRequest } from "./host/outside-dock";
-import { browserDoors, endSession, signOutOf } from "./host/sign-out";
+import { browserDoors, endSession, signOutOf, vaultLeft } from "./host/sign-out";
 import { noteLeft } from "./left-list";
 import { ofThisNetwork, serviceFromOrigin, underDock } from "./host/origin";
 import { browserEnv, readIdentity } from "./host/token-reader";
@@ -155,7 +155,7 @@ const host = createClientPluginHost(
         learn,
         keyRows,
         // The app's own "Log out" (host/sign-out.ts): the key store's part by the legacy path, loaded for it.
-        signOut: (origin) => signOutOf(origin, browserDoors(async (of) => endSession(of, await legacySupervisor()), noteLeft)),
+        signOut: (origin) => signOutOf(origin, browserDoors(async (of) => endSession(of, await legacySupervisor()), (app) => vaultLeft(app, async (request) => (await import("./vault-client")).vaultRequest("host", "host", request)), noteLeft)),
     },
     chainId,
 );
