@@ -3175,6 +3175,7 @@ const RAW_RUNTIME_STATE =
           ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
           ["@types/react-router-dom", "npm:5.3.3"],\
           ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
+          ["happy-dom", "npm:21.0.4"],\
           ["humanize-duration", "npm:3.33.2"],\
           ["lucide-react", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:0.475.0"],\
           ["react", "npm:19.2.7"],\
@@ -3182,6 +3183,7 @@ const RAW_RUNTIME_STATE =
           ["react-router-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:6.30.4"],\
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
+          ["vitest", "virtual:5d7e2117d08aa19e102490544e00d58505e98f0ef2466e8a73fcdee2f5ee61ff0f058d7a2ae33ffa65c04a34df70b1dbe5f7d9e24674582058e2ba0898f8f0dc#npm:2.1.9"],\
           ["zod", "npm:3.25.76"]\
         ],\
         "linkType": "SOFT"\
