@@ -9,6 +9,8 @@ import { type Refusal, failedResponse, readRefusal, refusalWords } from "./refus
 import { fetchHead, hashTapos } from "./tapos";
 import { requireVerifierFor } from "./verifier";
 
+import { fetchAtLeast, isQuery } from "./read-floor";
+
 export class RPCError extends Error {
     trace: any;
     /**
@@ -188,7 +190,9 @@ if (
         if (typeof input === "string" || input instanceof URL) {
             // What a page asks of another app's host goes through its own.
             const url = throughOwnHost(String(input));
-            return nativeFetch(url, networkFetchOptions(url, init ?? {}));
+            const options = networkFetchOptions(url, init ?? {});
+            // A QUERY IS NOT ANSWERED FROM BEFORE WHAT THE PAGE WAS TOLD (read-floor.ts): with no floor, exactly as it was.
+            return isQuery(url, options) ? fetchAtLeast((asked) => nativeFetch(url, asked), options) : nativeFetch(url, options);
         }
         return nativeFetch(input, init);
     };

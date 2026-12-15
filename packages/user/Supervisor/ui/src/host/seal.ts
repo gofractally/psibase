@@ -20,6 +20,7 @@
 // NOBODY IS ASKED ANYTHING: a vault that is locked answers so, and the page keeps its device's copy.
 // This file imports nothing of the browser: `sealWhose` and `sealAnswer` are pure.
 
+import { keysRefusal } from "./acting";
 import { SHELL_APP } from "./shell";
 import { DOCK_APP } from "./origin";
 
@@ -41,7 +42,12 @@ const no = (code: SealCode, message: string): SealWhose => ({ ok: false, code, m
  * Whose data a request is for, or why it is not carried. `sessionApp`: the app of the origin that posted;
  * `channel`: what this frame made the channel as; `user`: whom the channel's host runs as ("" or undefined: nobody).
  */
-export const sealWhose = (sessionApp: string, channel: SealChannel, user: string | undefined, request: SealRequest): SealWhose => {
+export const sealWhose = (sessionApp: string, channel: SealChannel, user: string | undefined, request: SealRequest, told?: string): SealWhose => {
+    // IN A ROLE (`told`: the account this page is told, where it is not `user`; ./acting.ts): nothing is sealed or
+    // opened with the PERSON's key for an app that acts as another account. By the one rule, before anything of the
+    // request is read: not by the request's `as` happening to name another account than the person.
+    const inRole = keysRefusal("uses the person's secrets", told === undefined ? undefined : { as: told });
+    if (inRole !== undefined) return no("refused", inRole);
     // The terminal page (its own address, or the dock's terminal): no app's data.
     if (sessionApp === SHELL_APP || channel.shell === SHELL_APP || channel.terminal === true) return no("refused", "the terminal page is given no app's sealed data");
     // (A channel names another app than its origin's only as the dock's: frame.ts `viewOf`. Anything else is not a state this frame makes.)

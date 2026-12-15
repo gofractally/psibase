@@ -1,0 +1,154 @@
+// auth-plugin-contract.wit : the exact interface of auth-plugin-contract.md (same folder), in the form the
+// Supervisor can call TODAY. Written by the Home builder, 2026-12-14. Read auth-plugin-contract-calling.md beside it
+// for how a plugin is found, called, and how it shows its ask page.
+//
+// KIND: an auth service's plugin is the LEGACY kind: a WIT component served as https://<auth-service>.<net>/plugin.wasm
+// and NAMED "plugin" (the Supervisor's existing limit: "an auth service plugin must be called plugin"). Not the new
+// client-plugin kind: only a WIT component can be called by name for another account's service (plugin-ref), and
+// auth-sig / auth-delegate are that kind already.
+//
+// A plugin implements this by adding to its impl.wit world:
+//     include supervisor:roles/hook-auth;
+// beside the `include transact:plugin/hook-user-auth;` it has today. The export's name is `roles-hook-auth`
+// (found as plugin-ref(<auth-service>, "plugin", "roles-hook-auth"), as `transact-hook-user-auth` is found).
+
+// ONE PACKAGE, in the namespace `supervisor`: the Supervisor treats that namespace as built in (it fetches no plugin
+// for it), so neither the types nor the host interface need a service on the chain.
+package supervisor:roles;
+
+interface types {
+    /// An action as it is handed from layer to layer. The same record as transact:plugin/types.action.
+    /// `raw-data` is the method's argument as the action's own service packs it (pssz): nobody but that service's
+    /// plugin reads it.
+    record action {
+        sender: string,
+        service: string,
+        method: string,
+        raw-data: list<u8>,
+    }
+
+    /// A key, as transact:plugin/types.claim: the verify service and the key as that service reads it
+    /// (auth-sig: verify-sig, DER SubjectPublicKeyInfo).
+    record claim {
+        verify-service: string,
+        raw-data: list<u8>,
+    }
+
+    /// "Sign these actions as they are, with at least `needed` of `keys`." A passkey account: its one key, needed 1.
+    record key-set {
+        keys: list<claim>,
+        needed: u8,
+    }
+
+    /// The plugin wants to ask the person on its own page before it answers. `path` is a path of the auth
+    /// service's OWN site (it begins with "/", at most 256 bytes; query allowed). Home frames
+    /// https://<auth-service>.<net><path> as the body of its one window and hands that page the same
+    /// (account, parent, actions) that `wrap` was given. The page answers with `said` (bytes of the plugin's own,
+    /// at most 64 KiB), and `wrap` is called AGAIN with them. See auth-plugin-contract-calling.md, "The ask page".
+    record ask-page {
+        path: string,
+    }
+
+    variant wrap-answer {
+        /// What `parent` must send instead. THE HOST WRITES THE SENDER (= parent) of each; whatever the plugin put
+        /// there is ignored. Refused by the host if `parent` is none.
+        parent-actions(list<action>),
+        /// It ends here if the vault holds enough of these keys: the vault signs `actions` as they are.
+        keys(key-set),
+        /// The layer says no. The reason is shown to the person as the layer's own words.
+        refused(string),
+        /// Ask on my page first, then call me again with what it said.
+        ask(ask-page),
+    }
+
+    /// What a service says of ONE action of its own.
+    record rendered {
+        /// One line, at most 60 characters, plain text.
+        headline: string,
+        /// A page of the service's own site that draws this action in full ("/" first, at most 256 bytes), or none.
+        detail: option<string>,
+    }
+
+    enum working-state { none, deciding, sent, declined }
+
+    record working {
+        state: working-state,
+        /// One line, at most 60 characters, plain text ("1 of 2 approved", "Vote open: 25 of 60").
+        headline: string,
+        /// Where the service shows it, a path of its own site; none: nowhere.
+        link: option<string>,
+    }
+
+    enum level { none, view, propose, approve }
+}
+
+/// THE FIVE FUNCTIONS every auth service's plugin exports.
+interface roles-hook-auth {
+    use host:types/types.{error};
+    // (`level as role-level`: a function and a type of one interface cannot share a name.)
+    use types.{action, wrap-answer, rendered, working, level as role-level};
+
+    /// "To act as `account` (whose auth service is this plugin's service), what is sent instead of `actions`?"
+    ///   account : the layer asked.
+    ///   parent  : the next account toward the person on the stack the person entered; none at the bottom.
+    ///   actions : THE WHOLE of what `account` is to send (each sender = account). Only this layer's plugin is
+    ///             handed it.
+    ///   said    : none on the first call; on the call after `ask`, the bytes the plugin's own page answered.
+    /// Callable only by the host (`Client::get-sender()` is "home"); a plugin refuses any other caller.
+    /// It must not schedule actions or prompt: it only answers.
+    wrap: func(account: string, parent: option<string>, actions: list<action>, said: option<list<u8>>) -> result<wrap-answer, error>;
+
+    /// The service's own description of ONE action whose `service` is this plugin's service. To describe an
+    /// action inside it, the plugin (or its page) asks the host's `render-action`, never another plugin directly.
+    render: func(action: action) -> result<rendered, error>;
+
+    /// "Is `account` (whose auth service is this plugin's service) working on sending exactly this action?"
+    working-on: func(account: string, action: action) -> result<working, error>;
+
+    /// Where this service's own page for `account` lives: a path of the service's own site.
+    page: func(account: string) -> result<string, error>;
+
+    /// What `person` may do as `account`, by this service's own record.
+    level: func(account: string, person: string) -> result<role-level, error>;
+}
+
+/// THE HOST'S CALLS, offered to auth plugins as imports. Implemented by the Supervisor itself (namespace
+/// `supervisor`, built in like supervisor:bridge/*; nothing is fetched from the chain for it).
+/// A plugin adds `import supervisor:roles/host;` and vendors this file under wit/deps/.
+/// (Import name: supervisor:roles/host.) The SAME FOUR are offered to an auth service's PAGE as dock messages (see the calling note).
+interface host {
+    use host:types/types.{error};
+    use types.{action, claim, rendered, working};
+
+    /// Routed to the plugin of `action.service` (plugin-ref(action.service, "plugin", "roles-hook-auth").render).
+    /// A service with no such export: the host's plain line "<service>: <method>", no detail.
+    render-action: func(action: action) -> result<rendered, error>;
+
+    /// Routed to the auth service of `account` (accounts service -> authService), its plugin's `working-on`.
+    /// A service with no such export: state none.
+    working-on: func(account: string, action: action) -> result<working, error>;
+
+    /// How many of `keys` this device's vault can sign with now. A number only.
+    vault-holds: func(keys: list<claim>) -> result<u8, error>;
+
+    /// PUSH ONE PRE-APPROVED ACTION. One action of the CALLING plugin's own service, sent by `sender`, an account
+    /// whose auth service IS the calling plugin's service, in a transaction with NO claim and NO signature
+    /// (the service's own checkAuthSys lets it through: e.g. sendPreApproved(id)). Billed to `sender`.
+    /// The service of the action is the caller's, written by the host: it cannot be named.
+    /// Refused, each by its own error (code, message):
+    ///   1 "not-auth-service"  the caller is not the plugin of an account's auth service (it is not "plugin" of a
+    ///                         service that the accounts service names as `sender`'s auth service; see 3)
+    ///   2 "one-action"        reserved: more than one action (the signature takes one; a list form is refused)
+    ///   3 "sender"            `sender`'s auth service is not the caller's service (or no such account)
+    ///   4 "service"           reserved: an action of another service (not expressible; a host that is handed one refuses)
+    ///   5 "claims"            a transaction is open that carries a claim or signature, or the caller added one
+    push-pre-approved: func(sender: string, method: string, packed-args: list<u8>) -> result<_, error>;
+}
+
+world hook-auth {
+    export roles-hook-auth;
+}
+
+world imports {
+    import host;
+}

@@ -18,6 +18,7 @@ const connect = serveHost(
         new ClientHost(
             await makeDeps({
                 user: hello.user,
+                ...(hello.told ? { told: hello.told } : {}),
                 token: services.token,
                 chain: hello.chain,
                 // Told apart from every host a page may have talked to before.

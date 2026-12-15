@@ -1,0 +1,28 @@
+<!doctype html>
+<!--
+    auth-multi's ask page: /ask.html?account=<shared account>
+
+    A send is unwinding through a shared account. Home frames this page as the body of its one window and hands it
+    the whole of what the account is to send (the dock's "wrap-whole" message). The page shows each action as its
+    own service describes it (the host's render-action), asks why and for how long the proposal stays open, and
+    hands the answer back ("wrap-said": bytes this service's plugin packs and reads). It sends nothing itself.
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+        <meta name="referrer" content="no-referrer" />
+        <meta name="color-scheme" content="dark light" />
+        <title>Propose · Shared account</title>
+        <link rel="stylesheet" href="/base.css" />
+        <link rel="stylesheet" href="/shared.css" />
+        <link rel="stylesheet" href="/page.css" />
+        <link rel="stylesheet" href="/ask.css" />
+        <script src="/common/preferences.js"></script>
+        <link rel="modulepreload" href="/common/common-lib.js" />
+    </head>
+    <body data-width="wide">
+        <div class="frame"><div class="acct-page ask" id="page"><p class="dim">One moment…</p></div></div>
+        <script type="module" src="/ask.js"></script>
+    </body>
+</html>

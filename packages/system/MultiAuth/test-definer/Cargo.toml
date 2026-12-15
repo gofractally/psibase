@@ -1,0 +1,26 @@
+[package]
+name = "test-definer-pkg"
+description = "Test service that defines an auth-multi account's members from a row of its own. Not part of a default boot."
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[package.metadata.psibase]
+package-name = "TestDefiner"
+services = ["t-definer"]
+
+[package.metadata.psibase.dependencies]
+Accounts = "0.29.0"
+Transact = "0.29.0"
+MultiAuth = "0.29.0"
+Roles = "0.29.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+t-definer = { path = "service", version = "0.29.0" }
+psibase-system-workspace-hack.workspace = true

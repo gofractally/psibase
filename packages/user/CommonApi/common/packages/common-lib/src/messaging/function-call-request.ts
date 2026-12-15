@@ -1,3 +1,5 @@
+import { readFloor } from "../read-floor";
+
 import { FUNCTION_CALL_REQUEST } from "./index";
 
 export interface FunctionCallArgs {
@@ -55,6 +57,8 @@ export interface FunctionCallRequest {
     type: typeof FUNCTION_CALL_REQUEST;
     id: string;
     args: QualifiedFunctionCallArgs;
+    /** The page's floor (read-floor.ts): what the call's plugins read is asked of that block or after. */
+    atLeast?: number;
 }
 
 export const isFunctionCallRequest = (data: any): data is FunctionCallRequest =>
@@ -72,5 +76,6 @@ export const buildFunctionCallRequest = (
         type: FUNCTION_CALL_REQUEST,
         id: window.crypto.randomUUID?.() ?? Math.random().toString(), // if insecure context and randomUUID is unavailable, use Math.random
         args: fqArgs,
+        ...(readFloor() ? { atLeast: readFloor() } : {}),
     };
 };

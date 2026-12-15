@@ -1,0 +1,307 @@
+// THE ONE HOOKS MODULE OF ROLES. Everything Home knows of roles (shared accounts: who may use an account, at what
+// level, what waits, what a send in a role becomes) it asks HERE and nowhere else, and this module asks THE CHAIN:
+// the role registry and the accounts service, through the dock's own host. (roles-story.ts answers the same
+// interface with a made-up story, for the unit tests.)
+//
+// Every shape is a schema type: account names, enums, counts, times. No JSON text, no hex.
+//
+// NO APP IS NAMED IN HOME FOR THIS: an account's "Sign-in & security" page lives at the account's own auth service,
+// whichever the accounts service says that is (`authServiceOf`). The names below are the dummy story's data.
+import { type Who, throughHome } from "./asks";
+import { couldNotAsk, roleUse } from "./roles-core";
+
+/**
+ * THE HEIGHT OF A LAYER'S FRAME from what its page says it wants (`wrap-height`): that, and never more than the screen
+ * leaves under the window's title, strip and foot (the style sheet's own bound, roles.css). Undefined: not a height;
+ * the frame keeps the room the style sheet gives it.
+ */
+export const layerHeight = (wanted: unknown): string | undefined =>
+    typeof wanted === "number" && Number.isFinite(wanted) && wanted > 0 ? `min(${Math.min(Math.max(Math.ceil(wanted), 120), 4000)}px, calc(100vh - 230px))` : undefined;
+
+/** What a person may do as an account. The level at a depth of a path is the lowest along it (roles-core.ts). */
+export type Level = "none" | "view" | "propose" | "approve";
+
+/**
+ * An account somebody may adopt, as the registry lists it (`roles+1` `rolesOf`: service-contract-point1.md) for a
+ * person or for the role in use. NO DISPLAY NAME: that is a profile's (`nameOf`, below, is Home's own question).
+ * `level` is the lowest along the way to it.
+ */
+export interface Role {
+    account: string;
+    /** The auth service that keeps the account's record. */
+    authService: string;
+    level: Level;
+    /** Anyone may view it. */
+    public: boolean;
+    /** Owned outright by `via`. */
+    owned: boolean;
+    /** Reached only through this other account (it lists that account, not the person). */
+    via?: string;
+    /** It has roles of its own. */
+    deeper: boolean;
+    /** How many proposals of it await the asker. */
+    waiting: number;
+    /** Proposals of the account that are approved and only wait to be sent (the registry's `ready`; 0 where it says none). */
+    ready: number;
+}
+
+/**
+ * AN ACTION, as the dock carries it from one plugin to the next: who sends it, the service and the method it is
+ * for, and the method's argument AS THAT SERVICE PACKED IT. THE DOCK READS NONE OF THE ARGUMENT: only the service
+ * that owns the action knows what is in it (another service's action, wrapped, or a payment).
+ */
+export interface Action {
+    sender: string;
+    service: string;
+    method: string;
+    /** The service's own packed argument. Never read by the dock; compared only for "the same". */
+    data: unknown;
+}
+/**
+ * AN AUTH SERVICE'S OWN ASK PAGE for a send as one of its accounts: the service, and the page of it. The dock puts
+ * it in its one window, as it puts any plugin's ask, AND HANDS IT THE WHOLE of what the account is to send: only an
+ * account's own auth service is handed that (roles-core.ts `mayHandWhole`).
+ */
+export interface AskPage {
+    service: string;
+    path: string;
+}
+/**
+ * WHAT A LAYER'S AUTH SERVICE ANSWERS (auth-plugin-contract.wit `wrap-answer`), and it is one of three: THE ACTIONS
+ * ITS PARENT on the stack must send (the unwinding goes on); A SET OF KEYS and how many of them it takes (it ends
+ * here, if the vault holds enough of them: the transaction is signed and goes out); or NO, with its reason. A
+ * person's passkey account is 1 of 1; nothing about the bottom of the stack is special.
+ */
+export type Answer = { parentActions: Action[] } | { keys: string[]; needed: number } | { refused: string };
+/** What `wrap` says: its answer at once (nothing to ask: the step passes without stopping), or the service's own page to ask on. */
+export type Wrap = { answer: Answer } | { page: AskPage };
+/** What an auth service's page is handed: the account it is asked about, its parent on the stack, and THE WHOLE of what the account is to send. */
+export interface Handed {
+    account: string;
+    /** The parent on the stack: who is to send what the page answers. None: the account is the person, who signs. */
+    parent: string | undefined;
+    whole: Action[];
+}
+/** Whether an account is working on sending an action, as its auth service says it; a line of its own and where it shows it. */
+export interface WorkingOn {
+    state: "waiting" | "sent" | "closed";
+    line: string;
+    link: { app: string; path: string };
+}
+
+/** One thing an app sent as an account that waits for approval (the host's optional question). */
+export interface Waiting {
+    id: number;
+    account: string;
+    title: string;
+    progress: string;
+    /** Where the account's own service shows it. */
+    link: { app: string; path: string };
+}
+
+/** The account service's event 6. */
+export interface MembersChanged {
+    account: string;
+    added: string[];
+    removed: string[];
+    changed: string[];
+}
+
+export interface RolesHooks {
+    // ---- the registry and the account service (psibase-ea's; names and shapes as service-contract-point1.md) ----
+    /** REGISTRY: the accounts `who` (a person, or the role in use) may adopt. */
+    rolesOf(who: string): Promise<Role[]>;
+    /** A number only: how many proposals of `role` await `person`. */
+    waitingCount(person: string, role: string): Promise<number>;
+    /**
+     * WRAP (EVERY account's auth service has it, a person's own included): "to act as `account`, what is sent instead
+     * of these actions?", told its PARENT on the stack the person entered (none: the account is the person). THE
+     * SERVICE HAS THE LAST SAY, and whether it asks on its own page (`page`) or answers at once is its own
+     * business: the dock keeps no list of which does which. Its page answers the action the parent must send.
+     */
+    /** `said`: none the first time; after the service's page was shown, what that page said (the plugin's own packed bytes), and `wrap` is asked again. */
+    wrap(account: string, actions: Action[], parent: string | undefined, said?: string): Promise<Wrap>;
+    /**
+     * THE SERVICE'S PAGE IS OPENED in the frame the dock made for it, handed what it may see, and heard: the
+     * person went on, with what the page said for its plugin, or said no. (Never called for a page that is not the
+     * account's own auth service's: the dock's rule, not this module's.)
+     */
+    openPage(frame: HTMLIFrameElement, page: AskPage, handed: Handed): Promise<{ said: string } | { refused: string }>;
+    /** The page is told that the vault cannot satisfy the keys it answered (`held` of them, of `needed`): IT says why, in its own words. Nothing was sent. */
+    pageTold(frame: HTMLIFrameElement, short: { needed: number; held: number }): void;
+    /** "Is `account` working on sending this action?", routed to its auth service. Undefined: it has no answer, and nothing is shown. */
+    workingOn(account: string, action: Action): Promise<WorkingOn | undefined>;
+    /** An account's members changed (event 6). Returns the way to stop hearing. Subscribed, never polled. */
+    onMembersChanged(heard: (change: MembersChanged) => void): () => void;
+    // ---- Home's own (absent from the services by design) ----
+    /** The account's name for people: its profile's, where it has one; else the account. */
+    nameOf(account: string): string;
+    /**
+     * THE AUTH SERVICE OF AN ACCOUNT, as the accounts service has it. It is where the account's own "Sign-in &
+     * security" page lives, and the one app the dock frames for the account in use without its being in anybody's
+     * list (arrive.ts `mayFrame`). Resolves undefined: ANSWERED, and there is no such account or it names none.
+     * REJECTS where it could not be asked (roles-core.ts `couldNotAsk`): nothing is concluded or kept from that.
+     */
+    authServiceOf(account: string): Promise<string | undefined>;
+    /**
+     * THE VAULT SIGNS ONE TRANSACTION of the actions the relay ended at, with the keys that satisfy the set the
+     * layer answered, and it goes out. `id`: the number the account in use's service gave what now waits there.
+     */
+    /** `answeredBy`: the layer whose auth service answered these actions (the one above the layer that signs); none where what the app sent is signed as it is. */
+    sign(person: string, actions: Action[], keys: string[], answeredBy: string | undefined): Promise<{ id: number }>;
+    /** THE VAULT: which of these keys it holds. */
+    /** `account`: whose keys they are (the layer that answered them). */
+    vaultHolds(keys: string[], account: string, person: string): Promise<string[]>;
+    /** THE HOST'S OPTIONAL QUESTION: what is waiting that `app` sent as `account`. */
+    sentAndWaiting(account: string, app: string): Promise<Waiting[]>;
+}
+
+// ---------------------------------------------------------------------
+// THE CHAIN'S ANSWERS.
+
+const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
+const LEVELS: ReadonlySet<string> = new Set(["none", "view", "propose", "approve"]);
+/**
+ * A query service asked in GraphQL text through the dock's own host, FOR the signed-in account (asks.ts: there is no
+ * address to ask at for a visitor, or before it is known who is there). Resolves ONLY WITH AN ANSWER. Where it could
+ * not be asked (nobody known to ask for; the node refused or said nothing readable) it REJECTS (roles-core.ts
+ * `couldNotAsk`): that is never "asked, and there is none".
+ */
+const asked = async (service: string, query: string): Promise<Record<string, unknown>> => {
+    const at = throughHome(person(), service, "/graphql");
+    if (!at) throw couldNotAsk("who is signed in is not known");
+    const reply = await fetch(at, { method: "POST", headers: { "Content-Type": "application/graphql" }, body: query, cache: "no-store" });
+    if (!reply.ok) throw couldNotAsk(`${service} answered ${reply.status}`);
+    const data = ((await reply.json()) as { data?: unknown }).data;
+    if (!data || typeof data !== "object") throw couldNotAsk(`${service} gave no answer`);
+    return data as Record<string, unknown>;
+};
+/** One row of the registry's answer, read strictly: anything that is not the shape is no row. */
+const roleOf = (row: unknown): Role | undefined => {
+    const given = row as (Partial<Record<keyof Role, unknown>> & { auth_service?: unknown }) | null;
+    // (A client plugin writes its field names in snake case; the query service's own are camel case. Either is read.)
+    const r = given && { ...given, authService: given.authService ?? given.auth_service };
+    if (!r || typeof r.account !== "string" || !ACCOUNT.test(r.account) || typeof r.authService !== "string" || !ACCOUNT.test(r.authService) || typeof r.level !== "string" || !LEVELS.has(r.level)) return undefined;
+    const via = typeof r.via === "string" && ACCOUNT.test(r.via) ? r.via : undefined;
+    return { account: r.account, authService: r.authService, level: r.level as Level, public: r.public === true, owned: r.owned === true, ...(via ? { via } : {}), deeper: r.deeper === true, waiting: typeof r.waiting === "number" && r.waiting > 0 ? Math.floor(r.waiting) : 0, ready: typeof (r as { ready?: unknown }).ready === "number" && ((r as { ready: number }).ready) > 0 ? Math.floor((r as { ready: number }).ready) : 0 };
+};
+/** The role registry's app: the one whose client plugin the dock asks which accounts an account may act as. */
+export const REGISTRY_APP = "roles";
+/** The dock's way of asking an app's client plugin as that app's view (carry.ts `ask`), given by main.ts once the supervisor's frame is there. */
+let plugin: (app: string, method: string, args: object) => Promise<unknown> = () => Promise.reject(new Error("no supervisor yet"));
+/** Who the dock is open as, as the network has answered (main.ts gives it: arrive.ts `knownWho`). */
+let person: () => Who = () => undefined;
+export const connectRoles = (ask: typeof plugin, who: () => Who): void => {
+    plugin = ask;
+    person = who;
+};
+/** The dock's two requests of the supervisor's frame for a send in a role (carry.ts `roles`), given by main.ts. */
+let request: (action: "roles-wrap" | "roles-send" | "roles-use" | "roles-render", payload: object) => Promise<unknown> = () => Promise.reject(new Error("no supervisor yet"));
+export const connectRolesSend = (ask: typeof request): void => void (request = ask);
+/**
+ * THE SUPERVISOR'S FRAME IS TOLD WHICH ROLE IS IN USE (Supervisor host/acting.ts), or that none is: from then on the
+ * plugin of an app the dock shows is told the role account. `stack`: the accounts entered, in order. THE FRAME reads
+ * from the chain which service is each rung's own and asks each the level NOW; it refuses a stack it does not
+ * confirm (rejects with its words). Resolves with the services that are a rung's own (the person's included): those
+ * act for the person; every other app's sends are unwound.
+ */
+export const tellRole = async (stack: readonly string[], atLeast?: number): Promise<string[]> => {
+    // (`atLeast`: asked BECAUSE OF AN EVENT of that block: the frame reads each level at it or after, roles-core.ts `roleUse`.)
+    const said = (await request("roles-use", roleUse(stack, atLeast))) as { auth?: unknown } | null;
+    return Array.isArray(said?.auth) ? said.auth.filter((s): s is string => typeof s === "string") : [];
+};
+/** An action as it crosses to the supervisor's frame: its argument is the hex its service's plugin answered, never read here. */
+const wire = (a: Action) => ({ sender: a.sender, service: a.service, method: a.method, data: typeof a.data === "string" ? a.data : "" });
+/** How each layer page that is up is told something. */
+const pages = new WeakMap<HTMLIFrameElement, (message: object) => void>();
+/** NOT BUILT against the chain yet: said by name, so that nothing pretends. */
+export const NOT_BUILT = "not built";
+
+export const roles: RolesHooks = {
+    // THE REGISTRY: the accounts `who` may act as. ASKED OF THE REGISTRY'S OWN CLIENT PLUGIN, as its view (the way the
+    // dock reads the store): its query service answers a request passed on through another app's host as nobody, the
+    // dock's included, so there is no reading it through `/proxy/`. It lists the roles of each role under it too
+    // (`via`): the rows of `who` itself are the ones reached directly.
+    rolesOf: async (who) => {
+        if (!ACCOUNT.test(who)) return [];
+        const said = await plugin(REGISTRY_APP, "roles_of", { who });
+        const rows = Array.isArray(said) ? said : [];
+        return rows.flatMap((row) => roleOf(row) ?? []).filter((role) => (role.via ?? who) === who);
+    },
+    waitingCount: async (person, role) => (await roles.rolesOf(person)).find((r) => r.account === role)?.waiting ?? 0,
+    // (A display name is a profile's; until the dock reads profiles for roles, the account's own name.)
+    nameOf: (account) => account,
+    authServiceOf: async (account) => {
+        if (!ACCOUNT.test(account)) return undefined;
+        const named = ((await asked("accounts", `{ getAccount(accountName: "${account}") { authService } }`)).getAccount as { authService?: unknown } | null | undefined)?.authService;
+        return typeof named === "string" && ACCOUNT.test(named) ? named : undefined;
+    },
+    // NOT BUILT: the account service's event 6 is not subscribed to yet. The dock asks the registry again each time
+    // a role is entered and each time the panel is opened; a removal between those is not heard.
+    onMembersChanged: () => () => undefined,
+    // THE SEND PATH, through the supervisor's frame (carry.ts `roles`; Supervisor host/roles-wire.ts). WHICH PLUGIN IS
+    // ASKED IS THE HOST'S TO SAY, from the chain: this names the account only.
+    wrap: async (account, actions, parent, said) => {
+        const got = (await request("roles-wrap", { account, ...(parent ? { parent } : {}), actions: actions.map(wire), ...(said === undefined ? {} : { said }) })) as { service?: unknown; answer?: Record<string, unknown> } | undefined;
+        const answer = got?.answer;
+        if (!got || typeof got.service !== "string" || !answer) throw new Error("no answer");
+        if (answer.kind === "ask" && typeof answer.path === "string") return { page: { service: got.service, path: answer.path } };
+        if (answer.kind === "parent-actions" && Array.isArray(answer.actions)) return { answer: { parentActions: (answer.actions as Action[]).map((a) => ({ sender: "", service: a.service, method: a.method, data: a.data })) } };
+        if (answer.kind === "keys" && Array.isArray(answer.keys) && typeof answer.needed === "number") return { answer: { keys: (answer.keys as { service: string; data: string }[]).map((k) => `${k.service}:${k.data}`), needed: answer.needed } };
+        return { answer: { refused: typeof answer.reason === "string" ? answer.reason : "" } };
+    },
+    // THE SERVICE'S OWN PAGE, at its own address, in the frame the dock made. It is told the whole when it says it
+    // is ready, and heard: what it said for its plugin, or no. (Messages as in the contract's calling note.)
+    openPage: (frame, page, handed) =>
+        new Promise((resolve) => {
+            const origin = `${location.protocol}//${page.service}.${location.host.split(".").slice(1).join(".")}`;
+            const tell = (message: object) => frame.contentWindow?.postMessage({ dock: 1, ...message }, origin);
+            pages.set(frame, tell);
+            const heard = (event: MessageEvent) => {
+                if (!frame.isConnected) return window.removeEventListener("message", heard);
+                const m = event.data as { dock?: unknown; type?: unknown; id?: unknown; said?: unknown; reason?: unknown; action?: { service?: unknown; method?: unknown } } | null;
+                if (event.source !== frame.contentWindow || event.origin !== origin || !m || m.dock !== 1) return;
+                if (m.type === "wrap-ready") tell({ type: "wrap-whole", account: handed.account, ...(handed.parent ? { parent: handed.parent } : {}), actions: handed.whole.map((a) => ({ sender: a.sender, service: a.service, method: a.method, rawData: a.data })) });
+                // AN ACTION IS DESCRIBED BY THE PLUGIN OF THE SERVICE THAT OWNS IT (its `render`), asked through the
+                // supervisor's frame; where that service has no line for it, the plain line. The page that asks is the
+                // layer's own, and is told only of actions it was handed.
+                else if (m.type === "render-action" && typeof m.id === "number") {
+                    const id = m.id;
+                    const asked = m.action as { service?: unknown; method?: unknown; rawData?: unknown } | undefined;
+                    const mine = handed.whole.find((a) => a.service === asked?.service && a.method === asked?.method && a.data === asked?.rawData);
+                    const plain = { headline: `${String(asked?.service ?? "").slice(0, 18)}: ${String(asked?.method ?? "").slice(0, 32)}`, detail: null };
+                    void (mine ? request("roles-render", { account: handed.account, actions: [wire(mine)] }) : Promise.resolve(null)).then(
+                        (said) => {
+                            const line = said as { headline?: unknown; detail?: unknown } | null;
+                            tell({ type: "rendered", id, ...(line && typeof line.headline === "string" && line.headline ? { headline: line.headline.slice(0, 160), detail: typeof line.detail === "string" ? line.detail : null } : plain) });
+                        },
+                        () => tell({ type: "rendered", id, ...plain }),
+                    );
+                }
+                // (OPTIONAL: the page says how tall it wants to be; the window grows to that, up to what the screen
+                // leaves under its title, strip and foot. A page that says nothing gets all of that room.)
+                else if (m.type === "wrap-height") frame.style.height = layerHeight((m as { height?: unknown }).height) ?? "";
+                else if (m.type === "wrap-said" && typeof m.said === "string" && /^(?:[0-9a-f]{2})*$/.test(m.said) && m.said.length <= 2 * 64 * 1024) {
+                    window.removeEventListener("message", heard);
+                    resolve({ said: m.said });
+                } else if (m.type === "wrap-refused") {
+                    window.removeEventListener("message", heard);
+                    resolve({ refused: typeof m.reason === "string" ? m.reason.replace(/\s+/g, " ").trim().slice(0, 200) : "" });
+                }
+            };
+            window.addEventListener("message", heard);
+            frame.src = `${origin}${page.path}`;
+        }),
+    pageTold: (frame, short) => pages.get(frame)?.({ type: "wrap-short", held: short.held, needed: short.needed }),
+    // WHAT THE BOTTOM LAYER SIGNS IS SENT, as the signed-in person, by the supervisor's frame.
+    sign: async (_person, actions, _keys, answeredBy) => {
+        if (!answeredBy) throw new Error(NOT_BUILT);
+        await request("roles-send", { account: answeredBy, actions: actions.map(wire) });
+        return { id: 0 };
+    },
+    // NOT BUILT: the vault cannot be asked which keys it holds. The person's own keys are taken to be on this device
+    // (if they are not, the signing fails and nothing is sent); any other account's are taken not to be.
+    vaultHolds: (keys, account, person) => Promise.resolve(account === person ? keys.slice(0, 1) : []),
+    workingOn: () => Promise.resolve(undefined),
+    sentAndWaiting: () => Promise.resolve([]),
+};
