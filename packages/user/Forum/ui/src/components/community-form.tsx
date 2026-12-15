@@ -1,7 +1,7 @@
 // The fields of a community: what it is called and how it looks, and who
 // may see it and join. The same on "Start a community" and on Settings.
 import { Globe, Lock, Mail, Users } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useId } from "react";
 
 import { FieldLabel, Hint } from "@/components/bits";
 import type { Meta } from "@/plugin";
@@ -13,21 +13,26 @@ export const HUES = [258, 210, 190, 140, 80, 40, 12, 340, 300];
 
 export type Policy = { members_only: boolean; invite_only: boolean; members_invite: boolean };
 
-export const HuePicker = ({ hue, onChange }: { hue: number; onChange: (hue: number) => void }) => (
-    <>
-        {HUES.map((h) => (
-            <button
-                key={h}
-                type="button"
-                aria-label={`Colour ${h}`}
-                aria-pressed={h === hue}
-                onClick={() => onChange(h)}
-                className={cn("size-[26px] cursor-pointer rounded-lg border-2 border-transparent", h === hue && "border-foreground")}
-                style={{ background: `hsl(${h} 55% 42%)` }}
-            />
-        ))}
-    </>
-);
+/**
+ * The colour of the icon: ONE OF A ROW OF COLOUR DOTS, the chosen one ringed. Each is a choice among the others (a
+ * radio), not a button: small round dots that read as colours to pick from, and nothing here looks like an action.
+ */
+export const HuePicker = ({ hue, onChange }: { hue: number; onChange: (hue: number) => void }) => {
+    const name = useId();
+    return (
+        <span role="radiogroup" aria-label="Colour" className="flex flex-wrap items-center gap-1.5" data-testid="hues">
+            {HUES.map((h, i) => (
+                <label
+                    key={h}
+                    className={cn("grid size-7 cursor-pointer place-items-center rounded-full border-2 border-transparent", h === hue && "border-foreground")}
+                >
+                    <input type="radio" name={name} className="sr-only" checked={h === hue} onChange={() => onChange(h)} aria-label={`Colour ${i + 1} of ${HUES.length}`} />
+                    <span aria-hidden className="size-[18px] rounded-full" style={{ background: `hsl(${h} 55% 42%)` }} />
+                </label>
+            ))}
+        </span>
+    );
+};
 
 export const MetaFields = ({
     meta,

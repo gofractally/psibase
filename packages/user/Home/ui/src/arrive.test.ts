@@ -209,16 +209,18 @@ describe("the dock's line over the store's page", () => {
     const at = { app: "evil", path: "/pay?to=mallory#now", name: "Wallet" };
     it("says the account first, whatever the listing calls itself, and the place as text", () => {
         const words = carriedWords(at);
-        expect(words.said).toBe('You were sent to @evil ("Wallet"), which is not one of your apps.');
+        expect(words.said).toBe('You were sent a link to @evil ("Wallet"). Add it to open the link.');
         expect(words.then).toContain("Nothing of it has been loaded.");
-        expect(words.where).toBe("/pay?to=mallory#now");
+        expect(words.where).toBe("/pay?to=mallory");
+        expect(words.hidden).toBe(" and a private part of the link");
+        expect(words.details).toBe("Details");
         expect(words.after).toBe(".");
         expect(words.no).toBe("Not now");
     });
     it("a listing that names itself as another account, with a mark that turns the line round, is named by its account alone", () => {
         // (Review 3: the line began "You were sent to Tokens (@tokens)" with the true account after it, reversed.)
-        expect(carriedWords({ ...at, name: "Tokens (@tokens)\u202e" }).said).toBe("You were sent to @evil, which is not one of your apps.");
-        expect(carriedWords({ ...at, name: "Tokens\u202e" }).said).toBe('You were sent to @evil ("Tokens"), which is not one of your apps.');
+        expect(carriedWords({ ...at, name: "Tokens (@tokens)\u202e" }).said).toBe("You were sent a link to @evil. Add it to open the link.");
+        expect(carriedWords({ ...at, name: "Tokens\u202e" }).said).toBe('You were sent a link to @evil ("Tokens"). Add it to open the link.');
     });
     it("names the app that asked BY ITS ACCOUNT, where one did", () => {
         expect(carriedWords({ ...at, asker: { app: "forum", name: "Forum" } }).said).toBe('@forum wants to open @evil ("Wallet"), which is not one of your apps.');
@@ -226,8 +228,8 @@ describe("the dock's line over the store's page", () => {
         expect(carriedWords({ ...at, asker: { app: "shop", name: "Corner Shop" } }).said).toBe('@shop ("Corner Shop") wants to open @evil ("Wallet"), which is not one of your apps.');
     });
     it("goes by the account alone where the listing has no name of its own", () => {
-        expect(carriedWords({ ...at, name: "" }).said).toBe("You were sent to @evil, which is not one of your apps.");
-        expect(carriedWords({ ...at, name: "evil" }).said).toBe("You were sent to @evil, which is not one of your apps.");
+        expect(carriedWords({ ...at, name: "" }).said).toBe("You were sent a link to @evil. Add it to open the link.");
+        expect(carriedWords({ ...at, name: "evil" }).said).toBe("You were sent a link to @evil. Add it to open the link.");
     });
 });
 
