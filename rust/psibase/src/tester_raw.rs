@@ -8,6 +8,9 @@
 //! They are available for test cases to use directly, but we recommend using
 //! [Wrapped Native Functions](crate::tester) instead.
 
+// (The tester gives this one as `env.testerExecute`. The module is named:
+// a wasi target does not link an import that has none.)
+#[link(wasm_import_module = "env")]
 extern "C" {
     /// Execute a shell command
     ///
