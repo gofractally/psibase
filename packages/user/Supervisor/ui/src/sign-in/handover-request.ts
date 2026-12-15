@@ -138,7 +138,7 @@ export const handoverWords = (account: string, root: string) => ({
     title: `Take ${account} with your passkey`,
     detail: `Make a passkey for ${account} on this device. You then return to the admin page to finish.`,
     returns: `Returns to ${ADMIN_HOST}.${root}`,
-    /** Under "Returning to the admin page…", with the two short ids. */
+    /** Under "Returning to the admin page…". */
     ready: `${account}'s passkey is ready`,
     back: `Return to ${ADMIN_HOST}.${root}`,
     /** The first press: a passkey is made, and the button says so. Nothing is asked of the device before a press. */
@@ -152,9 +152,6 @@ export const handoverWords = (account: string, root: string) => ({
     /** While the keys are on their way back to the admin page, by themselves. */
     returning: "Returning to the admin page…",
 });
-
-/** How long the two short ids are shown before the tab goes back to the admin page: long enough to read. */
-export const RETURNS_AFTER_MS = 1500;
 
 /**
  * WHETHER THE HAND-OVER'S BUTTONS ARE OFFERED, on what the chain says of the account's key record, read BEFORE
