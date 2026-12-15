@@ -297,6 +297,7 @@ export const ConfigurationForm = ({
                                 </Label>
                                 <Input
                                     id="blockProducerName"
+                                    autoComplete="off"
                                     {...configForm.register("producer")}
                                 />
                             </div>
@@ -328,6 +329,7 @@ export const ConfigurationForm = ({
                                             >
                                                 <Input
                                                     type="text"
+                                                    autoComplete="off"
                                                     {...configForm.register(
                                                         `hosts.${idx}.host`,
                                                     )}

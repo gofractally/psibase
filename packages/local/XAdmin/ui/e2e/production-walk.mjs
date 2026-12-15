@@ -918,6 +918,8 @@ export const partOne = async (options = {}) => {
     });
 
     await step(`Create: a chain of the ${set === "dev" ? "Development" : "Production"} set is booted from the page, with no key chosen or typed for its blocks`, async () => {
+        /** What is wrong on a screen of Create that does not stop the boot: said when the step ends, and fails it. */
+        const createSaid = [];
         if (!W.page.url().includes("#/setup")) await W.page.goto(adminUrl("#/setup"));
         await W.page.waitForSelector(':text("Create network")', { timeout: T });
         await narrow("2-mode");
@@ -943,6 +945,10 @@ export const partOne = async (options = {}) => {
         await W.page.click(`button:has(h2:text-is("${set === "dev" ? "Development" : "Production"}"))`);
         await W.page.waitForSelector('input[placeholder="Block producer name"]', { timeout: T });
         await narrow("4-producer-name");
+        // A NAME BEING MADE IS NOT A SIGN-IN: the field tells the browser to offer nothing it has saved.
+        // (The fault, met by hand in Safari on 2026-12-15: the saved-passwords list offered over the producer's name.)
+        const nameField = await W.page.locator('input[placeholder="Block producer name"]').evaluate((input) => input.getAttribute("autocomplete"));
+        if (nameField !== "off") createSaid.push(`the producer-name field's autocomplete is ${JSON.stringify(nameField)}, expected "off"`);
         // A PRODUCER NAME THE NETWORK RESERVES IS REFUSED BEFORE ANYTHING IS SENT.
         // (The fault: the boot sent with such a name, which stops in its last
         // step and leaves a chain that cannot be finished.)
@@ -1172,6 +1178,7 @@ export const partOne = async (options = {}) => {
         same(await W.page.locator(':text("Private Key"), :text("Secure your block producer account")').count(), 0, "screens that show a key of the account's");
         // (The fault: a second touch asked for by the boot.)
         same(touches(), { create: 1, get: 0 }, "touches of the passkey after the boot");
+        expect(createSaid.length === 0, `on Create's screens: ${createSaid.join("; ")}`);
     });
     // (The plant's walk ends here: its chain can never be finished.)
     if (options.openingFails) return { walk: { passed: results.passed, failed: [...results.failed], touches: touches() }, openingFailed: W.openingFailed ?? null, node: { pid: W.pid } };
