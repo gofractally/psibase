@@ -889,15 +889,26 @@ fn make_spinner() -> ProgressBar {
     progress
 }
 
+/// Ends a spinner with its last word as a line of standard error. (The
+/// spinner's own last message has no line end, and is not written at
+/// all where standard error is not a terminal.)
+fn said(progress: ProgressBar, message: &str) {
+    progress.finish_and_clear();
+    eprintln!("{message}");
+}
+
 fn finish_progress(sig_args: &SigArgs, progress: ProgressBar, num_transactions: usize) {
     if sig_args.proposer.is_some() {
-        progress.finish_with_message(format!(
-            "Proposed {} transaction{}",
-            num_transactions,
-            if num_transactions == 1 { "" } else { "s" }
-        ));
+        said(
+            progress,
+            &format!(
+                "Proposed {} transaction{}",
+                num_transactions,
+                if num_transactions == 1 { "" } else { "s" }
+            ),
+        );
     } else {
-        progress.finish_with_message("Ok");
+        said(progress, "Ok");
     }
 }
 
@@ -2412,23 +2423,28 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
         println!("  site   {account}/site is now this folder: its pages are under site/, the rest is served from its own place");
     }
     match &relist {
-        // An app the store does not show after the deploy, with a profile
-        // the store would take: a reminder, since a deploy lists nothing
-        // by itself (an app that left the store with an earlier release
-        // looks the same from here as one that was never listed). Asked
-        // after the deploy: a roll-back to the folder the store's row
-        // names makes that row true again.
-        Relist::No
-            if matches!(folder.profile, Some(Ok(_)))
-                && listed_version(api, &mut client, account).await.is_none() =>
-        {
-            println!(
-                "  store  {account} is not in the app store. To list this release: psibase files list{}",
-                match &args.dir {
-                    Some(dir) => format!(" {}", dir.display()),
-                    None => " <the release's directory>".to_string(),
-                }
-            )
+        // What the store shows is asked again after the deploy. A
+        // roll-back to the folder the store's row names makes that row
+        // true again: an app that had left the store is back in it. An
+        // app the store still does not show, with a profile the store
+        // would take, gets a reminder: a deploy lists nothing by itself
+        // (an app that left the store with an earlier release looks the
+        // same from here as one that was never listed).
+        Relist::No if listed.is_none() => {
+            let now = listed_version(api, &mut client, account).await;
+            if now.is_some() {
+                println!(
+                    "  store  {account} is in the app store again: this folder is the one its listing names"
+                );
+            } else if matches!(folder.profile, Some(Ok(_))) {
+                println!(
+                    "  store  {account} is not in the app store. To list this release: psibase files list{}",
+                    match &args.dir {
+                        Some(dir) => format!(" {}", dir.display()),
+                        None => " <the release's directory>".to_string(),
+                    }
+                )
+            }
         }
         Relist::No => {}
         Relist::With(profile) => println!(
@@ -3435,7 +3451,7 @@ async fn do_install_local<T: Read + Seek>(
     .await;
     match res {
         Ok(()) => {
-            progress.finish_with_message("Ok");
+            said(progress, "Ok");
             Ok(())
         }
         Err(e) => {
