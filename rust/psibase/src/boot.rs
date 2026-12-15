@@ -483,7 +483,9 @@ pub fn create_boot_transactions_as<R: Read + Seek>(
 }
 
 /// [`create_boot_transactions_as`] with an OPENING: actions that are the
-/// boot's last before it is finished ([`get_initial_actions`]).
+/// boot's last before it is finished ([`get_initial_actions`]). An opening
+/// action that fails leaves a chain that cannot be finished, and it must
+/// not rely on a signature: a boot's actions carry none.
 #[allow(clippy::too_many_arguments)]
 pub fn create_boot_transactions_with<R: Read + Seek>(
     block_signing_key: &Option<AnyPublicKey>,
@@ -876,7 +878,23 @@ mod tests {
             )
             .unwrap()
         };
-        assert_eq!(actions_of(&as_before).len(), without.len());
+        // (Byte for byte: the same packed transactions, in the same groups.)
+        let packed =
+            |groups: &[(String, Vec<SignedTransaction>, bool)]| -> Vec<(String, Vec<Vec<u8>>)> {
+                groups
+                    .iter()
+                    .map(|(label, transactions, _)| {
+                        (
+                            label.clone(),
+                            transactions
+                                .iter()
+                                .map(|trx| trx.transaction.bytes().to_vec())
+                                .collect(),
+                        )
+                    })
+                    .collect()
+            };
+        assert_eq!(packed(&as_before), packed(&plain));
     }
 
     /// A producer's account a node holds the key of: the account is on
