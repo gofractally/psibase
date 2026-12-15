@@ -58,7 +58,7 @@ import { schemaCheck } from "./peer-schema";
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 
 import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
-import { type Desk, type HomeSettings, type Named, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
+import { type Desk, type HomeSettings, type Named, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
 import "./dock.css";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
@@ -3312,7 +3312,7 @@ const start = (account_: string | null) => {
             void invitedBy(asked.inviter, asked.invite, account, made).then((invited) => {
                 // (Only if the account is still the one asked about and the person went nowhere meanwhile.)
                 if (!invited || who !== account || active || desk.welcome || location.pathname !== "/") return;
-                desk.welcome = asked;
+                desk.welcome = welcomeBorneOut(asked, invited.fromHost);
                 save();
                 stepWelcome();
             });

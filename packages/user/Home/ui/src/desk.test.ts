@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import page from "../index.html?raw";
 
-import { HOME_SETTINGS, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, favouritesOf, fuelPercent, isFavourite, toggleFavourite, type Desk, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList } from "./desk";
+import { HOME_SETTINGS, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, favouritesOf, fuelPercent, isFavourite, toggleFavourite, type Desk, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -225,6 +225,14 @@ describe("the welcome of a new account", () => {
     it("leaves out an app the network does not have", () => {
         expect(welcomeSteps("dan", ["profiles", "contacts"], "p4w8ah").map((s) => s.app)).toEqual(["profiles", "contacts"]);
         expect(welcomeSteps("dan", ["tokens"], "p4w8ah")).toEqual([]);
+    });
+    it("AFTER A HOST'S SIGN-UP the welcome names nobody: Profile's step alone, no Contacts step about the host's account and no Favor step; a person's invite keeps all three", () => {
+        const asked = { inviter: "signupsvc", at: 0, invite: "p4w8ah" };
+        const host = welcomeBorneOut(asked, true);
+        expect(host).toEqual({ inviter: "", at: 0 });
+        expect(welcomeSteps(host.inviter, installed, host.invite)).toEqual([{ app: "profiles", path: WELCOME_PATH }]);
+        const person = welcomeBorneOut({ inviter: "dan", at: 0, invite: "p4w8ah" }, false);
+        expect(welcomeSteps(person.inviter, installed, person.invite).map((s) => s.app)).toEqual(["profiles", "contacts", "favor"]);
     });
     it("is started by the dock's own address, and only by an account's name", () => {
         expect(welcomeAsked("/", "?welcome=dan&invite=p4w8ah", "sat")).toEqual({ inviter: "dan", at: 0, invite: "p4w8ah" });
