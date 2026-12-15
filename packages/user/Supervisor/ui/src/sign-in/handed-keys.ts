@@ -62,6 +62,20 @@ export const keysBlock = (account: string, owner: HandedKey, active: HandedKey):
         active: { key: hexOf(active.key), seq: seqOf(active.seq) },
     });
 
+/**
+ * A PRESS THAT NEEDS THE PASSKEY IS CARRIED ACROSS THE VISIT TO THE VAULT'S PAGE. The passkey is used on the vault's
+ * own page, and the person comes back to this one: what they pressed is done then, without a second press. `what`
+ * names the press (kept with the visit, in this tab; no link brings one): the keys being shown, or Recover itself.
+ */
+export const SHOW_KEYS = "handed-keys";
+export const RECOVER = "recover";
+export const carryOf = (what: typeof SHOW_KEYS | typeof RECOVER, account: string) => ({ what, account });
+/** What a press carried back asks of the Recover step: nothing, unless it is one of its two presses for a real name. */
+export const carriedPress = (carried: { what: string; account: string } | undefined): { press: "keys" | "recover"; account: string } | undefined =>
+    carried && /^[a-z][a-z0-9-]{0,17}$/.test(carried.account) && (carried.what === SHOW_KEYS || carried.what === RECOVER)
+        ? { press: carried.what === SHOW_KEYS ? "keys" : "recover", account: carried.account }
+        : undefined;
+
 /** The words of the two screens. `name`: the account. */
 export const handedWords = (name: string) => ({
     title: `No key controls ${name}`,
