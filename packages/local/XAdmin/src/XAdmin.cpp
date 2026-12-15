@@ -15,6 +15,7 @@
 #include <services/system/Transact.hpp>
 
 #include "AdminLogin.hpp"
+#include "Handover.hpp"
 
 using namespace psibase;
 using namespace LocalService;
@@ -919,52 +920,6 @@ namespace LocalService
       return isAdminSocket(socket, !forwarded.empty());
    }
 
-   namespace
-   {
-      // The admin page's request for a person's keys (HandoverRequestRow).
-      struct HandoverQuery
-      {
-         std::string account;
-         std::string state;
-         PSIO_REFLECT(HandoverQuery, account, state)
-      };
-      constexpr std::int64_t handoverLastsUs = std::int64_t{10} * 60 * 1'000'000;
-      std::int64_t handoverNowUs()
-      {
-         return std::chrono::duration_cast<std::chrono::microseconds>(
-                    std::chrono::system_clock::now().time_since_epoch())
-             .count();
-      }
-      // 16 to 64 characters of A-Z a-z 0-9 _ -
-      bool handoverState(std::string_view state)
-      {
-         if (state.size() < 16 || state.size() > 64)
-            return false;
-         return std::ranges::all_of(state, [](char c) {
-            return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-                   c == '_' || c == '-';
-         });
-      }
-      // Readable by a page of the supervisor's origin of this network (the
-      // sign-in page) and by no other: its origin by name, never `*`, and
-      // nothing said of credentials.
-      std::vector<HttpHeader> handoverCors(const HttpRequest& req)
-      {
-         std::vector<HttpHeader> headers;
-         for (auto& h : allowCors(req, AccountNumber{"supervisor"}))
-         {
-            if (h.matches("Access-Control-Allow-Origin"))
-               headers.push_back(std::move(h));
-         }
-         if (!headers.empty())
-         {
-            headers.push_back({"Access-Control-Allow-Methods", "GET"});
-            headers.push_back({"Vary", "Origin"});
-         }
-         return headers;
-      }
-   }  // namespace
-
    std::optional<HttpReply> XAdmin::serveSys(HttpRequest req, std::optional<std::int32_t> socket)
    {
       check(getSender() == XHttp::service, "Wrong sender");
@@ -1041,76 +996,21 @@ namespace LocalService
             return HttpReply::methodNotAllowed(req);
          }
       }
-      else if (target == "/handover/pending")
+      else if (target.starts_with("/handover/"))
       {
-         // OPEN TO ANYBODY, and it says one thing: whether this exact pair
-         // is the request the admin page has out now. The network's
-         // sign-in page asks it, from a browser this host may otherwise be
-         // closed to, before it offers anything on a link's word. No body,
-         // and the same answer for a pair that never was, one that was
-         // replaced, one that is finished and one that ran out. Readable by
-         // a page of the supervisor's origin and of no other; no
-         // credentials are taken or wanted.
-         if (req.method == "OPTIONS")
-            return HttpReply{.headers = handoverCors(req)};
-         if (req.method != "GET")
-            return HttpReply::methodNotAllowed(req);
-         auto asked   = req.query<HandoverQuery>();
-         bool pending = false;
-         PSIBASE_SUBJECTIVE_TX
-         {
-            auto row = open<HandoverRequestTable>().get({});
-            pending  = row && !asked.account.empty() && !asked.state.empty() &&
-                      row->account == asked.account && row->state == asked.state &&
-                      row->expires > handoverNowUs();
-         }
-         auto headers = handoverCors(req);
-         headers.push_back({"Cache-Control", "no-store"});
-         return HttpReply{.status  = pending ? HttpStatus::noContent : HttpStatus::notFound,
-                          .headers = std::move(headers)};
-      }
-      else if (target == "/handover/begin" || target == "/handover/finish")
-      {
-         if (auto reply = checkAuth(req, socket))
-            return reply;
-         if (req.method != "POST")
-            return HttpReply::methodNotAllowed(req);
-         if (target == "/handover/finish")
-         {
-            PSIBASE_SUBJECTIVE_TX
-            {
-               auto table = open<HandoverRequestTable>();
-               if (auto row = table.get({}))
-                  table.remove(*row);
-            }
-            return HttpReply{.status = HttpStatus::noContent};
-         }
-         if (req.contentType != "application/json")
-         {
-            return HttpReply{
-                .status      = HttpStatus::unsupportedMediaType,
-                .contentType = "text/html",
-                .body        = toVec("Content-Type must be application/json\n"),
-            };
-         }
-         auto body = psio::from_ijson<HandoverQuery>(req.body);
-         if (AccountNumber{body.account} == AccountNumber{} ||
-             AccountNumber{body.account}.str() != body.account || !handoverState(body.state))
-         {
-            return HttpReply{
-                .status      = HttpStatus::badRequest,
-                .contentType = "text/plain",
-                .body = toVec("a request names an account and a value of 16 to 64 characters of A-Z a-z 0-9 _ -\n"),
-            };
-         }
-         PSIBASE_SUBJECTIVE_TX
-         {
-            // (The newest takes the place of the one before: one row.)
-            open<HandoverRequestTable>().put({.account = body.account,
-                                              .state   = body.state,
-                                              .expires = handoverNowUs() + handoverLastsUs});
-         }
-         return HttpReply{.status = HttpStatus::noContent};
+         // The hand-over of the producer's account to a person's keys
+         // (Handover.cpp). One of its routes is open to anybody; who may
+         // ask the others is its to say, after the admin check.
+         std::optional<HttpReply> refusal;
+         bool                     asked = false;
+         auto reply = Handover::serve(req, [&] {
+            asked   = true;
+            refusal = checkAuth(req, socket);
+            return !refusal.has_value();
+         });
+         if (asked && refusal)
+            return refusal;
+         return reply;
       }
       else if (target == "/boot")
       {
