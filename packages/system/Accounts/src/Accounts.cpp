@@ -94,7 +94,11 @@ namespace SystemService
       }
       else
       {
-         check(getSender() == getReceiver() || getSender() == AccountNumber("namemarket"),
+         // `branding` approves the one name the network gives itself (its
+         // `setNetworkName`, which only the network's own authority can
+         // send): that name is not bought.
+         check(getSender() == getReceiver() || getSender() == AccountNumber("namemarket") ||
+                   getSender() == AccountNumber("branding"),
                "unauthorized");
       }
 

@@ -224,8 +224,13 @@ pub mod service {
         } else {
             // A hashed number does not show its spelling: the name market
             // refuses a reserved spelling before it approves the number.
+            // `branding` approves the one name the network gives itself
+            // (its `setNetworkName`, which only the network's own
+            // authority can send): that name is not bought.
             check(
-                get_sender() == get_service() || get_sender() == account!("namemarket"),
+                get_sender() == get_service()
+                    || get_sender() == account!("namemarket")
+                    || get_sender() == account!("branding"),
                 "unauthorized",
             );
         }

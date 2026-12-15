@@ -1260,7 +1260,7 @@ fn invites(chain: psibase::Chain) -> Result<(), psibase::Error> {
             service: invite,
             method: MethodNumber::new(method_raw!("createAccount")),
             rawData: psio::to_pssz(&(
-                account!("alicealice"),
+                account!("alicealice1"),
                 SubjectPublicKeyInfo(new_pub_key_der),
             ))
             .into(),
@@ -1302,11 +1302,11 @@ fn invites(chain: psibase::Chain) -> Result<(), psibase::Error> {
     assert_eq!(cred_resources.value, min_resource_buffer);
 
     // The new account has the fuel the invite held for it.
-    let new_fuel = fuel_of(&chain, account!("alicealice"));
+    let new_fuel = fuel_of(&chain, account!("alicealice1"));
     // Nobody else is told an account's fuel (gofractally/psibase#2113).
     assert!(
         Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
-            .get_resources(account!("alicealice"))
+            .get_resources(account!("alicealice1"))
             .get()
             .is_err(),
         "another account was told alicealice's fuel"

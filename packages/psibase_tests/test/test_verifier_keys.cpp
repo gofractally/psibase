@@ -568,7 +568,7 @@ TEST_CASE("auth-sig: the verifier is stored with each key")
    auto owner      = getSubjectPublicKeyInfo(ownerPriv);
    auto activePriv = PrivateKeyInfo::create("secp256r1");
    auto active     = getSubjectPublicKeyInfo(activePriv);
-   auto bob        = AccountNumber{"bobbobbob"};
+   auto bob        = AccountNumber{"bobbobbob1"};
    REQUIRE(t.from(f.alice)
                .to<AuthSig>()
                .newAccount(bob, KeySpec::of(owner), KeySpec::of(active), f.alice)
@@ -739,13 +739,13 @@ TEST_CASE("auth-sig: only keys that have a verifier are stored")
          CHECK(authSig.setKeys(KeySpec{SubjectPublicKeyInfo{key}, 0, VerifyR1::service}, ok)
                    .failed("unsupported public key"));
          t.startBlock(0);
-         CHECK(authSig.newAccount(AccountNumber{"carolcarol"}, bad, ok, std::nullopt)
+         CHECK(authSig.newAccount(AccountNumber{"carolcarol1"}, bad, ok, std::nullopt)
                    .failed("unsupported public key"));
          t.startBlock(0);
-         CHECK(authSig.newAccount(AccountNumber{"carolcarol"}, ok, bad, std::nullopt)
+         CHECK(authSig.newAccount(AccountNumber{"carolcarol1"}, ok, bad, std::nullopt)
                    .failed("unsupported public key"));
          t.startBlock(0);
       }
-      CHECK(authSig.newAccount(AccountNumber{"carolcarol"}, ok, ok, std::nullopt).succeeded());
+      CHECK(authSig.newAccount(AccountNumber{"carolcarol1"}, ok, ok, std::nullopt).succeeded());
    }
 }

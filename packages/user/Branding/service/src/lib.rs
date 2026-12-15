@@ -201,6 +201,10 @@ mod service {
 
         assert!(psibase::is_account_name(&name), "Network name invalid");
         let mode = services::accounts::NewAccountMode::MatchExisting;
+        // The network's own name is not bought at the name market,
+        // whatever its spelling: this service approves it, as the
+        // accounts service lets it.
+        services::accounts::Wrapper::call().preapproveAcc(account);
         if account.is_hashed() {
             AuthDelegate::call().newNamed(name.clone(), SERVICE, mode);
         } else {

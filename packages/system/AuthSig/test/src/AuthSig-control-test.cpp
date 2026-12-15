@@ -1,6 +1,7 @@
 // Owner and active keys, pending changes, pause, freeze and the recovery
 // partner (gofractally/psibase #2275, sections 4.1 and 5). Each case fails
 // without the rule it names.
+#include <algorithm>
 #include <catch2/catch_all.hpp>
 #include <psibase/DefaultTestChain.hpp>
 #include <psibase/nativeTables.hpp>
@@ -149,7 +150,7 @@ namespace
       AccountNumber other   = t.addAccount(AccountNumber{"somebody"});
 
       Key           owner, active;
-      AccountNumber alice = AccountNumber{"alicealice"};
+      AccountNumber alice = AccountNumber{"alicealice1"};
 
       transactor<AuthService> as{alice, AuthService::service};
       transactor<AuthService> byPartner{partner, AuthService::service};
@@ -283,7 +284,7 @@ TEST_CASE("auth-sig: the recovery partner is who newAccount names, never its sen
    Fixture f;
    Key     key;
    // Made by `other`, which names `partner`: `partner` is it, and acts as it.
-   AccountNumber named{"namedpartn"};
+   AccountNumber named{"namedpart1"};
    REQUIRE(f.t.from(f.other)
                .to<AuthService>()
                .newAccount(named, key.spec(), key.spec(), f.partner)
@@ -305,15 +306,15 @@ TEST_CASE("auth-sig: the recovery partner is who newAccount names, never its sen
    // A partner is an account that exists, and not the new account itself.
    CHECK(f.t.from(f.other)
              .to<AuthService>()
-             .newAccount(AccountNumber{"selfpartnr"}, key.spec(), key.spec(),
-                         AccountNumber{"selfpartnr"})
+             .newAccount(AccountNumber{"selfpartnr1"}, key.spec(), key.spec(),
+                         AccountNumber{"selfpartnr1"})
              .failed("an account cannot be its own recovery partner"));
    CHECK(f.t.from(f.other)
              .to<AuthService>()
-             .newAccount(AccountNumber{"ghostpartn"}, key.spec(), key.spec(),
+             .newAccount(AccountNumber{"ghostpartn1"}, key.spec(), key.spec(),
                          AccountNumber{"nosuchacct"})
              .failed("recovery partner does not exist"));
-   CHECK(!f.t.to<Accounts>().exists(AccountNumber{"ghostpartn"}).returnVal());
+   CHECK(!f.t.to<Accounts>().exists(AccountNumber{"ghostpartn1"}).returnVal());
 }
 
 TEST_CASE("auth-sig: the active key cannot perform a control action")
@@ -1115,6 +1116,11 @@ TEST_CASE("auth-sig: accounts by recovery partner, paginated")
 
    auto list = waiting(f.partner);
    REQUIRE(list.size() == 3);
+   // The list is in the order of the accounts' numbers, which is not the
+   // order of their names: looked at here in the order they were set up.
+   std::ranges::sort(list, {}, [&](const auto& edge) {
+      return edge.node.account == paused ? 0 : edge.node.account == pending ? 1 : 2;
+   });
    CHECK(list[0].node.account == paused);
    CHECK(list[0].node.state == AccountState::paused);
    CHECK(!list[0].node.pending);
@@ -1152,7 +1158,7 @@ TEST_CASE("auth-sig: accounts by recovery partner, paginated")
          INFO(queryName << ", " << asker.who << ": " << reply);
          CHECK(reply.find("permission denied") != std::string::npos);
          CHECK(reply.find("acct1") == std::string::npos);
-         CHECK(reply.find("alicealice") == std::string::npos);
+         CHECK(reply.find("alicealice1") == std::string::npos);
       }
 
    auto otherList = waiting(f.other);
@@ -1202,7 +1208,7 @@ TEST_CASE("auth-sig: an account is its record and three index rows")
    };
    auto before = rows();
    Key  owner, active;
-   f.create(AccountNumber{"bobbobbob"}, owner, active);
+   f.create(AccountNumber{"bobbobbob1"}, owner, active);
    auto after = rows();
    CHECK(after.count[0] == before.count[0] + 1);
    CHECK(after.count[1] == before.count[1] + 1);

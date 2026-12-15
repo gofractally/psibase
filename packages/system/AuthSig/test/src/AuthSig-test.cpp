@@ -205,20 +205,20 @@ SCENARIO("AuthSig::newAccount does not overwrite an existing account key")
    THEN("newNamed requires a canonical hashed primary name and never replaces its keys")
    {
       using AuthSig::KeySpec;
-      constexpr auto hashed = "abcdefghijklmnopqrstuvwx"_a;
+      constexpr auto hashed = "abcdefghijklmnopqrstuvw1"_a;
       static_assert(hashed.isHashed());
       auto key    = KeySpec::of(alice_keys.first);
       auto other  = KeySpec::of(bob_keys.first);
       auto create = attacker.to<AuthSig::AuthSig>();
-      for (auto bad : {"newuser00", "abcdefghijklmnopqrstuvwx+1", "#866c01c5bde3a700"})
+      for (auto bad : {"newuser00", "abcdefghijklmnopqrstuvw1+1", "#866c01c5bde3a700"})
          REQUIRE(create.newNamed(bad, key, key, std::nullopt).failed("expected a hashed account name"));
       REQUIRE(create.newAccount(hashed, key, key, std::nullopt).failed("invalid account name"));
-      REQUIRE(create.newNamed("abcdefghijklmnopqrstuvwx", key, key, victim.id).succeeded());
+      REQUIRE(create.newNamed("abcdefghijklmnopqrstuvw1", key, key, victim.id).succeeded());
       auto account = victim.to<Accounts>().getAccount(hashed).returnVal();
       REQUIRE(account.has_value());
-      CHECK(account->displayName() == "abcdefghijklmnopqrstuvwx");
+      CHECK(account->displayName() == "abcdefghijklmnopqrstuvw1");
       CHECK(account->authService == AuthSig::AuthSig::service);
-      REQUIRE(create.newNamed("abcdefghijklmnopqrstuvwx", other, other, attacker.id)
+      REQUIRE(create.newNamed("abcdefghijklmnopqrstuvw1", other, other, attacker.id)
                   .failed("account already exists"));
       auto record = create.getRecord(hashed).returnVal();
       REQUIRE(record.has_value());

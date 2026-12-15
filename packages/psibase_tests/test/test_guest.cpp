@@ -88,12 +88,12 @@ TEST_CASE("guest: its auth service cannot be changed")
 TEST_CASE("guest: the name cannot be created again")
 {
    Fixture f;
-   // By an ordinary account: the name is too short for it, before it is
+   // By an ordinary account: the name is not a free one, before it is
    // found to be taken.
    CHECK(f.t.from(f.alice)
              .to<Accounts>()
              .newAccount(guest, AuthAny::service, NewAccountMode::requireNew)
-             .failed("account name must be at least"));
+             .failed("a free account name has at least"));
    // And by the one account that may create short names
    for (auto mode : {NewAccountMode::requireNew, NewAccountMode::matchExisting})
       CHECK(f.t.from(Accounts::service)
