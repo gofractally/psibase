@@ -7,7 +7,11 @@
 //
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem \
 //   CHAIN_DIR=<chain directory> PSIBASE=<path to the psibase client> \
+//   CLPSI=<path to the terminal client, e.g. <build>/rust/release/clpsi> \
 //   node manage-keys.mjs <port>
+//
+// CLPSI is required and has no default: the terminal sign-in steps run the client it names, and a run that found
+// one by itself (an old one, somewhere in a home directory) would test that one and say nothing of it.
 //
 // (with signin-lib.mjs beside it). Without CHAIN_DIR and PSIBASE the
 // command-line check is skipped, and the run says so.
@@ -47,6 +51,10 @@ import {
     welcome,
 } from "./signin-lib.mjs";
 
+if (!process.env.CLPSI || !fs.existsSync(process.env.CLPSI)) {
+    console.error(`not started: CLPSI must name the terminal client to test (for a tree's build, <build>/rust/release/clpsi); it ${process.env.CLPSI ? `names ${process.env.CLPSI}, which is not there` : "is not set"}`);
+    process.exit(2);
+}
 const tokensE2e = process.env.TOKENS_E2E ?? new URL("./", import.meta.url).href;
 const { claimWelcome } = await import(new URL("welcome.mjs", tokensE2e).href);
 
@@ -317,7 +325,7 @@ await step(a, "a signature with a key the caller passes (sign-explicit) is made 
 // (the password is the part that travels).
 
 const C = `mc${rand()}1`;
-const clpsi = process.env.CLPSI ?? path.join(os.homedir(), "clpsi-signin-test/clpsi");
+const clpsi = process.env.CLPSI;
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "manage-keys-"));
 const children = [];
 process.on("exit", () => children.forEach((child) => child.kill()));
