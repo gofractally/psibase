@@ -4427,3 +4427,430 @@ fn a_tokens_groups_are_read_from_both_of_its_lists_at_a_block() {
         )
     );
 }
+
+// ---------------------------------------------------------------------
+// Accept all (gofractally/psibase#2549)
+
+/// Alice's wallet with two tokens she has accepted (psi: 1, four places;
+/// cat: 7, two places).
+const TWO_TOKENS: &str = r#"{"data":{
+  "mine":{"edges":[
+    {"node":{"tokenId":1,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"","amount":"1000000","terms":3,"orders":0,
+      "token":{"id":1,"precision":4,"flags":0,"issuer":"alice","issued":"10000000","retired":"0","maxIssued":"1000000000","iconHash":null,"symbol":"psi"}}},
+    {"node":{"tokenId":7,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"","amount":"500","terms":3,"orders":0,
+      "token":{"id":7,"precision":2,"flags":0,"issuer":"alice","issued":"1000","retired":"0","maxIssued":"100000","iconHash":null,"symbol":"cat"}}}],
+    "pageInfo":{"hasNextPage":false}},
+  "heldByMe":{"edges":[],"pageInfo":{"hasNextPage":false}},
+  "tokens":[]}}"#;
+
+/// The wallet above, answered at block 40.
+fn with_two_tokens() -> u64 {
+    let subscription = start();
+    let update = host::Update {
+        block: 40,
+        answer: Some(TWO_TOKENS.as_bytes().to_vec()),
+        events: vec![],
+    };
+    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
+    sent();
+    subscription
+}
+
+/// `from` sent `to` this much of `token`, and it waits (`tag`).
+fn waits(token: u32, from: &str, to: &str, tag: u128, amount: u64) -> Event {
+    let (from, to) = (account(from), account(to));
+    Event::Transferred {
+        token,
+        from: Addr::own(from),
+        from_terms: 0,
+        to: Addr::tagged(from, to, tokens_core::kind::PENDING, tag),
+        to_terms: tokens_core::terms::WAITING,
+        amount,
+        flags: 0,
+        memo: "for you".into(),
+        data: vec![],
+        by: from,
+    }
+}
+
+/// The waiting transfer `tag` that `from` sent `to` went into `into`'s own
+/// balance: accepted by its receiver, or taken back by its sender.
+fn settled(token: u32, from: &str, to: &str, tag: u128, amount: u64, into: &str) -> Event {
+    let (from, to, into) = (account(from), account(to), account(into));
+    Event::Transferred {
+        token,
+        from: Addr::tagged(from, to, tokens_core::kind::PENDING, tag),
+        from_terms: tokens_core::terms::WAITING,
+        to: Addr::own(into),
+        to_terms: 0,
+        amount,
+        flags: 0,
+        memo: String::new(),
+        data: vec![],
+        by: into,
+    }
+}
+
+/// The transfer that accepts the waiting transfer `tag` from `from`, as
+/// the service's own wrapper packs it.
+fn accepting(token: u32, from: &str, tag: u128, units: u64) -> Vec<u8> {
+    use psibase::ServiceWrapper;
+    let me = psibase::AccountNumber::new(account("alice"));
+    tokens::Wrapper::pack()
+        .transfer(
+            token,
+            tokens::Address {
+                trustee: psibase::AccountNumber::new(account(from)),
+                beneficiary: me,
+                kind: tokens_core::kind::PENDING,
+                tag: format!("{tag:032x}"),
+            },
+            tokens::Address::own(me),
+            psibase::services::token_types::Quantity::new(units),
+            psibase::Memo::try_from(String::new()).unwrap(),
+            vec![],
+            0,
+            0,
+        )
+        .rawData
+        .to_vec()
+}
+
+/// What the plugin lists as waiting: (token, sender, tag's last two hex digits, settling).
+fn waiting_now() -> Vec<(u32, String, String, bool)> {
+    let list: Connection<api::PendingTransfer> =
+        call("waiting", psio::to_pssz(&(Page::first(100),))).unwrap();
+    list.edges
+        .into_iter()
+        .map(|e| e.node)
+        .filter(|w| w.incoming)
+        .map(|w| {
+            (
+                w.token_id,
+                w.creditor,
+                w.tag[w.tag.len() - 2..].to_string(),
+                w.settling == Some(true),
+            )
+        })
+        .collect()
+}
+
+/// `accept_all(token)` as a view gives it: what the plugin sent, and the
+/// transaction's actions (method, packed arguments) with its request at
+/// the host; `None` where no transaction was made.
+fn accept_all(request: u64, token: u32) -> (Vec<Envelope>, Option<(u64, Vec<(String, Vec<u8>)>)>) {
+    broker::request(plugin, VIEW, request, "accept_all", psio::to_pssz(&(token,)));
+    let out = sent();
+    let submit = out.iter().find(|e| e.method == "submit").map(|submit| {
+        let actions = psio::from_pssz::<args::submit>(&submit.body)
+            .unwrap()
+            .actions;
+        (
+            submit.request,
+            actions.into_iter().map(|a| (a.method, a.data)).collect(),
+        )
+    });
+    (out, submit)
+}
+
+fn applied(submit: u64) -> Vec<Envelope> {
+    broker::reply(
+        plugin,
+        submit,
+        OK,
+        psio::to_pssz(&host::Applied {
+            id: "ab".repeat(32),
+            block: None,
+        }),
+    );
+    sent()
+}
+
+/// Three transfers wait for alice from two senders in two tokens she has
+/// accepted; a fourth is of a token she has not; and one she sent waits
+/// for bob.
+fn three_wait(subscription: u64) {
+    let out = block(
+        subscription,
+        41,
+        vec![
+            waits(1, "bob", "alice", 0xa1, 25_000),
+            waits(1, "carol", "alice", 0xa2, 10_000),
+            waits(7, "bob", "alice", 0xa3, 300),
+            waits(9, "dave", "alice", 0xa4, 5),
+            waits(1, "alice", "bob", 0xa5, 7),
+        ],
+    );
+    // (Token 9 is new to the wallet: its details are asked for, once.)
+    for asked in out.iter().filter(|e| e.method == "query") {
+        broker::reply(
+            plugin,
+            asked.request,
+            OK,
+            psio::to_pssz(
+                &r#"{"data":{"tokens":[{"id":9,"precision":0,"flags":0,"issuer":"dave","issued":"1000","retired":"0","maxIssued":"100000","iconHash":null,"symbol":"dog"}]}}"#
+                    .to_string()
+                    .into_bytes(),
+            ),
+        );
+    }
+    sent();
+}
+
+// FAULT: one transaction a row; an accept in another order than the list;
+// a row of a token not accepted, a row the user sent, taken too; a read of
+// the node to learn what waits.
+#[test]
+fn accept_all_is_one_transaction_of_one_transfer_a_waiting_row_in_the_lists_order() {
+    let subscription = with_two_tokens();
+    three_wait(subscription);
+    assert_eq!(
+        waiting_now(),
+        [
+            (1, "bob".to_string(), "a1".to_string(), false),
+            (1, "carol".to_string(), "a2".to_string(), false),
+            (7, "bob".to_string(), "a3".to_string(), false),
+            (9, "dave".to_string(), "a4".to_string(), false),
+        ]
+    );
+    // The approval is the plugin's form: the count, and the total of each token.
+    let form: api::Form = call(
+        "form",
+        psio::to_pssz(&(api::Draft::of(api::draft::ACCEPT_ALL),)),
+    )
+    .unwrap();
+    assert_eq!(
+        (form.title.as_str(), form.ready, form.problem.as_str()),
+        ("Accept 3 transfers: 3.5000 PSI, 3.00 CAT", true, "")
+    );
+    assert_eq!(form.caution, "");
+
+    let (out, submit) = accept_all(61, 0);
+    assert!(
+        out.iter()
+            .all(|e| !matches!(e.method.as_str(), "query" | "read_at" | "sleep")),
+        "the node was asked: {out:?}"
+    );
+    assert_eq!(out.iter().filter(|e| e.method == "submit").count(), 1);
+    let (submit, actions) = submit.unwrap();
+    assert_eq!(
+        actions,
+        [
+            ("transfer".to_string(), accepting(1, "bob", 0xa1, 25_000)),
+            ("transfer".to_string(), accepting(1, "carol", 0xa2, 10_000)),
+            ("transfer".to_string(), accepting(7, "bob", 0xa3, 300)),
+        ]
+    );
+    // THE PLUGIN'S PENDING STATE: the three are settling, and the views
+    // were told to read the list again; the fourth is as it was.
+    assert!(events_of(&out).contains(&"escrow_changed"), "{out:?}");
+    assert_eq!(
+        waiting_now()
+            .into_iter()
+            .map(|w| (w.2, w.3))
+            .collect::<Vec<_>>(),
+        [
+            ("a1".to_string(), true),
+            ("a2".to_string(), true),
+            ("a3".to_string(), true),
+            ("a4".to_string(), false),
+        ]
+    );
+    let out = applied(submit);
+    let reply = out.iter().find(|e| e.in_reply_to == Some(61)).unwrap();
+    assert_eq!(reply.method, OK);
+    let receipt: api::Receipt = psio::from_pssz(&reply.body).unwrap();
+    assert_eq!(
+        receipt.text.as_deref(),
+        Some("Accepted 3 transfers: 3.5000 PSI, 3.00 CAT: applied")
+    );
+    let requests: Connection<api::Request> =
+        call("requests", psio::to_pssz(&(Page::first(1),))).unwrap();
+    assert_eq!(
+        requests.edges[0].node.what,
+        "accept 3 transfers: 3.5000 PSI, 3.00 CAT"
+    );
+    // Applied, and its events not heard yet: still settling, not offered again.
+    assert!(waiting_now().iter().take(3).all(|w| w.3));
+    // The transaction's events take the rows away; nothing is asked of the node.
+    let out = block(
+        subscription,
+        42,
+        vec![
+            settled(1, "bob", "alice", 0xa1, 25_000, "alice"),
+            settled(1, "carol", "alice", 0xa2, 10_000, "alice"),
+            settled(7, "bob", "alice", 0xa3, 300, "alice"),
+        ],
+    );
+    assert!(
+        out.iter()
+            .all(|e| !matches!(e.method.as_str(), "query" | "read_at")),
+        "{out:?}"
+    );
+    assert_eq!(
+        waiting_now(),
+        [(9, "dave".to_string(), "a4".to_string(), false)]
+    );
+}
+
+// FAULT: the rows a view drew are sent, though one has left the picture
+// since (its sender took it back): the whole transaction would fail.
+#[test]
+fn accept_all_leaves_out_a_row_that_is_no_longer_in_the_picture() {
+    let subscription = with_two_tokens();
+    three_wait(subscription);
+    // Bob takes back what he sent of psi.
+    block(
+        subscription,
+        42,
+        vec![settled(1, "bob", "alice", 0xa1, 25_000, "bob")],
+    );
+    let form: api::Form = call(
+        "form",
+        psio::to_pssz(&(api::Draft::of(api::draft::ACCEPT_ALL),)),
+    )
+    .unwrap();
+    assert_eq!(form.title, "Accept 2 transfers: 1.0000 PSI, 3.00 CAT");
+    let (_, submit) = accept_all(62, 0);
+    assert_eq!(
+        submit.unwrap().1,
+        [
+            ("transfer".to_string(), accepting(1, "carol", 0xa2, 10_000)),
+            ("transfer".to_string(), accepting(7, "bob", 0xa3, 300)),
+        ]
+    );
+}
+
+// FAULT: rows left marked as being accepted after a transaction that was
+// not applied (nothing is offered on them any more); a failure said as done.
+#[test]
+fn accept_all_that_the_chain_refuses_accepts_nothing_and_leaves_the_list_as_it_was() {
+    let subscription = with_two_tokens();
+    three_wait(subscription);
+    let before = waiting_now();
+    let (_, submit) = accept_all(63, 0);
+    broker::reply(
+        plugin,
+        submit.unwrap().0,
+        ERROR,
+        psio::to_pssz(&"no such balance: it was taken back".to_string()),
+    );
+    let out = sent();
+    let reply = out.iter().find(|e| e.in_reply_to == Some(63)).unwrap();
+    assert_eq!(reply.method, ERROR);
+    assert!(
+        psio::from_pssz::<String>(&reply.body)
+            .unwrap()
+            .contains("no such balance: it was taken back"),
+        "the chain's own words"
+    );
+    assert!(events_of(&out).contains(&"escrow_changed"), "{out:?}");
+    assert_eq!(waiting_now(), before, "every row is there, none settling");
+}
+
+// FAULT: no bound (a transaction of more actions than the host takes); a
+// bound that takes other rows than the first of the list; words that say
+// all where some stay.
+#[test]
+fn accept_all_takes_the_first_sixteen_and_says_how_many_wait() {
+    let subscription = with_two_tokens();
+    block(
+        subscription,
+        41,
+        (0..18u128)
+            .map(|i| waits(1, "bob", "alice", 0x100 + i, 10_000))
+            .collect(),
+    );
+    let form: api::Form = call(
+        "form",
+        psio::to_pssz(&(api::Draft::of(api::draft::ACCEPT_ALL),)),
+    )
+    .unwrap();
+    assert_eq!(
+        form.title,
+        "Accept the first 16 of 18 transfers: 16.0000 PSI"
+    );
+    assert!(form.caution.starts_with("2 more stay listed"), "{}", form.caution);
+    let (_, submit) = accept_all(64, 0);
+    let (submit, actions) = submit.unwrap();
+    assert_eq!(api::ACCEPT_ALL_MOST, 16);
+    assert_eq!(
+        actions,
+        (0..16u128)
+            .map(|i| ("transfer".to_string(), accepting(1, "bob", 0x100 + i, 10_000)))
+            .collect::<Vec<_>>()
+    );
+    applied(submit);
+    let settling = waiting_now().iter().filter(|w| w.3).count();
+    assert_eq!((settling, waiting_now().len()), (16, 18));
+}
+
+// FAULT: one token's button accepts every token's rows; an empty
+// transaction is sent where nothing can be accepted.
+#[test]
+fn accept_all_of_one_token_takes_that_tokens_rows_and_is_refused_where_none_can_be_taken() {
+    let subscription = with_two_tokens();
+    three_wait(subscription);
+    let (_, submit) = accept_all(65, 7);
+    assert_eq!(
+        submit.unwrap().1,
+        [("transfer".to_string(), accepting(7, "bob", 0xa3, 300))]
+    );
+    // Token 9 is not accepted: its payment is accepted with its terms, by itself.
+    let (out, submit) = accept_all(66, 9);
+    assert!(submit.is_none());
+    let reply = out.iter().find(|e| e.in_reply_to == Some(66)).unwrap();
+    assert_eq!(reply.method, ERROR);
+    assert!(psio::from_pssz::<String>(&reply.body)
+        .unwrap()
+        .contains("Nothing that waits for you can be accepted here now."));
+    let form: api::Form = call(
+        "form",
+        psio::to_pssz(&(api::Draft {
+            token: 9,
+            ..api::Draft::of(api::draft::ACCEPT_ALL)
+        },)),
+    )
+    .unwrap();
+    assert!(!form.ready);
+}
+
+// FAULT: a transfer its token's issuer has frozen is put in the
+// transaction (the chain refuses it, and with it every other); a row
+// whose amount cannot be read is sent as nothing.
+#[test]
+fn accept_all_takes_no_frozen_row_and_none_it_cannot_read() {
+    use tokens_client_plugin::ticket::{self, Waits};
+    let psi = api::TokenInfo {
+        id: 1,
+        precision: 4,
+        symbol: "psi".into(),
+        ..Default::default()
+    };
+    let row = |tag: &'static str, amount: &'static str, frozen: bool| Waits {
+        token: 1,
+        creditor: "bob",
+        debitor: "alice",
+        tag,
+        amount,
+        frozen,
+    };
+    let taken = ticket::claimable(
+        [
+            row("a1", "1.0000", false),
+            row("a2", "2.0000", true),
+            row("a3", "not a number", false),
+            row("a4", "0.5000", false),
+        ],
+        "alice",
+        0,
+        |_| Some(psi.clone()),
+    );
+    assert_eq!(
+        taken.rows.iter().map(|r| r.2.as_str()).collect::<Vec<_>>(),
+        ["a1", "a4"]
+    );
+    assert_eq!((taken.eligible, taken.sums.len()), (2, 1));
+    assert_eq!(ticket::claimable_words(&taken), format!("2 transfers: {}", taken.sums[0]));
+    assert!(taken.sums[0].starts_with("1.5000"), "{}", taken.sums[0]);
+}

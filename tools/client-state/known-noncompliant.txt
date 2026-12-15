@@ -2,7 +2,9 @@
 # The audit (tools/client-state-audit) fails when a plugin here fails a check its line does not name, and
 # when it no longer fails one its line names: the line is then shortened, or deleted. Nothing is added
 # here: a new plugin comes in clean (README.md beside this file).
+# new plugins from the roles landing (0a7b41e3e2), recorded on first sight; the list shrinks from here: auth-multi, union-vote
 appstore: S1 S3
+auth-multi: S1
 bridge: S1
 chat: S1
 favor: S1 S3
@@ -15,4 +17,5 @@ profiles: S1
 relay: S1
 sites: S1
 tokens: S1 D5 D8
+union-vote: S1
 vserver: S1

@@ -107,6 +107,12 @@ export const commands = {
             memo: string = "",
         ) => ({ token, creditor, tag, memo }),
     ),
+    // EVERY transfer that waits for the account and can be accepted as it
+    // is, in ONE transaction (gofractally/psibase#2549): `token` 0 is
+    // every token, else that token's rows only. Which rows is the
+    // plugin's to say (those it holds), and its `accept_all_form` is what
+    // a page shows first.
+    acceptAll: command("accept_all", (token: TID) => ({ token })),
     decline: command(
         "decline",
         (
