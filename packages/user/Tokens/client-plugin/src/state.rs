@@ -901,6 +901,15 @@ async fn follow(answered: &mut bool) -> Result<String> {
                     else {
                         return true;
                     };
+                    #[cfg(feature = "audit-faults")]
+                    let events: Vec<_> = events
+                        .into_iter()
+                        .filter(|event| {
+                            !(crate::faults::is(crate::faults::Fault::FoldDropsWaitingTransfers)
+                                && matches!(event, tokens_core::events::Event::Transferred { to, .. }
+                                    if to.kind == tokens_core::kind::PENDING))
+                        })
+                        .collect();
                     let complete = view.apply_block(update.block, &events);
                     // (The same events for the tokens a query asked for:
                     // a view of nobody's takes what is public.)
@@ -911,6 +920,15 @@ async fn follow(answered: &mut bool) -> Result<String> {
                 });
                 if !complete {
                     return Ok("an event took more than the wallet held".to_string());
+                }
+                #[cfg(feature = "audit-faults")]
+                {
+                    if crate::faults::is(crate::faults::Fault::ReadsAgainAfterEvents) {
+                        let _ = host::query(logic::tokens_query(&[1])).await;
+                    }
+                    if crate::faults::is(crate::faults::Fault::SubscribesAgain) {
+                        return Ok("lost: the fault".to_string());
+                    }
                 }
             }
         }
@@ -1023,6 +1041,8 @@ pub async fn pql(query: Vec<u8>) -> Result<Vec<u8>> {
     // (A wallet the node refuses to read has no picture: the query is the
     // service's to answer or refuse.)
     let read = ready().await.is_ok();
+    #[cfg(feature = "audit-faults")]
+    let read = read && !crate::faults::is(crate::faults::Fault::ForwardsWhatItHolds);
     let held = STATE.with(|s| {
         let s = s.borrow();
         match s.view.as_ref() {

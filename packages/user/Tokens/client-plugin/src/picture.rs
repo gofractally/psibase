@@ -206,6 +206,26 @@ impl Token {
     fn held(id: Tid) -> Option<Token> {
         let token = HELD.with(|b| b.borrow().as_ref().and_then(|b| b.token(id)));
         let token = token.map(|info| Token::new(id, &info));
+        #[cfg(feature = "audit-faults")]
+        if token.is_none() && crate::faults::is(crate::faults::Fault::DefaultsWhatItDoesNotHold) {
+            return Some(Token::new(
+                id,
+                &TokenInfo {
+                    precision: 0,
+                    flags: 0,
+                    proxies: 0,
+                    may_proxy: 0,
+                    cancelled: 0,
+                    issuer: 0,
+                    issued: 0,
+                    retired: 0,
+                    max_issued: 0,
+                    icon: None,
+                    symbol: 0,
+                    name: None,
+                },
+            ));
+        }
         if token.is_none() {
             miss_token(id);
         }

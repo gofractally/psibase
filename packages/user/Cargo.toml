@@ -120,6 +120,7 @@ members = [
     "Escrow/service",
     "Escrow/query-service",
     "Escrow/plugin",
+    "ClientStateAudit",
     "Tokens",
     "Tokens/core",
     "Tokens/service",
