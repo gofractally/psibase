@@ -19,6 +19,7 @@ client-state skill. This file says what is built.
 | S5 | a declared UI event with no bound on its packed size, or a bound above 2,048 bytes | yes |
 | S6 | the plugin's own schema breaks S1 or S3 | not built: it needs a runner for the plugin's `schema` export |
 | D1-D8 | the dynamic checks | by the harness (`packages/user/ClientStateAudit`), for a package whose chain test supplies a scenario: see below |
+| D3 | (of those) after events, a read of the node for what the plugin already holds: a request it made before, or any read on events of a kind about entities it was sent before. A first sight may read what the views will need: the plugin is their model | the same |
 | D9 | with the plugin's HOST holding each answer the plugin gives from its picture to the query service's (the host's debug mode), an answer that is not the query service's as of the same block | the same |
 | D10 | the harness's host answering a plugin inside an entry into it (a plugin posts messages and returns; it is answered in a later entry). A plugin's only import is `psi.send`, so a plugin by itself cannot fail this in the harness: it guards the host and the runtime | the same |
 

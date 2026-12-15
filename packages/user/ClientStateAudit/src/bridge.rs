@@ -41,6 +41,8 @@ pub struct Asked {
     /// `query`, `read`, `read_at` or `subscribe`.
     pub how: &'static str,
     pub content_type: String,
+    /// The request's body: the query's text or its compiled bytes.
+    pub body: Vec<u8>,
 }
 
 impl Asked {
@@ -181,6 +183,7 @@ impl<'a> Host<'a> {
         self.asked.push(Asked {
             how,
             content_type: request.content_type.clone(),
+            body: request.body.clone(),
         });
         let reply = match host::door(&request.content_type) {
             Some(door) if door.method == "GET" => {

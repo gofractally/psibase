@@ -52,8 +52,8 @@ CEILING = {
     "profiles": ["S1"],
     "relay": ["S1"],
     "sites": ["S1"],
-    # (D3, D5, D8: entered when Tokens was first run through the dynamic checks, bytemaster/head 6a5a71c712.)
-    "tokens": ["S1", "D3", "D5", "D8"],
+    # (D5, D8: entered when Tokens was first run through the dynamic checks, bytemaster/head 6a5a71c712.)
+    "tokens": ["S1", "D5", "D8"],
     "vserver": ["S1"],
 }
 

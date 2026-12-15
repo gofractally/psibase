@@ -118,10 +118,6 @@ fn queries(user: AccountNumber) -> Vec<Subsets> {
     }]
 }
 
-/// The first movement of a token an account has nothing of makes its
-/// plugin read the token's details: the event does not carry them.
-const FIRST_SIGHT: &str = "an account's first movement of a token: its plugin reads the token's details (precision, issuer, name), which the transfer event does not carry";
-
 /// WHAT THE AUDIT PLAYS FOR TOKENS: between alice and bob, a send that
 /// waits, an acceptance and a claim, a send that is refused, a send that
 /// lands, two in a block with one back, and a mint. carol is party to
@@ -256,6 +252,9 @@ fn scenario<'a>(token: u32) -> Scenario<'a> {
                 }),
             ),
         ],
+        // What an event of Tokens is about: its token (every event's data
+        // but an account's state begins with the token's number).
+        event_about: |_, data| data.iter().take(4).copied().collect(),
         // Tokens declares no PSSZ type for any of its UI events: their data
         // is `event-wire`'s hand-written layout.
         event_is_pssz: |_, _| None,
@@ -267,17 +266,13 @@ fn scenario<'a>(token: u32) -> Scenario<'a> {
 
 /// THE CHECKS TOKENS FAILS TODAY, and what each would take to pass.
 ///
-/// - D3: the receiver's first sight of a token makes its plugin read the
-///   token's details with a query. To pass: the event that first brings an
-///   account a token carries what a row shows of it, or the scenario's
-///   step says `may_fetch` with that reason and the owner accepts it.
 /// - D5: the plugin's start-up subscription is GraphQL text answered in
 ///   JSON, and so is its read of a token's details. To pass: both as
 ///   compiled queries (`subscribe_pql`, `query_as`) with their answers
 ///   read as PSSZ.
 /// - D8: the UI events' data is `event-wire`'s hand-written layout, with no
 ///   declared type. To pass: each event a PSSZ record, declared.
-const KNOWN_FAILURES: [&str; 3] = ["D3", "D5", "D8"];
+const KNOWN_FAILURES: [&str; 2] = ["D5", "D8"];
 
 fn play(chain: &Chain, change: impl FnOnce(&mut Scenario)) -> Report {
     let token = a_chain_with_a_token(chain);
@@ -303,6 +298,17 @@ fn the_audit_of_the_tokens_picture(chain: psibase::Chain) -> Result<(), psibase:
         report.failed(),
         KNOWN_FAILURES,
         "the checks Tokens fails are not the known ones"
+    );
+    // D3, the case that is allowed: the receiver's first sight of the token
+    // makes its plugin read the token's details, once; the six later steps
+    // about that token (a claim, a second send, a refusal, a send that
+    // lands, two more movements, a mint) make it read nothing, and the
+    // sender, who held the token from the start, reads nothing at all.
+    assert_eq!(report.first_sights.len(), 1, "{:?}", report.first_sights);
+    assert!(
+        report.first_sights[0].starts_with("as bob, after \"a send that waits\": 1 read(s)"),
+        "{:?}",
+        report.first_sights
     );
     Ok(())
 }
@@ -357,17 +363,14 @@ fn an_account_left_out_of_an_audience_fails_d2(
     Ok(())
 }
 
-/// D3's FAULT: a fold that reads the node again after a movement.
+/// D3's FAULT: a fold that reads the node again after a movement (the same
+/// request, after every block of events).
 #[psibase::test_case(packages("Tokens"))]
 fn a_plugin_that_reads_again_after_events_fails_d3(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
     let token = a_chain_with_a_token(&chain);
-    let mut scenario = scenario(token);
-    // (With what Tokens does today allowed, so that the fault alone fails it.)
-    scenario.steps[0].may_fetch = Some(FIRST_SIGHT);
-    let clean = client_state_audit::run(&chain, &scenario);
-    assert_eq!(clean.outcome("D3"), &Outcome::Pass, "D3 without the fault");
+    let scenario = scenario(token);
     faults::set(Fault::ReadsAgainAfterEvents);
     let report = client_state_audit::run(&chain, &scenario);
     faults::set(Fault::None);

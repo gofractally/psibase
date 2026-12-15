@@ -12,7 +12,7 @@
 //! |---|---|---|
 //! | D1 | a query, then queries that select less of the same: nothing asked of the node for these, and each answer the query service's, byte for byte | a read that goes to the node though what it selects is held |
 //! | D2 | after every step, for EVERY account, each query answered with nothing asked of the node and equal to the query service's | an event that leaves an account out; a fold that differs from the service |
-//! | D3 | an event causes no read of the node (but for the steps the scenario says may, with its reason) | a fold that reads again after a movement |
+//! | D3 | after events a plugin reads the node only for what it has never held (the plugin is the model of what its views will show, and may fetch on first sight what they will need): no read after events repeats a request this instance already made, and events of a kind about entities it has been sent before cause no read at all | a fold that reads again what it holds; a read on every movement |
 //! | D4 | a new instance starts empty: it asks the node before it answers | a picture that outlives the reload |
 //! | D5 | what the plugin asks of the node is compiled (pql), never query text | GraphQL text sent, JSON parsed |
 //! | D6 | exactly one subscription, made before the first step | a plugin that subscribes again, or never |
@@ -89,6 +89,13 @@ pub struct Scenario<'a> {
     /// What is asked, as an account.
     pub queries: fn(AccountNumber) -> Vec<Subsets>,
     pub steps: Vec<Step<'a>>,
+    /// WHAT A UI EVENT IS ABOUT: a key for the entities the event numbered
+    /// `index` concerns (a token's number, say), as the package sees it.
+    /// Events of one kind with one key are "the same kind of event about
+    /// the same entities": the first a plugin is sent may make it read
+    /// what it never held; a later one may not (D3). An empty key: the
+    /// kind alone.
+    pub event_about: fn(index: u8, data: &[u8]) -> Vec<u8>,
     /// THE DECLARED TYPE OF A UI EVENT: whether `data` is the PSSZ of the
     /// type the package declares for the event numbered `index`. `None`:
     /// no type is declared for it.
@@ -140,6 +147,9 @@ pub struct Report {
     pub bytes_per_step: usize,
     /// The steps after which a plugin may read the node, with the reason.
     pub may_fetch: Vec<String>,
+    /// D3: the reads of the node that events caused and that are allowed,
+    /// each a first sight (who, after which step, how many).
+    pub first_sights: Vec<String>,
     /// D9: how many answers from the picture the host held to the query
     /// service's and found equal, found different, could not compare.
     pub guard: (u32, u32, u32),
@@ -189,6 +199,9 @@ impl Report {
                 }
                 Outcome::Reported(what) => println!("CLIENT-STATE {} {id}: {what}", self.package),
             }
+        }
+        for line in &self.first_sights {
+            println!("CLIENT-STATE {} first sight: {line}", self.package);
         }
         for line in &self.may_fetch {
             println!("CLIENT-STATE {} may fetch: {line}", self.package);
@@ -387,6 +400,7 @@ pub fn run(chain: &Chain, scenario: &Scenario) -> Report {
     };
     let (mut most_events, mut most_bytes) = (0usize, 0usize);
     let mut undeclared: Vec<u8> = Vec::new();
+    let mut first_sights: Vec<String> = Vec::new();
 
     for (nth, account) in scenario.accounts.iter().enumerate() {
         let me = *account;
@@ -448,6 +462,9 @@ pub fn run(chain: &Chain, scenario: &Scenario) -> Report {
             );
         }
 
+        // (D3) The kinds of event, each with what it is about, that this
+        // instance has been sent.
+        let mut sent_before: Vec<(u8, Vec<u8>)> = Vec::new();
         for step in &scenario.steps {
             (step.run)(&chain);
             let before = host.asked.len();
@@ -494,22 +511,56 @@ pub fn run(chain: &Chain, scenario: &Scenario) -> Report {
                 }
             }
 
-            // D3: the events themselves made the plugin read nothing.
-            let read_after = reads(&host, before);
-            if read_after > 0 && step.may_fetch.is_none() {
-                let what: Vec<String> = host.asked[before..]
-                    .iter()
-                    .filter(|a| a.is_read())
-                    .map(|a| format!("{} {}", a.how, a.content_type))
-                    .collect();
-                set(
-                    "D3",
+            // D3: after events, the node is read only for what was never
+            // held. (a) No read repeats a request this instance made
+            // before. (b) Events of kinds, about entities, that it was sent
+            // before cause no read at all: the first sight may, the second
+            // may not.
+            let mine: Vec<(u8, Vec<u8>)> = emitted
+                .iter()
+                .filter(|e| e.audience.includes(Some(me.value)))
+                .filter_map(|e| event_wire::unpack_body(&e.body))
+                .map(|(_, index, data)| (index, (scenario.event_about)(index, data)))
+                .collect();
+            let new_sight = mine.iter().any(|kind| !sent_before.contains(kind));
+            for kind in mine {
+                if !sent_before.contains(&kind) {
+                    sent_before.push(kind);
+                }
+            }
+            let after: Vec<&Asked> = host.asked[before..]
+                .iter()
+                .filter(|a| a.is_read())
+                .collect();
+            if !after.is_empty() && step.may_fetch.is_none() {
+                let said = |a: &Asked| {
                     format!(
-                        "as {me}, after \"{}\": the events made the plugin read the node ({})",
+                        "{} {} {}",
+                        a.how,
+                        a.content_type,
+                        String::from_utf8_lossy(&a.body)
+                            .chars()
+                            .take(120)
+                            .collect::<String>()
+                    )
+                };
+                let again = after.iter().find(|a| {
+                    host.asked[..before]
+                        .iter()
+                        .any(|b| b.content_type == a.content_type && b.body == a.body)
+                });
+                if let Some(again) = again {
+                    set("D3", format!("as {me}, after \"{}\": the events made the plugin ask the node again what it had asked before ({})", step.name, said(again)));
+                } else if !new_sight {
+                    set("D3", format!("as {me}, after \"{}\": events of kinds, about entities, the plugin was sent before made it read the node ({})", step.name, said(after[0])));
+                } else {
+                    first_sights.push(format!(
+                        "as {me}, after \"{}\": {} read(s) of what was never held ({})",
                         step.name,
-                        what.join(", ")
-                    ),
-                );
+                        after.len(),
+                        said(after[0])
+                    ));
+                }
             }
 
             // D2: every query, from memory, and the query service's answer.
@@ -679,6 +730,7 @@ pub fn run(chain: &Chain, scenario: &Scenario) -> Report {
         outcomes: out,
         events_per_step: most_events,
         bytes_per_step: most_bytes,
+        first_sights,
         guard: (guard.equal, guard.different, guard.not_compared),
         may_fetch: scenario
             .steps
