@@ -3,7 +3,7 @@
 // (transit.ts; gofractally/psibase#2390).
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { isAppName, peekOtk, putFor, putOwnLogin, takeFor, takeOwnLogin } from "./transit";
+import { isAppName, keysFor, peekOtk, putFor, putOwnLogin, takeFor, takeOwnLogin, waitingOtk } from "./transit";
 
 const asked: string[] = [];
 const answer = (status: number, body = "") =>
@@ -44,5 +44,32 @@ describe("the supervisor's own sign-in", () => {
         expect(await takeOwnLogin()).toBe("account.login");
         expect(await takeFor("login", "tokens")).toBe("account.login");
         expect(asked).toEqual(["PUT /common/transit/login/supervisor", "POST /common/transit/login/supervisor/take", "POST /common/transit/login/tokens/take"]);
+    });
+});
+
+describe("nothing is asked for where nothing can be (an empty slot is a 404, which a browser lists as a failure)", () => {
+    it("NO REQUEST WAITS for the app (a sign-up that began at a person's invite link): the one question is asked, and the clearing asks nothing", async () => {
+        answer(404);
+        const waited = await waitingOtk("home");
+        expect(waited.request).toBeUndefined();
+        await waited.clear();
+        expect(asked).toEqual(["POST /common/transit/otk/home/peek"]);
+    });
+
+    it("a request waits: it is read, and cleared once the account exists", async () => {
+        answer(200, "AQAErequest");
+        const waited = await waitingOtk("home");
+        expect(waited.request).toBe("AQAErequest");
+        expect(asked).toEqual(["POST /common/transit/otk/home/peek"]);
+        await waited.clear();
+        expect(asked).toEqual(["POST /common/transit/otk/home/peek", "POST /common/transit/otk/home/take"]);
+    });
+
+    it("the sealed keys are asked for only by a frame that holds the one-time key of a request it made", async () => {
+        answer(200, "message.key");
+        expect(await keysFor("home", false)).toBeUndefined();
+        expect(asked).toEqual([]);
+        expect(await keysFor("home", true)).toBe("message.key");
+        expect(asked).toEqual(["POST /common/transit/keys/home/take"]);
     });
 });

@@ -65,7 +65,7 @@ import { decodeRequest, sealFor } from "../enter/transport";
 import { NOTED, takeIntent } from "./intent";
 import { wayOn } from "./way-on";
 import { forgetAccountKey, keepsAccountKey } from "../keystore";
-import { peekOtk, put, putFor, putOwnLogin, takeFor } from "../transit";
+import { put, putFor, putOwnLogin, waitingOtk } from "../transit";
 import { sealedGrantFor } from "../enter/make-grant";
 import { LOGIN_SECONDS, type FinaliseCode, type Outcome, createAccount, signedLogin } from "./signup";
 import { type Channel, inviteAddress, inviteOrigin, openChannel, readClaim, readOutcome, signedClaim } from "./invite";
@@ -527,7 +527,8 @@ const signUp = async (via: Channel) => {
     // The one-time key of the vault's frame under the app's page: where
     // that frame left it (it stays there until the account exists), or, in
     // a browser that kept no cookie for it, as the address carries it.
-    const request = decodeRequest((await peekOtk(app)) ?? query.get("enter"));
+    const waited = await waitingOtk(app);
+    const request = decodeRequest(waited.request ?? query.get("enter"));
 
     screen("Creating your passkey", "Follow the prompt from your device.", true);
     const chain = bytesToHex(await fetchChainId());
@@ -651,7 +652,7 @@ const signUp = async (via: Channel) => {
     // one-time key, and the sign-in, if it is still good when it gets
     // there. Without either, the app's entering page takes the visitor
     // through signing in, which their new passkey does.
-    await takeFor("otk", app);
+    await waited.clear();
     // (Making an account on the way into an app is the visitor's choice of it for that app: enter/chosen.ts.)
     await noteChosen(app, account).catch(() => undefined);
     const keysLeft = !sealed || (await putFor("keys", app, `${sealed.message}.${sealed.key}`));

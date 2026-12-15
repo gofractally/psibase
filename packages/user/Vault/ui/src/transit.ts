@@ -139,3 +139,24 @@ export const takeOwnLogin = (): Promise<string | undefined> => read("login", OWN
 
 /** The one-time public key left for `app`, which stays where it is. */
 export const peekOtk = (app: string) => read("otk", app, "peek");
+
+// NOTHING IS ASKED FOR WHERE NOTHING CAN BE. The node says that a slot is empty with a 404, which a browser lists as a
+// failed request. A sign-up that did not start at the app's own pages (a person's invite link) leaves no request for
+// the app, so every question about it would end that way. Only the first is asked, because only the node knows the
+// answer; what follows from it is not asked again.
+
+/**
+ * The request that waits for `app` (`peekOtk`), with its clearing for when the account exists: a request to the node
+ * only where one was found.
+ */
+export const waitingOtk = async (app: string): Promise<{ request: string | undefined; clear: () => Promise<void> }> => {
+    const request = await peekOtk(app);
+    return { request, clear: async () => void (request === undefined ? undefined : await takeFor("otk", app)) };
+};
+
+/**
+ * The sealed keys left for `app`, for the vault's frame under its pages: asked for only where that frame `holdsKey`,
+ * the one-time key of a request it made. They are sealed to that key and are left only for a request, so a frame
+ * that made none has nothing to take and could open nothing.
+ */
+export const keysFor = async (app: string, holdsKey: boolean): Promise<string | undefined> => (holdsKey ? takeFor("keys", app) : undefined);
