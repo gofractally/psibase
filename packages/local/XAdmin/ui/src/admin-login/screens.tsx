@@ -131,7 +131,7 @@ export const EnrollScreen = ({
         <Screen
             testId="admin-login-enroll"
             title={`Set up the admin passkey for ${hostOf(state)}`}
-            description="This node has no admin passkey yet. Enter the one-time password the node was started with, and this device's passkey becomes the way to sign in as the node's admin. The password is used up by it."
+            description="This node has no admin passkey yet. Enter the one-time password the node was started with, and your passkey becomes the way to sign in as the node's admin. The password is used up by it."
         >
             {able ? (
                 <form
