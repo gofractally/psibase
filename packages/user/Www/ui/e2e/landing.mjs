@@ -586,7 +586,7 @@ const WAYS_IN = [
     ["the closing", "#landing .closing", ["Create your account", "Sign in"]],
 ];
 
-await step("Sign in and Create your account lead to sign-in for this app from the bar, the hero and the closing", async () => {
+await step("Sign in and Create your account lead to sign-in FOR HOME from the bar, the hero and the closing", async () => {
     await page.goto(`${WWW}/`, { waitUntil: "load" });
     const every = await page.locator("#landing [data-sign-in]").count();
     check(every === 5, `${every} links to sign in`);
@@ -599,10 +599,10 @@ await step("Sign in and Create your account lead to sign-in for this app from th
             await link.scrollIntoViewIfNeeded();
             check(await link.isVisible(), `${place}: "${name}" does not show`);
             const href = await link.getAttribute("href");
-            check(href?.startsWith(SIGN_IN) && href.includes("app=www"), `${place}: "${name}" goes to ${href}`);
+            check(href?.startsWith(SIGN_IN) && href.includes("app=home"), `${place}: "${name}" goes to ${href}`);
             await link.click();
             await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
-            check(page.url().startsWith(SIGN_IN) && page.url().includes("app=www"), `${place}: "${name}" led to ${page.url()}`);
+            check(page.url().startsWith(SIGN_IN) && page.url().includes("app=home"), `${place}: "${name}" led to ${page.url()}`);
             pressed++;
         }
     check((await session()) === null, `the session says ${await session()}`);
