@@ -56,6 +56,8 @@
         also: line.also,
         saved: line.saved,
         thread: line.thread_count ? { count: line.thread_count, last: Number(line.thread_last_ms), people: line.thread_people } : null,
+        // A number: no message, but `author` setting how many days the conversation keeps its messages (0: forever).
+        history: line.history_days === null || line.history_days === undefined ? null : Number(line.history_days),
     });
     const linesOf = (team, lines) => Promise.all(lines.map((line) => lineOf(team, line)));
 
@@ -199,7 +201,14 @@
         react: (team, conversation, line, emoji) => call("react", { team, conversation, line, emoji }),
         save: (team, conversation, line, on) => call("save", { team, line, on }),
         createTeam: (name) => call("create_team", { name }),
-        createChannel: (team, name, about) => call("create_channel", { team, name, about: about || "" }),
+        createChannel: (team, name, about, days) => call("create_channel", { team, name, about: about || "", keep_days: days || 0 }),
+        /** How long a conversation keeps its messages, who may change it, and what the person's own messages there take. */
+        async history(team, conversation) {
+            const now = await call("history", { team, conversation });
+            return { days: Number(now.days), managers: now.managers, mayChange: now.may_change, usedBytes: Number(now.used_bytes), pastLimit: Number(now.past_limit) };
+        },
+        setHistory: (team, conversation, days) => call("set_history", { team, conversation, days }),
+        freeSpace: (team, conversation) => call("free_space", { team, conversation }),
         invite: (team, account) => call("invite", { team, account }),
         join: (inviter) => call("join", { inviter }),
         openDirect: async (team, account) => `@${account}`,

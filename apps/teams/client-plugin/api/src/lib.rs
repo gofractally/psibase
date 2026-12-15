@@ -107,7 +107,31 @@ pub struct Line {
     pub thread_count: u32,
     pub thread_last_ms: u64,
     pub thread_people: Vec<String>,
+    /// Some: this line is no message: `author` set how long the
+    /// conversation keeps its messages, to this many days (0: forever).
+    pub history_days: Option<u32>,
 }
+
+/// How long a conversation keeps its messages, and what that means for
+/// the person's own storage.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct History {
+    /// 0: forever.
+    pub days: u32,
+    /// Who may change it: a channel's maker and the team's; in a direct
+    /// conversation, the two.
+    pub managers: Vec<String>,
+    pub may_change: bool,
+    /// Bytes of the person's own files that hold what they said here
+    /// (pictures not counted).
+    pub used_bytes: u64,
+    /// How many things the person said here are past the limit and still
+    /// in their files.
+    pub past_limit: u32,
+}
+
+/// The days a conversation may keep its messages (0: forever).
+pub const KEEP_DAYS: [u32; 6] = [0, 365, 90, 30, 7, 1];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Thread {
@@ -188,6 +212,8 @@ interface! {
         fn saved(team: String) -> Vec<Found>;
         /// A picture's bytes. None: its author's files do not have it now.
         fn picture(team: String, author: String, file: String) -> Option<Vec<u8>>;
+        /// How long a conversation keeps its messages.
+        fn history(team: String, conversation: String) -> History;
 
         /// A live note arrived from `from` (the node's word for who sent
         /// it). Answers whether it was taken: a note of this app's from
@@ -203,7 +229,17 @@ interface! {
         /// Makes a team with one channel, `general`. Answers its id.
         fn create_team(name: String) -> String;
         /// Answers the channel's id.
-        fn create_channel(team: String, name: String, about: String) -> String;
+        /// `keep_days`: how long it keeps its messages (0: forever).
+        fn create_channel(team: String, name: String, about: String, keep_days: u32) -> String;
+        /// Sets how long a conversation keeps its messages, one of
+        /// [`KEEP_DAYS`]. What is older is left out for everyone from now
+        /// on and does not come back. Answers a sentence.
+        fn set_history(team: String, conversation: String, days: u32) -> String;
+        /// Takes what the person said in the conversation that is past its
+        /// limit out of their own files, and the pictures that went with
+        /// it: one transaction for each part of the file that holds some.
+        /// Only on the person's own press. Answers a sentence.
+        fn free_space(team: String, conversation: String) -> String;
         /// Puts an invitation for `account` in the person's own files,
         /// sealed so that only that account opens it. Answers a sentence.
         fn invite(team: String, account: String) -> String;

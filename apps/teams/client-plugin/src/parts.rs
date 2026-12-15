@@ -5,9 +5,11 @@
 //! (files of their own), and only the last one is ever stored again.
 //!
 //! A part is FULL once what it holds, before sealing, is [`FULL`] bytes or
-//! more. A full part is never written again: the next thing said starts the
-//! part after it. Reader and writer judge "full" the same way, from the
-//! part itself, so nothing else has to be kept:
+//! more (its [`Store`] says so; a store may also say it of a part that was
+//! full once and was stored again with less in it). Nothing is ever added
+//! to a full part: the next thing said starts the part after it. Reader and
+//! writer judge "full" the same way, from the part itself, so nothing else
+//! has to be kept:
 //!
 //!   - a writer reads its last part, adds to it (or starts the next when it
 //!     is full) and stores that one part;
@@ -34,18 +36,17 @@ pub struct Part<T> {
 #[allow(async_fn_in_trait)]
 pub trait Store {
     type What: Clone;
-    /// Part `n` and how many bytes it holds. None: there is no such part.
-    async fn get(&self, n: usize) -> Result<Option<(Self::What, usize)>>;
-    /// Stores part `n`. The answer: how many bytes it holds.
-    async fn put(&self, n: usize, what: &Self::What) -> Result<usize>;
+    /// Part `n` and whether it is full. None: there is no such part.
+    async fn get(&self, n: usize) -> Result<Option<(Self::What, bool)>>;
+    /// Stores part `n`. The answer: whether it is full.
+    async fn put(&self, n: usize, what: &Self::What) -> Result<bool>;
 }
 
 /// The parts of a file as they are now, given what was `held` of them.
 pub async fn read<S: Store>(store: &S, held: &[Part<S::What>]) -> Result<Vec<Part<S::What>>> {
     let mut parts: Vec<Part<S::What>> = held.iter().take_while(|part| part.full).cloned().collect();
     while parts.len() < MOST {
-        let Some((what, size)) = store.get(parts.len()).await? else { break };
-        let full = size >= FULL;
+        let Some((what, full)) = store.get(parts.len()).await? else { break };
         parts.push(Part { what, full });
         if !full {
             break;
@@ -66,9 +67,9 @@ pub async fn write<S: Store>(store: &S, mut parts: Vec<Part<S::What>>, fresh: S:
         return Err(Error::new("there is no room left here for more: older messages cannot be put away yet"));
     }
     change(&mut what)?;
-    let size = store.put(n, &what).await?;
+    let full = store.put(n, &what).await?;
     parts.truncate(n);
-    parts.push(Part { what, full: size >= FULL });
+    parts.push(Part { what, full });
     Ok(parts)
 }
 
@@ -100,11 +101,11 @@ mod tests {
     }
     impl Store for Memory {
         type What = Vec<String>;
-        async fn get(&self, n: usize) -> Result<Option<(Vec<String>, usize)>> {
+        async fn get(&self, n: usize) -> Result<Option<(Vec<String>, bool)>> {
             self.read.set(self.read.get() + 1);
-            Ok(self.parts.borrow().get(n).map(|words| (words.clone(), size(words))))
+            Ok(self.parts.borrow().get(n).map(|words| (words.clone(), size(words) >= FULL)))
         }
-        async fn put(&self, n: usize, what: &Vec<String>) -> Result<usize> {
+        async fn put(&self, n: usize, what: &Vec<String>) -> Result<bool> {
             let mut parts = self.parts.borrow_mut();
             assert!(n <= parts.len(), "a part is stored after the one before it");
             parts.truncate(n + 1);
@@ -113,7 +114,7 @@ mod tests {
             }
             parts[n] = what.clone();
             self.stored.borrow_mut().push(size(what));
-            Ok(size(what))
+            Ok(size(what) >= FULL)
         }
     }
     const WORDS: usize = 100;

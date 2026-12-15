@@ -84,6 +84,16 @@ fn rows_of(line: &Line, team: &Team, width: usize) -> Vec<Row<'static>> {
     let bold = Style::new().add_modifier(Modifier::BOLD);
     let dim = Style::new().fg(Color::DarkGray);
     let name = team.people.iter().find(|p| p.account == line.author).map_or(line.author.clone(), |p| p.name.clone());
+    // No message: somebody set how long this conversation keeps its messages.
+    if let Some(days) = line.history_days {
+        let kept = match days {
+            0 => "forever".to_string(),
+            1 => "1 day".to_string(),
+            365 => "1 year".to_string(),
+            days => format!("{days} days"),
+        };
+        return vec![Row::from(Span::styled(format!("— {name} set history to {kept} —"), dim))];
+    }
     let mut head = vec![Span::styled(name, bold)];
     if !line.parent.is_empty() {
         head.push(Span::styled("  replied in a thread", dim));

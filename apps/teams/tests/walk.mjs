@@ -2,7 +2,7 @@
 // passkey each) against a running chain where the app's folder was deployed
 // to an account and listed in the App Store (build.sh says how).
 //
-//   PSIBASE_HOST=<network> PSIBASE_CA=<dir of the CA> SHOTS=<dir> node walk.mjs <port>
+//   PSIBASE_HOST=<network> PSIBASE_CA=<dir of the CA> NODE_EXTRA_CA_CERTS=<that CA's ca.pem> SHOTS=<dir> node walk.mjs <port>
 //
 // Run from a directory that holds node_modules/playwright-core and a copy of
 // packages/user/Home/ui/e2e/lib.mjs. APP names the app's account ("teams").
@@ -95,6 +95,25 @@ const has = async (frame, where, words) => {
 
 const a = await person({ width: 1280, height: 860 });
 const b = await person({ width: 1280, height: 860 });
+
+// A CLOCK THE WALK CAN MOVE, for what depends on days passing (how long a conversation keeps its messages). The
+// app's plugin gets its time from its host, a shared worker of the supervisor: that worker's script is given one
+// line in front of it, which adds a number of milliseconds the walk sets (0 until it does). Nothing of the app, the
+// supervisor's code or the node is changed, and the app is given no shorter limit than a person can choose.
+const clocked = async (p) => {
+    await p.page.context().route(/\/assets\/worker-[^/]*\.js(\?.*)?$/, async (route) => {
+        const real = await route.fetch();
+        await route.fulfill({ response: real, body: `(() => { const real = Date.now.bind(Date); let shift = 0; Date.now = () => real() + shift; new BroadcastChannel("walk-clock").onmessage = (e) => { shift = Number(e.data) || 0; }; })();\n${await real.text()}` });
+    });
+};
+const moveClock = async (p, ms) => {
+    const supervisor = p.page.frames().find((f) => { try { return new URL(f.url()).host.startsWith("supervisor."); } catch { return false; } });
+    if (!supervisor) throw new Error("the supervisor's frame is not on the page: the clock could not be moved");
+    await supervisor.evaluate((shift) => new BroadcastChannel("walk-clock").postMessage(shift), ms);
+    await p.page.waitForTimeout(500);
+};
+await clocked(a);
+await clocked(b);
 
 await step(a, `${alice} makes an account`, async () => signUpAtWww(a, alice));
 
@@ -325,6 +344,79 @@ await step(a, `${alice} types "My New Channel!" as a channel's name: the field s
     await a.teams.click(".card .primary");
     await until("# my-new-channel", async () => (await a.teams.locator(".main h2").innerText()) === "# my-new-channel", 90000);
     check((await texts(a.teams, ".side .channels .name")).includes("my-new-channel"), `her channels are ${await texts(a.teams, ".side .channels .name")}`);
+});
+
+// ---- how long a channel keeps its messages ----
+const DAYS = 24 * 60 * 60 * 1000;
+const openDetails = async (p) => {
+    await p.teams.click(".main .members");
+    await until("the channel's details", async () => !["", "…"].includes(await p.teams.locator(".card .history .says").innerText()), 60000);
+};
+const closeDetails = (p) => p.teams.click('.card button[aria-label="Close"]');
+const lookAgain = async (p, conversation) => {
+    await p.teams.click('[data-conversation="general"]');
+    await until("# general", async () => (await p.teams.locator(".main h2").innerText()) === "# general", 90000);
+    await p.teams.click(`[data-conversation="${conversation}"]`);
+    await until(`# ${conversation}`, async () => (await p.teams.locator(".main h2").innerText()) === `# ${conversation}`, 90000);    // (The title changes at once; the lines are the ones read after it.)
+    await p.page.waitForTimeout(2000);
+};
+const said = (p) => texts(p.teams, ".main .lines > .line p");
+
+await step(a, `${alice} sets # my-new-channel (hers) to keep messages for 1 day: she is asked once more, the change is a line, and ${bob} reads both`, async () => {
+    await say(a.teams, ".main", "Kept for a day.");
+    await has(a.teams, ".main", "Kept for a day.");
+    await openDetails(a);
+    check((await a.teams.locator(".card .history .says").innerText()) === "Messages are kept forever.", `the details say "${await a.teams.locator(".card .history .says").innerText()}"`);
+    await a.teams.selectOption('.card select[name="keep"]', "1");
+    await a.teams.waitForSelector(".card .warning", { timeout: T });
+    check((await a.teams.locator(".card .warning").innerText()) === "Messages older than 1 day will be removed for everyone. This cannot be undone.", `the question is "${await a.teams.locator(".card .warning").innerText()}"`);
+    await shot(a, "12-alice-history-confirm");
+    await a.teams.click("#remove-older");
+    await until("what holds now, said", async () => (await a.teams.locator("#notice").innerText()) === "Messages older than 1 day are removed", 90000);
+    await until("the change as a line", async () => /set history to 1 day$/.test(await a.teams.locator(".main .event").innerText()), 60000);
+    check((await said(a)).some((t) => t.includes("Kept for a day.")), "a message a minute old is gone");
+    await openTeams(b, bob, false);
+    await until("the channel in his list", async () => (await b.teams.locator('[data-conversation="my-new-channel"]').count()) === 1, 90000);
+    await b.teams.click('[data-conversation="my-new-channel"]');
+    await has(b.teams, ".main", "Kept for a day.");
+    await until("the change on his page", async () => /set history to 1 day$/.test(await b.teams.locator(".main .event").innerText()), 60000);
+    await openDetails(b);
+    check((await b.teams.locator(".card .history .says").innerText()) === "Messages older than 1 day are removed." && (await b.teams.locator('.card select[name="keep"]').count()) === 0 && /can change this\.$/.test(await b.teams.locator(".card .history small").innerText()), `his details say "${await b.teams.locator(".card .history").innerText()}"`);
+    await closeDetails(b);
+});
+
+await step(a, `two days later (both clocks moved, nothing else): the message is shown to neither, whoever wrote it, and ${alice}'s details offer to free its space`, async () => {
+    await moveClock(a, 2 * DAYS);
+    await moveClock(b, 2 * DAYS);
+    await lookAgain(b, "my-new-channel");
+    check((await said(b)).length === 0, `${bob} still reads ${JSON.stringify(await said(b))}`);
+    await lookAgain(a, "my-new-channel");
+    check((await said(a)).length === 0, `${alice} still reads ${JSON.stringify(await said(a))}`);
+    await lookAgain(a, "dev");
+    // (A channel with no limit keeps everything: its lines arrive a moment after its title.)
+    await has(a.teams, ".main", "The build is green again");
+    await lookAgain(a, "my-new-channel");
+    await openDetails(a);
+    check((await a.teams.locator("#free-space").innerText().catch(() => "")) === "Free up space: 1 message past the limit", `her details say "${await a.teams.locator(".card .history").innerText()}"`);
+    await shot(a, "13-alice-history-free");
+});
+
+await step(a, `${alice} presses "Free up space": her stored copy goes (one transaction, on her press); a new message is read by both; a longer limit brings nothing back`, async () => {
+    const before = await a.teams.locator(".card .storage").innerText();
+    await a.teams.click("#free-space");
+    await until("what was freed, said", async () => (await a.teams.locator("#notice").innerText()).startsWith("Freed about"), 90000);
+    await openDetails(a);
+    const after = await a.teams.locator(".card .storage").innerText();
+    check((await a.teams.locator("#free-space").count()) === 0 && after !== before, `after freeing her details say "${await a.teams.locator(".card .history").innerText()}" (before: "${before}")`);
+    await a.teams.selectOption('.card select[name="keep"]', "0");
+    await until("forever, said", async () => (await a.teams.locator("#notice").innerText()) === "Messages are kept forever from now on", 90000);
+    await say(a.teams, ".main", "After the limit.");
+    await has(a.teams, ".main", "After the limit.");
+    check(!(await said(a)).some((t) => t.includes("Kept for a day.")), "a longer limit brought the old message back");
+    await lookAgain(b, "my-new-channel");
+    await has(b.teams, ".main", "After the limit.");
+    check(!(await said(b)).some((t) => t.includes("Kept for a day.")), `a longer limit brought the old message back for ${bob}`);
+    await shot(b, "14-bob-after-limit");
 });
 
 console.log(`accounts: ${alice} ${bob}`);

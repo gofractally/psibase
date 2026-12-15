@@ -258,3 +258,11 @@ fn an_account_typed_to_join_from_is_shown_in_its_form_as_it_is_typed() {
     played.key("Enter");
     assert_eq!(played.asked[1..], ["join caroljens"]);
 }
+
+#[test]
+fn a_change_of_how_long_messages_are_kept_is_drawn_as_a_line_of_its_own() {
+    let mut played = fractally();
+    played.lines.iter_mut().find(|((_, conversation), _)| conversation == "general").expect("the conversation the view opens in").1.push(Line { id: "k1".to_string(), author: "alice".to_string(), history_days: Some(30), ..Default::default() });
+    let played = played.open();
+    assert!(played.screen.contains("Alice Ng set history to 30 days"), "{}", played.screen);
+}

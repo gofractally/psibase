@@ -20,6 +20,14 @@
 //!   i/<account>      invitations to that account: each a box only that
 //!                    account's vault opens (the team's id, name and secret)
 //!
+//! HOW LONG A CONVERSATION KEEPS ITS MESSAGES is said in the conversation
+//! itself (an entry of the member who may say so: `fold::KEEP`). Every
+//! reader leaves out what is older; each member's own app takes its own
+//! out of its own files: from the part it stores anyway when the person
+//! writes, and from full parts (and their pictures) only when the person
+//! presses for it (`free_space`), since that takes transactions of its
+//! own. Nobody can take anything out of another member's files.
+//!
 //! A member reads the other members' `t/<team>/<n>` (`app_read_of`). Nothing is
 //! signed beyond the transaction that stores a file: a file is in its
 //! owner's files because its owner put it there.
@@ -33,7 +41,7 @@ pub mod parts;
 
 pub use teams_client_api as api;
 
-use api::{events, ApiHandler, Channel, Found, Line, NewMessage, Person, Session, Team, TeamRef, Thread};
+use api::{events, ApiHandler, Channel, Found, History, Line, NewMessage, Person, Session, Team, TeamRef, Thread};
 use fold::{Entry, Stored, StoredChannel, StoredDirect, StoredPicture};
 use ipfs_client_api::apps as files;
 use key_roots_client_api as keys;
@@ -106,6 +114,8 @@ struct DirectPart {
     for_peer: Boxed,
     for_me: Boxed,
     secret: [u8; 32],
+    /// `fold::CLOSED`: closed whatever its size.
+    v: u32,
     entries: Vec<Entry>,
 }
 
@@ -305,19 +315,19 @@ struct TeamFile<'a> {
 }
 impl parts::Store for TeamFile<'_> {
     type What = Stored;
-    async fn get(&self, n: usize) -> Result<Option<(Stored, usize)>> {
+    async fn get(&self, n: usize) -> Result<Option<(Stored, bool)>> {
         let path = format!("t/{}/{n}", self.team.id);
         let sealed = if self.account == host::user() { files().app_read(path).await? } else { files().app_read_of(self.account.to_string(), path).await? };
         let Some(sealed) = sealed else { return Ok(None) };
         // A part that does not open under the team's secret is not a member's word: the file ends before it.
         let plain = open_with(&secret_of(self.team)?, &file_context(&self.team.id, self.account, n), &sealed);
-        Ok(plain.and_then(|plain| Some((psio::from_pssz::<Stored>(&plain).ok()?, plain.len()))))
+        Ok(plain.and_then(|plain| psio::from_pssz::<Stored>(&plain).ok().map(|stored| (plain.len() >= parts::FULL || stored.v == fold::CLOSED, stored))).map(|(full, stored)| (stored, full)))
     }
-    async fn put(&self, n: usize, what: &Stored) -> Result<usize> {
+    async fn put(&self, n: usize, what: &Stored) -> Result<bool> {
         let plain = psio::to_pssz(what);
         let sealed = seal_with(&secret_of(self.team)?, &random()?, &file_context(&self.team.id, self.account, n), &plain)?;
         files().app_write(format!("t/{}/{n}", self.team.id), sealed).await?;
-        Ok(plain.len())
+        Ok(plain.len() >= parts::FULL || what.v == fold::CLOSED)
     }
 }
 
@@ -398,7 +408,12 @@ async fn change(team: &Joined, f: impl FnOnce(&mut Stored) -> Result<()>) -> Res
     let user = host::user();
     room().await?;
     let mine = read_file(team, &user).await?;
+    let lines = lines_of(team);
     let mine = parts::write(&TeamFile { team, account: &user }, mine, Stored::default(), |part| {
+        // What is past its channel's limit is left out of the part that is stored anyway: no transaction of
+        // its own. (A message with pictures waits for the person's press, `free_space`, which takes the
+        // pictures out too.)
+        part.entries.retain(|e| !(e.pictures.is_empty() && is_past(&lines, e)));
         f(part)?;
         part.v = 1;
         Ok(())
@@ -464,7 +479,7 @@ struct DirectFileOf<'a> {
 }
 impl parts::Store for DirectFileOf<'_> {
     type What = DirectPart;
-    async fn get(&self, n: usize) -> Result<Option<(DirectPart, usize)>> {
+    async fn get(&self, n: usize) -> Result<Option<(DirectPart, bool)>> {
         let (team, from, to) = (self.team, self.from, self.to);
         let user = host::user();
         let path = format!("d/{}/{to}/{n}", team.id);
@@ -479,14 +494,14 @@ impl parts::Store for DirectFileOf<'_> {
         let secret = secret.and_then(|s| <[u8; 32]>::try_from(&s[..]).ok()).ok_or_else(|| unreadable("your key does not open it"))?;
         let plain = open_with(&secret, &direct_context(&team.id, from, to, n), &file.body);
         let (stored, size) = plain.and_then(|p| Some((psio::from_pssz::<StoredDirect>(&p).ok()?, p.len()))).ok_or_else(|| unreadable("it was changed after it was locked"))?;
-        Ok(Some((DirectPart { for_peer: file.for_peer, for_me: file.for_me, secret, entries: stored.entries }, size)))
+        Ok(Some((DirectPart { for_peer: file.for_peer, for_me: file.for_me, secret, v: stored.v, entries: stored.entries }, size >= parts::FULL || stored.v == fold::CLOSED)))
     }
-    async fn put(&self, n: usize, what: &DirectPart) -> Result<usize> {
-        let plain = psio::to_pssz(&StoredDirect { v: 1, entries: what.entries.clone() });
+    async fn put(&self, n: usize, what: &DirectPart) -> Result<bool> {
+        let plain = psio::to_pssz(&StoredDirect { v: what.v, entries: what.entries.clone() });
         let body = seal_with(&what.secret, &random()?, &direct_context(&self.team.id, self.from, self.to, n), &plain)?;
         let file = psio::to_pssz(&DirectFile { v: 1, for_peer: what.for_peer.clone(), for_me: what.for_me.clone(), body });
         files().app_write(format!("d/{}/{}/{n}", self.team.id, self.to), file).await?;
-        Ok(plain.len())
+        Ok(plain.len() >= parts::FULL || what.v == fold::CLOSED)
     }
 }
 
@@ -543,13 +558,18 @@ async fn change_direct(team: &Joined, peer: &str, f: impl FnOnce(&mut Vec<Entry>
     let mine = read_direct(team, &user, peer).await?;
     // A new part carries the file's one secret in the same two boxes; the first part makes them.
     let fresh = match mine.last() {
-        Some(last) => DirectPart { entries: Vec::new(), ..last.what.clone() },
+        Some(last) => DirectPart { entries: Vec::new(), v: 1, ..last.what.clone() },
         None => {
             let secret: [u8; 32] = random()?;
-            DirectPart { for_peer: box_for(peer, DIRECT_CONTEXT, &secret).await?, for_me: box_for_me(DIRECT_CONTEXT, &secret).await?, secret, entries: Vec::new() }
+            DirectPart { for_peer: box_for(peer, DIRECT_CONTEXT, &secret).await?, for_me: box_for_me(DIRECT_CONTEXT, &secret).await?, secret, v: 1, entries: Vec::new() }
         }
     };
-    let mine = parts::write(&DirectFileOf { team, from: &user, to: peer }, mine, fresh, |part| f(&mut part.entries)).await?;
+    let line = with_held(&team.id, |held| line_of(held, &user, &format!("@{peer}")));
+    let mine = parts::write(&DirectFileOf { team, from: &user, to: peer }, mine, fresh, |part| {
+        part.entries.retain(|e| !(e.pictures.is_empty() && fold::past(e, line)));
+        f(&mut part.entries)
+    })
+    .await?;
     STATE.with(|s| {
         let mut state = s.borrow_mut();
         let held = state.held.entry(team.id.clone()).or_default();
@@ -559,6 +579,52 @@ async fn change_direct(team: &Joined, peer: &str, f: impl FnOnce(&mut Vec<Entry>
     emit().changed(team.id.clone());
     tell(vec![peer.to_string()]);
     Ok(())
+}
+
+// ---- how long a conversation keeps its messages (the rules: `fold`) ----
+
+/// Who may change a conversation's limit, and the changes they made, from what is held of the team. A channel's:
+/// whoever made it and whoever made the team (its first channel). A direct conversation's: the two.
+fn limit_of(held: &Held, user: &str, conversation: &str) -> (Vec<String>, Vec<fold::Kept>) {
+    if let Some(peer) = conversation.strip_prefix('@') {
+        let none = Vec::new();
+        let mine = held.direct.get(&(user.to_string(), peer.to_string())).unwrap_or(&none);
+        let theirs = held.direct.get(&(peer.to_string(), user.to_string())).unwrap_or(&none);
+        return (vec![user.to_string(), peer.to_string()], fold::kept(&[(user, mine.as_slice()), (peer, theirs.as_slice())], "", &|_| true));
+    }
+    let stored: Vec<(&str, &Stored)> = held.files.iter().map(|(a, f)| (a.as_str(), f)).collect();
+    let makers = fold::makers(&stored);
+    let mut managers: Vec<String> = [conversation, GENERAL].iter().filter_map(|c| makers.get(*c).cloned()).collect();
+    managers.dedup();
+    let files: Vec<(&str, &[Entry])> = held.files.iter().map(|(a, f)| (a.as_str(), f.entries.as_slice())).collect();
+    let changes = fold::kept(&files, conversation, &|who| managers.iter().any(|m| m == who));
+    (managers, changes)
+}
+
+/// The time below which nothing of the conversation is shown or kept, now.
+fn line_of(held: &Held, user: &str, conversation: &str) -> u64 {
+    fold::cutoff(&limit_of(held, user, conversation).1, psibase_client_plugin::rt::now_ms())
+}
+
+/// That line for each of the team's channels that has one.
+fn lines_of(team: &Joined) -> BTreeMap<String, u64> {
+    let user = host::user();
+    with_held(&team.id, |held| {
+        let stored: Vec<(&str, &Stored)> = held.files.iter().map(|(a, f)| (a.as_str(), f)).collect();
+        fold::channels(&stored).into_iter().map(|c| (line_of(held, &user, &c.id), c.id)).filter(|(line, _)| *line > 0).map(|(line, id)| (id, line)).collect()
+    })
+}
+
+/// Whether an entry of the person's own team file is past its channel's line.
+fn is_past(lines: &BTreeMap<String, u64>, entry: &Entry) -> bool {
+    lines.get(&entry.conv).is_some_and(|line| fold::past(entry, *line))
+}
+
+fn kilobytes(bytes: usize) -> String {
+    match bytes {
+        0..1024 => format!("{bytes} bytes"),
+        _ => format!("{} KB", bytes.div_ceil(1024)),
+    }
 }
 
 // ---- a conversation, folded ----
@@ -581,13 +647,17 @@ async fn folded(team: &Joined, conversation: &str) -> Result<Vec<Line>> {
             let theirs = held.direct.get(&(peer.to_string(), user.clone())).unwrap_or(&none);
             // (An entry of a direct file names no conversation: the two files ARE it, and each of the two
             // calls it by the other's name.)
-            fold::fold(&[(user.as_str(), mine.as_slice()), (peer, theirs.as_slice())], "", &saved)
+            let (_, changes) = limit_of(held, &user, conversation);
+            let line = fold::cutoff(&changes, psibase_client_plugin::rt::now_ms());
+            fold::fold(&[(user.as_str(), mine.as_slice()), (peer, theirs.as_slice())], "", &saved, &changes, line)
         }));
     }
     ensure_read(team).await?;
     Ok(with_held(&team.id, |held| {
         let files: Vec<(&str, &[Entry])> = held.files.iter().map(|(a, f)| (a.as_str(), f.entries.as_slice())).collect();
-        fold::fold(&files, conversation, &saved)
+        let (_, changes) = limit_of(held, &user, conversation);
+        let line = fold::cutoff(&changes, psibase_client_plugin::rt::now_ms());
+        fold::fold(&files, conversation, &saved, &changes, line)
     }))
 }
 
@@ -762,6 +832,124 @@ impl ApiHandler for Teams {
         Ok(sealed.and_then(|sealed| open_with(&secret_of(&joined).ok()?, &picture_context(&team, &author, &file), &sealed)))
     }
 
+    async fn history(&self, team: String, conversation: String) -> Result<History> {
+        let user = me()?;
+        let joined = joined(&team).await?;
+        // (What is folded is read: a direct conversation's two files too.)
+        folded(&joined, &conversation).await?;
+        Ok(with_held(&team, |held| {
+            let (managers, changes) = limit_of(held, &user, &conversation);
+            let line = fold::cutoff(&changes, psibase_client_plugin::rt::now_ms());
+            let none = Vec::new();
+            let mine: Vec<&Entry> = match conversation.strip_prefix('@') {
+                Some(peer) => held.direct.get(&(user.clone(), peer.to_string())).unwrap_or(&none).iter().collect(),
+                None => held.files.get(&user).map_or(&none, |f| &f.entries).iter().filter(|e| e.conv == conversation).collect(),
+            };
+            History {
+                days: fold::days_now(&changes),
+                may_change: managers.contains(&user),
+                managers,
+                used_bytes: mine.iter().map(|e| psio::to_pssz(*e).len() as u64).sum(),
+                past_limit: mine.iter().filter(|e| fold::past(e, line)).count() as u32,
+            }
+        }))
+    }
+
+    async fn set_history(&self, team: String, conversation: String, days: u32) -> Result<String> {
+        let user = me()?;
+        let joined = joined(&team).await?;
+        if !api::KEEP_DAYS.contains(&days) {
+            return Err(Error::new("messages are kept forever, or for 365, 90, 30, 7 or 1 days"));
+        }
+        folded(&joined, &conversation).await?;
+        let (managers, changes) = with_held(&team, |held| limit_of(held, &user, &conversation));
+        if !managers.contains(&user) {
+            return Err(Error::new(format!("only {} can change how long messages are kept here", managers.join(" and "))));
+        }
+        if fold::days_now(&changes) == days {
+            return Ok("Nothing changed".to_string());
+        }
+        let text = if days == 0 { String::new() } else { days.to_string() };
+        add_entry(&joined, &conversation, Entry { id: new_id()?, conv: conversation.clone(), at_ms: psibase_client_plugin::rt::now_ms(), kind: fold::KEEP, text, ..Entry::default() }).await?;
+        Ok(if days == 0 { "Messages are kept forever from now on".to_string() } else { format!("Messages older than {days} {} are removed", if days == 1 { "day" } else { "days" }) })
+    }
+
+    async fn free_space(&self, team: String, conversation: String) -> Result<String> {
+        let user = me()?;
+        let joined = joined(&team).await?;
+        folded(&joined, &conversation).await?;
+        room().await?;
+        let mut freed = 0usize;
+        let mut pictures: Vec<String> = Vec::new();
+        match conversation.strip_prefix('@') {
+            Some(peer) => {
+                let line = with_held(&team, |held| line_of(held, &user, &conversation));
+                let store = DirectFileOf { team: &joined, from: &user, to: peer };
+                let mut mine = read_direct(&joined, &user, peer).await?;
+                for n in 0..mine.len() {
+                    let (stay, gone) = fold::sweep(&mine[n].what.entries, &|_| line);
+                    if gone.is_empty() {
+                        continue;
+                    }
+                    let mut part = mine[n].what.clone();
+                    part.entries = stay;
+                    // A part that was full stays closed, however little is left in it: nothing is ever added to it.
+                    part.v = if mine[n].full { fold::CLOSED } else { 1 };
+                    let full = parts::Store::put(&store, n, &part).await?;
+                    freed += gone.iter().map(|e| psio::to_pssz(e).len()).sum::<usize>();
+                    pictures.extend(gone.into_iter().flat_map(|e| e.pictures).map(|p| p.file));
+                    mine[n] = Part { what: part, full };
+                }
+                STATE.with(|s| {
+                    let mut state = s.borrow_mut();
+                    let held = state.held.entry(team.clone()).or_default();
+                    held.direct.insert((user.clone(), peer.to_string()), said(&mine));
+                    held.direct_parts.insert((user.clone(), peer.to_string()), mine);
+                });
+            }
+            None => {
+                let lines = lines_of(&joined);
+                let store = TeamFile { team: &joined, account: &user };
+                let mut mine = read_file(&joined, &user).await?;
+                for n in 0..mine.len() {
+                    // The parts that hold something of THIS conversation past its limit; what they hold of
+                    // other channels past theirs goes in the same storing.
+                    let (stay, gone) = fold::sweep(&mine[n].what.entries, &|conv| lines.get(conv).copied().unwrap_or(0));
+                    if !gone.iter().any(|e| e.conv == conversation) {
+                        continue;
+                    }
+                    let mut part = mine[n].what.clone();
+                    part.entries = stay;
+                    part.v = if mine[n].full { fold::CLOSED } else { 1 };
+                    let full = parts::Store::put(&store, n, &part).await?;
+                    freed += gone.iter().map(|e| psio::to_pssz(e).len()).sum::<usize>();
+                    pictures.extend(gone.into_iter().flat_map(|e| e.pictures).map(|p| p.file));
+                    mine[n] = Part { what: part, full };
+                }
+                STATE.with(|s| {
+                    let mut state = s.borrow_mut();
+                    let held = state.held.entry(team.clone()).or_default();
+                    held.files.insert(user.clone(), whole(&mine));
+                    held.parts.insert(user.clone(), mine);
+                });
+            }
+        }
+        // The pictures that went with what was taken out: nothing else names them.
+        let count = pictures.len();
+        for file in pictures {
+            if is_id(&file) {
+                files().app_remove(format!("f/{team}/{file}")).await?;
+            }
+        }
+        emit().changed(team);
+        Ok(match (freed, count) {
+            (0, _) => "Nothing of yours here is past the limit".to_string(),
+            (_, 0) => format!("Freed about {} of your storage", kilobytes(freed)),
+            (_, 1) => format!("Freed about {} of your storage and one picture", kilobytes(freed)),
+            _ => format!("Freed about {} of your storage and {count} pictures", kilobytes(freed)),
+        })
+    }
+
     async fn send(&self, team: String, conversation: String, message: NewMessage) -> Result<String> {
         let user = me()?;
         let joined = joined(&team).await?;
@@ -868,11 +1056,14 @@ impl ApiHandler for Teams {
         Ok(joined.id)
     }
 
-    async fn create_channel(&self, team: String, name: String, about: String) -> Result<String> {
+    async fn create_channel(&self, team: String, name: String, about: String, keep_days: u32) -> Result<String> {
         me()?;
         let joined = joined(&team).await?;
         if !is_channel_name(&name) {
             return Err(Error::new("a channel's name is lower-case letters, digits and hyphens"));
+        }
+        if !api::KEEP_DAYS.contains(&keep_days) {
+            return Err(Error::new("messages are kept forever, or for 365, 90, 30, 7 or 1 days"));
         }
         if about.chars().count() > api::MAX_ABOUT {
             return Err(Error::new(format!("what a channel is for is at most {} characters", api::MAX_ABOUT)));
@@ -886,7 +1077,16 @@ impl ApiHandler for Teams {
             return Err(Error::new(format!("There is a channel named {name} already")));
         }
         let at_ms = psibase_client_plugin::rt::now_ms();
-        change(&joined, |mine| Ok(mine.channels.push(StoredChannel { id: name.clone(), name: name.clone(), about: about.trim().to_string(), at_ms }))).await?;
+        let limit = match keep_days {
+            0 => None,
+            days => Some(Entry { id: new_id()?, conv: name.clone(), at_ms, kind: fold::KEEP, text: days.to_string(), ..Entry::default() }),
+        };
+        change(&joined, |mine| {
+            mine.channels.push(StoredChannel { id: name.clone(), name: name.clone(), about: about.trim().to_string(), at_ms });
+            mine.entries.extend(limit);
+            Ok(())
+        })
+        .await?;
         Ok(name)
     }
 
