@@ -384,11 +384,11 @@ pub fn get_initial_actions<
     // no authorization, as postboot is. Pushed to the one builder like the
     // rest, so the ids `startBoot` is given cover it. One that fails
     // leaves a chain that cannot be finished: the caller's to get right.
+    // ONE GROUP, so one transaction: its actions may rely on one another
+    // within it (an account approved by `accounts` and then made).
     if !opening.is_empty() {
         builder.set_label("Opening the network".to_string());
-        for act in opening {
-            builder.push(act)?;
-        }
+        builder.push(opening)?;
     }
 
     builder.push(transact::Wrapper::pack().finishBoot())?;
@@ -840,6 +840,22 @@ mod tests {
         assert!(groups
             .iter()
             .any(|(label, _, _)| label == "Opening the network"));
+
+        // The opening is one group: its actions are in one transaction.
+        let holds = |method: &crate::MethodNumber| {
+            groups
+                .iter()
+                .flat_map(|(_, transactions, _)| transactions.iter())
+                .position(|trx| {
+                    psio::from_pssz::<Transaction>(trx.transaction.bytes())
+                        .unwrap()
+                        .actions
+                        .iter()
+                        .any(|a| a.method == *method)
+                })
+                .unwrap()
+        };
+        assert_eq!(holds(&opening[0].method), holds(&opening[1].method));
 
         // What `startBoot` names is every later transaction, as it is.
         let ids: Vec<crate::Checksum256> = groups
