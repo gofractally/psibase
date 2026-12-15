@@ -58,7 +58,7 @@ import { schemaCheck } from "./peer-schema";
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 
 import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
-import { type Desk, type HomeSettings, type Named, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
+import { type Desk, type HomeSettings, type Named, accountWays, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
 import "./dock.css";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
@@ -1273,8 +1273,8 @@ const homeAsked = (app: string) => {
 // THE NETWORK'S PANEL: the account's favourite apps, then Home and "All
 // apps", then "About this network". THE ACCOUNT'S PANEL: who it is; its
 // fuel, as ONE link to the Resources app; its balance of the system token
-// and of no other; the other accounts of this device; "Another account";
-// Profile, Account & keys, Settings, Sign out.
+// and of no other; the other accounts of this device; "Log in to another
+// account" and, set apart, "＋ Create a new account"; Profile, Account & keys, Settings, Sign out.
 //
 // THE FIGURES (fuel, balance) are the account's own. The dock asks the app
 // that owns each, through the one supervisor (carry.ts `ask`), and shows
@@ -2015,9 +2015,15 @@ const mePanel = (): (Node | string)[] => {
         ...(fuel === "none" && !isListed(WALLET_APP) ? [] : [el("div", { class: "rule" })]),
         ...(rest.length ? [el("div", { class: "head" }, el("span", {}, "Switch account"))] : []),
         ...rest.map((name) => el("button", { class: "item", type: "button", "data-switch": name }, mark(name, name, "avatar"), acct(name))),
-        el("button", { class: "item dim", type: "button", "data-do": "switch" }, "＋ Another account"),
-        // A NEW ACCOUNT is made by an invite, and the Invite app makes one: its first page. (A network without it: no row.)
-        ...(isListed(INVITE_APP) ? [el("button", { class: "item dim", type: "button", id: "me-new-account", "data-open": INVITE_APP, "data-path": "/" }, "＋ Create a new account")] : []),
+        // LOGGING IN to an account that exists, and under a rule of its own MAKING a new one: by an invite, which the
+        // Invite app makes at its first page. The words and the order are desk.ts `accountWays`.
+        ...accountWays(isListed(INVITE_APP)).map((row) =>
+            row.way === "rule"
+                ? el("div", { class: "rule" })
+                : row.way === "log-in"
+                  ? el("button", { class: "item dim", type: "button", "data-do": "switch" }, row.label)
+                  : el("button", { class: "item dim", type: "button", id: "me-new-account", "data-open": INVITE_APP, "data-path": "/" }, row.label),
+        ),
         el("div", { class: "rule" }),
         ...(isListed(PROFILE_APP) ? [el("button", { class: "item", type: "button", "data-open": PROFILE_APP }, "Profile")] : []),
         el("button", { class: "item", type: "button", "data-do": "manage" }, "Account & keys"),

@@ -519,3 +519,16 @@ export const makeFront = <Id>() => {
         },
     };
 };
+
+/**
+ * THE ACCOUNT'S PANEL, ITS TWO WAYS TO AN ACCOUNT THAT IS NOT IN THE LIST, in the order they are drawn. They are two
+ * different things and are worded and set apart so that neither is read as the other: LOGGING IN to an account that
+ * exists (the sign-in page, in its own words for it) ends the list of accounts to switch to; MAKING a new account
+ * (the Invite app's first page) stands under a rule of its own, and is the only one of the two with a "＋". A
+ * network without the Invite app has no way to make one here: no rule and no row.
+ */
+export type AccountWay = { way: "log-in"; label: string } | { way: "rule" } | { way: "create"; label: string };
+export const accountWays = (inviteListed: boolean): AccountWay[] => [
+    { way: "log-in", label: "Log in to another account" },
+    ...(inviteListed ? ([{ way: "rule" }, { way: "create", label: "＋ Create a new account" }] satisfies AccountWay[]) : []),
+];

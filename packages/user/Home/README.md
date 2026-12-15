@@ -109,7 +109,8 @@ Each with the alternative that was not taken.
    button (picture, name, fuel under the name), which opens the account's
    panel: who it is; the fuel section, which is one link to the Resources
    app; the balance of the system token and of no other; the accounts of
-   this device to switch to; "Another account"; Profile, Account & keys,
+   this device to switch to; "Log in to another account" and, under a rule
+   of its own, "＋ Create a new account"; Profile, Account & keys,
    Settings, Sign out. On a phone (up to 700 px wide): the network's icon at
    the left, the open app's icon and name CENTRED ON THE SCREEN, the
    account's picture at the right with the fuel under it; Apple's sizes
@@ -1263,7 +1264,7 @@ level a device can be at, and says why Full State has none.
   that captures links bring the existing window to the address instead of
   opening a second). An iPhone: the link opens in Safari, and the account
   is made THERE; the installed app does not learn of it. The person opens
-  the installed app, presses the account, "Another account", and signs in
+  the installed app, presses the account, "Log in to another account", and signs in
   as the new account with its passkey. Not built: a way to hand an
   invite's link to the installed app ("Have an invite link?" on its
   sign-in page, which would run the accept page inside the app). Until
