@@ -976,6 +976,30 @@ const toAccountStep = async (session: GuestSession) => {
     await runAccountStep(pageContext(session));
 };
 
+/**
+ * The account step FOR ONE ACCOUNT (`intent`, `name`), WHERE THE PAGE STANDS, as `toAccountStep`: the address becomes
+ * the step's own and the step is run in this document. For the admin page's request (handover-request.ts), back from
+ * the vault's page with the passkey: going there by its address loaded this page a second time in a row, between the
+ * vault's page and the admin page, to show nothing new. The page is signed in by now and says so, as a load would.
+ */
+const toTakeoverStep = async (session: GuestSession, intent: "recover" | "import", name: string) => {
+    const params = new URLSearchParams({
+        step: "account",
+        ...(destination.explicit ? { app: destination.app, path: destination.path, ...enterParams() } : {}),
+        intent,
+        account: name,
+    });
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}?${params}`);
+    step = "account";
+    accountStep = true;
+    const device = loadDevice();
+    const who = device.current ?? "No account yet";
+    $("foot-id").textContent = device.displayName ? `${device.displayName} · ${who}` : who;
+    $("btn-forget").hidden = false;
+    const { runAccountStep } = await import("./account");
+    await runAccountStep(pageContext(session));
+};
+
 /** The accounts that arrived at an app without passing these pages, taken up on this load (arrived-list.ts). */
 let arrivedNow: Arrival[] = [];
 
@@ -1493,6 +1517,8 @@ const takeOverWith = async (
         // second time. account.ts `showHandedKeys`. The vault keeps it ten minutes at most.)
         if (handing) unlocked.kept = true;
         unlocked.wipe();
+        // (THE ADMIN PAGE'S REQUEST goes on WHERE THE PAGE STANDS: `toTakeoverStep`. Any other goes by the step's address.)
+        if (handing) return void toTakeoverStep(session, intent, name).catch((e) => console.error(e));
         go("account", { intent, account: name });
     } catch (e) {
         unlocked?.wipe();
