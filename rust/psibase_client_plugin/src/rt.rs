@@ -84,7 +84,7 @@ thread_local! {
 // ---------------------------------------------------------------------
 // The imports
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "test-host")))]
 mod psi {
     #[link(wasm_import_module = "psi")]
     extern "C" {
@@ -94,36 +94,36 @@ mod psi {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "test-host")))]
 fn raw_send(bytes: &[u8]) {
     unsafe { psi::send(bytes.as_ptr(), bytes.len()) }
 }
 
 /// A line for the developer.
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "test-host")))]
 pub fn log(text: &str) {
     unsafe { psi::log(text.as_ptr(), text.len()) }
 }
 
 /// The clock, in milliseconds.
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "test-host")))]
 pub fn now_ms() -> u64 {
     unsafe { psi::now_ms() }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "test-host"))]
 fn raw_send(bytes: &[u8]) {
     let envelope = psio::from_pssz::<Envelope>(bytes).expect("a module sends envelopes");
     // (Not while the thread's state is being torn down.)
     let _ = testing::OUTBOX.try_with(|o| o.borrow_mut().push_back(envelope));
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "test-host"))]
 pub fn log(text: &str) {
     testing::LOG.with(|l| l.borrow_mut().push(text.to_string()));
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "test-host"))]
 pub fn now_ms() -> u64 {
     testing::NOW.with(|n| n.get())
 }
@@ -573,7 +573,9 @@ pub unsafe fn schema_raw(out: *mut u8, schema: &[u8]) -> usize {
 // ---------------------------------------------------------------------
 
 /// The host, for a module built natively: what it sent, and the clock.
-#[cfg(not(target_arch = "wasm32"))]
+/// (And on wasm32 with the feature `test-host`, which is for tests that run
+/// inside the chain tester: see Cargo.toml.)
+#[cfg(any(not(target_arch = "wasm32"), feature = "test-host"))]
 pub mod testing {
     use super::*;
     use std::cell::Cell;

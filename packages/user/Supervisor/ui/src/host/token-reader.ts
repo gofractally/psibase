@@ -12,13 +12,17 @@
 //   1. READ-ONLY IN FACT. Nothing here writes, deletes or re-seals: no
 //      `setItem`, no `removeItem`, no IndexedDB `readwrite` transaction, no
 //      object store made (a database that does not exist yet is not made:
-//      the open is aborted), no cookie, no request to the node. The client
+//      the open is aborted), no cookie SET, no request to the node. The client
 //      key is read under the legacy writer's Web Lock (`CLIENT_KEY_LOCK`)
 //      in SHARED mode: `loadClientKey` takes it exclusively while it may be
 //      generating and storing the key, and a reader must not see the store
-//      between "no key" and "key stored".
+//      between "no key" and "key stored". On WEBKIT the key is in a cookie
+//      of this origin (../device-storage.ts): it is read from the document's
+//      cookie text under the same lock, and IndexedDB is not opened. The
+//      cookie is renewed by the legacy path whenever that runs, never here.
 //   2. FAILS CLOSED. Anything unexpected is "no answer": no lock manager, a
-//      WebKit browser (its key is in a cookie the legacy path must renew),
+//      WebKit browser with no document or without the key's cookie (a cookie
+//      that is gone says nothing about what was sealed: never "nobody"),
 //      no database or store or another version of it, no key or a key that
 //      is not 32 bytes, a record that is missing, is not base64, is too
 //      short or does not open (AES-GCM refuses a wrong key, a changed byte
@@ -146,6 +150,8 @@ export type ReaderEnv = {
     locks: { request(name: string, options: { mode: "shared" }, run: () => Promise<unknown>): Promise<unknown> } | undefined;
     subtle: SubtleCrypto;
     userAgent: string;
+    /** This document's cookie text, where there is a document: where the client key is on WebKit. Only read. */
+    cookie?: () => string;
 };
 
 export type Identity = { user: string; token: string };
@@ -163,6 +169,15 @@ const no = (why: string): { ok: false; why: string } => ({ ok: false, why });
 // that would answer wrongly when it misses.
 const isWebKit = (userAgent: string) =>
     userAgent.includes("AppleWebKit") && !["Chrome/", "Chromium/", "Edg/"].some((token) => userAgent.includes(token));
+
+/** The value of the cookie `name` in a document's cookie text, if it is there exactly once. */
+const cookieValue = (cookies: string, name: string): string | undefined => {
+    const found = cookies
+        .split(";")
+        .map((part) => part.trim())
+        .filter((part) => part.startsWith(`${name}=`));
+    return found.length === 1 ? found[0].slice(name.length + 1) : undefined;
+};
 
 const bytesOf = (binary: string) => Uint8Array.from(binary, (c) => c.charCodeAt(0));
 /** Base64url without padding (of exactly `length` bytes, if given), or undefined. */
@@ -240,15 +255,27 @@ export type Opened = { ok: true; store: Store } | { ok: false; why: string; neve
 /** The keys, under the writer's lock (shared), non-extractable; nothing of them outlives the caller's use of `store`. */
 export const openStore = async (env: ReaderEnv): Promise<Opened> => {
     if (!env.locks?.request) return no("no lock manager");
-    if (isWebKit(env.userAgent)) return no("the client key is not in IndexedDB on this browser");
-
     // The client key, under the writer's lock, shared.
     let stored: unknown;
-    await env.locks.request(CLIENT_KEY_LOCK, { mode: "shared" }, async () => {
-        stored = await storedClientKey(env.idb);
-    });
-    if (stored === NO_KEY_STORE) return { ...no("there is no key store yet"), neverWritten: true };
-    if (stored === undefined) return { ...no("no client key"), neverWritten: true };
+    if (isWebKit(env.userAgent)) {
+        // WEBKIT: the key is in a cookie of this origin (device-storage.ts `HostCookieStorage`), which a document of
+        // this origin reads as it reads its storage. It is READ here and nothing else: the cookie is renewed by the
+        // legacy path whenever that runs (`loadClientKey`), never by this reader. A browser where it cannot be read
+        // (a worker, no cookie) has NO ANSWER, and not "nobody": a cookie that is not there says nothing about what
+        // was sealed (a browser may have dropped it), so the caller asks as it did before this reader read it.
+        const cookie = env.cookie;
+        if (!cookie) return no("the client key is not in IndexedDB on this browser");
+        await env.locks.request(CLIENT_KEY_LOCK, { mode: "shared" }, async () => {
+            stored = cookieValue(cookie(), `__Host-${CLIENT_KEY_NAME}`);
+        });
+        if (stored === undefined) return no("the client key is not in this browser's cookie");
+    } else {
+        await env.locks.request(CLIENT_KEY_LOCK, { mode: "shared" }, async () => {
+            stored = await storedClientKey(env.idb);
+        });
+        if (stored === NO_KEY_STORE) return { ...no("there is no key store yet"), neverWritten: true };
+        if (stored === undefined) return { ...no("no client key"), neverWritten: true };
+    }
     const clientKey = fromBase64Url(stored, CLIENT_KEY_BYTES);
     stored = undefined;
     if (!clientKey) return no("the client key is not 32 bytes of base64url");
@@ -430,4 +457,5 @@ export const browserEnv = (): ReaderEnv => ({
     locks: navigator.locks as ReaderEnv["locks"],
     subtle: crypto.subtle,
     userAgent: navigator.userAgent,
+    cookie: () => document.cookie,
 });

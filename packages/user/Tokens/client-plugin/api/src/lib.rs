@@ -1719,6 +1719,16 @@ interface! {
         fn token_stats(id: u32) -> Option<TokenStats>;
         /// By what a person types: "3", "#3" or "psi".
         fn find_token(name: String) -> Option<TokenInfo>;
+        /// A COMPILED QUERY of the token service (pql: the body a client
+        /// would post to the service's `/pql`), answered with the bytes
+        /// the service answers it with. From the plugin's own memory, with
+        /// nothing asked of the node, when everything the query selects is
+        /// held there (the account's rows and the details of tokens the
+        /// plugin has read, kept current by the service's events); if
+        /// anything it selects is not, the WHOLE query is sent to the
+        /// service, and what it showed to be missing is read into the
+        /// plugin's memory. For the wallet's own views.
+        fn pql(query: Vec<u8>) -> Vec<u8>;
         /// The tokens the user issues: those it created (a token's issuer
         /// never changes), by number.
         fn issued_tokens(page: Page) -> Connection<TokenInfo>;

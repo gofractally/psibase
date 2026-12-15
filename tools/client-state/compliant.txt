@@ -1,0 +1,2 @@
+# Client plugins that declared a picture and pass every check, static and dynamic. One name a line.
+# The audit fails when a plugin named here has an F or a - (not run is not a pass).

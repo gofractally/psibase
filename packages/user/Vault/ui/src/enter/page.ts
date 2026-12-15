@@ -51,6 +51,7 @@ import { keyId, readRecord, sameKey } from "../cli-login/chain-record";
 import { accountKeyEpoch, accountKeyPublicId, forgetAccountKey, keepsAccountKey } from "../keystore";
 import { take as takeHeld } from "../passkey/held";
 import { noteIntent } from "../passkey/intent";
+import { type WayOn, wayOn } from "../passkey/way-on";
 import { accountOfUserId, toB64Url } from "../passkey/labels";
 import { adopt } from "../passkey/ops";
 import { chainId, idOf, rootHost } from "../session";
@@ -160,13 +161,13 @@ const toPasskey = async () => {
 };
 
 /** Says why nothing can be done, with one way on. Never returns. */
-const stop = async (title: string, detail: string, retry?: { label: string; run: () => unknown }): Promise<never> => {
+const stop = async (title: string, detail: string, retry?: { label: string; run: () => unknown } | WayOn): Promise<never> => {
     screen(title, detail);
     const act = $<HTMLButtonElement>("act");
     if (retry) {
         act.textContent = retry.label;
         act.disabled = false;
-        act.onclick = () => void retry.run();
+        act.onclick = () => void ("run" in retry ? retry.run() : location.replace(retry.href));
         act.hidden = false;
     }
     if (back) {
@@ -303,7 +304,9 @@ const start = async () => {
     document.title = `Vault · ${rootName}`;
     await store.markOwnPage();
     if (!back || !NAME.test(account) || !NAME.test(app) || app === "vault" || app === "supervisor")
-        return screen("Nothing to do here", "This page is reached on the way into an app, from signing in.");
+        // (Never words alone: back where the address says the visitor came from, if this page accepts that, and
+        // otherwise on to the network's own address. passkey/way-on.ts.)
+        return stop("Nothing to do here", "This page is reached on the way into an app, from signing in.", back ? undefined : wayOn(undefined, null, root, location.protocol));
     $("who").textContent = `${account} on ${rootName}`;
     screen("One moment", "Checking this browser's vault.", true);
     const appHost = `${app}.${rootName}`;

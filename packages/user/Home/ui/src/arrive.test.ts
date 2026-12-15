@@ -341,3 +341,20 @@ describe("the dock's words over an approval page, and for a window of another ne
         expect(outsideWords({ app: "evil", name: "Bridge (@bridge)", host: "x.example" }).who).toBe("@evil");
     });
 });
+
+describe("the account's keys were not published with what the person did: what the dock says", () => {
+    it("says so, why, and that it is tried again; a locked vault and low fuel say what the person can do; an unknown reason says no reason", async () => {
+        const { unpublishedWords } = await import("./arrive");
+        for (const why of ["vault-locked", "vault-not-here", "vault-unavailable", "directory-unread", "fuel-unread", "no-room", "failed", "something-new"]) {
+            const words = unpublishedWords(why);
+            expect(words.said).toBe("Your keys for apps are not published yet.");
+            expect(words.hint, why).toContain("tried again with the next thing you do");
+        }
+        expect(unpublishedWords("vault-locked").hint).toContain("open it with your passkey");
+        expect(unpublishedWords("vault-not-here").hint).toContain("This browser does not let this page use your keys");
+        expect(unpublishedWords("fuel-short").hint).toContain("Your fuel is low");
+        expect(unpublishedWords("something-new").hint).toBe("It is tried again with the next thing you do.");
+        // Each reason the supervisor names has words of its own.
+        expect(new Set(["vault-locked", "vault-not-here", "vault-unavailable", "directory-unread", "fuel-short", "fuel-unread", "no-room", "failed"].map((why) => unpublishedWords(why).hint)).size).toBe(8);
+    });
+});

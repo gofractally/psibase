@@ -13,6 +13,7 @@
 
 use crate::api::{self, events, sync};
 use crate::logic::{self, WalletData};
+use crate::picture;
 use psibase_client_plugin::{self as pcp, host, table, Batch, Notify, Page, Result, Signal, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use std::cell::RefCell;
@@ -300,6 +301,12 @@ struct State {
     /// read from the history when the view is read, and from each
     /// transfer's own event after that.
     memos: logic::Memos,
+    /// THE PICTURE BEYOND THE WALLET: the details of tokens a query asked
+    /// for (`pql`) that nothing of the user's mentions. They are not the
+    /// wallet's (no table has them, no view is told of them); they are
+    /// kept current by the same events, and are gone with the view when
+    /// the subscription is read again.
+    more: View,
     /// The view as rows, as the tables now hold it.
     shown: Option<WalletData>,
     status: &'static str,
@@ -330,6 +337,21 @@ struct State {
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State { status: sync::STARTING, told: api::live::STARTING, ..State::default() });
+}
+
+/// The state as a newly loaded module has it: what a RELOAD of the plugin
+/// does to it. For a test that starts the plugin more than once in one
+/// program (a chain test runs its cases one after another in one module,
+/// where a native test has a thread, and so a state, of its own for each).
+#[doc(hidden)]
+pub fn as_new() {
+    STATE.with(|s| {
+        *s.borrow_mut() = State {
+            status: sync::STARTING,
+            told: api::live::STARTING,
+            ..State::default()
+        }
+    });
 }
 
 fn emit() -> events::api::Proxy<Notify> {
@@ -808,6 +830,11 @@ async fn follow(answered: &mut bool) -> Result<String> {
                 let memos = sent_memos(&user, &logic::waiting_in(&view)).await;
                 STATE.with(|s| {
                     let mut s = s.borrow_mut();
+                    s.more = View {
+                        block: view.block,
+                        since: view.since,
+                        ..View::default()
+                    };
                     s.view = Some(view);
                     s.memos = memos;
                     s.issued_stale = true;
@@ -875,6 +902,9 @@ async fn follow(answered: &mut bool) -> Result<String> {
                         return true;
                     };
                     let complete = view.apply_block(update.block, &events);
+                    // (The same events for the tokens a query asked for:
+                    // a view of nobody's takes what is public.)
+                    s.more.apply_block(update.block, &events);
                     // A transfer that was just sent says its memo itself.
                     logic::keep_memos(&mut s.memos, view, &events);
                     complete
@@ -978,6 +1008,70 @@ async fn keep_current() -> Result<()> {
         }
         tell_liveness();
     }
+}
+
+/// The most tokens the picture holds the details of beyond the wallet's.
+const MORE_TOKENS: usize = 100;
+
+/// A COMPILED QUERY, answered from the picture or, if the picture does not
+/// hold all it selects, by the query service (see `picture`).
+///
+/// From memory only while the picture is live: read, and followed by the
+/// service's events without a break. Otherwise the query goes to the
+/// service as it is, and nothing is learned from it.
+pub async fn pql(query: Vec<u8>) -> Result<Vec<u8>> {
+    // (A wallet the node refuses to read has no picture: the query is the
+    // service's to answer or refuse.)
+    let read = ready().await.is_ok();
+    let held = STATE.with(|s| {
+        let s = s.borrow();
+        match s.view.as_ref() {
+            Some(view) if read && s.status == sync::LIVE => Some(picture::answer(
+                picture::Held::of(view, &s.more.tokens),
+                &query,
+            )),
+            _ => None,
+        }
+    });
+    let missed = match held {
+        Some(Ok(answer)) => return Ok(answer),
+        Some(Err(missed)) => Some(missed),
+        None => None,
+    };
+    // THE WHOLE QUERY, to the service: its answer is the caller's.
+    let answer = host::query_as(host::PQL, query).await?;
+    // What it showed to be missing is added to the picture: the details
+    // of the tokens asked for, each read WHOLE (not the members this query
+    // happened to select: the dispatcher that answers a query has no
+    // counterpart that reads an answer back into rows), so that any later
+    // selection of them is answered from memory and the events keep them
+    // current. A read that fails adds nothing; the next such query asks again.
+    if let Some(missed) = missed {
+        let wanted: Vec<u32> = STATE.with(|s| {
+            let s = s.borrow();
+            let room = MORE_TOKENS.saturating_sub(s.more.tokens.len());
+            missed
+                .tokens
+                .into_iter()
+                .filter(|id| !s.more.tokens.contains_key(id))
+                .take(room)
+                .collect()
+        });
+        if !wanted.is_empty() {
+            if let Ok(text) = host::query(logic::tokens_query(&wanted)).await {
+                if let Ok(tokens) = logic::tokens_from_json(&text) {
+                    STATE.with(|s| {
+                        let mut s = s.borrow_mut();
+                        for (id, info) in tokens {
+                            s.more.watch(id);
+                            s.more.supply_token(id, info);
+                        }
+                    });
+                }
+            }
+        }
+    }
+    Ok(answer)
 }
 
 /// From `login`: starts the task that keeps the tables current. Once.

@@ -17,7 +17,7 @@
 //   (`logged_in_user`[app], read directly: ./session-reader.ts): it is the
 //   record signing and the token go by, so the host, the page's account
 //   menu and the legacy supervisor show the same account. Where that
-//   record cannot be read (WebKit, a store of another form) it is the
+//   record cannot be read (WebKit without the key's cookie, a store of another form) it is the
 //   public device state the sign-in pages keep (`accountFor`,
 //   sign-in/device.ts), as before. Where both can be read and differ, the
 //   sealed record is the answer, the difference is logged once (the app,
@@ -266,7 +266,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             enteredAs: async (app) => {
                 const read = await sessionOf(app);
                 if (read.ok) return read.session.user ?? undefined;
-                // Where the sealed record cannot be read (WebKit): the page's own app is asked of the
+                // Where the sealed record cannot be read (WebKit without the key's cookie): the page's own app is asked of the
                 // legacy key store; another app's session cannot be established, and is not assumed.
                 return app === page ? (await legacy.identity(origin, user)).user : undefined;
             },

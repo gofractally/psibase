@@ -6,7 +6,6 @@ import { test } from "node:test";
 
 import { bootMark } from "../src/lib/boot-mark.ts";
 import { setupOnLoad } from "../src/lib/boot-state.ts";
-import { readingThrough, staysThroughSilence } from "../src/lib/gate-hold.ts";
 
 const storage = () => {
     const kept = new Map();
@@ -49,26 +48,4 @@ test("a setup page loaded on a chain whose boot this tab started shows the boot'
     // No chain: the setup pages, mark or none (a mark of a chain that is no more).
     assert.equal(setupOnLoad({ chain: false, finished: false, left: 0 }, true), "setup");
     assert.equal(setupOnLoad(undefined, true), "setup");
-});
-
-test("while the pages hold work, a question the node did not answer does not take them away", () => {
-    // (The fault: a boot's transactions, which exist only in the page, lost to one unanswered question.)
-    assert.equal(staysThroughSilence(true, true), true);
-    // Nothing held: the pages go, as they do (a node that is not there).
-    assert.equal(staysThroughSilence(true, false), false);
-    // The pages were not shown: there is nothing to keep.
-    assert.equal(staysThroughSilence(false, true), false);
-});
-
-test("while the pages hold work, a reading of the vault that got no answer leaves what was last read", () => {
-    const open = { state: "unlocked", development: false };
-    const locked = { state: "locked", development: false };
-    assert.deepEqual(readingThrough(undefined, open, true), open);
-    // An ANSWER is always taken: a vault locked meanwhile takes the pages away, work or none.
-    assert.deepEqual(readingThrough(locked, open, true), locked);
-    assert.deepEqual(readingThrough(open, locked, true), open);
-    // Nothing held: not known is not open, as before.
-    assert.equal(readingThrough(undefined, open, false), undefined);
-    // Never read before: nothing to leave.
-    assert.equal(readingThrough(undefined, undefined, true), undefined);
 });

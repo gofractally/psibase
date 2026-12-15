@@ -6,6 +6,12 @@
 <html lang="en">
     <head>
         <meta charset="UTF-8" />
+        <!-- THIS DOCUMENT'S OWN WORD on what its requests say of where they come from: its origin, and no more, to
+             another origin. Said here because a browser (Safari) otherwise takes the word of the document that
+             holds or sent this one: under the node's entering page, which says "no-referrer", this origin's posts
+             to an app's host then went out as from nobody ("Origin: null"), and the node, which takes them from
+             this origin alone, refused them. -->
+        <meta name="referrer" content="strict-origin-when-cross-origin" />
         <title>Arriving</title>
     </head>
     <body>

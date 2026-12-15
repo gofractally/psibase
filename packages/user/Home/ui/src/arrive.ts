@@ -230,6 +230,33 @@ export const namedApp = (app: string, name: string): string => {
 };
 
 /**
+ * THE ACCOUNT'S KEYS WERE DUE TO BE PUBLISHED WITH SOMETHING THE PERSON DID, AND WERE NOT (the supervisor's word,
+ * carry.ts `unpublished`): what the dock says, by the reason. A reason the dock does not know is said without one.
+ * Always with what happens next: it is tried again with the next thing they do, and nothing is asked of them but
+ * where they can help (a locked vault, fuel).
+ */
+export const unpublishedWords = (why: string): { said: string; hint: string; ok: string } => {
+    const again = "It is tried again with the next thing you do.";
+    const hint =
+        why === "vault-locked"
+            ? `Your vault is locked on this device: open it with your passkey. ${again}`
+            : why === "vault-not-here"
+              ? `This browser does not let this page use your keys. ${again}`
+              : why.startsWith("vault-")
+                ? `Your keys could not be reached on this device. ${again}`
+                : why === "directory-unread"
+                  ? `The network did not answer. ${again}`
+                  : why === "fuel-short"
+                    ? `Your fuel is low: with more fuel, it is done with the next thing you do.`
+                    : why === "fuel-unread"
+                      ? `Your fuel could not be read. ${again}`
+                      : why === "no-room"
+                        ? `What you just did had no room for it. ${again}`
+                        : again;
+    return { said: "Your keys for apps are not published yet.", hint, ok: "OK" };
+};
+
+/**
  * The dock's line over the store's page. `name`: the listing's name ("": not known); `asker`: the app whose page
  * asked, by its account and its listing's name. Every word is set as text.
  */

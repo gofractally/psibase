@@ -64,11 +64,27 @@ export const noteOf = (params: Record<string, string>, at = Date.now()): string 
 /** Where the note for an address waits: a name of that address's own (a letter, then the first of its binding). */
 export const slotOf = (query: URLSearchParams): string => `h${binding(query).slice(0, 17)}`;
 
-/** Leaves the note for the address these parameters make. Throws if the node did not keep it. */
+/** The note was not kept: the visitor is not to be sent to the passkey page, which would refuse them. */
+export class NotKept extends Error {}
+
+/**
+ * Leaves the note for the address these parameters make, AND SEES THAT IT
+ * IS THERE. Throws `NotKept` if it is not.
+ *
+ * The node's answer to the request that leaves it says only that the node
+ * took it; where it is kept is this browser (transit.ts), and a browser may
+ * drop it without a word (it was seen to, for a frame under a page it calls
+ * another site's). So the note is asked for back, here, by the one who left
+ * it: only a note that comes back as it was left is left again and counted
+ * on. A visitor sent on without one lands on a page that does nothing.
+ */
 export const noteIntent = async (params: unknown): Promise<void> => {
     const note = noteOf(params as Record<string, string>);
     if (!note) return;
-    if (!(await putFor("intent", slotOf(new URLSearchParams(params as Record<string, string>)), note))) throw new Error("the note could not be left");
+    const slot = slotOf(new URLSearchParams(params as Record<string, string>));
+    if (!(await putFor("intent", slot, note))) throw new NotKept("the note could not be left");
+    if ((await takeFor("intent", slot)) !== note) throw new NotKept("the note was not kept by this browser");
+    if (!(await putFor("intent", slot, note))) throw new NotKept("the note could not be left");
 };
 
 /** What a note says: nothing if it is not one. */

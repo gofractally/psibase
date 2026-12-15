@@ -28,12 +28,17 @@ pub mod logic;
 pub mod standing;
 
 pub mod pages;
+pub mod picture;
 pub mod plugin;
 pub mod show;
 pub mod state;
 pub mod ticket;
 
 pub use tokens_client_api as api;
+
+/// The most rows one list returns: the query service's, for its paging
+/// (`picture`, which includes that module by path).
+pub const MAX_IDS: usize = logic::MAX_IDS;
 
 impl From<errors::ErrorType> for psibase_client_plugin::Error {
     fn from(error: errors::ErrorType) -> Self {
