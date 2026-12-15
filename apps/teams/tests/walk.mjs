@@ -1,12 +1,15 @@
 // TEAMS ON A CHAIN, AS PEOPLE USE IT: a real browser (Chromium, a virtual
 // passkey each) against a running chain where the app's folder was deployed
 // to an account and listed in the App Store (build.sh says how).
+// ENGINE=webkit walks it in WebKit (a software passkey stands in: see lib.mjs);
+// PHONE=1 walks it on a 390x844 touch screen, tapping. Safari on a phone is a
+// must: a walk gate is all of these, not Chromium at a desk alone.
 //
 //   PSIBASE_HOST=<network> PSIBASE_CA=<dir of the CA> NODE_EXTRA_CA_CERTS=<that CA's ca.pem> SHOTS=<dir> node walk.mjs <port>
 //
 // Run from a directory that holds node_modules/playwright-core and a copy of
 // packages/user/Home/ui/e2e/lib.mjs. APP names the app's account ("teams").
-import { HOME, T, carryOn, check, done, frameOf, originOf, person, rand, root, shots, signUpAtWww, step as stepOf } from "./lib.mjs";
+import { HOME, PHONE, T, carryOn, check, done, frameOf, originOf, person, rand, root, shots, signUpAtWww, step as stepOf } from "./lib.mjs";
 
 // GO_ON=1: a failed step does not end the walk (for seeing which steps a planted fault turns red, and that the
 // others stay green).
@@ -49,7 +52,7 @@ const allow = async (p, app) => {
     // app beneath does not land on Allow.)
     await p.page.waitForTimeout(1500);
     await p.page.waitForSelector("#ask:not(.hold)", { timeout: T });
-    await asked.locator("#allow").click();
+    await tap(asked.locator("#allow"));
     await until(`${app}'s question to be taken away`, async () => !p.page.frames().some((f) => new URL(f.url() || "about:blank").host === `${app}.${root}` && f.url().includes("approve")), 60000);
     return words;
 };
@@ -76,10 +79,31 @@ const addFromStore = async (p, who) => {
     await store.waitForSelector('[data-testid="in-dock"]', { timeout: T });
     return page;
 };
+// THE HANDS. With a pointer: click, hover over a message for its buttons, Enter sends. On a phone (PHONE=1: 390x844,
+// touch): everything is tapped; a message is tapped for its buttons; the arrow sends (Return is a new line there);
+// and one pane is on screen at a time, so what is in the lists is reached by going Back to them first.
+const tap = (locator) => (PHONE ? locator.tap() : locator.click());
+const toLists = async (frame) => {
+    for (let i = 0; i < 3; i++) {
+        const pane = await frame.getAttribute("#app", "data-pane");
+        if (pane === "side") return;
+        await frame.tap(`#app > .${pane} .back`);
+    }
+};
+const press = async (frame, selector) => {
+    if (PHONE && /^(\.side|\[data-conversation)/.test(selector)) await toLists(frame);
+    await tap(frame.locator(selector));
+};
+const reach = async (frame, line) => {
+    if (!PHONE) return line.hover();
+    if ((await frame.getAttribute("#app", "data-pane")) === "thread") await frame.tap("#app > .thread .back");
+    await line.locator("p").first().tap();
+};
+const send = (frame, where) => (PHONE ? frame.tap(`${where} .send`) : frame.press(`${where} textarea`, "Enter"));
 const texts = (frame, selector) => frame.locator(selector).allInnerTexts();
 const say = async (frame, where, words) => {
     await frame.fill(`${where} textarea`, words);
-    await frame.press(`${where} textarea`, "Enter");
+    await send(frame, where);
 };
 // (What the page said meanwhile, if anything, is in the failure: a refusal is on screen for five seconds only.)
 const has = async (frame, where, words) => {
@@ -133,7 +157,7 @@ await step(a, "opens it from the dock: Profiles asks once whether Teams may read
 
 await step(a, "makes the team Fractally: Files asks once for room in her files; the team opens in # general", async () => {
     await a.teams.fill('.card input[name="name"]', "Fractally");
-    await a.teams.click(".card .primary");
+    await press(a.teams, ".card .primary");
     const asked = await allow(a, "ipfs");
     await until("the team", async () => (await a.teams.locator(".side h1").innerText()) === "Fractally", 120000);
     check((await a.teams.locator(".main h2").innerText()) === "# general", "the team did not open in # general");
@@ -144,9 +168,9 @@ await step(a, "makes the team Fractally: Files asks once for room in her files; 
 await step(a, "writes in # general, makes the channel dev and writes there with a picture", async () => {
     await say(a.teams, ".main", "Welcome to the team.");
     await has(a.teams, ".main", "Welcome to the team.");
-    await a.teams.click(".side .channels .add");
+    await press(a.teams, ".side .channels .add");
     await a.teams.fill('.card input[name="name"]', "dev");
-    await a.teams.click(".card .primary");
+    await press(a.teams, ".card .primary");
     await until("# dev", async () => (await a.teams.locator(".main h2").innerText()) === "# dev", 90000);
     await a.teams.setInputFiles('.main input[type="file"]', { name: "dot.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64") });
     await a.teams.waitForSelector(".main .chip", { timeout: T });
@@ -163,15 +187,15 @@ await step(b, `${bob} makes an account and adds Teams from the store`, async () 
 
 await step(a, `invites ${bob}; a name that is no account, and an account that does not exist, are refused in words`, async () => {
     const invite = async (name) => {
-        await a.teams.click('.side header button[aria-label="Invite people"]');
+        await press(a.teams, '.side header button[aria-label="Invite people"]');
         await a.teams.fill('.card input[name="account"]', name);
-        await a.teams.click(".card .primary");
+        await press(a.teams, ".card .primary");
     };
     await invite(`zz${rand()}`);
     await a.teams.waitForSelector(".card .problem:not(:empty)", { timeout: T });
     const refused = await a.teams.locator(".card .problem").innerText();
     check(/there is no account named|has not signed in/.test(refused), `inviting nobody says "${refused}"`);
-    await a.teams.click(".card .quiet");
+    await press(a.teams, ".card .quiet");
     await invite(bob);
     await a.teams.waitForSelector("#notice", { timeout: 120000 });
     const said = await a.teams.locator("#notice").innerText();
@@ -182,14 +206,14 @@ await step(a, `invites ${bob}; a name that is no account, and an account that do
 await step(b, `${bob} opens Teams and joins from ${alice}: the team, its channels, and what ${alice} wrote, the picture too`, async () => {
     await openTeams(b, bob, true);
     await b.teams.waitForSelector("#have-invitation", { timeout: T });
-    await b.teams.click("#have-invitation");
+    await press(b.teams, "#have-invitation");
     await b.teams.fill('.card input[name="inviter"]', alice);
-    await b.teams.click(".card .primary");
+    await press(b.teams, ".card .primary");
     await allow(b, "ipfs");
     await until("the team", async () => (await b.teams.locator(".side h1").innerText()) === "Fractally", 120000);
     check((await texts(b.teams, ".side .channels .name")).join() === "general,dev", `his channels are ${await texts(b.teams, ".side .channels .name")}`);
     await has(b.teams, ".main", "Welcome to the team.");
-    await b.teams.click('[data-conversation="dev"]');
+    await press(b.teams, '[data-conversation="dev"]');
     await has(b.teams, ".main", "The build is green.");
     await until("the picture, read from her files and opened with the team's secret", async () => b.teams.locator(".main .line figure img").evaluate((img) => img.complete && img.naturalWidth > 0), 90000);
     await shot(b, "05-bob-joined");
@@ -200,21 +224,21 @@ const written = (frame, words) => frame.locator(".main .line:not(:has(.replied))
 
 await step(b, `${bob} answers in a thread, also to the channel, with a mention; reacts; and writes one answer only in the thread`, async () => {
     const line = written(b.teams, "The build is green.");
-    await line.hover();
-    await line.locator('button[aria-label="Reply in a thread"]').click();
+    await reach(b.teams, line);
+    await tap(line.locator('button[aria-label="Reply in a thread"]'));
     await b.teams.waitForSelector(".thread textarea", { timeout: T });
     await b.teams.fill(".thread textarea", `Thanks @${alice} for that`);
     await b.teams.check(".thread #also");
-    await b.teams.press(".thread textarea", "Enter");
+    await send(b.teams, ".thread");
     await has(b.teams, ".thread", "for that");
     await b.teams.fill(".thread textarea", "Only for the thread.");
     await b.teams.uncheck(".thread #also");
-    await b.teams.press(".thread textarea", "Enter");
+    await send(b.teams, ".thread");
     await has(b.teams, ".thread", "Only for the thread.");
     check(!(await texts(b.teams, ".main .line p")).some((t) => t.includes("Only for the thread.")), "an answer not sent to the channel is in the channel");
-    await line.hover();
-    await line.locator('button[aria-label="Add a reaction"]').click();
-    await b.teams.locator(".emoji-picker button", { hasText: "🎉" }).click();
+    await reach(b.teams, line);
+    await tap(line.locator('button[aria-label="Add a reaction"]'));
+    await tap(b.teams.locator(".emoji-picker button", { hasText: "🎉" }));
     await until("his reaction", async () => (await line.locator(".reaction.mine .count").innerText()) === "1", 90000);
     await shot(b, "06-bob-thread");
 });
@@ -222,14 +246,14 @@ await step(b, `${bob} answers in a thread, also to the channel, with a mention; 
 await step(a, `${alice} loads Teams again: ${bob}'s answer with her mention marked, the thread with both answers, his reaction`, async () => {
     await openTeams(a, alice, false);
     await until("the team", async () => (await a.teams.locator(".side h1").innerText()) === "Fractally", 90000);
-    await a.teams.click('[data-conversation="dev"]');
+    await press(a.teams, '[data-conversation="dev"]');
     await has(a.teams, ".main", "for that");
     check((await a.teams.locator(".main .mention.me").count()) === 1, "her mention is not marked");
     check((await a.teams.locator(".main .line.to-me .replied").count()) === 1, "the answer does not say what it replied to");
     const line = written(a.teams, "The build is green.");
     check((await line.locator(".reaction .count").innerText()) === "1" && (await line.locator(".reaction.mine").count()) === 0, "his reaction is not shown as his");
     check((await line.locator(".thread-summary b").innerText()) === "2 replies", `the thread says ${await line.locator(".thread-summary b").innerText()}`);
-    await line.locator(".thread-summary").click();
+    await tap(line.locator(".thread-summary"));
     await has(a.teams, ".thread", "Only for the thread.");
     check(!(await texts(a.teams, ".main .line p")).some((t) => t.includes("Only for the thread.")), "an answer not sent to the channel is in the channel");
     await shot(a, "07-alice-sees-bob");
@@ -237,12 +261,12 @@ await step(a, `${alice} loads Teams again: ${bob}'s answer with her mention mark
 
 await step(a, `${alice} edits her message, and writes to ${bob} directly`, async () => {
     const mine = written(a.teams, "The build is green.");
-    await mine.hover();
-    await mine.locator('button[aria-label="Edit"]').click();
+    await reach(a.teams, mine);
+    await tap(mine.locator('button[aria-label="Edit"]'));
     await a.teams.fill(".card textarea", "The build is green again.");
-    await a.teams.click(".card .primary");
+    await press(a.teams, ".card .primary");
     await has(a.teams, ".main", "The build is green again.");
-    await a.teams.click(`[data-conversation="@${bob}"]`);
+    await press(a.teams, `[data-conversation="@${bob}"]`);
     await until("the direct conversation", async () => (await a.teams.locator(".main h2").innerText()) === bob, 90000);
     await say(a.teams, ".main", "Between the two of us.");
     await has(a.teams, ".main", "Between the two of us.");
@@ -252,10 +276,10 @@ await step(a, `${alice} edits her message, and writes to ${bob} directly`, async
 await step(b, `${bob} loads Teams again: the edit, marked as edited, and ${alice}'s direct message`, async () => {
     await openTeams(b, bob, false);
     await until("the team", async () => (await b.teams.locator(".side h1").innerText()) === "Fractally", 90000);
-    await b.teams.click('[data-conversation="dev"]');
+    await press(b.teams, '[data-conversation="dev"]');
     await has(b.teams, ".main", "The build is green again.");
     check((await written(b.teams, "The build is green again.").locator(".edited").count()) === 1, "the edit is not marked");
-    await b.teams.click(`[data-conversation="@${alice}"]`);
+    await press(b.teams, `[data-conversation="@${alice}"]`);
     await has(b.teams, ".main", "Between the two of us.");
     await shot(b, "08-bob-direct");
 });
@@ -295,6 +319,8 @@ await step(a, `each puts the other in their contacts; with both pages open, each
 });
 
 await step(b, `what ${bob} writes is on ${alice}'s open page within five seconds, three times running (her page looks by itself only every twenty)`, async () => {
+    // (On a phone a page just loaded shows the lists: the conversation is opened from them.)
+    for (const p of [a, b]) await press(p.teams, '[data-conversation="general"]');
     await until("# general on both", async () => (await a.teams.locator(".main h2").innerText()) === "# general" && (await b.teams.locator(".main h2").innerText()) === "# general", 90000);
     const took = [];
     for (const words of ["Are you there?", "One more.", "And a third."]) {
@@ -310,7 +336,7 @@ await step(b, `what ${bob} writes is on ${alice}'s open page within five seconds
 
 await step(a, `${alice} is half way through a line when ${bob}'s arrives: her words, her caret and her focus stay, and what she types next goes where her caret was; on a page just loaded, what she types in its first moment is what is sent`, async () => {
     const field = a.teams.locator(".main textarea");
-    await field.click();
+    await tap(field);
     await field.pressSequentially("Half a sentence");
     for (let i = 0; i < 8; i++) await field.press("ArrowLeft");
     await a.teams.evaluate(() => void (document.querySelector(".main textarea").__walk = true));
@@ -322,12 +348,12 @@ await step(a, `${alice} is half way through a line when ${bob}'s arrives: her wo
     });
     check(box.words === "Half a sentence" && box.caret === 7 && box.focused && box.same, `her box after his line arrived: ${JSON.stringify(box)}`);
     await field.pressSequentially("X");
-    await field.press("Enter");
+    await send(a.teams, ".main");
     await has(a.teams, ".main", "Half a Xsentence");
     // A page just loaded, and no waiting: the conversation is pressed and written in at once, while its lines are still being read.
     await say(b.teams, ".main", "And one before she loads again.");
     await openTeams(a, alice, false);
-    await a.teams.click('[data-conversation="general"]');
+    await press(a.teams, '[data-conversation="general"]');
     await say(a.teams, ".main", "Typed in the first moment.");
     await has(a.teams, ".main", "Typed in the first moment.");
     await has(b.teams, ".main", "Typed in the first moment.");
@@ -336,14 +362,14 @@ await step(a, `${alice} is half way through a line when ${bob}'s arrives: her wo
 });
 
 await step(a, `what is written where ${alice} is not looking is counted on that channel's row, and the count goes when she opens it`, async () => {
-    await a.teams.click('[data-conversation="dev"]');
+    await press(a.teams, '[data-conversation="dev"]');
     await until("# dev", async () => (await a.teams.locator(".main h2").innerText()) === "# dev", 90000);
     check((await a.teams.locator('[data-conversation="general"] .badge').count()) === 0, "a channel she has read has a count");
     await say(b.teams, ".main", "While you were elsewhere.");
     await until("the count on # general", async () => (await a.teams.locator('[data-conversation="general"] .badge').innerText()) === "1", 60000);
     check(!(await texts(a.teams, ".main .line p")).some((t) => t.includes("While you were elsewhere.")), "a line of # general is shown in # dev");
     await shot(a, "09b-alice-unread");
-    await a.teams.click('[data-conversation="general"]');
+    await press(a.teams, '[data-conversation="general"]');
     await has(a.teams, ".main", "While you were elsewhere.");
     await until("the count to go", async () => (await a.teams.locator('[data-conversation="general"] .badge').count()) === 0, 30000);
 });
@@ -356,7 +382,7 @@ await step(a, `${bob} closes his page: his dot goes from ${alice}'s page`, async
 });
 
 await step(a, `${alice} types "My New Channel!" as a channel's name: the field shows my-new-channel as she types, and that is the channel made`, async () => {
-    await a.teams.click(".side .channels .add");
+    await press(a.teams, ".side .channels .add");
     const name = a.teams.locator('.card input[name="name"]');
     await name.pressSequentially("My New Channel!");
     check((await name.inputValue()) === "my-new-channel", `the field shows "${await name.inputValue()}"`);
@@ -368,7 +394,7 @@ await step(a, `${alice} types "My New Channel!" as a channel's name: the field s
     check((await name.inputValue()) === "my-new-channel", `after a backspace there, the field shows "${await name.inputValue()}"`);
     check((await a.teams.locator(".card .problem").innerText()) === "", "she was told to fix something");
     await shot(a, "11-alice-channel-typed");
-    await a.teams.click(".card .primary");
+    await press(a.teams, ".card .primary");
     await until("# my-new-channel", async () => (await a.teams.locator(".main h2").innerText()) === "# my-new-channel", 90000);
     check((await texts(a.teams, ".side .channels .name")).includes("my-new-channel"), `her channels are ${await texts(a.teams, ".side .channels .name")}`);
 });
@@ -376,14 +402,14 @@ await step(a, `${alice} types "My New Channel!" as a channel's name: the field s
 // ---- how long a channel keeps its messages ----
 const DAYS = 24 * 60 * 60 * 1000;
 const openDetails = async (p) => {
-    await p.teams.click(".main .members");
+    await press(p.teams, ".main .members");
     await until("the channel's details", async () => !["", "…"].includes(await p.teams.locator(".card .history .says").innerText()), 60000);
 };
-const closeDetails = (p) => p.teams.click('.card button[aria-label="Close"]');
+const closeDetails = (p) => press(p.teams, '.card button[aria-label="Close"]');
 const lookAgain = async (p, conversation) => {
-    await p.teams.click('[data-conversation="general"]');
+    await press(p.teams, '[data-conversation="general"]');
     await until("# general", async () => (await p.teams.locator(".main h2").innerText()) === "# general", 90000);
-    await p.teams.click(`[data-conversation="${conversation}"]`);
+    await press(p.teams, `[data-conversation="${conversation}"]`);
     await until(`# ${conversation}`, async () => (await p.teams.locator(".main h2").innerText()) === `# ${conversation}`, 90000);    // (The title changes at once; the lines are the ones read after it.)
     await p.page.waitForTimeout(2000);
 };
@@ -398,13 +424,13 @@ await step(a, `${alice} sets # my-new-channel (hers) to keep messages for 1 day:
     await a.teams.waitForSelector(".card .warning", { timeout: T });
     check((await a.teams.locator(".card .warning").innerText()) === "Messages older than 1 day will be removed for everyone. This cannot be undone.", `the question is "${await a.teams.locator(".card .warning").innerText()}"`);
     await shot(a, "12-alice-history-confirm");
-    await a.teams.click("#remove-older");
+    await press(a.teams, "#remove-older");
     await until("what holds now, said", async () => (await a.teams.locator("#notice").innerText()) === "Messages older than 1 day are removed", 90000);
     await until("the change as a line", async () => /set history to 1 day$/.test(await a.teams.locator(".main .event").innerText()), 60000);
     check((await said(a)).some((t) => t.includes("Kept for a day.")), "a message a minute old is gone");
     await openTeams(b, bob, false);
     await until("the channel in his list", async () => (await b.teams.locator('[data-conversation="my-new-channel"]').count()) === 1, 90000);
-    await b.teams.click('[data-conversation="my-new-channel"]');
+    await press(b.teams, '[data-conversation="my-new-channel"]');
     await has(b.teams, ".main", "Kept for a day.");
     await until("the change on his page", async () => /set history to 1 day$/.test(await b.teams.locator(".main .event").innerText()), 60000);
     await openDetails(b);
@@ -430,7 +456,7 @@ await step(a, `two days later (both clocks moved, nothing else): the message is 
 
 await step(a, `${alice} presses "Free up space": her stored copy goes (one transaction, on her press); a new message is read by both; a longer limit brings nothing back`, async () => {
     const before = await a.teams.locator(".card .storage").innerText();
-    await a.teams.click("#free-space");
+    await press(a.teams, "#free-space");
     await until("what was freed, said", async () => (await a.teams.locator("#notice").innerText()).startsWith("Freed about"), 90000);
     await openDetails(a);
     const after = await a.teams.locator(".card .storage").innerText();
@@ -444,6 +470,54 @@ await step(a, `${alice} presses "Free up space": her stored copy goes (one trans
     await has(b.teams, ".main", "After the limit.");
     check(!(await said(b)).some((t) => t.includes("Kept for a day.")), `a longer limit brought the old message back for ${bob}`);
     await shot(b, "14-bob-after-limit");
+});
+
+// A direct conversation's limit is either side's to set, and the last change holds. (Both clocks stand two days on:
+// "Between the two of us." is two days old to both.)
+const lookAtDirect = async (p, other) => {
+    await press(p.teams, '[data-conversation="general"]');
+    await until("# general", async () => (await p.teams.locator(".main h2").innerText()) === "# general", 90000);
+    await press(p.teams, `[data-conversation="@${other}"]`);
+    await until("the direct conversation", async () => (await p.teams.locator(".main h2").innerText()) === other, 90000);
+    await p.page.waitForTimeout(2000);
+};
+await step(b, `the direct conversation: ${bob}, who did not start it, sets it to 1 day; the two-day-old message goes for both, today's stays, and ${alice} reads the change as a line`, async () => {
+    await lookAtDirect(a, bob);
+    await has(a.teams, ".main", "Between the two of us.");
+    await say(a.teams, ".main", "Between us, today.");
+    await has(a.teams, ".main", "Between us, today.");
+    await lookAtDirect(b, alice);
+    await has(b.teams, ".main", "Between us, today.");
+    check((await said(b)).some((t) => t.includes("Between the two of us.")), `before any limit ${bob} reads ${JSON.stringify(await said(b))}`);
+    await openDetails(b);
+    check((await b.teams.locator(".card .history .says").innerText()) === "Messages are kept forever." && (await b.teams.locator('.card select[name="keep"]').count()) === 1, `his details say "${await b.teams.locator(".card .history").innerText()}"`);
+    await b.teams.selectOption('.card select[name="keep"]', "1");
+    await b.teams.waitForSelector(".card .warning", { timeout: T });
+    await press(b.teams, "#remove-older");
+    await until("what holds now, said", async () => (await b.teams.locator("#notice").innerText()) === "Messages older than 1 day are removed", 90000);
+    await until(`the old message gone from ${bob}'s page`, async () => !(await said(b)).some((t) => t.includes("Between the two of us.")), 60000);
+    check((await said(b)).some((t) => t.includes("Between us, today.")), `${bob} reads ${JSON.stringify(await said(b))}`);
+    await lookAtDirect(a, bob);
+    await until(`the change as a line on ${alice}'s page`, async () => /set history to 1 day$/.test(await a.teams.locator(".main .event").last().innerText().catch(() => "")), 60000);
+    check(!(await said(a)).some((t) => t.includes("Between the two of us.")) && (await said(a)).some((t) => t.includes("Between us, today.")), `${alice} reads ${JSON.stringify(await said(a))}`);
+    await shot(a, "15-alice-direct-history");
+});
+
+await step(a, `${alice} may change it too, and the last change holds: she sets 7 days (not asked again: nothing more goes), ${bob}'s details say 7 days, and nothing comes back`, async () => {
+    await openDetails(a);
+    check((await a.teams.locator(".card .history .says").innerText()) === "Messages older than 1 day are removed." && (await a.teams.locator('.card select[name="keep"]').count()) === 1, `her details say "${await a.teams.locator(".card .history").innerText()}"`);
+    await a.teams.selectOption('.card select[name="keep"]', "7");
+    // (A longer time is not asked about once more: it is set, the details close, and the page says what holds.)
+    await until("what holds now, said", async () => (await a.teams.locator("#notice").innerText()) === "Messages older than 7 days are removed", 90000);
+    await openDetails(a);
+    check((await a.teams.locator(".card .history .says").innerText()) === "Messages older than 7 days are removed.", `her details say "${await a.teams.locator(".card .history .says").innerText()}"`);
+    await closeDetails(a);
+    await lookAtDirect(b, alice);
+    await openDetails(b);
+    check((await b.teams.locator(".card .history .says").innerText()) === "Messages older than 7 days are removed.", `his details say "${await b.teams.locator(".card .history .says").innerText()}"`);
+    await closeDetails(b);
+    check(!(await said(b)).some((t) => t.includes("Between the two of us.")) && (await said(b)).some((t) => t.includes("Between us, today.")), `${bob} reads ${JSON.stringify(await said(b))}`);
+    check(!(await said(a)).some((t) => t.includes("Between the two of us.")), `a longer limit brought the old message back for ${alice}`);
 });
 
 console.log(`accounts: ${alice} ${bob}`);
