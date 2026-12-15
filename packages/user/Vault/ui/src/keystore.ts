@@ -30,7 +30,7 @@ import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 import { VaultError } from "./core";
 import { accountNumber } from "./derive";
 import { keyId, readRecord } from "./cli-login/chain-record";
-import { type Epochs, dropFallen, grantOf, grantSigning, heldFor, vaultSecretKept } from "./enter/kept";
+import { type Epochs, dropFallen, dropSecretGrants, grantOf, grantSigning, heldFor, vaultSecretKept } from "./enter/kept";
 import { believed } from "./enter/believed";
 import { dropPending, pendingRequest, requestForNoKey } from "./enter/request";
 import { isStatement } from "./enter/statement";
@@ -402,6 +402,8 @@ export type KeyStoreOp =
     | { op: "ks/child-public"; xpub: string; child: string }
     | { op: "ks/app-sign"; account: string; app: string; expected?: string; items: { digest: string; context: string }[] }
     /** A key the caller holds, to be kept from now on. */
+    /** The app was logged out under whose pages this frame is: the grants kept there that carry the vault secret are deleted. */
+    | { op: "ks/left"; app: string }
     | { op: "ks/import"; privateKey: string }
     | { op: "ks/delete"; publicKey: string };
 
@@ -551,6 +553,9 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             // `accounts`: the one whose keys were placed last is first; `at`: when that was.
             return { partition: true, accounts: held.map((h) => h.account), at: held[0]?.at ?? 0 };
         }
+        case "ks/left":
+            // The app's own "Log out" under its pages: what is kept there that carries the vault secret goes (enter/kept.ts).
+            return { dropped: direct ? 0 : await dropSecretGrants(appOf(request.app)) };
         case "ks/entered": {
             if (direct) return { believed: false, partition: false };
             const value = typeof request.statement === "string" ? request.statement : "";

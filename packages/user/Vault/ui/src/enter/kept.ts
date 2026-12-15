@@ -114,6 +114,32 @@ export const dropFallen = async (epochs: Epochs): Promise<void> => {
     for (const each of await all()) await usable(each, epochs);
 };
 
+/**
+ * The same, asked by a frame of the vault's as it starts under some page (frame.ts, through its worker): so a grant
+ * that stopped standing while no frame was there (the account was signed out on the sign-in page, which is another
+ * top-level page) is deleted when a page it was kept under is next opened, and not only when something is asked.
+ * Where this is the vault's own storage there are no grants and nothing is looked at.
+ */
+export const dropFallenApart = async (epochs: Epochs): Promise<void> => {
+    if (!(await store.seesOwnPage())) await dropFallen(epochs);
+};
+
+/**
+ * THE APP WAS LOGGED OUT under whose pages this is (the app's own "Log out", done by Supervisor's frame there):
+ * every grant kept here for `app` THAT CARRIES THE VAULT SECRET is deleted, whoever's it is. (A grant without it
+ * stays, as it did: it signs as the account in that app and nothing more, and going back to the account fetches
+ * nothing. statement.ts.) Returns how many went.
+ */
+export const dropSecretGrants = async (app: string): Promise<number> => {
+    let dropped = 0;
+    for (const each of await all()) {
+        if (each.app !== app || each.until === undefined) continue;
+        await store.deleteRecord(each.id);
+        ++dropped;
+    }
+    return dropped;
+};
+
 /** What a grant held is wiped, but for what the caller took out of it first. */
 export const wipeGrant = (grant: Grant): void => {
     grant.signingKey.secret.fill(0);

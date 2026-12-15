@@ -382,11 +382,16 @@ as the browser keeps it under the dock's top-level page: inside the kept
 grant, encrypted under a key made there that the browser will not export
 (`enter/kept.ts`). No app's script reads that origin's storage. It is
 deleted:
-- when the account is signed out there (`pk/forget-account`: at once);
-- when the account is signed out anywhere else in the browser, its vault is
-  locked by its holder or keys are destroyed (the account's epoch moves on):
-  nothing is answered from then, and the row is deleted by the next thing
-  asked of the frame, whatever it is;
+- when the dock is logged out (the app's own "Log out", done by Supervisor's
+  frame under the dock's page, which asks the vault's frame there `ks/left`):
+  at once, and the log-out is not said done unless the vault said so;
+- when the account is signed out of the browser on the sign-in page
+  (`pk/forget-account`), its vault is locked by its holder or keys are
+  destroyed (the account's epoch moves on): nothing is answered from then,
+  and the row is deleted when a frame of the vault's next starts under the
+  dock's page, or by the next thing asked of one, whatever it is. (Until
+  one does, the row is still in the browser's files for that page: encrypted
+  under a key the browser will not export, and answered from by nothing.)
 - when the account's signing key was replaced on another device ("Sign out
   other devices"): the frame reads the account's present key from the chain
   before it answers from P (asked again after a minute), deletes the grant

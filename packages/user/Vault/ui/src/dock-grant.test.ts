@@ -244,6 +244,27 @@ describe("WHEN IT GOES: the dock's grant, and P with it", () => {
         expect(grantRow(place)).toBeUndefined();
         await expect(asked(roots)).rejects.toMatchObject(apart);
     });
+    it("THE DOCK WAS LOGGED OUT under whose pages the frame is (`ks/left`, asked by Supervisor's frame for the app's own Log out): the grant with P is deleted at once; a grant without P, and another app's, stay", async () => {
+        const k = passkey(0x2a, "bob");
+        at(T0 + 60);
+        const { place, key } = await placed(k, "home", true);
+        chainSays = { active: key };
+        expect(await asked({ op: "ks/left", app: "notes" })).toEqual({ dropped: 0 });
+        expect(grantRow(place)).toBeDefined();
+        expect(await asked({ op: "ks/left", app: "home" })).toEqual({ dropped: 1 });
+        expect(grantRow(place)).toBeUndefined();
+        await expect(asked(roots)).rejects.toMatchObject(apart);
+        const plain = await placed(k, "notes", false);
+        expect(await asked({ op: "ks/left", app: "notes" })).toEqual({ dropped: 0 });
+        expect(grantRow(plain.place)).toBeDefined();
+        // An app's plugin cannot ask it, and what is asked for is an app's name.
+        await expect(answer("notes", "bob", { op: "ks/left", app: "home" } as never, { bob: 3 })).rejects.toMatchObject({ code: "invalid-input" });
+        await expect(asked({ op: "ks/left", app: "Not An App" })).rejects.toMatchObject({ code: "invalid-input" });
+    });
+    it("the vault's frame takes `ks/left` only for the app whose page is at the top, as it takes who the app is entered as (frame.ts)", async () => {
+        const { readFileSync } = await import("node:fs");
+        expect(readFileSync(new URL("./frame.ts", import.meta.url), "utf8")).toMatch(/op === "ks\/entered" \|\| message\.request\?\.op === "ks\/arrived" \|\| message\.request\?\.op === "ks\/left"\) \{\s+const above = location\.ancestorOrigins;/);
+    });
     it("the vault's sign-out drops the grant here and raises the account's epoch, both (passkey/ops.ts)", async () => {
         const { readFileSync } = await import("node:fs");
         const source = readFileSync(new URL("./passkey/ops.ts", import.meta.url), "utf8");
@@ -267,6 +288,28 @@ describe("WHEN IT GOES: the dock's grant, and P with it", () => {
         chainSays = { active: again.key };
         await expect(asked(roots, {})).rejects.toMatchObject(apart);
         expect(grantRow(again.place)).toBeUndefined();
+    });
+    it("and by a frame of the vault's as it starts under the page (`dropFallenApart`), with nothing asked: a grant that still stands is left; in the vault's own storage nothing is looked at", async () => {
+        const k = passkey(0x2a, "bob");
+        at(T0 + 60);
+        const { place } = await placed(k, "home", true);
+        const { dropFallenApart } = await import("./enter/kept");
+        await dropFallenApart({ bob: 3 });
+        expect(grantRow(place)).toBeDefined();
+        await dropFallenApart({ bob: 4 });
+        expect(grantRow(place)).toBeUndefined();
+        // Where the vault's own mark is seen, this is the vault's own storage: whatever is there is not this function's to delete.
+        const own = await placed(k, "home", true);
+        // (The mark the vault's own page leaves, store.ts `markOwnPage`: a frame never writes it, so it is put as that page would.)
+        await store.putRecord({ id: "own-page", at: 1 });
+        await (await import("./enter/kept")).dropFallenApart({ bob: 4 });
+        expect(grantRow(own.place)).toBeDefined();
+    });
+    it("the vault's frame says the epochs to its worker as it starts, and the worker sweeps then (frame.ts, worker.ts)", async () => {
+        const { readFileSync } = await import("node:fs");
+        expect(readFileSync(new URL("./frame.ts", import.meta.url), "utf8")).toMatch(/core\.postMessage\(\{ place: here\(\), epochs: epochs\(\) \}\)/);
+        const worker = readFileSync(new URL("./worker.ts", import.meta.url), "utf8");
+        expect(worker.slice(worker.indexOf('if ("place" in event.data)'))).toMatch(/setPlace\(event\.data\.place\);\s+void dropFallenApart\(event\.data\.epochs \?\? \{\}\)/);
     });
     it("SIGNED OUT BY ANOTHER DEVICE (the chain names another signing key for the account): nothing is answered and the grant is deleted", async () => {
         const k = passkey(0x2a, "bob");
