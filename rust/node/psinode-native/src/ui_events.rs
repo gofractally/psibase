@@ -2293,6 +2293,55 @@ mod tests {
         ));
     }
 
+    /// The rule every client rests on: after `EventsReset{block: n}` what
+    /// it holds is to be read again as of block n, and only the blocks
+    /// sent after the reset build on that. A switch to a fork that
+    /// replaces several blocks already sent is one reset, at the block
+    /// the two forks share, and then the new fork's blocks in order.
+    #[test]
+    fn a_switch_that_replaces_several_blocks_is_one_reset_at_the_fork_point() {
+        let mut d = dispatcher();
+        let s = sink(1);
+        d.subscribe(
+            s.clone(),
+            subscription(vec![filter("tokens", ALL, "", 0, 0)]),
+            Instant::now(),
+        );
+        s.take();
+        for n in 5..=8 {
+            give(
+                &mut d,
+                block(n, vec![emitted("tokens", 0, public(1, "old"))]),
+            );
+        }
+        assert_eq!(s.events().len(), 4);
+        s.take();
+        // Blocks 6, 7 and 8 of another fork, which shares block 5
+        let other = |n: u32, previous: Checksum256| {
+            let mut block = block(n, vec![emitted("tokens", 0, public(1, "new"))]);
+            block.block_id = id(100 * n);
+            block.previous = previous;
+            block
+        };
+        give(&mut d, other(6, id(5)));
+        give(&mut d, other(7, id(600)));
+        give(&mut d, other(8, id(700)));
+        let messages = s.take();
+        assert_eq!(messages.len(), 4, "{messages:?}");
+        assert!(matches!(
+            messages[0],
+            EventSocketMessage::EventsReset(EventsReset { block: 5 })
+        ));
+        for (message, n) in messages[1..].iter().zip(6..) {
+            assert!(
+                matches!(message, EventSocketMessage::EventsOfBlock(e) if e.block == n),
+                "{message:?}"
+            );
+        }
+        // Only the new fork's blocks are kept for a later subscriber
+        assert_eq!(d.recent_blocks(), 3);
+    }
+
     #[test]
     fn a_fork_switch_tells_subscribers_to_read_again() {
         let mut d = dispatcher();

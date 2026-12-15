@@ -153,12 +153,77 @@ pub fn emit_history_event(
     unsafe { crate::native_raw::emitEvent(KIND_HISTORY, packed.as_ptr(), packed.len() as u32) }
 }
 
+/// `EventKind::ui`.
+const KIND_UI: u32 = 0;
+/// The most bytes of data a UI event carries (C++ `maxUiEventData`).
+pub const MAX_UI_EVENT_DATA: usize = 2048;
+
+/// What `emit_ui_event` refuses, as the words of its abort. `None`: the
+/// event is one the node takes.
+fn ui_event_refusal(type_bit: u64, readers: usize, data: usize) -> Option<&'static str> {
+    if type_bit.count_ones() != 1 || type_bit >> 56 != 0 {
+        Some("a UI event's type is one bit of the low 56: which of the service's events it is")
+    } else if readers > MAX_AUDIENCE {
+        Some("a UI event names at most 64 accounts: emit it once for each 64 of its readers")
+    } else if data > MAX_UI_EVENT_DATA {
+        Some("event too large: a UI event carries at most 2048 bytes")
+    } else {
+        None
+    }
+}
+
+/// Emits a UI event of the calling service (C++ `emitUiEvent`): `type_bit`
+/// is the one bit (of the low 56) that says which of its events this is,
+/// `data` its packed arguments, `audience` the accounts whose connections
+/// are sent it (at most 64; none: nobody). The node keeps nothing of it:
+/// it is streamed to the sockets subscribed when its block is the head.
+///
+/// What it costs the transaction: one host call and one copy of the bytes
+/// into the block's buffer, whoever is subscribed. Pack an event once,
+/// into its final bytes, and emit it: gathering events in the service to
+/// emit them together only adds a copy.
+pub fn emit_ui_event(type_bit: u64, audience: &[AccountNumber], data: &[u8]) {
+    if let Some(why) = ui_event_refusal(type_bit, audience.len(), data.len()) {
+        crate::abort_message(why);
+    }
+    let packed = pack_history_event(Some(audience), type_bit, data);
+    unsafe { crate::native_raw::emitEvent(KIND_UI, packed.as_ptr(), packed.len() as u32) }
+}
+
+/// Emits a UI event that anybody who can reach the node's API is sent
+/// (C++ `emitPublicUiEvent`).
+pub fn emit_public_ui_event(type_bit: u64, data: &[u8]) {
+    if let Some(why) = ui_event_refusal(type_bit, 0, data.len()) {
+        crate::abort_message(why);
+    }
+    let packed = pack_history_event(None, type_bit, data);
+    unsafe { crate::native_raw::emitEvent(KIND_UI, packed.as_ptr(), packed.len() as u32) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|b| format!("{:02x}", b)).collect()
+    }
+
+    #[test]
+    fn a_ui_event_the_node_would_not_take_is_refused_before_it_is_emitted() {
+        assert_eq!(ui_event_refusal(1, 64, 2048), None);
+        assert_eq!(ui_event_refusal(1 << 55, 0, 0), None);
+        // No bit, two bits, a kind bit
+        for ty in [0, 3, 1 << 56] {
+            assert!(ui_event_refusal(ty, 0, 0)
+                .unwrap()
+                .contains("one bit of the low 56"));
+        }
+        assert!(ui_event_refusal(1, 65, 0)
+            .unwrap()
+            .contains("at most 64 accounts"));
+        assert!(ui_event_refusal(1, 0, 2049)
+            .unwrap()
+            .contains("at most 2048 bytes"));
     }
 
     // The bytes the node's encoder (C++ psio, psibase::UiEvent) writes for
