@@ -318,9 +318,10 @@ struct State {
     /// THE WAITING TRANSFERS IN A TRANSACTION THIS PLUGIN SENT (`accept_all`)
     /// that the picture still holds: (token, sender, receiver, tag). A row
     /// is said `settling` while it is here ([`is_settling`]); it leaves
-    /// when its transaction was not applied ([`settling_over`]) or when the
-    /// events take the row away (the mark is then never read again, and is
-    /// dropped with the next marks).
+    /// when its transaction was not applied ([`settling_over`]). Once the
+    /// events have taken the row away its mark is never read again (a
+    /// waiting transfer's tag is its own, and does not come back); it is
+    /// a few bytes that stay until the plugin is loaded anew.
     settling: std::collections::BTreeSet<(u32, String, String, String)>,
     /// The tokens the user issues are to be read again.
     issued_stale: bool,
