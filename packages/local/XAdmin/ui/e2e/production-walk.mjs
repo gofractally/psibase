@@ -92,7 +92,7 @@
 //
 // Each step says the fault it is there to catch.
 import { execFileSync, spawn } from "node:child_process";
-import { createHash, generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import fs from "node:fs";
 import https from "node:https";
 import http from "node:http";
@@ -469,8 +469,7 @@ export const payMinerPot = async (amount) => {
 /**
  * THE PRODUCER ACCOUNT's block at Sign-up (the hand-over), driven for a walk that has the person's half elsewhere:
  * `producerStanding()` what the page reads from the chain ("held", "handed-over", "other") and says of it;
- * `pasteProducerKeys(text)` pastes a block and answers the two key lines the page shows for it, or its refusal;
- * `pressHandOver()` presses Hand over with ONE touch and waits until the page reads "handed over" from the chain.
+ * the hand-over itself goes by "Take" and a return with keys and their proofs (`heldKey`, `provenBlock`).
  */
 export const producerStanding = async () => {
     await openTab("Sign-up");
@@ -478,28 +477,39 @@ export const producerStanding = async () => {
     await block.waitFor({ timeout: T });
     return { standing: await block.getAttribute("data-standing"), said: (await W.page.locator('[data-testid="producer-standing"]').innerText()).trim() };
 };
-export const pasteProducerKeys = async (text) => {
-    await openTab("Sign-up");
-    await W.page.fill('[data-testid="producer-keys"]', text);
-    await W.page.waitForSelector('[data-testid="producer-keys-read"], [data-testid="producer-keys-refused"]', { timeout: T });
-    if (await W.page.locator('[data-testid="producer-keys-refused"]').count()) return { refused: (await W.page.locator('[data-testid="producer-keys-refused"]').innerText()).trim() };
-    const line = async (which) => (await W.page.locator(`[data-testid="producer-key-${which}"]`).innerText()).replace(/\s+/g, " ").trim();
-    return { owner: await line("owner"), active: await line("active"), account: (await W.page.locator('[data-testid="producer-keys-read"] b').first().innerText()).trim() };
-};
 /** From here on the operator's tab reaches the network's sign-in page (until now it was kept from it, and counted). */
 export const letSignInThrough = () => W.context.unroute(W.signInPage, W.signInKept);
-export const pressHandOver = async () => {
-    await changed("hand over", async () => {
-        await W.page.click('[data-testid="producer-hand-over"]');
-        try {
-            await W.page.waitForSelector('[data-testid="producer-account"][data-standing="handed-over"]', { timeout: 120000 });
-        } catch (e) {
-            throw new Error(`the page said: ${(await W.page.locator('[data-testid="producer-said"]').innerText().catch(() => "")) || e.message}`);
-        }
-    });
-    W.producerStanding = "handed-over";
-    return (await W.page.locator('[data-testid="producer-standing"]').innerText()).trim();
+/** The chain's id, as the chain says it to a page (64 hex digits). */
+export const chainId = async () => {
+    const said = String(JSON.parse((await askChain(`transact.${W.host}`, "/common/chainid")).text)).toLowerCase();
+    expect(/^[0-9a-f]{64}$/.test(said), `the chain's id: ${said.slice(0, 100)}`);
+    return said;
 };
+const K1_ORDER = BigInt("0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141");
+/**
+ * A secp256k1 key of a walk's own that SOMEBODY HOLDS (the walk), as the network's Vault writes one (DER, the point
+ * compressed, lowercase hex), its proof for a request (its signature over
+ * SHA-256("psibase handover v1" 00 chain-id len account len state), r then s, s in the lower half, lowercase hex),
+ * and its private half as a key file's text. Worked out here apart from the pages and the node.
+ */
+export const heldKey = () => {
+    const pair = generateKeyPairSync("ec", { namedCurve: "secp256k1" });
+    const jwk = pair.publicKey.export({ format: "jwk" });
+    const x = Buffer.from(jwk.x, "base64url"), y = Buffer.from(jwk.y, "base64url");
+    const key = Buffer.concat([Buffer.from("3036301006072a8648ce3d020106052b8104000a032200", "hex"), Buffer.from([2 | (y.at(-1) & 1)]), x]).toString("hex");
+    const proof = (chain, account, state) => {
+        const signed = Buffer.concat([Buffer.from("psibase handover v1"), Buffer.from([0]), Buffer.from(chain, "hex"), Buffer.from([account.length]), Buffer.from(account), Buffer.from([state.length]), Buffer.from(state)]);
+        // (`sign` hashes what it is given with SHA-256: the signature is over the digest itself.)
+        const rs = sign("sha256", signed, { key: pair.privateKey, dsaEncoding: "ieee-p1363" });
+        let low = BigInt(`0x${rs.subarray(32).toString("hex")}`);
+        if (low > K1_ORDER / 2n) low = K1_ORDER - low;
+        return rs.subarray(0, 32).toString("hex") + low.toString(16).padStart(64, "0");
+    };
+    return { key, proof, pem: () => pair.privateKey.export({ type: "pkcs8", format: "pem" }) };
+};
+/** The block a return carries: two keys and each one's proof (`by`: whose proofs they are, where not their own). */
+export const provenBlock = (chain, account, state, owner, active, by = { owner, active }) =>
+    JSON.stringify({ account, owner: { key: owner.key, seq: "0" }, active: { key: active.key, seq: "0" }, proof: { owner: by.owner.proof(chain, account, state), active: by.active.proof(chain, account, state) } });
 
 /** `prepare` and `activate` have no control on the page yet: the page's own session and a touch through the page's own passkey, sent as the page's client code sends them. */
 const labelled = async (method, label) => {
@@ -1008,6 +1018,20 @@ export const partOne = async (options = {}) => {
             await set(asSet.inviter);
             same(JSON.parse((await pageAskNode("x-signup", "/config")).text).inviter, asSet.inviter, "the sign-up account's name, put back");
         }
+        // (For the node's owner: every push of the boot as the page sent it and as it was answered.)
+        const pushesSeen = [];
+        if (options.openingFails) {
+            W.page.on("request", (r) => {
+                const at = new URL(r.url());
+                if (r.method() !== "POST" || !/^\/push_(boot|transaction)$/.test(at.pathname)) return;
+                const seen = { at: Date.now(), line: `POST ${at.pathname}${at.search} (host ${at.host})`, bytes: r.postDataBuffer()?.length ?? null, sha256: r.postDataBuffer() ? createHash("sha256").update(r.postDataBuffer()).digest("hex") : null, headers: r.headers(), answered: null };
+                pushesSeen.push(seen);
+                r.response().then(
+                    (reply) => (seen.answered = reply ? { status: reply.status(), afterMs: Date.now() - seen.at } : { none: true, afterMs: Date.now() - seen.at, why: r.failure()?.errorText ?? null }),
+                    (e) => (seen.answered = { none: true, afterMs: Date.now() - seen.at, why: String(e?.message ?? e).slice(0, 120) }),
+                );
+            });
+        }
         if (options.openingFails)
             await W.page.evaluate(() => {
                 const real = window.fetch;
@@ -1058,12 +1082,45 @@ export const partOne = async (options = {}) => {
             // way the next screen still says this network cannot be finished and to start over, and the boot is
             // where it was.
             // (The fault: the person who pressed it left on a screen that says to keep waiting, or to try again.)
+            const sentAgainAt = Date.now();
+            // (Whether the node answers anything else meanwhile: asked every ten seconds until the next screen.)
+            const meanwhile = [];
+            let asking = true;
+            const others = (async () => {
+                while (asking) {
+                    for (const target of ["/boot", "/native/admin/status"]) {
+                        const from = Date.now();
+                        const reply = await pageGet(target).catch((e) => ({ status: `no answer: ${String(e?.message ?? e).slice(0, 80)}`, text: "" }));
+                        meanwhile.push(`+${Math.round((from - sentAgainAt) / 1000)} s GET x-admin${target}: ${reply.status} in ${Date.now() - from} ms${target === "/boot" ? ` ${reply.text.slice(0, 80)}` : ""}`);
+                    }
+                    await pause(10000);
+                }
+            })();
             await card.locator('[data-testid="boot-try-again"]').click();
             const next = W.page.locator('[data-testid="boot-failure"][data-cannot-finish="true"], [data-testid="boot-late"][data-cannot-finish="true"]');
             await next.waitFor({ timeout: 120000 });
             const then = { screen: await next.getAttribute("data-testid"), said: (await next.locator('[data-testid="boot-failure-note"], [data-testid="boot-late-note"]').innerText()).replace(/\s+/g, " ").trim() };
             same(then.said, seen.note, "what the next screen says");
             same(JSON.parse((await pageGet("/boot")).text).finished, false, "whether the boot finished after the step was sent again");
+            asking = false;
+            await others;
+            const last = pushesSeen.slice(-2);
+            W.resend = {
+                tree: (() => {
+                    try {
+                        return execFileSync("git", ["-C", options.build, "rev-parse", "--short=10", "HEAD"], { encoding: "utf8" }).trim();
+                    } catch {
+                        return null;
+                    }
+                })(),
+                node: { path: W.commandLine[0], built: fs.statSync(W.commandLine[0]).mtime.toISOString(), log: path.join(W.chainDir, "node.log") },
+                pushes: pushesSeen.length,
+                first: last.length === 2 ? last[0] : null,
+                second: last.at(-1),
+                sameBytes: last.length === 2 && last[0].sha256 === last[1].sha256,
+                meanwhile,
+            };
+            console.log(`     THE TWO SENDS OF THE REFUSED TRANSACTION, for the node's owner:\n${JSON.stringify(W.resend, null, 2).split("\n").map((l) => `       ${l}`).join("\n")}`);
             console.log(`     with the sign-up account set to producers, Create said: "${W.signupRefused}"`);
             console.log(`     the page: "${seen.step}": "${seen.words}"; ${seen.note}; sent again: ${then.screen === "boot-late" ? "not answered in a minute, and the page says the same" : "refused again, and the page says the same"}`);
             return;
@@ -1671,8 +1728,8 @@ export const partOne = async (options = {}) => {
     });
 
     // THE HAND-OVER: the producer's account goes from the key in the node's vault to keys of the person's own.
-    // The person's half (their passkey's keys for the account, given by the sign-in page as one line of text)
-    // is stood in for: the walk makes two key pairs and writes the line itself.
+    // The person's half (their passkey's keys for the account, which the sign-in page hands back with a proof
+    // for each) is stood in for: the walk holds two keys and writes the return itself.
     W.producerStanding = "held";
     if (options.handOver) {
         const chainSays = async (service, query) => {
@@ -1680,12 +1737,10 @@ export const partOne = async (options = {}) => {
             expect(reply.status === 200, `${service}: ${reply.status} ${reply.text.slice(0, 200)}`);
             return JSON.parse(reply.text).data;
         };
-        const pair = () => generateKeyPairSync("ec", { namedCurve: "prime256v1" });
-        const person = { owner: pair(), active: pair() };
-        const der = (key) => key.publicKey.export({ type: "spki", format: "der" });
-        const short = (bytes) => createHash("sha256").update(bytes).digest("hex").slice(0, 8).replace(/^(....)/, "$1 ");
-        const line = (account) => JSON.stringify({ account, owner: { key: der(person.owner).toString("hex"), seq: "0" }, active: { key: der(person.active).toString("hex"), seq: "0" } });
+        const person = { owner: heldKey(), active: heldKey() };
+        const short = (hex) => createHash("sha256").update(Buffer.from(hex, "hex")).digest("hex").slice(0, 8).replace(/^(....)/, "$1 ");
         const block = () => W.page.locator('[data-testid="producer-account"]');
+        const HANDOVER = '[data-testid="handover-page"]';
 
         await step("before the hand-over the operator can still pay the miner's pot from this page (the boot paid it already): 1000 more, as the producer's account, with one touch", async () => {
             // (The fault: the page's own way of paying the pot lost while the node holds the account.)
@@ -1693,56 +1748,57 @@ export const partOne = async (options = {}) => {
             expect(/^The pot holds 1,001,000 /.test(said.after), `after the payment the page said: ${said.after}`);
         });
 
-        await step(`Producer account: the page says ${W.producer} is held by this node; keys pasted for ANOTHER account are refused in words, and nothing can be sent`, async () => {
+        await step(`Producer account: the page says ${W.producer} is held by this node and offers ONE thing, "Take ${W.producer} with your passkey"; there is no field to paste keys into and no other way`, async () => {
+            // (The fault: a second way to hand the account over, by keys typed or pasted, which nothing checks: no
+            // proof that anybody holds them, and a transaction the page builds itself.)
             await openTab("Sign-up");
             await block().waitFor({ timeout: T });
             same(await block().getAttribute("data-standing"), "held", "the standing the page reads from the chain");
             expect((await W.page.locator('[data-testid="producer-standing"]').innerText()).startsWith(`${W.producer} is held by this node`), "the page does not say who holds the account");
-            // (The faults: keys the person asked for under another name set on this account; text that is no block taken for one.)
-            await W.page.fill('[data-testid="producer-keys"]', line("alice"));
-            const refused = (await W.page.locator('[data-testid="producer-keys-refused"]').innerText({ timeout: T })).trim();
-            expect(refused.includes("These keys are for the account alice") && refused.includes(W.producer), `the page said: ${refused}`);
-            expect(await W.page.locator('[data-testid="producer-hand-over"]').isDisabled(), "Hand over can be pressed with keys for another account");
-            await W.page.fill('[data-testid="producer-keys"]', "not the block");
-            await W.page.locator('[data-testid="producer-keys-refused"]:has-text("copy the whole block again")').waitFor({ timeout: T });
-            console.log(`     refused: ${refused}`);
+            same(await block().locator("textarea, input, [data-testid='producer-keys'], [data-testid='producer-hand-over']").count(), 0, "fields and other controls in the Producer account block");
+            same(await block().locator("button").evaluateAll((all) => all.map((b) => b.textContent.replace(/\s+/g, " ").trim())), [`Take ${W.producer} with your passkey`], "the buttons of the Producer account block");
+            expect(!/paste|copy the block/i.test(await block().innerText()), `the block still speaks of pasting: ${(await block().innerText()).replace(/\s+/g, " ").slice(0, 300)}`);
         });
 
-        await step("the block for this account is read: the account's name, and each key's number and SHORT ID, which are the ones of the keys the person holds", async () => {
-            // (The fault: an id computed another way than the sign-in page's, so that the two cannot be compared.)
-            await W.page.fill('[data-testid="producer-keys"]', `${line(W.producer)}\n`);
-            await W.page.locator('[data-testid="producer-keys-read"]').waitFor({ timeout: T });
-            const owner = (await W.page.locator('[data-testid="producer-key-owner"]').innerText()).replace(/\s+/g, " ").trim();
-            const active = (await W.page.locator('[data-testid="producer-key-active"]').innerText()).replace(/\s+/g, " ").trim();
-            same([owner, active], [`owner #0: ${short(der(person.owner))}`, `active #0: ${short(der(person.active))}`], "the keys as the page shows them");
-            expect((await W.page.locator('[data-testid="producer-keys-read"]').innerText()).includes(W.producer), "the page does not name the account of the block");
-            console.log(`     ${owner}; ${active}`);
-        });
-
-        await step("Hand over: ONE transaction as the producer's account, signed by the node's vault after ONE touch; the page then reads from the chain that the account is handed over, and says how to sign in as it", async () => {
-            // (The faults: a hand-over with no touch, or with two; a page that says "handed over" from its own memory.)
-            await changed("hand over", async () => {
-                await W.page.click('[data-testid="producer-hand-over"]');
-                try {
-                    await W.page.waitForSelector('[data-testid="producer-account"][data-standing="handed-over"]', { timeout: 120000 });
-                } catch (e) {
-                    throw new Error(`the page said: ${(await W.page.locator('[data-testid="producer-said"]').innerText().catch(() => "")) || e.message}`);
-                }
+        await step(`"Take ${W.producer} with your passkey": ONE touch of the admin's passkey, given to the node; the keys come back with their proofs (the person's half is stood in for: keys this walk holds) and the account is handed over BY ITSELF; the page says "${W.producer} is yours.", and Setup reads from the chain that it is handed over`, async () => {
+            // (The faults: a hand-over with no touch, or with two; a page that says "handed over" from its own memory;
+            // an id computed another way than the sign-in page's.)
+            let state;
+            await changed("take", async () => {
+                const begun = W.page.waitForResponse((r) => new URL(r.url()).pathname === "/handover/begin" && r.request().method() === "POST", { timeout: T });
+                await block().locator('[data-testid="producer-take"]').click();
+                const reply = await begun;
+                same(reply.status(), 204, "the node's answer to the request");
+                state = await W.page.waitForFunction(() => JSON.parse(window.sessionStorage.getItem("x-admin.handover-request") ?? "null")?.state, null, { timeout: T }).then((h) => h.jsonValue());
             });
+            const before = touches();
+            const link = adminUrl(`#keys=${encodeURIComponent(provenBlock(await chainId(), W.producer, state, person.owner, person.active))}&state=${state}`);
+            await W.page.goto("about:blank");
+            await W.page.goto(link);
+            try {
+                await W.page.waitForSelector(`${HANDOVER}[data-phase="done"]`, { timeout: 120000 });
+            } catch (e) {
+                throw new Error(`the hand-over's page: ${(await W.page.locator(HANDOVER).innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 300) || e.message}`);
+            }
+            same((await W.page.locator('[data-testid="handover-title"]').innerText()).trim(), `${W.producer} is yours.`, "what the hand-over's page says");
+            same([(await W.page.locator('[data-testid="producer-key-owner"]').innerText()).trim(), (await W.page.locator('[data-testid="producer-key-active"]').innerText()).trim()], [`owner: ${short(person.owner.key)}`, `active: ${short(person.active.key)}`], "the keys as the page shows them");
+            same(touches(), before, "touches of the passkey at the return");
+            await W.page.goto(adminUrl("#/configuration"));
+            await adminPages();
+            await openTab("Sign-up");
+            await W.page.waitForSelector('[data-testid="producer-account"][data-standing="handed-over"]', { timeout: 60000 });
             const said = (await W.page.locator('[data-testid="producer-standing"]').innerText()).trim();
             same(said, `${W.producer} is handed over to your passkey. To enter Home as ${W.producer}: open Home, press "Sign in", type ${W.producer}, press "Log in" and use that passkey.`, "what the page says after it");
-            same(await W.page.locator('[data-testid="producer-hand-over"], [data-testid="producer-keys"]').count(), 0, "controls of the hand-over still offered");
+            same(await block().locator("button, textarea, input").count(), 0, "controls of the hand-over still offered");
             W.producerStanding = "handed-over";
         });
 
         await step("THE CHAIN: the producer's account is on auth-sig with exactly those two keys, and the account that held the node's key for it can never act again", async () => {
-            // (The faults: other keys than the pasted ones; one key in both places; the node's key left naming an account.)
+            // (The faults: other keys than the ones that came back; one key in both places; the node's key left naming an account.)
             same((await chainSays("accounts", `{ getAccount(accountName: "${W.producer}") { authService } }`)).getAccount?.authService, "auth-sig", "the producer account's auth service");
             const record = (await chainSays("auth-sig", `{ account(name: "${W.producer}") { owner { key seq } active { key seq } } }`)).account;
-            const bare = (text) => String(text).replace(/\\n|[^A-Za-z0-9+/]/g, "").toLowerCase();
-            const is = (said, key) => bare(said).includes(bare(der(key).toString("base64"))) || String(said).toLowerCase().includes(der(key).toString("hex"));
-            expect(record && is(record.owner.key, person.owner) && is(record.active.key, person.active), `auth-sig's record of ${W.producer} does not hold the pasted keys: ${JSON.stringify(record).slice(0, 400)}`);
-            expect(!is(record.owner.key, person.active), "the owner key on chain is the pasted ACTIVE key");
+            const derOf = (pem) => Buffer.from(String(pem).replace(/-----[^-]+-----|\\n|\s/g, ""), "base64").toString("hex");
+            expect(record && derOf(record.owner.key) === person.owner.key && derOf(record.active.key) === person.active.key, `auth-sig's record of ${W.producer} does not hold the keys that came back: ${JSON.stringify(record).slice(0, 400)}`);
             same([String(record.owner.seq), String(record.active.seq)], ["0", "0"], "the keys' numbers on chain");
             same((await chainSays("accounts", '{ getAccount(accountName: "fndrkey") { authService } }')).getAccount?.authService, "auth-none", "the auth service of the account that held the node's key");
         });
@@ -1759,9 +1815,9 @@ export const partOne = async (options = {}) => {
         await step("a transaction as the producer's account SIGNED BY THE PERSON'S KEY is taken by the chain", async () => {
             // (The fault: an account handed to keys that cannot act as it.)
             const file = path.join(chainDir, "walk-person-active.pem");
-            fs.writeFileSync(file, person.active.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+            fs.writeFileSync(file, person.active.pem(), { mode: 0o600 });
             // (And the owner key, for a walk that goes on from here as the person: production-upgrade.mjs.)
-            fs.writeFileSync(path.join(chainDir, "walk-person-owner.pem"), person.owner.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+            fs.writeFileSync(path.join(chainDir, "walk-person-owner.pem"), person.owner.pem(), { mode: 0o600 });
             const before = touches();
             const out = execFileSync(
                 W.tools.psibase,

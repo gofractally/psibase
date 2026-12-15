@@ -5,7 +5,7 @@
 // operator's passkey gives its public keys for the account at the Vault's page; a button brings the tab back to
 // the admin page with them; the admin page shows their short ids and hands the account over with one touch; and
 // the operator signs in to Home AS THE PRODUCER'S ACCOUNT, from whose Wallet they then pay the miner's pot.
-// Nothing is copied or pasted on that path. The paste field is still there and still works (one step).
+// Nothing is copied or pasted on that path, and there is no other: no field takes keys by hand.
 //
 // What a link that is not the admin page's gets, at both ends, is walked too: an entry link anybody wrote, a
 // return taken twice or carrying another value.
@@ -26,7 +26,7 @@
 // NOT SHOWN: a real passkey device (Chromium's virtual one, with PRF); Safari; an act of `root`'s from a page.
 // Each step names the fault it catches.
 import { execFile } from "node:child_process";
-import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -294,38 +294,8 @@ await step(v, "A LINK THAT IS NOT WHOLE AND EXACT is the same to the page: anoth
 const networkPasskeys = async () => (await passkeys()).filter((k) => String(k.rpId ?? "").startsWith("vault."));
 /** A P-256 public key of the walk's own, as the block writes one (DER, lowercase hex). */
 const madeKey = (curve = "prime256v1") => generateKeyPairSync("ec", { namedCurve: curve }).publicKey.export({ type: "spki", format: "der" }).toString("hex");
-const blockOf = (account, owner = madeKey(), active = madeKey()) => JSON.stringify({ account, owner: { key: owner, seq: "0" }, active: { key: active, seq: "0" } });
-/** The chain's id, as the chain says it to a page (64 hex digits). */
-const chainId = async () => {
-    const said = JSON.parse((await one.askChain(`transact.${host}`, "/common/chainid")).text);
-    check(/^[0-9a-f]{64}$/.test(String(said).toLowerCase()), `the chain's id: ${JSON.stringify(said).slice(0, 100)}`);
-    return String(said).toLowerCase();
-};
-const K1_ORDER = BigInt("0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141");
-/**
- * A secp256k1 key of the walk's own that SOMEBODY HOLDS (the walk), as the network's Vault writes one (DER, the
- * point compressed, lowercase hex), and its proof for a request: its signature over
- * SHA-256("psibase handover v1" 00 chain-id len account len state), r then s, s in the lower half, lowercase hex.
- * Worked out here apart from the pages and the node.
- */
-const heldKey = () => {
-    const pair = generateKeyPairSync("ec", { namedCurve: "secp256k1" });
-    const jwk = pair.publicKey.export({ format: "jwk" });
-    const x = Buffer.from(jwk.x, "base64url"), y = Buffer.from(jwk.y, "base64url");
-    const key = Buffer.concat([Buffer.from("3036301006072a8648ce3d020106052b8104000a032200", "hex"), Buffer.from([2 | (y.at(-1) & 1)]), x]).toString("hex");
-    const proof = (chain, account, state) => {
-        const signed = Buffer.concat([Buffer.from("psibase handover v1"), Buffer.from([0]), Buffer.from(chain, "hex"), Buffer.from([account.length]), Buffer.from(account), Buffer.from([state.length]), Buffer.from(state)]);
-        // (`sign` hashes what it is given with SHA-256: the signature is over the digest itself.)
-        const rs = sign("sha256", signed, { key: pair.privateKey, dsaEncoding: "ieee-p1363" });
-        let low = BigInt(`0x${rs.subarray(32).toString("hex")}`);
-        if (low > K1_ORDER / 2n) low = K1_ORDER - low;
-        return rs.subarray(0, 32).toString("hex") + low.toString(16).padStart(64, "0");
-    };
-    return { key, proof };
-};
-/** The block a return carries: two keys and each one's proof (`by`: whose proofs they are, where not their own). */
-const provenBlock = (chain, account, state, owner, active, by = { owner, active }) =>
-    JSON.stringify({ account, owner: { key: owner.key, seq: "0" }, active: { key: active.key, seq: "0" }, proof: { owner: by.owner.proof(chain, account, state), active: by.active.proof(chain, account, state) } });
+// (Keys the walk holds and their proofs, the block a return carries, the chain's id: part 1's.)
+const { chainId, heldKey, provenBlock } = one;
 /** WHAT THE TAB KEEPS OF A REQUEST AFTER "Take": the account, the value and when it runs out; and nothing of the admin's touch anywhere in the page's storage. */
 const keptInTab = async () => {
     const kept = await page.evaluate(() => ({ request: JSON.parse(window.sessionStorage.getItem("x-admin.handover-request") ?? "null"), session: { ...window.sessionStorage }, local: { ...window.localStorage } }));
@@ -372,16 +342,17 @@ const handoverPage = async (of = page) => ({
 });
 
 if (BRANCHES) {
-    await step(p, "THE PASTE FIELD is still in Setup, Sign-up, for a browser where the tab cannot be sent: a block pasted there shows its two short ids, and nothing is sent without the press", async () => {
-        // (The fault: the way by hand lost with the new one.)
-        const owner = madeKey(), active = madeKey();
-        const read = await one.pasteProducerKeys(blockOf(PRODUCER, owner, active));
-        check(!read.refused, `the admin page refused the block: ${read.refused}`);
-        check(read.account === PRODUCER && read.owner.endsWith(shortIdOf(owner)) && read.active.endsWith(shortIdOf(active)), `pasted, the admin page shows "${read.owner}; ${read.active}"; the keys' ids are ${shortIdOf(owner)} and ${shortIdOf(active)}`);
-        await page.fill('[data-testid="producer-keys"]', "");
+    await step(p, `ONE WAY ONLY: Setup, Sign-up's "Producer account" says the node holds ${PRODUCER} and offers the one button "Take ${PRODUCER} with your passkey"; there is no field to paste keys into, and nothing else to press`, async () => {
+        // (The fault: a second way to set the account's keys, by text pasted into the page, with no proof that
+        // anybody holds them and a transaction the page builds itself.)
         const standing = await one.producerStanding();
-        check(standing.standing === "held", `after a paste with no press the account is "${standing.standing}"`);
-        return `${read.owner}; ${read.active}; the account is still held by the node`;
+        check(standing.standing === "held", `the account is "${standing.standing}"`);
+        const panel = page.locator('[data-testid="producer-account"]');
+        const buttons = await panel.locator("button").evaluateAll((all) => all.map((b) => b.textContent.replace(/\s+/g, " ").trim()));
+        check(buttons.join("|") === `Take ${PRODUCER} with your passkey`, `the panel's buttons: ${buttons.map((b) => `"${b}"`).join(", ") || "none"}`);
+        check((await panel.locator("textarea, input, [data-testid='producer-keys'], [data-testid='producer-hand-over']").count()) === 0, "the panel has a field or another control");
+        check(!/paste|copy the block/i.test(await panel.innerText()), "the panel still speaks of pasting");
+        return `${standing.said}; one button: "${buttons[0]}"`;
     });
 
     await step(p, `A RETURN THAT IS NOT THE ANSWER TO THIS TAB'S OWN REQUEST, WHOLE AND EXACT, DOES NOTHING: it comes to a page that says "${NOT_ASKED_HERE}" and the account stays the node's: keys of another kind, keys for another account, a value nobody registered, no value; and this tab's own value in a browser with no admin session`, async () => {
@@ -508,7 +479,7 @@ if (BRANCHES) {
         return `${said.join("; ")}; the account is still held by the node`;
     });
 
-    await step(p, `THE RETURN COMES WHEN THE ADMIN'S CONSENT IS NO LONGER GOOD (it is good for ten minutes and for one signature; here it was used): a page with ONE button, "Hand over", and nothing sent by itself; pressed, the passkey is touched and THE HAND-OVER FAILS (the chain refuses a transaction that reached it too late): a page that says so in plain words with ONE button, "Hand over"; THE TAB LOADED AGAIN is on the same page with the same keys and the one button; pressed, the passkey is touched again, the account is handed over to the keys that came back and the page says "${PRODUCER} is yours."`, async () => {
+    await step(p, `THE RETURN COMES WHEN THE ADMIN'S CONSENT IS NO LONGER GOOD (it is good for ten minutes and for one signature; here it was used): a page with ONE button, "Hand over", and nothing sent by itself; pressed, the passkey is touched and THE HAND-OVER FAILS (the chain refuses a transaction that reached it too late): a page that says so in plain words with ONE button, "Hand over"; THE TAB LOADED AGAIN is on the same page with the same keys and the one button; pressed, the passkey is touched again and the account is handed over to the keys that came back; THE ANSWER TO THAT PUSH IS LOST, and the page, having asked the chain, says "${PRODUCER} is yours." all the same, with no third touch`, async () => {
         // (The faults: a return that finds no consent and leaves the person among the settings, or asks them to
         // begin again from Take and make the keys again; a failure that cannot be tried again; anything of the
         // admin's touch kept in the tab between the presses.)
@@ -573,8 +544,27 @@ if (BRANCHES) {
         const again = await handoverPage();
         check(page.url() === `${ADMIN}/#/handover` && again.owner === `owner: ${shortIdOf(owner.key)}` && again.active === `active: ${shortIdOf(active.key)}`, `loaded again, the tab is at ${page.url()} and the page shows "${again.owner}; ${again.active}"`);
         check(W.touched.get - before.get === 1 && (await keyRecord()) === null, "the tab loaded again asked for the passkey or sent something by itself");
+        // THE PUSH IS APPLIED AND THE PAGE IS TOLD IT FAILED: the answer to the push is taken away, once, after the
+        // node gave it. The page asks the chain, finds the account on exactly the keys that came back, and ends on
+        // "is yours" with no further touch and no second transaction.
+        // (The fault: "was not handed over" said after a success, and a "Hand over" that spends another touch on a
+        // transaction the chain can only refuse.)
+        await page.evaluate(() => {
+            const real = window.fetch;
+            window.fetch = async (input, init) => {
+                const reply = await real(input, init);
+                const address = new URL(String(input?.url ?? input), window.location.href);
+                if (address.pathname !== "/push_transaction" || window.__answerTaken) return reply;
+                window.__answerTaken = reply.status;
+                throw new TypeError("Failed to fetch");
+            };
+        });
         await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-        await page.waitForSelector(`${HANDOVER}[data-phase="done"]`, { timeout: T });
+        await page.waitForSelector(`${HANDOVER}[data-phase="done"], ${HANDOVER}[data-phase="failed"]`, { timeout: T });
+        const taken = await page.evaluate(() => window.__answerTaken);
+        check(taken === 200, `the walk did not take the push's answer away (the node answered ${taken})`);
+        const ended = await handoverPage();
+        check(ended.phase === "done" && ended.title === `${PRODUCER} is yours.`, `after a push that was applied and whose answer was lost, the page is "${ended.phase}" and says "${ended.title}": ${(await page.locator('[data-testid="handover-said"]').innerText().catch(() => "")).trim()}`);
         check((await page.evaluate(() => Object.keys(window.sessionStorage).filter((k) => k.startsWith("x-admin.handover")))).length === 0, "the tab still keeps something of the hand-over after it is done");
         await p.context.unroute((url) => url.pathname === "/push_transaction", holdOnce).catch(() => undefined);
         const done_ = await handoverPage();
