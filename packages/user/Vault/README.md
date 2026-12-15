@@ -365,25 +365,38 @@ are still checked against; sealing reads the account's published keys, not
 them. They stop being published when signing moves to the statement key
 (section 9A).
 
-**NO GRANT CARRIES A ROOT OR AN APP'S KEY** (tested: the grant is still
-version 1 with the fields it had). What follows, and is said plainly: IN A
-BROWSER THAT KEEPS THIS ORIGIN'S STORAGE APART UNDER EACH SITE, THE VAULT'S
-FRAME UNDER ANOTHER SITE'S PAGE CANNOT DO THE PRIVATE OPERATIONS. It answers
-`not-here` with `partition: true` to `ks/roots`, `ks/app-decap` and
-`ks/app-sign`, under an app's own address and under the dock alike (the
-dock's frame holds `home`'s grant; it already serves no other app's sealed
-data there: `key-roots-ops.test.ts`, "AS IT IS TODAY"). `ks/app-public`
-needs no secret and works everywhere, so a note can be SEALED from such a
-page; it cannot be opened or signed there. The only places that have P in
-such a browser are the vault's own pages. What carries the operation there
-is the owner's to choose and is NOT BUILT: (a) the dock's grant, and only
-it, carrying the two root private keys (root-equivalent material in one
-partition, the dock's, in this origin's non-exportable storage: a change to
-the rule above); (b) the browser's Storage Access API in the frame (a
-question to the person in some browsers; not what the tree's partitioned
-test kit can exercise); (c) a visit to the vault's page for each batch. In a
-browser that shares storage (Chromium: the only one any walk of this tree
-runs in) the frame works on the vault's own storage and all of it works.
+**NO APP'S GRANT CARRIES A ROOT, AN APP'S KEY OR P; THE DOCK'S GRANT ALONE
+CARRIES P** (`enter/grant.ts`: an app's grant is version 1 with the fields it
+had; the dock's is version 2, version 1 and P; `enter/grant.test.ts`,
+`dock-grant.test.ts`). IN A BROWSER THAT KEEPS THIS ORIGIN'S DATABASE APART
+UNDER EACH TOP-LEVEL PAGE (WebKit), the vault's frame under another site's
+page sees none of the vault's own storage. Under an APP'S OWN address it
+answers `not-here` with `partition: true` to `ks/roots`, `ks/account-keys`,
+`ks/app-pub`, `ks/app-xpub`, `ks/app-decap`, `ks/app-sign` and the key asks:
+it has nothing to make a key from. Under THE DOCK it answers them from the P
+in the dock's grant, the same to the byte as the vault's own storage does,
+and hands P to nobody. `ks/app-public` needs no secret and works everywhere.
+
+WHAT RESTS WHERE, AND FOR HOW LONG. P rests in the vault origin's database
+as the browser keeps it under the dock's top-level page: inside the kept
+grant, encrypted under a key made there that the browser will not export
+(`enter/kept.ts`). No app's script reads that origin's storage. It is
+deleted:
+- when the account is signed out there (`pk/forget-account`: at once);
+- when the account is signed out anywhere else in the browser, its vault is
+  locked by its holder or keys are destroyed (the account's epoch moves on):
+  nothing is answered from then, and the row is deleted by the next thing
+  asked of the frame, whatever it is;
+- when the account's signing key was replaced on another device ("Sign out
+  other devices"): the frame reads the account's present key from the chain
+  before it answers from P (asked again after a minute), deletes the grant
+  when it is no longer the grant's, and answers nothing where the chain
+  cannot be asked;
+- 30 days after the grant was made (`PORTABLE_STANDS_S`): the whole grant
+  goes, and the visitor is taken through the vault's own page, which places
+  a new one.
+A dock's grant made before this, or from a vault P was not in yet, has no P:
+the frame answers `not-here` as before until the dock is entered again.
 
 ### When the partition actually occurs (for the owner's choice of (a), (b), (c); nothing of them is built)
 

@@ -1,0 +1,346 @@
+// THE DOCK'S GRANT CARRIES P (enter/grant.ts, version 2): who gets one, what the frame under the dock's pages answers
+// from it where the browser keeps the vault's own storage apart, and WHEN IT GOES: signed out, signed out by another
+// device (the account's signing key replaced), or its time up.
+//
+// The store is the real one over a stand-in for the browser's database (each `browser()` is one place: the vault's
+// own storage, or the frame's storage under some top-level page). The keys are made by the real functions from a
+// passkey's secret; the chain's word on the account's signing key is the node's answer at /proxy/auth-sig/graphql.
+import { secp256k1 } from "@noble/curves/secp256k1";
+import { bytesToHex, randomBytes, utf8ToBytes } from "@noble/hashes/utils";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { accountNumber, serviceSecret, settingsKey } from "./derive";
+import { decodeGrant } from "./enter/grant";
+import { type PrivateKey, publicPem } from "./keystore-codec";
+import { rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
+
+const CHAIN = new Uint8Array(32).fill(7);
+const hex = bytesToHex;
+const NOTE = hex(utf8ToBytes("note/1"));
+const DAY = 24 * 60 * 60;
+
+const browser = () => {
+    const rows = new Map<string, unknown>();
+    const request = <T>(tx: { oncomplete?: () => void }, result: T) => {
+        const req = { result };
+        queueMicrotask(() => tx.oncomplete?.());
+        return req;
+    };
+    const db = {
+        createObjectStore: () => undefined,
+        close: () => undefined,
+        transaction: () => {
+            const tx: { oncomplete?: () => void; objectStore: () => unknown } = {
+                objectStore: () => ({
+                    get: (id: string) => request(tx, rows.get(id)),
+                    put: (row: { id: string }) => (rows.set(row.id, row), request(tx, row.id)),
+                    delete: (id: string) => (rows.delete(id), request(tx, undefined)),
+                    getAllKeys: () => request(tx, [...rows.keys()]),
+                }),
+            };
+            return tx;
+        },
+    };
+    const idb = {
+        open: () => {
+            const req: { result: typeof db; onsuccess?: () => void } = { result: db };
+            queueMicrotask(() => req.onsuccess?.());
+            return req;
+        },
+    };
+    return { rows, use: () => void ((globalThis as { indexedDB?: unknown }).indexedDB = idb) };
+};
+
+const passkey = (secret: number, account: string) => {
+    const root = rootFrom(CHAIN, new Uint8Array(32).fill(secret));
+    const n = accountNumber(account);
+    return { root, key: vaultWrapKey(CHAIN, root, n), p: vaultSecretOf(CHAIN, root, n), credentialId: new Uint8Array(16).fill(secret) };
+};
+
+/** What the node answers about the account's keys: a record naming this signing key, a status, or a failure. */
+let chainSays: { active: PrivateKey } | { status: number } | "unreachable";
+let chainAsked = 0;
+const signing = (): PrivateKey => ({ curve: "k1", secret: randomBytes(32) });
+
+let session: typeof import("./session");
+let store: typeof import("./store");
+let answer: typeof import("./answer").answer;
+/** The modules anew, as the vault's own page (`own`) or as a frame under another site's page in a browser that keeps storage apart. */
+const load = async (own: boolean) => {
+    vi.resetModules();
+    vi.stubGlobal("fetch", async (url: string) => {
+        if (url === "/common/chainid") return new Response(JSON.stringify(hex(CHAIN)));
+        if (url !== "/proxy/auth-sig/graphql") return new Response("", { status: 404 });
+        ++chainAsked;
+        if (chainSays === "unreachable") throw new TypeError("Failed to fetch");
+        if ("status" in chainSays) return new Response("", { status: chainSays.status });
+        const key = publicPem(chainSays.active);
+        return new Response(JSON.stringify({ data: { account: { state: "Normal", owner: { key, seq: "0" }, active: { key, seq: "0" } } } }));
+    });
+    const w: Record<string, unknown> = {};
+    w.top = own ? w : {};
+    vi.stubGlobal("window", w);
+    session = await import("./session");
+    store = await import("./store");
+    answer = (await import("./answer")).answer;
+};
+beforeEach(() => {
+    chainAsked = 0;
+    return load(true);
+});
+afterEach(() => vi.restoreAllMocks());
+
+const open = (k: ReturnType<typeof passkey>, account: string, legacy = false) => session.openWith(account, k.key, k.credentialId, false, false, false, legacy ? undefined : k.p);
+/** The clock, in seconds since 1970. */
+const at = (seconds: number) => vi.spyOn(Date, "now").mockReturnValue(seconds * 1000);
+const T0 = 1_800_000_000;
+
+/** What is asked of the key store that takes the account's P, each with what it answers. */
+const eph = hex(secp256k1.getPublicKey(new Uint8Array(32).fill(9), true));
+const asks = (account: string): Record<string, unknown>[] => [
+    { op: "ks/roots", account },
+    { op: "ks/account-keys", account },
+    { op: "ks/app-pub", account, app: "notes", label: "mail" },
+    { op: "ks/app-xpub", account, app: "notes", label: "mail" },
+    { op: "ks/app-decap", account, app: "notes", items: [{ eph, context: NOTE }] },
+    { op: "ks/app-decap", account, app: "chat", key: { kind: "plain", label: "mail" }, items: [{ eph, context: NOTE }] },
+    { op: "ks/app-sign", account, app: "notes", items: [{ digest: "11".repeat(32), context: NOTE }] },
+];
+
+/**
+ * The frame's storage under some top-level page, with the grant the vault's own page placed there for `app`: made at
+ * `T0`, at epoch 3, with P in it only if `withP`. Returns the place and the grant's signing key.
+ */
+const placed = async (k: ReturnType<typeof passkey>, app: string, withP: boolean, account = "bob") => {
+    const place = browser();
+    place.use();
+    await load(false);
+    const key = signing();
+    const scope = { chainId: CHAIN, account };
+    const vs = serviceSecret(k.p, scope, app);
+    await (await import("./enter/kept")).keepGrant({
+        chainId: CHAIN,
+        account,
+        app,
+        epoch: 3,
+        time: T0,
+        partitionSecret: new Uint8Array(32).fill(1),
+        signingKey: { curve: key.curve, secret: Uint8Array.from(key.secret) },
+        serviceSecret: vs,
+        settingsKey: settingsKey(vs, scope, app),
+        ...(withP ? { portable: Uint8Array.from(k.p) } : {}),
+        imported: {},
+        erasable: {},
+    });
+    return { place, key };
+};
+const asked = (request: Record<string, unknown>, epochs: Record<string, number> = { bob: 3 }) => answer("host", "host", request as never, epochs);
+const apart = { code: "not-here", detail: { partition: true } };
+const grantRow = (place: ReturnType<typeof browser>, account = "bob") => place.rows.get(`grant:${hex(CHAIN)}:${account}`);
+
+describe("who is given P: the grant the vault's own page makes (enter/make-grant.ts)", () => {
+    /** The grant for `app` as the vault's own page makes it, opened as the frame that asked opens it. */
+    const made = async (k: ReturnType<typeof passkey>, app: string, legacy = false) => {
+        browser().use();
+        await open(k, "bob", legacy);
+        const jar = new Map<string, string>();
+        vi.stubGlobal("document", {
+            get cookie() {
+                return [...jar].map(([n, v]) => `${n}=${v}`).join("; ");
+            },
+            set cookie(value: string) {
+                const [pair] = value.split(";");
+                jar.set(pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1));
+            },
+        });
+        await (await import("./keystore")).keepAccountKey("bob", signing());
+        const { newRequestKey, openWith } = await import("./enter/transport");
+        const frame = await newRequestKey();
+        const request = { publicHalf: frame.publicHalf, nonce: frame.nonce, shared: false, held: [] };
+        const v = (await store.recall(`${hex(CHAIN)}:bob`))!;
+        const sealed = await (await import("./enter/make-grant")).sealedGrantFor(v, request, "bob", app);
+        return decodeGrant(await openWith(frame.privateKey, request, "grant", app, sealed));
+    };
+    it("THE DOCK'S carries the account's P, the one its passkey makes", async () => {
+        const k = passkey(0x2a, "bob");
+        const grant = await made(k, "home");
+        expect(grant.app).toBe("home");
+        expect(hex(grant.portable!)).toBe(hex(k.p));
+    });
+    it("NO OTHER APP'S carries it, or anything P is found in", async () => {
+        const k = passkey(0x2a, "bob");
+        for (const app of ["notes", "tokens", "homes", "supervisor"]) {
+            const grant = await made(k, app);
+            expect(grant.app).toBe(app);
+            expect(grant.portable).toBeUndefined();
+            for (const field of [grant.serviceSecret, grant.settingsKey, grant.partitionSecret, grant.signingKey.secret]) expect(hex(field)).not.toBe(hex(k.p));
+        }
+    });
+    it("where P is not in the vault yet (its passkey has not been used here since) the dock's grant has none: nothing is made up in its place", async () => {
+        const grant = await made(passkey(0x2a, "bob"), "home", true);
+        expect(grant.portable).toBeUndefined();
+    });
+});
+
+describe("under the dock's pages, where the browser keeps the vault's own storage apart", () => {
+    it("WHAT THE VAULT'S OWN STORAGE ANSWERS IS ANSWERED THERE, the same to the byte: the roots, the account's keys, an app's keys, what opens a box, a signature", async () => {
+        const k = passkey(0x2a, "bob");
+        browser().use();
+        await open(k, "bob");
+        const own = [];
+        for (const ask of asks("bob")) own.push(await answer("host", "host", ask as never));
+        expect(own.length).toBe(7);
+        at(T0 + 60);
+        const { key } = await placed(k, "home", true);
+        chainSays = { active: key };
+        const there = [];
+        for (const ask of asks("bob")) there.push(await asked(ask));
+        expect(there).toEqual(own);
+    });
+    it("under ANOTHER APP'S pages nothing of it is answered; nor under the dock's where its grant has no P", async () => {
+        const k = passkey(0x2a, "bob");
+        at(T0 + 60);
+        for (const [app, withP] of [["notes", false], ["home", false]] as const) {
+            const { key } = await placed(k, app, withP);
+            chainSays = { active: key };
+            for (const ask of asks("bob")) await expect(asked(ask), `${app}: ${String(ask.op)}`).rejects.toMatchObject(apart);
+        }
+    });
+    it("another account than the grant's is answered nothing", async () => {
+        const k = passkey(0x2a, "bob");
+        at(T0 + 60);
+        const { key } = await placed(k, "home", true);
+        chainSays = { active: key };
+        for (const ask of asks("alice")) await expect(asked(ask, { bob: 3, alice: 3 })).rejects.toMatchObject(apart);
+    });
+    it("no answer there holds P or a private key made from it", async () => {
+        const k = passkey(0x2a, "bob");
+        at(T0 + 60);
+        const { key } = await placed(k, "home", true);
+        chainSays = { active: key };
+        const said = JSON.stringify(await Promise.all(asks("bob").map((ask) => asked(ask))));
+        expect(said).not.toContain(hex(k.p));
+        const { rootPrivate, appPrivate, appNumber } = await import("./key-roots");
+        for (const kind of ["enc", "sig"] as const) {
+            const root = rootPrivate(k.p, CHAIN, "bob", kind);
+            expect(said).not.toContain(hex(root.key));
+            expect(said).not.toContain(hex(appPrivate(root, appNumber("notes"))));
+        }
+    });
+});
+
+describe("WHEN IT GOES: the dock's grant, and P with it", () => {
+    const roots = { op: "ks/roots", account: "bob" };
+    /** Something asked of the frame that has nothing to do with the account. */
+    const other = { op: "ks/held", app: "notes" };
+
+    it("SIGNED OUT in this place: the grant is deleted at once (enter/kept.ts `dropGrant`, which the vault's sign-out calls), and nothing is answered", async () => {
+        const k = passkey(0x2a, "bob");
+        at(T0 + 60);
+        const { place, key } = await placed(k, "home", true);
+        chainSays = { active: key };
+        expect(await asked(roots)).toHaveProperty("enc");
+        await (await import("./enter/kept")).dropGrant("bob");
+        expect(grantRow(place)).toBeUndefined();
+        await expect(asked(roots)).rejects.toMatchObject(apart);
+    });
+    it("the vault's sign-out drops the grant here and raises the account's epoch, both (passkey/ops.ts)", async () => {
+        const { readFileSync } = await import("node:fs");
+        const source = readFileSync(new URL("./passkey/ops.ts", import.meta.url), "utf8");
+        const forget = source.slice(source.indexOf('case "pk/forget-account"'));
+        const body = forget.slice(0, forget.indexOf("case ", 10));
+        expect(body).toMatch(/await dropGrant\(String\(request\.account\)\)/);
+        expect(body).toMatch(/raiseEpoch\(String\(request\.account\)\)/);
+    });
+    it("SIGNED OUT ELSEWHERE in this browser (the account's epoch moved on): nothing is answered, and the grant is deleted by the next thing asked of the frame, whatever it is", async () => {
+        const k = passkey(0x2a, "bob");
+        at(T0 + 60);
+        const { place, key } = await placed(k, "home", true);
+        chainSays = { active: key };
+        expect(await asked(roots, { bob: 3 })).toHaveProperty("enc");
+        // Something else is asked, with the epoch as it is now: the grant is gone.
+        await asked(other, { bob: 4 });
+        expect(grantRow(place)).toBeUndefined();
+        await expect(asked(roots, { bob: 4 })).rejects.toMatchObject(apart);
+        // An epoch that cannot be read counts as moved on.
+        const again = await placed(k, "home", true);
+        chainSays = { active: again.key };
+        await expect(asked(roots, {})).rejects.toMatchObject(apart);
+        expect(grantRow(again.place)).toBeUndefined();
+    });
+    it("SIGNED OUT BY ANOTHER DEVICE (the chain names another signing key for the account): nothing is answered and the grant is deleted", async () => {
+        const k = passkey(0x2a, "bob");
+        at(T0 + 60);
+        const { place, key } = await placed(k, "home", true);
+        chainSays = { active: key };
+        expect(await asked(roots)).toHaveProperty("enc");
+        expect(grantRow(place)).toBeDefined();
+        // The key is replaced on another device. The chain's word is asked again after a minute: until then the frame goes by what it read.
+        chainSays = { active: signing() };
+        at(T0 + 60 + 59);
+        expect(await asked(roots)).toHaveProperty("enc");
+        expect(chainAsked).toBe(1);
+        at(T0 + 60 + 61);
+        for (const ask of asks("bob").slice(0, 1)) await expect(asked(ask)).rejects.toMatchObject(apart);
+        expect(chainAsked).toBe(2);
+        expect(grantRow(place)).toBeUndefined();
+        // And a frame that starts after the replacement never answers from it.
+        const late = await placed(k, "home", true);
+        chainSays = { active: signing() };
+        for (const ask of asks("bob")) await expect(asked(ask), String(ask.op)).rejects.toMatchObject(apart);
+        expect(grantRow(late.place)).toBeUndefined();
+    });
+    it("an account the chain no longer has is answered nothing, and the grant is deleted", async () => {
+        const k = passkey(0x2a, "bob");
+        at(T0 + 60);
+        const { place } = await placed(k, "home", true);
+        vi.stubGlobal("fetch", async (url: string) => new Response(JSON.stringify(url === "/common/chainid" ? hex(CHAIN) : { data: { account: null } })));
+        await expect(asked(roots)).rejects.toMatchObject(apart);
+        expect(grantRow(place)).toBeUndefined();
+    });
+    it("WHERE THE CHAIN CANNOT BE ASKED nothing is answered from the grant (it is not taken on trust), and the grant stays for when it can", async () => {
+        const k = passkey(0x2a, "bob");
+        at(T0 + 60);
+        for (const failure of ["unreachable", { status: 401 }, { status: 500 }] as const) {
+            const { place, key } = await placed(k, "home", true);
+            chainSays = failure;
+            for (const ask of asks("bob")) await expect(asked(ask), String(ask.op)).rejects.toMatchObject(apart);
+            expect(grantRow(place)).toBeDefined();
+            chainSays = { active: key };
+            expect(await asked(roots)).toHaveProperty("enc");
+        }
+    });
+    it("ITS TIME IS UP 30 days after it was made: answered to the last second, then nothing, and the grant is deleted by the next thing asked, whatever it is", async () => {
+        const k = passkey(0x2a, "bob");
+        const { PORTABLE_STANDS_S } = await import("./enter/kept");
+        expect(PORTABLE_STANDS_S).toBe(30 * DAY);
+        at(T0 + 30 * DAY - 1);
+        const { place, key } = await placed(k, "home", true);
+        chainSays = { active: key };
+        expect(await asked(roots)).toHaveProperty("enc");
+        at(T0 + 30 * DAY);
+        await expect(asked(roots)).rejects.toMatchObject(apart);
+        expect(grantRow(place)).toBeUndefined();
+        // Deleted by another question too, and it no longer signs for the account either: the visitor is taken to where a new one is placed.
+        const again = await placed(k, "home", true);
+        chainSays = { active: again.key };
+        expect(await asked(other)).toMatchObject({ partition: true });
+        expect(grantRow(again.place)).toBeUndefined();
+    });
+    it("a grant WITHOUT P does not go by age: an app's grant stands as it did", async () => {
+        const k = passkey(0x2a, "bob");
+        at(T0 + 400 * DAY);
+        const { place } = await placed(k, "notes", false);
+        expect(await asked({ op: "ks/held", app: "notes" })).toMatchObject({ partition: true, accounts: ["bob"] });
+        expect(grantRow(place)).toBeDefined();
+    });
+    it("what is kept of P there is not its bytes: the grant is kept encrypted under a key the browser will not export", async () => {
+        const k = passkey(0x2a, "bob");
+        at(T0 + 60);
+        const { place } = await placed(k, "home", true);
+        const row = grantRow(place) as { key: CryptoKey; data: Uint8Array; until: number };
+        expect(row.key.extractable).toBe(false);
+        expect(hex(row.data)).not.toContain(hex(k.p));
+        expect(row.until).toBe(T0 + 30 * DAY);
+    });
+});

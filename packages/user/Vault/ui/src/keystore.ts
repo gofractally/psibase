@@ -29,14 +29,15 @@ import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 
 import { VaultError } from "./core";
 import { accountNumber } from "./derive";
-import { type Epochs, grantOf, grantSigning, heldFor } from "./enter/kept";
+import { keyId, readRecord } from "./cli-login/chain-record";
+import { type Epochs, dropFallen, grantOf, grantSigning, heldFor, vaultSecretKept } from "./enter/kept";
 import { believed } from "./enter/believed";
 import { dropPending, pendingRequest, requestForNoKey } from "./enter/request";
 import { isStatement } from "./enter/statement";
 import { type PrivateKey, idOfPrivate, idOfPublic, parsePkcs8, pemBody, signDigest } from "./keystore-codec";
 import { MAX_LABEL, childPublic, isLabel } from "./app-keys";
 import { KeyRootError, MAX_CONTEXT, appNumber, appPublic, decodeXpub } from "./key-roots";
-import { type AppKeyRef, MAX_APP_ITEMS, accountKeysOf, appDecap, appPubOf, keyAnswerOf, keyAnswerOpenedOf, keyAskOf, appSign, appXpubOf, chainId, openBytes, rootsOf, sealBytes, settingsKeyOf } from "./session";
+import { type AppKeyRef, MAX_APP_ITEMS, accountKeysOf, appDecap, appPubOf, keyAnswerOf, keyAnswerOpenedOf, keyAskOf, appSign, appXpubOf, chainId, openBytes, Portable, rootsOf, sealBytes, settingsKeyOf } from "./session";
 import * as store from "./store";
 
 interface Kept {
@@ -260,6 +261,7 @@ export const signWithKept = async (
                 if (grant) {
                     secret = grant.signingKey;
                     grant.serviceSecret.fill(0);
+                    grant.portable?.fill(0);
                     return signDigest(secret, digest);
                 }
             }
@@ -429,16 +431,50 @@ const appKey = async (account: string, app: string, direct: boolean, epochs: Epo
     if (!grant || grant.app !== app) throw new VaultError("no-key", "no key of this account is kept under this app's pages in this browser", { partition: true });
     grant.signingKey.secret.fill(0);
     grant.serviceSecret.fill(0);
+    grant.portable?.fill(0);
     // (A grant made while P was not in the vault carries no settings key: 32 zero bytes. enter/make-grant.ts.)
     if (grant.settingsKey.every((b) => b === 0)) throw noPortable(account);
     return grant.settingsKey;
 };
 
-/** V of `account`'s vault, for the key roots: only on the vault's own storage. The caller wipes it. */
-const vaultForRoots = async (account: string, direct: boolean): Promise<Uint8Array> => {
+/** How long the chain's word on an account's signing key is taken as its present one: a minute. */
+const CHAIN_KEY_MS = 60_000;
+const chainKeys = new Map<string, { id: string | undefined; at: number }>();
+/**
+ * The account's present signing key, by the name of its public key, as the chain says it (read through this host,
+ * cli-login/chain-record.ts; asked again after a minute). It throws where the chain cannot be asked.
+ */
+const chainKeyOf = async (account: string): Promise<string | undefined> => {
+    const known = chainKeys.get(account);
+    if (known && Date.now() - known.at < CHAIN_KEY_MS) return known.id;
+    const record = await readRecord(account);
+    const id = record ? keyId(record.active.key) : undefined;
+    chainKeys.set(account, { id, at: Date.now() });
+    return id;
+};
+
+/**
+ * What the account's key roots and its keys in every app are made from, for the functions of session.ts that take a
+ * vault: V of `account`'s vault where the vault's own storage is; under the DOCK's pages in a browser that keeps
+ * that storage apart, P ITSELF from the dock's grant (enter/grant.ts, version 2; enter/kept.ts `vaultSecretKept`
+ * says when that grant stands). Under any other app's pages there is nothing to make one from. The caller wipes it.
+ */
+const vaultForRoots = async (account: string, direct: boolean, epochs: Epochs): Promise<Uint8Array> => {
     if (accountNumber(account) === 0n) throw new VaultError("invalid-input", "the account is not named");
-    // (No grant carries a root or an app's key: there is nothing here to make one from.)
-    if (!direct) throw new VaultError("not-here", "the account's key roots are used only where the vault's own storage is, which this browser keeps apart from this page", { account, partition: true });
+    if (!direct) {
+        const apart = (why: string) => new VaultError("not-here", why, { account, partition: true });
+        let p: Uint8Array | undefined;
+        try {
+            p = await vaultSecretKept(bytesToHex(await chainId()), account, epochs, chainKeyOf);
+        } catch {
+            throw apart("the account's present signing key could not be read from the chain, and the account's key roots are not used until it is");
+        }
+        // (No other grant carries a root, an app's key or what makes one.)
+        if (!p) throw apart("the account's key roots are used only where the vault's own storage is, which this browser keeps apart from this page");
+        const held = Portable.from(p);
+        p.fill(0);
+        return held;
+    }
     const v = await store.recall(store.vaultId(bytesToHex(await chainId()), account));
     if (!v) throw new VaultError("locked", "the vault is locked", { account });
     return v;
@@ -500,6 +536,8 @@ const asVault = (e: unknown): never => {
 export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Promise<unknown> => {
     // Whether this is the vault's own storage, or a frame's own under an app's pages (place.ts).
     const direct = await store.seesOwnPage();
+    // (Under an app's pages: whatever is kept here and no longer stands goes now, whatever is asked.)
+    if (!direct) await dropFallen(epochs);
     switch (request.op) {
         case "ks/sign":
             return {
@@ -551,7 +589,7 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
         }
         case "ks/roots": {
             const account = String(request.account);
-            const v = await vaultForRoots(account, direct);
+            const v = await vaultForRoots(account, direct, epochs);
             const roots = await rootsOf(account, v).finally(() => v.fill(0));
             if (!roots) throw noPortable(account);
             return { enc: bytesToHex(roots.enc), sig: bytesToHex(roots.sig) };
@@ -580,7 +618,7 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             const decap = request.op === "ks/app-decap" ? itemsOf(request.items, (item) => ({ eph: bytesOf(item.eph, 33, "a one-time key"), context: contextOf(item.context) })) : undefined;
             const sign = request.op === "ks/app-sign" ? itemsOf(request.items, (item) => ({ digest: bytesOf(item.digest, 32, "a digest"), context: contextOf(item.context) })) : undefined;
             const key = decap ? keyRefOf(request.op === "ks/app-decap" ? request.key : undefined) : undefined;
-            const v = await vaultForRoots(account, direct);
+            const v = await vaultForRoots(account, direct, epochs);
             try {
                 const out = decap ? await appDecap(account, app, v, decap, expected, key) : await appSign(account, app, v, sign!, expected);
                 if (!out) throw noPortable(account);
@@ -593,7 +631,7 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
         }
         case "ks/account-keys": {
             const account = String(request.account);
-            const v = await vaultForRoots(account, direct);
+            const v = await vaultForRoots(account, direct, epochs);
             const keys = await accountKeysOf(account, v).finally(() => v.fill(0));
             if (!keys) throw noPortable(account);
             return { firstContact: bytesToHex(keys.firstContact) };
@@ -612,7 +650,7 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             if (request.op === "ks/key-answer" && request.kind !== 1 && request.kind !== 2) throw new VaultError("invalid-input", "a key is plain (1) or extended (2)");
             const answered = request.op === "ks/key-answer-open" ? bytesOf(request.answer, undefined, "an answer") : undefined;
             if (answered && answered.length !== 66 && answered.length !== 98) throw new VaultError("invalid-input", "an answer is 66 or 98 bytes");
-            const v = await vaultForRoots(account, direct);
+            const v = await vaultForRoots(account, direct, epochs);
             try {
                 if (request.op === "ks/key-ask") {
                     const out = await keyAskOf(account, v, other as string, first!, app, nonce!);
@@ -639,7 +677,7 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             const app = appOf(request.app);
             // (Read and bounded before the vault is opened.)
             const label = labelOf(request.label);
-            const v = await vaultForRoots(account, direct);
+            const v = await vaultForRoots(account, direct, epochs);
             try {
                 const out = request.op === "ks/app-pub" ? await appPubOf(account, app, v, label) : await appXpubOf(account, app, v, label);
                 if (!out) throw noPortable(account);

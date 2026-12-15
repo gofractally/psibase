@@ -307,7 +307,7 @@ describe("NEVER A PRIVATE KEY", () => {
         const exported = Object.keys(session);
         for (const name of ["rootPrivate", "appPrivate", "withRoot", "withAppKey", "withMaster", "withExtension", "withKey", "masterFrom", "extensionOf"]) expect(exported).not.toContain(name);
     });
-    it("NO GRANT CARRIES ONE: a grant is version 1, with the fields it had, and none of them is a root or an app's key", async () => {
+    it("NO APP'S GRANT CARRIES ONE: it is version 1, with the fields it had, and none of them is a root, an app's key or P (the dock's alone carries P: dock-grant.test.ts)", async () => {
         browser().use();
         const k = passkey(0x2a, "bob");
         await open(k, "bob");
@@ -369,7 +369,7 @@ describe("WHERE THE BROWSER KEEPS THE VAULT'S STORAGE APART UNDER EACH SITE (a f
         expect(sealed.sealed.length).toBeGreaterThan(0);
         await expect(asked({ op: "ks/seal", account: "bob", app: "notes", name: "settings", data: label("x") })).rejects.toMatchObject({ code: "no-key", detail: { partition: true } });
     });
-    it("the key roots are not there, whatever grant is: `ks/roots`, `ks/app-decap` and `ks/app-sign` answer `not-here`, for the grant's own app too", async () => {
+    it("the key roots are not there under a grant with no P in it (an app's, or the dock's from a vault P was not in): `ks/roots`, `ks/app-decap` and `ks/app-sign` answer `not-here`, for the grant's own app too", async () => {
         for (const grantFor of ["home", "notes"]) {
             await partition(grantFor);
             const eph = hex(secp256k1.getPublicKey(randomBytes(32), true));

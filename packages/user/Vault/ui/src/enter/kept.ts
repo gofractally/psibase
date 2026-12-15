@@ -5,7 +5,7 @@
 // app's script reads it.
 //
 // A grant is checked every time it is used and dropped when it no longer
-// stands (never by age):
+// stands (by age only where it carries the vault secret, below):
 // - the account's epoch moved past it (the account was signed out of this
 //   browser everywhere, its vault was locked by its holder, or keys were
 //   destroyed): `usable`;
@@ -14,6 +14,17 @@
 // - the chain names another signing key: a signature is then asked for by
 //   another public key, this grant does not answer it, and the visitor is
 //   taken through the hop, which replaces it.
+//
+// THE DOCK'S GRANT CARRIES P (grant.ts, version 2), and is held to more:
+// - IT STANDS `PORTABLE_STANDS_S` FROM WHEN IT WAS MADE and is then deleted,
+//   whoever looks at it next (`usable`): the visitor is taken through the
+//   hop, and the vault's own page places a new one;
+// - P IS ANSWERED FROM ONLY WHILE THE CHAIN STILL NAMES THE GRANT'S SIGNING
+//   KEY AS THE ACCOUNT'S (`vaultSecretKept`): once the key was replaced on
+//   another device ("Sign out other devices") the grant is deleted, and
+//   where the chain cannot be asked nothing is answered;
+// - every grant that no longer stands is deleted whenever anything is asked
+//   of the frame (`dropFallen`), not only when it is itself asked for.
 //
 // A GRANT STAYS WHEN THE APP IS ENTERED AS ANOTHER ACCOUNT. Several accounts'
 // grants are kept side by side, and the one PLACED LAST (`at`) is who the
@@ -24,7 +35,11 @@ import { bytesToHex } from "@noble/hashes/utils";
 
 import { idOfPrivate, signedBy } from "../keystore-codec";
 import * as store from "../store";
+import { DOCK_APP } from "./dock";
 import { type Grant, decodeGrant, encodeGrant } from "./grant";
+
+/** How long a grant that carries the vault secret stands from when it was made: 30 days. */
+export const PORTABLE_STANDS_S = 30 * 24 * 60 * 60;
 
 interface KeptGrant {
     /** `grant:<chain hex>:<account>` */
@@ -35,6 +50,8 @@ interface KeptGrant {
     epoch: number;
     /** When it was placed here, or last stated to be who the app is entered as (ms): the latest for an app is who the app was last entered as. Absent on older records. */
     at?: number;
+    /** Only on a grant that carries the vault secret: when it stops standing (seconds since 1970). */
+    until?: number;
     /** The signing key by the name of its public key (keystore-codec.ts). Not secret. */
     publicId: string;
     key: CryptoKey;
@@ -64,6 +81,7 @@ export const keepGrant = async (grant: Grant): Promise<void> => {
             app: grant.app,
             epoch: grant.epoch,
             at: Date.now(),
+            ...(grant.portable ? { until: grant.time + PORTABLE_STANDS_S } : {}),
             publicId: idOfPrivate(grant.signingKey),
             key,
             iv,
@@ -83,7 +101,45 @@ const usable = async (kept: KeptGrant | undefined, epochs: Epochs): Promise<Kept
         await store.deleteRecord(kept.id);
         return undefined;
     }
+    if (kept.until !== undefined && Date.now() / 1000 >= kept.until) {
+        // It carries the vault secret and its time is up.
+        await store.deleteRecord(kept.id);
+        return undefined;
+    }
     return kept;
+};
+
+/** Deletes every grant kept here that no longer stands. */
+export const dropFallen = async (epochs: Epochs): Promise<void> => {
+    for (const each of await all()) await usable(each, epochs);
+};
+
+/** What a grant held is wiped, but for what the caller took out of it first. */
+export const wipeGrant = (grant: Grant): void => {
+    grant.signingKey.secret.fill(0);
+    grant.serviceSecret.fill(0);
+    grant.settingsKey.fill(0);
+    grant.partitionSecret.fill(0);
+    grant.portable?.fill(0);
+};
+
+/**
+ * P of `account`, from the dock's grant kept here, if that grant still stands AND the chain names its signing key as
+ * the account's present one. `chainKey`: the account's present signing key by the name of its public key
+ * (keystore-codec.ts), as the chain says it now; it throws where the chain cannot be asked, and then this throws
+ * too and nothing is answered. A grant whose key the chain no longer names is deleted. The caller wipes what it gets.
+ */
+export const vaultSecretKept = async (chain: string, account: string, epochs: Epochs, chainKey: (account: string) => Promise<string | undefined>): Promise<Uint8Array | undefined> => {
+    const kept = await usable(await store.getRecord<KeptGrant>(idOf(chain, account)), epochs);
+    if (!kept || kept.app !== DOCK_APP || kept.until === undefined) return undefined;
+    if ((await chainKey(account)) !== kept.publicId) {
+        await store.deleteRecord(kept.id);
+        return undefined;
+    }
+    const grant = await opened(kept);
+    const p = grant.portable ? Uint8Array.from(grant.portable) : undefined;
+    wipeGrant(grant);
+    return grant.app === DOCK_APP && grant.account === account && bytesToHex(grant.chainId) === chain ? p : (p?.fill(0), undefined);
 };
 
 const opened = async (kept: KeptGrant): Promise<Grant> =>
@@ -153,10 +209,7 @@ export const enteredAs = async (chain: string, account: string, app: string, epo
         if (grant.account !== account || grant.app !== app || bytesToHex(grant.chainId) !== chain) return false;
         if (!signedBy(grant.signingKey, digest, signature)) return false;
     } finally {
-        grant.signingKey.secret.fill(0);
-        grant.serviceSecret.fill(0);
-        grant.settingsKey.fill(0);
-        grant.partitionSecret.fill(0);
+        wipeGrant(grant);
     }
     await store.putRecord({ ...kept, at: Date.now() } satisfies KeptGrant);
     return true;
