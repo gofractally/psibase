@@ -19,7 +19,7 @@ import { tellVaultChosen } from "./passkey";
 import { clearGuestSession, rootHost } from "../guest-session";
 import { signupFailed } from "./failed";
 import { RECOVER, SHOW_KEYS, carriedPress, carryOf, handedWords, idLine, keysBlock, standingOf } from "./handed-keys";
-import { type HandoverRequest, forgetRequest, handoverWords, isPending, keptRequest, returnAddress } from "./handover-request";
+import { type HandoverRequest, askedNow, forgetRequest, handoverWords, keptRequest, returnNow } from "./handover-request";
 import { publicKeyPem, sha256Hex } from "./key-format";
 import {
     ANY_NAME_RULE,
@@ -598,12 +598,8 @@ export const runAccountStep = async (ctx: PageContext) => {
      * The request this tab keeps for `name`, if the node still says its admin page has it out (asked again on every
      * load that would offer anything); otherwise nothing, and what was kept is dropped.
      */
-    const askedFor = async (name: string): Promise<HandoverRequest | undefined> => {
-        const kept = keptRequest(window.sessionStorage, name, Date.now(), window.location.protocol, rootHost());
-        if (kept && (await isPending(kept, rootHost(), (url, init) => fetch(url, init)))) return kept;
-        forgetRequest(window.sessionStorage);
-        return undefined;
-    };
+    const askedFor = (name: string): Promise<HandoverRequest | undefined> =>
+        askedNow(window.sessionStorage, name, Date.now(), window.location.protocol, rootHost(), (url, init) => fetch(url, init));
     const askedLine = (asked: HandoverRequest) => {
         const line = document.createElement("p");
         line.className = "si-hint";
@@ -694,10 +690,7 @@ export const runAccountStep = async (ctx: PageContext) => {
                 back.className = "si-btn si-primary";
                 back.dataset.handed = "return";
                 back.textContent = handoverWords(name, rootHost()).back;
-                back.addEventListener("click", () => {
-                    forgetRequest(window.sessionStorage);
-                    window.location.assign(returnAddress(asked, block));
-                });
+                back.addEventListener("click", () => window.location.assign(returnNow(window.sessionStorage, asked, block)));
                 again.className = "si-btn si-provider";
                 list.append(askedLine(asked), ids, back, paste, copy, raw, after, again);
             } else list.append(ids, paste, copy, raw, after, again);
@@ -896,6 +889,13 @@ export const runAccountStep = async (ctx: PageContext) => {
         try {
             ctx.working("Looking up " + name);
             const record = await fetchRecord(net.siblingOrigin("auth-sig"), name, net.token);
+            // SENT HERE BY THE ADMIN PAGE'S REQUEST, AND A KEY ALREADY CONTROLS THE ACCOUNT: nothing is offered and
+            // nothing is recovered on that request's word. The request is dropped and the page is its ordinary self.
+            if (record && keptRequest(window.sessionStorage, name, Date.now(), window.location.protocol, rootHost())) {
+                forgetRequest(window.sessionStorage);
+                window.location.replace(window.location.pathname);
+                return;
+            }
             if (!record) {
                 // No key controls the name. It is no account at all, or it is an account that something else
                 // controls: that one can be handed to this passkey (handed-keys.ts).

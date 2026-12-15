@@ -31,6 +31,8 @@
 // the address as soon as they are read. A request that is not taken, for any reason, leaves the page its ordinary
 // self, with one line said: [`NOT_FROM_ADMIN`].
 
+import { ACCOUNT_NAME } from "./destination";
+
 /** The parameters of the request. */
 export const REQUEST = { account: "handover", back: "return", state: "state" } as const;
 /** The members of the fragment that goes back. */
@@ -39,7 +41,6 @@ export const RETURN = { keys: "keys", state: "state" } as const;
 export const ADMIN_HOST = "x-admin";
 export const ADMIN_RETURN_PATH = "/";
 
-const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
 export const STATE = /^[A-Za-z0-9_-]{16,64}$/;
 
 export interface HandoverRequest {
@@ -49,6 +50,10 @@ export interface HandoverRequest {
     state: string;
 }
 
+// (THE PAIR IS PENDING FOR AS LONG AS THE ADMIN PAGE'S REQUEST IS OUT: until its return is taken, or ten minutes.
+// Whoever saw the entry link in that time can open it again and is offered the same keys' step. That gives them
+// nothing: the keys shown are their own passkey's, and the one place a return goes is the admin page, which takes
+// only its own tab's value, once.)
 /** What a request that is not this node's admin page's is told. */
 export const NOT_FROM_ADMIN = "This request did not come from this node's admin page.";
 /** The node's word on a request: its path on the admin page's host. */
@@ -93,7 +98,7 @@ export const readHandoverRequest = (query: URLSearchParams, protocol: string, ro
     // (Each of the three once: a second `return` is not chosen between.)
     for (const name of Object.values(REQUEST)) if (query.getAll(name).length !== 1) return undefined;
     if (protocol !== "https:" || root === "") return undefined;
-    if (!ACCOUNT.test(account) || account.endsWith("-")) return undefined;
+    if (!ACCOUNT_NAME.test(account) || account.endsWith("-")) return undefined;
     if (!STATE.test(state)) return undefined;
     if (back !== adminReturn(root)) return undefined;
     // (And as a browser reads it, so that the text and the place it names cannot differ.)
@@ -108,8 +113,12 @@ export const readHandoverRequest = (query: URLSearchParams, protocol: string, ro
     return { account, back, state };
 };
 
-/** Whether `query` names any of the request's own two parameters: then all three are taken out of the address. */
-export const mentionsHandover = (query: URLSearchParams): boolean => query.has(REQUEST.account) || query.has(REQUEST.back);
+/**
+ * Whether `query` is a request at all: it names `handover`. Then the three are taken out of the address. `return`
+ * and `state` by themselves are other steps' (the vault's step is sent on with a `return`; a provider's sign-in
+ * comes back with a `state`) and are left exactly as they are.
+ */
+export const mentionsHandover = (query: URLSearchParams): boolean => query.has(REQUEST.account);
 
 /** `query` without the request. */
 export const withoutHandover = (query: URLSearchParams): URLSearchParams => {
@@ -126,8 +135,10 @@ export const returnAddress = (request: HandoverRequest, block: string): string =
 export const handoverWords = (account: string, root: string) => ({
     asked: `The node's admin page asked for ${account}'s public keys`,
     back: `Return to ${ADMIN_HOST}.${root}`,
-    /** Where this browser has no passkey of the network's yet: the press that makes one, on the way to the keys. */
+    /** The press that asks the device for the passkey it has for the network. */
     start: "Continue with your passkey",
+    /** Where the device has none: the press that makes one, said as what it does. */
+    make: `Make a passkey for ${account}`,
 });
 
 // THE REQUEST IS KEPT FOR THIS TAB while the step it asks for is reached, and no longer. The step is not one page
@@ -142,7 +153,7 @@ export const KEPT_FOR_MS = 10 * 60 * 1000;
 
 export const keepRequest = (store: Store, request: HandoverRequest, now: number) => {
     try {
-        store.setItem(KEPT, JSON.stringify({ account: request.account, state: request.state, at: now }));
+        store.setItem(KEPT, JSON.stringify({ account: request.account, state: request.state, at: now, making: false }));
     } catch {
         // nothing is kept: the step, when it is reached, offers the keys with no way back but Copy
     }
@@ -154,6 +165,54 @@ export const forgetRequest = (store: Store) => {
         // nothing was kept
     }
 };
+/**
+ * THE PASSKEY THE KEYS COME FROM IS ONE THIS BROWSER ALREADY HAS FOR THE NETWORK, if it has one: the step asks the
+ * device for it first, and makes one only when the device has none. (A passkey made anew each time would give other
+ * keys each time: the person who took the account twice would hand over the keys of one visit and sign in with the
+ * passkey of the other.) `making`: the device was asked and had none, and a passkey is now being made for this
+ * request: noted, so that a visit to the vault's page that comes back with nothing is told apart: after the ask,
+ * one is made; after the making, the step stops.
+ */
+export const noteMaking = (store: Store) => {
+    try {
+        const kept = JSON.parse(store.getItem(KEPT) ?? "null");
+        if (kept && typeof kept === "object") store.setItem(KEPT, JSON.stringify({ ...kept, making: true }));
+    } catch {
+        // nothing was kept
+    }
+};
+export const isMaking = (store: Store): boolean => {
+    try {
+        return JSON.parse(store.getItem(KEPT) ?? "null")?.making === true;
+    } catch {
+        return false;
+    }
+};
+
+/**
+ * The request this tab keeps for `account`, IF THE NODE STILL SAYS IT IS OUT: asked on every load that would offer
+ * anything. What is kept and is too old, or that the node no longer vouches for, is removed here.
+ */
+export const askedNow = async (
+    store: Store,
+    account: string,
+    now: number,
+    protocol: string,
+    root: string,
+    ask: (url: string, init: RequestInit) => Promise<{ status: number }>,
+): Promise<HandoverRequest | undefined> => {
+    const kept = keptRequest(store, account, now, protocol, root);
+    if (kept && (await isPending(kept, root, ask))) return kept;
+    forgetRequest(store);
+    return undefined;
+};
+
+/** THE RETURN, on the person's press: what the tab kept is removed, and this is where the tab goes. */
+export const returnNow = (store: Store, request: HandoverRequest, block: string): string => {
+    forgetRequest(store);
+    return returnAddress(request, block);
+};
+
 /**
  * The request this tab keeps for `account`, as it would be read from an address now (so, for this page's own admin
  * page and no other): nothing if there is none, it is for another account, it is too old, or it is not whole.
