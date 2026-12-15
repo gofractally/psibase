@@ -401,7 +401,9 @@ deleted:
   goes, and the visitor is taken through the vault's own page, which places
   a new one.
 A dock's grant made before this, or from a vault P was not in yet, has no P:
-the frame answers `not-here` as before until the dock is entered again.
+the frame answers `no-secret` until the dock is entered again, and Home tells
+the person the one thing that mends it ("Sign out and sign in again to finish
+setting up your keys."). Nothing migrates such a grant.
 
 ### When the partition actually occurs (for the owner's choice of (a), (b), (c); nothing of them is built)
 

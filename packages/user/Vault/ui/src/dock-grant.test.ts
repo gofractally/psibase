@@ -197,14 +197,26 @@ describe("under the dock's pages, where the browser keeps the vault's own storag
         for (const ask of asks("bob")) there.push(await asked(ask));
         expect(there).toEqual(own);
     });
-    it("under ANOTHER APP'S pages nothing of it is answered; nor under the dock's where its grant has no P", async () => {
+    it("under ANOTHER APP'S pages nothing of it is answered (`not-here`)", async () => {
         const k = passkey(0x2a, "bob");
         at(T0 + 60);
-        for (const [app, withP] of [["notes", false], ["home", false]] as const) {
-            const { key } = await placed(k, app, withP);
-            chainSays = { active: key };
-            for (const ask of asks("bob")) await expect(asked(ask), `${app}: ${String(ask.op)}`).rejects.toMatchObject(apart);
-        }
+        const { key } = await placed(k, "notes", false);
+        chainSays = { active: key };
+        for (const ask of asks("bob")) await expect(asked(ask), String(ask.op)).rejects.toMatchObject(apart);
+    });
+    it("under the dock's where its grant has NO P (placed before one was carried) nothing is answered either, AND IT IS SAID AS THAT (`no-secret`): the chain is not asked, and the grant stays", async () => {
+        const k = passkey(0x2a, "bob");
+        at(T0 + 60);
+        const { place, key } = await placed(k, "home", false);
+        chainSays = { active: key };
+        for (const ask of asks("bob")) await expect(asked(ask), String(ask.op)).rejects.toMatchObject({ code: "no-secret", detail: { partition: true } });
+        expect(chainAsked).toBe(0);
+        expect(grantRow(place)).toBeDefined();
+        // Not said of a grant that no longer stands, nor of another account.
+        await expect(asked({ op: "ks/roots", account: "bob" }, { bob: 4 })).rejects.toMatchObject(apart);
+        const again = await placed(k, "home", false);
+        expect(grantRow(again.place)).toBeDefined();
+        await expect(asked({ op: "ks/roots", account: "alice" }, { bob: 3, alice: 3 })).rejects.toMatchObject(apart);
     });
     it("another account than the grant's is answered nothing", async () => {
         const k = passkey(0x2a, "bob");

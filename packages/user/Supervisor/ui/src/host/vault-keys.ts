@@ -145,6 +145,9 @@ export const vaultKeyAnswer = (request: OwnKeyRequest, said: AppKeySaid): unknow
         case "not-here":
             if (said.detail?.partition === true) throw new Error(failure(VAULT_APART, "this browser keeps your vault apart from this page: this app's keys cannot be used here"));
             throw new Error(failure(VAULT_LOCKED, "your vault is not on this device: enter with your passkey"));
+        case "no-secret":
+            // The dock's grant here is from before it carried what the keys are made from: entering the dock again places one that does.
+            throw new Error(failure(VAULT_APART, "your keys are not set up on this page yet: sign out and sign in again to finish setting them up"));
         case "expected-public-key-mismatch":
             throw new Error(failure(OTHER_PASSKEY, "this device's passkey is not the one this key was made with"));
         case "invalid-input":

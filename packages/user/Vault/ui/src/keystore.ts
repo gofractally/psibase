@@ -30,7 +30,7 @@ import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 import { VaultError } from "./core";
 import { accountNumber } from "./derive";
 import { keyId, readRecord } from "./cli-login/chain-record";
-import { type Epochs, dropFallen, dropSecretGrants, grantOf, grantSigning, heldFor, vaultSecretKept } from "./enter/kept";
+import { type Epochs, dockGrantWithoutSecret, dropFallen, dropSecretGrants, grantOf, grantSigning, heldFor, vaultSecretKept } from "./enter/kept";
 import { believed } from "./enter/believed";
 import { dropPending, pendingRequest, requestForNoKey } from "./enter/request";
 import { isStatement } from "./enter/statement";
@@ -466,8 +466,13 @@ const vaultForRoots = async (account: string, direct: boolean, epochs: Epochs): 
     if (!direct) {
         const apart = (why: string) => new VaultError("not-here", why, { account, partition: true });
         let p: Uint8Array | undefined;
+        const chain = bytesToHex(await chainId());
+        // The dock's grant is here and has no P in it (placed before one was carried, or from a vault P was not in):
+        // said as that, so that whoever asked can tell the person the one thing that mends it (the dock entered again).
+        if (await dockGrantWithoutSecret(chain, account, epochs))
+            throw new VaultError("no-secret", "the keys placed for this page are from before the account's key roots could be used here: sign out of it and sign in again", { account, partition: true });
         try {
-            p = await vaultSecretKept(bytesToHex(await chainId()), account, epochs, chainKeyOf);
+            p = await vaultSecretKept(chain, account, epochs, chainKeyOf);
         } catch {
             throw apart("the account's present signing key could not be read from the chain, and the account's key roots are not used until it is");
         }

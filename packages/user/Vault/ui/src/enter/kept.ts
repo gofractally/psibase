@@ -149,6 +149,12 @@ export const wipeGrant = (grant: Grant): void => {
     grant.portable?.fill(0);
 };
 
+/** Whether the dock's grant is kept here for `account`, stands, and carries no vault secret: nothing is opened to say so. */
+export const dockGrantWithoutSecret = async (chain: string, account: string, epochs: Epochs): Promise<boolean> => {
+    const kept = await usable(await store.getRecord<KeptGrant>(idOf(chain, account)), epochs);
+    return kept !== undefined && kept.app === DOCK_APP && kept.until === undefined;
+};
+
 /**
  * P of `account`, from the dock's grant kept here, if that grant still stands AND the chain names its signing key as
  * the account's present one. `chainKey`: the account's present signing key by the name of its public key

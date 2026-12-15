@@ -352,6 +352,8 @@ describe("the account's keys were not published with what the person did: what t
         }
         expect(unpublishedWords("vault-locked").hint).toContain("open it with your passkey");
         expect(unpublishedWords("vault-not-here").hint).toContain("This browser does not let this page use your keys");
+        // The keys placed for Home are from before they carried what the account's keys are made from: THE ONE THING THAT MENDS IT, and nothing that will not.
+        expect(unpublishedWords("vault-no-secret").hint).toBe("Sign out and sign in again to finish setting up your keys.");
         expect(unpublishedWords("fuel-short").hint).toContain("Your fuel is low");
         expect(unpublishedWords("something-new").hint).toBe("It is tried again with the next thing you do.");
         // Each reason the supervisor names has words of its own.
