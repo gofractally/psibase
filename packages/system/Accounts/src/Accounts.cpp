@@ -17,13 +17,18 @@ namespace SystemService
 {
    namespace
    {
-      void indexName(std::string_view base, std::uint8_t sub)
+      UniqueKvHandle openNameIndex()
       {
          auto prefix = tablePrefix(Accounts::service, AccountIndex::table);
          prefix.push_back(0);
-         auto handle = proxyKvOpen(DbId::service, prefix, KvMode::readWrite);
-         auto key = AccountIndex::key(base, sub);
-         raw::kvPut(handle, key.data(), key.size(), nullptr, 0, 0);
+         return proxyKvOpen(DbId::service, prefix, KvMode::readWrite);
+      }
+
+      // Called only after checking that the numeric ID is vacant. The
+      // insert-only write also checks the spelling, even for an empty value.
+      void reserveName(KvHandle names, std::span<const char> key)
+      {
+         check(kvPutRaw(names, key, {}, putInsertOnly).absent(), "account name already exists");
       }
    }
 
@@ -39,6 +44,7 @@ namespace SystemService
 
       uint32_t totalAccounts = 0;
       auto     codeTable     = Native::tables(KvMode::read).open<CodeTable>();
+      auto     names         = openNameIndex();
       if constexpr (enable_print)
          writeConsole("initial accounts: ");
       for (auto code : codeTable.getIndex<0>())
@@ -51,12 +57,13 @@ namespace SystemService
          auto base = code.codeNum.base().str();
          check(isAccountName(base) && AccountNumber{base} == code.codeNum.base(),
                "genesis service requires a directly encoded account name");
+         check(!accountTable.get(code.codeNum), "account already exists");
+         reserveName(names, AccountIndex::key(base, code.codeNum.subaccount()));
          accountTable.put({
              .accountNum  = code.codeNum,
              .authService = AuthDelegate::service,
              .fullName    = packAccountName(base),
          });
-         indexName(base, code.codeNum.subaccount());
          ++totalAccounts;
       }
 
@@ -156,15 +163,20 @@ namespace SystemService
          }
       }
 
+      auto names = openNameIndex();
+      auto key   = AccountIndex::key(strName, name.subaccount());
       if (auto existing = accountIndex.get(name))
       {
-         check(existing->fullName == fullName, "account number collision");
+         check(existing->accountNum == name && existing->fullName == fullName,
+               "account number collision");
+         check(kvGetSizeRaw(names, key) == 0, "invalid account name index");
          if (mode == NewAccountMode::requireNew ||
              mode == NewAccountMode::matchExisting && existing->authService != authService)
             abortMessage("account already exists");
          return false;
       }
       check(accountIndex.get(authService) != std::nullopt, "unknown auth service");
+      reserveName(names, key);
 
       Account account{
           .accountNum   = name,
@@ -174,7 +186,6 @@ namespace SystemService
           .fullName     = fullName,
       };
       accountTable.put(account);
-      indexName(strName, name.subaccount());
 
       ++status->totalAccounts;
       statusTable.put(*status);

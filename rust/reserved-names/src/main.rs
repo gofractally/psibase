@@ -1,7 +1,7 @@
 use anyhow::{anyhow, Context};
 use clap::Parser;
 use psibase::{is_account_name, Meta, PackageRef, PackagedService};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::BufReader;
 use std::path::PathBuf;
@@ -118,6 +118,23 @@ fn confusable_variants(name: &str) -> anyhow::Result<Vec<String>> {
 /// register, so nothing is lost by not reserving them.
 const NEVER_RESERVED: [&str; 2] = ["prod", "fndrkey"];
 
+// The spelling set removes repeated inputs. Check numeric identity separately,
+// before opening any output file. Distinct spellings may share a 55-bit hash.
+fn check_numbers<'a>(
+    names: impl IntoIterator<Item = (&'a str, psibase::AccountNumber)>,
+) -> anyhow::Result<()> {
+    let mut numbers = BTreeMap::new();
+    for (name, number) in names {
+        if let Some(other) = numbers.insert(number, name) {
+            anyhow::ensure!(
+                other == name,
+                "reserved account number collision: {other} and {name} both use {number}"
+            );
+        }
+    }
+    Ok(())
+}
+
 struct Generated {
     reserved: Vec<String>,
     /// Seeds for which neither the base name nor any confusable variant
@@ -155,6 +172,9 @@ fn generate(seeds: &BTreeSet<String>) -> anyhow::Result<Generated> {
     for name in NEVER_RESERVED {
         reserved.remove(name);
     }
+    check_numbers(reserved.iter().map(|name| {
+        (name.as_str(), name.parse().expect("validated spelling"))
+    }))?;
     Ok(Generated {
         reserved: reserved.into_iter().collect(),
         unused_seeds,

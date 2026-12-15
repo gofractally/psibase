@@ -189,3 +189,18 @@ fn the_names_a_boot_gives_the_producer_are_never_reserved() {
     assert!(generated.reserved.iter().any(|r| r == "admin"));
     assert!(generated.reserved.iter().any(|r| r == "pr0d"));
 }
+
+#[test]
+fn unique_spellings_must_also_have_unique_numbers() {
+    let name = "abcdefghijklmnopqrstuvwx";
+    let number = name.parse::<AccountNumber>().unwrap();
+    assert!(number.is_hashed());
+    check_numbers([(name, number), (name, number)]).unwrap();
+    // Simulate the output of a colliding encoder without depending on a
+    // particular hash algorithm or searching for a real collision.
+    let second = "otherregisteredspelling";
+    let error = check_numbers([(name, number), (second, number)]).unwrap_err();
+    assert!(error.to_string().contains("account number collision"));
+    assert!(error.to_string().contains(name));
+    assert!(error.to_string().contains(second));
+}

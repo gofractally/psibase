@@ -108,9 +108,12 @@ pub mod service {
 
     // Keep in sync with AccountIndex.hpp. Write only at creation, so
     // sequence and authorization updates never touch the name index.
-    fn index_name(base: &str, sub: u8) {
+    fn open_name_index() -> KvHandle {
         let prefix = psio::to_key(&(SERVICE, 3u16, 0u8));
-        let db = KvHandle::new(DbId::Service, &prefix, KvMode::ReadWrite);
+        KvHandle::new(DbId::Service, &prefix, KvMode::ReadWrite)
+    }
+
+    fn name_key(base: &str, sub: u8) -> Vec<u8> {
         let mut key = Vec::with_capacity(18);
         for chunk in base.as_bytes().chunks(3) {
             let mut word = 0u16;
@@ -128,7 +131,16 @@ pub mod service {
         if sub != 0 {
             key.extend_from_slice(&[0, sub]);
         }
-        kv_put_bytes(&db, &key, &[]);
+        key
+    }
+
+    // Check the numeric ID first. An insert-only write to the spelling
+    // index fails even when the existing key has an empty value.
+    fn reserve_name(names: &KvHandle, key: &[u8]) {
+        check(
+            kv_put_new_bytes(names, key, &[]),
+            "account name already exists",
+        );
     }
 
     #[action]
@@ -141,6 +153,7 @@ pub mod service {
 
         // Every account that has code, in the order of the code table
         let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
+        let names = open_name_index();
         let lower = psio::to_key(&(CODE_TABLE, NATIVE_TABLE_PRIMARY_INDEX));
         let mut upper = lower.clone();
         *upper.last_mut().unwrap() += 1;
@@ -163,6 +176,11 @@ pub mod service {
                         && AccountNumber::from_exact(&base).ok() == Some(id.base()),
                     "genesis service requires a directly encoded account name",
                 );
+                check(
+                    account_table.get_index_pk().get(&id).is_none(),
+                    "account already exists",
+                );
+                reserve_name(&names, &name_key(&base, id.subaccount().0));
                 account_table
                     .put(&Account {
                         accountNum: id,
@@ -172,7 +190,6 @@ pub mod service {
                         fullName: pack_account_name(&base),
                     })
                     .unwrap();
-                index_name(&base, id.subaccount().0);
                 total += 1;
             }
             match found.keys.0.last() {
@@ -273,8 +290,18 @@ pub mod service {
             }
         }
 
+        let names = open_name_index();
+        let key = name_key(&str_name, name.subaccount().0);
         if let Some(existing) = account_index.get(&name) {
-            check(existing.fullName == full_name, "account number collision");
+            check(
+                existing.accountNum == name && existing.fullName == full_name,
+                "account number collision",
+            );
+            // The full size is returned even at an offset past the end.
+            check(
+                kv_get_into(&names, &key, &mut [0], u32::MAX) == Some(0),
+                "invalid account name index",
+            );
             if mode == NewAccountMode::RequireNew
                 || mode == NewAccountMode::MatchExisting && existing.authService != authService
             {
@@ -286,6 +313,7 @@ pub mod service {
             account_index.get(&authService).is_some(),
             "unknown auth service",
         );
+        reserve_name(&names, &key);
 
         account_table
             .put(&Account {
@@ -297,7 +325,6 @@ pub mod service {
             })
             .unwrap();
 
-        index_name(&str_name, name.subaccount().0);
         status.totalAccounts += 1;
         status_table.put(&status).unwrap();
         true

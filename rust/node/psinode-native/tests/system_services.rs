@@ -727,12 +727,74 @@ fn get_account(chain: &mut Chain, name: &str) -> Option<(AccountNumber, AccountN
     })
 }
 
+// Seed each side independently to model a pre-existing reservation, a
+// colliding ID, or a damaged index. No real colliding pair is necessary.
+fn check_unique_registration(chain: &mut Chain, name: &str, spelling: &[u8]) {
+    use NewAccountMode::*;
+    let id = account(name);
+    let primary = psio::to_key(&(account("accounts"), 1u16, 0u8, id));
+    let change = |chain: &mut Chain, key: &[u8], value: Option<&[u8]>| {
+        let bc = chain.block();
+        let session = bc.db.start_write(chain.writer.clone()).unwrap();
+        if let Some(value) = value {
+            bc.db.kv_put_raw(DbId::Service, key, value).unwrap();
+        } else {
+            bc.db.kv_remove_raw(DbId::Service, key).unwrap();
+        }
+        session.commit().unwrap();
+        chain.finish(bc);
+    };
+    let register = |chain: &mut Chain, mode: NewAccountMode| {
+        let data = psio::to_pssz(&(name.to_string(), account("auth-any"), mode));
+        acc(chain, "alice", "newNamed", data)
+    };
+    let reject = |chain: &mut Chain, message: &str| {
+        for mode in [RequireNew, MatchExisting, KeepExisting] {
+            refused_by("accounts", register(chain, mode), message);
+        }
+    };
+    change(chain, spelling, Some(&[]));
+    reject(chain, "account name already exists");
+    assert!(get_account(chain, name).is_none());
+    change(chain, spelling, None);
+    let mut existing = Account {
+        accountNum: id,
+        authService: account("auth-any"),
+        authSequence: 0,
+        txSequence: 0,
+        fullName: psibase::pack_account_name("someotherreservedname"),
+    };
+    change(chain, &primary, Some(&psio::to_pssz(&existing)));
+    reject(chain, "account number collision");
+    existing.fullName = psibase::pack_account_name(name);
+    existing.accountNum = account("someoneelse");
+    change(chain, &primary, Some(&psio::to_pssz(&existing)));
+    reject(chain, "account number collision");
+    existing.accountNum = id;
+    change(chain, &primary, Some(&psio::to_pssz(&existing)));
+    reject(chain, "invalid account name index");
+    change(chain, spelling, Some(&[1]));
+    reject(chain, "invalid account name index");
+    change(chain, spelling, Some(&[]));
+    for mode in [KeepExisting, MatchExisting] {
+        assert_eq!(register(chain, mode).unwrap(), psio::to_pssz(&false));
+    }
+    refused_by("accounts", register(chain, RequireNew), "account already exists");
+    change(chain, &primary, None);
+    change(chain, spelling, None);
+}
+
 fn register_and_check_name(chain: &mut Chain) -> (&'static str, AccountNumber, String) {
     use NewAccountMode::*;
     acc(chain, "accounts", "init", Vec::new()).unwrap();
     let name = "abcdefghijklmnopqrstuvwx";
     let id = account(name);
     assert!(id.is_hashed());
+    let mut key = psio::to_key(&(account("accounts"), 3u16, 0u8));
+    for first in (12u16..36).step_by(3) {
+        key.extend_from_slice(&(first * 38 * 38 + (first + 1) * 38 + first + 2).to_be_bytes());
+    }
+    check_unique_registration(chain, name, &key);
     let args = |s: &str| psio::to_pssz(&(s.to_string(), account("auth-any"), RequireNew));
     refused_by(
         "accounts",
@@ -769,10 +831,6 @@ fn register_and_check_name(chain: &mut Chain) -> (&'static str, AccountNumber, S
     }
     // A range query can reconstruct both account numbers from keys alone.
     let bc = chain.block();
-    let mut key = psio::to_key(&(account("accounts"), 3u16, 0u8));
-    for first in (12u16..36).step_by(3) {
-        key.extend_from_slice(&(first * 38 * 38 + (first + 1) * 38 + first + 2).to_be_bytes());
-    }
     assert_eq!(
         bc.db.kv_get_raw(DbId::Service, &key).unwrap(),
         Some(Vec::new())
