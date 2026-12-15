@@ -5,7 +5,7 @@
 //! client's host compiles it against the published schema, and a tool that
 //! posts text to `/graphql` is answered by the node's virtual door.
 
-#[psibase::service(name = "profiles+1")]
+#[psibase::service(name = "profiles+1", query = "Query")]
 #[allow(non_snake_case)]
 mod service {
     use profiles::tables::Profile;
