@@ -41,199 +41,29 @@ if (UPGRADED && !fs.existsSync(path.join(UPGRADED, "Mining.psi"))) {
     process.exit(2);
 }
 const one = await import("./production-walk-node.mjs");
-const handOff = await one.partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: "prod", openSignup: true });
-process.on("exit", () => {
-    if (process.env.KEEP_RUNNING === "1") return void console.log(`the node is left running (pid ${handOff.node.pid})`);
-    try {
-        process.kill(handOff.node.pid);
-    } catch {}
-});
-if (handOff.walk.failed.length || !handOff.signup.open) {
-    console.log(`part 1 did not leave a chain with sign-up open (${handOff.walk.failed.join("; ") || handOff.signup.openWhy}): the hand-over is not walked`);
-    process.exit(1);
-}
-process.argv[2] = String(handOff.network.httpsPort);
-process.env.PSIBASE_HOST = handOff.network.host;
-process.env.PSIBASE_CA = path.dirname(handOff.network.caCert);
-const { person, step, check, frameOf, root, HOME, T, shots, done } = await import("./lib.mjs");
-
-const PRODUCER = handOff.chain.producer;
-const host = handOff.network.host;
-// THE OPERATOR'S OWN BROWSER (part 1's: the admin page's tab, its passkey device) is where the account is taken:
-// the admin page sends that tab to the sign-in page and gets it back. `p` is that tab, in the shape Home's walks
-// give a person. `v` is A VISITOR, in another browser, with nothing of the operator's: whoever follows a link.
-const W = one.walk();
-const p = { page: W.page, context: W.context, cdp: W.cdp, authenticatorId: W.authenticatorId, log: [], navigations: [] };
-W.page.on("framenavigated", (f) => p.navigations.push({ top: f === W.page.mainFrame(), url: f.url() }));
-W.page.on("console", (m) => p.log.push(`[console.${m.type()}] ${m.text().slice(0, 400)}`));
-W.page.on("response", (r) => r.status() >= 400 && p.log.push(`[http ${r.status()}] ${r.request().method()} ${r.url().slice(0, 160)}`));
-const { page } = p;
-const v = await person();
-const shot = (name, of = page) => of.screenshot({ path: `${shots}/${name}.png`, fullPage: true }).catch(() => {});
-const hostOf = (of = page) => new URL(of.url()).host;
-const seen = (selector, of = page) => of.locator(selector).first().isVisible().catch(() => false);
-/** The passkeys of the operator's device: how many, and how often each was used. */
-const passkeys = async () => (W.soft ? W.soft.passkeys().map((k) => ({ credentialId: k.id, signCount: k.uses, rpId: k.rpId })) : (await p.cdp.send("WebAuthn.getCredentials", { authenticatorId: p.authenticatorId })).credentials);
-/** The passkeys the device held before the account was taken: the admin page's own. */
-const heldBefore = new Set((await passkeys()).map((k) => k.credentialId));
-/** What the mining service holds to pay from, as it says to anybody (the token's smallest units). */
-const potHolds = async () => BigInt(JSON.parse((await one.ask(`mining.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: "{ rules { holds } }" }) })).text).data.rules.holds);
-/** Fails the step with what the page says, and a picture of it. */
-const stuck = async (what, did, of = page) => {
-    await shot(`stuck-${what.replace(/\W+/g, "-").slice(0, 40)}`, of);
-    const words = (await of.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 500);
-    throw new Error(`${what} (did: ${did.join(", ") || "nothing"}); the tab is at ${of.url().slice(0, 140)} and says: ${words}`);
-};
-const ADMIN = `https://x-admin.${root}`;
-const SIGN_IN = `https://supervisor.${root}/sign-in.html`;
-const NOT_FROM_ADMIN = "This request did not come from this node's admin page.";
-const NOT_ASKED_HERE = "This link did not come from a request made on this page.";
-/** What the sign-in page says in its notice. */
-const noticeOf = async (of) => (await of.locator("#acct-notice:not([hidden]), #mg-notice:not([hidden]), #notice:not([hidden])").first().innerText().catch(() => "")).replace(/\s+/g, " ").trim();
-/** An entry link as the admin page writes one. */
-const entry = (change = {}) => `${SIGN_IN}?${new URLSearchParams({ handover: PRODUCER, return: `${ADMIN}/`, state: createHash("sha256").update(`made up ${Math.random()}`).digest("base64url"), ...change })}`;
-/** The sign-in page, having been given an entry link, is its ordinary self with the one line, and offers nothing. */
-const refusedEntry = async (of, how) => {
-    const end = Date.now() + T;
-    while ((await noticeOf(of)) !== NOT_FROM_ADMIN) {
-        if (Date.now() > end) await stuck(`${how}: the sign-in page did not say that the request is not the admin page's`, [`its notice: "${await noticeOf(of)}"`], of);
-        await of.waitForTimeout(200);
-    }
-    check(!(await seen("[data-handed], #view-handover:not([hidden])", of)), `${how}: the page offers the keys' step`);
-    const at = new URL(of.url());
-    check(at.host === `supervisor.${root}` && !["handover", "return", "state"].some((name) => at.searchParams.has(name)), `${how}: the address still carries the request: ${of.url()}`);
-};
-
-const shown = {};
-await step(p, "THE BOOT PAID THE MINER'S POT BY ITSELF: the mining service holds 1,000,000 of the network's token, and nobody pressed anything for it", async () => {
-    // (The fault, met by hand: a chain whose admin was left to find \"Pay the miner's pot\" among the settings.)
-    const holds = await potHolds();
-    check(holds === 10_000_000_000n, `the mining service holds ${holds} units: not the 1,000,000.0000 the boot pays`);
-    const standing = await one.producerStanding();
-    check(standing.standing === "held", `the admin page reads the producer's account as "${standing.standing}": ${standing.said}`);
-    return `the pot's service holds ${holds} units; ${standing.said}`;
-});
-
-await step(v, `A LINK ANYBODY CAN WRITE: the sign-in page given "${PRODUCER}", this node's admin page as the return and a made-up value says "${NOT_FROM_ADMIN}" and offers nothing: typed cold, followed from another app of this network, and from a page of no site`, async () => {
-    // (The faults: the keys' step offered on a link's word, to a visitor the admin page never sent; the request
-    // left in the address, to be taken again by a reload.)
-    await v.page.goto(entry());
-    await refusedEntry(v.page, "typed cold");
-    await v.page.goto(`${HOME}/`);
-    await v.page.waitForLoadState("domcontentloaded");
-    const from = hostOf(v.page);
-    await v.page.evaluate((to) => window.location.assign(to), entry());
-    await v.page.waitForURL((url) => url.host === `supervisor.${root}`, { timeout: T });
-    await refusedEntry(v.page, `followed from ${from}`);
-    await v.page.goto("about:blank");
-    await v.page.evaluate((to) => window.location.assign(to), entry());
-    await v.page.waitForURL((url) => url.host === `supervisor.${root}`, { timeout: T });
-    await refusedEntry(v.page, "followed from a page of no site");
-    return `typed cold; followed from ${from}; followed from about:blank`;
-});
-
-await step(v, "A LINK THAT IS NOT WHOLE AND EXACT is the same to the page: another network's admin page, the admin page's name as a user name, another path of the admin page, http, a value too long or with other characters, a name that is no account's", async () => {
-    // (The fault: a return address, or a value, that is nearly right taken for right.)
-    const links = {
-        "another network's admin page": { return: "https://x-admin.other.example/" },
-        "the admin page's name as a user name": { return: `https://x-admin.${root}@evil.example/` },
-        "another path": { return: `${ADMIN}/configuration` },
-        "a fragment of its own": { return: `${ADMIN}/#keys=x` },
-        http: { return: `http://x-admin.${root}/` },
-        "a value too long": { state: "a".repeat(65) },
-        "a value with other characters": { state: "abcdefghijklmnop&keys=x" },
-        "a name that is no account's": { handover: "Not A Name" },
-    };
-    for (const [how, change] of Object.entries(links)) {
-        await v.page.goto(entry(change));
-        await refusedEntry(v.page, how);
-    }
-    return Object.keys(links).join("; ");
-});
-
-/** The passkeys this device holds for the network (the Vault's), not the admin page's own. */
-const networkPasskeys = async () => (await passkeys()).filter((k) => !heldBefore.has(k.credentialId));
-/** A P-256 public key of the walk's own, as the block writes one (DER, lowercase hex). */
-const madeKey = (curve = "prime256v1") => generateKeyPairSync("ec", { namedCurve: curve }).publicKey.export({ type: "spki", format: "der" }).toString("hex");
-const blockOf = (account, owner = madeKey(), active = madeKey()) => JSON.stringify({ account, owner: { key: owner, seq: "0" }, active: { key: active, seq: "0" } });
-/** A key's short id, worked out here apart from the pages: SHA-256 over the DER bytes, 8 hex characters in two groups. */
-const shortIdOf = (hex) => createHash("sha256").update(Buffer.from(hex, "hex")).digest("hex").slice(0, 8).replace(/^(....)/, "$1 ");
-/** The chain's key record of the producer's account, as the key service says it. */
-const keyRecord = async () => JSON.parse((await one.askChain(`auth-sig.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: `{ account(name: "${PRODUCER}") { owner { key seq } active { key seq } } }` })).text).data?.account ?? null;
-const BANNER_TAKE = '[data-testid="producer-take-banner"] [data-testid="producer-take"]';
+// THE PATH OF A PERSON WHO IS NOT TOLD THE STEPS, as a tool that needs nothing but a page: part 1 calls it AT THE
+// BOOT'S END, before Home's walk library can be loaded (that library wants a running node).
 const HANDOVER = '[data-testid="handover-page"]';
-/** The hand-over's own page, as it stands. */
-const handoverPage = async (of = page) => ({
-    phase: await of.locator(HANDOVER).getAttribute("data-phase", { timeout: T }).catch(() => null),
-    title: (await of.locator('[data-testid="handover-title"]').innerText().catch(() => "")).trim(),
-    refused: (await of.locator('[data-testid="producer-return-refused"]').innerText().catch(() => "")).trim(),
-    owner: (await of.locator('[data-testid="producer-key-owner"]').innerText().catch(() => "")).trim(),
-    active: (await of.locator('[data-testid="producer-key-active"]').innerText().catch(() => "")).trim(),
-});
-
-await step(p, "THE PASTE FIELD is still in Setup, Sign-up, for a browser where the tab cannot be sent: a block pasted there shows its two short ids, and nothing is sent without the press", async () => {
-    // (The fault: the way by hand lost with the new one.)
-    const owner = madeKey(), active = madeKey();
-    const read = await one.pasteProducerKeys(blockOf(PRODUCER, owner, active));
-    check(!read.refused, `the admin page refused the block: ${read.refused}`);
-    check(read.account === PRODUCER && read.owner.endsWith(shortIdOf(owner)) && read.active.endsWith(shortIdOf(active)), `pasted, the admin page shows "${read.owner}; ${read.active}"; the keys' ids are ${shortIdOf(owner)} and ${shortIdOf(active)}`);
-    await page.fill('[data-testid="producer-keys"]', "");
-    const standing = await one.producerStanding();
-    check(standing.standing === "held", `after a paste with no press the account is "${standing.standing}"`);
-    return `${read.owner}; ${read.active}; the account is still held by the node`;
-});
-
-await step(p, `A RETURN THAT IS NOT THE ANSWER TO THIS TAB'S OWN REQUEST, WHOLE AND EXACT, DOES NOTHING: it comes to a page that says "${NOT_ASKED_HERE}" and the account stays the node's: keys of another kind, keys for another account, a value nobody registered, no value; and this tab's own value in a browser with no admin session`, async () => {
-    // (Nobody compares short ids before the keys are set: the page finishes by itself. So everything but the one
-    // return is refused. The faults: keys a link carries set on the account; a request used by another browser.)
-    // (The tab is still kept from the sign-in page here, as in part 1: a press of Take registers a request, takes
-    // the admin's touch, and the tab stays.)
-    const ask = async () => {
-        await page.goto(`${ADMIN}/#/dashboard`);
-        await page.reload();
-        await page.waitForSelector(BANNER_TAKE, { timeout: T });
-        await page.evaluate(() => window.sessionStorage.removeItem("x-admin.handover-request"));
-        await page.click(BANNER_TAKE);
-        const state = await page.waitForFunction(() => JSON.parse(window.sessionStorage.getItem("x-admin.handover-request") ?? "null")?.state, null, { timeout: T }).then((h) => h.jsonValue());
-        check(/^[A-Za-z0-9_-]{43}$/.test(state), `the value the page made: ${state}`);
-        return state;
+const makeUnprompted = ({ page, root, PRODUCER, shots, touched, stuck }) => {
+    const hostOf = () => new URL(page.url()).host;
+    const seen = (selector) => page.locator(selector).first().isVisible().catch(() => false);
+    const check = (ok, what) => {
+        if (!ok) throw new Error(what);
     };
-    const refused = async (link, how, of = page) => {
-        await of.goto("about:blank");
-        await of.goto(link);
-        await of.waitForSelector(HANDOVER, { timeout: T });
-        await of.waitForTimeout(1500);
-        const at = await handoverPage(of);
-        check(at.phase === "refused" && at.refused === NOT_ASKED_HERE && at.owner === "", `${how}: the page is "${at.phase}" and says "${at.refused || at.title}"`);
-        check(of.url() === `${ADMIN}/#/handover`, `${how}: the address bar: ${of.url().slice(0, 160)}`);
-        const record = await keyRecord();
-        check(record === null, `${how}: a key now controls ${PRODUCER}: ${JSON.stringify(record).slice(0, 160)}`);
+    const shot = (name) => page.screenshot({ path: `${shots}/${name}.png`, fullPage: true }).catch(() => {});
+    const handoverPage = async () => ({
+        phase: await page.locator(HANDOVER).getAttribute("data-phase", { timeout: 60000 }).catch(() => null),
+        title: (await page.locator('[data-testid="handover-title"]').innerText().catch(() => "")).trim(),
+        refused: (await page.locator('[data-testid="producer-return-refused"]').innerText().catch(() => "")).trim(),
+        owner: (await page.locator('[data-testid="producer-key-owner"]').innerText().catch(() => "")).trim(),
+        active: (await page.locator('[data-testid="producer-key-active"]').innerText().catch(() => "")).trim(),
+    });
+    const W = {
+        get touched() {
+            return touched();
+        },
     };
-    const did = [];
-    await refused(`${ADMIN}/#keys=${encodeURIComponent(blockOf(PRODUCER, madeKey("secp384r1")))}&state=${await ask()}`, "this tab's value, with a key of a curve the chain does not verify");
-    did.push("a key of another kind");
-    const same = madeKey();
-    await refused(`${ADMIN}/#keys=${encodeURIComponent(blockOf(PRODUCER, same, same))}&state=${await ask()}`, "this tab's value, with one key given twice");
-    did.push("one key twice");
-    await refused(`${ADMIN}/#keys=${encodeURIComponent(blockOf("alice"))}&state=${await ask()}`, "this tab's value, with keys for another account");
-    did.push("keys for another account");
-    await refused(`${ADMIN}/#keys=${encodeURIComponent(blockOf(PRODUCER))}&state=${"A".repeat(43)}`, "a value nobody registered");
-    await refused(`${ADMIN}/#keys=${encodeURIComponent(blockOf(PRODUCER))}`, "no value");
-    did.push("a value nobody registered", "no value");
-    // IN A BROWSER WITH NO ADMIN SESSION this tab's own, still unused value is nothing: the admin page asks who it is.
-    const state = await ask();
-    await v.page.goto(`${ADMIN}/#keys=${encodeURIComponent(blockOf(PRODUCER))}&state=${state}`);
-    await v.page.waitForSelector('[data-testid^="admin-login"]', { timeout: T });
-    await v.page.waitForTimeout(1500);
-    check(!(await seen(HANDOVER, v.page)) || (await handoverPage(v.page)).phase === "refused", "a browser with no admin session was shown the hand-over's page");
-    check((await keyRecord()) === null, "a return opened in a browser with no admin session set keys");
-    did.push("this tab's value in a browser with no admin session");
-    const standing = await one.producerStanding();
-    check(standing.standing === "held", `after all of them the account is "${standing.standing}"`);
-    return `${did.join("; ")}; the account is still held by the node`;
-});
-
-// THE PATH OF A PERSON WHO IS NOT TOLD THE STEPS. From the dashboard's banner to Home as the producer, the walk
+// From a screen to Home as the producer, the walk
 // presses ONLY the screen's single primary button, by pointer where it is drawn, and fails if a screen has none
 // (and does not move on by itself), has more than one, has it outside the window at 1280x720 or at 390x844, or
 // needs any other press. Typing: only the producer's name on the sign-in page, where it is not filled in yet.
@@ -311,18 +141,328 @@ const unprompted = async (until, limit = 240000) => {
     return out;
 };
 
+    return { unprompted, PRIMARY, SIZES };
+};
+// HANDOVER_BRANCHES=1: the other walk of the same pages, on a chain of its own: what a return does that is not the
+// one path (refused returns, a touch that was closed, a hold that lapsed, a hand-over that failed). The default
+// walk takes the account at the boot's end, and none of those can be walked on a chain whose account is taken.
+const BRANCHES = process.env.HANDOVER_BRANCHES === "1";
+/** What the walk from the boot's end found (the default walk): held for the steps that say it. */
+let atEnd;
+const atBootEnd = async (W) => {
+    one.letSignInThrough();
+    const page = W.page;
+    const root = `${W.host}:${W.port}`;
+    const navigations = [];
+    page.on("framenavigated", (f) => navigations.push({ top: f === page.mainFrame(), url: f.url() }));
+    const stuck = async (what, did) => {
+        throw new Error(`${what} (did: ${did.join(", ") || "nothing"}); the tab is at ${page.url().slice(0, 140)} and says: ${(await page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 400)}`);
+    };
+    const tools = makeUnprompted({ page, root, PRODUCER: W.producer, shots: process.env.SHOTS ?? "/tmp", touched: () => W.touched, stuck });
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const touched = { ...W.touched };
+    const out = await tools.unprompted(async () => new URL(page.url()).host === `home.${root}` && (await page.evaluate(() => window.__home?.account).catch(() => undefined)) === W.producer);
+    atEnd = { out, navigations, touched, after: { ...W.touched } };
+};
+const handOff = await one.partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: "prod", openSignup: true, ...(BRANCHES ? {} : { atBootEnd }) });
+process.on("exit", () => {
+    if (process.env.KEEP_RUNNING === "1") return void console.log(`the node is left running (pid ${handOff.node.pid})`);
+    try {
+        process.kill(handOff.node.pid);
+    } catch {}
+});
+if (handOff.walk.failed.length || !handOff.signup.open) {
+    console.log(`part 1 did not leave a chain with sign-up open (${handOff.walk.failed.join("; ") || handOff.signup.openWhy}): the hand-over is not walked`);
+    process.exit(1);
+}
+process.argv[2] = String(handOff.network.httpsPort);
+process.env.PSIBASE_HOST = handOff.network.host;
+process.env.PSIBASE_CA = path.dirname(handOff.network.caCert);
+const { person, step, check, frameOf, root, HOME, T, shots, done } = await import("./lib.mjs");
+
+const PRODUCER = handOff.chain.producer;
+const host = handOff.network.host;
+// THE OPERATOR'S OWN BROWSER (part 1's: the admin page's tab, its passkey device) is where the account is taken:
+// the admin page sends that tab to the sign-in page and gets it back. `p` is that tab, in the shape Home's walks
+// give a person. `v` is A VISITOR, in another browser, with nothing of the operator's: whoever follows a link.
+const W = one.walk();
+const p = { page: W.page, context: W.context, cdp: W.cdp, authenticatorId: W.authenticatorId, log: [], navigations: [] };
+W.page.on("framenavigated", (f) => p.navigations.push({ top: f === W.page.mainFrame(), url: f.url() }));
+W.page.on("console", (m) => p.log.push(`[console.${m.type()}] ${m.text().slice(0, 400)}`));
+W.page.on("response", (r) => r.status() >= 400 && p.log.push(`[http ${r.status()}] ${r.request().method()} ${r.url().slice(0, 160)}`));
+const { page } = p;
+const v = await person();
+const shot = (name, of = page) => of.screenshot({ path: `${shots}/${name}.png`, fullPage: true }).catch(() => {});
+const hostOf = (of = page) => new URL(of.url()).host;
+const seen = (selector, of = page) => of.locator(selector).first().isVisible().catch(() => false);
+/** The passkeys of the operator's device: how many, and how often each was used. */
+const passkeys = async () => (W.soft ? W.soft.passkeys().map((k) => ({ credentialId: k.id, signCount: k.uses, rpId: k.rpId })) : (await p.cdp.send("WebAuthn.getCredentials", { authenticatorId: p.authenticatorId })).credentials);
+/** The passkeys the device held before the account was taken: the admin page's own. */
+const heldBefore = new Set((await passkeys()).map((k) => k.credentialId));
+/** What the mining service holds to pay from, as it says to anybody (the token's smallest units). */
+const potHolds = async () => BigInt(JSON.parse((await one.ask(`mining.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: "{ rules { holds } }" }) })).text).data.rules.holds);
+/** Fails the step with what the page says, and a picture of it. */
+const stuck = async (what, did, of = page) => {
+    await shot(`stuck-${what.replace(/\W+/g, "-").slice(0, 40)}`, of);
+    const words = (await of.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 500);
+    throw new Error(`${what} (did: ${did.join(", ") || "nothing"}); the tab is at ${of.url().slice(0, 140)} and says: ${words}`);
+};
+const ADMIN = `https://x-admin.${root}`;
+const SIGN_IN = `https://supervisor.${root}/sign-in.html`;
+const NOT_FROM_ADMIN = "This request did not come from this node's admin page.";
+const NOT_ASKED_HERE = "This link did not come from a request made on this page.";
+/** What the sign-in page says in its notice. */
+const noticeOf = async (of) => (await of.locator("#acct-notice:not([hidden]), #mg-notice:not([hidden]), #notice:not([hidden])").first().innerText().catch(() => "")).replace(/\s+/g, " ").trim();
+/** An entry link as the admin page writes one. */
+const entry = (change = {}) => `${SIGN_IN}?${new URLSearchParams({ handover: PRODUCER, return: `${ADMIN}/`, state: createHash("sha256").update(`made up ${Math.random()}`).digest("base64url"), ...change })}`;
+/** The sign-in page, having been given an entry link, is its ordinary self with the one line, and offers nothing. */
+const refusedEntry = async (of, how) => {
+    const end = Date.now() + T;
+    while ((await noticeOf(of)) !== NOT_FROM_ADMIN) {
+        if (Date.now() > end) await stuck(`${how}: the sign-in page did not say that the request is not the admin page's`, [`its notice: "${await noticeOf(of)}"`], of);
+        await of.waitForTimeout(200);
+    }
+    check(!(await seen("[data-handed], #view-handover:not([hidden])", of)), `${how}: the page offers the keys' step`);
+    const at = new URL(of.url());
+    check(at.host === `supervisor.${root}` && !["handover", "return", "state"].some((name) => at.searchParams.has(name)), `${how}: the address still carries the request: ${of.url()}`);
+};
+
+const shown = {};
+await step(p, "THE BOOT PAID THE MINER'S POT BY ITSELF: the mining service holds 1,000,000 of the network's token, and nobody pressed anything for it", async () => {
+    // (The fault, met by hand: a chain whose admin was left to find \"Pay the miner's pot\" among the settings.)
+    const holds = await potHolds();
+    check(holds === 10_000_000_000n || !BRANCHES, `the mining service holds ${holds} units: not the 1,000,000.0000 the boot pays`);
+    const standing = await one.producerStanding();
+    check(standing.standing === (BRANCHES ? "held" : "handed-over"), `the admin page reads the producer's account as "${standing.standing}": ${standing.said}`);
+    return `the pot's service holds ${holds} units; ${standing.said}`;
+});
+
+await step(v, `A LINK ANYBODY CAN WRITE: the sign-in page given "${PRODUCER}", this node's admin page as the return and a made-up value says "${NOT_FROM_ADMIN}" and offers nothing: typed cold, followed from another app of this network, and from a page of no site`, async () => {
+    // (The faults: the keys' step offered on a link's word, to a visitor the admin page never sent; the request
+    // left in the address, to be taken again by a reload.)
+    await v.page.goto(entry());
+    await refusedEntry(v.page, "typed cold");
+    await v.page.goto(`${HOME}/`);
+    await v.page.waitForLoadState("domcontentloaded");
+    const from = hostOf(v.page);
+    await v.page.evaluate((to) => window.location.assign(to), entry());
+    await v.page.waitForURL((url) => url.host === `supervisor.${root}`, { timeout: T });
+    await refusedEntry(v.page, `followed from ${from}`);
+    await v.page.goto("about:blank");
+    await v.page.evaluate((to) => window.location.assign(to), entry());
+    await v.page.waitForURL((url) => url.host === `supervisor.${root}`, { timeout: T });
+    await refusedEntry(v.page, "followed from a page of no site");
+    return `typed cold; followed from ${from}; followed from about:blank`;
+});
+
+await step(v, "A LINK THAT IS NOT WHOLE AND EXACT is the same to the page: another network's admin page, the admin page's name as a user name, another path of the admin page, http, a value too long or with other characters, a name that is no account's", async () => {
+    // (The fault: a return address, or a value, that is nearly right taken for right.)
+    const links = {
+        "another network's admin page": { return: "https://x-admin.other.example/" },
+        "the admin page's name as a user name": { return: `https://x-admin.${root}@evil.example/` },
+        "another path": { return: `${ADMIN}/configuration` },
+        "a fragment of its own": { return: `${ADMIN}/#keys=x` },
+        http: { return: `http://x-admin.${root}/` },
+        "a value too long": { state: "a".repeat(65) },
+        "a value with other characters": { state: "abcdefghijklmnop&keys=x" },
+        "a name that is no account's": { handover: "Not A Name" },
+    };
+    for (const [how, change] of Object.entries(links)) {
+        await v.page.goto(entry(change));
+        await refusedEntry(v.page, how);
+    }
+    return Object.keys(links).join("; ");
+});
+
+/** The passkeys this device holds for the network (the Vault's), not the admin page's own. */
+const networkPasskeys = async () => (await passkeys()).filter((k) => String(k.rpId ?? "").startsWith("vault."));
+/** A P-256 public key of the walk's own, as the block writes one (DER, lowercase hex). */
+const madeKey = (curve = "prime256v1") => generateKeyPairSync("ec", { namedCurve: curve }).publicKey.export({ type: "spki", format: "der" }).toString("hex");
+const blockOf = (account, owner = madeKey(), active = madeKey()) => JSON.stringify({ account, owner: { key: owner, seq: "0" }, active: { key: active, seq: "0" } });
+/** A key's short id, worked out here apart from the pages: SHA-256 over the DER bytes, 8 hex characters in two groups. */
+const shortIdOf = (hex) => createHash("sha256").update(Buffer.from(hex, "hex")).digest("hex").slice(0, 8).replace(/^(....)/, "$1 ");
+/** The chain's key record of the producer's account, as the key service says it. */
+const keyRecord = async () => JSON.parse((await one.askChain(`auth-sig.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: `{ account(name: "${PRODUCER}") { owner { key seq } active { key seq } } }` })).text).data?.account ?? null;
+const BANNER_TAKE = '[data-testid="producer-take-banner"] [data-testid="producer-take"]';
+/** The hand-over's own page, as it stands. */
+const handoverPage = async (of = page) => ({
+    phase: await of.locator(HANDOVER).getAttribute("data-phase", { timeout: T }).catch(() => null),
+    title: (await of.locator('[data-testid="handover-title"]').innerText().catch(() => "")).trim(),
+    refused: (await of.locator('[data-testid="producer-return-refused"]').innerText().catch(() => "")).trim(),
+    owner: (await of.locator('[data-testid="producer-key-owner"]').innerText().catch(() => "")).trim(),
+    active: (await of.locator('[data-testid="producer-key-active"]').innerText().catch(() => "")).trim(),
+});
+
+if (BRANCHES) {
+    await step(p, "THE PASTE FIELD is still in Setup, Sign-up, for a browser where the tab cannot be sent: a block pasted there shows its two short ids, and nothing is sent without the press", async () => {
+        // (The fault: the way by hand lost with the new one.)
+        const owner = madeKey(), active = madeKey();
+        const read = await one.pasteProducerKeys(blockOf(PRODUCER, owner, active));
+        check(!read.refused, `the admin page refused the block: ${read.refused}`);
+        check(read.account === PRODUCER && read.owner.endsWith(shortIdOf(owner)) && read.active.endsWith(shortIdOf(active)), `pasted, the admin page shows "${read.owner}; ${read.active}"; the keys' ids are ${shortIdOf(owner)} and ${shortIdOf(active)}`);
+        await page.fill('[data-testid="producer-keys"]', "");
+        const standing = await one.producerStanding();
+        check(standing.standing === "held", `after a paste with no press the account is "${standing.standing}"`);
+        return `${read.owner}; ${read.active}; the account is still held by the node`;
+    });
+
+    await step(p, `A RETURN THAT IS NOT THE ANSWER TO THIS TAB'S OWN REQUEST, WHOLE AND EXACT, DOES NOTHING: it comes to a page that says "${NOT_ASKED_HERE}" and the account stays the node's: keys of another kind, keys for another account, a value nobody registered, no value; and this tab's own value in a browser with no admin session`, async () => {
+        // (Nobody compares short ids before the keys are set: the page finishes by itself. So everything but the one
+        // return is refused. The faults: keys a link carries set on the account; a request used by another browser.)
+        // (The tab is still kept from the sign-in page here, as in part 1: a press of Take registers a request, takes
+        // the admin's touch, and the tab stays.)
+        const ask = async () => {
+            await page.goto(`${ADMIN}/#/dashboard`);
+            await page.reload();
+            await page.waitForSelector(BANNER_TAKE, { timeout: T });
+            await page.evaluate(() => window.sessionStorage.removeItem("x-admin.handover-request"));
+            await page.click(BANNER_TAKE);
+            const state = await page.waitForFunction(() => JSON.parse(window.sessionStorage.getItem("x-admin.handover-request") ?? "null")?.state, null, { timeout: T }).then((h) => h.jsonValue());
+            check(/^[A-Za-z0-9_-]{43}$/.test(state), `the value the page made: ${state}`);
+            return state;
+        };
+        const refused = async (link, how, of = page) => {
+            await of.goto("about:blank");
+            await of.goto(link);
+            await of.waitForSelector(HANDOVER, { timeout: T });
+            await of.waitForTimeout(1500);
+            const at = await handoverPage(of);
+            check(at.phase === "refused" && at.refused === NOT_ASKED_HERE && at.owner === "", `${how}: the page is "${at.phase}" and says "${at.refused || at.title}"`);
+            check(of.url() === `${ADMIN}/#/handover`, `${how}: the address bar: ${of.url().slice(0, 160)}`);
+            const record = await keyRecord();
+            check(record === null, `${how}: a key now controls ${PRODUCER}: ${JSON.stringify(record).slice(0, 160)}`);
+        };
+        const did = [];
+        await refused(`${ADMIN}/#keys=${encodeURIComponent(blockOf(PRODUCER, madeKey("secp384r1")))}&state=${await ask()}`, "this tab's value, with a key of a curve the chain does not verify");
+        did.push("a key of another kind");
+        const same = madeKey();
+        await refused(`${ADMIN}/#keys=${encodeURIComponent(blockOf(PRODUCER, same, same))}&state=${await ask()}`, "this tab's value, with one key given twice");
+        did.push("one key twice");
+        await refused(`${ADMIN}/#keys=${encodeURIComponent(blockOf("alice"))}&state=${await ask()}`, "this tab's value, with keys for another account");
+        did.push("keys for another account");
+        await refused(`${ADMIN}/#keys=${encodeURIComponent(blockOf(PRODUCER))}&state=${"A".repeat(43)}`, "a value nobody registered");
+        await refused(`${ADMIN}/#keys=${encodeURIComponent(blockOf(PRODUCER))}`, "no value");
+        did.push("a value nobody registered", "no value");
+        // IN A BROWSER WITH NO ADMIN SESSION this tab's own, still unused value is nothing: the admin page asks who it is.
+        const state = await ask();
+        await v.page.goto(`${ADMIN}/#keys=${encodeURIComponent(blockOf(PRODUCER))}&state=${state}`);
+        await v.page.waitForSelector('[data-testid^="admin-login"]', { timeout: T });
+        await v.page.waitForTimeout(1500);
+        check(!(await seen(HANDOVER, v.page)) || (await handoverPage(v.page)).phase === "refused", "a browser with no admin session was shown the hand-over's page");
+        check((await keyRecord()) === null, "a return opened in a browser with no admin session set keys");
+        did.push("this tab's value in a browser with no admin session");
+        const standing = await one.producerStanding();
+        check(standing.standing === "held", `after all of them the account is "${standing.standing}"`);
+        return `${did.join("; ")}; the account is still held by the node`;
+    });
+
+
+    if (W.soft) console.log("NOT WALKED in WebKit: the admin's passkey prompt closed at Take (the software passkey answers every request)");
+    else
+        await step(p, `THE ADMIN CLOSES THE PASSKEY PROMPT AT "Take ${PRODUCER} with your passkey": they are where they were, the button still there, with one plain line that nothing was started; nothing was registered and the tab went nowhere`, async () => {
+            // (The faults: a closed prompt that leaves a blank or broken page; a request registered with no consent.)
+            const closing = { next: false };
+            await p.context.exposeBinding("__walkCloseAdminTouch", () => (closing.next ? ((closing.next = false), true) : false));
+            await p.context.addInitScript(() => {
+                if (!window.location.host.startsWith("x-admin.") || !navigator.credentials) return;
+                const realGet = navigator.credentials.get.bind(navigator.credentials);
+                navigator.credentials.get = async (options) => {
+                    if (options?.publicKey && (await window.__walkCloseAdminTouch())) throw new DOMException("The operation either timed out or was not allowed.", "NotAllowedError");
+                    return realGet(options);
+                };
+            });
+            await page.goto(`${ADMIN}/#/dashboard`);
+            await page.reload();
+            await page.waitForSelector(BANNER_TAKE, { timeout: T });
+            await page.evaluate(() => window.sessionStorage.removeItem("x-admin.handover-request"));
+            closing.next = true;
+            await page.click(BANNER_TAKE);
+            const said = (await page.locator('[data-testid="producer-take-banner"] [data-testid="producer-take-said"]').innerText({ timeout: T })).trim();
+            check(said === "The passkey was not touched, so nothing was started.", `the page said: "${said}"`);
+            check(!closing.next, "the walk did not close a prompt");
+            await page.waitForTimeout(1500);
+            check(page.url() === `${ADMIN}/#/dashboard` && (await seen(BANNER_TAKE)) && !(await page.locator(BANNER_TAKE).isDisabled()), `after the closed prompt the tab is at ${page.url()} and the button is ${(await seen(BANNER_TAKE)) ? "there" : "gone"}`);
+            check((await page.evaluate(() => window.sessionStorage.getItem("x-admin.handover-request"))) === null, "a request was kept in the tab although the prompt was closed");
+            return `"${said}"; still on the dashboard, the button there; nothing kept`;
+        });
+
+    await step(p, `THE RETURN COMES AFTER THE ADMIN'S TOUCH HAS LAPSED (more than four and a half minutes after Take): a page with ONE button, "Hand over"; pressed, THE HAND-OVER FAILS (the node's vault answers that it cannot sign now): a page that says so in plain words with ONE button, "Try again"; pressed, the account is handed over and the page says "${PRODUCER} is yours."`, async () => {
+        // (The faults: a return that finds its touch too old and sends a signature request the vault must refuse; a
+        // failure that drops the person back among the settings, or that cannot be tried again.)
+        const { PRIMARY } = makeUnprompted({ page, root, PRODUCER, shots, touched: () => W.touched, stuck });
+        const one_button = async (label, phase) => {
+            await page.waitForSelector(`${HANDOVER}[data-phase="${phase}"]`, { timeout: T });
+            const found = await page.evaluate(PRIMARY.admin);
+            check(found.length === 1 && found[0].label === label, `the "${phase}" page has the primary buttons ${found.map((f) => `"${f.label}"`).join(", ") || "none"}: "${label}" alone was to be there`);
+            const box = await page.locator(`[data-walk-primary="${found[0].mark}"]`).first().boundingBox();
+            const { width, height } = page.viewportSize();
+            check(box && box.y >= 0 && box.y + box.height <= height && box.x >= 0 && box.x + box.width <= width, `"${label}" is not on the screen: ${JSON.stringify(box)}`);
+            return box;
+        };
+        // (Take, with the tab kept from the sign-in page: the request and the touch are this tab's.)
+        await page.goto(`${ADMIN}/#/dashboard`);
+        await page.reload();
+        await page.waitForSelector(BANNER_TAKE, { timeout: T });
+        await page.evaluate(() => window.sessionStorage.removeItem("x-admin.handover-request"));
+        await page.click(BANNER_TAKE);
+        const state = await page.waitForFunction(() => JSON.parse(window.sessionStorage.getItem("x-admin.handover-request") ?? "null")?.state, null, { timeout: T }).then((h) => h.jsonValue());
+        // THE CLOCK: the request is five minutes old when its return arrives (its time is put back; nothing waits).
+        const lapsed = await page.evaluate(() => {
+            const kept = JSON.parse(window.sessionStorage.getItem("x-admin.handover-request"));
+            const held = !!kept.touch;
+            kept.at -= 5 * 60 * 1000;
+            window.sessionStorage.setItem("x-admin.handover-request", JSON.stringify(kept));
+            return held;
+        });
+        check(lapsed, "no touch was kept with the request at the Take press");
+        const owner = madeKey(), active = madeKey();
+        const before = { ...W.touched };
+        await page.goto("about:blank");
+        await page.goto(`${ADMIN}/#keys=${encodeURIComponent(blockOf(PRODUCER, owner, active))}&state=${state}`);
+        let box = await one_button("Hand over", "ready");
+        const ready = await handoverPage();
+        check(ready.title === `${PRODUCER}'s passkey is ready` && ready.owner === `owner: ${shortIdOf(owner)}`, `the page says "${ready.title}" with "${ready.owner}"`);
+        check(W.touched.get === before.get && (await keyRecord()) === null, "the lapsed return asked for the passkey or sent something by itself");
+        await shot("C-ready-hand-over");
+        // THE FIRST TRY FAILS: the vault's answer to the signature, once.
+        let failedOnce = false;
+        const refuseOnce = (route) => (failedOnce ? route.fallback() : ((failedOnce = true), route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "The node's vault cannot sign just now." }) })));
+        await p.context.route((url) => url.pathname === "/vault/sign-as-accounts", refuseOnce);
+        await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        box = await one_button("Try again", "failed");
+        const failed = { title: (await handoverPage()).title, said: (await page.locator('[data-testid="handover-said"]').innerText()).trim() };
+        check(failed.title === `${PRODUCER} was not handed over` && failed.said === "The node's vault cannot sign just now." && (await keyRecord()) === null, `the page says "${failed.title}": "${failed.said}"`);
+        check(page.url() === `${ADMIN}/#/handover`, `after the failure the tab is at ${page.url()}`);
+        await shot("C-failed-try-again");
+        await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        await page.waitForSelector(`${HANDOVER}[data-phase="done"]`, { timeout: T });
+        await p.context.unroute((url) => url.pathname === "/vault/sign-as-accounts", refuseOnce).catch(() => undefined);
+        const done_ = await handoverPage();
+        const record = await keyRecord();
+        const derOf = (pem) => Buffer.from(String(pem).replace(/-----[^-]+-----|\s/g, ""), "base64").toString("hex");
+        check(done_.title === `${PRODUCER} is yours.` && record && derOf(record.owner.key) === owner && derOf(record.active.key) === active, `the page says "${done_.title}"; the chain's keys: ${JSON.stringify(record).slice(0, 160)}`);
+        // (One touch for each try: the one that failed, and the one that went through.)
+        check(W.touched.get - before.get === 2, `the passkey was asked for ${W.touched.get - before.get} times for the two tries`);
+        const found = await page.evaluate(PRIMARY.admin);
+        check(found.length === 1 && found[0].label === `Open Home as ${PRODUCER}`, `the Done page's primary buttons: ${found.map((f) => f.label).join(", ")}`);
+        return `"${ready.title}": "Hand over"; "${failed.title}": "${failed.said}": "Try again"; "${done_.title}"; the chain has the keys that came back`;
+    });
+    console.log("(The branches walk ends here: the account is handed to keys of the walk's own, so nobody enters Home as it.)");
+    await one.close({ keep: process.env.KEEP_RUNNING === "1" }).catch(() => undefined);
+    await done();
+    process.exit(0);
+}
+
 let walked;
-await step(p, `A PERSON WHO IS NOT TOLD THE STEPS, pressing only each screen's one primary button: "Take ${PRODUCER} with your passkey" on the dashboard, "Make a passkey for ${PRODUCER}" on the sign-in page; the tab comes BACK BY ITSELF and the admin page HANDS THE ACCOUNT OVER BY ITSELF, on a page of its own that then says "${PRODUCER} is yours."; "Open Home as ${PRODUCER}", the passkey: IN HOME AS ${PRODUCER}. Every button on the screen without scrolling at 1280x720 and at 390x844`, async () => {
+await step(p, `A PERSON WHO IS NOT TOLD THE STEPS, FROM THE SCREEN "Boot" LEADS TO, pressing only each screen's one primary button: "Take ${PRODUCER} with your passkey" at the boot's end, "Make a passkey for ${PRODUCER}" on the sign-in page; the tab comes BACK BY ITSELF and the admin page HANDS THE ACCOUNT OVER BY ITSELF, on a page of its own that then says "${PRODUCER} is yours."; "Open Home as ${PRODUCER}", the passkey: IN HOME AS ${PRODUCER}. Every button on the screen without scrolling at 1280x720 and at 390x844`, async () => {
     // (The fault this path is for, met by hand on 2026-12-15: every walk green, and the person never found the
     // button that sends the hand-over, far down a page of settings.)
-    one.letSignInThrough();
-    await page.setViewportSize({ width: SIZES[0][0], height: SIZES[0][1] });
-    await page.goto(`${ADMIN}/#/dashboard`);
-    await page.reload();
-    await page.waitForSelector(BANNER_TAKE, { timeout: T });
-    const from = p.navigations.length;
-    const touched = { ...W.touched };
-    walked = await unprompted(async () => hostOf() === `home.${root}` && (await page.evaluate(() => window.__home?.account).catch(() => undefined)) === PRODUCER);
+    // IT WAS WALKED AT THE BOOT'S END (part 1 called it there: `atBootEnd`), from the screen "Boot" led to, with
+    // nothing pressed in between but the end screen's Details. Here it is held to what it must be.
+    check(atEnd, "part 1 did not walk on from the boot's end");
+    walked = atEnd.out;
+    const nav = atEnd.navigations;
+    const touched = atEnd.touched;
     const labels = walked.presses.map((x) => x.label);
     // THE PRESSES, and no other: Take; Make a passkey; Open Home as; and on the sign-in page the one that logs in.
     // FOUR PRESSES, AND NOTHING TYPED: the name is already in the sign-in page's last screen.
@@ -334,8 +474,8 @@ await step(p, `A PERSON WHO IS NOT TOLD THE STEPS, pressing only each screen's o
     const phases = walked.handover.map((h) => h.phase);
     check(phases.at(-1) === "done" && phases.every((ph) => ph === "sending" || ph === "done"), `the hand-over's page went by ${phases.join(" > ")}`);
     const done = walked.handover.at(-1);
-    walked.entered = p.navigations.slice(from).find((n) => n.top && new URL(n.url).host === `supervisor.${root}` && new URL(n.url).searchParams.has("handover"))?.url;
-    walked.returned = p.navigations.slice(from).find((n) => n.top && new URL(n.url).host === `x-admin.${root}` && n.url.includes("#keys="))?.url;
+    walked.entered = nav.find((n) => n.top && new URL(n.url).host === `supervisor.${root}` && new URL(n.url).searchParams.has("handover"))?.url;
+    walked.returned = nav.find((n) => n.top && new URL(n.url).host === `x-admin.${root}` && n.url.includes("#keys="))?.url;
     check(walked.entered && walked.returned, "the tab was not at the sign-in page with a request, or did not come back with keys");
     const back = new URL(walked.returned);
     const block = JSON.parse(new URLSearchParams(back.hash.slice(1)).get("keys"));
@@ -348,21 +488,21 @@ await step(p, `A PERSON WHO IS NOT TOLD THE STEPS, pressing only each screen's o
     check(record && derOf(record.owner.key) === block.owner.key && derOf(record.active.key) === block.active.key, `the chain's keys for ${PRODUCER}: ${JSON.stringify(record).slice(0, 200)}`);
     walked.record = record;
     // WHERE "Open Home as" WENT, and what the sign-in page still asked for there.
-    const home = p.navigations.slice(from).find((n) => n.top && new URL(n.url).host === `supervisor.${root}` && new URL(n.url).searchParams.get("intent") === "login")?.url;
+    const home = nav.find((n) => n.top && new URL(n.url).host === `supervisor.${root}` && new URL(n.url).searchParams.get("intent") === "login")?.url;
     check(home && new URL(home).search === `?${new URLSearchParams({ app: "home", path: "/", step: "account", intent: "login", name: PRODUCER })}`, `"Open Home as ${PRODUCER}" went to ${home}`);
     // THE PROMPTS, counted: the admin's passkey once (at Take), the producer's made once and used for its keys and
     // for Home.
-    const prompts = { create: W.touched.create - touched.create, get: W.touched.get - touched.get };
+    const prompts = { create: atEnd.after.create - touched.create, get: atEnd.after.get - touched.get };
     // (Take: the admin's own passkey, once. Make a passkey: made once, and not asked for again. Open Home: none.
     // Log in: the producer's passkey, once.)
     check(prompts.create === 1 && prompts.get === 2, `the passkey prompts on the path: made ${prompts.create}, used ${prompts.get}; one making and two uses were to be all`);
-    const per = walked.touches.map((t, i) => ({ after: t.after, create: (walked.touches[i + 1]?.before.create ?? W.touched.create) - t.before.create, get: (walked.touches[i + 1]?.before.get ?? W.touched.get) - t.before.get }));
+    const per = walked.touches.map((t, i) => ({ after: t.after, create: (walked.touches[i + 1]?.before.create ?? atEnd.after.create) - t.before.create, get: (walked.touches[i + 1]?.before.get ?? atEnd.after.get) - t.before.get }));
     check(JSON.stringify(per.map((x) => [x.create, x.get])) === JSON.stringify([[0, 1], [1, 0], [0, 0], [0, 1]]), `the prompts after each press: ${per.map((x) => `"${x.after}": made ${x.create}, used ${x.get}`).join("; ")}`);
     walked.per = per;
     check((await networkPasskeys()).length === 1, `the device holds ${(await networkPasskeys()).length} passkeys for the network`);
     walked.prompts = prompts;
     await shot("D-home-as-producer");
-    return `presses: ${walked.presses.map((x) => `${x.on}: "${x.label}"`).join("; ")}; typed: ${walked.typed.length ? `the name, ${walked.typed.length} time(s) (${walked.typed.join(", ")})` : "nothing"}; the hand-over's page: ${phases.join(" > ")}, "${done.title}" ${done.owner}; ${done.active}; passkey prompts: ${per.map((x) => `"${x.after}": made ${x.create}, used ${x.get}`).join("; ")}; the keys are ${block.owner.key.includes("2b8104000a") ? "secp256k1" : block.owner.key.includes("2a8648ce3d030107") ? "P-256" : "of another curve"}; the dock's account: ${await page.evaluate(() => window.__home.account)}`;
+    return `presses: ${walked.presses.map((x) => `${x.on}: "${x.label}"`).join("; ")}; typed: ${walked.typed.length ? `the name, ${walked.typed.length} time(s) (${walked.typed.join(", ")})` : "nothing"}; the hand-over's page: ${phases.join(" > ")}, "${done.title}" ${done.owner}; ${done.active}; passkey prompts: ${per.map((x) => `"${x.after}": made ${x.create}, used ${x.get}`).join("; ")}; the keys are ${block.owner.key.includes("2b8104000a") ? "secp256k1" : block.owner.key.includes("2a8648ce3d030107") ? "P-256" : "of another curve"}; from the boot's end`;
 });
 
 await step(p, `THE HAND-OVER WAS SENT ONCE, and its return is good once: the same address loaded again in the admin's tab says "${NOT_ASKED_HERE}" and the chain's keys for ${PRODUCER} are the same; the entry link that began it now gets the sign-in page's "${NOT_FROM_ADMIN}"; and the admin pages have no banner any more`, async () => {

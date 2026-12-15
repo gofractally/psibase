@@ -1033,24 +1033,35 @@ export const partOne = async (options = {}) => {
         if (process.env.SHOTS) await W.page.screenshot({ path: `${process.env.SHOTS}/create-end-screen.png`, fullPage: true }).catch(() => undefined);
         await narrow("7-end-screen");
         if (narrowSaid.length) console.log(`     ON A 390px WINDOW: ${narrowSaid.join("; ")}`);
-        await W.page.reload();
-        await W.page.waitForSelector('[data-testid="boot-installed"]', { timeout: T });
-        same((await W.page.locator('[data-testid="boot-installed"]').innerText()).replace(/\s+/g, " "), told, "the boot's end, on the page loaded again");
-        // "Later" IS THE DASHBOARD, which says the same in ONE BANNER with the same button, until the account is taken.
-        // (The fault: an admin who pressed Later and is never told again that the account is the node's.)
-        await W.page.click('[data-testid="boot-later"]');
-        await adminPages();
-        expect(W.page.url().includes("#/dashboard"), `Later went to ${W.page.url()}`);
-        const banner = W.page.locator('[data-testid="producer-take-banner"]');
-        await banner.waitFor({ timeout: T });
-        same([(await banner.locator('[data-testid="producer-take"]').innerText()).trim(), await banner.count()], [`Take ${W.producer} with your passkey`, 1], "the dashboard's banner and its button");
-        expect((await banner.innerText()).replace(/\s+/g, " ").includes(`${W.producer} is held by this node. Take it with your passkey to use it.`), `the banner says: ${(await banner.innerText()).replace(/\s+/g, " ")}`);
-        // (And the Setup address that names the Sign-up tab selects it: the settings stay where they were.)
-        await W.page.goto(adminUrl("#/configuration?tab=sign-up"));
-        await W.page.reload();
-        await adminPages();
-        await W.page.waitForSelector('[role="tab"][data-state="active"]', { timeout: T });
-        same((await W.page.locator('[role="tab"][data-state="active"]').innerText()).trim(), "Sign-up", "the tab an address names");
+        // (`atBootEnd`: a walk that goes on FROM THIS SCREEN, by its one button, with nothing pressed since "Boot"
+        // but Details: production-handover.mjs. The account is then taken, and what follows here is not walked.)
+        if (options.atBootEnd) {
+            await options.atBootEnd(W);
+            W.tookAtBootEnd = true;
+            // (The tab is wherever that walk ended: back at the admin pages, where the steps that follow are.)
+            await W.page.goto(adminUrl("#/dashboard"));
+            await adminPages();
+            return;
+        } else {
+            await W.page.reload();
+            await W.page.waitForSelector('[data-testid="boot-installed"]', { timeout: T });
+            same((await W.page.locator('[data-testid="boot-installed"]').innerText()).replace(/\s+/g, " "), told, "the boot's end, on the page loaded again");
+            // "Later" IS THE DASHBOARD, which says the same in ONE BANNER with the same button, until the account is taken.
+            // (The fault: an admin who pressed Later and is never told again that the account is the node's.)
+            await W.page.click('[data-testid="boot-later"]');
+            await adminPages();
+            expect(W.page.url().includes("#/dashboard"), `Later went to ${W.page.url()}`);
+            const banner = W.page.locator('[data-testid="producer-take-banner"]');
+            await banner.waitFor({ timeout: T });
+            same([(await banner.locator('[data-testid="producer-take"]').innerText()).trim(), await banner.count()], [`Take ${W.producer} with your passkey`, 1], "the dashboard's banner and its button");
+            expect((await banner.innerText()).replace(/\s+/g, " ").includes(`${W.producer} is held by this node. Take it with your passkey to use it.`), `the banner says: ${(await banner.innerText()).replace(/\s+/g, " ")}`);
+            // (And the Setup address that names the Sign-up tab selects it: the settings stay where they were.)
+            await W.page.goto(adminUrl("#/configuration?tab=sign-up"));
+            await W.page.reload();
+            await adminPages();
+            await W.page.waitForSelector('[role="tab"][data-state="active"]', { timeout: T });
+            same((await W.page.locator('[role="tab"][data-state="active"]').innerText()).trim(), "Sign-up", "the tab an address names");
+        }
         same(await W.page.locator('[data-testid="boot-unfinished"]').count(), 0, "the notice of an unfinished boot, on a chain that is whole");
         // Having left it, Create's address is the admin pages': the boot's end is not shown twice, and Create never.
         await W.page.goto(adminUrl("#/setup/create"));
@@ -1152,15 +1163,22 @@ export const partOne = async (options = {}) => {
             return JSON.parse(reply.text).data;
         };
         // the producer's account is on auth-delegate (the faults: left open on auth-any; put on auth-sig with a key directly, which could not be handed over without a wait)
-        same((await graphql("accounts", `{ getAccount(accountName: "${W.producer}") { authService } }`)).getAccount?.authService, "auth-delg", "the producer account's auth service");
-        // owned by fndrkey (the fault: owned by root, that is by whoever signs blocks)
-        same((await graphql("auth-delg", `{ owner(account: "${W.producer}") { owner } }`)).owner?.owner, "fndrkey", "the producer account's owner");
-        // and fndrkey is on auth-sig with the vault's key (the faults: a key made in the page; another key of the vault's)
-        same((await graphql("accounts", '{ getAccount(accountName: "fndrkey") { authService } }')).getAccount?.authService, "auth-sig", "fndrkey's auth service");
-        const record = JSON.stringify((await graphql("auth-sig", '{ account(name: "fndrkey") { owner { key } active { key } } }')).account ?? {});
-        const der = Buffer.from(account.public, "hex");
-        const bare = (text) => text.replace(/\\n|[^A-Za-z0-9+/]/g, "").toLowerCase();
-        expect(bare(record).split(bare(der.toString("base64"))).length === 3 || record.toLowerCase().split(account.public.toLowerCase()).length === 3, `fndrkey's owner and active keys are not the vault's node.account.producer: ${record.slice(0, 400)}`);
+        // (Taken at the boot's end by the walk that goes on from there: the account is then on keys of its own.)
+        if (W.tookAtBootEnd) same((await graphql("accounts", `{ getAccount(accountName: "${W.producer}") { authService } }`)).getAccount?.authService, "auth-sig", "the producer account's auth service, after it was taken");
+        else {
+            same((await graphql("accounts", `{ getAccount(accountName: "${W.producer}") { authService } }`)).getAccount?.authService, "auth-delg", "the producer account's auth service");
+            // owned by fndrkey (the fault: owned by root, that is by whoever signs blocks)
+            same((await graphql("auth-delg", `{ owner(account: "${W.producer}") { owner } }`)).owner?.owner, "fndrkey", "the producer account's owner");
+        }
+        // (After the account is taken the account that held the node's key for it is on auth-none: production-handover.mjs.)
+        if (!W.tookAtBootEnd) {
+            // and fndrkey is on auth-sig with the vault's key (the faults: a key made in the page; another key of the vault's)
+            same((await graphql("accounts", '{ getAccount(accountName: "fndrkey") { authService } }')).getAccount?.authService, "auth-sig", "fndrkey's auth service");
+            const record = JSON.stringify((await graphql("auth-sig", '{ account(name: "fndrkey") { owner { key } active { key } } }')).account ?? {});
+            const der = Buffer.from(account.public, "hex");
+            const bare = (text) => text.replace(/\\n|[^A-Za-z0-9+/]/g, "").toLowerCase();
+            expect(bare(record).split(bare(der.toString("base64"))).length === 3 || record.toLowerCase().split(account.public.toLowerCase()).length === 3, `fndrkey's owner and active keys are not the vault's node.account.producer: ${record.slice(0, 400)}`);
+        }
         // The node's config file holds no key
         const config = fs.existsSync(path.join(chainDir, "config")) ? fs.readFileSync(path.join(chainDir, "config"), "utf8") : "";
         expect(!/^\s*key\s*=/m.test(config), "the node's config file has a key in it");
@@ -1538,10 +1556,10 @@ export const partOne = async (options = {}) => {
         const line = (account) => JSON.stringify({ account, owner: { key: der(person.owner).toString("hex"), seq: "0" }, active: { key: der(person.active).toString("hex"), seq: "0" } });
         const block = () => W.page.locator('[data-testid="producer-account"]');
 
-        await step("before the hand-over the operator does what only this page can: the miner's pot is paid, as the producer's account, with one touch", async () => {
-            // (The fault: an order of the page's steps in which the pot can no longer be paid from here.)
+        await step("before the hand-over the operator can still pay the miner's pot from this page (the boot paid it already): 1000 more, as the producer's account, with one touch", async () => {
+            // (The fault: the page's own way of paying the pot lost while the node holds the account.)
             const said = await payMinerPot("1000");
-            expect(/^The pot holds 1,000 /.test(said.after), `after the payment the page said: ${said.after}`);
+            expect(/^The pot holds 1,001,000 /.test(said.after), `after the payment the page said: ${said.after}`);
         });
 
         await step(`Producer account: the page says ${W.producer} is held by this node; keys pasted for ANOTHER account are refused in words, and nothing can be sent`, async () => {
