@@ -206,40 +206,43 @@ await step(a, `pause, and the sign-up service, ${A}'s recovery partner, ends it 
 
 // NOT WALKED ANY MORE, because what it tested was removed on purpose: "${B} is created BY ${A}, to have an account
 // with a recovery partner of the visitor's own" (the supervisor's create-from-account screen: an account is not made
-// from another account). What stands in its place: a second account of the same visitor, made through the sign-up
-// service as every account is, with its own passkey and the service as its recovery partner.
-await step(a, `${B} is a second account of the same visitor, made through the sign-up service as every account is: it has its own record, and ${A} is not its recovery partner`, async (page) => {
-    await page.goto(`${SIGN_IN}?step=account&app=${app}&path=/`);
-    await page.click('#acct-list button[data-signup="provider"]', { timeout: 30000 });
-    a.handle = B;
-    await carryOn(a, B);
-    const made = await record(a, B);
+// from another account). What stands in its place: the account of a second visitor, made through the sign-up service
+// as every account is, with its own passkey and the service as its recovery partner.
+//
+// A SECOND VISITOR, AND NOT A SECOND ACCOUNT OF ${A}'S: a sign-up moves the visitor to the vault's window, whose
+// device is given the passkeys they had, and a passkey copied to another page no longer gives its secret
+// (signup-steps.mjs `openVault`). ${A} uses its passkey again below ("change recovery partner"): after a further
+// sign-up on its device the vault's page would ask for a password the passkey never had.
+let b;
+await step(a, `${B} is the account of a second visitor, made through the sign-up service as every account is: it has its own record, and ${A} is not its recovery partner`, async () => {
+    b = await newAccount("B", B);
+    const made = await record(b, B);
     check(!!made && made.partner !== A, `${B}'s record is ${JSON.stringify(made)}`);
     return `${B}'s recovery partner is ${made?.partner}`;
 });
 
-await step(a, `pause: chosen and confirmed once, the passkey used on the vault's page, and ${B} is paused when the visitor is back`, async (page) => {
+await step(b, `pause: chosen and confirmed once, the passkey used on the vault's page, and ${B} is paused when the visitor is back`, async (page) => {
     await manage(page, B);
     await security(page);
-    a.log.length = 0;
-    a.visited.length = 0;
+    b.log.length = 0;
+    b.visited.length = 0;
     await act(page, "Pause this account", true);
     const said = await mgNotice(page, "is paused");
-    const did = hopped(a);
+    const did = hopped(b);
     check(did.hops === 1 && did.get === 1, `the passkey: ${JSON.stringify(did)}`);
-    check((await state(a, B)) === "paused", `${B} is ${await state(a, B)}`);
+    check((await state(b, B)) === "paused", `${B} is ${await state(b, B)}`);
     return `"${said}"`;
 });
 
-await step(a, `freeze: carried through the vault's page, and the paused ${B} is frozen`, async (page) => {
+await step(b, `freeze: carried through the vault's page, and the paused ${B} is frozen`, async (page) => {
     await manage(page, B);
-    a.log.length = 0;
-    a.visited.length = 0;
+    b.log.length = 0;
+    b.visited.length = 0;
     await act(page, "Freeze this account", true);
     const said = await mgNotice(page, "is frozen");
-    const did = hopped(a);
+    const did = hopped(b);
     check(did.hops === 1 && did.get === 1, `the passkey: ${JSON.stringify(did)}`);
-    check((await state(a, B)) === "frozen", `${B} is ${await state(a, B)}`);
+    check((await state(b, B)) === "frozen", `${B} is ${await state(b, B)}`);
     return `"${said}"`;
 });
 
@@ -249,7 +252,7 @@ await step(a, `freeze: carried through the vault's page, and the paused ${B} is 
 // account made through the sign-up service has the service as its partner, and what the page offers for it, frozen,
 // is "Recover this account" (a sign-in with the provider, as when it was made; the pause step above walks that way
 // for ${A}). What is checked here is what the page offers.
-await step(a, `for the frozen ${B}, whose recovery partner is the sign-up service, the page offers "Recover this account" and no "Send new keys to the recovery partner"`, async (page) => {
+await step(b, `for the frozen ${B}, whose recovery partner is the sign-up service, the page offers "Recover this account" and no "Send new keys to the recovery partner"`, async (page) => {
     await manage(page, B);
     await page.locator('.si-actions >> text="Recover this account"').first().waitFor({ state: "visible", timeout: 30000 });
     const offered = (await page.locator(".si-actions button").allInnerTexts()).map((t) => t.split("\n")[0].trim());
