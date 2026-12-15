@@ -325,7 +325,10 @@ await step(p, `A PERSON WHO IS NOT TOLD THE STEPS, pressing only each screen's o
     walked = await unprompted(async () => hostOf() === `home.${root}` && (await page.evaluate(() => window.__home?.account).catch(() => undefined)) === PRODUCER);
     const labels = walked.presses.map((x) => x.label);
     // THE PRESSES, and no other: Take; Make a passkey; Open Home as; and on the sign-in page the one that logs in.
-    check(labels[0] === `Take ${PRODUCER} with your passkey` && labels[1] === `Make a passkey for ${PRODUCER}` && labels.includes(`Open Home as ${PRODUCER}`), `the presses: ${labels.map((l) => `"${l}"`).join(", ")}`);
+    // FOUR PRESSES, AND NOTHING TYPED: the name is already in the sign-in page's last screen.
+    // (The last button reads "Log in", on a screen that names the account.)
+    check(labels.join(" | ") === [`Take ${PRODUCER} with your passkey`, `Make a passkey for ${PRODUCER}`, `Open Home as ${PRODUCER}`, "Log in"].join(" | "), `the presses: ${labels.map((l) => `"${l}"`).join(", ")}`);
+    check(walked.typed.length === 0, `the path needed typing at ${walked.typed.join(", ")}`);
     check(!labels.some((l) => /Hand over|Finish|Show this passkey|Return to|Try again/.test(l)), `a press the path should not need: ${labels.map((l) => `"${l}"`).join(", ")}`);
     // THE HAND-OVER'S PAGE: it sent by itself, and said so once.
     const phases = walked.handover.map((h) => h.phase);
@@ -350,11 +353,16 @@ await step(p, `A PERSON WHO IS NOT TOLD THE STEPS, pressing only each screen's o
     // THE PROMPTS, counted: the admin's passkey once (at Take), the producer's made once and used for its keys and
     // for Home.
     const prompts = { create: W.touched.create - touched.create, get: W.touched.get - touched.get };
-    check(prompts.create === 1 && prompts.get <= 3, `the passkey prompts on the path: ${JSON.stringify(prompts)}`);
+    // (Take: the admin's own passkey, once. Make a passkey: made once, and not asked for again. Open Home: none.
+    // Log in: the producer's passkey, once.)
+    check(prompts.create === 1 && prompts.get === 2, `the passkey prompts on the path: made ${prompts.create}, used ${prompts.get}; one making and two uses were to be all`);
+    const per = walked.touches.map((t, i) => ({ after: t.after, create: (walked.touches[i + 1]?.before.create ?? W.touched.create) - t.before.create, get: (walked.touches[i + 1]?.before.get ?? W.touched.get) - t.before.get }));
+    check(JSON.stringify(per.map((x) => [x.create, x.get])) === JSON.stringify([[0, 1], [1, 0], [0, 0], [0, 1]]), `the prompts after each press: ${per.map((x) => `"${x.after}": made ${x.create}, used ${x.get}`).join("; ")}`);
+    walked.per = per;
     check((await networkPasskeys()).length === 1, `the device holds ${(await networkPasskeys()).length} passkeys for the network`);
     walked.prompts = prompts;
     await shot("D-home-as-producer");
-    return `presses: ${walked.presses.map((x) => `${x.on}: "${x.label}"`).join("; ")}; typed: ${walked.typed.length ? `the name, ${walked.typed.length} time(s) (${walked.typed.join(", ")})` : "nothing"}; the hand-over's page: ${phases.join(" > ")}, "${done.title}" ${done.owner}; ${done.active}; passkey prompts: made ${prompts.create}, used ${prompts.get}; the keys are ${block.owner.key.includes("2b8104000a") ? "secp256k1" : block.owner.key.includes("2a8648ce3d030107") ? "P-256" : "of another curve"}; the dock's account: ${await page.evaluate(() => window.__home.account)}`;
+    return `presses: ${walked.presses.map((x) => `${x.on}: "${x.label}"`).join("; ")}; typed: ${walked.typed.length ? `the name, ${walked.typed.length} time(s) (${walked.typed.join(", ")})` : "nothing"}; the hand-over's page: ${phases.join(" > ")}, "${done.title}" ${done.owner}; ${done.active}; passkey prompts: ${per.map((x) => `"${x.after}": made ${x.create}, used ${x.get}`).join("; ")}; the keys are ${block.owner.key.includes("2b8104000a") ? "secp256k1" : block.owner.key.includes("2a8648ce3d030107") ? "P-256" : "of another curve"}; the dock's account: ${await page.evaluate(() => window.__home.account)}`;
 });
 
 await step(p, `THE HAND-OVER WAS SENT ONCE, and its return is good once: the same address loaded again in the admin's tab says "${NOT_ASKED_HERE}" and the chain's keys for ${PRODUCER} are the same; the entry link that began it now gets the sign-in page's "${NOT_FROM_ADMIN}"; and the admin pages have no banner any more`, async () => {
