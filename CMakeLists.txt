@@ -2344,9 +2344,11 @@ psibase_package(
     # a development chain has the store from its boot. Everything the AppStore
     # package depends on (Accounts AuthDelegate AuthSig Events EventsService
     # HttpServer Ipfs Profiles Transact) is in this set already.
+    # Roles, MultiAuth, UnionVote (shared accounts, gofractally/psibase#2536):
+    # a development chain has them from its boot, as the roles demo does.
     PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db Merkle Relay
                     Docs DiffAdjust Evaluations Events Exchange Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore Mining
+                    Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth UnionVote
 )
 
 psibase_package(
