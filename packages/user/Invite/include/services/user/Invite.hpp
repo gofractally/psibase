@@ -130,6 +130,18 @@ namespace UserService
                              UserService::Quantity fuel,
                              UserService::Quantity gift);
 
+         /// The invite a host's sign-up makes for somebody who signed up
+         /// through it: `giftInvite` in everything (what it takes from the
+         /// deposit, what the new account is given, how it ends) but the
+         /// favor. A favor is good will between people, and the account a
+         /// host signs people up as is not the other side of one: none is
+         /// recorded when the invite is used, and its record says
+         /// `fromHost`. Any account may send it; it gives up the favor.
+         uint32_t hostInvite(uint32_t              inviteId,
+                             std::vector<uint8_t>  payload,
+                             UserService::Quantity fuel,
+                             UserService::Quantity gift);
+
          /// What `giftInvite` takes from the deposit beyond `fuel + gift`: the fuel
          /// of the invite's credential, which pays for the transaction that creates
          /// the account. Nothing where billing is off.
@@ -223,6 +235,7 @@ namespace UserService
          method(getInvCost, numAccounts),
          method(createInvite, inviteId, payload, numAccounts, useHooks, resources),
          method(giftInvite, inviteId, payload, fuel, gift),
+         method(hostInvite, inviteId, payload, fuel, gift),
          method(getGiftCost),
          method(createAccount, account, accountKey),
          method(newAccount, account, owner, active),
