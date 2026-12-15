@@ -229,6 +229,26 @@ export const takeChosen = (store: Store): boolean => {
         return false;
     }
 };
+/**
+ * WHAT THE AUTOMATIC READING OF THE KEYS READS FROM: what the passkey unlocked AT THE PRESS (the making, or the one
+ * use of a passkey the device has), which the vault still keeps for this tab under its handle. The keys are then
+ * worked out by the vault's frame from that, and the person is not sent to the vault's page, nor asked for the
+ * passkey, a second time. It is used only if the vault still keeps it and it is the very passkey the browser was
+ * signed in with a moment ago (`session`: that session's public key); anything else gives nothing, and the reading
+ * asks for the passkey as it did before (the fallback, and the step's own "Show this passkey's keys").
+ *
+ * `handle`: the tab's note of what a passkey last unlocked (passkey.ts `lastHandle`); `byHandle`: what the vault
+ * keeps under it (`unlockedByHandle`). A handle means nothing outside the vault; nothing secret is read here.
+ */
+export const heldForKeys = async <U extends { guest: { publicKey: string } }>(how: {
+    handle: string | undefined;
+    byHandle: (handle: string) => Promise<U | undefined>;
+    session: string;
+}): Promise<U | undefined> => {
+    if (!how.handle) return undefined;
+    const held = await how.byHandle(how.handle).catch(() => undefined);
+    return held && held.guest.publicKey === how.session ? held : undefined;
+};
 export const hasChosen = (store: Store): boolean => {
     try {
         return JSON.parse(store.getItem(KEPT) ?? "null")?.chose === true;

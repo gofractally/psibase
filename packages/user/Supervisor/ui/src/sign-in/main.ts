@@ -49,6 +49,7 @@ import {
     readHandoverRequest,
 } from "./handover-request";
 import { ACCOUNT_NAME, readDestination, resolveAppOrigin, siblingOrigin } from "./destination";
+import { logInLink, logInWords } from "./login-link";
 import { enterParams, enteringAgain, fromEnteringPage, lastStep, vaultPageAddress, viaEnteringPage } from "./enter";
 import { clearFast } from "./fast-switch";
 import { DOCK_ORIGIN, fromDock, inDock, keysOpened, leave } from "./in-dock";
@@ -269,7 +270,10 @@ const forgetPasskeyHint = () => {
 // name that is not an account greys the button out and is said to be none,
 // as for a stranger, and the ways to make an account are the accounts' two
 // other buttons.
-const logInScreen = step === "account" && query.get("intent") === "login" && !query.get("name");
+// (With `name=<account>` the form comes with that name in it, and "Log in" is the one press: login-link.ts. The
+// name is the only thing taken from the address, and nothing is asked of the passkey before the press.)
+const logIn = logInLink(query);
+const logInScreen = logIn.screen;
 const LOG_IN = "Log in";
 /** What is said of a name that is no account, where one cannot be made from it. */
 const noSuchAccount = async (name: string) => {
@@ -458,6 +462,7 @@ const renderWelcome = () => {
     renderProviders();
     const name = $<HTMLInputElement>("start-name");
     if (!logInScreen && !name.value && holder.name) name.value = holder.name;
+    if (logIn.name && !name.value) name.value = logIn.name;
     setButton(LOG_IN);
     void labelButtonForName();
     if (accountStep) {
@@ -486,10 +491,13 @@ const renderWelcome = () => {
         setBelow("");
     }
     if (logInScreen) {
-        $("headline").textContent = "Log in to another account";
-        $("lede").textContent = "Enter its username. Its passkey signs you in.";
-        // (To the accounts: the step before this one is not an entry of its own to go back to.)
-        setBelow("", { label: "Back", run: () => go("account") });
+        const words = logInWords(logIn.name, !!loadGuestSession());
+        $("headline").textContent = words.headline;
+        $("lede").textContent = words.lede;
+        // (To the accounts: the step before this one is not an entry of its own to go back to. Sent here for one
+        // account and signed in to nothing: there are no accounts to go back to, and "Log in" is the one button.)
+        if (words.back) setBelow("", { label: "Back", run: () => go("account") });
+        else setBelow("");
     }
 
     if (destination.explicit) {
@@ -1476,6 +1484,10 @@ const takeOverWith = async (
         saveGuestSession(session);
         await nameForPlugins(session);
         window.localStorage.setItem(HAS_PASSKEY_KEY, session.credentialId);
+        // (THE ADMIN PAGE'S REQUEST: what the passkey unlocked at this press stays with the vault for the step that
+        // follows, which reads the account's public keys from it and gives it up: the passkey is not asked for a
+        // second time. account.ts `showHandedKeys`. The vault keeps it ten minutes at most.)
+        if (handing) unlocked.kept = true;
         unlocked.wipe();
         go("account", { intent, account: name });
     } catch (e) {

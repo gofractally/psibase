@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { KEPT_FOR_MS, RETURNS_AFTER_MS, adminReturn, askedNow, forgetRequest, handoverWords, hasChosen, isMaking, keepRequest, keptRequest, mentionsHandover, noteMaking, offersHandover, readHandoverRequest, returnAddress, returnNow, takeChosen, withoutHandover } from "./handover-request";
+import { KEPT_FOR_MS, RETURNS_AFTER_MS, adminReturn, askedNow, forgetRequest, handoverWords, hasChosen, heldForKeys, isMaking, keepRequest, keptRequest, mentionsHandover, noteMaking, offersHandover, readHandoverRequest, returnAddress, returnNow, takeChosen, withoutHandover } from "./handover-request";
 
 const ROOT = "net.example:8090";
 const STATE = "q7Vd0hJm2r_x-AbCdEfGhIjKlMnOpQrStUvWxYz01234"; // 43 characters, as the admin page makes it
@@ -184,6 +184,27 @@ describe("a request from the node's admin page for this passkey's keys for an ac
         noteMaking(store, false);
         expect(takeChosen(store)).toBe(true);
         expect(takeChosen(store)).toBe(false);
+    });
+
+    // THE FAULTS: the person asked for their passkey a second time to read keys the vault could work out from what
+    // the first prompt unlocked; and keys read from what ANOTHER passkey unlocked earlier in this tab.
+    it("the automatic reading uses what the passkey unlocked at the press, if the vault still keeps it and it is the session's passkey", async () => {
+        const made = { guest: { publicKey: "02aa" }, handle: "h1" };
+        const asked: string[] = [];
+        const byHandle = (kept: Record<string, typeof made>) => async (handle: string) => (asked.push(handle), kept[handle]);
+        // Kept, and the passkey the browser was just signed in with: that one, and no other is looked for.
+        expect(await heldForKeys({ handle: "h1", byHandle: byHandle({ h1: made }), session: "02aa" })).toBe(made);
+        expect(asked).toEqual(["h1"]);
+        // No note of a handle in this tab: nothing, and the vault is not asked.
+        asked.length = 0;
+        expect(await heldForKeys({ handle: undefined, byHandle: byHandle({ h1: made }), session: "02aa" })).toBeUndefined();
+        expect(asked).toEqual([]);
+        // The vault no longer keeps it (past its time, or given up).
+        expect(await heldForKeys({ handle: "h1", byHandle: byHandle({}), session: "02aa" })).toBeUndefined();
+        // What another passkey unlocked: not the session's, so not used.
+        expect(await heldForKeys({ handle: "h1", byHandle: byHandle({ h1: made }), session: "02bb" })).toBeUndefined();
+        // The vault's frame did not answer: nothing, and the reading asks for the passkey as before.
+        expect(await heldForKeys({ handle: "h1", byHandle: () => Promise.reject(new Error("no answer")), session: "02aa" })).toBeUndefined();
     });
 
     it("the words: who asked, the two buttons by what they do, the retry, and the return", () => {
