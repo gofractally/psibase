@@ -27,6 +27,14 @@
 //                  to this node" gets no answer, and one of its readings of
 //                  the vault is answered 503, as from a node too busy to
 //                  answer: the boot has to go on to its end all the same
+//   OPENING_FAILS=1  A TEST-ONLY PLANT, on a chain of its own: the node's
+//                  answer to "which account signs people up" is changed on
+//                  its way to the page to name an account a package already
+//                  made, so that the boot's own last step ("Opening the
+//                  network") is refused by the chain. The walk holds the
+//                  page to what it says then (this network cannot be
+//                  finished: start over) and ENDS THERE: nothing after
+//                  Create is walked
 //   HAND_OVER=1    at the end, also pay the miner's pot and HAND THE PRODUCER'S
 //                  ACCOUNT OVER to keys the walk makes (standing for the keys of
 //                  a person's passkey), at Configuration → Sign-up, "Producer
@@ -969,11 +977,68 @@ export const partOne = async (options = {}) => {
                     return reply;
                 };
             });
+        // THE BOOT'S OWN LAST STEP IS MADE TO FAIL (asked for with OPENING_FAILS=1; a plant, nothing of the tree is
+        // changed): the page asks the node which account signs people up, and the answer is changed on its way to
+        // name an account a package of the boot makes. The opening then makes an account that exists.
+        if (options.openingFails)
+            await W.page.evaluate(() => {
+                const real = window.fetch;
+                window.fetch = async (input, init) => {
+                    const reply = await real(input, init);
+                    const address = new URL(String(input?.url ?? input), window.location.href);
+                    if (!address.host.startsWith("x-signup.") || address.pathname !== "/inviter" || !reply.ok) return reply;
+                    const said = await reply.json();
+                    window.__planted = (window.__planted ?? 0) + 1;
+                    return new Response(JSON.stringify({ ...said, account: "producers" }), { status: 200, headers: { "Content-Type": "application/json" } });
+                };
+            });
         await W.page.click('[data-testid="setup-buttons"] button:has-text("Boot")');
         if (!options.stallLastPush && !options.dropWatch) await W.page.waitForTimeout(1500).then(() => narrow("6-booting"));
         // (The fault: a key for the account made in the page, shown to be saved, and typed back.)
         // (The boot's end, or a failure with "Try again". A step that is only late says so and goes on waiting: that is not an end.)
-        await W.page.waitForSelector('[data-testid="boot-installed"], :text("Private Key"), :text("Secure your block producer account"), [data-testid="boot-failure"] button:has-text("Try again")', { timeout: options.createWait ?? 15 * 60 * 1000 });
+        await W.page.waitForSelector('[data-testid="boot-installed"], :text("Private Key"), :text("Secure your block producer account"), [data-testid="boot-failure"] [data-testid="boot-try-again"]', { timeout: options.createWait ?? 15 * 60 * 1000 });
+        if (options.openingFails) {
+            // WHAT A PERSON SEES WHEN THE BOOT'S LAST STEP IS REFUSED: which step, the chain's own words, that this
+            // network cannot be finished, and what to do: start over. Not "Try again" as the thing to do.
+            // (The fault: a page that says to try again, for ever, on a chain that can never take the step.)
+            expect((await W.page.evaluate(() => window.__planted ?? 0)) > 0, "the walk did not change the node's answer about the sign-up account");
+            const card = W.page.locator('[data-testid="boot-failure"]');
+            const seen = {
+                step: (await card.locator('[data-testid="boot-failure-step"]').innerText({ timeout: T })).trim(),
+                words: (await card.locator('[data-testid="boot-failure-words"]').innerText()).trim(),
+                note: (await card.locator('[data-testid="boot-failure-note"]').innerText()).replace(/\s+/g, " ").trim(),
+                cannotFinish: await card.getAttribute("data-cannot-finish"),
+                button: (await card.locator('[data-testid="boot-try-again"]').innerText()).trim(),
+                steps: await card.locator('[data-testid="boot-steps"] li').evaluateAll((all) => all.map((li) => `${li.querySelector("span.flex-1")?.textContent}: ${li.dataset.status}`)),
+            };
+            W.openingFailed = seen;
+            await W.page.screenshot({ path: `${process.env.SHOTS ?? "/tmp"}/boot-cannot-finish.png`, fullPage: true }).catch(() => {});
+            // (The boot's last transaction carries the opening with the steps just before it: the page names them all.)
+            expect(/(^|, )Opening the network failed$/.test(seen.step), `the step the page names: "${seen.step}"`);
+            expect(seen.words !== "", "the page says none of the chain's words");
+            same(seen.cannotFinish, "true", "whether the page says this boot cannot finish");
+            expect(/^This network cannot be finished\./.test(seen.note) && seen.note.includes("Start over: stop this node, start it again with an empty data folder, and create the network again."), `the page's note: ${seen.note}`);
+            expect(!/Try again/.test(seen.note) && seen.button !== "Try again", `the page still offers "Try again" as the thing to do: button "${seen.button}"`);
+            // Every step is installed or failed, the failed ones last, and the opening among them.
+            const firstFailed = seen.steps.findIndex((x) => x.endsWith(": failed"));
+            expect(seen.steps.at(-1) === "Opening the network: failed" && firstFailed > 0 && seen.steps.slice(0, firstFailed).every((x) => x.endsWith(": done")) && seen.steps.slice(firstFailed).every((x) => x.endsWith(": failed")), `the steps: ${seen.steps.slice(-9).join("; ")}`);
+            same(seen.words, "account already exists", "the chain's words");
+            // THE NODE: a chain, whose boot is not finished and has one transaction left.
+            const boot = JSON.parse((await pageGet("/boot")).text);
+            same([boot.chain, boot.finished, boot.left], [true, false, 1], "where the node says the boot stands");
+            // SENT AGAIN ALL THE SAME, AS IT IS: it is refused again, or (as this node does) not answered; either
+            // way the next screen still says this network cannot be finished and to start over, and the boot is
+            // where it was.
+            // (The fault: the person who pressed it left on a screen that says to keep waiting, or to try again.)
+            await card.locator('[data-testid="boot-try-again"]').click();
+            const next = W.page.locator('[data-testid="boot-failure"][data-cannot-finish="true"], [data-testid="boot-late"][data-cannot-finish="true"]');
+            await next.waitFor({ timeout: 120000 });
+            const then = { screen: await next.getAttribute("data-testid"), said: (await next.locator('[data-testid="boot-failure-note"], [data-testid="boot-late-note"]').innerText()).replace(/\s+/g, " ").trim() };
+            same(then.said, seen.note, "what the next screen says");
+            same(JSON.parse((await pageGet("/boot")).text).finished, false, "whether the boot finished after the step was sent again");
+            console.log(`     the page: "${seen.step}": "${seen.words}"; ${seen.note}; sent again: ${then.screen === "boot-late" ? "not answered in a minute, and the page says the same" : "refused again, and the page says the same"}`);
+            return;
+        }
         if (options.dropWatch) {
             expect(dropped.state === 1 && dropped.vault === 1, `the walk did not cut off the page's questions: ${JSON.stringify(dropped)}`);
             console.log(`     one question of who the visitor is was cut off and one reading of the vault answered 503, during the boot's ${dropped.pushes} transactions`);
@@ -983,11 +1048,13 @@ export const partOne = async (options = {}) => {
             expect(stalled, "the walk did not hold back the answer to the boot's last transaction: the node never said the boot was finished after a push");
             console.log(`     the answer to the last transaction was held back; the page showed the boot's end ${Math.round((Date.now() - stalled) / 1000)} s after`);
         }
-        if (await W.page.locator('button:has-text("Try again")').count()) throw new Error(`the boot stopped: ${(await W.page.locator("body").innerText()).replace(/\s+/g, " ").slice(0, 900)}`);
+        if (await W.page.locator('[data-testid="boot-try-again"]').count()) throw new Error(`the boot stopped: ${(await W.page.locator("body").innerText()).replace(/\s+/g, " ").slice(0, 900)}`);
         same(await W.page.locator(':text("Private Key"), :text("Secure your block producer account")').count(), 0, "screens that show a key of the account's");
         // (The fault: a second touch asked for by the boot.)
         same(touches(), { create: 1, get: 0 }, "touches of the passkey after the boot");
     });
+    // (The plant's walk ends here: its chain can never be finished.)
+    if (options.openingFails) return { walk: { passed: results.passed, failed: [...results.failed], touches: touches() }, openingFailed: W.openingFailed ?? null, node: { pid: W.pid } };
     await step("the node says the boot ran to its end; the page loaded again shows the boot's end until the admin leaves it, and then the admin pages, not Create", async () => {
         // (The faults: a page that knows the boot's end only from its own memory, so that a reload cannot tell a whole
         // chain from one left part-way; a node that says a whole chain is part-way.)
@@ -1220,6 +1287,36 @@ export const partOne = async (options = {}) => {
     const signupConfig = async () => JSON.parse((await pageAskNode("x-signup", "/config")).text);
     const offered = async () => JSON.parse((await ask(`x-signup.${host}`, "/status", { headers: { Accept: "application/json" } })).text).providers;
     const githubsIn = (config) => config.providers.filter((p) => p.name === "github").map((p) => ({ name: p.name, client_id: p.client_id }));
+    if (set !== "dev")
+        await step("Sign-up as the boot of a Production network leaves it: on and paid for, with ONE plain notice at its top that nobody new can sign up by themselves yet, and a link to the GitHub box", async () => {
+            // (The fault: "sign-up is on" read as "people can sign up", on a node that offers a visitor nothing to
+            // sign up with: no provider is set and the development sign-in is off.)
+            await openTab("Sign-up");
+            const notice = W.page.locator('[data-testid="signup-no-provider"]');
+            await notice.waitFor({ timeout: T });
+            same(await notice.count(), 1, "notices at the top of Sign-up");
+            same(
+                (await notice.locator("p").innerText()).replace(/\s+/g, " ").trim(),
+                'Sign-up is on and paid for, but nobody new can sign up by themselves yet: this node has no way set up for a new person to show they are a person. Set up "Sign in with GitHub" below. Until then, people join by an invitation made in Home.',
+                "the notice's words",
+            );
+            // At the top: above the key, the switches and the GitHub box.
+            const above = await W.page.evaluate(() => {
+                const top = (id) => document.querySelector(`[data-testid="${id}"]`)?.getBoundingClientRect().top;
+                return { notice: top("signup-no-provider"), github: top("signup-github"), open: top("signup-open") };
+            });
+            expect(above.notice < above.open && above.notice < above.github, `the notice is not above the rest of Sign-up: ${JSON.stringify(above)}`);
+            const config = await signupConfig();
+            same([config.open, config.dev_provider], [true, false], "sign-up and the development sign-in, as the notice is shown");
+            same(await offered(), [], "what a visitor is offered to sign up with");
+            // The link goes to the GitHub box: its field is on the screen and has the cursor.
+            await W.page.click('[data-testid="signup-no-provider-go"]');
+            await W.page.waitForFunction(() => document.activeElement?.id === "signup-github-id", null, { timeout: T });
+            const box = await W.page.locator("#signup-github-id").boundingBox();
+            const { height } = W.page.viewportSize();
+            expect(box && box.y >= 0 && box.y + box.height <= height, `after the link the GitHub box is at ${JSON.stringify(box)}: not on the screen`);
+        });
+
     await step("the operator types a GitHub client ID at the Sign-up settings: it is kept, the page says what to register at GitHub and that the secret is not set, and no visitor is offered GitHub yet", async () => {
         await openTab("Sign-up");
         await W.page.fill('[data-testid="signup-github-id"]', githubId);
@@ -1239,6 +1336,8 @@ export const partOne = async (options = {}) => {
         expect((await secret.innerText()).includes("x-signup.github"), `the page does not name the secret to set: ${await secret.innerText()}`);
         // (The fault: a provider offered that cannot finish a sign-in.)
         same((await offered()).filter((p) => p.name === "github"), [], "GitHub among what a visitor is offered, with no secret set");
+        // (An id with no secret is offered to nobody: the notice is still there.)
+        if (set !== "dev") same(await W.page.locator('[data-testid="signup-no-provider"]').count(), 1, "the notice, with a client ID and no secret");
         // The link goes to where the secret is set
         await W.page.click('[data-testid="signup-github-to-secrets"]');
         await W.page.waitForSelector('[data-testid="secret-add"]', { timeout: T });
@@ -1263,6 +1362,9 @@ export const partOne = async (options = {}) => {
         same((await offered()).filter((p) => p.name === "github"), [{ name: "github", label: "GitHub" }], "GitHub among what a visitor is offered");
         await openTab("Sign-up");
         await W.page.waitForSelector('[data-testid="signup-github-secret"][data-set="yes"]', { timeout: T });
+        // A PROVIDER IS SET: the notice is gone. (The fault: the notice left up over a node people can sign up at.)
+        await W.page.waitForTimeout(1500);
+        same(await W.page.locator('[data-testid="signup-no-provider"]').count(), 0, "the notice, with GitHub's client ID and secret set");
     });
 
     let signupKey = "";
@@ -1721,7 +1823,7 @@ const main = async () => {
     const keep = process.env.KEEP_RUNNING === "1";
     let handoff;
     try {
-        handoff = await partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: process.env.PACKAGE_SET ?? "prod", openSignup: process.env.OPEN_SIGNUP === "1", handOver: process.env.HAND_OVER === "1", stallLastPush: process.env.STALL_LAST_PUSH === "1", delayMs: process.env.DELAY_MS, dropWatch: process.env.DROP_WATCH === "1", createWait: process.env.STALL_LAST_PUSH === "1" || process.env.DROP_WATCH === "1" ? 6 * 60 * 1000 : undefined, node: process.env.PSINODE_BIN || undefined, extraArgs: (process.env.PSINODE_ARGS ?? "").split(" ").filter(Boolean) });
+        handoff = await partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: process.env.PACKAGE_SET ?? "prod", openSignup: process.env.OPEN_SIGNUP === "1", openingFails: process.env.OPENING_FAILS === "1", handOver: process.env.HAND_OVER === "1", stallLastPush: process.env.STALL_LAST_PUSH === "1", delayMs: process.env.DELAY_MS, dropWatch: process.env.DROP_WATCH === "1", createWait: process.env.STALL_LAST_PUSH === "1" || process.env.DROP_WATCH === "1" ? 6 * 60 * 1000 : undefined, node: process.env.PSINODE_BIN || undefined, extraArgs: (process.env.PSINODE_ARGS ?? "").split(" ").filter(Boolean) });
         console.log(JSON.stringify(handoff, null, 2));
         if (keep) {
             const file = `${W.chainDir}.handoff.json`;

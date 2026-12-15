@@ -26,7 +26,7 @@
 // NOT SHOWN: a real passkey device (Chromium's virtual one, with PRF); Safari; an act of `root`'s from a page.
 // Each step names the fault it catches.
 import { execFile } from "node:child_process";
-import { createHash, generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -144,7 +144,8 @@ const unprompted = async (until, limit = 240000) => {
     return { unprompted, PRIMARY, SIZES };
 };
 // HANDOVER_BRANCHES=1: the other walk of the same pages, on a chain of its own: what a return does that is not the
-// one path (refused returns, a touch that was closed, a hold that lapsed, a hand-over that failed). The default
+// one path (refused returns, keys nobody proved to hold, a touch that was closed, a consent that is no longer good,
+// a hand-over that failed). The default
 // walk takes the account at the boot's end, and none of those can be walked on a chain whose account is taken.
 const BRANCHES = process.env.HANDOVER_BRANCHES === "1";
 /** What the walk from the boot's end found (the default walk): held for the steps that say it. */
@@ -160,9 +161,24 @@ const atBootEnd = async (W) => {
     };
     const tools = makeUnprompted({ page, root, PRODUCER: W.producer, shots: process.env.SHOTS ?? "/tmp", touched: () => W.touched, stuck });
     await page.setViewportSize({ width: 1280, height: 720 });
+    // EVERYTHING THE ADMIN PAGE WRITES TO ITS STORAGE on the way is kept for the step that holds it to what it may
+    // keep of a request (the tab leaves the admin page at "Take", so its storage is watched, not read after).
+    const stored = [];
+    await W.context.exposeBinding("__walkStored", (_source, key, value) => void stored.push({ key, value }));
+    const watch = () => {
+        if (!window.location.host.startsWith("x-admin.") || window.__walkWatch) return;
+        window.__walkWatch = true;
+        const real = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (key, value) {
+            void window.__walkStored(String(key), String(value));
+            return real.call(this, key, value);
+        };
+    };
+    await W.context.addInitScript(watch);
+    await page.evaluate(watch);
     const touched = { ...W.touched };
     const out = await tools.unprompted(async () => new URL(page.url()).host === `home.${root}` && (await page.evaluate(() => window.__home?.account).catch(() => undefined)) === W.producer);
-    atEnd = { out, navigations, touched, after: { ...W.touched } };
+    atEnd = { out, navigations, touched, after: { ...W.touched }, stored };
 };
 const handOff = await one.partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: "prod", openSignup: true, ...(BRANCHES ? {} : { atBootEnd }) });
 process.on("exit", () => {
@@ -279,6 +295,68 @@ const networkPasskeys = async () => (await passkeys()).filter((k) => String(k.rp
 /** A P-256 public key of the walk's own, as the block writes one (DER, lowercase hex). */
 const madeKey = (curve = "prime256v1") => generateKeyPairSync("ec", { namedCurve: curve }).publicKey.export({ type: "spki", format: "der" }).toString("hex");
 const blockOf = (account, owner = madeKey(), active = madeKey()) => JSON.stringify({ account, owner: { key: owner, seq: "0" }, active: { key: active, seq: "0" } });
+/** The chain's id, as the chain says it to a page (64 hex digits). */
+const chainId = async () => {
+    const said = JSON.parse((await one.askChain(`transact.${host}`, "/common/chainid")).text);
+    check(/^[0-9a-f]{64}$/.test(String(said).toLowerCase()), `the chain's id: ${JSON.stringify(said).slice(0, 100)}`);
+    return String(said).toLowerCase();
+};
+const K1_ORDER = BigInt("0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141");
+/**
+ * A secp256k1 key of the walk's own that SOMEBODY HOLDS (the walk), as the network's Vault writes one (DER, the
+ * point compressed, lowercase hex), and its proof for a request: its signature over
+ * SHA-256("psibase handover v1" 00 chain-id len account len state), r then s, s in the lower half, lowercase hex.
+ * Worked out here apart from the pages and the node.
+ */
+const heldKey = () => {
+    const pair = generateKeyPairSync("ec", { namedCurve: "secp256k1" });
+    const jwk = pair.publicKey.export({ format: "jwk" });
+    const x = Buffer.from(jwk.x, "base64url"), y = Buffer.from(jwk.y, "base64url");
+    const key = Buffer.concat([Buffer.from("3036301006072a8648ce3d020106052b8104000a032200", "hex"), Buffer.from([2 | (y.at(-1) & 1)]), x]).toString("hex");
+    const proof = (chain, account, state) => {
+        const signed = Buffer.concat([Buffer.from("psibase handover v1"), Buffer.from([0]), Buffer.from(chain, "hex"), Buffer.from([account.length]), Buffer.from(account), Buffer.from([state.length]), Buffer.from(state)]);
+        // (`sign` hashes what it is given with SHA-256: the signature is over the digest itself.)
+        const rs = sign("sha256", signed, { key: pair.privateKey, dsaEncoding: "ieee-p1363" });
+        let low = BigInt(`0x${rs.subarray(32).toString("hex")}`);
+        if (low > K1_ORDER / 2n) low = K1_ORDER - low;
+        return rs.subarray(0, 32).toString("hex") + low.toString(16).padStart(64, "0");
+    };
+    return { key, proof };
+};
+/** The block a return carries: two keys and each one's proof (`by`: whose proofs they are, where not their own). */
+const provenBlock = (chain, account, state, owner, active, by = { owner, active }) =>
+    JSON.stringify({ account, owner: { key: owner.key, seq: "0" }, active: { key: active.key, seq: "0" }, proof: { owner: by.owner.proof(chain, account, state), active: by.active.proof(chain, account, state) } });
+/** WHAT THE TAB KEEPS OF A REQUEST AFTER "Take": the account, the value and when it runs out; and nothing of the admin's touch anywhere in the page's storage. */
+const keptInTab = async () => {
+    const kept = await page.evaluate(() => ({ request: JSON.parse(window.sessionStorage.getItem("x-admin.handover-request") ?? "null"), session: { ...window.sessionStorage }, local: { ...window.localStorage } }));
+    check(kept.request && Object.keys(kept.request).sort().join() === "account,expires,state", `the tab keeps ${JSON.stringify(Object.keys(kept.request ?? {}))} of the request: the account, the value and when it runs out were to be all`);
+    check(kept.request.account === PRODUCER && /^[A-Za-z0-9_-]{43}$/.test(kept.request.state) && kept.request.expires > Date.now() && kept.request.expires <= Date.now() + 10 * 60 * 1000, `the request the tab keeps: ${JSON.stringify(kept.request).slice(0, 200)}`);
+    // (The fault: the admin's touch, or anything of it, left where a script or another tab's page can read it.)
+    const all = JSON.stringify([kept.session, kept.local]);
+    check(!/"(touch|nonce|box)\\?"/.test(all) && !/nonce|\bbox\b/i.test(JSON.stringify(Object.keys({ ...kept.session, ...kept.local }))), `the page's storage holds something of a touch: ${all.slice(0, 300)}`);
+    return kept.request.state;
+};
+/**
+ * "Take" pressed on the dashboard's banner, with the tab kept from the sign-in page: the node is given the request
+ * with the admin's touch and answers 204 with nothing; the tab keeps the request. The request's value.
+ */
+const takeKept = async () => {
+    await page.goto(`${ADMIN}/#/dashboard`);
+    await page.reload();
+    await page.waitForSelector(BANNER_TAKE, { timeout: T });
+    await page.evaluate(() => window.sessionStorage.removeItem("x-admin.handover-request"));
+    const begun = page.waitForResponse((r) => new URL(r.url()).pathname === "/handover/begin" && r.request().method() === "POST", { timeout: T });
+    await page.click(BANNER_TAKE);
+    const reply = await begun;
+    const sent = JSON.parse(reply.request().postData() ?? "{}");
+    check(reply.status() === 204 && (await reply.text().catch(() => "")) === "", `the node answered ${reply.status()} to the request: ${(await reply.text().catch(() => "")).slice(0, 200)}`);
+    // (What the node is sent: the account, the value and the touch; nothing else.)
+    check(Object.keys(sent).sort().join() === "account,state,touch" && Object.keys(sent.touch ?? {}).sort().join() === "box,nonce", `the page sent the node ${JSON.stringify(Object.keys(sent))}`);
+    await page.waitForFunction(() => JSON.parse(window.sessionStorage.getItem("x-admin.handover-request") ?? "null")?.state, null, { timeout: T });
+    const state = await keptInTab();
+    check(state === sent.state, "the value the tab keeps is not the one the node was sent");
+    return state;
+};
 /** A key's short id, worked out here apart from the pages: SHA-256 over the DER bytes, 8 hex characters in two groups. */
 const shortIdOf = (hex) => createHash("sha256").update(Buffer.from(hex, "hex")).digest("hex").slice(0, 8).replace(/^(....)/, "$1 ");
 /** The chain's key record of the producer's account, as the key service says it. */
@@ -311,16 +389,10 @@ if (BRANCHES) {
         // return is refused. The faults: keys a link carries set on the account; a request used by another browser.)
         // (The tab is still kept from the sign-in page here, as in part 1: a press of Take registers a request, takes
         // the admin's touch, and the tab stays.)
-        const ask = async () => {
-            await page.goto(`${ADMIN}/#/dashboard`);
-            await page.reload();
-            await page.waitForSelector(BANNER_TAKE, { timeout: T });
-            await page.evaluate(() => window.sessionStorage.removeItem("x-admin.handover-request"));
-            await page.click(BANNER_TAKE);
-            const state = await page.waitForFunction(() => JSON.parse(window.sessionStorage.getItem("x-admin.handover-request") ?? "null")?.state, null, { timeout: T }).then((h) => h.jsonValue());
-            check(/^[A-Za-z0-9_-]{43}$/.test(state), `the value the page made: ${state}`);
-            return state;
-        };
+        const ask = takeKept;
+        const chain = await chainId();
+        /** A return's link for this tab's value: true keys with true proofs, but for what `change` makes of the block. */
+        const linkOf = (state, change = (b) => b, account = PRODUCER) => `${ADMIN}/#keys=${encodeURIComponent(JSON.stringify(change(JSON.parse(provenBlock(chain, account, state, heldKey(), heldKey())))))}&state=${state}`;
         const refused = async (link, how, of = page) => {
             await of.goto("about:blank");
             await of.goto(link);
@@ -333,19 +405,22 @@ if (BRANCHES) {
             check(record === null, `${how}: a key now controls ${PRODUCER}: ${JSON.stringify(record).slice(0, 160)}`);
         };
         const did = [];
-        await refused(`${ADMIN}/#keys=${encodeURIComponent(blockOf(PRODUCER, madeKey("secp384r1")))}&state=${await ask()}`, "this tab's value, with a key of a curve the chain does not verify");
+        await refused(linkOf(await ask(), (b) => ({ ...b, owner: { key: madeKey("secp384r1"), seq: "0" } })), "this tab's value, with a key of a curve the chain does not verify");
+        await refused(linkOf(await ask(), (b) => ({ ...b, owner: { key: madeKey(), seq: "0" } })), "this tab's value, with a key of the chain's other curve");
         did.push("a key of another kind");
-        const same = madeKey();
-        await refused(`${ADMIN}/#keys=${encodeURIComponent(blockOf(PRODUCER, same, same))}&state=${await ask()}`, "this tab's value, with one key given twice");
+        await refused(linkOf(await ask(), (b) => ({ ...b, active: b.owner, proof: { owner: b.proof.owner, active: b.proof.owner } })), "this tab's value, with one key given twice");
         did.push("one key twice");
-        await refused(`${ADMIN}/#keys=${encodeURIComponent(blockOf("alice"))}&state=${await ask()}`, "this tab's value, with keys for another account");
+        await refused(linkOf(await ask(), (b) => ({ account: b.account, owner: b.owner, active: b.active })), "this tab's value, with keys and no proof");
+        await refused(linkOf(await ask(), (b) => ({ ...b, proof: { ...b.proof, owner: b.proof.owner.slice(2) } })), "this tab's value, with a proof one byte short");
+        did.push("no proof", "a proof one byte short");
+        await refused(linkOf(await ask(), (b) => b, "alice"), "this tab's value, with keys for another account");
         did.push("keys for another account");
-        await refused(`${ADMIN}/#keys=${encodeURIComponent(blockOf(PRODUCER))}&state=${"A".repeat(43)}`, "a value nobody registered");
-        await refused(`${ADMIN}/#keys=${encodeURIComponent(blockOf(PRODUCER))}`, "no value");
+        await refused(linkOf("A".repeat(43)), "a value nobody registered");
+        await refused(`${ADMIN}/#keys=${encodeURIComponent(provenBlock(chain, PRODUCER, "A".repeat(43), heldKey(), heldKey()))}`, "no value");
         did.push("a value nobody registered", "no value");
         // IN A BROWSER WITH NO ADMIN SESSION this tab's own, still unused value is nothing: the admin page asks who it is.
         const state = await ask();
-        await v.page.goto(`${ADMIN}/#keys=${encodeURIComponent(blockOf(PRODUCER))}&state=${state}`);
+        await v.page.goto(linkOf(state));
         await v.page.waitForSelector('[data-testid^="admin-login"]', { timeout: T });
         await v.page.waitForTimeout(1500);
         check(!(await seen(HANDOVER, v.page)) || (await handoverPage(v.page)).phase === "refused", "a browser with no admin session was shown the hand-over's page");
@@ -386,12 +461,47 @@ if (BRANCHES) {
             return `"${said}"; still on the dashboard, the button there; nothing kept`;
         });
 
-    await step(p, `THE RETURN COMES AFTER THE ADMIN'S TOUCH HAS LAPSED (more than four and a half minutes after Take): a page with ONE button, "Hand over"; pressed, THE HAND-OVER FAILS (the node's vault answers that it cannot sign now): a page that says so in plain words with ONE button, "Try again"; pressed, the account is handed over and the page says "${PRODUCER} is yours."`, async () => {
-        // (The faults: a return that finds its touch too old and sends a signature request the vault must refuse; a
-        // failure that drops the person back among the settings, or that cannot be tried again.)
+    await step(p, `KEYS COME BACK WITH THIS TAB'S OWN VALUE AND NOBODY SHOWED THEY HOLD THEM (each key's proof is the other's; then proofs made for another request): THE NODE refuses, the page says so in the node's words with ONE button, the passkey is not asked for, and the account stays the node's`, async () => {
+        // (The faults: an account set under keys a link carries and nobody holds; a proof made once, for anything,
+        // good for this request; a refusal that drops the person back among the settings.)
+        const { PRIMARY } = makeUnprompted({ page, root, PRODUCER, shots, touched: () => W.touched, stuck });
+        const chain = await chainId();
+        const take = takeKept;
+        const said = [];
+        for (const [how, blockFor] of [
+            ["each key's proof is the other's", (state, owner, active) => provenBlock(chain, PRODUCER, state, owner, active, { owner: active, active: owner })],
+            ["proofs made for another request", (state, owner, active) => JSON.stringify({ ...JSON.parse(provenBlock(chain, PRODUCER, state, owner, active)), proof: JSON.parse(provenBlock(chain, PRODUCER, "B".repeat(43), owner, active)).proof })],
+            ["proofs made for another network", (state, owner, active) => provenBlock("00".repeat(32), PRODUCER, state, owner, active)],
+        ]) {
+            const state = await take();
+            const before = { ...W.touched };
+            await page.goto("about:blank");
+            await page.goto(`${ADMIN}/#keys=${encodeURIComponent(blockFor(state, heldKey(), heldKey()))}&state=${state}`);
+            await page.waitForSelector(`${HANDOVER}[data-phase="failed"]`, { timeout: T }).catch(async () => {
+                throw new Error(`${how}: the page is "${(await handoverPage()).phase}" and says "${(await page.locator(HANDOVER).innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 200)}"; the tab's log: ${p.log.slice(-8).join(" | ")}`);
+            });
+            const at = { title: (await handoverPage()).title, said: (await page.locator('[data-testid="handover-said"]').innerText()).trim() };
+            check(at.title === `${PRODUCER} was not handed over` && /^The (owner|active) key was not taken: the proof does not show that the key is held\.$/.test(at.said), `${how}: the page says "${at.title}": "${at.said}"`);
+            const found = await page.evaluate(PRIMARY.admin);
+            check(found.length === 1 && found[0].label === "Hand over", `${how}: the page's primary buttons: ${found.map((f) => `"${f.label}"`).join(", ") || "none"}`);
+            check(page.url() === `${ADMIN}/#/handover`, `${how}: the tab is at ${page.url()}`);
+            check(W.touched.get === before.get, `${how}: the passkey was asked for at the return`);
+            check((await keyRecord()) === null, `${how}: a key now controls ${PRODUCER}`);
+            said.push(`${how}: "${at.said}"`);
+        }
+        await shot("C-refused-proof");
+        const standing = await one.producerStanding();
+        check(standing.standing === "held", `after them the account is "${standing.standing}"`);
+        return `${said.join("; ")}; the account is still held by the node`;
+    });
+
+    await step(p, `THE RETURN COMES WHEN THE ADMIN'S CONSENT IS NO LONGER GOOD (it is good for ten minutes and for one signature; here it was used): a page with ONE button, "Hand over", and nothing sent by itself; pressed, the passkey is touched and THE HAND-OVER FAILS (the chain refuses a transaction that reached it too late): a page that says so in plain words with ONE button, "Hand over"; pressed, the passkey is touched again, the account is handed over to the keys that came back and the page says "${PRODUCER} is yours."`, async () => {
+        // (The faults: a return that finds no consent and leaves the person among the settings, or asks them to
+        // begin again from Take and make the keys again; a failure that cannot be tried again; anything of the
+        // admin's touch kept in the tab between the presses.)
         const { PRIMARY } = makeUnprompted({ page, root, PRODUCER, shots, touched: () => W.touched, stuck });
         const one_button = async (label, phase) => {
-            await page.waitForSelector(`${HANDOVER}[data-phase="${phase}"]`, { timeout: T });
+            await page.waitForSelector(`${HANDOVER}[data-phase="${phase}"]`, { timeout: 90000 });
             const found = await page.evaluate(PRIMARY.admin);
             check(found.length === 1 && found[0].label === label, `the "${phase}" page has the primary buttons ${found.map((f) => `"${f.label}"`).join(", ") || "none"}: "${label}" alone was to be there`);
             const box = await page.locator(`[data-walk-primary="${found[0].mark}"]`).first().boundingBox();
@@ -399,53 +509,60 @@ if (BRANCHES) {
             check(box && box.y >= 0 && box.y + box.height <= height && box.x >= 0 && box.x + box.width <= width, `"${label}" is not on the screen: ${JSON.stringify(box)}`);
             return box;
         };
-        // (Take, with the tab kept from the sign-in page: the request and the touch are this tab's.)
-        await page.goto(`${ADMIN}/#/dashboard`);
-        await page.reload();
-        await page.waitForSelector(BANNER_TAKE, { timeout: T });
-        await page.evaluate(() => window.sessionStorage.removeItem("x-admin.handover-request"));
-        await page.click(BANNER_TAKE);
-        const state = await page.waitForFunction(() => JSON.parse(window.sessionStorage.getItem("x-admin.handover-request") ?? "null")?.state, null, { timeout: T }).then((h) => h.jsonValue());
-        // THE CLOCK: the request is five minutes old when its return arrives (its time is put back; nothing waits).
-        const lapsed = await page.evaluate(() => {
-            const kept = JSON.parse(window.sessionStorage.getItem("x-admin.handover-request"));
-            const held = !!kept.touch;
-            kept.at -= 5 * 60 * 1000;
-            window.sessionStorage.setItem("x-admin.handover-request", JSON.stringify(kept));
-            return held;
-        });
-        check(lapsed, "no touch was kept with the request at the Take press");
-        const owner = madeKey(), active = madeKey();
+        const chain = await chainId();
+        // (Take, with the tab kept from the sign-in page: the admin's touch goes to the node; the tab keeps the request.)
+        const state = await takeKept();
+        const owner = heldKey(), active = heldKey();
+        const block = provenBlock(chain, PRODUCER, state, owner, active);
+        // THE CONSENT IS USED UP BEFORE THE RETURN ARRIVES: the node is asked once for the signature, by this admin
+        // session, and what it signs is thrown away (never sent to the chain; it is good for a few seconds). The
+        // node answers a consent that ran out after its ten minutes with the same answer (x-admin's own test).
+        const used = await page.evaluate(async (body) => (await fetch("/handover/complete", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).status, { state, block: JSON.parse(block) });
+        check(used === 200, `the node answered ${used} to the one signature of the consent`);
+        await page.waitForTimeout(10000);
+        check((await keyRecord()) === null, "the signature that was thrown away set keys");
         const before = { ...W.touched };
         await page.goto("about:blank");
-        await page.goto(`${ADMIN}/#keys=${encodeURIComponent(blockOf(PRODUCER, owner, active))}&state=${state}`);
+        await page.goto(`${ADMIN}/#keys=${encodeURIComponent(block)}&state=${state}`);
         let box = await one_button("Hand over", "ready");
         const ready = await handoverPage();
-        check(ready.title === `${PRODUCER}'s passkey is ready` && ready.owner === `owner: ${shortIdOf(owner)}`, `the page says "${ready.title}" with "${ready.owner}"`);
-        check(W.touched.get === before.get && (await keyRecord()) === null, "the lapsed return asked for the passkey or sent something by itself");
+        check(ready.title === `${PRODUCER}'s passkey is ready` && ready.owner === `owner: ${shortIdOf(owner.key)}`, `the page says "${ready.title}" with "${ready.owner}"`);
+        check(W.touched.get === before.get && (await keyRecord()) === null, "the return whose consent was used asked for the passkey or sent something by itself");
+        check(page.url() === `${ADMIN}/#/handover`, `the tab is at ${page.url()}`);
         await shot("C-ready-hand-over");
-        // THE FIRST TRY FAILS: the vault's answer to the signature, once.
-        let failedOnce = false;
-        const refuseOnce = (route) => (failedOnce ? route.fallback() : ((failedOnce = true), route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "The node's vault cannot sign just now." }) })));
-        await p.context.route((url) => url.pathname === "/vault/sign-as-accounts", refuseOnce);
+        // THE FIRST TRY FAILS AT THE CHAIN: the signed transaction is held back on its way for longer than it is
+        // good for, once, and then sent as it is.
+        let held = 0;
+        const holdOnce = async (route) => {
+            if (route.request().method() !== "POST" || held) return route.fallback();
+            held = Date.now();
+            await new Promise((r) => setTimeout(r, 20000));
+            return route.fallback();
+        };
+        await p.context.route((url) => url.pathname === "/push_transaction", holdOnce);
         await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-        box = await one_button("Try again", "failed");
+        box = await one_button("Hand over", "failed");
         const failed = { title: (await handoverPage()).title, said: (await page.locator('[data-testid="handover-said"]').innerText()).trim() };
-        check(failed.title === `${PRODUCER} was not handed over` && failed.said === "The node's vault cannot sign just now." && (await keyRecord()) === null, `the page says "${failed.title}": "${failed.said}"`);
+        check(held > 0, "the walk did not hold a transaction back");
+        check(failed.title === `${PRODUCER} was not handed over` && failed.said !== "" && (await keyRecord()) === null, `the page says "${failed.title}": "${failed.said}"`);
         check(page.url() === `${ADMIN}/#/handover`, `after the failure the tab is at ${page.url()}`);
-        await shot("C-failed-try-again");
+        check(W.touched.get - before.get === 1, `the passkey was asked for ${W.touched.get - before.get} times for the first try`);
+        // (Nothing of either touch is in the tab.)
+        const stored = await page.evaluate(() => JSON.stringify([{ ...window.sessionStorage }, { ...window.localStorage }]));
+        check(!/"(touch|nonce|box)\\?"/.test(stored) && !stored.includes(state), `the page's storage after the failed try: ${stored.slice(0, 300)}`);
+        await shot("C-failed-hand-over");
         await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
         await page.waitForSelector(`${HANDOVER}[data-phase="done"]`, { timeout: T });
-        await p.context.unroute((url) => url.pathname === "/vault/sign-as-accounts", refuseOnce).catch(() => undefined);
+        await p.context.unroute((url) => url.pathname === "/push_transaction", holdOnce).catch(() => undefined);
         const done_ = await handoverPage();
         const record = await keyRecord();
         const derOf = (pem) => Buffer.from(String(pem).replace(/-----[^-]+-----|\s/g, ""), "base64").toString("hex");
-        check(done_.title === `${PRODUCER} is yours.` && record && derOf(record.owner.key) === owner && derOf(record.active.key) === active, `the page says "${done_.title}"; the chain's keys: ${JSON.stringify(record).slice(0, 160)}`);
-        // (One touch for each try: the one that failed, and the one that went through.)
+        check(done_.title === `${PRODUCER} is yours.` && record && derOf(record.owner.key) === owner.key && derOf(record.active.key) === active.key, `the page says "${done_.title}"; the chain's keys: ${JSON.stringify(record).slice(0, 160)}`);
+        // (One touch for each press of "Hand over": the one that failed, and the one that went through.)
         check(W.touched.get - before.get === 2, `the passkey was asked for ${W.touched.get - before.get} times for the two tries`);
         const found = await page.evaluate(PRIMARY.admin);
         check(found.length === 1 && found[0].label === `Open Home as ${PRODUCER}`, `the Done page's primary buttons: ${found.map((f) => f.label).join(", ")}`);
-        return `"${ready.title}": "Hand over"; "${failed.title}": "${failed.said}": "Try again"; "${done_.title}"; the chain has the keys that came back`;
+        return `"${ready.title}": "Hand over"; "${failed.title}": "${failed.said}": "Hand over"; "${done_.title}"; the chain has the keys that came back`;
     });
     console.log("(The branches walk ends here: the account is handed to keys of the walk's own, so nobody enters Home as it.)");
     await one.close({ keep: process.env.KEEP_RUNNING === "1" }).catch(() => undefined);
@@ -481,6 +598,17 @@ await step(p, `A PERSON WHO IS NOT TOLD THE STEPS, FROM THE SCREEN "Boot" LEADS 
     const block = JSON.parse(new URLSearchParams(back.hash.slice(1)).get("keys"));
     check(`${back.origin}${back.pathname}${back.search}` === `${ADMIN}/` && block.account === PRODUCER, `the return: ${walked.returned.slice(0, 140)}`);
     check(done.title === `${PRODUCER} is yours.` && done.owner === `owner: ${shortIdOf(block.owner.key)}` && done.active === `active: ${shortIdOf(block.active.key)}`, `the page said "${done.title}" with "${done.owner}; ${done.active}"; the keys that came back have the ids ${shortIdOf(block.owner.key)} and ${shortIdOf(block.active.key)}`);
+    // WHAT THE ADMIN PAGE KEPT OF THE REQUEST: the account, the value and when it runs out, written once, and
+    // nothing of the admin's touch in anything it wrote to its storage on the whole path.
+    // (The fault: the touch, or the nonce and box it is, kept in the tab for the return: whatever read the tab's
+    // storage in those minutes could have had the node's vault act once.)
+    const requests = atEnd.stored.filter((w) => w.key === "x-admin.handover-request");
+    check(requests.length === 1, `the admin page wrote its request ${requests.length} times`);
+    const kept = JSON.parse(requests[0].value);
+    check(Object.keys(kept).sort().join() === "account,expires,state" && kept.account === PRODUCER && kept.state === new URL(walked.entered).searchParams.get("state"), `the admin page kept ${JSON.stringify(Object.keys(kept))} of its request`);
+    check(!atEnd.stored.some((w) => /nonce|touch|"box"/i.test(w.key) || /"(touch|nonce|box)\\?"/.test(JSON.stringify(w.value))), `the admin page wrote something of a touch to its storage: ${JSON.stringify(atEnd.stored.map((w) => w.key))}`);
+    // THE RETURN CARRIES A PROOF FOR EACH KEY, and the node took the keys on it.
+    check(/^[0-9a-f]{128}$/.test(block.proof?.owner ?? "") && /^[0-9a-f]{128}$/.test(block.proof?.active ?? ""), `the block that came back carries the proof ${JSON.stringify(block.proof).slice(0, 80)}`);
     // THE CHAIN HAS THOSE KEYS, and no other.
     const record = await keyRecord();
     // (The key service says a key as PEM: the same DER bytes.)
@@ -549,7 +677,29 @@ await step(p, `SIGNED IN, and sent links: one nobody registered leaves the perso
     await page.goto(`${ADMIN}/#/dashboard`);
     await page.waitForSelector('[data-sidebar="sidebar"], [data-slot="sidebar"]', { timeout: T });
     const state = createHash("sha256").update(`registered ${Math.random()}`).digest("base64url");
-    const begun = await page.evaluate(async (body) => (await fetch("/handover/begin", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).status, { account: PRODUCER, state });
+    // (A request is registered with a touch of the admin's passkey, which the node spends there. The walk has the
+    // admin page take one as it does for a service secret, and takes it off that request on its way: the secret's
+    // change is never sent.)
+    let touch;
+    const takeTouch = async (route) => {
+        touch = JSON.parse(route.request().postData() ?? "{}").touch;
+        await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "not sent: the walk took the touch" }) });
+    };
+    await p.context.route((url) => url.pathname === "/vault/set-secret", takeTouch);
+    await page.goto(`${ADMIN}/#/configuration`);
+    await page.getByRole("tab", { name: "Service secrets", exact: true }).click({ timeout: T });
+    await page.click('[data-testid="secret-add"]', { timeout: T });
+    await page.fill('[data-testid="secret-name"]', "x-signup.walk");
+    await page.fill('[data-testid="secret-value"]', "never-sent");
+    await page.click('[data-testid="secret-save"]');
+    await page.waitForSelector('[data-testid="secret-said"]', { timeout: T });
+    await page.keyboard.press("Escape");
+    await p.context.unroute((url) => url.pathname === "/vault/set-secret", takeTouch).catch(() => undefined);
+    check(touch && typeof touch.nonce === "string" && typeof touch.box === "string", "the walk got no touch of the admin's passkey");
+    // WITHOUT A TOUCH the node registers nothing. (The fault: a request, and the node's consent to sign for it, begun by the session alone.)
+    const bare = await page.evaluate(async (body) => (await fetch("/handover/begin", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).status, { account: PRODUCER, state });
+    check(bare === 400, `the node answered ${bare} to a request with no touch`);
+    const begun = await page.evaluate(async (body) => (await fetch("/handover/begin", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).status, { account: PRODUCER, state, touch });
     check(begun === 204, `the node answered ${begun} to the admin's request`);
     await page.goto(entry({ state, app: "home", path: "/" }));
     await inHome(`a registered request for ${PRODUCER}, which a key controls`);
