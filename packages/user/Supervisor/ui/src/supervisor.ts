@@ -1276,7 +1276,7 @@ export class Supervisor implements AppInterface {
         const before = await read();
         const app = before?.app;
         if (!before || !app) return;
-        // (Where the sign-in pages' record is seen: only if it names an account for the app and the plugins here say nobody. signed-mark.ts `asksVault`.)
+        // (Where the sign-in pages' record is seen: only if it names an account for the app and the plugins here do not say that account. signed-mark.ts `asksVault`.)
         if (!asksVault(apart, apart ? undefined : (await import("./sign-in/device")).accountFor(app) || undefined, before.user)) return;
         const answer = await vaultRequest("host", "host", { op: "ks/held", app });
         const held = answer.ok ? (answer.value as { partition?: boolean; accounts?: unknown; at?: unknown }) : undefined;

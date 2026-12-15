@@ -55,7 +55,7 @@ import { noteAsked } from "../asked-list";
 import { loadGuestSession } from "../guest-session";
 import { accountFor } from "../sign-in/device";
 import type { ConsentStores, HostTransaction } from "./consent";
-import { enteredAs } from "./entered-as";
+import { enteredAs, takeUpFor } from "./entered-as";
 import { failure } from "./failure";
 import { accountsOf } from "./accounts-of";
 import { refusedAs } from "./call-as";
@@ -101,7 +101,8 @@ export type Legacy = {
     submit(origin: string, user: string, transaction: HostTransaction, told?: string | null): Promise<{ block: number; floor: number }>;
     /** Takes up, for `origin`'s app, a sign-in that this frame's own storage does not record yet (see `seeded`). Optional. */
     /** `again`: although it was taken up for this origin before (the app has just been entered as another account: `reread`). */
-    seed?(origin: string, again?: boolean): Promise<void>;
+    /** `behind`: the key store's record of who the app is entered as is behind the sign-in pages' (./entered-as.ts `behind`). */
+    seed?(origin: string, again?: boolean, behind?: boolean): Promise<void>;
     /**
      * Where this frame's storage is kept apart from the sign-in pages'
      * (Safari): what the vault's frame beside it answers to `ks/held` for
@@ -472,10 +473,12 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
      * (`legacy.seed`: Supervisor `seedFromVault`). Once for an origin; a failure is nobody signed in.
      */
     const seeds = new Map<string, Promise<void>>();
+    /** `legacy.seed`, told whether the key store's record is behind the sign-in pages' for the origin's app (./entered-as.ts `takeUpFor`). */
+    const takeUp = (origin: string, again: boolean): Promise<void> => takeUpFor(legacy.seed, origin, again, serviceFromOrigin(origin), accountFor, sessionOf);
     const seeded = (origin: string): Promise<void> => {
         if (!legacy.seed) return Promise.resolve();
         let seed = seeds.get(origin);
-        if (!seed) seeds.set(origin, (seed = legacy.seed(origin).catch(() => undefined)));
+        if (!seed) seeds.set(origin, (seed = takeUp(origin, false)));
         return seed;
     };
 
@@ -842,7 +845,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     const reread = async (app: string): Promise<boolean> => {
         const mine = [...pages.values()].filter((page) => page.sessionApp === app);
         for (const origin of new Set(mine.map((page) => page.origin))) {
-            const again = (legacy.seed?.(origin, true) ?? Promise.resolve()).catch(() => undefined);
+            const again = takeUp(origin, true);
             seeds.set(origin, again);
             await again;
         }

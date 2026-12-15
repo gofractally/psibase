@@ -53,9 +53,20 @@ export const signedButApart = (): boolean => {
  * has their DATABASES too: a browser may share this origin's localStorage among the pages of one site and still keep
  * its databases apart under each top-level page (WebKit, on a network whose hosts are one site). There the record is
  * seen and the plugins' rows are not. That state is known by its one sign: the sign-in pages' record names an
- * account for the app (`device`), and the plugins here say nobody (`plugins`). The vault's frame is then asked, as
- * where the frame is plainly apart; where storage is shared after all it answers that it keeps no grants, and
- * nothing follows. A new account that arrived by an invite's link is entered this way: its keys were placed for the
- * app by a round of the sign-in page, which recorded the account, and the plugins under the app were never told.
+ * account for the app (`device`), and the plugins here DO NOT SAY THAT ACCOUNT (`plugins`): they say nobody (a new
+ * account that arrived by an invite's link: its keys were placed for the app by a round of the sign-in page, which
+ * recorded the account, and the plugins under the app were never told), or THEY STILL SAY AN EARLIER ACCOUNT (a
+ * second account made in the same browser: the sign-in page's round recorded it and placed its keys, and the
+ * plugins under the app went on naming the first, so that the app's pages asked "continue as" twice). The vault's
+ * frame is then asked, as where the frame is plainly apart; where storage is shared after all it answers that it
+ * keeps no grants, and nothing follows. Whether what it names is followed is `seedFromVault`'s own rule (keys
+ * placed since this frame last took a sign-in up).
  */
-export const asksVault = (apart: boolean, device: string | undefined, plugins: string | undefined): boolean => apart || (!!device && !plugins);
+export const asksVault = (apart: boolean, device: string | undefined, plugins: string | undefined): boolean => apart || (!!device && (plugins || "") !== device);
+
+/**
+ * WHETHER THE HOST-ONLY FRAME HAS A SIGN-IN TAKEN UP BEFORE IT ANSWERS WHO AN APP IS ENTERED AS (host-entry.ts
+ * `seed`): where it is kept apart from the sign-in pages (`apart`), or where the key store's record is behind the
+ * sign-in pages' (`behind`: host/entered-as.ts). Elsewhere the legacy path is not loaded for it.
+ */
+export const takesUp = (apart: boolean, behind: boolean | undefined): boolean => apart || behind === true;

@@ -37,3 +37,35 @@ export const enteredAs = (device: (app: string) => string | undefined, log: (lin
         return sealed;
     };
 };
+
+/**
+ * WHETHER THE KEY STORE'S RECORD IS BEHIND THE SIGN-IN PAGES': the device's record names an account for the app, and
+ * the sealed record, read, does not say that account (it says nobody, or an earlier account). It comes of an entry
+ * that told the sign-in pages and not the plugins: a new account whose keys the vault's own page placed for the
+ * app on a round of the sign-in page that had no sign-in to make (arrived-list.ts `arrivedAt`). The frame then has
+ * the sign-in the vault's page placed taken up before it answers who the app is entered as (frame.ts `seeded`),
+ * as where its storage is kept apart. Nothing is concluded from a record that cannot be read: there the device's
+ * record is the answer already.
+ */
+export const behind = (device: string | undefined, read: SessionRead): boolean => !!device && read.ok && (read.session.user ?? "") !== device;
+
+/**
+ * The frame's taking up of a sign-in for `origin`'s app (`seed`: frame.ts `Legacy.seed`), TOLD WHETHER THE KEY
+ * STORE'S RECORD IS BEHIND (`behind`, from the device's record and the sealed one as they are read now). A failure
+ * of the reading or of the taking up is nobody signed in: it resolves all the same.
+ */
+export const takeUpFor = async (
+    seed: ((origin: string, again?: boolean, behind?: boolean) => Promise<void>) | undefined,
+    origin: string,
+    again: boolean,
+    app: string | undefined,
+    device: (app: string) => string | undefined,
+    read: (app: string) => Promise<SessionRead>,
+): Promise<void> => {
+    if (!seed) return;
+    try {
+        await seed(origin, again, !!app && behind(device(app) || undefined, await read(app)));
+    } catch {
+        // Nobody signed in.
+    }
+};
