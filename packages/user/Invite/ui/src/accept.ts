@@ -29,7 +29,8 @@
 // (This one module of the shared library, from its source: it imports nothing.)
 import { fetchHead } from "../../../CommonApi/common/packages/common-lib/src/tapos";
 import { arrivalPath, askNext } from "./arrival";
-import { NOT_IN_TIME, type Node, OUT_OF_FUEL, refusalOf, sendFresh } from "./create";
+import { drawFailure } from "./failure";
+import { type Node, OUT_OF_FUEL, type Sent, failedReply, pushAnswer, refusalOf, sendFresh } from "./create";
 import { identiconElement } from "./identicon";
 import { LABEL, RULE, WORDS, asTyped, leaveField, nameField } from "./name-field";
 import { fromB64url, open, sign, toHex } from "./link";
@@ -84,7 +85,7 @@ const packed = async (path: string, json: unknown): Promise<Uint8Array<ArrayBuff
 };
 
 /** Sends a packed signed transaction and waits for the block it is in. What the chain said, if it refused. */
-const send = async (transaction: Uint8Array<ArrayBuffer>): Promise<{ ok: true } | { ok: false; why: string }> => {
+const send = async (transaction: Uint8Array<ArrayBuffer>): Promise<Sent> => {
     let reply: Response;
     try {
         reply = await fetch("/proxy/transact/push_transaction?wait_for=block", {
@@ -98,8 +99,17 @@ const send = async (transaction: Uint8Array<ArrayBuffer>): Promise<{ ok: true } 
     }
     if (!reply.ok) return { ok: false, why: refusalOf(reply.status, await reply.text().catch(() => "")) };
     const said = (await reply.json().catch(() => ({}))) as { outcome?: string; error?: string | null };
-    return said.outcome === "ok" ? { ok: true } : { ok: false, why: said.error || "refused" };
+    const answer = pushAnswer(said, notShown);
+    // (Tried and not applied: what the chain said is kept for whoever helps, once. Its words alone: create.ts `refusalDetail`.)
+    if (!answer.ok && !warned) {
+        warned = true;
+        console.warn("The chain did not apply the transaction:", answer.detail ?? "(it said nothing)");
+    }
+    return answer;
 };
+/** What is never written out with the chain's words: the invitation's secret, as the link has it. */
+let notShown: string[] = [];
+let warned = false;
 
 /** The node at this host and the invite's key, as the creating transaction needs them (create.ts). */
 const node = (key: CryptoKey): Node => ({
@@ -177,6 +187,7 @@ const start = async () => {
 
     // The link's secret: all of it, and the one that opens this invite's key.
     const secret = location.hash.slice(1);
+    notShown = [secret, encodeURIComponent(secret)];
     if (!secret) return over("invited you", "This link is incomplete: the part after # is missing. Open the whole link you were sent, or ask for it again.");
     const key = fromB64url(secret)?.length === 16 ? await open(record.secret, secret) : undefined;
     if (!key) return over("invited you", "This link is damaged: the part after # is not the one this invitation was made with. Open the whole link you were sent, or ask for it again.");
@@ -257,9 +268,10 @@ const start = async () => {
         void check();
     });
 
-    const fail = (text: string) => {
+    const fail = (text: string, detail?: string) => {
         busy = false;
-        alert.textContent = text;
+        // (The chain's own words for a refusal that has no sentence of its own: behind "Details", as text.)
+        drawFailure(alert, text, detail, (tag) => document.createElement(tag));
         alert.hidden = false;
         go.textContent = "Create passkey";
         input.disabled = false;
@@ -293,19 +305,6 @@ const start = async () => {
     input.focus();
 };
 
-/** What the chain said, as one of the codes the vault's sign-up page has words for. */
-const codeOf = (why: string): string => {
-    // (The chain twice refused the transaction's own time, not the invite: nothing was made; the person presses again.)
-    if (why === NOT_IN_TIME) return "not-confirmed";
-    if (why === OUT_OF_FUEL) return "refused";
-    if (/already exists|name.*taken|account.*exists/i.test(why)) return "name-taken";
-    if (/cannot be used to create more accounts|does not exist|credential|expired/i.test(why)) return "ticket-unknown";
-    if (why === "closed") return "closed";
-    if (why === "unreachable") return "not-confirmed";
-    if (/invalid account name|name/i.test(why)) return "name-invalid";
-    return "refused";
-};
-
 const FAILED: { [code: string]: string } = {
     cancelled: "The passkey was not made. Press again when you are ready.",
     unsupported: "This browser could not make a passkey. Try a current Safari, Chrome, Edge or Firefox, on a device with a screen lock.",
@@ -320,13 +319,15 @@ const FAILED: { [code: string]: string } = {
     failed: "The account was not created. Press again.",
 };
 
-const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; publicKey: Uint8Array<ArrayBuffer> }, fail: (text: string) => void) => {
+const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; publicKey: Uint8Array<ArrayBuffer> }, fail: (text: string, detail?: string) => void) => {
     const origin = hostOf("vault");
     let created = false;
     let finished = false;
     // The chain refused twice for the invitation's prepaid fuel. (The vault's window knows the codes of any
     // sign-up and tells this one back as `refused`: this page keeps what it was.)
     let fuelShort = false;
+    // The chain's words for the last creation it refused with no code (create.ts `failedReply`): shown with the sentence.
+    let detail: string | undefined;
 
     const create = async (said: { owner?: { key?: unknown; seq?: unknown }; active?: { key?: unknown; seq?: unknown } }) => {
         const part = (spec?: { key?: unknown; seq?: unknown }) => (typeof spec?.key === "string" && /^[0-9a-f]+$/i.test(spec.key) && /^\d+$/.test(String(spec.seq)) ? { key: spec.key.toLowerCase(), seq: String(spec.seq) } : undefined);
@@ -354,7 +355,9 @@ const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; pu
             return { created: true };
         }
         fuelShort = sent.why === OUT_OF_FUEL;
-        return { created: false, code: codeOf(sent.why) };
+        const reply = failedReply(sent);
+        detail = reply.detail;
+        return reply;
     };
 
     const answer = async (said: { ask?: unknown; n?: unknown; [more: string]: unknown }): Promise<object | undefined> => {
@@ -380,7 +383,7 @@ const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; pu
             case "failed":
                 finished = true;
                 if (created) return void arrived(name, false);
-                fail(fuelShort ? outOfFuel(fromHost, record.inviter) : (FAILED[String(said.code)] ?? FAILED.failed));
+                fail(fuelShort ? outOfFuel(fromHost, record.inviter) : (FAILED[String(said.code)] ?? FAILED.failed), said.code === "refused" && !fuelShort ? detail : undefined);
                 return undefined;
             case "done":
                 finished = true;

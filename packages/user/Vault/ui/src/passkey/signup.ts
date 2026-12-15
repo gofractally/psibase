@@ -23,7 +23,8 @@ export type FinaliseCode =
     | "unreachable"
     | "refused";
 
-export type Outcome = { created: true } | { created: false; code: FinaliseCode };
+/** `detail`: with `refused` only, the chain's own words as the invite's page kept them (invite.ts `readOutcome`): shown behind "Details". */
+export type Outcome = { created: true } | { created: false; code: FinaliseCode; detail?: string };
 
 /**
  * HAS THE ACCOUNT MADE, AND ASKS AGAIN ONCE (gofractally/psibase#2512).
