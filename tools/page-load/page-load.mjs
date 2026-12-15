@@ -565,7 +565,7 @@ const signIn = async (apps, optionalApps = new Set()) => {
             await page.waitForSelector('#below button:has-text("Sign in with a key file")', { timeout: 60000 });
             await page.click('#below button:has-text("Sign in with a key file")');
             await page.waitForSelector("#import-key", { timeout: 90000 });
-            if (!(await page.inputValue("#import-name"))) await page.fill("#import-name", name);
+            if (!(await page.inputValue("#import-for"))) await page.fill("#import-for", name);
             await page.fill("#import-key", pem);
             await page.click("#import-go");
         } else {
