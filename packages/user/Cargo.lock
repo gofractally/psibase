@@ -920,6 +920,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "client-picture"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "client-state-audit"
+version = "0.29.0"
+dependencies = [
+ "client-picture",
+ "event-wire",
+ "psibase",
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
 name = "cmake"
 version = "0.1.57"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5622,7 +5641,7 @@ version = "0.29.0"
 dependencies = [
  "async-graphql",
  "bk-issuer",
- "event-wire",
+ "client-state-audit",
  "fee-issuer",
  "psibase",
  "psibase-user-workspace-hack",
@@ -5667,6 +5686,7 @@ dependencies = [
 name = "tokens-client-plugin"
 version = "0.29.0"
 dependencies = [
+ "client-picture",
  "profiles-client-api",
  "psibase",
  "psibase_client_plugin",

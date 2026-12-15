@@ -154,6 +154,24 @@ class Checks(unittest.TestCase):
         self.assertEqual(cells["D3"][0], "-")
         self.assertEqual(cells["D8"][0], "-")
 
+    def test_d9_is_the_hosts_word_of_the_plugins_answers(self):
+        build = Build().package("Typed", "typed", "typed.json")
+        # (The fault: a difference the host found read as a pass, or as not run.)
+        build.result("Typed", {"D9": "the host found 2 of 40 answers from the picture that are not the query service's"})
+        self.assertEqual(build.cell("typed", "D9"), ("F", "the host found 2 of 40 answers from the picture that are not the query service's"))
+        build = Build().package("Typed", "typed", "typed.json")
+        build.result("Typed", {"D9": "pass"})
+        self.assertEqual(build.cell("typed", "D9"), ("P", ""))
+
+    def test_d10_is_the_hosts_word_that_no_entry_was_answered_inside(self):
+        build = Build().package("Typed", "typed", "typed.json")
+        # (The fault: an answer given inside an entry read as a pass.)
+        build.result("Typed", {"D10": "as alice: the host answered 1 times inside an entry into the plugin"})
+        self.assertEqual(build.cell("typed", "D10")[0], "F")
+        build = Build().package("Typed", "typed", "typed.json")
+        build.result("Typed", {"D10": "pass"})
+        self.assertEqual(build.cell("typed", "D10"), ("P", ""))
+
 
 def rows(**plugins):
     """{plugin: {check: value}}: every check P but the ones given, as `tokens={"S1": "F"}`."""

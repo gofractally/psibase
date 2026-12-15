@@ -1,0 +1,23 @@
+[package]
+name = "client-state-audit"
+description = "FOR TESTS ONLY: a client plugin and its service together in the chain tester, and the dynamic checks of the client-state audit over them"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish = false
+
+# A dev-dependency of a service crate, used from its unit tests
+# (`cargo psibase test`). It turns on the plugin runtime's test host, which a
+# shipped module must never have: nothing but a `[dev-dependencies]` section
+# may name this crate.
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_client_plugin = { path = "../../../rust/psibase_client_plugin", features = ["test-host"] }
+event-wire = { path = "../EventWire", version = "0.29.0" }
+# What a plugin tells its host of the answers it gives from its picture (D9): the
+# notification's name and record, of the crate a plugin answers through.
+client-picture = { path = "../ClientPicture", version = "0.29.0" }

@@ -75,11 +75,13 @@ ti-hostile = { path = "../test-issuers/hostile", version = "0.29.0" }
 tokens-core = { path = "../core", version = "0.29.0", features = ["model"] }
 # The terms page every issuer serves: its files' addresses, in a test.
 tokens-terms = { path = "../terms", version = "0.29.0" }
-# THE PICTURE TEST (src/picture_tests.rs): the wallet's client plugin linked
-# into a chain test, its host played against the chain (src/picture_tests/bridge.rs).
+# THE PICTURE TESTS (src/picture_tests.rs): the wallet's client plugin linked
+# into a chain test and held to the client-state audit's dynamic checks
+# (`client-state-audit`, which plays the plugin's host against the chain).
 # `test-host` is the runtime's test host on wasm32: for tests only.
-tokens-client-plugin = { path = "../client-plugin", version = "0.29.0" }
+# (`audit-faults`: the faults the audit's negative tests turn on.)
+tokens-client-plugin = { path = "../client-plugin", version = "0.29.0", features = ["audit-faults"] }
+client-state-audit = { path = "../../ClientStateAudit", version = "0.29.0" }
 psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin", features = ["test-host"] }
-event-wire = { path = "../../EventWire", version = "0.29.0" }
 # To read this service's own wasm in a test (its declared memory, its sizes).
 wasmparser = "0.215.0"
