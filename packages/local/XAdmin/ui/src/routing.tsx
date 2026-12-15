@@ -20,6 +20,7 @@ import { chainStanding, landingFor } from "./lib/node-status";
 import { LogsPage } from "./log/logs-page";
 import { CreatePage } from "./pages/create-page";
 import { DashboardPage } from "./pages/dashboard-page";
+import { HandoverPage } from "./pages/handover-page";
 import { JoinPage } from "./pages/join-page";
 import { NodeLocalPage } from "./pages/node-local-page";
 import { SetupGate } from "./pages/setup-gate";
@@ -104,6 +105,9 @@ export const Routing = () => {
                 <Route path="join" element={<JoinPage />} />
                 <Route path="create" element={<CreatePage />} />
             </Route>
+
+            {/* The return from the sign-in page with the producer account's keys: a page of its own. */}
+            <Route path="handover" element={<HandoverPage />} />
 
             <Route path="" element={<Layout />}>
                 <Route path="" element={<App />}>

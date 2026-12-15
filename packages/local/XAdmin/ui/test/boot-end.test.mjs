@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { SIGNUP_TAB_PLACE, installedLine, nextSteps, tabNamed, takeLabel } from "../src/lib/boot-end.ts";
+import { SIGNUP_TAB_PLACE, handoverWords, heldSentence, installedLine, tabNamed, takeLabel } from "../src/lib/boot-end.ts";
 
 // (The faults: a line that lists every package's name; a line that says "none failed" of a boot where one did.)
 test("the packages are one line: how many, and that none failed and none was skipped; one that failed or was skipped is named in the line", () => {
@@ -13,13 +13,13 @@ test("the packages are one line: how many, and that none failed and none was ski
     assert.equal(installedLine(75, ["Chat"]), "75 packages installed. Failed: Chat. None skipped.");
 });
 
-// (The fault: steps that name another account than the chain's producer, or that put the hand-over first.)
-test("what comes next names the chain's own producer, the hand-over last, and says the account cannot be logged in to before it", () => {
-    const next = nextSteps("prod");
-    assert.deepEqual(next.steps, ["Open sign-up and pay the sign-up account: Setup, Sign-up. (Do this first: after step 2 this page can no longer do it for you.)", "Take prod with your passkey: the button below."]);
-    assert.equal(next.held, "prod is held by this node until step 2: you cannot log in as it before then.");
-    assert.ok(nextSteps("alice").steps[1].startsWith("Take alice with") && nextSteps("alice").held.startsWith("alice is held"));
+// (The faults: a sentence or a button that names another account than the chain's producer; an end screen that
+// lists things to do.)
+test("the boot's end names the chain's own producer, in one sentence and on one button; and the hand-over's page in its words", () => {
+    assert.equal(heldSentence("prod"), "prod is held by this node. Take it with your passkey to use it.");
     assert.equal(takeLabel("prod"), "Take prod with your passkey");
+    assert.ok(heldSentence("alice").startsWith("alice is held") && takeLabel("alice") === "Take alice with your passkey");
+    assert.deepEqual(handoverWords("prod"), { sending: "Handing prod over…", ready: "prod's passkey is ready", done: "prod is yours.", openHome: "Open Home as prod", failed: "prod was not handed over", refusedTitle: "Nothing was done" });
 });
 
 // (The fault: "Go to Sign-up" landing on Setup's first tab.)

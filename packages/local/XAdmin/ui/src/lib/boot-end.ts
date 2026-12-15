@@ -13,16 +13,21 @@ export const installedLine = (installed: number, failed: string[] = [], skipped:
     return `${packages} ${said.join(" ")}`;
 };
 
-/** The two steps after a boot, in their order, and why nobody can log in as the producer before the second. */
-export const nextSteps = (producer: string): { steps: string[]; held: string } => ({
-    steps: [
-        "Open sign-up and pay the sign-up account: Setup, Sign-up. (Do this first: after step 2 this page can no longer do it for you.)",
-        `Take ${producer} with your passkey: the button below.`,
-    ],
-    held: `${producer} is held by this node until step 2: you cannot log in as it before then.`,
-});
-/** The button that takes the producer's account, at the boot's end. */
+/** The boot's end: the one sentence, and the one button. */
+export const heldSentence = (producer: string) => `${producer} is held by this node. Take it with your passkey to use it.`;
+/** The button that takes the producer's account. */
 export const takeLabel = (producer: string) => `Take ${producer} with your passkey`;
+
+/** The page the return from the sign-in page comes to (pages/handover-page.tsx). */
+export const handoverWords = (producer: string) => ({
+    sending: `Handing ${producer} over…`,
+    /** Only where the node's vault wants the admin's passkey at that moment. */
+    ready: `${producer}'s passkey is ready`,
+    done: `${producer} is yours.`,
+    openHome: `Open Home as ${producer}`,
+    failed: `${producer} was not handed over`,
+    refusedTitle: "Nothing was done",
+});
 
 /** Setup's address with the Sign-up tab selected (the router's place: the page's fragment). */
 export const SIGNUP_TAB_PLACE = "/configuration?tab=sign-up";

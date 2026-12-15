@@ -25,7 +25,7 @@ export const readProducerStanding = async (producer: string): Promise<ProducerSt
 };
 
 /** Hands the producer's account to the keys of `block`: one touch. */
-export const handOver = async (how: AsProducer & { block: HandoverBlock }): Promise<void> => {
+export const handOver = async (how: AsProducer & { block: HandoverBlock; touch?: { nonce: string; box: string } }): Promise<void> => {
     if (how.block.account !== how.producer) throw new Error(`These keys are for ${how.block.account}, not for ${how.producer}.`);
     const { send, producerKey } = await asProducer(how);
     await send(`Handing ${how.producer} to your passkey`, (at) =>
@@ -36,6 +36,7 @@ export const handOver = async (how: AsProducer & { block: HandoverBlock }): Prom
             { key: how.block.active.key, seq: how.block.active.seq },
             at,
         ),
+        how.touch,
     );
     how.progress("Done.");
 };

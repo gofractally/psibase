@@ -1,12 +1,10 @@
 import { TakeProducerAccount } from "@/components/take-producer-account";
 import { useProducerStanding } from "@/hooks/use-producer-standing";
-import { SIGNUP_TAB_PLACE, installedLine, nextSteps, takeLabel } from "@/lib/boot-end";
+import { heldSentence, installedLine, takeLabel } from "@/lib/boot-end";
 import { tabBootMark } from "@/lib/boot-mark";
 import { CircleCheck } from "lucide-react";
 import ConfettiExplosion from "react-confetti-explosion";
 import { useNavigate } from "react-router-dom";
-
-import { siblingUrl } from "@psibase/common-lib";
 
 import { Button } from "@shared/shadcn/ui/button";
 import {
@@ -22,8 +20,6 @@ export const BootSuccess = ({ installed = [] }: { installed?: string[] }) => {
     const navigate = useNavigate();
     // The chain this page just made starts with its producer account held by this node.
     const { producer, standing } = useProducerStanding();
-
-    const next = nextSteps(producer);
 
     const leaveFor = (place: string) => {
         // (The person has been shown the boot's end: src/lib/boot-mark.ts.)
@@ -69,54 +65,21 @@ export const BootSuccess = ({ installed = [] }: { installed?: string[] }) => {
                             </details>
                         </div>
                     )}
-                    {producer !== "" && (
-                        <div
-                            className="grid gap-1 pt-2 text-sm"
-                            data-testid="boot-next"
-                        >
-                            <p className="font-medium">What comes next</p>
-                            <ol className="list-decimal space-y-1 pl-5">
-                                {next.steps.map((step) => (
-                                    <li key={step}>{step}</li>
-                                ))}
-                            </ol>
-                            <p
-                                className="text-muted-foreground text-xs"
-                                data-testid="boot-next-held"
-                            >
-                                {next.held}
-                            </p>
-                        </div>
+                    {producer !== "" && standing === "held" && (
+                        <p className="pt-2 text-sm" data-testid="boot-held">
+                            {heldSentence(producer)}
+                        </p>
                     )}
                 </CardHeader>
                 <CardFooter className="flex flex-col items-center gap-2">
-                    <div className="flex w-full flex-wrap items-start justify-center gap-2">
-                        <Button
-                            variant="outline"
-                            data-testid="boot-go-signup"
-                            onClick={() => leaveFor(SIGNUP_TAB_PLACE)}
-                        >
-                            Go to Sign-up
-                        </Button>
-                        {producer !== "" && standing === "held" && (
-                            <span
-                                className="grid gap-1"
-                                data-testid="boot-take-producer"
-                            >
-                                <TakeProducerAccount
-                                    producer={producer}
-                                    label={takeLabel(producer)}
-                                />
-                            </span>
-                        )}
-                    </div>
-                    <Button asChild variant="link">
-                        <a href={siblingUrl("")} onClick={() => tabBootMark().clear()}>
-                            Home
-                        </a>
-                    </Button>
-                    <Button variant="link" onClick={onClickDashboard}>
-                        Admin Dashboard
+                    {producer !== "" && standing === "held" && (
+                        <span className="grid w-full gap-1" data-testid="boot-take-producer">
+                            <TakeProducerAccount producer={producer} label={takeLabel(producer)} />
+                        </span>
+                    )}
+                    {/* (The dashboard shows the same button until the account is taken: components/producer-take-banner.tsx.) */}
+                    <Button variant="link" size="sm" data-testid="boot-later" onClick={onClickDashboard}>
+                        {standing === "held" ? "Later" : "Admin dashboard"}
                     </Button>
                 </CardFooter>
             </Card>

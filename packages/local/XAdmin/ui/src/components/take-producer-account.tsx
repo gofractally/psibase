@@ -9,7 +9,11 @@ import { postJson, siblingUrl } from "@psibase/common-lib";
 
 import { Button } from "@shared/shadcn/ui/button";
 
+import { wasCancelled } from "../lib/admin-login";
 import { BEGIN_PATH, REQUEST, requestKeys } from "../lib/handover-return";
+import { vaultAdmin } from "../lib/vault-admin";
+
+const vault = vaultAdmin();
 
 /** `label`: the button's words where the place it stands has its own (the boot's end names the account). */
 export const TakeProducerAccount = ({ producer, size, label }: { producer: string; size?: "sm" | "default"; label?: string }) => {
@@ -19,7 +23,12 @@ export const TakeProducerAccount = ({ producer, size, label }: { producer: strin
         setBusy(true);
         setSaid("");
         try {
+            // THIS PRESS IS THE ADMIN'S CONSENT TO THE HAND-OVER: the node's vault signs as the producer's
+            // account only after a touch of the admin's passkey, and it is taken here, at the press, so that the
+            // return can finish by itself (lib/handover-return.ts, `HeldTouch`). A test node asks for none.
+            const touch = (await vault.contents()).development ? undefined : await vault.touch(navigator.credentials);
             const to = requestKeys({
+                touch,
                 store: window.sessionStorage,
                 random: (bytes) => crypto.getRandomValues(bytes),
                 now: Date.now(),
@@ -32,7 +41,7 @@ export const TakeProducerAccount = ({ producer, size, label }: { producer: strin
             await postJson(BEGIN_PATH, { account: producer, state: new URL(to).searchParams.get(REQUEST.state) });
             window.location.assign(to);
         } catch (e) {
-            setSaid(`The request could not be started: ${e instanceof Error ? e.message : String(e)}`);
+            setSaid(wasCancelled(e) ? "The passkey was not touched, so nothing was started." : `The request could not be started: ${e instanceof Error ? e.message : String(e)}`);
             setBusy(false);
         }
     };

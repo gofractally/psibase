@@ -60,6 +60,32 @@ const keyOf = (which: string, said: unknown): HandoverKey => {
     return { key: der, seq: BigInt(seq) };
 };
 
+/** The members of `said`, exactly `names` and no other. */
+const only = (said: unknown, names: string[]): boolean =>
+    typeof said === "object" && said !== null && !Array.isArray(said) && Object.keys(said).sort().join() === [...names].sort().join();
+
+/**
+ * THE BLOCK AS A RETURN FROM THE SIGN-IN PAGE CARRIES IT (lib/handover-return.ts), read STRICTLY: nobody compares
+ * short ids before these keys are set, so nothing but the one shape is taken. Exactly `{account, owner, active}`,
+ * each key exactly `{key, seq}`; the account is the one that was asked for; both keys are public keys in DER of a
+ * curve the chain verifies (P-256 or secp256k1: the network's Vault makes secp256k1 keys for an account), and they
+ * are two keys. Anything else throws.
+ */
+export const parseReturnedBlock = (text: string, account: string): HandoverBlock => {
+    let said: unknown;
+    try {
+        said = JSON.parse(text);
+    } catch {
+        throw new Error("not the block");
+    }
+    if (!only(said, ["account", "owner", "active"])) throw new Error("not the block's members");
+    const { owner, active } = said as { owner: unknown; active: unknown };
+    if (!only(owner, ["key", "seq"]) || !only(active, ["key", "seq"])) throw new Error("not a key's members");
+    const block = parseHandoverBlock(text, account);
+    if (block.owner.key.length === block.active.key.length && block.owner.key.every((b, i) => b === block.active.key[i])) throw new Error("one key twice");
+    return block;
+};
+
 /**
  * The pasted text as a block, for the producer's account `producer` of
  * this node. Refuses, in words, text that is not the one shape, and a

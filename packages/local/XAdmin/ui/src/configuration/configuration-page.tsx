@@ -36,7 +36,6 @@ import { Logger } from "../log/logger";
 import { PsinodeConfigUI, PsinodeConfigUpdate } from "./interfaces";
 import { MinerPotContent } from "./miner-pot";
 import { NodeAdminsContent } from "./node-admins";
-import { returned } from "../lib/handover-return";
 import { ProducerAccountContent } from "./producer-account";
 import { ServiceSecretsContent } from "./service-secrets";
 import { SignupSettingsContent } from "./signup-settings";
@@ -175,7 +174,7 @@ export const ConfigurationForm = ({
     // (A return with the keys for the producer's account is shown where that account is: Sign-up.)
     // (And an address may name the Sign-up tab: the boot's end sends the admin there. src/lib/boot-end.ts.)
     const named = tabNamed(useLocation().search);
-    const [selectedTab, setSelectedTab] = useState<string>(returned().is === "nothing" ? (named ?? "connections") : "sign-up");
+    const [selectedTab, setSelectedTab] = useState<string>(named ?? "connections");
     const activeTab =
         !chainReady && selectedTab === "node-admins"
             ? "connections"
