@@ -63,6 +63,7 @@ import { grantFor } from "../enter/make-grant";
 import { noteChosen } from "../enter/chosen";
 import { decodeRequest, sealFor } from "../enter/transport";
 import { NOTED, takeIntent } from "./intent";
+import { wayOn } from "./way-on";
 import { forgetAccountKey, keepsAccountKey } from "../keystore";
 import { peekOtk, put, putFor, putOwnLogin, takeFor } from "../transit";
 import { sealedGrantFor } from "../enter/make-grant";
@@ -135,6 +136,17 @@ const button = (label: string, cancel?: () => void) =>
         $("cancel").onclick = () => cancel?.();
         act.focus();
     });
+
+/**
+ * A screen that does nothing more, WITH A WAY ON (way-on.ts): the person is
+ * never left with words alone. Back to where the address says they came
+ * from, where the page accepts that; otherwise to the network's own address.
+ */
+const stuck = (title: string, lede: string) => {
+    screen(title, lede);
+    const on = wayOn(back, what, rootHost(), location.protocol);
+    void button(on.label).then(() => location.replace(on.href));
+};
 
 const say = (message: string) => {
     $("notice").textContent = message;
@@ -492,7 +504,7 @@ const signUp = async (via: Channel) => {
     const app = query.get("app") ?? "";
     const path = query.get("path") ?? "/";
     if (!ACCOUNT_NAME.test(app) || app === "vault" || app === "supervisor" || !path.startsWith("/") || path.startsWith("//"))
-        return screen("Nothing to do here", "This page is reached from signing up.");
+        return stuck("Nothing to do here", "This page is reached from signing up.");
     const tellHost = back?.hostname ?? "";
     /** Who creates the account: asked where the sign-up stands (`body` without keys), or told the keys. */
     const finaliseWith = async (body: { name?: string; owner?: unknown; active?: unknown }): Promise<Outcome> =>
@@ -820,7 +832,7 @@ const start = async () => {
     $("host").textContent = location.hostname;
     $("brand-host").textContent = location.hostname;
     document.title = `Vault · ${rootName}`;
-    const nothing = () => screen("Nothing to do here", "This page is reached from signing in, from the vault or from an app.");
+    const nothing = () => stuck("Nothing to do here", "This page is reached from signing in, from the vault or from an app.");
     if (!window.PublicKeyCredential || !navigator.credentials) {
         if (back && what !== "vault")
             return leave({ pk_error: "unsupported", pk_message: "Signing in here uses a passkey, and this browser doesn't offer them." });
@@ -833,11 +845,11 @@ const start = async () => {
     // neither does one that differs in any parameter from the one the note was made of. The note is taken first,
     // whatever comes of it. (A sign-up has its own word: the window that opened this one, the invite's page, `signUp`.)
     if (what !== null && NOTED.has(what) && !(await takeIntent(query)))
-        return screen("Nothing to do here", "This page is reached from signing in, when a passkey is to be made or used. Go back to where you were and try again.");
+        return stuck("Nothing to do here", "This page is reached from signing in, when a passkey is to be made or used. Go back and try again.");
     try {
         if (what === "create" && ACCOUNT_NAME.test(account)) await create();
         else if (what === "invite" && ACCOUNT_NAME.test(account)) {
-            if (!inviter) return screen("Nothing to do here", "This page is reached from an invitation. Open your invitation's link and start there.");
+            if (!inviter) return stuck("Nothing to do here", "This page is reached from an invitation. Open your invitation's link and start there.");
             await signUp(inviter);
         }
         else if (what === "get") await withExisting();
