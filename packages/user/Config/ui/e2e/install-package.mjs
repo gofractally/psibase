@@ -27,6 +27,7 @@
 //                              (button on) and, under the list, "Some installed packages have changed since they
 //                              were installed."; the page's own update brings them forward (their sites serve
 //                              other files), with no command line
+//     STORE_KEEPS=<accounts>   (with PAGE_UPDATES) apps the store lists before those updates and must still list after
 //   CHANGED_PACKAGES=<dir>     on a chain made with this build's Packages and Config and OLDER files of other
 //                              packages at the same version: nothing is exported and no command is run; with
 //                              NODE_PACKAGES=1 the node's directory is given the files of <dir>, and PAGE_UPDATES
@@ -362,36 +363,36 @@ globalThis.walkOnAsProducer = async (given) => {
          * names, hashed together. (Two builds of one package serve different files; the chain keeps no hash to ask.)
          */
         const SITES = { Home: `${HOME}/`, Supervisor: `https://supervisor.${root}/sign-in.html`, Vault: `https://vault.${root}/`, CommonApi: `${HOME}/common/common-lib.js`, Config: `https://config.${root}/` };
+        const get = async (url, post) => {
+            const u = new URL(url);
+            const cookie = (await p.context.cookies(url).catch(() => [])).map((c) => `${c.name}=${c.value}`).join("; ");
+            return new Promise((resolve) => {
+                const req = https.request({ host: "127.0.0.1", port: u.port, path: u.pathname + u.search, method: post ? "POST" : "GET", servername: u.hostname, rejectUnauthorized: false, timeout: 30000, headers: { Host: u.host, Accept: "*/*", "Accept-Encoding": "br, gzip", ...(post ? { "Content-Type": "application/graphql", "Content-Length": Buffer.byteLength(post) } : {}), ...(cookie ? { Cookie: cookie } : {}) } }, (r) => {
+                    const chunks = [];
+                    r.on("data", (c) => chunks.push(c));
+                    r.on("end", () => {
+                        const sent = Buffer.concat(chunks);
+                        const how = r.headers["content-encoding"];
+                        let body = sent;
+                        try {
+                            body = how === "br" ? zlib.brotliDecompressSync(sent) : how === "gzip" ? zlib.gunzipSync(sent) : sent;
+                        } catch {
+                            // (hashed as sent)
+                        }
+                        resolve({ status: r.statusCode, body });
+                    });
+                });
+                req.on("timeout", () => req.destroy(new Error("no answer in 30 s")));
+                req.on("error", (e) => resolve({ status: 0, body: Buffer.from(String(e.message)) }));
+                req.end(post);
+            });
+        };
         const served = async (name) => {
             const at = SITES[name];
             if (!at) return "(no address of this package is read)";
             // (A site's files are stored compressed and sent only that way: asked for so, and opened here.)
             // (Asked of the node's own listener with the host's name and this browser's cookies: a name under
             // .localhost is the browser's to resolve, not this process's.)
-            const get = async (url) => {
-                const u = new URL(url);
-                const cookie = (await p.context.cookies(url).catch(() => [])).map((c) => `${c.name}=${c.value}`).join("; ");
-                return new Promise((resolve) => {
-                    const req = https.request({ host: "127.0.0.1", port: u.port, path: u.pathname + u.search, method: "GET", servername: u.hostname, rejectUnauthorized: false, timeout: 30000, headers: { Host: u.host, Accept: "*/*", "Accept-Encoding": "br, gzip", ...(cookie ? { Cookie: cookie } : {}) } }, (r) => {
-                        const chunks = [];
-                        r.on("data", (c) => chunks.push(c));
-                        r.on("end", () => {
-                            const sent = Buffer.concat(chunks);
-                            const how = r.headers["content-encoding"];
-                            let body = sent;
-                            try {
-                                body = how === "br" ? zlib.brotliDecompressSync(sent) : how === "gzip" ? zlib.gunzipSync(sent) : sent;
-                            } catch {
-                                // (hashed as sent)
-                            }
-                            resolve({ status: r.statusCode, body });
-                        });
-                    });
-                    req.on("timeout", () => req.destroy(new Error("no answer in 30 s")));
-                    req.on("error", (e) => resolve({ status: 0, body: Buffer.from(String(e.message)) }));
-                    req.end();
-                });
-            };
             const first = await get(at);
             if (first.status !== 200) return `status ${first.status} (${first.body.toString("utf8").replace(/\s+/g, " ").slice(0, 60)})`;
             const hash = createHash("sha256").update(first.body);
@@ -401,6 +402,22 @@ globalThis.walkOnAsProducer = async (given) => {
                 hash.update(`${new URL(url).pathname} ${r.status}`).update(r.body);
             }
             return `${hash.digest("hex").slice(0, 12)} (${1 + linked.length} files)`;
+        };
+        /**
+         * STORE_KEEPS=<accounts>: apps the store must still list after their packages are brought forward. (The fault:
+         * a listing counts only while the listed folder is what it was; an app listed by another package's script is
+         * out of the store, and off Home, once its own package is installed again with other contents.)
+         */
+        const KEEPS = named("STORE_KEEPS");
+        const inStore = async () => {
+            const out = {};
+            for (const account of KEEPS) {
+                const r = await get(`https://appstore.${root}/graphql`, `query { app(account: "${account}") { card { account name } } }`);
+                let said;
+                try { said = JSON.parse(r.body.toString("utf8")); } catch { said = null; }
+                out[account] = r.status === 200 && said?.data ? (said.data.app ? `"${said.data.app.card.name}"` : "not listed") : `status ${r.status} (${r.body.toString("utf8").replace(/\s+/g, " ").slice(0, 80)})`;
+            }
+            return out;
         };
         const servedOf = async (names) => Object.fromEntries(await Promise.all(names.map(async (n) => [n, await served(n)])));
         const servedAll = () => servedOf(SAME);
@@ -521,6 +538,9 @@ globalThis.walkOnAsProducer = async (given) => {
                 check(wrong.length === 0, `the Packages page does not offer an update of ${wrong.join(", ")}: it says ${UPDATES.map((n) => `${n} ${rows[n]}`).join(", ")}`);
                 check(await config.getByText(NOTE).first().isVisible().catch(() => false), `the page does not say "${NOTE}"`);
                 const servedBefore = await servedOf(UPDATES);
+                const storeBefore = await inStore();
+                const unlisted = KEEPS.filter((a) => !storeBefore[a].startsWith('"'));
+                check(unlisted.length === 0, `before the update the store does not list ${unlisted.join(", ")}: ${KEEPS.map((a) => `${a} ${storeBefore[a]}`).join(", ")}`);
                 const install = config.getByRole("button", { name: /^Install \d+ packages$/ });
                 for (const n of UPDATES) {
                     const row = await rowOf(config, n);
@@ -557,6 +577,10 @@ globalThis.walkOnAsProducer = async (given) => {
                 check(unread.length === 0, `what ${unread.join(", ")} serves could not be read: ${unread.map((n) => `${n} ${servedBefore[n]} -> ${servedAfter[n]}`).join(", ")}`);
                 const stayed = UPDATES.filter((n) => !moves(n));
                 check(stayed.length === 0, `the page's update left the site of ${stayed.join(", ")} as it was: ${stayed.map((n) => `${n} ${servedBefore[n]}`).join(", ")}`);
+                // THE STORE STILL LISTS THE APPS WHOSE PACKAGES WERE BROUGHT FORWARD, by the names it had for them.
+                const storeAfter = await inStore();
+                const gone = KEEPS.filter((a) => storeAfter[a] !== storeBefore[a]);
+                check(gone.length === 0, `after the update the store's listing changed: ${gone.map((a) => `${a} was ${storeBefore[a]}, is ${storeAfter[a]}`).join(", ")}`);
                 // THE PERSON, WHO WAS SIGNED IN ALL ALONG: the tab they have open, loaded again (Home and the sign-in page were replaced under it).
                 await page.goto(`${HOME}/`);
                 let bar = "";
@@ -573,7 +597,7 @@ globalThis.walkOnAsProducer = async (given) => {
                 check(behind.length === 0, `after the update the Packages page says ${UPDATES.map((n) => `${n} ${rows[n]}`).join(", ")}`);
                 check(!(await config.getByText(NOTE).first().isVisible().catch(() => false)), `the page still says "${NOTE}"`);
                 given.servedBefore = undefined;
-                return `${did.join(", ")}; passkey prompts: made ${W.touched.create - before.create}, used ${W.touched.get - before.get}; ${seconds} s to the page's last word; the page said: ${screens.join(" ; ")}; transactions pushed: ${pushes.slice(pushedBefore).map((x) => `${x.status} (${x.bytes} bytes)`).join(", ")}; served before -> after: ${UPDATES.map((n) => `${n} ${servedBefore[n]} -> ${servedAfter[n]}`).join(", ")}; the rows then: ${UPDATES.map((n) => `${n} ${rows[n]}`).join(", ")}; Home loaded again says "${bar.slice(0, 80)}"`;
+                return `${did.join(", ")}; passkey prompts: made ${W.touched.create - before.create}, used ${W.touched.get - before.get}; ${seconds} s to the page's last word; the page said: ${screens.join(" ; ")}; transactions pushed: ${pushes.slice(pushedBefore).map((x) => `${x.status} (${x.bytes} bytes)`).join(", ")}; served before -> after: ${UPDATES.map((n) => `${n} ${servedBefore[n]} -> ${servedAfter[n]}`).join(", ")}; the rows then: ${UPDATES.map((n) => `${n} ${rows[n]}`).join(", ")}${KEEPS.length ? `; the store lists, before -> after: ${KEEPS.map((a) => `${a} ${storeBefore[a]} -> ${storeAfter[a]}`).join(", ")}` : ""}; Home loaded again says "${bar.slice(0, 80)}"`;
             });
 
         if (WITH_CLI && ALSO.length)
