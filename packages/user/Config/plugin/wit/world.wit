@@ -16,12 +16,14 @@ interface branding {
 
 interface packaging {
     use host:types/types.{error};
-    use packages:plugin/types.{meta, package-info, package-op-full, package-op-info, package-preference, package-source};
+    use packages:plugin/types.{installed-package, package-info, package-op-full, package-op-info, package-preference, package-source};
 
     set-account-sources: func(accounts: list<string>) -> result<_, error>;
 
     get-sources: func(owner: string) -> result<list<package-source>, error>;
-    get-installed-packages: func() -> result<list<meta>, error>;
+    /// Each installed package with the account that installed it and the
+    /// SHA-256 of the package file it was installed from.
+    get-installed-packages: func() -> result<list<installed-package>, error>;
 
     /// Given the available package index (fetched by the UI, since package
     /// repositories may live on other chains or plain HTTP servers), returns

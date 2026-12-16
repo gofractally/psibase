@@ -71,10 +71,12 @@ interface types {
         new: option<list<u8>>,
     }
 
-    /// An installed package and the account that installed it
+    /// An installed package, the account that installed it, and the
+    /// SHA-256 (32 bytes) of the package file it was installed from
     record installed-package {
         meta: meta,
         owner: string,
+        sha256: list<u8>,
     }
 }
 

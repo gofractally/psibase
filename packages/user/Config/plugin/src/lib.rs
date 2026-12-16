@@ -26,7 +26,7 @@ use virtual_server::plugin::types::{
 };
 
 use exports::config::plugin::packaging::{
-    Meta, PackageInfo, PackageOpFull, PackageOpInfo, PackagePreference, PackageSource,
+    InstalledPackage, PackageInfo, PackageOpFull, PackageOpInfo, PackagePreference, PackageSource,
 };
 use exports::config::plugin::producers::ClaimType;
 
@@ -143,9 +143,9 @@ impl Packaging for ConfigPlugin {
         packages::plugin::queries::get_sources(&owner)
     }
 
-    fn get_installed_packages() -> Result<Vec<Meta>, Error> {
+    fn get_installed_packages() -> Result<Vec<InstalledPackage>, Error> {
         assert_caller_self();
-        packages::plugin::queries::get_installed_packages()
+        packages::plugin::queries::get_installed()
     }
 
     fn resolve_packages(

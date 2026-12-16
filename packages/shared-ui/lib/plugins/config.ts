@@ -24,8 +24,15 @@ class Packaging extends PluginInterface {
         return this._call<[owner: string], PackageSource[]>("getSources");
     }
 
+    /**
+     * Each installed package, the account that installed it, and the SHA-256 (32 bytes) of the package file it was
+     * installed from.
+     */
     get getInstalledPackages() {
-        return this._call<[], InstalledPackageMeta[]>("getInstalledPackages");
+        return this._call<
+            [],
+            { meta: InstalledPackageMeta; owner: string; sha256: Uint8Array }[]
+        >("getInstalledPackages");
     }
 
     /**
