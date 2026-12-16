@@ -148,6 +148,60 @@ class XFoo:
         self.foo11.service('x-bar1', wasm=self.updated_wasm)
         self.foo11.service('x-bar2', wasm=self.added_wasm)
 
+def brotli_stored(data):
+    '''A Brotli stream of `data` (1 to 65536 bytes) as one uncompressed
+    meta-block: a site's files are kept compressed, and python has no
+    Brotli module of its own.'''
+    assert 0 < len(data) <= 65536
+    return (((len(data) - 1) << 4) | (1 << 20)).to_bytes(3, 'little') + data + b'\x03'
+
+def build_package_dir(node):
+    '''The directory of packages (with index.json) that the command line
+    boots and installs from when no source is named.'''
+    beside = os.path.dirname(node.executable)
+    for d in [os.path.join(os.environ.get('PSIBASE_DATADIR', ''), 'packages'),
+              os.path.join(os.environ.get('PSINODE_RS_PREFIX', ''), 'share', 'psibase', 'packages'),
+              os.path.join(beside, 'share', 'psibase', 'packages'),
+              os.path.join(beside, '..', 'share', 'psibase', 'packages')]:
+        if os.path.exists(os.path.join(d, 'index.json')):
+            return d
+    raise RuntimeError('the package directory of this build was not found')
+
+def copy_with_one_changed(source, directory, name, member, contents):
+    '''Copies the package directory `source` to `directory` with one
+    package's file made again: `member` of its archive holds `contents`,
+    every other entry is as it was, and the index states the new file's
+    hash at the version it had. Returns (version, old hash, new hash).'''
+    with open(os.path.join(source, 'index.json')) as file:
+        index = json.load(file)
+    result = None
+    for entry in index:
+        src = os.path.join(source, entry['file'])
+        dst = os.path.join(directory, entry['file'])
+        if entry['name'] != name:
+            with open(src, 'rb') as i, open(dst, 'wb') as o:
+                o.write(i.read())
+            continue
+        replaced = False
+        with zipfile.ZipFile(src) as old, zipfile.ZipFile(dst, 'w') as new:
+            for info in old.infolist():
+                data = old.read(info)
+                if info.filename == member:
+                    data = contents
+                    replaced = True
+                new.writestr(info, data, compress_type=info.compress_type)
+        if not replaced:
+            raise RuntimeError('%s has no %s' % (entry['file'], member))
+        with open(dst, 'rb') as file:
+            sha256 = hashlib.sha256(file.read()).hexdigest()
+        result = (entry['version'], entry['sha256'], sha256)
+        entry['sha256'] = sha256
+    if result is None:
+        raise RuntimeError('the index has no %s' % name)
+    with open(os.path.join(directory, 'index.json'), 'w') as file:
+        json.dump(index, file)
+    return result
+
 class TestPsibase(unittest.TestCase):
     @testutil.psinode_test
     def test_push(self, cluster):
@@ -228,6 +282,77 @@ class TestPsibase(unittest.TestCase):
                 self.assertEqual(a.get('/file2.txt', 'foo').status_code, 404)
                 self.assertResponse(a.get('/file3.txt', 'foo'), 'added')
                 self.assertResponse(a.get('/file4.txt', 'bar2'), 'cancel server')
+
+    @testutil.psinode_test
+    def test_upgrade_changed_file(self, cluster):
+        '''THE FAULT THIS HOLDS OFF: every build makes its packages at one
+        version, and a command line that compares versions only says
+        "nothing to do" for a package whose file changed
+        (gofractally/psibase#2556); or it takes more than the one that
+        changed; or it takes it again on every run, because what it
+        records is not the hash of the file it installed.'''
+        a = cluster.complete(*testutil.generate_names(1))[0]
+        a.boot(packages=['Minimal', 'Explorer', 'Sites'])
+        a.wait(new_block())
+
+        def recorded():
+            edges = a.graphql('packages', 'query { installed(first: 500) { edges { node { name version sha256 } } } }')['installed']['edges']
+            return {e['node']['name']: e['node']['sha256'].lower() for e in edges}
+        def psibase(command, source, *options):
+            return a.run_psibase(command + list(options) + a.node_args() + ['--package-source', source], stdout=subprocess.PIPE, encoding='utf-8').stdout
+        def upgrade(source):
+            # (What the command will do and what it did are said on stderr.)
+            said = a.run_psibase(['upgrade', '-y'] + a.node_args() + ['--package-source', source], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding='utf-8').stdout
+            return said, [line.strip() for line in said.splitlines() if line.startswith('  ')]
+        def site_page():
+            return a.get('/', 'explorer', headers={'Accept': 'text/html', 'Accept-Encoding': 'br'}, stream=True)
+
+        built = build_package_dir(a)
+        with open(os.path.join(built, 'index.json')) as file:
+            stated = {e['name']: e['sha256'].lower() for e in json.load(file)}
+
+        # The chain as it was booted records, for each package, the hash
+        # the directory it was booted from states: nothing has changed.
+        before = recorded()
+        self.assertIn('Explorer', before)
+        self.assertGreater(len(before), 3)
+        self.assertEqual(before, {name: stated[name] for name in before})
+        self.assertEqual(psibase(['list'], built, '--updates'), '')
+
+        page = b'<!doctype html><title>changed at the same version</title>'
+        with tempfile.TemporaryDirectory() as dir:
+            # One package's file differs at the version installed (one
+            # file of its site), beside the others as they were.
+            (version, old, new) = copy_with_one_changed(built, dir, 'Explorer', 'site/explorer/index.html.br', brotli_stored(page))
+            self.assertEqual(old.lower(), before['Explorer'])
+            self.assertNotEqual(new, before['Explorer'])
+            served = site_page()
+            self.assertEqual(served.status_code, 200)
+            self.assertNotEqual(served.raw.read(decode_content=False), brotli_stored(page))
+
+            # Exactly that package is listed, as changed
+            self.assertEqual(psibase(['list'], dir, '--updates'), 'Explorer %s (changed)\n' % version)
+
+            # Exactly that package is replaced: its record is the hash
+            # of the new file, every other record is as it was, and its
+            # site serves the file that changed.
+            (first, changes) = upgrade(dir)
+            self.assertEqual(changes, ['Reinstall Explorer %s' % version], first)
+            a.wait(new_block())
+            after = recorded()
+            self.assertEqual(after, dict(before, Explorer=new), first)
+            served = site_page()
+            self.assertEqual(served.status_code, 200)
+            self.assertEqual(served.raw.read(decode_content=False), brotli_stored(page))
+            self.assertEqual(psibase(['list'], dir, '--updates'), '')
+
+            # A second upgrade has nothing to do, and says so: the records stay
+            (second, changes) = upgrade(dir)
+            self.assertEqual(changes, [], second)
+            self.assertIn('Nothing to install.', second)
+            a.wait(new_block())
+            self.assertEqual(recorded(), after, second)
+            self.assertEqual(psibase(['list'], dir, '--updates'), '')
 
     @testutil.psinode_test
     def test_upgrade(self, cluster):
