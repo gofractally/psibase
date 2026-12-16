@@ -410,8 +410,9 @@ impl From<types::Status> for AccountStatus {
 // stack: its own key signs, and nothing is asked on a page.
 mod roles {
     pub use crate::bindings::exports::supervisor::roles::roles_hook_auth::Guest;
+    pub use crate::bindings::host::types::types::Claim;
     pub use crate::bindings::supervisor::roles::types::{
-        Action, Claim, KeySet, Level, Rendered, Working, WorkingState, WrapAnswer,
+        Action, KeySet, Level, Rendered, Working, WorkingState, WrapAnswer,
     };
 }
 
