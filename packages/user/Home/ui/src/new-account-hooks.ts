@@ -15,8 +15,13 @@ export interface NewAccountHooks {
     create(name: string): Promise<Created>;
 }
 
-/** The service whose client plugin makes an account owned by another (`api.new-account(name, owner)`). */
-export const OWNED_APP = "auth-delegate";
+/**
+ * The service whose client plugin makes an account owned by another (`api.new-account(name, owner)`): BY ITS ACCOUNT
+ * (`auth-delg`, AuthDelegate.hpp `service`), which is what the dock asks an app by. Its package and its plugin's
+ * crate are named `auth-delegate`: that is no account (an account's name is 10 characters at the most), and the
+ * supervisor's frame refuses a channel that names it, whole, so that nothing ever answered ("No answer yet").
+ */
+export const OWNED_APP = "auth-delg";
 const METHOD = "new_account";
 
 /**

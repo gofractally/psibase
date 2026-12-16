@@ -32,8 +32,9 @@
 //   i  a role the frame does not confirm at all is left with a BLOCKING notice; until OK no app is framed; on OK the
 //      app in front is loaded afresh as the person
 //   d, f, g also: where a layer's own page asked, the dock's own approval sheet does not ask as well
-//   k  (ROLES_OWNED=1 only: a chain with owned accounts) an account the person owns: its row says "Owned by you" and
-//      no level; a Save there brings up THE DOCK'S OWN SHEET, which lists every action the app asked for, in order,
+//   k  (ROLES_OWNED=1 only: a chain with owned accounts) an account the person owns, MADE AT THE DOCK'S OWN PAGE
+//      "New account" (the menu's row, a name typed, one press: one transaction) and entered by its "Use <name>"; its
+//      row says "Owned by you" and no level; a Save there brings up THE DOCK'S OWN SHEET, which lists every action the app asked for, in order,
 //      before any key is used; Cancel uses no key and sends nothing; one Approve is one transaction of the owner's,
 //      and the app is told it was SENT
 //
@@ -546,37 +547,81 @@ try {
     // k. AN OWNED ACCOUNT (ROLES_OWNED=1: a chain whose auth-delg answers the roles hooks and whose registry lists
     // owned accounts). No layer has a page of its own: the dock's own sheet is the asking.
     if (process.env.ROLES_OWNED === "1") {
-        const owned = "own" + rand();
-        push([{ sender: mate, service: "auth-delg", method: "newAccount", data: { name: owned, owner: name, mode: "requireNew" } }]);
+        // (A name with a digit: the free names' rule to come.)
+        const owned = "ow" + rand() + "7";
+        /** How often the passkey was asked so far: the uses the browser's passkey device counts, over all its passkeys. */
+        const prompts = async () => (await p.cdp.send("WebAuthn.getCredentials", { authenticatorId: p.authenticatorId })).credentials.reduce((n, c) => n + c.signCount, 0);
+        /** A press where the thing is drawn: in the window as it stands, and nothing drawn over it there. */
+        const pressSeen = async (selector, what) => {
+            const loc = page.locator(selector).first();
+            await loc.waitFor({ state: "visible", timeout: 30000 });
+            let box = await loc.boundingBox();
+            for (const end = Date.now() + 3000; Date.now() < end; ) {
+                await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
+                const next = await loc.boundingBox();
+                const still = !!box && !!next && box.x === next.x && box.y === next.y && box.width === next.width && box.height === next.height;
+                box = next;
+                if (still) break;
+            }
+            const vp = page.viewportSize();
+            const inWindow = !!box && box.x >= 0 && box.y >= 0 && box.x + box.width <= vp.width && box.y + box.height <= vp.height;
+            const onTop = inWindow && (await loc.evaluate((el) => {
+                const r = el.getBoundingClientRect();
+                const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+                return !!at && (el === at || el.contains(at));
+            }));
+            if (!inWindow || !onTop) say(false, `k. NOT WHERE A PERSON CAN PRESS IT (${vp.width}x${vp.height}): ${what}: ${JSON.stringify(box)}${inWindow ? "; something else is drawn over it" : ""}`);
+            if (inWindow) await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+            else await loc.click({ timeout: 20000 });
+        };
+        // k0. THE DOCK'S OWN PAGE "New account" MAKES IT: the menu's row, a name typed, one press of "Create account".
         await page.goto(`${HOME}/`);
-        await page.waitForFunction(() => window.__home?.account, null, { timeout: T });
+        await page.waitForFunction(() => window.__home?.account && !window.__home.role?.path, null, { timeout: T });
+        const prompts0 = await prompts();
+        from = p.log.length;
+        before = applied();
         await menu();
-        const row = page.locator(`[data-role-enter="${owned}"]`);
-        await row.waitFor({ timeout: 30000 });
-        const rowWords = (await row.innerText()).replace(/\s+/g, " ").trim();
-        say(rowWords.includes("Owned by you") && !/Approve|Propose|View/.test(rowWords), `k. THE MENU'S ROW OF AN OWNED ACCOUNT says whose it is and no level: "${rowWords}"`);
-        await row.click({ timeout: 20000 });
-        await page.waitForFunction(() => window.__home.role?.path?.length === 2, null, { timeout: T });
+        await pressSeen("#panel-me #me-new-account", "the menu's row to make an account");
+        await page.locator("#new-account .na-field").waitFor({ state: "visible", timeout: 30000 });
+        await pressSeen("#new-account .na-field", "the New account page's field");
+        await page.keyboard.type(owned, { delay: 20 });
+        const canCreate = await page.locator("#new-account #na-go:not([disabled])").waitFor({ timeout: 30000 }).then(() => true, () => false);
+        const hint = (await page.locator("#new-account #na-hint").innerText().catch(() => "")).trim();
+        await shot("k-new-account");
+        if (canCreate) await pressSeen("#new-account #na-go", "the New account page's Create account");
+        const made = await page.locator("#new-account #na-use").waitFor({ state: "visible", timeout: 90000 }).then(() => true, () => false);
+        const page0 = (await page.locator("#new-account").innerText().catch(() => "")).replace(/\s+/g, " ").trim().slice(0, 300);
+        await shot("k-new-account-made");
+        sent = published(from);
+        const prompts1 = await prompts();
+        say(canCreate && made && sent.length === 1 && /^auth-delg::newaccount$/i.test(sent[0].join()) && applied() - before === 1, `k0. THE DOCK'S "New account" PAGE MAKES AN ACCOUNT OWNED BY THE PERSON IN ONE TRANSACTION: the name typed: "${hint}"; the page then: "${page0}"; published ${JSON.stringify(sent)}; applied ${applied() - before}; passkey prompts for it: ${prompts1 - prompts0}`);
+        if (!made) throw new Error(`the New account page did not make ${owned}: nothing of an owned account can be walked`);
+        // ("Use <name>": the page's one way on, into the account just made.)
+        await pressSeen("#new-account #na-use", "the New account page's Use");
+        const inIt = await page.waitForFunction(() => window.__home.role?.path?.length === 2, null, { timeout: T }).then(() => true, () => false);
+        say(inIt && (await page.locator("#new-account").isHidden()), `k0. "Use ${owned}" ENTERS IT: role ${JSON.stringify(await rolePath())}; the page's note: "${(await page.locator("#new-account .na-hint").last().innerText().catch(() => "")).trim()}"`);
+        if (!inIt) throw new Error(`${owned} was not entered`);
         const signedBefore = () => page.evaluate(() => window.__home.roleSigned.length);
         // k1. CANCEL: the sheet lists what the app asked for; no key is used and nothing is sent.
         ({ f, from, before } = await typeAndSave("Owned " + owned));
         const signed0 = await signedBefore();
+        const prompts2 = await prompts();
         await page.waitForSelector("#ask-role-approve", { state: "visible", timeout: 30000 });
         let up = await sheet();
         await shot("k-owned-sheet");
         say(!!up && up.title === `As ${owned}` && up.lines.join() === "profiles · setProfile,profiles · setProvider" && up.open === 0 && up.cancel === "Cancel", `k1. BEFORE ANY KEY IS USED THE DOCK'S SHEET LISTS EVERY ACTION THE APP ASKED FOR, IN ORDER, Details closed: ${JSON.stringify(up)}`);
-        say((await signedBefore()) === signed0 && applied() === before && published(from).length === 0, `k1. with the sheet up nothing is signed or sent: signed ${(await signedBefore()) - signed0}, applied ${applied() - before}, published ${published(from).length}`);
-        await page.locator("#ask-role-close").click({ timeout: 5000 });
+        say((await signedBefore()) === signed0 && applied() === before && published(from).length === 0 && (await prompts()) === prompts2, `k1. with the sheet up nothing is signed or sent, and the passkey was not asked: signed ${(await signedBefore()) - signed0}, applied ${applied() - before}, published ${published(from).length}, passkey prompts ${(await prompts()) - prompts2}`);
+        await pressSeen("#ask-role-close", "the sheet's Cancel");
         await page.waitForFunction(() => !document.getElementById("ask-strip"), null, { timeout: 20000 });
         await page.waitForTimeout(8000);
         status = await f.locator("#save-status").innerText().catch(() => "?");
-        say((await signedBefore()) === signed0 && applied() === before && published(from).length === 0 && !/Saved/.test(status) && !/^Proposed/.test(status), `k1. CANCEL USES NO KEY AND SENDS NOTHING: signed ${(await signedBefore()) - signed0}, applied ${applied() - before}, published ${JSON.stringify(published(from))}; the page: "${status}"`);
+        say((await signedBefore()) === signed0 && applied() === before && published(from).length === 0 && (await prompts()) === prompts2 && !/Saved/.test(status) && !/^Proposed/.test(status), `k1. CANCEL USES NO KEY AND SENDS NOTHING: signed ${(await signedBefore()) - signed0}, applied ${applied() - before}, published ${JSON.stringify(published(from))}, passkey prompts ${(await prompts()) - prompts2}; the page: "${status}"`);
         // k2. APPROVE: one press, one transaction of the owner's, and the app is told it was SENT.
         const pressedBefore = approvals;
         ({ f, from, before } = await typeAndSave("Owned " + owned));
         await page.waitForSelector("#ask-role-approve", { state: "visible", timeout: 30000 });
         up = await sheet();
-        say(!!up && up.lines.join() === "profiles · setProfile,profiles · setProvider" && (await signedBefore()) === signed0, `k2. the sheet again, before any key: ${JSON.stringify(up)}`);
+        say(!!up && up.lines.join() === "profiles · setProfile,profiles · setProvider" && (await signedBefore()) === signed0 && (await prompts()) === prompts2, `k2. the sheet again, before any key (passkey prompts ${(await prompts()) - prompts2}): ${JSON.stringify(up)}`);
         refused = await asked();
         await f.locator("#save-status", { hasText: /Saved|Not saved|Proposed/ }).waitFor({ timeout: 60000 }).catch(() => undefined);
         await page.waitForTimeout(8000);
@@ -584,8 +629,18 @@ try {
         status = await f.locator("#save-status").innerText().catch(() => "?");
         const noteUp = await page.locator("#role-note").count();
         await shot("k-owned-sent");
-        say(!refused && approvals - pressedBefore === 1 && (await signedBefore()) === signed0 + 1 && sent.length === 1 && /^auth-delg::actas$/i.test(sent[0].join()), `k2. AFTER ONE APPROVE, ONE TRANSACTION OF THE OWNER'S: not sent: ${refused}; Approve pressed ${approvals - pressedBefore}; signed ${(await signedBefore()) - signed0}; published ${JSON.stringify(sent)}`);
+        const prompts3 = await prompts();
+        say(!refused && approvals - pressedBefore === 1 && (await signedBefore()) === signed0 + 1 && sent.length === 1 && /^auth-delg::actas$/i.test(sent[0].join()) && applied() - before === 1 && prompts3 - prompts2 <= 1, `k2. AFTER ONE APPROVE, ONE TRANSACTION OF THE OWNER'S: not sent: ${refused}; Approve pressed ${approvals - pressedBefore}; signed ${(await signedBefore()) - signed0}; published ${JSON.stringify(sent)}; applied ${applied() - before}; passkey prompts ${prompts3 - prompts2}`);
         say(/Saved/.test(status) && !/Proposed/.test(status) && noteUp === 0, `k2. THE APP IS TOLD IT WAS SENT, and the dock says nothing of a proposal: the page: "${status}"; the dock's notice up: ${noteUp}`);
+        // k3. THE MENU'S ROW, back as the person: whose it is, and no level.
+        await menu();
+        await pressSeen(`[data-role-return="${name}"]`, "the menu's way back to the person");
+        await page.waitForFunction(() => !window.__home.role?.path, null, { timeout: T });
+        await menu();
+        const row = page.locator(`[data-role-enter="${owned}"]`);
+        await row.waitFor({ timeout: 30000 });
+        const rowWords = (await row.innerText()).replace(/\s+/g, " ").trim();
+        say(rowWords.includes("Owned by you") && !/Approve|Propose|View/.test(rowWords), `k3. THE MENU'S ROW OF AN OWNED ACCOUNT says whose it is and no level: "${rowWords}"`);
     } else console.log("(k, an owned account, was not walked: ROLES_OWNED is not 1)");
 } catch (e) {
     failed++;

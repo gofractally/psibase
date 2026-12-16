@@ -3,6 +3,7 @@ import { WORDS_A_MANAGER_READS } from "../../../CommonApi/common/packages/common
 import { type Model, type NameRule, NOT_AVAILABLE, START, afterCreate, afterTaken, afterTyping, converted, creating, exampleFor, mayAskTaken, mayCreate, picture, refusalOf, ruleWords, stateOf, stateWords, withRule } from "./new-account-core";
 import { RULE_TODAY, connectNewAccount, dummyNewAccount, newAccount } from "./new-account-hooks";
 import { nameField, pageOf } from "./new-account";
+import { viewOf } from "../../../Supervisor/ui/src/host/shell";
 
 const TODAY = RULE_TODAY;
 /** The rule as it is to become: shorter, and with a digit. Nothing of the page may be written for one rule. */
@@ -186,7 +187,17 @@ describe("where the network cannot make one, the page says so and never pretends
         const asked: unknown[] = [];
         connectNewAccount((app, method, args) => (asked.push([app, method, args]), Promise.resolve(null)), () => "alice", () => Promise.resolve(false));
         expect(await newAccount.create("shop-2026")).toEqual({ ok: true });
-        expect(asked).toEqual([["auth-delegate", "new_account", { name: "shop-2026", owner: "alice" }]]);
+        expect(asked).toEqual([["auth-delg", "new_account", { name: "shop-2026", owner: "alice" }]]);
+    });
+    // THE FAULT: the service asked by its package's name ("auth-delegate"), which is no account: the supervisor's
+    // frame refuses a channel that names it (Supervisor host/shell.ts `viewOf`: an app's name is an account's, 10
+    // characters at the most), nothing answers, and the page says "No answer yet" for ever (seen on a chain, by walk).
+    it("the owning service is asked by a name the supervisor's frame takes for an app: an account's", async () => {
+        const asked: string[] = [];
+        connectNewAccount((app) => (asked.push(app), Promise.resolve(null)), () => "alice", () => Promise.resolve(false));
+        await newAccount.create("shop-2026");
+        expect(asked).toHaveLength(1);
+        expect(viewOf("home", asked[0])).toEqual({ app: asked[0], shell: "home" });
     });
     it("the service's no is a refusal in its words; no answer in time is neither made nor refused", async () => {
         connectNewAccount(() => Promise.reject(new Error("account already exists")), () => "alice", () => Promise.resolve(false));
