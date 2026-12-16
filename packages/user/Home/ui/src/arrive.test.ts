@@ -384,20 +384,41 @@ describe("the account's keys were not published with what the person did: what t
     });
 });
 
-describe("the dock's line and press for an address it frames nothing for (strayWords)", () => {
-    it("THE STORE ANSWERED 'not listed': the person is told where the link they were sent leads, and one press opens it", async () => {
+describe("the dock's line and press for an address it frames nothing for (strayWords), by what the address names", () => {
+    it("A PAGE of an account that is not an app: the person is told where the link they were sent leads, and one press opens it", async () => {
         const { strayWords } = await import("./arrive");
-        expect(strayWords("genesis", "genesis.psibase.example", false)).toEqual({ line: "You were sent a link to genesis.psibase.example. ", press: "Open it", opens: true });
-        // (Whatever is said of asking again: there is nothing to ask again about.)
-        expect(strayWords("genesis", "genesis.psibase.example", false, true)).toEqual({ line: "You were sent a link to genesis.psibase.example. ", press: "Open it", opens: true });
+        expect(strayWords("genesis", "genesis.psibase.example", "page")).toEqual({ line: "You were sent a link to genesis.psibase.example. ", press: "Open it", opens: true });
+        expect(strayWords("genesis", "genesis.psibase.example", "page", true)).toEqual({ line: "You were sent a link to genesis.psibase.example. ", press: "Open it", opens: true });
+    });
+    it("NO ACCOUNT: a plain line saying it is not an app on this network; no press, no link, and no host is written (there is none)", async () => {
+        const { strayWords } = await import("./arrive");
+        expect(strayWords("nosuchapp12345", "nosuchapp12345.psibase.example", "none")).toEqual({ line: 'You were sent a link to "nosuchapp12345", which is not an app on this network.' });
+        expect(strayWords("nosuch12", "nosuch12.psibase.example", "none", true)).toEqual({ line: 'You were sent a link to "nosuch12", which is not an app on this network.' });
     });
     it("THE STORE COULD NOT BE ASKED: the line says that and concludes nothing about the account; the one press asks again, opens nothing and names no host", async () => {
         const { strayWords } = await import("./arrive");
-        expect(strayWords("exchange", "exchange.psibase.example", true)).toEqual({ line: 'The App Store could not be asked about "exchange" just now. ', press: "Try again" });
+        expect(strayWords("exchange", "exchange.psibase.example", "unasked")).toEqual({ line: 'The App Store could not be asked about "exchange" just now. ', press: "Try again" });
+        expect(strayWords("exchange", "exchange.psibase.example", "unasked", true)).toEqual({ line: 'Asking the App Store about "exchange" again… ', press: "Try again", busy: true });
     });
-    it("THE QUESTION IS ON ITS WAY AGAIN: the line says so and the press takes no second one", async () => {
+    it("THE NETWORK COULD NOT BE ASKED whether there is such an account: said as that, not as the store's; the press asks again", async () => {
         const { strayWords } = await import("./arrive");
-        expect(strayWords("exchange", "exchange.psibase.example", true, true)).toEqual({ line: 'Asking the App Store about "exchange" again… ', press: "Try again", busy: true });
+        expect(strayWords("genesis", "genesis.psibase.example", "unread")).toEqual({ line: 'The network could not be asked about "genesis" just now. ', press: "Try again" });
+        expect(strayWords("genesis", "genesis.psibase.example", "unread", true)).toEqual({ line: 'Asking the network about "genesis" again… ', press: "Try again", busy: true });
+    });
+    it("what the accounts service's answer makes of an account the store does not list: there is one, a page; none, no account; could not be asked, nothing concluded", async () => {
+        const { strayKindOf } = await import("./arrive");
+        expect(strayKindOf(true)).toBe("page");
+        expect(strayKindOf(false)).toBe("none");
+        expect(strayKindOf(undefined)).toBe("unread");
+    });
+    it("A NAME NO ACCOUNT CAN HAVE, by the chain's own rule (the library's codec): too long, or not a name; a name an account can have is one", async () => {
+        const { mayBeAccount } = await import("./arrive");
+        const { accountNumber } = await import("../../../CommonApi/common/packages/common-lib/src/account-number");
+        // (The dock's own pattern for an address lets 18 characters through; the chain's names are shorter.)
+        expect(mayBeAccount("nosuchappwwwg", accountNumber)).toBe(false);
+        expect(mayBeAccount("genesis", accountNumber)).toBe(true);
+        expect(mayBeAccount("nosuch12", accountNumber)).toBe(true);
+        expect(mayBeAccount("x-admin", accountNumber)).toBe(true);
     });
 });
 

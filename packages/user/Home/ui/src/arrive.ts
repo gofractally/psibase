@@ -429,19 +429,37 @@ export const outsideWords = (at: { app: string; name: string; host: string }): {
 /** How often the store is asked about one app before the dock says it could not be asked (main.ts `show`). */
 export const STORE_ASKS = 3;
 /**
- * THE DOCK'S LINE AND ITS ONE PRESS FOR AN ADDRESS IT FRAMES NOTHING FOR (a page of an account that is not an app:
- * an issuer's terms, say). The store ANSWERED that it does not list the account: the person is told where the link
- * they were sent leads, and one press opens it in a tab of its own (`opens`: the only way from Home to such a page).
- * The store COULD NOT BE ASKED (`unasked`): the dock says only that, concludes nothing about the account, links
- * nowhere, and its one press asks the store again (`again`: that question is on its way, and the press takes no
- * second one). `host` is the account's own host, as the address bar would show it.
+ * WHAT AN ADDRESS THE DOCK FRAMES NOTHING FOR NAMES (main.ts `stray`):
+ * - "page": an account of this network that is not an app (an issuer's terms, say): the store answered that it does
+ *   not list it, and the accounts service that there is such an account;
+ * - "none": NO ACCOUNT. The name cannot be an account's at all (`mayBeAccount`: nothing is asked about it, of anybody),
+ *   or the accounts service answered that there is none;
+ * - "unasked": the store could not be asked whether it lists it; "unread": the store does not, and the accounts
+ *   service could not be asked whether there is such an account. Nothing is concluded from either.
  */
-export const strayWords = (app: string, host: string, unasked: boolean, again = false): { line: string; press: string; opens?: true; busy?: true } =>
-    !unasked
+export type StrayKind = "page" | "none" | "unasked" | "unread";
+/** The kind once the accounts service has answered about an account the store does not list (`undefined`: it could not be asked). */
+export const strayKindOf = (exists: boolean | undefined): StrayKind => (exists === undefined ? "unread" : exists ? "page" : "none");
+/** Whether `name` can be an account's name at all, by the chain's own rule (`number`: the name as its number, common-lib `accountNumber`; 0 for none). */
+export const mayBeAccount = (name: string, number: (name: string) => bigint): boolean => number(name) !== 0n;
+
+/**
+ * THE DOCK'S LINE AND ITS ONE PRESS FOR AN ADDRESS IT FRAMES NOTHING FOR, by what it names (`StrayKind`).
+ * A PAGE: the person is told where the link they were sent leads, and one press opens it in a tab of its own
+ * (`opens`: the only way from Home to such a page). NO ACCOUNT: a plain line saying it is not an app on this
+ * network, NO PRESS AND NO LINK: there is nothing there to open, and asking again would answer the same. COULD NOT
+ * BE ASKED (the store, or the network about the account): the dock says only that, concludes nothing, links nowhere,
+ * and its one press asks again (`again`: the question is on its way, and the press takes no second one).
+ * `host` is the account's own host, as the address bar would show it.
+ */
+export const strayWords = (app: string, host: string, kind: StrayKind, again = false): { line: string; press?: string; opens?: true; busy?: true } =>
+    kind === "page"
         ? { line: `You were sent a link to ${host}. `, press: "Open it", opens: true }
-        : again
-          ? { line: `Asking the App Store about "${app}" again… `, press: "Try again", busy: true }
-          : { line: `The App Store could not be asked about "${app}" just now. `, press: "Try again" };
+        : kind === "none"
+          ? { line: `You were sent a link to "${app}", which is not an app on this network.` }
+          : again
+            ? { line: kind === "unasked" ? `Asking the App Store about "${app}" again… ` : `Asking the network about "${app}" again… `, press: "Try again", busy: true }
+            : { line: kind === "unasked" ? `The App Store could not be asked about "${app}" just now. ` : `The network could not be asked about "${app}" just now. `, press: "Try again" };
 
 /**
  * AN APP'S PAGE DID NOT COME UP IN ITS FRAME (main.ts `silent`; `why`: desk.ts `whyNotShown`). WHAT IS SAID PLAINLY is

@@ -32,7 +32,8 @@
 //   a place too long to show         not kept: the app's first page, and the line says so
 //   the account is signed out in another tab, and another account signs up there   the place is let go; the
 //                                    first account's installed apps are not the second's
-//   an account the store does not list   the dock's plain line, no frame
+//   an address the dock frames nothing for   a name no account can have or has: a plain line, no press, no link;
+//                                    an account that is not an app: the line and "Open it"; no frame of any
 //   the line at 1280, 700 and 390 px, both schemes: sizes, and the stage starting under it
 //
 //   node arrive.mjs <port> [app that is listed and not pre-added] [another such app] [a third]
@@ -338,7 +339,11 @@ try {
     await page.waitForFunction((who) => window.__home?.account === who, name, { timeout: T }).catch(() => {});
     let d = await dock();
     hold(d.account === name, "the dock there is the new account's", d.account);
-    hold(d.carried === null && d.active !== APP, `the place asked for before the sign-up is not opened by it`, d);
+    // A NEW PERSON ENDS WHERE THE LINK LED (0fc035a0ef): the arrival's `next`, with the private part the tab kept. The
+    // app is listed and is not one of a new account's, so that is the store's page of it with the place kept whole;
+    // the app itself is not opened (the next line: nothing of it is framed or asked for).
+    d = (await until(async () => ((await dock()).carried ? await dock() : undefined), 20000)) ?? (await dock());
+    hold(d.carried?.app === APP && d.carried.path === PLACE && d.active === "appstore" && d.at === `/@appstore/app/${APP}`, `a new person ends where the link led: the store's page of ${APP} (listed, not theirs yet), the place kept whole with its private part`, d);
     hold(framesOf(APP).length === 0 && askedOf(APP).length === 0, `through the whole sign-up nothing of ${APP} was framed or asked for`, askedOf(APP).slice(0, 3));
 
     // ---- the address again, as the new account: read again ----
@@ -749,12 +754,39 @@ try {
         await notNow();
     }
 
-    // ---- an account the store does not list ----
-    await fromOutside(`${HOME}/@nosuchapp${rand().slice(0, 4)}/x?y`);
-    const stray = await until(async () => ((await dock()).stray ? await dock() : undefined));
-    hold(!!stray && stray.active === null && stray.carried === null, "an account the store does not list: the dock's plain line, no store page, nothing kept", await dock());
-    hold((await visible(page.locator("#stray"))) && (await page.locator("#stray").innerText()).startsWith("You were sent a link to nosuchapp") && (await page.locator("#stray-open").innerText()).trim() === "Open it", "the line says where the link leads, and one press, \"Open it\"", await page.locator("#lead").innerText());
-    hold(page.frames().every((f) => f === page.mainFrame() || !f.url().includes("nosuchapp")), "no frame of it");
+    // ---- an address the dock frames nothing for: a name no account can have; a name no account has; an account that is not an app ----
+    const strayAt = async (app) => {
+        await fromOutside(`${HOME}/@${app}/x?y`);
+        // (The line with something to read in it: a line that says it is asking again is not the answer.)
+        return await until(async () => {
+            const d = await dock();
+            return d.stray === app && (await visible(page.locator("#stray"))) ? d : undefined;
+        });
+    };
+    const lead = async () => ({ line: (await page.locator("#stray").innerText().catch(() => "")).trim(), presses: await page.locator("#lead a, #lead button").evaluateAll((all) => all.map((b) => ({ id: b.id, says: b.textContent.trim(), href: b.getAttribute("href") }))) });
+    const hosted = async (app) => page.locator(`a[href^="${originOf(app)}"]`).count();
+    // (13 characters: the dock's own pattern for an address lets it through, and no account of the chain can be named so.)
+    const never = `nosuchapp${rand().slice(0, 4)}`;
+    let stray = await strayAt(never);
+    hold(!!stray && stray.active === null && stray.carried === null, "a name no account can have: the dock's plain line, no store page, nothing kept", await dock());
+    let drawn = await lead();
+    hold(drawn.line === `You were sent a link to "${never}", which is not an app on this network.` && drawn.presses.length === 0 && (await hosted(never)) === 0, "the line says it is not an app on this network: no press, and no link to a host that is not there", drawn);
+    hold(page.frames().every((f) => f === page.mainFrame() || !f.url().includes(never)), "no frame of it");
+    // (A name an account could have, and none does: the accounts service says so.)
+    const nobody = `nsx${rand().slice(0, 4)}7`;
+    stray = await strayAt(nobody);
+    drawn = await lead();
+    hold(!!stray && drawn.line === `You were sent a link to "${nobody}", which is not an app on this network.` && drawn.presses.length === 0 && (await hosted(nobody)) === 0, "a name no account has: the same plain line, no press, no link", drawn);
+    // (An account there is, which is not an app: the person's own. The link they were sent can be opened, in a tab of its own.)
+    const mine = (await dock()).account;
+    stray = await strayAt(mine);
+    drawn = await lead();
+    hold(
+        !!stray && drawn.line === `You were sent a link to ${mine}.${HOST}.` && drawn.presses.length === 1 && drawn.presses[0].id === "stray-open" && drawn.presses[0].says === "Open it" && drawn.presses[0].href === `${originOf(mine)}/x?y`,
+        `an account that is not an app (@${mine}): the line says where the link leads, and one press, "Open it", to that very address`,
+        drawn,
+    );
+    hold(page.frames().every((f) => f === page.mainFrame() || !f.url().startsWith(originOf(mine))), "no frame of it");
 
     hold(errors.length === 0, "no page raised an error", errors.slice(0, 3));
 } catch (e) {

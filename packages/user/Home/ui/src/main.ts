@@ -48,7 +48,7 @@
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
-import { type Carried, accountControl, knownWho, welcomeShown, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, mutedWords, namedApp, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore, STORE_ASKS, strayWords } from "./arrive";
+import { type Carried, accountControl, knownWho, welcomeShown, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore, STORE_ASKS, strayWords } from "./arrive";
 import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
 import { type Action, type Role, REGISTRY_APP, connectRoles, connectRolesSend, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
@@ -64,6 +64,7 @@ import { forgetFragment, keptPlaceOf, placeForRound as roundPlace, takeFragment 
 import { type Opened, OPENED_BACK, OPENED_CLOSE, backOf, openedAfter, openedStill, openedWords } from "./opened";
 import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, accountWays, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
 import { websiteRow } from "./website";
+import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 import "./dock.css";
 import { sheetHeight } from "./ask-sheet";
 import "./roles.css";
@@ -201,7 +202,10 @@ const readSessionAuth = (): Promise<boolean> => {
  */
 let carried: (Carried & { who: string }) | undefined;
 /** An address that names an account that is not one of the dock's apps: said in a line, with no frame. */
-let stray: { app: string; path: string; unasked?: true; again?: true } | undefined;
+let stray: { app: string; path: string; kind: StrayKind; again?: true } | undefined;
+/** Whether there is such an account, as the accounts service answered it, for the accounts the store does not list (arrive.ts `StrayKind`); and the requests that wait for that answer. */
+const accountThere = new Map<string, boolean>();
+const accountAsking = askedOnce<{ path: string }>();
 /** What the address asked for before the network's apps were known. */
 let pending: { app: string; path: string | undefined; push: boolean; asker?: string; how?: Carried["how"] } | undefined;
 /** How long the approval page that was just put on top takes no press: a press already on its way is not its answer. */
@@ -656,6 +660,14 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
     // ONLY AN APP THE ACCOUNT HAS INSTALLED IS SHOWN (README, decision 45). No frame is made for any other, nothing
     // of it is loaded, it is told nothing and entered as nobody.
     if (!mayShow(app)) {
+        // (A NAME NO ACCOUNT CAN HAVE: nothing is asked about it, of the store or anybody. arrive.ts `mayBeAccount`.)
+        if (!mayBeAccount(app, accountNumber)) {
+            carried = undefined;
+            stray = { app, path: route, kind: "none" };
+            active = undefined;
+            drawDesktop();
+            return draw();
+        }
         // WHETHER THE STORE LISTS IT is asked of the store's own plugin, about that one account, once.
         // (A SECOND REQUEST WHILE THE ANSWER IS ON ITS WAY takes the first one's place and waits with it: it is not
         // taken for "the store does not list it". arrive.ts `askedOnce`.)
@@ -691,7 +703,7 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
                 const wanted = storeAsking.take(app);
                 if (!wanted || !(wanted.asker ? active === wanted.asker : !active)) return;
                 carried = undefined;
-                stray = { app, path: wanted.path ?? "/", unasked: true };
+                stray = { app, path: wanted.path ?? "/", kind: "unasked" };
                 active = undefined;
                 drawDesktop();
                 draw();
@@ -712,8 +724,40 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
         }
         // NOT IN THE STORE AT ALL: any other account's site named by an address gets a line saying so and a link
         // to a tab of its own: no frame, nothing told, nothing kept.
+        // WHETHER THERE IS SUCH AN ACCOUNT AT ALL decides what the line offers: a page of an account that is not an app
+        // gets the press that opens it; a name no account has gets none (nothing is there to open). The accounts
+        // service is asked once per account, a few times where it cannot be asked; if it still cannot, the line
+        // says that, concludes nothing, and its press asks again. (arrive.ts `StrayKind`.)
+        const exists = accountThere.get(app);
+        if (exists === undefined && !accountAsking.want(app, { path: route })) return;
+        if (exists === undefined) {
+            // (Nothing of the app in front stays meanwhile, as when the line is drawn at once; a line about this very
+            // account, whose press asked again, stays until the answer.)
+            carried = undefined;
+            if (stray && stray.app !== app) stray = undefined;
+            active = undefined;
+            drawDesktop();
+            draw();
+            const as = who;
+            let asks = 0;
+            return void askTillAnswered(
+                () => (asks++, roles.authServiceOf(app)),
+                () => who === as && accountAsking.waits(app) && asks < STORE_ASKS,
+                (asked) => new Promise((go) => window.setTimeout(go, nextWait(asked - 1))),
+            ).then((said) => {
+                if (who !== as) return;
+                const wanted = accountAsking.take(app);
+                if (said) accountThere.set(app, said.answer !== undefined);
+                // (Only if the person is still where they asked from: no app in front, or the line about this very account.)
+                if (!wanted || active || (stray && stray.app !== app)) return;
+                carried = undefined;
+                stray = { app, path: wanted.path, kind: strayKindOf(said ? said.answer !== undefined : undefined) };
+                drawDesktop();
+                draw();
+            });
+        }
         carried = undefined;
-        stray = { app, path: route };
+        stray = { app, path: route, kind: strayKindOf(exists) };
         active = undefined;
         drawDesktop();
         return draw();
@@ -1278,13 +1322,15 @@ const drawDesktop = () => {
     // is told nothing. Where the store could not be asked, there is no link and the one press asks it again
     // (arrive.ts `strayWords`).
     if (who && stray) {
-        const words = strayWords(stray.app, `${stray.app}.${NETWORK}`, stray.unasked === true, stray.again === true);
+        const words = strayWords(stray.app, `${stray.app}.${NETWORK}`, stray.kind, stray.again === true);
         $("lead").replaceChildren(
             el("span", { id: "stray" }, words.line),
-            words.opens
-                ? // TO BE REVISITED when the node sends a top-level visit to an app's host back into Home: this link would then lead here again.
-                  el("a", { id: "stray-open", class: "press", href: `${originOf(stray.app, here)}${stray.path}`, target: "_blank", rel: "noopener noreferrer" }, words.press)
-                : el("button", { id: "stray-again", class: "press", type: "button", "data-do": "stray-again", ...(words.busy ? { disabled: "" } : {}) }, words.press),
+            // (The link: TO BE REVISITED when the node sends a top-level visit to an app's host back into Home: it would then lead here again.)
+            ...(!words.press
+                ? []
+                : words.opens
+                  ? [el("a", { id: "stray-open", class: "press", href: `${originOf(stray.app, here)}${stray.path}`, target: "_blank", rel: "noopener noreferrer" }, words.press)]
+                  : [el("button", { id: "stray-again", class: "press", type: "button", "data-do": "stray-again", ...(words.busy ? { disabled: "" } : {}) }, words.press)]),
         );
     }
     drawApps();
@@ -3060,7 +3106,7 @@ document.addEventListener("click", (event) => {
         case "stray-again": {
             // (The store could not be asked about the account an address named: asked again, on the person's press.
             // The line says so meanwhile; the answer is acted on as the first would have been: `show`.)
-            if (!stray?.unasked || stray.again) return;
+            if (!stray || (stray.kind !== "unasked" && stray.kind !== "unread") || stray.again) return;
             const { app, path } = stray;
             stray = { ...stray, again: true };
             drawDesktop();
@@ -4226,6 +4272,8 @@ const start = (account_: string | null) => {
     storeKnown.clear();
     storeAskedOf.clear();
     storeAsking.clear();
+    accountThere.clear();
+    accountAsking.clear();
     refused = undefined;
     offer = undefined;
     featured = [];
