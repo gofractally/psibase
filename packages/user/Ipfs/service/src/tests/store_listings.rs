@@ -60,17 +60,24 @@ fn cards(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
 /// those accounts: their packages cannot name the store (STORE.md).
 /// Not `profiles`: its pages are kept in `sites`, and the store lists an
 /// app with a site in Files.
-const PRODUCTION: [(&str, &str); 12] = [
+/// `chat`, `teams`, `mail` and `forum`: the four apps a network made by
+/// Create has from its boot (top-level CMakeLists.txt, ProdDefault), each
+/// listed by its own package's postboot.
+const PRODUCTION: [(&str, &str); 16] = [
     ("appstore", "App Store"),
     ("auth-multi", "Shared accounts"),
+    ("chat", "Chat"),
     ("cli", "Terminal"),
     ("config", "Config"),
     ("contacts", "Contacts"),
     ("favor", "Favor"),
+    ("forum", "Forum"),
     ("invite", "Invite"),
     ("ipfs", "Files"),
+    ("mail", "Mail"),
     ("mining", "Mining"),
     ("symbol", "Symbols"),
+    ("teams", "Teams"),
     ("tokens", "Wallet"),
     ("vserver", "Resources"),
 ];

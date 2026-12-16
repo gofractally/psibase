@@ -1,13 +1,22 @@
-// INSTALLING AN APP ON A NETWORK MADE IN PRODUCTION MODE, AS ITS PRODUCER, IN A BROWSER: the chain is made by the
-// admin page's Create (the Production set), the producer's account is handed over to a passkey, and the producer is
-// in Home (all of that is packages/local/XAdmin/ui/e2e/production-handover.mjs, which this runs first, in this
-// process). Then, as that person: Config, its Packages page, an app picked from what the node offers, "Install",
-// and whatever the pages ask for after it; until the app's account has code, its service answers, its page is
-// served and opens in Home's dock, and Config shows it installed with its version.
+// THE APPS OF A NETWORK MADE IN PRODUCTION MODE, AND INSTALLING ONE MORE, AS ITS PRODUCER, IN A BROWSER: the chain
+// is made by the admin page's Create (the Production set), the producer's account is handed over to a passkey, and
+// the producer is in Home (all of that is packages/local/XAdmin/ui/e2e/production-handover.mjs, which this runs
+// first, in this process). Then, as that person:
+//   1. THE APPS THE SET CARRIES (Chat, Teams, Mail, Forum: the Production set has them from Create, top-level
+//      CMakeLists.txt, ProdDefault): nobody installs anything, and each is there: Config's Packages page shows it
+//      "Up to date" with its version, the App Store lists it, its page opens in Home's dock, its service answers
+//      and its first screen has something on it.
+//   2. AN APP THE SET DOES NOT CARRY, INSTALLED THROUGH CONFIG: Config, its Packages page, the app picked from what
+//      the node offers, "Install", and whatever the pages ask for after it; until the app's account has code, its
+//      service answers, its page is served and opens in Home's dock, and Config shows it installed with its version.
 //
 //   node install-package.mjs <build-dir> <https-port> <chain-dir>
 //   PSIBASE_HOST, PSIBASE_CA   as production-handover.mjs
-//   INSTALL_APPS               the packages to install, in order (default "Chat,Forum,Mailbox")
+//   INSTALL_APPS               the packages to install through Config, in order (default "Exchange": an app that is
+//                              NOT in the Production set; one that is has a row that says "Up to date" before anything
+//                              is pressed, and the walk fails there)
+//   PRESENT_APPS               the packages held to be there from Create (default "Chat,Teams,Mail,Forum"); empty
+//                              for a chain made with a set of before, which did not carry them
 //   UPGRADE_WITH_CLI=<dir>     first, on a chain whose Config cannot install (made before this fix): the page's
 //                              failure, the producer's signing key exported at the Vault's page (A KEY FILE IS ON
 //                              DISK during that), `psibase install --reinstall Packages Config` from <dir> signed
@@ -23,8 +32,10 @@
 import path from "node:path";
 
 /** package | the app's account | held to the end state (the others: what was found is printed, nothing fails) */
-const APPS = { Chat: { account: "chat", held: true }, Forum: { account: "forum", held: true, store: true }, Mailbox: { account: "mailbox", held: false }, Teams: { account: "teams", held: true, store: true }, Mail: { account: "mail", held: true, store: true } };
-const wanted = (process.env.INSTALL_APPS ?? "Chat,Forum,Mailbox").split(",").map((name) => name.trim()).filter(Boolean);
+const APPS = { Chat: { account: "chat", held: true, store: true }, Forum: { account: "forum", held: true, store: true }, Mailbox: { account: "mailbox", held: false }, Teams: { account: "teams", held: true, store: true }, Mail: { account: "mail", held: true, store: true }, Exchange: { account: "exchange", held: true, store: true } };
+const wanted = (process.env.INSTALL_APPS ?? "Exchange").split(",").map((name) => name.trim()).filter(Boolean);
+/** The apps the Production set carries: there after Create, with nothing installed by anybody. */
+const present = (process.env.PRESENT_APPS ?? "Chat,Teams,Mail,Forum").split(",").map((name) => name.trim()).filter(Boolean);
 
 globalThis.walkOnAsProducer = async (given) => {
     const { p, page, W, one, lib, root, host, PRODUCER, stuck, shot, chainDir } = given;
@@ -241,6 +252,90 @@ globalThis.walkOnAsProducer = async (given) => {
         await page.goto(`${HOME}/`);
     }
 
+    /**
+     * What a person has of an app: its service answers, its page is served and shown (in the dock, for an app the
+     * store lists), its first screen has something on it, Config's Packages page shows it "Up to date" at the version
+     * `found.offered`, and whether the App Store lists it. `carried`: the app is one the set carries, and being listed
+     * and in the dock are held for it.
+     */
+    const has = (name, app, found, title, carried) =>
+        step(p, title, async () => {
+            // (The fault this walk is for: an app installed through Config with code and no page, because the chunks of
+            // a site kept in Files were never uploaded.)
+            const faults = [];
+            const hold = (ok, what) => void (ok || faults.push(what));
+            // (This node asks visitors to sign in: the app's own address is asked as the person, from the app's own page,
+            // which is also where the page is seen: in the dock, or in a tab of its own where the dock does not frame it.)
+            const did = [];
+            const { shown: frame, docked: inDock } = await arrive(app.account, async (it) => (await words(it, 200)).length > 20, did).catch((e) => (faults.push(e.message.slice(0, 400)), {}));
+            const docked = frame ? await words(frame, 200) : "";
+            found.docked = inDock === true;
+            const fetched = async (target) => (frame ? frame.evaluate(async (t) => { const r = await fetch(t, { credentials: "include" }); return { status: r.status, text: (await r.text()).slice(0, 4000), length: Number(r.headers.get("content-length") ?? 0) }; }, target).catch((e) => ({ status: 0, text: String(e.message) })) : { status: 0, text: "the dock has no frame of the app" });
+            const service = await fetched("/graphql");
+            const site = await fetched("/");
+            hold(service.status === 200, `GET ${app.account}/graphql, asked from the app's page, answered ${service.status}: ${service.text.replace(/\s+/g, " ").slice(0, 160)}`);
+            hold(site.status === 200 && /<html|<!doctype/i.test(site.text), `GET https://${app.account}.${root}/ answered ${site.status}: ${site.text.replace(/\s+/g, " ").slice(0, 200)}`);
+            hold(docked.length > 20 && !/not found|404|no such/i.test(docked), `${name}'s page shows: "${docked}"`);
+            // IN THE DOCK: held for an app whose package lists itself in the App Store (the dock frames what the store
+            // lists); for the others, where it was shown is said.
+            if (app.store || carried) hold(inDock === true, `${HOME}/@${app.account}/ did not show ${name} in the dock: ${did.join(", ")}`);
+            await shot(`install-${name}-shown`);
+            const config = await configAt("Packages");
+            asked.length = 0;
+            let row;
+            for (const end = Date.now() + 30000; Date.now() < end; ) {
+                row = await rowOf(config, name);
+                if (row?.button === "Up to date") break;
+                await pause(500);
+            }
+            hold(row?.button === "Up to date" && row.version === found.offered, `Config's row for ${name} says "${row?.button}" with "${row?.version}" (offered: ${found.offered})`);
+            let store = "";
+            if (app.store !== undefined || true) {
+                // (The App Store, as the producer sees it: whether the app is listed. Recorded.)
+                await page.goto(`${HOME}/@appstore/`);
+                for (const end = Date.now() + 30000; Date.now() < end; ) {
+                    const s = frameOf(page, "appstore");
+                    store = s ? await words(s, 1500) : "";
+                    if (store.length > 40) break;
+                    await pause(500);
+                }
+                await pause(3000);
+                const s = frameOf(page, "appstore");
+                store = s ? await words(s, 3000) : "";
+                found.store = new RegExp(`\\b${name}\\b`).test(store);
+            }
+            // LISTED: held for an app the set carries (its own postboot lists it as the boot ends; the fault: a package
+            // in the set that lists at an install only, or never).
+            if (carried) hold(found.store === true, `the App Store, as ${PRODUCER} sees it, does not list ${name}: "${store.slice(0, 300)}"`);
+            const said = `service ${service.status}; page ${site.status} (${site.text.length} bytes); ${inDock ? "shown IN THE DOCK" : `shown OUTSIDE the dock (${did.join(", ")})`}: "${docked.slice(0, 80)}"; Config: "${row?.button}" ${row?.version}; the App Store ${found.store ? "lists" : "does NOT list"} ${name}`;
+            if (!app.held) return `REPORTED ONLY: ${said}${faults.length ? `; NOT AS WANTED: ${faults.join(" ;; ")}` : ""}`;
+            check(faults.length === 0, `${faults.join(" ;; ")} [${said}]; the node's log: ${path.join(chainDir, "node.log")}`);
+            return said;
+        }, false);
+
+    // 1. THE APPS THE SET CARRIES: there from Create. Nothing is pressed but the way to each page.
+    for (const name of present) {
+        const app = { ...(APPS[name] ?? { account: name.toLowerCase() }), held: true };
+        const found = {};
+        await step(p, `${name}: AS ${PRODUCER} IN HOME, WITH NOTHING INSTALLED BY ANYBODY, Config's Packages page shows ${name} "Up to date" with a version: the Production set carries it`, async () => {
+            // (The faults: a set that does not carry the app, whose row then says "Install" or is missing; a boot
+            // that left the package's record out, in which case Config would offer to install what is there.)
+            const frame = await configAt("Packages");
+            const did = asked.splice(0);
+            let row;
+            for (const end = Date.now() + 60000; !(row = await rowOf(frame, name)); ) {
+                if (Date.now() > end) throw new Error(`the Packages page has no row for ${name}; it says: ${await words(frame)}`);
+                await pause(300);
+            }
+            check(row.button === "Up to date", `${name}'s row says "${row.button}" (${row.version}) on a chain nobody installed anything on: the set does not carry it`);
+            check(/\d+\.\d+\.\d+/.test(row.version), `${name}'s row has no version: "${row.version}"`);
+            found.offered = row.version;
+            return `${did.join(", ")}${did.length ? "; " : ""}${name}: "${row.button}", ${row.version}`;
+        }, false);
+        await has(name, app, found, `${name}: WHAT A PERSON HAS OF IT FROM CREATE: the account ${app.account} answers as a service; https://${app.account}.${root}/ serves ${name}'s page; the App Store lists it; it opens in Home's dock with something on its first screen; and Config still shows ${name} "Up to date" with that version`, true);
+    }
+
+    // 2. AN APP THE SET DOES NOT CARRY, INSTALLED THROUGH CONFIG.
     for (const name of wanted) {
         if (name.startsWith("list:")) {
             // (While the walk is held: whether the Packages page shows a row, as the page stands and after a reload.)
@@ -328,56 +423,7 @@ globalThis.walkOnAsProducer = async (given) => {
             return `presses: ${found.presses.join(", ")}; passkey prompts: made ${prompts.create}, used ${prompts.get}; ${found.seconds} s; the page said: ${found.screens.join(" ; ")}; transactions pushed: ${pushes.slice(pushedBefore).map((x) => `${x.status} (${x.bytes} bytes)`).join(", ")}`;
         }, false);
 
-        await step(p, `${name}: WHAT A PERSON THEN HAS: the account ${app.account} answers as a service; https://${app.account}.${root}/ serves ${name}'s page; it opens in Home's dock; and Config's Packages page shows ${name} "Up to date" with its version${app.held ? "" : " (REPORTED ONLY: nothing is held for this app)"}`, async () => {
-            // (The fault this walk is for: an app installed through Config with code and no page, because the chunks of
-            // a site kept in Files were never uploaded.)
-            const faults = [];
-            const hold = (ok, what) => void (ok || faults.push(what));
-            // (This node asks visitors to sign in: the app's own address is asked as the person, from the app's own page,
-            // which is also where the page is seen: in the dock, or in a tab of its own where the dock does not frame it.)
-            const did = [];
-            const { shown: frame, docked: inDock } = await arrive(app.account, async (it) => (await words(it, 200)).length > 20, did).catch((e) => (faults.push(e.message.slice(0, 400)), {}));
-            const docked = frame ? await words(frame, 200) : "";
-            found.docked = inDock === true;
-            const fetched = async (target) => (frame ? frame.evaluate(async (t) => { const r = await fetch(t, { credentials: "include" }); return { status: r.status, text: (await r.text()).slice(0, 4000), length: Number(r.headers.get("content-length") ?? 0) }; }, target).catch((e) => ({ status: 0, text: String(e.message) })) : { status: 0, text: "the dock has no frame of the app" });
-            const service = await fetched("/graphql");
-            const site = await fetched("/");
-            hold(service.status === 200, `GET ${app.account}/graphql, asked from the app's page, answered ${service.status}: ${service.text.replace(/\s+/g, " ").slice(0, 160)}`);
-            hold(site.status === 200 && /<html|<!doctype/i.test(site.text), `GET https://${app.account}.${root}/ answered ${site.status}: ${site.text.replace(/\s+/g, " ").slice(0, 200)}`);
-            hold(docked.length > 20 && !/not found|404|no such/i.test(docked), `${name}'s page shows: "${docked}"`);
-            // IN THE DOCK: held for an app whose package lists itself in the App Store (the dock frames what the store
-            // lists); for the others, where it was shown is said.
-            if (app.store) hold(inDock === true, `${HOME}/@${app.account}/ did not show ${name} in the dock: ${did.join(", ")}`);
-            await shot(`install-${name}-shown`);
-            const config = await configAt("Packages");
-            asked.length = 0;
-            let row;
-            for (const end = Date.now() + 30000; Date.now() < end; ) {
-                row = await rowOf(config, name);
-                if (row?.button === "Up to date") break;
-                await pause(500);
-            }
-            hold(row?.button === "Up to date" && row.version === found.offered, `Config's row for ${name} says "${row?.button}" with "${row?.version}" (offered: ${found.offered})`);
-            let store = "";
-            if (app.store !== undefined || true) {
-                // (The App Store, as the producer sees it: whether the app is listed. Recorded.)
-                await page.goto(`${HOME}/@appstore/`);
-                for (const end = Date.now() + 30000; Date.now() < end; ) {
-                    const s = frameOf(page, "appstore");
-                    store = s ? await words(s, 1500) : "";
-                    if (store.length > 40) break;
-                    await pause(500);
-                }
-                await pause(3000);
-                const s = frameOf(page, "appstore");
-                store = s ? await words(s, 3000) : "";
-                found.store = new RegExp(`\\b${name}\\b`).test(store);
-            }
-            const said = `service ${service.status}; page ${site.status} (${site.text.length} bytes); ${inDock ? "shown IN THE DOCK" : `shown OUTSIDE the dock (${did.join(", ")})`}: "${docked.slice(0, 80)}"; Config: "${row?.button}" ${row?.version}; the App Store ${found.store ? "lists" : "does NOT list"} ${name}`;
-            if (!app.held) return `REPORTED ONLY: ${said}${faults.length ? `; NOT AS WANTED: ${faults.join(" ;; ")}` : ""}`;
-            check(faults.length === 0, `${faults.join(" ;; ")} [${said}]; the node's log: ${path.join(chainDir, "node.log")}`);
-            return said;
-        }, false);
+        await has(name, app, found, `${name}: WHAT A PERSON THEN HAS: the account ${app.account} answers as a service; https://${app.account}.${root}/ serves ${name}'s page; it opens in Home's dock; and Config's Packages page shows ${name} "Up to date" with its version${app.held ? "" : " (REPORTED ONLY: nothing is held for this app)"}`, false);
     }
 };
 

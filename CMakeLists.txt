@@ -1182,7 +1182,7 @@ cargo_psibase_package(
 
 # Chat: the `chat` service and its query service, with its page
 # (packages/user/Chat/ui), client plugin and terminal view as its site's
-# files. In no default package set.
+# files. In the Production and Development sets.
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Chat.psi
     PATH packages/user/Chat
@@ -1192,7 +1192,7 @@ cargo_psibase_package(
 
 # Teams: the `teams` account, which serves the app's site and keeps nothing:
 # its pages (packages/user/Teams/site: plain files, no bundler), client
-# plugin and terminal view. In no default package set: `psibase install Teams`.
+# plugin and terminal view. In the Production and Development sets.
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Teams.psi
     PATH packages/user/Teams
@@ -1202,7 +1202,7 @@ cargo_psibase_package(
 
 # Mail: the `mail` service (one notice for a pair of accounts) and its
 # query service, with its page (packages/user/Mail/ui), client plugin and
-# terminal view as its site's files. In no default package set.
+# terminal view as its site's files. In the Production and Development sets.
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Mail.psi
     PATH packages/user/Mail
@@ -2395,9 +2395,11 @@ psibase_package(
     # HttpServer Ipfs Profiles Transact) is in this set already.
     # Roles, MultiAuth, UnionVote (shared accounts, gofractally/psibase#2536):
     # a development chain has them from its boot, as the roles demo does.
+    # Chat, Teams, Mail, Forum: as in ProdDefault (this set contains that one).
     PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db Merkle Relay
                     Docs DiffAdjust Evaluations Events Exchange Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth UnionVote
+                    Chat Teams Mail Forum
 )
 
 psibase_package(
@@ -2417,10 +2419,17 @@ psibase_package(
     # (packages/user/Favor/service/src/invite_tests.rs).
     # Roles and MultiAuth (shared accounts, gofractally/psibase#2536) are
     # here. UnionVote, a demonstration, is not.
+    # Chat, Teams, Mail (packages/user/Mail, not the older Mailbox) and Forum
+    # (gofractally/psibase#2387): a network made by Create has the four apps
+    # from its boot, each listed in the store by its own postboot. Everything
+    # the four declare (Accounts AppStore CommonApi Contacts Home Host
+    # HttpServer Ipfs KeyRoots Profiles Supervisor Transact) is in this set
+    # already.
     # AuthAny is NOT here and must not be: an account on it is anybody's.
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db
                     Docs DiffAdjust Evaluations Events Explorer Favor Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth
+                    Chat Teams Mail Forum
 )
 
 psibase_package(
