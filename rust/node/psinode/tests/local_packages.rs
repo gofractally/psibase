@@ -6,6 +6,10 @@
 //! and a package that cannot be installed leaves the database as it was
 //! and the node not serving.
 //!
+//! What tells the node that a package is another one is the IPFS handle
+//! of its file (`psibase::package_handle`), not its version: a build makes
+//! its packages at one version while their contents change.
+//!
 //! The packages are the build's (`$PSINODE_CPP_BUILD/share/psibase/
 //! packages`), copied; "another build" is the copy with another `XAdmin`.
 //! Without them the test prints SKIPPED, and under `PSINODE_REQUIRE=1` it
@@ -55,6 +59,11 @@ fn x_admin(
     out.finish().unwrap().into_inner()
 }
 
+/// The text of the IPFS handle of a package file.
+fn handle(file: &[u8]) -> String {
+    psibase::package_handle(file).to_string()
+}
+
 /// Makes `file` the build's `XAdmin` of this version (the index says so
 /// too); `None`: the index names it and the file is not there.
 fn put_x_admin(packages: &Path, version: &str, file: Option<&[u8]>) {
@@ -75,6 +84,7 @@ fn put_x_admin(packages: &Path, version: &str, file: Option<&[u8]>) {
                     .map(|b| format!("{b:02X}"))
                     .collect();
                 entry["sha256"] = sha256.into();
+                entry["ipfs"] = handle(file).into();
             }
         }
     }
@@ -335,10 +345,67 @@ fn a_start_brings_the_node_local_packages_to_the_build() {
     };
     assert_eq!(second, on_b, "{log}");
     assert!(
-        log.contains("The node-local package XAdmin is brought to this build: version 1.0.0 was installed, 1.0.1 is the build's"),
+        log.contains(&format!(
+            "The node-local package XAdmin is brought to this build: version 1.0.0 was installed (file {}), 1.0.1 is the build's (file {})",
+            handle(&a),
+            handle(&b)
+        )),
         "{log}"
     );
     let on_b = Seen { loaded: 0, ..on_b };
+    let (again, log) = look(&dir, &binary, &[]).unwrap();
+    assert_eq!(again, on_b, "{log}");
+    // (A start on the file that is installed installs nothing.)
+    assert!(!log.contains("is brought to this build"), "{log}");
+
+    // THE FAULT THIS HOLDS OFF: a node that tells a package by its
+    // version keeps the old one when the build's file changed and its
+    // version did not, which is what every build of a version does.
+    // Build B again with one page changed, AT THE VERSION INSTALLED: the
+    // start installs it (the record's handle is not the file's), the
+    // page is the new one, and the next start installs nothing.
+    let b2 = x_admin(&original, "1.0.1", |name, mut bytes| match name {
+        "data/x-admin/index.html" => {
+            Some(b"<!doctype html><title>build B, changed</title>".to_vec())
+        }
+        "data/x-admin/favicon.svg" => None,
+        "service/x-admin.wasm" => {
+            bytes.extend_from_slice(&[0, 3, 1, b'b', b'B']);
+            Some(bytes)
+        }
+        _ => Some(bytes),
+    });
+    assert_ne!(handle(&b), handle(&b2));
+    put_x_admin(&build, "1.0.1", Some(&b2));
+    let (changed, log) = look(&dir, &binary, &[]).unwrap();
+    assert_eq!(
+        changed.page,
+        (200, "<!doctype html><title>build B, changed</title>".into()),
+        "{log}"
+    );
+    assert!(
+        log.contains(&format!(
+            "The node-local package XAdmin is brought to this build: version 1.0.1 was installed (file {}), 1.0.1 is the build's (file {})",
+            handle(&b),
+            handle(&b2)
+        )),
+        "{log}"
+    );
+    assert_eq!(log.matches("is brought to this build").count(), 1, "{log}");
+    assert_eq!(
+        (changed.favicon, changed.status, &changed.key, &changed.note),
+        (404, 200, &first.key, &first.note),
+        "{log}"
+    );
+    let (unchanged, log) = look(&dir, &binary, &[]).unwrap();
+    assert_eq!(unchanged.page, changed.page, "{log}");
+    assert_eq!(unchanged.loaded, 0, "{log}");
+    assert!(!log.contains("is brought to this build"), "{log}");
+    // And back to B's first file, at that version still.
+    put_x_admin(&build, "1.0.1", Some(&b));
+    let (restored, log) = look(&dir, &binary, &[]).unwrap();
+    assert_eq!(restored.page, on_b.page, "{log}");
+    assert!(log.contains("is brought to this build"), "{log}");
     let (again, log) = look(&dir, &binary, &[]).unwrap();
     assert_eq!(again, on_b, "{log}");
 

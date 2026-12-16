@@ -2131,7 +2131,7 @@ impl AdminSocketRow {
 }
 
 /// One node-local package as the node installed it: what it is called,
-/// its version, the sha256 of its file, and the files it put on its
+/// its version, the IPFS handle of its file (`package_handle`), and the files it put on its
 /// accounts' hosts (account, path).
 #[derive(
     Debug,
@@ -2148,7 +2148,7 @@ impl AdminSocketRow {
 pub struct LocalBuildPackage {
     pub name: String,
     pub version: String,
-    pub sha256: Checksum256,
+    pub handle: crate::PackageHandle,
     pub files: Vec<(AccountNumber, String)>,
 }
 
