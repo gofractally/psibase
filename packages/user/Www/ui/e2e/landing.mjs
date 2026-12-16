@@ -1,4 +1,4 @@
-// The network's front page for a visitor and for an account
+// The network's front page, the same for a visitor and for an account
 // (gofractally/psibase#2329; the landing page's content,
 // gofractally/psibase#2422). In Chromium with a virtual passkey, against a
 // running node that requires an identity, with `www` installed and the
@@ -25,16 +25,17 @@
 //     stories take turns, stand still when paused and go on when played,
 //     and stand still for someone who asked for less motion; the
 //     permission example answers each of its four buttons, for each app;
-//   - Sign in and Create your account lead to sign-in from the bar, the
-//     hero and the closing; the featured apps lead to the apps;
+//   - Log in and Sign up in the bar, and Create your account and Sign in
+//     in the hero and the closing, lead to sign-in; the featured apps lead
+//     to the apps;
 //   - the signing case files (/signing.html) open from it and lead back;
-//   - someone signed in on this browser who comes by the network's name
-//     gets their home page with no prompt (Supervisor e2e/home-signed-in.mjs);
 //   - an app that did not make itself public still sends them to sign in;
-//   - the page's call to action signs them up, in Home (it is the sign-in
-//     for Home); at www they then get their home page, which shows first
-//     on every visit;
-//   - signing out of the browser brings the landing page back.
+//   - the bar's Sign up signs them up, in Home (it is the sign-in for
+//     Home); at www they then get THE SAME PAGE, with their mark and
+//     "Open Home" in the bar and "Open Home" as the hero's and the
+//     closing's call, and on a visit after that no picture has a visitor's
+//     buttons; "Open Home" opens Home as them;
+//   - signing out of the browser brings "Log in" and "Sign up" back.
 //
 // SHOTS=<dir> also saves pictures of the landing page and of the case
 // files, wide and narrow. Every step prints "ok" or "FAIL"; the first
@@ -173,7 +174,9 @@ await step("a visitor gets the landing page at www: no sign-in page, no supervis
     const took = Date.now() - started;
     check(new URL(page.url()).host === `www.${root}`, `sent to ${page.url()}`);
     check(await visible("#landing h1"), "the landing page is not showing");
-    check(!(await visible("#home")), "the home page is showing to a visitor");
+    check((await page.locator("#home").count()) === 0, "the page has a second view");
+    await page.waitForFunction(() => document.documentElement.dataset.account === "out", null, { timeout: T });
+    check(!(await visible("#landing [data-open-home]")) && !(await visible("#landing nav .nav-avatar")), "a visitor is shown an account's part");
     await page.waitForTimeout(800);
     check(new URL(page.url()).host === `www.${root}`, `then sent to ${page.url()}`);
     // Of the supervisor only the small page that says whether this browser
@@ -249,7 +252,7 @@ const PARTS = [
 
 await step("the landing page shows every part with its heading, each arriving as it is scrolled to", async () => {
     const bar = await words("#landing nav");
-    for (const entry of ["psinet", "Why Psinet", "Signing", "Competitors", "How it works", "Sign in"])
+    for (const entry of ["psinet", "Why Psinet", "Signing", "Competitors", "How it works", "Log in", "Sign up"])
         check(bar.includes(entry), `the bar lacks "${entry}": ${bar}`);
     check((await words("#landing h1")) === "Psinet: the whole app on every node", `the page's heading is "${await words("#landing h1")}"`);
     const order = await page.evaluate(() => [...document.querySelectorAll("#landing main > section")].map((s) => (s.id ? `#${s.id}` : `.${s.className}`)));
@@ -299,10 +302,14 @@ await step("pictures of the landing page, wide and narrow", async () => {
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     await page.screenshot({ path: `${shots}/landing-narrow.png`, fullPage: true });
     // On a narrow screen the way in is still in the bar.
-    check(await visible("#landing nav [data-sign-in]"), "the bar's Sign in does not show on a narrow screen");
     const bar = await page.locator("#landing nav").boundingBox();
-    const signIn = await page.locator("#landing nav [data-sign-in]").boundingBox();
-    check(signIn.x >= 0 && signIn.x + signIn.width <= NARROW.width && signIn.y >= bar.y && signIn.y + signIn.height <= bar.y + bar.height, `the bar's Sign in is at ${JSON.stringify(signIn)}`);
+    for (const link of await page.locator("#landing nav [data-sign-in]").all()) {
+        const name = await link.innerText();
+        check(await link.isVisible(), `the bar's "${name}" does not show on a narrow screen`);
+        const box = await link.boundingBox();
+        check(box.x >= 0 && box.x + box.width <= NARROW.width && box.y >= bar.y && box.y + box.height <= bar.y + bar.height, `the bar's "${name}" is at ${JSON.stringify(box)}`);
+        check(box.height >= 44, `the bar's "${name}" is ${box.height} px high`);
+    }
     await page.setViewportSize(WIDE);
     check(overflow <= 0, `the narrow page is ${overflow}px wider than the screen`);
     return shots;
@@ -582,15 +589,15 @@ await step("an app that did not make itself public still sends a visitor to sign
 
 // Where the page offers the way in: the bar, the hero, the closing.
 const WAYS_IN = [
-    ["the bar", "#landing nav", ["Sign in"]],
+    ["the bar", "#landing nav", ["Log in", "Sign up"]],
     ["the hero", "#landing .lp-hero", ["Create your account", "Sign in"]],
     ["the closing", "#landing .closing", ["Create your account", "Sign in"]],
 ];
 
-await step("Sign in and Create your account lead to sign-in FOR HOME from the bar, the hero and the closing", async () => {
+await step("Log in and Sign up in the bar, Create your account and Sign in in the hero and the closing, lead to sign-in FOR HOME", async () => {
     await page.goto(`${WWW}/`, { waitUntil: "load" });
     const every = await page.locator("#landing [data-sign-in]").count();
-    check(every === 5, `${every} links to sign in`);
+    check(every === 6, `${every} links to sign in`);
     let pressed = 0;
     for (const [place, within, names] of WAYS_IN)
         for (const name of names) {
@@ -610,17 +617,45 @@ await step("Sign in and Create your account lead to sign-in FOR HOME from the ba
     return `${pressed} links pressed`;
 });
 
-// (THE CALL TO ACTION IS THE SIGN-IN FOR HOME: the sign-up ends in Home. www's own signed-in view, which the steps
-// from here hold, is still reached by a visit to www from a browser that is signed in: the account module enters www
-// as them, and `carryOn` goes there, `host`. THAT VIEW IS DUE TO BE CUT, and these steps with it.)
-await step(`the bar's "Sign in" signs ${A} up, in Home; at www they then get their home page`, async () => {
+// What of the page depends on who is signed in, as it is drawn now: the bar's account part, the hero's and the
+// closing's calls.
+const accountParts = () =>
+    page.evaluate(() => {
+        const seen = (el) => {
+            const s = getComputedStyle(el), b = el.getBoundingClientRect();
+            return s.display !== "none" && s.visibility !== "hidden" && b.width > 0 && b.height > 0;
+        };
+        const said = (selector) => [...document.querySelectorAll(selector)].filter(seen).map((el) => (el.textContent ?? "").trim()).join("|");
+        return { bar: said("#landing nav .nav-account a, #landing nav .nav-avatar"), hero: said("#landing .lp-hero .account-actions > *"), closing: said("#landing .closing .account-actions > *") };
+    });
+// (Every picture of a load of www, from the document's start: which of the marked parts could be seen in it.)
+await context.addInitScript(() => {
+    if (window.top !== window || !location.host.startsWith("www.")) return;
+    window.__pictures = [];
+    const look = () => {
+        const seen = (el) => {
+            const s = getComputedStyle(el), b = el.getBoundingClientRect();
+            return s.display !== "none" && s.visibility !== "hidden" && b.width > 0;
+        };
+        const all = [...document.querySelectorAll("#landing [data-when]")];
+        if (all.length) window.__pictures.push({ out: all.some((el) => el.dataset.when === "out" && seen(el)), in: all.some((el) => el.dataset.when === "in" && seen(el)) });
+        if (performance.now() < 10000) requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
+});
+
+// (THE CALL TO ACTION IS THE SIGN-IN FOR HOME: the sign-up ends in Home. A visit to www from a browser that is signed
+// in: the account module enters www as them, and `carryOn` goes there, `host`.)
+await step(`the bar's "Sign up" signs ${A} up, in Home; at www they then get the same page, with their mark and "Open Home"`, async () => {
     await page.goto(`${WWW}/`);
-    // (The control pressed is in the window as the page loads, nothing scrolled: THE BAR'S "Sign in". The hero's two
+    // (The control pressed is in the window as the page loads, nothing scrolled: THE BAR'S "Sign up". The hero's two
     // buttons are further down the page than a window of 900 is tall; they are held by the step before this one.)
-    const box = await page.locator("#landing nav [data-sign-in]").first().boundingBox();
+    const signUp = page.locator("#landing nav").getByRole("link", { name: "Sign up", exact: true });
+    await signUp.waitFor({ state: "visible", timeout: T });
+    const box = await signUp.boundingBox();
     const size = page.viewportSize();
-    check(box && (await page.evaluate(() => window.scrollY)) === 0 && box.x >= 0 && box.y >= 0 && box.x + box.width <= size.width && box.y + box.height <= size.height, `the bar's "Sign in" is at ${JSON.stringify(box)}: not in the window without scrolling`);
-    await page.click("#landing nav [data-sign-in]");
+    check(box && (await page.evaluate(() => window.scrollY)) === 0 && box.x >= 0 && box.y >= 0 && box.x + box.width <= size.width && box.y + box.height <= size.height, `the bar's "Sign up" is at ${JSON.stringify(box)}: not in the window without scrolling`);
+    await signUp.click();
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
     // A first account (gofractally/psibase#2532: every new account enters
     // by an invite): the provider's button, the sign-up service's page, the
@@ -632,85 +667,64 @@ await step(`the bar's "Sign in" signs ${A} up, in Home; at www they then get the
     const visitor = { context, page, cdp, authenticatorId, log: [], visited: [], hasPrf: true, handle: A };
     await carryOn(visitor, A, { host: `www.${root}` });
     page = visitor.page;
-    await page.waitForSelector("#home #account-button", { timeout: T });
-    check(!(await visible("#landing")), "the landing page is still showing");
+    await page.waitForFunction(() => document.documentElement.dataset.account === "in", null, { timeout: T });
     check((await session()) === A, `the session says ${await session()}`);
-    const who = await page.getAttribute("#account-button", "data-user");
-    check(who === A, `the home page's account is ${who}`);
-    // The account menu: who, and the entries every app's menu has.
-    await page.click("#account-button");
-    const menu = (await page.locator("#account-menu").innerText()).replace(/\s+/g, " ");
-    for (const entry of [A, `@${A}`, "Profile", "Accounts & keys", "Theme", "Switch account", "Log out"])
-        check(menu.includes(entry), `the account menu lacks "${entry}": ${menu}`);
-    await page.click('#account-menu [data-theme-choice="dark"]');
-    check((await page.evaluate(() => document.documentElement.dataset.theme)) === "dark", "choosing Dark did not set the theme");
-    await page.waitForTimeout(300); // the menu has faded in
-    await page.screenshot({ path: `${shots}/home-menu.png` });
-    await page.click('#account-menu [data-theme-choice="system"]');
-    await page.keyboard.press("Escape");
-    check((await page.locator("#account-menu").count()) === 0, "Escape did not close the menu");
-    await page.waitForTimeout(1500);
-    await page.screenshot({ path: `${shots}/home-signed-in.png`, fullPage: true });
+    const parts = await accountParts();
+    check(parts.bar === `${A[0]}|Open Home`, `the bar's account part is "${parts.bar}"`);
+    check(parts.hero === "Open Home" && parts.closing === "Open Home", `the hero's call is "${parts.hero}", the closing's "${parts.closing}"`);
+    check((await page.getAttribute("#landing nav .nav-avatar", "aria-label")) === `Signed in as ${A}`, "the mark is not named for the account");
+    check((await page.getAttribute("#landing nav [data-open-home]", "href")) === `${S}://home.${root}/`, `Open Home leads to ${await page.getAttribute("#landing nav [data-open-home]", "href")}`);
+    // THE SAME PAGE: every part of the landing page, and nothing of a second view.
+    check((await words("#landing h1")) === "Psinet: the whole app on every node" && (await page.locator("#home").count()) === 0, "it is not the landing page");
+    const text = await page.locator("body").innerText();
+    check(!/Your apps|Apps on this network|Open your desktop/.test(text), "the page has words of an account's own view");
+    await page.screenshot({ path: `${shots}/landing-signed-in.png` });
+    await page.setViewportSize(NARROW);
+    await page.waitForTimeout(300);
+    for (const selector of ["#landing nav .nav-avatar", "#landing nav [data-open-home]"]) {
+        const at = await page.locator(selector).boundingBox();
+        check(at && at.x >= 0 && at.x + at.width <= NARROW.width, `${selector} is at ${JSON.stringify(at)} on a narrow screen`);
+    }
+    check((await page.locator("#landing nav [data-open-home]").boundingBox()).height >= 44, '"Open Home" is less than 44 px high on a narrow screen');
+    check((await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)) <= 0, "the narrow page is wider than the screen");
+    await page.screenshot({ path: `${shots}/landing-signed-in-narrow.png` });
+    await page.setViewportSize(WIDE);
 });
 
-// The apps the landing page offers someone signed in: its plugin asks www's
-// own query, `installed`, about each candidate. APPS: those expected, in
-// order (default: every candidate, on a chain booted with DevDefault).
-// `profiles` still keeps its site in `sites`; the others, and www itself,
-// in Files: the query sees both.
-await step("the home page shows a tile for each of the network's apps that is installed, wherever its site is kept", async () => {
-    const expected = (process.env.APPS ?? "ipfs,favor,exchange,contacts,profiles,vserver,cli").split(",").filter(Boolean);
+await step("the next visit, signed in: no picture has a visitor's buttons", async () => {
     await page.goto(`${WWW}/`);
-    await page.waitForSelector("#home [data-network-app]", { timeout: T });
-    await page.waitForTimeout(500);
-    const tiles = await page.locator("#home [data-network-app]").evaluateAll((all) => all.map((a) => [a.getAttribute("data-network-app"), a.href]));
-    check(JSON.stringify(tiles.map(([app]) => app)) === JSON.stringify(expected), `tiles: ${tiles.map(([app]) => app)}`);
-    for (const [app, href] of tiles) check(href === `${S}://${app}.${root}/`, `${app} leads to ${href}`);
-    return tiles.map(([app]) => app).join(", ");
+    await page.waitForFunction(() => document.documentElement.dataset.account === "in", null, { timeout: T });
+    await page.waitForTimeout(800);
+    const pictures = await page.evaluate(() => window.__pictures);
+    check(pictures.length > 3, `only ${pictures.length} pictures were looked at`);
+    const wrong = pictures.filter((p) => p.out).length;
+    check(wrong === 0, `${wrong} of ${pictures.length} pictures had "Log in" or "Sign up"`);
+    return `${pictures.length} pictures`;
 });
 
-await step("the next visit shows the home page first, not the landing page", async () => {
-    await page.goto(`${WWW}/`, { waitUntil: "commit" });
-    await page.waitForSelector("#home", { state: "visible", timeout: T });
-    const first = await page.evaluate(() => document.documentElement.dataset.view);
-    check(first === "home", `the first view was ${first}`);
-    check(!(await visible("#landing")), "the landing page showed");
-});
-
-await step("Log out in the account menu ends at the landing page, not at a request to sign in", async () => {
-    await page.goto(`${WWW}/`);
-    await page.click("#account-button");
-    await page.click('#account-menu .menu-item:has-text("Log out")');
-    await page.waitForSelector("#landing h1", { state: "visible", timeout: T });
-    await page.waitForTimeout(1200);
-    check(new URL(page.url()).host === `www.${root}`, `it ended at ${page.url()}`);
-    check(await visible("#landing h1"), "the landing page is not showing");
-    check((await session()) === null, `the session still says ${await session()}`);
-});
-
-await step("signing in again from the landing page needs no passkey and ends IN HOME as them: the browser is still signed in", async () => {
-    await page.locator("#landing .lp-hero").getByRole("link", { name: "Sign in", exact: true }).click();
+await step(`"Open Home" opens Home as ${A}, with nothing asked`, async () => {
+    await page.locator("#landing nav").getByRole("link", { name: "Open Home", exact: true }).click();
     const end = Date.now() + T;
     const inHome = async () => new URL(page.url()).host === `home.${root}` && (await page.evaluate(() => window.__home?.account).catch(() => undefined)) === A;
     while (!(await inHome())) {
         if (Date.now() > end) throw new Error(`still at ${page.url()}`);
-        check(new URL(page.url()).host !== `vault.${root}` || !(await visible("#act:not([hidden])")), "the vault's page asks for the passkey");
-        if (await visible(`#acct-list button:has-text("${A}")`)) await page.click(`#acct-list button:has-text("${A}")`);
+        check(new URL(page.url()).host !== `vault.${root}` && new URL(page.url()).host !== `supervisor.${root}`, `a page of ${new URL(page.url()).host} came up`);
         await page.waitForTimeout(300);
     }
 });
 
-await step("signing out of the browser brings the landing page back", async () => {
+await step('signing out of the browser brings "Log in" and "Sign up" back', async () => {
     await page.goto(`${S}://supervisor.${root}/sign-in.html?step=manage&app=www&path=/`);
     await page.waitForSelector("#btn-forget:not([hidden])", { timeout: T });
     await page.click("#btn-forget");
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
     check((await session()) === null, `the session still says ${await session()}`);
     await page.goto(`${WWW}/`);
-    await page.waitForSelector("#landing h1", { state: "visible", timeout: T });
+    await page.waitForFunction(() => document.documentElement.dataset.account === "out", null, { timeout: T });
     await page.waitForTimeout(800);
     check(new URL(page.url()).host === `www.${root}`, `sent to ${page.url()}`);
-    check(await visible("#landing h1"), "the landing page is not showing");
+    const parts = await accountParts();
+    check(parts.bar === "Log in|Sign up" && parts.hero === "Create your account|Sign in", `the bar's account part is "${parts.bar}", the hero's call "${parts.hero}"`);
 });
 
 console.log(`\n${passed} passed, 0 failed`);
