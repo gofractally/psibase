@@ -13,7 +13,7 @@ use trust::*;
 // Other plugins
 use bindings::host::crypto::keyvault as HostCrypto;
 use bindings::host::types::types as HostTypes;
-use bindings::host::types::types::{Keypair, Pem};
+use bindings::host::types::types::{Claim, Keypair, Pem};
 use bindings::transact::plugin::api as Transact;
 
 // Exported interfaces
