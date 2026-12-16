@@ -98,7 +98,7 @@ const step = async (label, fn) => {
         console.log(`ok   ${tag} ${label}${said ? ` — ${said}` : ""}`);
     } catch (e) {
         failed += 1;
-        console.log(`FAIL ${tag} ${label} — ${String(e?.message ?? e).slice(0, 3000)}`);
+        console.log(`FAIL ${tag} ${label} — ${String(e?.message ?? e).slice(0, 14000)}`);
         for (const P of people) {
             if (shots) await P.page.screenshot({ path: `${shots}/quote-fail-${ENGINE}-${VIEW}-${failed}-${P.name}.png` }).catch(() => {});
             console.log(`     at ${P.name}: ${P.page.url().slice(0, 160)}: "${words(await P.page.locator("body").innerText().catch(() => "")).slice(0, 200)}" | Forum: "${words((await forumFrame(P)?.locator("body").innerText().catch(() => "")) ?? "").slice(0, 700)}"${P.said.length ? ` | errors: ${P.said.slice(-4).join(" ¦ ")}` : ""}`);
@@ -188,19 +188,24 @@ const press = async (P, selector, what, { fixed = false, finger = false, page = 
         return !!at && (el === at || el.contains(at) || at.contains(el));
     }).catch(() => true));
     if (covered) red(`SOMETHING ELSE IS DRAWN OVER IT: ${what}: "${label}"`);
-    // A thing in an app's frame: Home may be drawing something of its own over the frame there (a question that is
-    // coming up). A person sees it and answers it first; so does the walk, and says so.
+    // A THING IN AN APP'S FRAME: Home may be drawing something of its own over the frame there: its question for
+    // another app (the sheet, its dimmed part, or the question's own page), during which the app's frame takes no
+    // press at all (Home main.ts `underAsking`). A person sees it and answers it first; so does the walk, and says
+    // so. What is at the point must be THE FRAME THE THING IS IN, and no other frame.
     if (page === P.page && (await loc.evaluate(() => window !== window.top).catch(() => false))) {
-        const over = () => page.evaluate(([x, y]) => {
+        const frame = await (await (await loc.elementHandle()).ownerFrame()).frameElement();
+        const over = () => page.evaluate(({ x, y, frame }) => {
             const at = document.elementFromPoint(x, y);
-            return !at || at.tagName === "IFRAME" ? "" : `${at.tagName.toLowerCase()}${at.id ? `#${at.id}` : ""}${at.className ? `.${String(at.className).split(" ")[0]}` : ""}`;
-        }, [box.x + box.width / 2, box.y + box.height / 2]);
+            if (at === frame && !frame.hasAttribute("inert")) return "";
+            return !at ? "nothing" : `${at.tagName.toLowerCase()}${at.id ? `#${at.id}` : ""}${at.className ? `.${String(at.className).split(" ")[0]}` : ""}${at.tagName === "IFRAME" ? `(${(at.getAttribute("src") ?? "").split("/")[2]?.split(".")[0]})` : ""}`;
+        }, { x: box.x + box.width / 2, y: box.y + box.height / 2, frame });
         const first = await over();
         if (first) {
             console.log(`     (Home draws ${first} over ${what}: "${label}": answered or waited for before the press)`);
             for (const end = Date.now() + 15000; (await over()) && Date.now() < end; await page.waitForTimeout(150)) await allowProfiles(P);
             if (await over()) red(`HOME DRAWS ${await over()} OVER IT: ${what}: "${label}"`);
             box = await atRest(page, loc);
+            P.atPress = `Home drew ${first} over it and what was over it had gone at the press`;
         }
     }
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
@@ -335,6 +340,7 @@ await step(`2. ${A} starts the community ${SLUG} and a topic; its first post is 
     check(TOPIC_ID > 0, `the topic's row links to ${href}`);
     await a.page.goto(TOPIC());
     f = await inForum(a, "#p1 .md", "the topic did not come up");
+    if (process.env.JOIN_ONLY) return "the topic is up (JOIN_ONLY: how it is drawn is not looked at)";
     const drawn = await body(f, 1).evaluate((md) => ({
         text: md.innerText,
         strong: [...md.querySelectorAll("strong")].map((e) => e.textContent),
@@ -364,8 +370,46 @@ await step(`3. ${B} joins and answers post 1 with its own "Reply": post 2, marke
     const join = f.locator('div:has(> span:text-is("Join this community to reply.")) button:has-text("Join community")');
     await until(b, `${B}: neither Join nor the reply's box`, async () => (await join.isVisible().catch(() => false)) || (await area(f).isVisible().catch(() => false)), () => allowProfiles(b));
     let pressed = "";
+    // ---- WHAT HAPPENS AT THE PRESS OF "Join community" (looked at only; nothing of it is pressed) ----
+    const listen = () => {
+        const short = (v) => {
+            try {
+                return JSON.stringify(v, (_k, x) => (typeof x === "string" && x.length > 60 ? `${x.slice(0, 60)}…` : x instanceof Uint8Array || x instanceof ArrayBuffer ? "(bytes)" : x))?.slice(0, 260);
+            } catch {
+                return String(v).slice(0, 80);
+            }
+        };
+        const d = (window.__d = { t0: Date.now(), log: [] });
+        const say = (what) => d.log.push(`+${Date.now() - d.t0} ${what}`);
+        window.addEventListener("click", (e) => say(`click on ${e.target?.tagName?.toLowerCase()}${e.target?.id ? `#${e.target.id}` : ""} "${(e.target?.textContent ?? "").trim().slice(0, 20)}"`), true);
+        window.addEventListener("pointerdown", (e) => say(`pointerdown on ${e.target?.tagName?.toLowerCase()}${e.target?.id ? `#${e.target.id}` : ""}`), true);
+        window.addEventListener("message", (e) => say(`message from ${e.origin.split(".")[0].replace("https://", "")}: ${short(e.data)}`));
+        window.addEventListener("error", (e) => say(`error ${e.message}`));
+        window.addEventListener("unhandledrejection", (e) => say(`rejection ${String(e.reason).slice(0, 120)}`));
+        const sent = MessagePort.prototype.postMessage;
+        MessagePort.prototype.postMessage = function (data, ...rest) {
+            say(`port.postMessage ${short(data)}`);
+            return sent.call(this, data, ...rest);
+        };
+    };
+    const stage = () => b.page.evaluate(() => ({
+        ask: (() => { const a = document.getElementById("ask"); return a ? `${a.hidden ? "hidden" : "shown"} class="${a.className}"` : "none"; })(),
+        stage: [...(document.getElementById("stage")?.children ?? [])].map((c) => `${c.tagName.toLowerCase()}${c.id ? `#${c.id}` : ""}${c.hasAttribute("inert") ? "[inert]" : ""}${c.hidden ? "[hidden]" : ""}${c.dataset?.waiting ? "[waiting]" : ""}${c.tagName === "IFRAME" ? `(${(c.getAttribute("src") ?? "").split("/")[2]?.split(".")[0]})` : ""}`).join(" "),
+        focus: `${document.activeElement?.tagName?.toLowerCase()}${document.activeElement?.id ? `#${document.activeElement.id}` : ""}`,
+    }));
+    const pushes = [];
+    const onRequest = (r) => {
+        if (/push_transaction|\/common\/rootdomain|graphql|\/pql/.test(r.url()) && r.method() === "POST") pushes.push(`${Date.now()} POST ${new URL(r.url()).host.split(".")[0]}${new URL(r.url()).pathname}`);
+    };
+    let diag = async () => "";
     if (!(await area(f).isVisible().catch(() => false))) {
         const before = await atRest(b.page, join);
+        for (const frame of b.page.frames()) await frame.evaluate(listen).catch(() => {});
+        b.page.on("frameattached", (frame) => void frame.evaluate(listen).catch(() => {}));
+        b.page.on("framenavigated", (frame) => void frame.evaluate(() => window.__d || 0).then((had) => (had ? 0 : frame.evaluate(listen))).catch(() => {}));
+        b.context.on("request", onRequest);
+        const [stageBefore, enabled, t0] = [await stage(), await join.isEnabled(), Date.now()];
+        diag = async () => `DIAG stage before the press: ${JSON.stringify(stageBefore)}; button enabled ${enabled}; Forum frame: ${JSON.stringify(await forumFrame(b)?.evaluate(() => window.__d?.log).catch((e) => String(e).slice(0, 80)))}; Home (the last 14): ${JSON.stringify(await b.page.evaluate(() => window.__d?.log.filter((l) => !l.includes('"synced"')).slice(-14)).catch((e) => String(e).slice(0, 80)))}; ${b.atPress ?? "Home drew nothing over it at the press"}; presses heard in each frame: ${JSON.stringify(await Promise.all(b.page.frames().map(async (frame) => `${frame.url().split("/")[2]?.split(".")[0]}: ${JSON.stringify(await frame.evaluate(() => window.__d?.log.filter((l) => / (click|pointerdown) /.test(l))).catch(() => "gone"))}`)))}; requests: ${JSON.stringify(pushes.map((x) => x.replace(/^\d+/, (t) => `+${Number(t) - t0}`)))}; stage now: ${JSON.stringify(await stage().catch(() => null))}; console: ${JSON.stringify(b.said.slice(-6))}`;
         await press(b, join, "Forum, the topic's foot: Join community");
         const after = await join.boundingBox().catch(() => null);
         pressed = `; "Join community" was at y ${Math.round(before?.y ?? -1)} before the press and ${after ? `at y ${Math.round(after.y)}, saying "${words(await join.innerText().catch(() => ""))}"` : "gone"} right after`;
@@ -374,10 +418,13 @@ await step(`3. ${B} joins and answers post 1 with its own "Reply": post 2, marke
     const notes = new Set();
     const noting = setInterval(() => void forumFrame(b)?.locator("[data-sonner-toast]").allInnerTexts().then((all) => all.forEach((t) => notes.add(words(t)))).catch(() => {}), 150);
     try {
-        f = await inForum(b, 'textarea[aria-label="Your reply"]', () => `${B}: no reply box after Join${pressed}; Forum's notes meanwhile: ${JSON.stringify([...notes])}`);
+        f = await inForum(b, 'textarea[aria-label="Your reply"]', async () => `${B}: no reply box after Join${pressed}; Forum's notes meanwhile: ${JSON.stringify([...notes])}; ${(await diag()).slice(0, 12000)}`, process.env.JOIN_ONLY ? 25000 : 90000);
+        console.log(`     joined: ${(await diag()).slice(0, 2500)}`);
     } finally {
         clearInterval(noting);
+        b.context.off("request", onRequest);
     }
+    if (process.env.JOIN_ONLY) return "joined (JOIN_ONLY: the walk ends here)";
     await press(b, f.locator("#p1").getByRole("button", { name: "Reply", exact: true }), "Forum, post 1: Reply");
     await composer(f).filter({ hasText: "Replying to post 1" }).waitFor({ state: "visible", timeout: T });
     await press(b, area(f), "Forum, the reply's text");
@@ -389,6 +436,7 @@ await step(`3. ${B} joins and answers post 1 with its own "Reply": post 2, marke
     return `post 2 is marked "${mark}"`;
 });
 
+if (process.env.JOIN_ONLY) await finish();
 // ------------------------------------------------------------------ 4-6: Quote
 const CHOSEN = "bold words";
 /** Where the chosen words are drawn in post 1, in the window (the frame's place in Home added). */
