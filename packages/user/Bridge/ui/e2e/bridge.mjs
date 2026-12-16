@@ -71,8 +71,9 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
+import { carryOn } from "../../../Supervisor/ui/e2e/signup-steps.mjs";
 import { heldFor } from "../../../Tokens/ui/e2e/groups.mjs";
-import { claimWelcome } from "../../../Tokens/ui/e2e/welcome.mjs";
+import { giftIsOwn } from "../../../Tokens/ui/e2e/welcome.mjs";
 
 const need = (name, what) => {
     const value = process.env[name];
@@ -179,12 +180,9 @@ const noteProblem = (who, text) => problems.push(`[${who}] ${text}`);
 
 const AUTHENTICATOR = { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, hasLargeBlob: true, automaticPresenceSimulation: true };
 
-const person = async (label) => {
-    const context = await browser.newContext({ viewport: DESK, colorScheme: "dark" });
-    await context.grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => {});
-    const p = { context, label, log: [], root: ROOT[label], app: APP[label], name: NAME[label] };
-    const page = await context.newPage();
-    p.page = page;
+/** This script's ears on a page of a person (the page they start in, and the vault's window they go on in after a sign-up). */
+const listen = (p, page) => {
+    const label = p.label;
     page.on("console", (m) => {
         const text = m.text();
         p.log.push(`console.${m.type()} ${text.slice(0, 300)}`);
@@ -195,6 +193,15 @@ const person = async (label) => {
     page.on("response", (r) => {
         if (r.status() >= 400) noteProblem(label, `http ${r.status()} ${r.request().method()} ${r.url().slice(0, 160)}`);
     });
+};
+
+const person = async (label) => {
+    const context = await browser.newContext({ viewport: DESK, colorScheme: "dark" });
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => {});
+    const p = { context, label, log: [], root: ROOT[label], app: APP[label], name: NAME[label] };
+    const page = await context.newPage();
+    p.page = page;
+    listen(p, page);
     const cdp = await context.newCDPSession(page);
     await cdp.send("WebAuthn.enable");
     const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", { options: AUTHENTICATOR });
@@ -203,13 +210,20 @@ const person = async (label) => {
     return p;
 };
 
-/** Another tab of a person's browser: it has the person's passkeys too (a virtual authenticator is a tab's). */
+/**
+ * Another tab of a person's browser: it has the person's passkeys too (a virtual authenticator is a tab's): those of
+ * the window their account was made in, and those of the window their account on the other chain was made in
+ * (`p.there`, after `signUpThere`). The tab's device.
+ */
 const equip = async (p, tab) => {
     const session = await p.context.newCDPSession(tab);
     await session.send("WebAuthn.enable");
     const added = await session.send("WebAuthn.addVirtualAuthenticator", { options: AUTHENTICATOR });
-    const { credentials } = await p.cdp.send("WebAuthn.getCredentials", { authenticatorId: p.authenticatorId });
-    for (const credential of credentials) await session.send("WebAuthn.addCredential", { authenticatorId: added.authenticatorId, credential }).catch(() => {});
+    for (const from of [p, p.there].filter(Boolean)) {
+        const { credentials } = await from.cdp.send("WebAuthn.getCredentials", { authenticatorId: from.authenticatorId }).catch(() => ({ credentials: [] }));
+        for (const credential of credentials) await session.send("WebAuthn.addCredential", { authenticatorId: added.authenticatorId, credential }).catch(() => {});
+    }
+    return { cdp: session, authenticatorId: added.authenticatorId };
 };
 
 // ---------------------------------------------------------------------
@@ -305,56 +319,53 @@ const until = async (p, what, done, timeout = 90000) => {
 
 /**
  * Signs a person up from the bridge's page: its "Sign in" leads to the
- * sign-in framework, whose pages are answered as the wallet's suite
- * answers them (Tokens' e2e/wallet.mjs `signUp`) until the bridge's page
- * is back with the account's name in its header.
+ * network's sign-in page, and "Create an account" there to the sign-up
+ * service, its provider, the invite's own page, where the name is chosen,
+ * the vault's window, where the passkey is made, Home, and back to the
+ * bridge's page (Supervisor/ui/e2e/signup-steps.mjs; every new account
+ * enters by an invite, gofractally/psibase#2532).
+ *
+ * THE PERSON'S PAGE IS THE VAULT'S WINDOW FROM THEN ON (`p.page`), and the
+ * passkey is on that window's device (`p.cdp`, `p.authenticatorId`). For a
+ * person given as `over(…)` (their account on the other chain) those are
+ * the copy's: the person's own page stays the one they had.
  */
 const signUp = async (p) => {
     const page = p.page;
     await page.goto(`${p.app}/send`);
     await drawn(page);
     await part(page, "sign-in").click();
-    const visible = (sel) => page.locator(sel).isVisible().catch(() => false);
-    const end = Date.now() + 120000;
-    let started = false;
-    let approved = false;
-    let created = false;
-    let how = false;
-    let named = false;
-    let kept = false;
-    const signedIn = async () => onBridge(p) && (await page.locator('[data-testid="whoami"]').isVisible().catch(() => false));
-    while (!(await signedIn())) {
-        if (Date.now() > end) throw new Error(`sign-up did not come back to the bridge's page; at ${page.url()}`);
-        const host = new URL(page.url()).host;
-        if (!started && (await visible("#start-providers button"))) {
-            // A first account starts with the provider's button under "New here?".
-            await page.click("#start-providers button >> nth=0");
-            started = true;
-        } else if (!approved && (await visible("#login"))) {
-            await page.fill("#login", p.name);
-            await page.click("#approve");
-            approved = true;
-        } else if (!created && (await visible("#acct-create:not([disabled])"))) {
-            await page.click("#acct-create");
-            created = true;
-        } else if (!how && host.startsWith("x-signup.") && (await visible("#providers button"))) {
-            await page.click("#providers button >> nth=0");
-            how = true;
-        } else if (!named && host.startsWith("x-signup.") && (await visible("#form:not([hidden]) #create"))) {
-            if ((await page.inputValue("#handle")) !== p.name) await page.fill("#handle", p.name);
-            await page.waitForSelector("#create:not([disabled])", { timeout: T });
-            await page.click("#create");
-            named = true;
-        } else if (!kept && (await visible("#fb-keep:not([hidden]) #fb-kept"))) {
-            // A passkey that gives no secret: its password, shown once.
-            await page.click("#fb-kept");
-            kept = true;
-        } else {
-            await answerPrompts(p);
-        }
-        await page.waitForTimeout(250);
+    await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
+    await page.waitForSelector("#start-providers button", { timeout: 60000 });
+    await page.click("#start-providers button >> nth=0");
+    const visitor = { context: p.context, page, cdp: p.cdp, authenticatorId: p.authenticatorId, log: [], visited: [], hasPrf: true, handle: p.name };
+    await carryOn(visitor, p.name, { host: `bridge.${p.root}` });
+    if (visitor.page !== page) {
+        p.page = visitor.page;
+        p.cdp = visitor.cdp;
+        p.authenticatorId = visitor.authenticatorId;
+        listen(p, p.page);
     }
-    const who = await flat(page.locator('[data-testid="whoami"]'));
+    // (On a network that lets a visitor see an app's page, the bridge's page comes back as a visitor's: its own
+    // "Sign in" is pressed, once, and the sign-in page's "Continue as …" is answered by `until`.)
+    const whoami = p.page.locator('[data-testid="whoami"]');
+    let pressed = false;
+    await until(
+        p,
+        `the bridge's page did not come back with ${p.name} signed in`,
+        async () => {
+            if (!onBridge(p)) return false;
+            if (await whoami.isVisible()) return true;
+            const signIn = part(p.page, "sign-in").first();
+            if (!pressed && (await signIn.isVisible())) {
+                pressed = true;
+                await signIn.click();
+            }
+            return false;
+        },
+        90000,
+    );
+    const who = await flat(whoami);
     if (who !== p.name) throw new Error(`the page says ${who} is signed in, not ${p.name}`);
 };
 
@@ -470,6 +481,20 @@ const decideInWallet = async (p, within, sentence, typed = true) => {
 
 /** The same person on the other chain: the same browser, that chain's pages. */
 const over = (p, label) => ({ ...p, root: ROOT[label], app: APP[label] });
+
+/**
+ * The person's account ON THE OTHER CHAIN, made in a tab of its own of the same browser: a sign-up ends in the
+ * vault's window and closes the page it began in (the invite's), and the person's own page is to stay. The window
+ * that sign-up ends in stays open, signed in on that chain (`p.there`): the passkey made there is that window's.
+ */
+const signUpThere = async (p, label) => {
+    const there = over(p, label);
+    there.page = await p.context.newPage();
+    listen(p, there.page);
+    Object.assign(there, await equip(p, there.page));
+    await signUp(there);
+    p.there = { page: there.page, cdp: there.cdp, authenticatorId: there.authenticatorId };
+};
 
 /**
  * THE OTHER CHAIN'S WINDOW of a person's browser: opened by `press` (and
@@ -744,8 +769,86 @@ const sections = async (p, tag) => {
 
 // ---------------------------------------------------------------------
 
+/**
+ * A TRANSFER MADE WITHOUT A BROWSER: SEND_AS on chain A sends NAME.B SEND_UNITS of SEND_TOKEN through the bridge,
+ * with the psibase program. Its number and its link, as the plugin writes one.
+ */
+const sendWithoutBrowser = async () => {
+    if (!SEND_AS || !PSIBASE || !DIR_A) throw new Error("nothing sends: name SEND_AS (an account on chain A that posts without a key and holds SEND_TOKEN), PSIBASE (the psibase program) and DIR_A (chain A's directory, with its socket)");
+    const query = (service, text) => ask(rootA, service, text);
+    const seq = Number((await query("relay", `sent(toChain: "${idB}")`)).sent ?? 0);
+    const own = { trustee: SEND_AS, beneficiary: SEND_AS, kind: 0, tag: "" };
+    const held = { trustee: "bridge", beneficiary: SEND_AS, kind: 16, tag: "" };
+    const actions = [
+        { sender: SEND_AS, service: "tokens", method: "transfer", data: { token_id: SEND_TOKEN, from: own, to: held, amount: { value: SEND_UNITS }, memo: "to send to chain B", data: "", flags: 0, terms: 0 } },
+        { sender: SEND_AS, service: "bridge", method: "send", data: { token: SEND_TOKEN, amount: { value: SEND_UNITS }, toChain: idB, receiver: NAME.B, days: 1 } },
+    ];
+    const out = execFileSync(PSIBASE, ["push", "-", "-a", `http://${HOST_A}/`, "--proxy", `unix:${DIR_A}/socket`], { input: JSON.stringify(actions), encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], timeout: 60000 });
+    let body = "";
+    for (const end = Date.now() + 60000; Date.now() < end && !body; ) {
+        body = (await query("bridge", `relayBody(toChain: "${idB}", seq: "${seq}")`).catch(() => null))?.relayBody ?? "";
+        if (!body) await new Promise((done) => setTimeout(done, 1500));
+    }
+    if (!body) throw new Error(`chain A's bridge does not answer what transfer ${seq} says; the push said: ${out.trim().split("\n").slice(-2).join(" | ")}`);
+    // The link, as the plugin writes it: the id, the number, and what the transfer says in the URL's own base64.
+    const link = `/receive?from=${idA}&n=${seq}&body=${Buffer.from(body, "hex").toString("base64url")}`;
+    return { seq, link };
+};
+
 const a = await person("A");
 const b = await person("B");
+/**
+ * A TRANSFER'S LINK OPENS B'S PAGE: the transfer is SHOWN under “Waiting for you”, with what the link says and that
+ * a link brought it, and is NOT KEPT (at the page's own address it is not in the list); opened by the link again,
+ * “Keep this transfer” is pressed: it is in the list, the address is the page's own, and it is there on a reload.
+ * The kept row.
+ */
+const linkShownThenKept = async (link) => {
+    const page = b.page;
+    const asked = new URLSearchParams(link.split("?")[1]);
+    const waiting = () => part(page, "waiting");
+    const row = page.locator(`main [data-testid="waiting-row"][data-chain="${asked.get("from")}"][data-seq="${asked.get("n")}"]`).first();
+    /** The page opened by the link: the transfer shown, with the words about the link and the button that keeps it. */
+    const openedByLink = async () => {
+        await page.goto(`${b.app}${link}`);
+        await drawnFor(b);
+        await until(b, "the transfer the link names is not under “Waiting for you”", () => row.isVisible(), 60000);
+        const what = await flat(row);
+        if (!what.includes(`for ${NAME.B}`)) throw new Error(`the row does not say who it is for: ${what.slice(0, 200)}`);
+        const note = await said(waiting(), 30000);
+        if (note.bad || note.text !== "A link brought you this transfer. It is not in your list yet.") throw new Error(`of a transfer a link brought the page says: ${note.text}`);
+        const keep = row.locator('[data-testid="keep-link"]');
+        if ((await keep.count()) !== 1 || (await flat(keep)) !== "Keep this transfer") throw new Error(`the row offers: ${(await row.locator("button").allInnerTexts()).join(" | ") || "no button"}`);
+        // Shown, not kept: it cannot be received from this row yet.
+        if (await row.locator('[data-testid="receive"]').count()) throw new Error("a transfer that is only shown offers Receive");
+        return keep;
+    };
+    /** The page at its own address: how many transfers wait in the list. */
+    const listed = async () => {
+        await page.goto(`${b.app}/history`);
+        await drawnFor(b);
+        await openMore(page).catch(() => {});
+        return row.count();
+    };
+    await openedByLink();
+    const shotShown = await snap(b, "link-shown");
+    // NOT KEPT BY THE ADDRESS: the page's own address shows a list without it.
+    const before = await listed();
+    if (before !== 0) throw new Error("the link was opened and nothing pressed, and the list at the page's own address has the transfer: the address kept it");
+    // KEPT ON THE PRESS: in the list, and the address is the page's own again.
+    const keep = await openedByLink();
+    await keep.click();
+    await keep.waitFor({ state: "detached", timeout: 60000 });
+    await until(b, "kept, the address is still the link's", async () => new URL(page.url()).search === "", 30000);
+    if (!["/history", "/send", "/"].includes(new URL(page.url()).pathname)) throw new Error(`kept, the address is ${page.url()}`);
+    const after = await listed();
+    if (after !== 1) throw new Error("after “Keep this transfer” and a reload the transfer that was kept is not in the list");
+    await until(b, "the kept transfer is not under “Waiting for you” after a reload", () => row.isVisible(), 30000);
+    const what = await flat(row);
+    if (!what.includes(`for ${NAME.B}`)) throw new Error(`the kept row does not say who it is for: ${what.slice(0, 200)}`);
+    return { row, shotShown };
+};
+
 let idA = "";
 let idB = "";
 let linkAB = "";
@@ -813,11 +916,13 @@ await step("1c", "the page loads (navigation start to the sections drawn) within
 });
 
 if (process.env.CLAIM !== "0") {
-    await step("1d", "A accepts the network's token and claims the welcome payment in the wallet: something to send", a, async (page) => {
+    await step("1d", "A's sign-up took the invite's gift: the wallet shows the network's token as A's own, with nothing waiting to be claimed: something to send", a, async (page) => {
+        // (Every new account enters by an invite, and its sign-up accepts the network's token and takes the gift:
+        // gofractally/psibase#2532. Before, the payment waited in the wallet and was claimed here.)
         // A signed up on the BRIDGE's page: the wallet's host has not seen
         // them. Its first page says "Log in to continue": pressed, and the
         // sign-in framework's "Continue as …" answered, until the wallet
-        // shows the token's screen. (welcome.mjs answers only the second.)
+        // shows the token's screen.
         await page.goto(`https://tokens.${rootA}/token/${PSI_A}`);
         const balance = page.locator('main [data-testid="token-balance"]');
         const end = Date.now() + 120000;
@@ -829,12 +934,34 @@ if (process.env.CLAIM !== "0") {
             else if (!(await answerPrompts(a)) && onWallet && new URL(page.url()).pathname !== `/token/${PSI_A}` && (await page.locator('[data-testid="tabbar"]').isVisible().catch(() => false))) await page.goto(`https://tokens.${rootA}/token/${PSI_A}`);
             await page.waitForTimeout(400);
         }
-        const out = await claimWelcome(page, { root: rootA, psi: PSI_A });
+        const out = await giftIsOwn(page, { root: rootA, psi: PSI_A, always: true });
         await page.goto(`${a.app}/send`);
         await drawnFor(a);
         return out;
     });
 }
+
+await step("1k", "ANOTHER APP'S LINK fills the Send form (who receives it, the token, the amount): the page says over the form that the link filled it and to check it; nothing is sent; the address is the page's own; a form opened without a link says nothing of one", a, async (page) => {
+    const to = `${NAME.B}@${rootB}`;
+    await page.goto(`${a.app}/?to=${encodeURIComponent(to)}&token=${encodeURIComponent(TOKEN)}&amount=2.5`);
+    await drawnFor(a);
+    const note = part(page, "filled-by-link");
+    await note.waitFor({ timeout: T });
+    const says = await flat(note);
+    if (says !== "The link you opened filled in this form. Check who receives it and how much before you send.") throw new Error(`over the form the page says: ${says}`);
+    const form = await page.evaluate(() => Object.fromEntries(["send-to", "send-amount"].map((id) => [id, document.querySelector(`main [data-testid="${id}"]`)?.value ?? null])));
+    if (form["send-to"] !== to || form["send-amount"] !== "2.5") throw new Error(`the form holds ${JSON.stringify(form)}`);
+    const at = new URL(page.url());
+    if (at.pathname !== "/send" || at.search !== "") throw new Error(`the address is still the link's: ${page.url()}`);
+    // Nothing was sent, and nothing asks to be decided: the link only filled the form.
+    if ((await part(page, "send-receipt").count()) || (await part(page, "needs-you").count())) throw new Error("the link did more than fill the form: the page shows a receipt or a question");
+    const shot = await snap(a, "filled-by-link");
+    // The form as the person opens it themselves: no such line.
+    await page.goto(`${a.app}/send`);
+    await drawnFor(a);
+    if (await part(page, "filled-by-link").count()) throw new Error("a form no link filled says a link filled it");
+    return `“${says}”; To: ${form["send-to"]}, amount ${form["send-amount"]}; ${shot}`;
+});
 
 // THE TOKEN IS A CHOICE once the wallet lets the bridge see the person's
 // balances. HOW THAT GOES IN A BROWSER, the first time from this page:
@@ -964,8 +1091,8 @@ await step("2n", `WITHOUT AN ACCOUNT ON CHAIN B, A sends 1 of token ${TOKEN} to 
 });
 
 await step("1f", `A also has an account on chain B (${NAME.A}), and B on chain A (${NAME.B}): the other chain's window answers as the person, on that chain`, a, async () => {
-    await signUp(over(a, "B"));
-    await signUp(over(b, "A"));
+    await signUpThere(a, "B");
+    await signUpThere(b, "A");
     return `${await snap(a, "signed-up-there")}`;
 });
 
@@ -1034,24 +1161,9 @@ await step("2", `A sends ${AMOUNT} of token ${TOKEN} to ${NAME.B}@${rootB} from 
 
 if (!sentFromPage)
     await step("2s", `NOT FROM THE PAGE (the stated limit of step 2): ${SEND_AS || "an account that posts without a browser"} on chain A sends ${NAME.B} a transfer with the psibase program, so that B has one to receive`, null, async () => {
-        if (!SEND_AS || !PSIBASE || !DIR_A) throw new Error("nothing sends: name SEND_AS (an account on chain A that posts without a key and holds SEND_TOKEN), PSIBASE (the psibase program) and DIR_A (chain A's directory, with its socket)");
-        const query = (service, text) => ask(rootA, service, text);
-        const seq = Number((await query("relay", `sent(toChain: "${idB}")`)).sent ?? 0);
-        const own = { trustee: SEND_AS, beneficiary: SEND_AS, kind: 0, tag: "" };
-        const held = { trustee: "bridge", beneficiary: SEND_AS, kind: 16, tag: "" };
-        const actions = [
-            { sender: SEND_AS, service: "tokens", method: "transfer", data: { token_id: SEND_TOKEN, from: own, to: held, amount: { value: SEND_UNITS }, memo: "to send to chain B", data: "", flags: 0, terms: 0 } },
-            { sender: SEND_AS, service: "bridge", method: "send", data: { token: SEND_TOKEN, amount: { value: SEND_UNITS }, toChain: idB, receiver: NAME.B, days: 1 } },
-        ];
-        const out = execFileSync(PSIBASE, ["push", "-", "-a", `http://${HOST_A}/`, "--proxy", `unix:${DIR_A}/socket`], { input: JSON.stringify(actions), encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], timeout: 60000 });
-        let body = "";
-        for (const end = Date.now() + 60000; Date.now() < end && !body; ) {
-            body = (await query("bridge", `relayBody(toChain: "${idB}", seq: "${seq}")`).catch(() => null))?.relayBody ?? "";
-            if (!body) await new Promise((done) => setTimeout(done, 1500));
-        }
-        if (!body) throw new Error(`chain A's bridge does not answer what transfer ${seq} says; the push said: ${out.trim().split("\n").slice(-2).join(" | ")}`);
-        // The link, as the plugin writes it: the id, the number, and what the transfer says in the URL's own base64.
-        linkAB = `/receive?from=${idA}&n=${seq}&body=${Buffer.from(body, "hex").toString("base64url")}`;
+        const sent = await sendWithoutBrowser();
+        linkAB = sent.link;
+        const seq = sent.seq;
         return `transfer ${seq} of ${SEND_UNITS} units of token ${SEND_TOKEN}; its link ${linkAB.slice(0, 90)}…`;
     });
 
@@ -1177,14 +1289,9 @@ if (postedThere)
     });
 
 // (Received from chain B's window already: there is nothing left waiting to look at.)
-if (!postedThere) await step("3", "BEFORE IT IS CARRIED, B opens the page by the link: the transfer is under “Waiting for you”, with what the link says; Receive answers the relay app's sentence and what to do (the stated limit)", b, async (page) => {
-    await page.goto(`${b.app}${linkAB}`);
-    await drawnFor(b);
-    const row = part(page, "waiting-row").first();
-    await until(b, "the transfer the link names is not under “Waiting for you”", () => row.isVisible(), 60000);
-    const what = await flat(row);
-    if (!what.includes(`for ${NAME.B}`)) throw new Error(`the row does not say who it is for: ${what.slice(0, 200)}`);
-    if (new URL(page.url()).pathname !== "/history") throw new Error(`a link that was kept leaves the address as it was: ${page.url()}`);
+if (!postedThere) await step("3", "BEFORE IT IS CARRIED, B opens the page by the link: the transfer is SHOWN under “Waiting for you”, with what the link says and that a link brought it, and is NOT KEPT (at the page's own address it is not in the list); opened by the link again, “Keep this transfer” is pressed: it is in the list, the address is the page's own, and it is there on a reload; Receive answers the relay app's sentence and what to do (the stated limit)", b, async (page) => {
+    const { row, shotShown } = await linkShownThenKept(linkAB);
+    console.log(`     shown by the link, not kept (${shotShown}); kept on the press`);
     const shot = await snap(b, "waiting");
     const receive = row.locator('[data-testid="receive"]');
     if (!(await receive.count())) return `no Receive is offered (state ${await row.getAttribute("data-state")}): ${await flat(row.locator('[data-testid="waiting-note"]'))} (the stated limit); ${shot}`;
@@ -1210,12 +1317,30 @@ if (!postedThere) await step("3b", "B's page with a transfer waiting: each secti
     return sections(b, "waiting");
 });
 
-await step("4", "received on chain B (from chain B's window, else carried by the carrier program), it shows on B's page under “Received, not yet in your balance”; one press, and the wallet's two questions (to hold the token, then to bring it home), take it into the balance", b, async (page) => {
+await step("4", "received on chain B (from chain B's window, else carried by the carrier program), it shows on B's page under “Received, not yet in your balance”; THE ADDRESS STARTS NO TAKE (the wallet's return address for a take, opened with nothing pressed, takes nothing); one press, and the wallet's two questions (to hold the token, then to bring it home), take it into the balance", b, async (page) => {
     const carried = await carry("A", "B", linkAB);
     const rows = await arrives(b);
     const shot = await snap(b, "arrived");
     wrappedName = rows[0].replace(/^[\d.,]+ /, "");
     console.log(`     ${await sections(b, "arrived")}`);
+    // THE ADDRESS STARTS NO TAKE: the address the wallet returns a person to after a take's question, opened with
+    // no take pressed here, names this very token, and nothing is taken: the address is made the page's own, the
+    // row stays with its button, the page asks nothing and says nothing. (Looked at for six seconds: a take that
+    // had been started disables the button at once and is answered with the wallet's question within that.)
+    const tokenThere = await part(page, "deposit").first().getAttribute("data-token");
+    await page.goto(`${b.app}/?back=take-${tokenThere}&status=approved`);
+    await drawnFor(b);
+    await until(b, "the return address of a take was not made the page's own", async () => new URL(page.url()).search === "", 30000);
+    for (const end = Date.now() + 6000; Date.now() < end; ) {
+        const seen = await page.evaluate(() => {
+            const received = document.querySelector('main [data-testid="received"]');
+            const take = received?.querySelector('[data-testid="take"]');
+            return { row: !!received?.querySelector('[data-testid="deposit"]'), disabled: take?.disabled ?? null, asks: !!received?.querySelector('[data-testid="needs-you"]'), says: received?.querySelector('[data-testid="note"]')?.textContent ?? "" };
+        });
+        if (!seen.row || seen.disabled !== false || seen.asks || seen.says) throw new Error(`opened at the return address of a take, with nothing pressed, the page started one: ${JSON.stringify(seen)}`);
+        await page.waitForTimeout(200);
+    }
+    if (new URL(page.url()).host !== `bridge.${b.root}`) throw new Error(`the page left for ${page.url()} without a press`);
     // ONE PRESS, and the wallet asks: to hold the token (once), then to bring it home.
     if ((await flat(part(page, "take").first())) !== "Take into balance") throw new Error(`the button reads: ${await flat(part(page, "take").first())}`);
     const { note, questions } = await takeIntoBalance(b);
@@ -1316,6 +1441,14 @@ await step("6b", "a chain is shown by what it calls itself and its provider, nev
     const command = row.locator('[data-testid="allow-command"]');
     if (!(await command.count())) throw new Error(`the press was refused, and not for the hosts to allow: ${note.text}`);
     return `STATED LIMIT, not a pass of the proving: “${note.text}”; shown: ${(await command.allInnerTexts()).join(" | ")}; the chain reads: ${before}; ${shot}`;
+});
+
+// (Step 3 holds the same of the transfer B is to receive, and is not run where chain B's window received that one
+// already: this step is run always, with a transfer of its own that nobody carries.)
+await step("3k", `A TRANSFER'S LINK, opened by ${NAME.B} signed in (a transfer ${SEND_AS || "an account that posts without a browser"} made with the psibase program, not carried): it is SHOWN, with “A link brought you this transfer. It is not in your list yet.” and “Keep this transfer”, and NOT KEPT by the address; kept on the press, it is in the list at the page's own address and on a reload`, b, async () => {
+    const sent = await sendWithoutBrowser();
+    const { row, shotShown } = await linkShownThenKept(sent.link);
+    return `transfer ${sent.seq}: shown and not kept (${shotShown}); kept on the press: ${(await flat(row)).slice(0, 120)}; ${await snap(b, "link-kept")}`;
 });
 
 await step("7", "each section, on a desk and at 390 px: nothing is wider than the screen and no button is off it", null, async () => {

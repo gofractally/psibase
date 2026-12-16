@@ -19,6 +19,8 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
+import { carryOn } from "../../../Supervisor/ui/e2e/signup-steps.mjs";
+
 const [portA, portB] = [process.argv[2], process.argv[3]];
 const need = (name) => process.env[name] ?? (console.error(`set ${name}`), process.exit(2));
 const rootA = `${need("HOST_A")}:${portA}`;
@@ -118,40 +120,44 @@ const plainWords = async (root, within = page) => {
     if (found) throw new Error(`the page says “${found[0]}”: ${text.slice(Math.max(0, found.index - 60), found.index + 60)}`);
 };
 
-/** Signs a new account up from the Token Bridge on `root` (its Sign in), until the page is back with the address. */
+/**
+ * Signs a new account up from the Token Bridge on `root` (its Sign in), until the page is back with the address:
+ * the network's sign-in page, "Create an account" there, the sign-up service, its provider, the invite's own page,
+ * where the name is chosen, the vault's window, where the passkey is made, Home, and back to the Token Bridge
+ * (Supervisor/ui/e2e/signup-steps.mjs; every new account enters by an invite, gofractally/psibase#2532).
+ * THE PERSON GOES ON IN THE VAULT'S WINDOW: `page`, and the device (`cdp`, `authenticatorId`), are that window's
+ * from then on.
+ */
 const signUp = async (root, name) => {
+    const who = `${name}@${root}`;
     await t("sign-in").click();
-    const visible = (sel) => page.locator(sel).isVisible().catch(() => false);
-    const end = Date.now() + 200000;
-    let started = false, approved = false, created = false, how = false, named = false, kept = false, pressedCreate = 0, namedAt = 0;
-    while (!(hostOf(page.url()) === `bridge.${root}` && (await t("address").isVisible().catch(() => false)))) {
-        if (Date.now() > end) throw new Error(`sign-up did not come back to the Token Bridge with an address; at ${page.url()}`);
-        const host = hostOf(page.url());
-        if (!started && (await visible("#start-providers button"))) { await page.click("#start-providers button >> nth=0"); started = true; }
-        else if (!approved && (await visible("#login"))) { await page.fill("#login", name); await page.click("#approve"); approved = true; }
-        else if (!created && (await visible("#acct-create:not([disabled])"))) { await page.click("#acct-create"); created = true; }
-        else if (!how && host.startsWith("x-signup.") && (await visible("#providers button"))) { await page.click("#providers button >> nth=0"); how = true; }
-        else if ((!named || Date.now() - namedAt > 15000) && host.startsWith("x-signup.") && (await visible("#form:not([hidden]) #create"))) {
-            // (Again, where the passkey's page sent the person back here.)
-            if ((await page.inputValue("#handle")) !== name) await page.fill("#handle", name);
-            await page.waitForSelector("#create:not([disabled])", { timeout: T });
-            await page.click("#create");
-            named = true;
-            namedAt = Date.now();
-        } else if (!kept && (await visible("#fb-keep:not([hidden]) #fb-kept"))) { await page.click("#fb-kept"); kept = true; }
-        else if (host.startsWith("vault.") && Date.now() - pressedCreate > 6000 && (await page.getByRole("button", { name: "Create the passkey" }).isVisible().catch(() => false))) {
-            // (The vault asks for the passkey by itself; where it waits for a press, it is pressed.)
-            pressedCreate = Date.now();
-            await page.waitForTimeout(1500);
-            await page.getByRole("button", { name: "Create the passkey" }).click().catch(() => {});
-        } else if (named || approved) {
-            for (const frame of page.frames()) {
-                const go = frame.getByRole("button", { name: /^Continue as / }).first();
-                if (await go.isVisible().catch(() => false)) await go.click().catch(() => {});
-            }
-        }
-        await page.waitForTimeout(250);
+    await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
+    await page.waitForSelector("#start-providers button", { timeout: 60000 });
+    await page.click("#start-providers button >> nth=0");
+    const visitor = { context, page, cdp, authenticatorId, log: [], visited: [], hasPrf: true, handle: name };
+    await carryOn(visitor, name, { host: `bridge.${root}` });
+    if (visitor.page !== page) {
+        page = visitor.page;
+        cdp = visitor.cdp;
+        authenticatorId = visitor.authenticatorId;
+        watch(page, who);
     }
+    // (On a network that lets a visitor see an app's page, the Token Bridge comes back as a visitor's: its own
+    // "Sign in" is pressed, once, and the sign-in page's "Continue as …" is answered by `until`.)
+    let pressed = false;
+    await until(
+        "sign-up did not come back to the Token Bridge with an address",
+        async () => {
+            if (hostOf(page.url()) !== `bridge.${root}`) return false;
+            if (await t("address").isVisible()) return true;
+            if (!pressed && (await t("sign-in").first().isVisible())) {
+                pressed = true;
+                await t("sign-in").first().click();
+            }
+            return false;
+        },
+        90000,
+    );
 };
 /** The Send form of the Token Bridge in `within`, filled and pressed. */
 const TOKEN = process.env.TOKEN ?? "PSI";
