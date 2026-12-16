@@ -40,9 +40,9 @@ test("each field that takes an account's name: an example, an id with no word a 
     }
 });
 
-test("the shared account field's placeholder is an example, and no page here describes a field in a placeholder", () => {
-    assert.match(quiet, /export const ADMIN_EXAMPLE = quietWords\(\{ example: "alice" \}\)\.example;/);
-    assert.match(read("../src/configuration/node-admins.tsx"), /placeholder=\{ADMIN_EXAMPLE\}/);
+test("the node admin's field has an example, and no page here describes a field in a placeholder", () => {
+    // (What "Add node admin"'s field is in the page: node-admin-field.test.mjs.)
+    assert.deepEqual(wordsOf("ADMIN_WORDS"), { example: "alice", id: undefined });
     for (const file of ["../src/components/forms/block-producer.tsx", "../src/configuration/configuration-page.tsx", "../src/peers/peers-page.tsx", "../src/configuration/node-admins.tsx", "../src/configuration/signup-settings.tsx", "../src/pages/usage-page.tsx"])
         for (const [, said] of read(file).matchAll(/placeholder="([^"]*)"/g)) assert.doesNotMatch(said, WORDS, `${file}: ${said}`);
 });
