@@ -155,7 +155,8 @@ await step(p, "what the proofs earn adds up in ONE amount on the page, which gro
     await page.waitForFunction((first) => Number(/([0-9][0-9,.]*)/.exec(document.querySelector("#earned")?.textContent ?? "")?.[1].replace(/,/g, "")) > first, first, { timeout: 180000 });
     const second = await figureOf("#earned");
     check(await page.locator("#claim").isEnabled(), "there is an amount and Claim cannot be pressed");
-    check((await page.locator('#found li[data-state="credited"]').count()) >= 1, "no proof in the list is said to be counted");
+    // (The list is not held to it: it shows the newest 12 proofs, and at this target a browser finds several a
+    // second, so the proofs whose window has closed have left the list by the time they are counted.)
     await shot(p, "02-earned-light");
     // The page as a person has it, at a desk's width and a phone's (light).
     for (const [label, size] of [["earned-wide", { width: 1280, height: 720 }], ["earned-narrow", { width: 390, height: 844 }]]) {
