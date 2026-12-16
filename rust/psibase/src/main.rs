@@ -3418,8 +3418,17 @@ async fn list(mut args: ListArgs) -> Result<(), anyhow::Error> {
             } else {
                 None
             };
+            // The version installed, in another file than the one that
+            // was installed: every build makes its packages at one version.
+            let changed = args.updates
+                && updated.is_none()
+                && installed
+                    .recorded_hash(name)
+                    .is_some_and(|recorded| reglist.has_changed(name, version, recorded));
             if let Some(next_version) = updated {
                 println!("{} {}->{}", name, version, next_version);
+            } else if changed {
+                println!("{} {} (changed)", name, version);
             } else if args.installed {
                 println!("{} {}", name, version);
             }

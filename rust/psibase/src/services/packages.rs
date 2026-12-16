@@ -45,6 +45,8 @@ mod service {
         pub services: Vec<AccountNumber>,
         pub exports: Vec<PackageExport>,
         pub owner: AccountNumber,
+        /// The SHA-256 of the package file (.psi) that was installed.
+        pub sha256: Checksum256,
     }
 
     impl InstalledPackage {
@@ -117,7 +119,7 @@ mod service {
     }
 
     #[action]
-    fn postinstall(package: Meta, manifest: Vec<u8>) {
+    fn postinstall(package: Meta, sha256: Checksum256, manifest: Vec<u8>) {
         unimplemented!()
     }
 
