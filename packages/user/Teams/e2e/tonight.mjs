@@ -450,4 +450,26 @@ await step("the passkey was asked for once by each person, to make it, and never
     }
     return people.map((p) => `${p.name}: ${prompts(p).join(", ")}`).join("; ");
 });
+// AN APP IS USED IN HOME, NEVER AT ITS OWN ADDRESS (common-lib `onlyInHome`): the one visit of this walk that does
+// not enter by www or Home. In a tab of its own, so that the person's Home is left as it is.
+await step(`${A} opens Teams's own address in a tab of its own: the tab is handed to Home with Teams open there, by no sign-in page, and Teams's page frames nothing at its own address`, async () => {
+    const tab = await a.context.newPage();
+    const went = [];
+    const framed = [];
+    tab.on("framenavigated", (f) => {
+        if (f === tab.mainFrame()) went.push(f.url());
+        else if (f.parentFrame() === tab.mainFrame() && hostOf(tab) === `${APP}.${root}`) framed.push(f.url());
+    });
+    await tab.goto(`${origin(APP)}/`, { waitUntil: "commit" });
+    await tab.waitForURL((u) => u.host === `home.${root}` && u.pathname.startsWith(`/@${APP}`), { timeout: T });
+    const began = Date.now();
+    while (!frameIn(tab, APP) && Date.now() - began < T) await tab.waitForTimeout(200);
+    const by = went.map((u) => new URL(u).host.split(".")[0]).filter((h, i, all) => h !== all[i - 1]);
+    check(frameIn(tab, APP), `Home did not open Teams: the tab is at ${tab.url().slice(0, 160)}, by ${by.join(" > ")}`);
+    check(by.join(" > ") === `${APP} > home`, `the tab went by ${by.join(" > ")}`);
+    check(framed.length === 0, `Teams's page made a frame at its own address: ${framed.slice(0, 3).join(" | ")}`);
+    const landed = new URL(tab.url()).pathname;
+    await tab.close();
+    return `${by.join(" > ")}; Home's address for it: ${landed}`;
+});
 await finish();

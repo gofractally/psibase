@@ -436,4 +436,26 @@ await step(`${A.name} sees the reply, and the first message is now "read"`, asyn
     return `"${reply}" is shown; "${first}" says "read"`;
 });
 
+// AN APP IS USED IN HOME, NEVER AT ITS OWN ADDRESS (common-lib `onlyInHome`): the one visit of this walk that does
+// not enter by www or Home. In a tab of its own, so that the person's Home is left as it is.
+await step(`${A.name} opens Chat's own address in a tab of its own: the tab is handed to Home with Chat open there, by no sign-in page, and Chat's page frames nothing at its own address`, async () => {
+    const tab = await A.context.newPage();
+    const went = [];
+    const framed = [];
+    tab.on("framenavigated", (f) => {
+        if (f === tab.mainFrame()) went.push(f.url());
+        else if (f.parentFrame() === tab.mainFrame() && hostOf(tab) === `${APP}.${root}`) framed.push(f.url());
+    });
+    await tab.goto(`${origin(APP)}/`, { waitUntil: "commit" });
+    await tab.waitForURL((u) => u.host === `home.${root}` && u.pathname.startsWith(`/@${APP}`), { timeout: T });
+    const began = Date.now();
+    while (!frameOf(tab, APP) && Date.now() - began < T) await tab.waitForTimeout(200);
+    const by = went.map((u) => new URL(u).host.split(".")[0]).filter((h, i, all) => h !== all[i - 1]);
+    check(frameOf(tab, APP), `Home did not open Chat: the tab is at ${tab.url().slice(0, 160)}, by ${by.join(" > ")}`);
+    check(by.join(" > ") === `${APP} > home`, `the tab went by ${by.join(" > ")}`);
+    check(framed.length === 0, `Chat's page made a frame at its own address: ${framed.slice(0, 3).join(" | ")}`);
+    const landed = new URL(tab.url()).pathname;
+    await tab.close();
+    return `${by.join(" > ")}; Home's address for it: ${landed}`;
+});
 await finish();
