@@ -12,7 +12,7 @@ mod service {
     use async_graphql::connection::{Connection, Edge};
     use async_graphql::*;
     use mining::chain::{self, Rows};
-    use mining::tables::State;
+    use mining::tables::{EarnedTable, OwedTable, State};
     use mining_core::{commitment, compact, hex, unhex32};
     use psibase::services::tokens::Wrapper as Tokens;
     use psibase::*;
@@ -42,10 +42,27 @@ mod service {
         precision: u8,
         token_name: String,
         /// WHAT THE POT IS PAID FROM: the service's own balance of that
-        /// token now, decimal text in its smallest units. Windows are
+        /// token now, LESS what accounts have earned and not claimed
+        /// (`owed`); decimal text in its smallest units. Windows are
         /// paid from it until it is spent; whoever pays the service
         /// fills it.
         holds: String,
+        /// What accounts have earned of that token and not claimed: it
+        /// is in the service's balance until they claim it.
+        owed: String,
+    }
+
+    /// What an account has earned and not claimed: one amount.
+    #[derive(SimpleObject)]
+    struct Earned {
+        account: AccountNumber,
+        /// The token it is in; 0 with an amount of 0: nothing to claim.
+        token: u32,
+        /// Decimal text: the token's smallest units.
+        amount: String,
+        /// Of the token service, about that token (as `rules`').
+        precision: u8,
+        token_name: String,
     }
 
     /// WHAT TO COMMIT TO NOW: the newest block the service has noted
@@ -91,7 +108,7 @@ mod service {
         header: String,
         window: u32,
         account: AccountNumber,
-        /// Its window can receive no more proofs: `pay` will take it.
+        /// Its window can receive no more proofs: `credit` will take it.
         payable: bool,
     }
 
@@ -99,13 +116,13 @@ mod service {
     #[derive(SimpleObject)]
     struct Asked {
         header: String,
-        /// It waits to be paid. False: no such proof waits (it was paid,
+        /// It waits to be credited. False: no such proof waits (it was credited,
         /// or never taken).
         waiting: bool,
         window: u32,
         account: Option<AccountNumber>,
         payable: bool,
-        /// What `pay` would move now: the window's pot over its proofs so
+        /// What `credit` would add now: the window's pot over its proofs so
         /// far, decimal text. Final once `payable`.
         share: String,
         token: u32,
@@ -142,6 +159,10 @@ mod service {
         /// Nothing: mining has not been started on this chain.
         async fn rules(&self) -> Option<Rules> {
             let s = state(&Rows::of(MINING))?;
+            let owed = OwedTable::with_service(MINING)
+                .get_index_pk()
+                .get(&s.token)
+                .map_or(0, |o| o.amount);
             Some(Rules {
                 window_blocks: s.windowBlocks,
                 freshness: s.freshness,
@@ -159,9 +180,42 @@ mod service {
                 holds: if s.token == 0 {
                     "0".to_string()
                 } else {
-                    Tokens::call().getBalance(s.token, MINING).value.to_string()
+                    Tokens::call()
+                        .getBalance(s.token, MINING)
+                        .value
+                        .saturating_sub(owed)
+                        .to_string()
                 },
+                owed: owed.to_string(),
             })
+        }
+
+        /// WHAT AN ACCOUNT HAS EARNED AND NOT CLAIMED (the service's
+        /// `claim` pays it whole). An amount of 0: nothing.
+        async fn earned(&self, account: AccountNumber) -> Earned {
+            match EarnedTable::with_service(MINING)
+                .get_index_pk()
+                .get(&account)
+            {
+                Some(row) => Earned {
+                    account,
+                    token: row.token,
+                    amount: row.amount.to_string(),
+                    precision: Tokens::call()
+                        .getToken(row.token)
+                        .map_or(0, |t| t.precision),
+                    token_name: Tokens::call()
+                        .getName(row.token)
+                        .map_or(String::new(), |n| n.name),
+                },
+                None => Earned {
+                    account,
+                    token: 0,
+                    amount: "0".to_string(),
+                    precision: 0,
+                    token_name: String::new(),
+                },
+            }
         }
 
         /// Nothing: mining has not been started, or no block the

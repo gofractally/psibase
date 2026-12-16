@@ -5,15 +5,26 @@
 //!
 //! INTERIM FUNDING. The service that would issue a window's pot (`psi`)
 //! does not exist. A pot is paid FROM THIS SERVICE'S OWN BALANCE of the
-//! token it was told (`setPot`); nothing is minted. A payment the balance
-//! does not cover fails in the token service and changes nothing: the
-//! proof stays, and is paid by the same action once the balance is there.
+//! token it was told (`setPot`); nothing is minted.
+//!
+//! WHAT A PROOF EARNS IS KEPT HERE UNTIL IT IS CLAIMED
+//! (gofractally/psibase#2550). A proof's share is known when its window
+//! can take no more proofs; `credit` then adds it to ONE amount the
+//! service keeps for the account (`Earned`), and moves no token. `claim`
+//! pays the whole of that amount to the account in ONE transfer and
+//! deletes the row. WHAT IS EARNED AND NOT CLAIMED NEVER EXCEEDS WHAT THE
+//! SERVICE HOLDS: the total is kept a token (`Owed`), and a share the
+//! balance does not cover beside it is not credited: the action is
+//! refused, the proof stays, and the same action credits it once the
+//! balance is there.
 //!
 //! WHAT IS STORED. One row of rules and of where the windows have got
 //! to; a row a window while its target is still needed or a proof of it
-//! is unpaid; a row a proof until it is paid. Paying a proof deletes its
-//! row. Nothing is kept of a window that had no proof beyond the two
-//! newest. History is the events.
+//! is not credited; a row a proof until it is credited; a row an account
+//! while it has something earned and not claimed; a row a token while
+//! anything of it is earned and not claimed. Crediting a proof deletes
+//! its row; a claim deletes the account's. Nothing is kept of a window
+//! that had no proof beyond the two newest. History is the events.
 #![allow(non_snake_case)]
 
 pub mod chain;
@@ -83,7 +94,7 @@ pub mod tables {
     /// the hash rate (psi.md PS-R10). Written when the window opens and at
     /// each of its proofs (the count: no other counter is kept). Deleted
     /// when it is more than `keep` windows behind the newest and no proof
-    /// of it is unpaid. A window that no action was sent in never has a
+    /// of it is not credited. A window that no action was sent in never has a
     /// row: it had no proof.
     #[table(name = "WindowTable", index = 1)]
     #[derive(
@@ -107,7 +118,7 @@ pub mod tables {
         pub pot: u64,
         /// The proofs accepted.
         pub count: u32,
-        /// Of them, paid.
+        /// Of them, credited to their accounts (`credit`).
         pub paid: u32,
     }
 
@@ -137,7 +148,7 @@ pub mod tables {
         fn pk(&self) {}
     }
 
-    /// A PROOF NOT YET PAID: the header's hash (as the hash function
+    /// A PROOF NOT YET CREDITED: the header's hash (as the hash function
     /// gives it), which is what is paid for once.
     #[table(name = "ProofTable", index = 2)]
     #[derive(
@@ -158,12 +169,65 @@ pub mod tables {
         pub window: u32,
         pub account: AccountNumber,
     }
+
+    /// WHAT AN ACCOUNT HAS EARNED AND NOT CLAIMED: one row an account,
+    /// one amount, which `credit` adds each of its proofs' shares to and
+    /// `claim` pays whole. There is no row for an account with nothing to
+    /// claim: `claim` deletes it.
+    #[table(name = "EarnedTable", index = 4)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Earned {
+        #[primary_key]
+        pub account: AccountNumber,
+        /// The token it is in: the token of the windows it was earned in.
+        pub token: u32,
+        /// In the token's smallest units. Never 0.
+        pub amount: u64,
+    }
+
+    /// THE SUM OF EVERY ACCOUNT'S `Earned` IN ONE TOKEN: what the service
+    /// owes of it. `credit` holds it to the service's balance of the
+    /// token. One row a token (a network has one), none at 0.
+    #[table(name = "OwedTable", index = 5)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Owed {
+        #[primary_key]
+        pub token: u32,
+        pub amount: u64,
+    }
 }
 
-#[psibase::service(name = "mining", tables = "tables")]
+#[psibase::service(
+    name = "mining",
+    tables = "tables",
+    ui_events = "mining_core::ui::MiningUi"
+)]
 pub mod service {
     use crate::chain;
     use crate::tables::*;
+    use mining_core::ui::MiningUi;
     use mining_core::{check as check_proof, commitment, Hash, Proof, Rules, Target};
     use psibase::services::tokens::{Address, Wrapper as Tokens};
     use psibase::*;
@@ -314,7 +378,7 @@ pub mod service {
     ///
     /// The pot is paid from the service's own balance, which this does
     /// not fill: until somebody pays the service, a window's payments
-    /// fail (`pay`) and its proofs wait. The window open at this moment
+    /// are refused (`credit`) and its proofs wait. The window open at this moment
     /// pays nothing, as after `start` and `setPot`.
     #[action]
     fn startFaucet(
@@ -488,24 +552,29 @@ pub mod service {
         chain::note(&chain::now(), &chain::rules(&state));
     }
 
-    /// PAYS ONE PROOF its share of its window's pot: the pot divided by
-    /// the window's proofs, rounded down (what the division leaves stays
-    /// in the service's balance). Anyone sends it, once the window can
-    /// receive no more proofs. The proof's row is deleted, and the
-    /// window's when it was the last.
+    /// CREDITS ONE PROOF its share of its window's pot: the pot divided
+    /// by the window's proofs, rounded down (what the division leaves
+    /// stays in the service's balance). Anyone sends it, once the window
+    /// can receive no more proofs. The share is ADDED TO WHAT THE PROOF'S
+    /// ACCOUNT HAS EARNED (`Earned`: one row an account); no token moves.
+    /// The proof's row is deleted, and the window's when it was the last.
+    /// The account is told its new amount (the UI event `Earned`).
     ///
-    /// One action a proof, so that an account the token service will not
-    /// pay (it rejects the token) holds up nobody's share but its own. An
-    /// account that has not accepted the token finds its share waiting
-    /// for it in the token service.
+    /// REFUSED, and the proof stays to be credited later by the same
+    /// action: where the service's balance of the token does not cover
+    /// the share beside all that is earned and not claimed (so what is
+    /// earned can always be claimed); and where the account still has an
+    /// amount in ANOTHER token to claim (the pot's token was changed: it
+    /// claims, and the proof is credited then). One action a proof, so
+    /// that either holds up nobody's share but that account's.
     #[action]
-    fn pay(header: Hash) {
+    fn credit(header: Hash) {
         let state = state();
         let rules = chain::rules(&state);
         let now = chain::now();
         let proofs = ProofTable::new();
         let Some(proof) = proofs.get_index_pk().get(&header) else {
-            abort_message("no such proof waits to be paid");
+            abort_message("no such proof waits to be credited");
         };
         require(
             rules.closed(proof.window, now.block),
@@ -516,17 +585,37 @@ pub mod service {
         let mut window = table.get_index_pk().get(&proof.window).unwrap();
         let share = window.pot / u64::from(window.count);
         if share > 0 {
-            let me = get_service();
-            Tokens::call().transfer(
-                window.token,
-                Address::own(me),
-                Address::own(proof.account),
-                share.into(),
-                Memo::new("mining".into()).unwrap(),
-                Vec::new(),
-                0,
-                0,
+            let earned = EarnedTable::new();
+            let mut row = earned.get_index_pk().get(&proof.account).unwrap_or(Earned {
+                account: proof.account,
+                token: window.token,
+                amount: 0,
+            });
+            require(
+                row.token == window.token,
+                "the account has an amount in another token to claim first",
             );
+            let owed = OwedTable::new();
+            let mut total = owed.get_index_pk().get(&window.token).unwrap_or(Owed {
+                token: window.token,
+                amount: 0,
+            });
+            let holds = Tokens::call().getBalance(window.token, get_service()).value;
+            total.amount = match total.amount.checked_add(share) {
+                Some(sum) if sum <= holds => sum,
+                _ => abort_message(
+                    "the pot does not hold this proof's share: it is credited once the pot is filled",
+                ),
+            };
+            row.amount += share;
+            owed.put(&total).unwrap();
+            earned.put(&row).unwrap();
+            MiningUi::Earned {
+                account: row.account,
+                token: row.token,
+                amount: row.amount,
+            }
+            .emit(&[row.account]);
         }
         proofs.remove(&proof);
         window.paid += 1;
@@ -545,9 +634,63 @@ pub mod service {
         } else {
             table.put(&window).unwrap();
         }
+        Wrapper::emit().history().credited(
+            proof.window,
+            header,
+            proof.account,
+            window.token,
+            share,
+        );
+    }
+
+    /// PAYS THE SENDER ALL IT HAS EARNED, IN ONE TRANSFER from the
+    /// service's balance to the sender's, and deletes its row. Answers
+    /// the amount. Refused where the sender has nothing to claim.
+    ///
+    /// The transfer is an ordinary one of the token service, with its
+    /// rules for what arrives at an account: it lands in the balance of
+    /// an account that takes the token in by itself, waits (as ONE
+    /// transfer, held by this service) for one that does not, and fails
+    /// for one that turns the token away: the claim then fails whole and
+    /// the amount stays earned. The account is told that nothing is left
+    /// (the UI event `Earned`, amount 0).
+    #[action]
+    fn claim() -> u64 {
+        let account = get_sender();
+        let earned = EarnedTable::new();
+        let Some(row) = earned.get_index_pk().get(&account) else {
+            abort_message("you have nothing earned to claim");
+        };
+        let owed = OwedTable::new();
+        let mut total = owed.get_index_pk().get(&row.token).unwrap();
+        total.amount -= row.amount;
+        if total.amount == 0 {
+            owed.remove(&total);
+        } else {
+            owed.put(&total).unwrap();
+        }
+        earned.remove(&row);
+        Tokens::call().transfer(
+            row.token,
+            Address::own(get_service()),
+            Address::own(account),
+            row.amount.into(),
+            Memo::new("mining".into()).unwrap(),
+            Vec::new(),
+            0,
+            0,
+        );
+        // The record of the row, now that it is gone.
         Wrapper::emit()
             .history()
-            .paid(proof.window, header, proof.account, window.token, share);
+            .claimed(account, row.token, row.amount);
+        MiningUi::Earned {
+            account,
+            token: row.token,
+            amount: 0,
+        }
+        .emit(&[account]);
+        row.amount
     }
 
     /// THE HASH RATE THAT MINED A WINDOW (psi.md PS-R10), for any service
@@ -608,12 +751,18 @@ pub mod service {
     #[event(history)]
     pub fn proved(window: u32, blockId: Hash, header: Hash, account: AccountNumber) {}
 
-    /// Every proof of a window has been paid: what the window was.
+    /// Every proof of a window has been credited: what the window was.
     #[event(history)]
     pub fn settled(window: u32, target: Target, proofs: u32, token: u32, pot: u64) {}
 
-    /// A proof was paid `amount` of `token` (0: the pot was nothing, or
-    /// less than one unit a proof), and its row deleted.
+    /// A proof's account was credited `amount` of `token` (0: the pot
+    /// was nothing, or less than one unit a proof), and the proof's row
+    /// deleted.
     #[event(history)]
-    pub fn paid(window: u32, header: Hash, account: AccountNumber, token: u32, amount: u64) {}
+    pub fn credited(window: u32, header: Hash, account: AccountNumber, token: u32, amount: u64) {}
+
+    /// An account claimed all it had earned: `amount` of `token` left the
+    /// service in one transfer, and the account's row was deleted.
+    #[event(history)]
+    pub fn claimed(account: AccountNumber, token: u32, amount: u64) {}
 }

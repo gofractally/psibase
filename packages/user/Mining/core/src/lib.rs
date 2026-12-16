@@ -32,6 +32,29 @@ pub mod testing;
 #[cfg(test)]
 mod tests;
 
+/// THE SERVICE'S UI EVENTS (gofractally/psibase#2550): declarations only.
+/// The service emits a value; the page's plugin decodes the same value
+/// and replaces what it holds with it.
+pub mod ui {
+    use psibase::AccountNumber;
+
+    #[psibase::ui_events]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum MiningUi {
+        /// WHAT `account` HAS EARNED AND NOT CLAIMED IS NOW `amount` of
+        /// `token` (its smallest units): the whole amount after a proof
+        /// of the account was credited, and 0 after its claim. Sent to
+        /// that account only. It replaces what a reader held: nothing is
+        /// to be asked of the node because of it.
+        #[bit(0)]
+        Earned {
+            account: AccountNumber,
+            token: u32,
+            amount: u64,
+        },
+    }
+}
+
 pub type Hash = [u8; 32];
 /// A 256-bit number, most significant byte first: the order it is shown
 /// in, and the order in which a byte comparison is a number comparison.

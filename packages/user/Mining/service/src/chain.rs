@@ -203,7 +203,7 @@ const PRUNE_STEP: usize = 8;
 /// Windows passed over with no action sent had no proof; their targets
 /// are computed and not stored. At most `PRUNE_STEP` rows that are more
 /// than `keep` windows behind are deleted, oldest first; one with a
-/// proof unpaid is left for `pay` to delete.
+/// proof not credited is left for `credit` to delete.
 pub fn advance(mut state: State, rules: &Rules, block: u32) -> State {
     let current = rules.window_of(block);
     let last = state.window;

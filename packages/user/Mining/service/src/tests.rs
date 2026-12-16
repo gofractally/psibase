@@ -1,6 +1,7 @@
 //! The mining service on a simulated chain, with the real token service:
 //! proofs made in the test at an easy target, the refusals, the windows'
-//! targets, the payments, the hash rate, and what is left in the tables.
+//! targets, what a proof earns and the one claim that pays it, the hash
+//! rate, and what is left in the tables.
 
 #![allow(non_snake_case)]
 
@@ -8,6 +9,7 @@ use crate::chain::Rate;
 use crate::tables::*;
 use crate::Wrapper;
 use mining_core::testing::{coinbase, mine, mine_salted, pool_proof, tag};
+use mining_core::ui::MiningUi;
 use mining_core::{
     block_num, climb, commitment, hash_rate, meets, mul_div, next_target, sha256d, DirectProof,
     Hash, Known, PoolProof, Proof, Rules, Target,
@@ -215,8 +217,84 @@ impl Mine<'_> {
             .unwrap();
         rate.unwrap().target
     }
-    fn pay(&self, header: Hash) -> String {
-        err0(Wrapper::push_from(self.chain, account!("dave")).pay(header))
+    /// Dave has the proof credited (anyone may); the refusal, or nothing.
+    fn credit(&self, header: Hash) -> String {
+        err0(Wrapper::push_from(self.chain, account!("dave")).credit(header))
+    }
+    /// `account` claims: what it was paid, or the refusal.
+    fn claim(&self, account: AccountNumber) -> Result<u64, String> {
+        let r = Wrapper::push_from(self.chain, account).claim();
+        match r.trace.error_text() {
+            Some(error) => Err(plain(error)),
+            None => Ok(r.get().unwrap()),
+        }
+    }
+    /// The rows of what is earned and not claimed.
+    fn earned_rows(&self) -> Vec<Earned> {
+        self.chain
+            .open::<_, EarnedTable>()
+            .get_index_pk()
+            .iter()
+            .collect()
+    }
+    /// What `account` has earned and not claimed; 0: it has no row.
+    fn earned(&self, account: AccountNumber) -> u64 {
+        self.earned_rows()
+            .iter()
+            .find(|row| row.account == account)
+            .map_or(0, |row| row.amount)
+    }
+    /// The service's total of what is earned and not claimed, of the token; 0: no row.
+    fn owed(&self) -> u64 {
+        self.chain
+            .open::<_, OwedTable>()
+            .get_index_pk()
+            .get(&self.token)
+            .map_or(0, |row| row.amount)
+    }
+    /// The transfers that wait, held by the service: (the receiver, the amount).
+    fn waiting(&self) -> Vec<(AccountNumber, u64)> {
+        self.chain
+            .open::<_, tokens::tables::tables::AddressTable>()
+            .get_index_pk()
+            .iter()
+            .filter(|row| row.kind == 1 && row.trustee == MINING && row.token == self.token)
+            .map(|row| (row.beneficiary, row.amount))
+            .collect()
+    }
+    /// The events since this was last asked (a block is made): the
+    /// service's UI events with their readers, and how many events the
+    /// token service emitted.
+    fn events(&self) -> (Vec<(Vec<AccountNumber>, MiningUi)>, usize) {
+        self.chain.start_block();
+        let all = self.chain.take_events();
+        let ui = all
+            .iter()
+            .filter(|e| e.service == MINING && e.kind == 0)
+            .map(|e| {
+                let event = unpack_event(&e.event).expect("a UI event");
+                (
+                    event.readers.expect("readers, never the public"),
+                    MiningUi::decode(event.r#type, &event.data).expect("a declared event"),
+                )
+            })
+            .collect();
+        let tokens = all
+            .iter()
+            .filter(|e| e.service == tokens::Wrapper::SERVICE)
+            .count();
+        (ui, tokens)
+    }
+    /// THE BOUND, held after every step of every test that asks: what the rows say is earned is the total
+    /// the service keeps, and the service holds at least that.
+    fn holds_what_it_owes(&self, at: &str) {
+        let rows: u64 = self.earned_rows().iter().map(|row| row.amount).sum();
+        let (owed, holds) = (self.owed(), self.balance(MINING));
+        assert_eq!(rows, owed, "{at}: the rows and the total");
+        assert!(
+            owed <= holds,
+            "{at}: {owed} is earned and the service holds {holds}"
+        );
     }
     fn balance(&self, account: AccountNumber) -> u64 {
         tokens::Wrapper::push_from(self.chain, account)
@@ -307,6 +385,7 @@ fn a_pools_proof_sent_by_a_stranger_pays_the_account_in_the_commitment(
     let proof = m.pool_of(&block, alice, &easiest());
     let (before_alice, before_dave, before_service) =
         (m.balance(alice), m.balance(dave), m.balance(MINING));
+    assert_eq!((m.earned(alice), m.owed()), (0, 0));
 
     // The proof names alice. Bob cannot claim it; dave sends it and alice is the one recorded.
     assert_eq!(
@@ -340,20 +419,17 @@ fn a_pools_proof_sent_by_a_stranger_pays_the_account_in_the_commitment(
     );
     assert_eq!(m.window(window).unwrap().count, 1);
 
-    // Too early; then the whole pot to alice; then nothing more.
-    assert_eq!(m.pay(header), "the window can still receive proofs");
+    // Too early; then the whole pot is alice's to claim; then nothing more. No token has moved.
+    assert_eq!(m.credit(header), "the window can still receive proofs");
     m.close(window);
-    assert_eq!(m.pay(header), "");
+    assert_eq!(m.credit(header), "");
+    assert_eq!((m.earned(alice), m.earned(dave), m.owed()), (POT, 0, POT));
     assert_eq!(
-        (
-            m.balance(alice) - before_alice,
-            m.balance(dave),
-            before_service - m.balance(MINING)
-        ),
-        (POT, before_dave, POT)
+        (m.balance(alice), m.balance(dave), m.balance(MINING)),
+        (before_alice, before_dave, before_service)
     );
-    assert_eq!(m.pay(header), "no such proof waits to be paid");
-    assert_eq!(m.balance(alice) - before_alice, POT);
+    assert_eq!(m.credit(header), "no such proof waits to be credited");
+    assert_eq!(m.earned(alice), POT);
     // The proof's row is gone; the window's stays while it is among those kept.
     assert_eq!(m.proofs(), vec![]);
     let row = m.window(window).unwrap();
@@ -373,8 +449,6 @@ fn a_direct_proof_shares_the_pot_with_a_pools(chain: psibase::Chain) -> Result<(
     let (alice, bob, carol) = (account!("alice"), account!("bob"), account!("carol"));
     let block = m.note();
     let window = block_num(&block) / WINDOW;
-    let (before_alice, before_bob) = (m.balance(alice), m.balance(bob));
-
     // The root is bob's commitment: not alice's to claim, not for another block.
     let direct = m.direct_of(&block, bob, &easiest());
     assert_eq!(
@@ -426,24 +500,21 @@ fn a_direct_proof_shares_the_pot_with_a_pools(chain: psibase::Chain) -> Result<(
     m.close(window);
     let before_service = m.balance(MINING);
     for h in [h_bob, h_alice, h_carol] {
-        assert_eq!(m.pay(h), "");
+        assert_eq!(m.credit(h), "");
     }
-    // 1000 among three: 333 each. THE ONE LEFT OVER STAYS IN THE SERVICE'S BALANCE.
+    // 1000 among three: 333 each. THE ONE LEFT OVER IS NOBODY'S: it stays the service's.
     assert_eq!(
-        (m.balance(alice) - before_alice, m.balance(bob) - before_bob),
-        (333, 333)
+        (m.earned(alice), m.earned(bob), m.earned(carol)),
+        (333, 333, 333)
     );
-    assert_eq!(before_service - m.balance(MINING), 999);
-    // Carol never accepted the token: her share waits for her in the token service, held under the service.
+    assert_eq!((m.owed(), m.balance(MINING)), (999, before_service));
+    // Carol never accepted the token: what she has earned is hers to claim all the same, and her claim's
+    // ONE transfer waits for her in the token service, held under the service.
+    assert_eq!(m.waiting(), vec![]);
+    assert_eq!(m.claim(carol), Ok(333));
     assert_eq!(m.balance(carol), 0);
-    let waiting: Vec<(AccountNumber, u64)> = chain
-        .open::<_, tokens::tables::tables::AddressTable>()
-        .get_index_pk()
-        .iter()
-        .filter(|row| row.kind == 1 && row.beneficiary == carol && row.token == m.token)
-        .map(|row| (row.trustee, row.amount))
-        .collect();
-    assert_eq!(waiting, vec![(MINING, 333)]);
+    assert_eq!(m.waiting(), vec![(carol, 333)]);
+    assert_eq!((m.earned(carol), m.owed()), (0, 666));
     assert_eq!(m.proofs(), vec![]);
     Ok(())
 }
@@ -730,7 +801,7 @@ fn the_target_follows_the_proofs_and_a_proof_must_meet_its_own_windows(
 
     // Window A: 8 proofs where 2 are wanted.
     let a = m.window_start();
-    let before = m.balance(alice);
+    let before = m.earned(alice);
     let headers: Vec<Hash> = (0..8).map(|_| m.prove(alice)).collect();
     assert_eq!(m.window(a).unwrap().count, 8);
     assert!(m.head().0 / WINDOW == a, "the eight fitted in the window");
@@ -860,9 +931,9 @@ fn the_target_follows_the_proofs_and_a_proof_must_meet_its_own_windows(
 
     // Paying A: 8 proofs share 1000: 125 each.
     for h in &headers {
-        assert_eq!(m.pay(*h), "");
+        assert_eq!(m.credit(*h), "");
     }
-    assert_eq!(m.balance(alice) - before, 1000);
+    assert_eq!(m.earned(alice) - before, 1000);
     Ok(())
 }
 
@@ -891,41 +962,335 @@ fn a_window_with_no_proof_pays_nothing_and_rows_are_deleted(
 ) -> Result<(), psibase::Error> {
     let m = setup(&chain)?;
     let (alice, bob) = (account!("alice"), account!("bob"));
-    let service = m.balance(MINING);
-
     // A window with a proof, then windows with none.
     let a = m.window_start();
     let h = m.prove(alice);
     m.close(a);
-    assert_eq!(m.pay(h), "");
-    assert_eq!(service - m.balance(MINING), POT);
+    assert_eq!(m.credit(h), "");
+    assert_eq!(m.owed(), POT);
     // Six windows on: an action is sent (a proof). Nothing was paid for the empty windows, and nothing can be.
     m.head_at((a + 6) * WINDOW + 1);
     let h2 = m.prove(bob);
-    assert_eq!(service - m.balance(MINING), POT, "no proof, no payment");
-    assert_eq!(m.pay([0; 32]), "no such proof waits to be paid");
+    assert_eq!(m.owed(), POT, "no proof, nothing earned");
+    assert_eq!(m.credit([0; 32]), "no such proof waits to be credited");
     // Rows: the two newest windows. A's (paid, more than KEEP behind) is deleted; so is the one mining started in.
     assert_eq!(m.windows(), vec![a + 5, a + 6]);
     assert_eq!(m.proofs().len(), 1);
     assert_eq!(m.state().pruned, a + 6 - KEEP);
 
-    // A PROOF UNPAID KEEPS ITS WINDOW'S ROW however old, and `pay` deletes both.
+    // A PROOF NOT CREDITED KEEPS ITS WINDOW'S ROW however old, and `credit` deletes both.
     m.head_at((a + 12) * WINDOW + 1);
     m.prove(alice);
     assert_eq!(m.windows(), vec![a + 6, a + 11, a + 12]);
-    assert_eq!(m.pay(h2), "");
+    assert_eq!(m.credit(h2), "");
     assert_eq!(m.windows(), vec![a + 11, a + 12]);
     assert_eq!(m.proofs().len(), 1);
-    assert_eq!(service - m.balance(MINING), 2 * POT);
+    assert_eq!(m.owed(), 2 * POT);
     Ok(())
 }
 
+/// THE FAULT: each proof paid by a transfer of its own (a list of waiting transfers to accept one by one), or
+/// kept as a row of its own. N proofs of an account are ONE row with their sum, no token moves, and the
+/// account is told its new amount once a credit.
 #[psibase::test_case(packages("Tokens", "Mining"))]
-fn a_payment_that_cannot_be_made_holds_up_only_itself(
+fn the_proofs_of_an_account_add_up_in_one_row_and_no_token_moves(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let m = setup(&chain)?;
+    let (alice, bob, carol) = (account!("alice"), account!("bob"), account!("carol"));
+    let a = m.window_start();
+    // Three proofs of alice's, one of bob's, one of carol's (who never accepted the token): 1000 among five.
+    let headers = [
+        (alice, m.prove(alice)),
+        (bob, m.prove(bob)),
+        (alice, m.prove(alice)),
+        (carol, m.prove(carol)),
+        (alice, m.prove(alice)),
+    ];
+    m.close(a);
+    let before = (m.balance(alice), m.balance(bob), m.balance(MINING));
+    // (What was emitted until here is not what is counted.)
+    m.events();
+    // A proof taken earns nothing yet: its share is known when its window can take no more.
+    assert_eq!((m.earned_rows(), m.owed()), (vec![], 0));
+
+    let mut sums = std::collections::BTreeMap::new();
+    for (account, header) in headers {
+        assert_eq!(m.credit(header), "");
+        let sum = sums.entry(account).or_insert(0u64);
+        *sum += 200;
+        assert_eq!(m.earned(account), *sum);
+        // ONE UI event a credit, to that account alone, with its whole amount; and nothing from the token service.
+        assert_eq!(
+            m.events(),
+            (
+                vec![(
+                    vec![account],
+                    MiningUi::Earned {
+                        account,
+                        token: m.token,
+                        amount: *sum
+                    }
+                )],
+                0
+            ),
+            "the events of one credit"
+        );
+        m.holds_what_it_owes("after a credit");
+    }
+    // One row an account, with the sum.
+    let rows: std::collections::BTreeMap<AccountNumber, (u32, u64)> = m
+        .earned_rows()
+        .into_iter()
+        .map(|row| (row.account, (row.token, row.amount)))
+        .collect();
+    assert_eq!(
+        rows,
+        [(alice, 600), (bob, 200), (carol, 200)]
+            .into_iter()
+            .map(|(account, amount)| (account, (m.token, amount)))
+            .collect()
+    );
+    assert_eq!(
+        rows,
+        sums.iter().map(|(a, s)| (*a, (m.token, *s))).collect()
+    );
+    assert_eq!(m.owed(), 1000);
+    // No token moved, to a balance or into a transfer that waits.
+    assert_eq!(
+        (m.balance(alice), m.balance(bob), m.balance(MINING)),
+        before
+    );
+    assert_eq!((m.balance(carol), m.waiting()), (0, vec![]));
+    assert_eq!(m.proofs(), vec![]);
+
+    // THE QUERY SERVICE SAYS THE SAME (what a page's plugin starts from): an account's one amount, nothing
+    // for an account with none, and of the service's balance what is not owed.
+    chain.finish_block();
+    let answer: serde_json::Value = chain.graphql(
+        MINING,
+        r#"query { a: earned(account: "alice") { account token amount precision tokenName } d: earned(account: "dave") { account token amount precision tokenName } rules { holds owed } }"#,
+    )?;
+    assert_eq!(
+        answer["data"],
+        serde_json::json!({
+            "a": { "account": "alice", "token": m.token, "amount": "600", "precision": 2, "tokenName": "" },
+            "d": { "account": "dave", "token": 0, "amount": "0", "precision": 0, "tokenName": "" },
+            "rules": { "holds": (before.2 - 1000).to_string(), "owed": "1000" },
+        })
+    );
+    Ok(())
+}
+
+/// THE FAULT: a claim that pays part, pays in several transfers, pays twice, or leaves its row behind.
+#[psibase::test_case(packages("Tokens", "Mining"))]
+fn a_claim_pays_the_whole_amount_in_one_transfer_and_deletes_the_row(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
     let m = setup(&chain)?;
     let (alice, bob, issuer) = (account!("alice"), account!("bob"), account!("mint"));
+    // What the token service emits for ONE transfer that lands in an account's balance.
+    m.events();
+    tokens::Wrapper::push_from(&chain, issuer)
+        .transfer(
+            m.token,
+            Address::own(issuer),
+            Address::own(bob),
+            7.into(),
+            memo(),
+            vec![],
+            0,
+            0,
+        )
+        .get()?;
+    let one_transfer = m.events().1;
+    assert!(one_transfer > 0, "the token service emits for a transfer");
+
+    // Nothing earned: refused, in words.
+    assert_eq!(
+        m.claim(alice),
+        Err("you have nothing earned to claim".to_string())
+    );
+    // Two windows, three proofs of alice's: 500 + 500 + 1000.
+    let a = m.window_start();
+    let first = [m.prove(alice), m.prove(alice)];
+    let b = m.window_start();
+    let second = m.prove(alice);
+    m.close(b);
+    let _ = a;
+    for h in first.into_iter().chain([second]) {
+        assert_eq!(m.credit(h), "");
+    }
+    assert_eq!((m.earned(alice), m.owed()), (2000, 2000));
+    let before = (m.balance(alice), m.balance(MINING));
+    m.events();
+
+    assert_eq!(m.claim(alice), Ok(2000));
+    assert_eq!(
+        (m.balance(alice) - before.0, before.1 - m.balance(MINING)),
+        (2000, 2000),
+        "alice takes the token in by itself: the claim's transfer landed"
+    );
+    assert_eq!(m.waiting(), vec![]);
+    // The row is deleted, and the total's with it.
+    assert_eq!((m.earned_rows(), m.owed()), (vec![], 0));
+    assert!(chain
+        .open::<_, OwedTable>()
+        .get_index_pk()
+        .iter()
+        .next()
+        .is_none());
+    // One UI event, to alice: nothing is left. And the token service's events of ONE transfer.
+    assert_eq!(
+        m.events(),
+        (
+            vec![(
+                vec![alice],
+                MiningUi::Earned {
+                    account: alice,
+                    token: m.token,
+                    amount: 0
+                }
+            )],
+            one_transfer
+        )
+    );
+    // A second claim: refused, in words, and nothing moves.
+    assert_eq!(
+        m.claim(alice),
+        Err("you have nothing earned to claim".to_string())
+    );
+    assert_eq!(m.balance(alice) - before.0, 2000);
+    m.holds_what_it_owes("after the claims");
+    Ok(())
+}
+
+/// THE FAULT: a claim that pays the sender what another account earned, or takes it away from that account.
+#[psibase::test_case(packages("Tokens", "Mining"))]
+fn a_claim_takes_only_the_senders_own_amount(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let m = setup(&chain)?;
+    let (alice, bob, dave) = (account!("alice"), account!("bob"), account!("dave"));
+    let a = m.window_start();
+    let headers = [m.prove(alice), m.prove(bob), m.prove(bob), m.prove(bob)];
+    m.close(a);
+    for h in headers {
+        assert_eq!(m.credit(h), "");
+    }
+    assert_eq!((m.earned(alice), m.earned(bob)), (250, 750));
+    let before = (m.balance(alice), m.balance(bob), m.balance(dave));
+
+    // Dave earned nothing: his claim is refused and bob's amount is as it was.
+    assert_eq!(
+        m.claim(dave),
+        Err("you have nothing earned to claim".to_string())
+    );
+    assert_eq!((m.earned(bob), m.balance(dave)), (750, before.2));
+    // Alice's claim pays alice's 250 and no more; bob's 750 is still bob's to claim.
+    assert_eq!(m.claim(alice), Ok(250));
+    assert_eq!(m.balance(alice) - before.0, 250);
+    assert_eq!(
+        (m.earned(bob), m.owed(), m.balance(bob)),
+        (750, 750, before.1)
+    );
+    assert_eq!(m.claim(bob), Ok(750));
+    assert_eq!(m.balance(bob) - before.1, 750);
+    m.holds_what_it_owes("after the claims");
+    Ok(())
+}
+
+/// THE FAULT: more credited than the service holds, so that somebody's claim cannot be paid. Held after
+/// every step of a run in which the pot is short, is claimed from, and is filled again.
+#[psibase::test_case(packages("Tokens", "Mining"))]
+fn what_is_earned_never_exceeds_what_the_service_holds(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let m = setup(&chain)?;
+    let (alice, bob, issuer) = (account!("alice"), account!("bob"), account!("mint"));
+    let pay = |from: AccountNumber, to: AccountNumber, amount: u64| {
+        tokens::Wrapper::push_from(&chain, from)
+            .transfer(
+                m.token,
+                Address::own(from),
+                Address::own(to),
+                amount.into(),
+                memo(),
+                vec![],
+                0,
+                0,
+            )
+            .get()
+    };
+    // The service is left with 1700: one window's pot and a part of the next.
+    pay(MINING, issuer, m.balance(MINING) - 1700)?;
+    // Window A: alice and bob, 500 each. Window B: alice alone, 1000. Window C: bob alone, 1000.
+    let a = m.window_start();
+    let (a_alice, a_bob) = (m.prove(alice), m.prove(bob));
+    let _ = a;
+    m.window_start();
+    let b_alice = m.prove(alice);
+    let c = m.window_start();
+    let c_bob = m.prove(bob);
+    m.close(c);
+    let refused = "the pot does not hold this proof's share: it is credited once the pot is filled";
+
+    enum Step {
+        Credit(Hash, &'static str),
+        Claim(AccountNumber, u64),
+        Fill(u64),
+    }
+    use Step::*;
+    // (the step; then: what alice and bob have earned, the proofs that wait, what the service holds)
+    let steps = [
+        (Credit(a_alice, ""), (500, 0), 3, 1700),
+        (Credit(a_bob, ""), (500, 500), 2, 1700),
+        // 1000 is earned and 1700 held: 1000 more is not covered. Refused; the proof stays.
+        (Credit(b_alice, refused), (500, 500), 2, 1700),
+        (Credit(c_bob, refused), (500, 500), 2, 1700),
+        // A claim does not make room: it takes out what it was owed.
+        (Claim(alice, 500), (0, 500), 2, 1200),
+        (Credit(b_alice, refused), (0, 500), 2, 1200),
+        // Filled by 299: one unit short. By 1 more: covered, exactly.
+        (Fill(299), (0, 500), 2, 1499),
+        (Credit(b_alice, refused), (0, 500), 2, 1499),
+        (Fill(1), (0, 500), 2, 1500),
+        (Credit(b_alice, ""), (1000, 500), 1, 1500),
+        // All that is held is earned: nothing more is credited until it is filled.
+        (Credit(c_bob, refused), (1000, 500), 1, 1500),
+        (Claim(bob, 500), (1000, 0), 1, 1000),
+        (Claim(alice, 1000), (0, 0), 1, 0),
+        (Credit(c_bob, refused), (0, 0), 1, 0),
+        (Fill(1000), (0, 0), 1, 1000),
+        (Credit(c_bob, ""), (0, 1000), 0, 1000),
+        (Claim(bob, 1000), (0, 0), 0, 0),
+    ];
+    for (i, (step, earned, waiting, holds)) in steps.into_iter().enumerate() {
+        let at = format!("step {i}");
+        match step {
+            Credit(header, wanted) => assert_eq!(m.credit(header), wanted, "{at}"),
+            Claim(account, amount) => assert_eq!(m.claim(account), Ok(amount), "{at}"),
+            Fill(amount) => pay(issuer, MINING, amount)?,
+        }
+        assert_eq!(
+            (
+                (m.earned(alice), m.earned(bob)),
+                m.proofs().len(),
+                m.balance(MINING)
+            ),
+            (earned, waiting, holds),
+            "{at}"
+        );
+        m.holds_what_it_owes(&at);
+    }
+    Ok(())
+}
+
+/// THE FAULT: one account's trouble with the token holding up another's share, or losing its own.
+#[psibase::test_case(packages("Tokens", "Mining"))]
+fn an_account_that_turns_the_token_away_keeps_what_it_earned_and_holds_up_nobody(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let m = setup(&chain)?;
+    let (alice, bob) = (account!("alice"), account!("bob"));
     // Bob turns the token away.
     tokens::Wrapper::push_from(&chain, bob)
         .setState(m.token, 2)
@@ -933,62 +1298,28 @@ fn a_payment_that_cannot_be_made_holds_up_only_itself(
     let a = m.window_start();
     let (h_alice, h_bob) = (m.prove(alice), m.prove(bob));
     m.close(a);
-    let before = m.balance(alice);
-    assert_ne!(m.pay(h_bob), "");
-    assert_eq!(m.pay(h_alice), "");
-    assert_eq!(m.balance(alice) - before, 500);
+    // Both are credited: a credit moves no token, so nobody's refusal of the token stops it.
     assert_eq!(
-        m.proofs().iter().map(|p| p.account).collect::<Vec<_>>(),
-        vec![bob]
+        (m.credit(h_bob), m.credit(h_alice)),
+        (String::new(), String::new())
     );
     let row = m.window(a).unwrap();
-    assert_eq!((row.count, row.paid), (2, 1));
-    // He takes it after all: his share was kept.
+    assert_eq!((row.count, row.paid), (2, 2));
+    // Alice claims. Bob's claim fails whole in the token service, and what he earned is kept.
+    assert_eq!(m.claim(alice), Ok(500));
+    let before = (m.balance(bob), m.balance(MINING));
+    assert!(m.claim(bob).is_err());
+    assert_eq!(
+        (m.earned(bob), m.owed(), m.balance(bob), m.balance(MINING)),
+        (500, 500, before.0, before.1)
+    );
+    // He takes it after all.
     tokens::Wrapper::push_from(&chain, bob)
         .setState(m.token, 1)
         .get()?;
-    let before = m.balance(bob);
-    assert_eq!(m.pay(h_bob), "");
-    assert_eq!(m.balance(bob) - before, 500);
-
-    // THE SERVICE'S BALANCE DOES NOT COVER A SHARE: the payment fails whole, the proof waits, and it is paid
-    // once the balance is there. Nothing is minted.
-    let b = m.window_start();
-    let h = m.prove(alice);
-    m.close(b);
-    let all = m.balance(MINING);
-    tokens::Wrapper::push_from(&chain, MINING)
-        .transfer(
-            m.token,
-            Address::own(MINING),
-            Address::own(issuer),
-            (all - 10).into(),
-            memo(),
-            vec![],
-            0,
-            0,
-        )
-        .get()?;
-    let before = m.balance(alice);
-    assert_ne!(m.pay(h), "");
-    assert_eq!(
-        (m.balance(alice), m.balance(MINING), m.proofs().len()),
-        (before, 10, 1)
-    );
-    tokens::Wrapper::push_from(&chain, issuer)
-        .transfer(
-            m.token,
-            Address::own(issuer),
-            Address::own(MINING),
-            5000.into(),
-            memo(),
-            vec![],
-            0,
-            0,
-        )
-        .get()?;
-    assert_eq!(m.pay(h), "");
-    assert_eq!((m.balance(alice) - before, m.proofs().len()), (POT, 0));
+    assert_eq!(m.claim(bob), Ok(500));
+    assert_eq!((m.balance(bob) - before.0, m.earned(bob)), (500, 0));
+    m.holds_what_it_owes("at the end");
     Ok(())
 }
 
@@ -1028,11 +1359,11 @@ fn only_the_service_sets_the_rules_and_the_pot(
     let w3 = m.window_start();
     let h3 = m.prove(alice);
     m.close(w3);
-    let before = m.balance(alice);
+    let before = m.earned(alice);
     for h in [h1, h2, h3] {
-        assert_eq!(m.pay(h), "");
+        assert_eq!(m.credit(h), "");
     }
-    assert_eq!((m.balance(alice) - before, m.proofs().len()), (POT + 40, 0));
+    assert_eq!((m.earned(alice) - before, m.proofs().len()), (POT + 40, 0));
     let _ = err::<Hash>;
     Ok(())
 }
@@ -1140,7 +1471,7 @@ fn the_hash_rate_of_a_window(chain: psibase::Chain) -> Result<(), psibase::Error
     m.prove(alice);
     assert!(
         m.window(b + 2).is_some(),
-        "its row waits for its proof to be paid"
+        "its row waits for its proof to be credited"
     );
     Ok(())
 }
@@ -1229,7 +1560,7 @@ fn the_queries_give_the_work_and_what_waits(chain: psibase::Chain) -> Result<(),
     Ok(())
 }
 
-/// What the service holds, row by row, after a proof and after its payment: printed, and bounded.
+/// What the service holds, row by row, after a proof and after it is credited: printed, and bounded.
 #[psibase::test_case(packages("Tokens", "Mining"))]
 fn what_a_proof_and_a_payment_write(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let m = setup(&chain)?;
@@ -1261,10 +1592,17 @@ fn what_a_proof_and_a_payment_write(chain: psibase::Chain) -> Result<(), psibase
     let noted = after.iter().find(|(table, _, _)| *table == 3).unwrap();
     assert!(noted.2 <= 8 + 32 * mining_core::NOTED_MOST, "{noted:?}");
     m.close(a);
-    assert_eq!(m.pay(h), "");
+    assert_eq!(m.credit(h), "");
     let paid = rows();
-    println!("rows after one of the two is paid: {paid:?}");
+    println!("rows after one of the two is credited: {paid:?}");
     assert_eq!(paid.iter().filter(|(table, _, _)| *table == 2).count(), 1);
+    // WHAT A CREDIT WRITES BESIDE THAT: the account's one row (table 4) and the token's total (5), both small.
+    for table in [4, 5] {
+        let found: Vec<_> = paid.iter().filter(|(t, _, _)| *t == table).collect();
+        assert_eq!(found.len(), 1, "table {table}: {paid:?}");
+        assert!(found[0].1 <= 32 && found[0].2 <= 32, "{found:?}");
+    }
+    assert!(paid.iter().all(|(table, _, _)| *table <= 5));
     Ok(())
 }
 
@@ -1533,7 +1871,7 @@ fn an_upgrade_changes_the_faucets_rules_and_proofs_taken_before_are_still_paid(
     let refusal = "the block id is not a block of this chain within the freshness limit";
     let window = m.window_start();
     let before = m.prove(alice);
-    let had = m.balance(alice);
+    let had = m.earned(alice);
 
     // The same rules again (the package installed again, unchanged): nothing.
     assert_eq!(upgraded(&chain, WINDOW, FRESH, 999), Ok(false));
@@ -1581,9 +1919,9 @@ fn an_upgrade_changes_the_faucets_rules_and_proofs_taken_before_are_still_paid(
     m.submit(alice, m.direct_of(&block, alice, &easiest()), block, alice)
         .unwrap();
 
-    // THE PROOF TAKEN BEFORE ANY OF IT IS PAID, its window's pot.
+    // THE PROOF TAKEN BEFORE ANY OF IT IS CREDITED, its window's pot.
     m.close(window);
-    assert_eq!(m.pay(before), "");
-    assert!(m.balance(alice) > had, "the earlier proof was not paid");
+    assert_eq!(m.credit(before), "");
+    assert!(m.earned(alice) > had, "the earlier proof was not credited");
     Ok(())
 }
