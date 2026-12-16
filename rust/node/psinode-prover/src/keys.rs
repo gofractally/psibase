@@ -26,10 +26,35 @@ const OID_EC_PUBLIC_KEY: [u8; 9] = [0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x
 const OID_SECP256K1: [u8; 7] = [0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x0a];
 const OID_PRIME256V1: [u8; 10] = [0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
 
+const OID_SECP384R1: [u8; 7] = [0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22];
+
+/// Whether this crate holds and signs with keys of the type: the two
+/// 256-bit curves. P-384 is an account key type (`psibase::KeyType`), but
+/// the node's prover has no such key yet (gofractally/psibase#2554), so
+/// everything here that goes by a key's type asks through the three
+/// functions below and treats a P-384 key as a key it does not support.
+pub fn is_signing_type(key_type: KeyType) -> bool {
+    match key_type {
+        KeyType::Secp256k1 | KeyType::Secp256r1 => true,
+        KeyType::Secp384r1 => false,
+    }
+}
+
+/// `psibase::key_type` for the types this crate signs with
+pub fn signing_key_type(spki: &[u8]) -> Option<KeyType> {
+    psibase::key_type(spki).filter(|t| is_signing_type(*t))
+}
+
+/// `psibase::verified_key_type` for the types this crate signs with
+pub fn signing_type_verified_by(service: psibase::AccountNumber) -> Option<KeyType> {
+    psibase::verified_key_type(service).filter(|t| is_signing_type(*t))
+}
+
 fn curve_oid(key_type: KeyType) -> &'static [u8] {
     match key_type {
         KeyType::Secp256k1 => &OID_SECP256K1,
         KeyType::Secp256r1 => &OID_PRIME256V1,
+        KeyType::Secp384r1 => &OID_SECP384R1,
     }
 }
 
@@ -57,6 +82,9 @@ fn order(key_type: KeyType) -> &'static [u8; 32] {
     match key_type {
         KeyType::Secp256k1 => &K1_ORDER,
         KeyType::Secp256r1 => &R1_ORDER,
+        // (callers ask `is_signing_type` first: a 64-byte signature is
+        // never a P-384 signature)
+        KeyType::Secp384r1 => unreachable!("a 256-bit order was asked for P-384"),
     }
 }
 
@@ -76,6 +104,10 @@ fn negate(s: &[u8], key_type: KeyType) -> [u8; 32] {
 /// Whether the 64-byte signature `r ‖ s` has s ≤ n/2 on this curve
 /// (C++ `verifier::isLowS`)
 pub fn is_low_s(signature: &[u8; 64], key_type: KeyType) -> bool {
+    // (64 bytes are not a P-384 signature in any form)
+    if !is_signing_type(key_type) {
+        return false;
+    }
     // s <= n/2 exactly when s <= n - s, because n is odd.
     signature[32..] <= negate(&signature[32..], key_type)[..]
 }
@@ -84,7 +116,7 @@ pub fn is_low_s(signature: &[u8; 64], key_type: KeyType) -> bool {
 /// `normalizeSignature`). The verifiers accept no other form. A signature
 /// that is not 64 bytes is left as it is.
 pub fn normalize_signature(signature: &mut [u8], key_type: KeyType) {
-    if signature.len() != 64 {
+    if signature.len() != 64 || !is_signing_type(key_type) {
         return;
     }
     let other = negate(&signature[32..], key_type);
@@ -126,7 +158,7 @@ pub fn public_key_from_file_contents(contents: &[u8]) -> Result<Vec<u8>, Error> 
         }
         _ => contents.to_vec(),
     };
-    if psibase::key_type(&der).is_none() {
+    if signing_key_type(&der).is_none() {
         return Err(Error::UnsupportedKey);
     }
     Ok(der)
@@ -158,12 +190,14 @@ impl std::fmt::Debug for PrivateKey {
 
 impl PrivateKey {
     /// A new key (C++ `generateKey`). Its public key is in the compressed
-    /// form.
+    /// form. `key_type` is one this crate signs with (`is_signing_type`):
+    /// asking for another is a mistake of the caller and panics.
     pub fn generate(key_type: KeyType) -> Self {
         let mut rng = rand_core::OsRng;
         let secret = match key_type {
             KeyType::Secp256k1 => Secret::K1(k256::ecdsa::SigningKey::random(&mut rng)),
             KeyType::Secp256r1 => Secret::R1(p256::ecdsa::SigningKey::random(&mut rng)),
+            KeyType::Secp384r1 => panic!("PrivateKey::generate: the prover has no P-384 keys"),
         };
         Self::with_form(secret, true)
     }
@@ -183,6 +217,7 @@ impl PrivateKey {
             KeyType::Secp256r1 => {
                 Secret::R1(p256::ecdsa::SigningKey::from_slice(secret).map_err(bad)?)
             }
+            KeyType::Secp384r1 => return Err(Error::UnsupportedKey),
         };
         Ok(Self::with_form(secret, compressed))
     }
@@ -451,7 +486,7 @@ impl PrivateKey {
                 psibase::WifNetwork::Mainnet,
             )
             .ok(),
-            KeyType::Secp256r1 => None,
+            KeyType::Secp256r1 | KeyType::Secp384r1 => None,
         }
     }
 
@@ -522,7 +557,7 @@ pub fn verify_prehashed(
     digest: &[u8; 32],
     signature: &[u8],
 ) -> Result<(), VerifyError> {
-    let key_type = psibase::key_type(spki).ok_or(VerifyError::UnsupportedPublicKey)?;
+    let key_type = signing_key_type(spki).ok_or(VerifyError::UnsupportedPublicKey)?;
     let point = psibase::ec_point(spki, key_type).ok_or(VerifyError::UnsupportedPublicKey)?;
     let well_formed = match point.len() {
         65 => point[0] == 4,
@@ -554,6 +589,7 @@ pub fn verify_prehashed(
             key.verify_prehash(digest, &sig)
                 .map_err(|_| VerifyError::SignatureInvalid)
         }
+        KeyType::Secp384r1 => Err(VerifyError::UnsupportedPublicKey),
     }
 }
 

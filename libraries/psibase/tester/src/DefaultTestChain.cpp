@@ -31,7 +31,7 @@ namespace
    const std::vector<AccountNumber> essentialServices = []
    {
       std::vector<AccountNumber> result{Transact::service, SetCode::service};
-      for (auto type : {KeyType::secp256k1, KeyType::secp256r1})
+      for (auto type : keyTypes)
          for (auto service : allowedVerifiers(type))
             result.push_back(service);
       return result;

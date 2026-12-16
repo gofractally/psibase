@@ -1383,14 +1383,16 @@ cargo_psibase_package(
     TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
 )
 
-# More signature key types (gofractally/psibase#2554), verify services only:
-# nothing names these packages as a dependency, and they are in no default
-# set and not in the package index.
+# More signature key types (gofractally/psibase#2554). P-384 is an account
+# key type (psibase/verifier.hpp): auth-sig depends on its verifier like on
+# the others, so a chain that takes such a key can also verify with it.
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/VerifyP384.psi
     PATH packages/system/VerifyP384
     TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
 )
+# The next two are verify services only: nothing names these packages as a
+# dependency, and they are in no default set and not in the package index.
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/VerifyFalcon.psi
     PATH packages/system/VerifyFalcon
@@ -1421,7 +1423,7 @@ psibase_package(
         WASM ${CMAKE_CURRENT_BINARY_DIR}/RAuthSig.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/RAuthSig-schema.json
     DEPENDS wasm
-    PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "VerifyK1(^${PSIBASE_VERSION}.0)" "VerifyR1(^${PSIBASE_VERSION}.0)" "VerifyBr1(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "VerifyK1(^${PSIBASE_VERSION}.0)" "VerifyR1(^${PSIBASE_VERSION}.0)" "VerifyBr1(^${PSIBASE_VERSION}.0)" "VerifyP384(^${PSIBASE_VERSION}.0)"
 )
 
 # The verifier services. psibase/verifier.hpp says which of them a key may
@@ -2514,7 +2516,7 @@ endfunction()
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
     Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Forum Chat Teams Mail KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions Producers Profiles Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry Roles
-    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage TestDefiner UnionVote Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault Config
+    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage TestDefiner UnionVote Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault Config
     XAdmin XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
@@ -2607,6 +2609,7 @@ install(
           ${SERVICE_DIR}/VerifyBls.psi
           ${SERVICE_DIR}/VerifyBr1.psi
           ${SERVICE_DIR}/VerifyK1.psi
+          ${SERVICE_DIR}/VerifyP384.psi
           ${SERVICE_DIR}/VerifyR1.psi
           ${SERVICE_DIR}/VirtualServer.psi
           ${SERVICE_DIR}/WebCrypto.psi

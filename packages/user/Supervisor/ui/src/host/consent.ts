@@ -236,7 +236,13 @@ export const signerOutOfBounds = (evidence: Checked["evidence"]): string | undef
  * `KeyType::allowed_verifiers`). No evidence names one, whatever a package
  * lists; and the claim the key store adds is of one of these.
  */
-export const KEY_VERIFIERS = ["verify-sig", "verify-k1", "verify-r1", "verify-br1"] as const;
+export const KEY_VERIFIERS = [
+    "verify-sig",
+    "verify-k1",
+    "verify-r1",
+    "verify-br1",
+    "verify-384",
+] as const;
 const keyVerifier = (service: string) => (KEY_VERIFIERS as readonly string[]).includes(service);
 
 /** Why evidence is out of bounds, in the contract's words; undefined: within them. */

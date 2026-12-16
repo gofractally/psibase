@@ -46,14 +46,18 @@ fn ck(e: cryptoki::error::Error) -> Error {
     Error::Pkcs11(e.to_string())
 }
 
-// OBJECT IDENTIFIER elements: the CKA_EC_PARAMS of the two curves
+// OBJECT IDENTIFIER elements: the CKA_EC_PARAMS of the curves
 const PARAMS_SECP256K1: [u8; 7] = [0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x0a];
 const PARAMS_PRIME256V1: [u8; 10] = [0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+const PARAMS_SECP384R1: [u8; 7] = [0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22];
 
 fn ec_params(key_type: KeyType) -> &'static [u8] {
     match key_type {
         KeyType::Secp256k1 => &PARAMS_SECP256K1,
         KeyType::Secp256r1 => &PARAMS_PRIME256V1,
+        // Never asked for: the node makes and loads keys of the signing
+        // types only (`keys::is_signing_type`), and P-384 is not one.
+        KeyType::Secp384r1 => &PARAMS_SECP384R1,
     }
 }
 
@@ -445,8 +449,8 @@ impl PKCS11Prover {
 
     /// Generates a key of the type that `service` verifies, on the token
     pub fn generate(session: Arc<Pkcs11Session>, service: AccountNumber) -> Result<Self, Error> {
-        let key_type =
-            psibase::verified_key_type(service).ok_or(Error::UnsupportedVerifyService(service))?;
+        let key_type = crate::keys::signing_type_verified_by(service)
+            .ok_or(Error::UnsupportedVerifyService(service))?;
         let guard = session.session.lock().unwrap();
         let key = generate_key(&session, &guard, KEY_LABEL, key_type)?;
         let prover = Self::with_guard(&session, &guard, service, key);
@@ -462,7 +466,7 @@ impl PKCS11Prover {
         service: AccountNumber,
         key: &[u8],
     ) -> Result<Self, Error> {
-        if psibase::verified_key_type(service).is_none() {
+        if crate::keys::signing_type_verified_by(service).is_none() {
             return Err(Error::Pkcs11("Unsupported verify service".into()));
         }
         let parsed = PrivateKey::from_der(key)?;
@@ -502,7 +506,7 @@ impl Prover for PKCS11Prover {
         }
         .map_err(ck)?;
         // The token returns whichever s it computed (C++ formatSignature).
-        if let Some(key_type) = psibase::key_type(&self.pub_key) {
+        if let Some(key_type) = crate::keys::signing_key_type(&self.pub_key) {
             normalize_signature(&mut signature, key_type);
         }
         Ok(signature)

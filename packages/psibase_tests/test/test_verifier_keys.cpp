@@ -27,6 +27,31 @@ namespace
 {
    using Bytes = std::vector<unsigned char>;
 
+   Bytes fromHex(std::string_view hex)
+   {
+      Bytes result;
+      auto  digit = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
+      for (std::size_t i = 0; i + 1 < hex.size(); i += 2)
+         result.push_back(static_cast<unsigned char>(digit(hex[i]) * 16 + digit(hex[i + 1])));
+      return result;
+   }
+
+   // One P-384 public key (made by `psibase key generate --type p384`) as
+   // its DER SubjectPublicKeyInfo, with the compressed and the uncompressed
+   // point: the two forms the verify-384 service takes.
+   Bytes p384Compressed()
+   {
+      return fromHex("3046301006072a8648ce3d020106052b81040022033200030f48eb0702399b0ba7167fd4e7a5"
+                     "cb5e38926bb0d5b0e33cb30b4ea6f5fcd4d58731808fe4a862d8c2e18b0b5c133944");
+   }
+   Bytes p384Uncompressed()
+   {
+      return fromHex("3076301006072a8648ce3d020106052b81040022036200040f48eb0702399b0ba7167fd4e7a5"
+                     "cb5e38926bb0d5b0e33cb30b4ea6f5fcd4d58731808fe4a862d8c2e18b0b5c1339445974e9a3"
+                     "8a2018152bdedf656bed8935754e73c1bb2dcbf89d0146edfe91540f67498a35e115164fd31b"
+                     "29d161e9e3a3");
+   }
+
    // Group orders, big-endian.
    constexpr std::array<unsigned char, 32> k1Order = {
        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe,
@@ -428,10 +453,20 @@ TEST_CASE("verifierFor: the verifiers for a key")
       auto good = getSubjectPublicKeyInfo(PrivateKeyInfo::create("secp256r1")).data;
       REQUIRE(verifierFor(good));
 
-      // secp384r1: a key of a type that has no verifier
-      Bytes p384 = {0x30, 0x76, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02,
-                    0x01, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22, 0x03, 0x62, 0x00, 0x04};
-      p384.resize(120, 0x11);
+      // A curve that has no verifier: secp521r1's identifier (1.3.132.0.35)
+      // in the shape of a P-384 key, which differs from it in that one byte
+      Bytes noVerifier = {0x30, 0x76, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02,
+                          0x01, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x23, 0x03, 0x62, 0x00, 0x04};
+      noVerifier.resize(120, 0x11);
+      // P-384's identifier with a point of a 256-bit curve's size, and a
+      // 256-bit curve's identifier with a point of P-384's size
+      Bytes p384Small = {0x30, 0x56, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02,
+                         0x01, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22, 0x03, 0x42, 0x00, 0x04};
+      p384Small.resize(88, 0x11);
+      Bytes r1Large = {0x30, 0x79, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01,
+                       0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x62, 0x00,
+                       0x04};
+      r1Large.resize(123, 0x11);
 
       auto trailing = good;
       trailing.push_back(0);
@@ -448,14 +483,39 @@ TEST_CASE("verifierFor: the verifiers for a key")
       for (const Bytes& key :
            {Bytes{}, Bytes{0x30}, Bytes(91, 0), Bytes(good.size(), 0xff),
             Bytes(text.begin(), text.end()), trailing, truncated, otherCurve, unusedBits,
-            wrongLength, p384})
+            wrongLength, noVerifier, p384Small, r1Large})
       {
          INFO("key size " << key.size());
          CHECK(!verifierFor(key));
          CHECK(!keyType(key));
+         for (auto candidate :
+              {VerifyK1::service, VerifyR1::service, VerifyBr1::service, verifier::p384})
+            CHECK(!isAllowedVerifier(candidate, key));
+      }
+   }
+   SECTION("P-384: its own point sizes, its own verifier and no other")
+   {
+      CHECK(verifier::p384 == AccountNumber{"verify-384"});
+      CHECK(verifierFor(KeyType::secp384r1) == verifier::p384);
+      CHECK(std::ranges::equal(allowedVerifiers(KeyType::secp384r1), std::array{verifier::p384}));
+      CHECK(verifiedKeyType(verifier::p384) == KeyType::secp384r1);
+      for (const Bytes& key : {p384Uncompressed(), p384Compressed()})
+      {
+         INFO("key size " << key.size());
+         CHECK(keyType(key) == KeyType::secp384r1);
+         CHECK(verifierFor(key) == verifier::p384);
+         CHECK(verifier::ecPoint(key, KeyType::secp384r1).size() == key.size() - 23);
+         CHECK(verifier::ecPoint(key, KeyType::secp256k1).empty());
+         CHECK(verifier::ecPoint(key, KeyType::secp256r1).empty());
+         CHECK(isAllowedVerifier(verifier::p384, key));
          for (auto candidate : {VerifyK1::service, VerifyR1::service, VerifyBr1::service})
             CHECK(!isAllowedVerifier(candidate, key));
       }
+      CHECK(p384Uncompressed().size() == 120);
+      CHECK(p384Compressed().size() == 72);
+      // a key of a 256-bit curve is not P-384's verifier's
+      auto r1 = getSubjectPublicKeyInfo(PrivateKeyInfo::create("secp256r1")).data;
+      CHECK(!isAllowedVerifier(verifier::p384, r1));
    }
    SECTION("the low-S rule")
    {
@@ -713,10 +773,15 @@ TEST_CASE("auth-sig: only keys that have a verifier are stored")
    {
       auto good = getSubjectPublicKeyInfo(PrivateKeyInfo::create("secp256r1")).data;
 
-      // secp384r1: well formed, but no verifier
-      Bytes p384 = {0x30, 0x76, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02,
-                    0x01, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22, 0x03, 0x62, 0x00, 0x04};
-      p384.resize(120, 0x11);
+      // secp521r1's identifier in the shape of a P-384 key: well formed,
+      // but no verifier
+      Bytes noVerifier = {0x30, 0x76, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02,
+                          0x01, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x23, 0x03, 0x62, 0x00, 0x04};
+      noVerifier.resize(120, 0x11);
+      // P-384's identifier with a point of a 256-bit curve's size
+      Bytes p384Small = {0x30, 0x56, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02,
+                         0x01, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22, 0x03, 0x42, 0x00, 0x04};
+      p384Small.resize(88, 0x11);
 
       auto otherCurve = good;
       otherCurve[22] ^= 1;
@@ -727,7 +792,8 @@ TEST_CASE("auth-sig: only keys that have a verifier are stored")
 
       auto ok = KeySpec::of(SubjectPublicKeyInfo{good});
       int  n  = 0;
-      for (const Bytes& key : {p384, otherCurve, trailing, unusedBits, Bytes{}, Bytes{0x30, 0x00}})
+      for (const Bytes& key :
+           {noVerifier, p384Small, otherCurve, trailing, unusedBits, Bytes{}, Bytes{0x30, 0x00}})
       {
          INFO("key " << n++ << ", size " << key.size());
          auto bad = KeySpec::of(SubjectPublicKeyInfo{key});
@@ -747,5 +813,38 @@ TEST_CASE("auth-sig: only keys that have a verifier are stored")
          t.startBlock(0);
       }
       CHECK(authSig.newAccount(AccountNumber{"carolcarol"}, ok, ok, std::nullopt).succeeded());
+   }
+   SECTION("a P-384 key is an account key, with its own verifier only")
+   {
+      // (gofractally/psibase#2554. The key is stored as it is given, in
+      // either form of its point; a claim must name it byte for byte.)
+      auto r1 = getSubjectPublicKeyInfo(PrivateKeyInfo::create("secp256r1")).data;
+      auto ok = KeySpec::of(SubjectPublicKeyInfo{r1});
+      int  n  = 0;
+      for (const Bytes& key : {p384Compressed(), p384Uncompressed()})
+      {
+         INFO("key size " << key.size());
+         auto p384 = KeySpec::of(SubjectPublicKeyInfo{key});
+         // Under a verifier of another curve it is refused where it is set
+         for (auto other : {VerifyK1::service, VerifyR1::service, VerifyBr1::service})
+         {
+            CHECK(authSig.setKeys(KeySpec{SubjectPublicKeyInfo{key}, 0, other}, ok)
+                      .failed("verifier is not allowed for this type of key"));
+            t.startBlock(0);
+         }
+         // and a key of another curve under P-384's verifier
+         CHECK(authSig.setKeys(KeySpec{SubjectPublicKeyInfo{r1}, 0, verifier::p384}, ok)
+                   .failed("verifier is not allowed for this type of key"));
+         t.startBlock(0);
+         // As the owner key, as the active key, and with the verifier named
+         auto name = AccountNumber{n++ == 0 ? "p384small1" : "p384large1"};
+         CHECK(authSig.newAccount(name, p384, ok, std::nullopt).succeeded());
+         t.startBlock(0);
+         CHECK(authSig.setKeys(p384, p384).succeeded());
+         t.startBlock(0);
+         CHECK(authSig.setKeys(ok, KeySpec{SubjectPublicKeyInfo{key}, 0, verifier::p384})
+                   .succeeded());
+         t.startBlock(0);
+      }
    }
 }
