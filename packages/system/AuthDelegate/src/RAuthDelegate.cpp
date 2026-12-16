@@ -1,6 +1,7 @@
 #include <psibase/dispatch.hpp>
 #include <psibase/serveGraphQL.hpp>
 #include <psibase/serveSimpleUI.hpp>
+#include <services/system/Accounts.hpp>
 #include <services/system/AuthDelegate.hpp>
 #include <services/system/RAuthDelegate.hpp>
 
@@ -28,11 +29,30 @@ namespace SystemService
              .getIndex<0>()
              .get(account);
       }
+
+      /// What `person` may do as `role`: "approve" when `person` owns it and
+      /// the service still speaks for it, otherwise "none"
+      /// (`AuthDelegate::mayAct`).
+      std::string mayAct(AccountNumber role, AccountNumber person) const
+      {
+         return to<AuthDelegate>().mayAct(role, person) == 3 ? "approve" : "none";
+      }
+
+      /// The auth service of the owner of `account`; none: it has no owner.
+      std::optional<AccountNumber> ownerAuth(AccountNumber account) const
+      {
+         auto owner = to<AuthDelegate>().getOwner(account);
+         if (!owner || !to<Accounts>().exists(*owner))
+            return std::nullopt;
+         return to<Accounts>().getAuthOf(*owner);
+      }
    };
-   PSIO_REFLECT(Query,                   //
-                method(owned, account),  //
-                method(owner, account)   //
-                                         //
+   PSIO_REFLECT(Query,                        //
+                method(owned, account),       //
+                method(owner, account),       //
+                method(mayAct, role, person), //
+                method(ownerAuth, account)    //
+                                              //
    );
 
    std::optional<HttpReply> RAuthDelegate::serveSys(HttpRequest request)

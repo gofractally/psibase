@@ -146,6 +146,13 @@ add_test(
     COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests -p web-crypto
 )
 
+# What auth-delg's plugin decides and packs for an owned account (the roles
+# hook: level, wrap, render), run natively.
+add_test(
+    NAME plugin-auth-delegate-tests
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests -p auth-delegate --test logic
+)
+
 # The exchange's tests that need no chain, run natively: the service's
 # arithmetic, planner and fuzz tests, its query service's, and the crate the
 # service and the client plugin share (Exchange-host-tests); the client

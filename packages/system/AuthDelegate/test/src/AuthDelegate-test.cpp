@@ -1,8 +1,10 @@
+#include <algorithm>
 #include <catch2/catch_all.hpp>
 #include <psibase/DefaultTestChain.hpp>
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthAny.hpp>
 #include <services/system/AuthDelegate.hpp>
+#include <services/system/AuthSig.hpp>
 #include <services/system/StagedTx.hpp>
 #include <services/user/Nft.hpp>
 
@@ -146,5 +148,244 @@ SCENARIO("AuthDelegate")
             }
          }
       }
+   }
+}
+
+namespace
+{
+   auto otherPub = pubFromPem(
+       "-----BEGIN PUBLIC KEY-----\n"
+       "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEM3slPkmtyksK3oqx2FX8gdIzTGjV\n"
+       "rRo8o1cU24xxx8qven95ahpWwKSHvbtQlA54P6pY9Ixm7s+bDnniGPw1iQ==\n"
+       "-----END PUBLIC KEY-----\n");
+   auto otherPriv = privFromPem(
+       "-----BEGIN PRIVATE KEY-----\n"
+       "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgEbcmTuUFGjyAn0zd\n"
+       "7VKhIDZpswsI3m/5bMV+XoBQNTGhRANCAAQzeyU+Sa3KSwreirHYVfyB0jNMaNWt\n"
+       "GjyjVxTbjHHHyq96f3lqGlbApIe9u1CUDng/qlj0jGbuz5sOeeIY/DWJ\n"
+       "-----END PRIVATE KEY-----\n");
+
+   // A key made for this test only (mallory's).
+   auto thirdPub = pubFromPem(
+       "-----BEGIN PUBLIC KEY-----\n"
+       "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEXiF6gpcC9JnTSZY5dSbcEyi34rRt\n"
+       "Hs2y2SCbgyWTQsscPw7ejykWZFdzDDTqaKl+5/O/hq+5tOldGvc3I1cfnw==\n"
+       "-----END PUBLIC KEY-----\n");
+   auto thirdPriv = privFromPem(
+       "-----BEGIN PRIVATE KEY-----\n"
+       "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgQMy8aWGkZ459NYx8\n"
+       "Htq7ya6mS7rRZgCCXZ8N91aHlG6hRANCAAReIXqClwL0mdNJljl1JtwTKLfitG0e\n"
+       "zbLZIJuDJZNCyxw/Dt6PKRZkV3MMNOpoqX7n87+Gr7m06V0a9zcjVx+f\n"
+       "-----END PRIVATE KEY-----\n");
+
+   std::size_t nftsOf(AccountNumber account)
+   {
+      std::size_t count = 0;
+      for ([[maybe_unused]] auto nft :
+           Nft::Tables{Nft::service}.open<NftTable>().getIndex<1>().subindex(account))
+         ++count;
+      return count;
+   }
+
+   Action mintAs(AccountNumber sender)
+   {
+      return Action{.sender  = sender,
+                    .service = Nft::service,
+                    .method  = "mint"_m,
+                    .rawData = psio::to_pssz(std::tuple())};
+   }
+
+   // accounts::setAuthServ(auth-any) sent as `sender`: for an owner under
+   // auth-sig, an action that only its OWNER key authorizes.
+   Action leaveAs(AccountNumber sender)
+   {
+      return Action{.sender  = sender,
+                    .service = Accounts::service,
+                    .method  = "setAuthServ"_m,
+                    .rawData = psio::to_pssz(std::tuple(AuthAny::service))};
+   }
+
+   Action actAsAction(AccountNumber sender, AccountNumber account, std::vector<Action> actions)
+   {
+      return Action{.sender  = sender,
+                    .service = AuthDelegate::service,
+                    .method  = "actAs"_m,
+                    .rawData = psio::to_pssz(std::tuple(account, std::move(actions)))};
+   }
+}  // namespace
+
+// alice is a person under auth-sig with an owner key (`pub`) and another
+// sign-in key (`otherPub`). She owns shop; shop owns kiosk. mallory owns
+// nothing.
+//
+// The faults these are there to catch are named at each.
+SCENARIO("An owner acts as an account it owns")
+{
+   DefaultTestChain t;
+   using AuthSig::KeySpec;
+
+   auto ownerKey  = KeyList{{pub, priv}};
+   auto signInKey = KeyList{{otherPub, otherPriv}};
+
+   auto alice   = t.addAccount("alice"_a);
+   auto mallory = t.addAccount("mallory"_a);
+   REQUIRE(t.from(alice)
+               .to<AuthSig::AuthSig>()
+               .setKeys(KeySpec::of(pub), KeySpec::of(otherPub))
+               .succeeded());
+   REQUIRE(t.from(alice).to<Accounts>().setAuthServ(AuthSig::AuthSig::service).succeeded());
+   // mallory is a person with a key of her own.
+   auto malloryKey = KeyList{{thirdPub, thirdPriv}};
+   t.setAuth<AuthSig::AuthSig>(mallory, thirdPub);
+
+   auto asAlice   = t.from(alice).with(signInKey);
+   auto asOwner   = t.from(alice).with(ownerKey);
+   auto asMallory = t.from(mallory).with(malloryKey);
+
+   auto shop  = "shop0000"_a;
+   auto kiosk = "kiosk000"_a;
+   // One transaction, by the owner herself, makes an account she owns.
+   REQUIRE(asAlice.to<AuthDelegate>()
+               .newAccount(shop, alice, NewAccountMode::requireNew)
+               .succeeded());
+   REQUIRE(asAlice.to<AuthDelegate>()
+               .newAccount(kiosk, shop, NewAccountMode::requireNew)
+               .succeeded());
+   REQUIRE(asAlice.to<Accounts>().getAuthOf(shop).returnVal() == AuthDelegate::service);
+
+   // FAULT: a transaction sent as an owned account passes without its
+   // owner's key, or is refused with it.
+   THEN("The owner's key signs a transaction sent as the owned account; another key does not")
+   {
+      REQUIRE(t.from(shop).with(signInKey).to<Nft>().mint(std::optional<NID>{}).succeeded());
+      CHECK(nftsOf(shop) == 1);
+      // Unsigned, and signed by somebody who does not own it.
+      REQUIRE(t.from(shop).to<Nft>().mint(std::optional<NID>{}).failed(""));
+      REQUIRE(t.from(shop).with(malloryKey).to<Nft>().mint(std::optional<NID>{}).failed(""));
+      CHECK(nftsOf(shop) == 1);
+   }
+
+   // FAULT: actAs does not run the actions as the account, or lets
+   // somebody who is not the owner run them.
+   THEN("actAs runs the owner's actions as the account, and refuses anybody else in words")
+   {
+      REQUIRE(asAlice.to<AuthDelegate>().actAs(shop, std::vector<Action>{mintAs(shop)}).succeeded());
+      CHECK(nftsOf(shop) == 1);
+      CHECK(nftsOf(alice) == 0);
+      REQUIRE(asMallory.to<AuthDelegate>()
+                  .actAs(shop, std::vector<Action>{mintAs(shop)})
+                  .failed("shop0000 is owned by alice"));
+      REQUIRE(asMallory.to<AuthDelegate>()
+                  .actAs(mallory, std::vector<Action>{mintAs(mallory)})
+                  .failed("account does not have an owning account"));
+      // An action of somebody else's is not carried along.
+      REQUIRE(asAlice.to<AuthDelegate>()
+                  .actAs(shop, std::vector<Action>{mintAs(shop), mintAs(mallory)})
+                  .failed("every action must be sent as shop0000"));
+      REQUIRE(asAlice.to<AuthDelegate>().actAs(shop, std::vector<Action>{}).failed("nothing to send"));
+      CHECK(nftsOf(shop) == 1);
+      CHECK(nftsOf(mallory) == 0);
+   }
+
+   // FAULT: the owner's SIGN-IN key does through actAs what, in a
+   // transaction sent as the owned account, only the owner's OWNER key
+   // does (here: move the owned account to another auth service).
+   THEN("The sign-in key reaches through actAs what it reaches without it, and no more")
+   {
+      // Without actAs: refused with the sign-in key.
+      REQUIRE(t.from(shop).with(signInKey).to<Accounts>().setAuthServ(AuthAny::service).failed(""));
+      // Through actAs: refused the same, in words.
+      REQUIRE(asAlice.to<AuthDelegate>()
+                  .actAs(shop, std::vector<Action>{leaveAs(shop)})
+                  .failed("the owner's authorization does not cover accounts::setauthserv"));
+      REQUIRE(asAlice.to<AuthDelegate>()
+                  .actAs(shop, std::vector<Action>{mintAs(shop), leaveAs(shop)})
+                  .failed("the owner's authorization does not cover accounts::setauthserv"));
+      CHECK(nftsOf(shop) == 0);
+      CHECK(asAlice.to<Accounts>().getAuthOf(shop).returnVal() == AuthDelegate::service);
+      // With the owner key it is done, and then the account is no longer
+      // an owned one: its former owner acts as it no more.
+      REQUIRE(asOwner.to<AuthDelegate>().actAs(shop, std::vector<Action>{leaveAs(shop)}).succeeded());
+      CHECK(asAlice.to<Accounts>().getAuthOf(shop).returnVal() == AuthAny::service);
+      REQUIRE(asOwner.to<AuthDelegate>()
+                  .actAs(shop, std::vector<Action>{mintAs(shop)})
+                  .failed("shop0000 is no longer an owned account"));
+      CHECK(asAlice.to<AuthDelegate>().mayAct(shop, alice).returnVal() == 0);
+   }
+
+   // FAULT: two deep (alice > shop > kiosk), the inner actAs is refused
+   // though the person owns the way; or the sign-in key reaches there
+   // what needs the owner key.
+   THEN("An account owned by an owned account is acted as through both")
+   {
+      REQUIRE(asAlice.to<AuthDelegate>()
+                  .actAs(shop, std::vector<Action>{actAsAction(shop, kiosk, std::vector<Action>{mintAs(kiosk)})})
+                  .succeeded());
+      CHECK(nftsOf(kiosk) == 1);
+      CHECK(nftsOf(shop) == 0);
+      REQUIRE(asAlice.to<AuthDelegate>()
+                  .actAs(shop, std::vector<Action>{actAsAction(shop, kiosk, std::vector<Action>{leaveAs(kiosk)})})
+                  .failed("the owner's authorization does not cover accounts::setauthserv"));
+      CHECK(asAlice.to<Accounts>().getAuthOf(kiosk).returnVal() == AuthDelegate::service);
+      // alice does not own kiosk herself: only through shop.
+      REQUIRE(asAlice.to<AuthDelegate>()
+                  .actAs(kiosk, std::vector<Action>{mintAs(kiosk)})
+                  .failed("kiosk000 is owned by shop0000"));
+      REQUIRE(asMallory.to<AuthDelegate>()
+                  .actAs(shop, std::vector<Action>{actAsAction(shop, kiosk, std::vector<Action>{mintAs(kiosk)})})
+                  .failed("shop0000 is owned by alice"));
+      REQUIRE(asOwner.to<AuthDelegate>()
+                  .actAs(shop, std::vector<Action>{actAsAction(shop, kiosk, std::vector<Action>{leaveAs(kiosk)})})
+                  .succeeded());
+      CHECK(asAlice.to<Accounts>().getAuthOf(kiosk).returnVal() == AuthAny::service);
+      CHECK(nftsOf(kiosk) == 1);
+   }
+
+   // FAULT: actAs takes more actions than the supervisor carries in one
+   // send (16), or fewer.
+   THEN("actAs holds sixteen actions and not seventeen")
+   {
+      std::vector<Action> sixteen(AuthDelegate::maxActAsActions, mintAs(shop));
+      auto                seventeen = sixteen;
+      seventeen.push_back(mintAs(shop));
+      REQUIRE(asAlice.to<AuthDelegate>()
+                  .actAs(shop, seventeen)
+                  .failed("too many actions (at most 16)"));
+      CHECK(nftsOf(shop) == 0);
+      REQUIRE(asAlice.to<AuthDelegate>().actAs(shop, sixteen).succeeded());
+      CHECK(nftsOf(shop) == 16);
+   }
+
+   // FAULT: mayAct says a person may act as an account that is not
+   // theirs; ownedBy names an account of another owner, leaves one out,
+   // or does not keep to `from` and `most`.
+   THEN("mayAct and ownedBy say who owns what")
+   {
+      auto ask = asMallory.to<AuthDelegate>();
+      CHECK(ask.mayAct(shop, alice).returnVal() == 3);
+      CHECK(ask.mayAct(shop, mallory).returnVal() == 0);
+      CHECK(ask.mayAct(kiosk, alice).returnVal() == 0);
+      CHECK(ask.mayAct(kiosk, shop).returnVal() == 3);
+      CHECK(ask.mayAct(alice, alice).returnVal() == 0);
+
+      REQUIRE(asAlice.to<AuthDelegate>()
+                  .newAccount("anne0000"_a, alice, NewAccountMode::requireNew)
+                  .succeeded());
+      REQUIRE(asAlice.to<AuthDelegate>()
+                  .newAccount("zoe00000"_a, alice, NewAccountMode::requireNew)
+                  .succeeded());
+      using Names = std::vector<AccountNumber>;
+      // All three, each once, in the order of the service's index.
+      auto all    = ask.ownedBy(alice, AccountNumber{}, 64).returnVal();
+      auto sorted = all;
+      std::ranges::sort(sorted);
+      auto expected = Names{"anne0000"_a, shop, "zoe00000"_a};
+      std::ranges::sort(expected);
+      REQUIRE(sorted == expected);
+      CHECK(ask.ownedBy(alice, AccountNumber{}, 2).returnVal() == Names{all[0], all[1]});
+      CHECK(ask.ownedBy(alice, all[1], 64).returnVal() == Names{all[1], all[2]});
+      CHECK(ask.ownedBy(alice, AccountNumber{}, 0).returnVal() == Names{});
+      CHECK(ask.ownedBy(shop, AccountNumber{}, 64).returnVal() == Names{kiosk});
+      CHECK(ask.ownedBy(mallory, AccountNumber{}, 64).returnVal() == Names{});
    }
 }
