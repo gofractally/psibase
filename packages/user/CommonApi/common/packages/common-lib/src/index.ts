@@ -35,3 +35,5 @@ export { type Settings, type SettingsCache, type SettingsFile, type SettingsOpti
 export { CHUNK, FileId, LINKS, cidBytes, cidFromText, cidText, fileCid, fileTop, rawCid, sha256 } from "./cid";
 // The block a page's reads are of or after: raised by its plugin's events; `atLeast()` for a request made by other means.
 export { raiseReadFloor, readFloor, atLeast } from "./read-floor";
+// A field that takes an account's name and is nobody's sign-in: what it says to a browser and a password manager (quiet-field.ts).
+export { type FieldWords, leaveField, quietField, quietProps } from "./quiet-field";
