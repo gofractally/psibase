@@ -32,6 +32,13 @@
 //                              packages at the same version: nothing is exported and no command is run; with
 //                              NODE_PACKAGES=1 the node's directory is given the files of <dir>, and PAGE_UPDATES
 //                              names what the page must then offer and bring forward
+//     LISTING_CHECK=<names>    (with it, or with CHANGED_PACKAGES and PAGE_UPDATES: "the command" is then the page's
+//                              update) the App Store's cards of these names (e.g. "Wallet,Files,Resources,Symbols":
+//                              made by AppStore's own scripts for other packages) and the Wallet row of Home's
+//                              account panel: read before the command (recorded) and HELD after it
+//     (`psibase list --installed` is asked first: a name of UPGRADE_NAMES the chain does not have is dropped, and said)
+//   SIGN_OUT_IN=1              at the end: Home's "Sign out", then "Sign in" as the producer with the passkey: in Home
+//                              AS THE PRODUCER (the fault, in WebKit: Home as nobody)
 //   CONFIG_OUTSIDE=1           for a chain made before Config listed itself in the App Store: Home then shows
 //                              "You were sent a link to config.<network>." / "Open it" (a tab of its own) and the
 //                              sign-in page's "Continue as <producer>"; the walk takes that path and says so
@@ -431,6 +438,50 @@ globalThis.walkOnAsProducer = async (given) => {
             return out.join("; ");
         };
 
+        // LISTING_CHECK: what the App Store shows as cards, what its query lists, and the Wallet row of Home's panel.
+        const LISTED = named("LISTING_CHECK");
+        const listingNow = async () => {
+            await page.goto(`${HOME}/@appstore/`);
+            let cards = [], last = "", since = Date.now(), s;
+            for (const end = Date.now() + 60000; Date.now() < end; await pause(500)) {
+                await answerOnTop([]);
+                s = frameOf(page, "appstore");
+                if (!s) continue;
+                const more = s.locator('[data-testid="more"]');
+                if (await more.isVisible().catch(() => false)) await more.click().catch(() => {});
+                cards = (await s.locator('[data-testid="cards"] [data-testid="app-card"]').allInnerTexts().catch(() => [])).map((t) => t.replace(/\s+/g, " ").trim());
+                const key = cards.join("|");
+                if (key !== last) (last = key), (since = Date.now());
+                else if (cards.length && Date.now() - since > 4000) break;
+            }
+            const said = s ? await words(s, 300) : "(the dock has no frame of the App Store)";
+            const query = s ? await s.evaluate(async () => { const r = await fetch("/graphql", { method: "POST", credentials: "include", headers: { "Content-Type": "application/graphql", Accept: "application/json" }, body: "query { apps(first: 48) { edges { node { account name } } } }" }); return { status: r.status, text: (await r.text()).slice(0, 4000) }; }).catch((e) => ({ status: 0, text: String(e.message) })) : { status: 0, text: "" };
+            let listed = [];
+            try { listed = JSON.parse(query.text).data.apps.edges.map((e) => `${e.node.account} "${e.node.name}"`); } catch { listed = [`(status ${query.status}: ${query.text.replace(/\s+/g, " ").slice(0, 160)})`]; }
+            // (Home's account panel: the Wallet row is drawn only while the store lists the wallet; its amount is read by the page.)
+            await page.goto(`${HOME}/`);
+            let wallet = "(no row)";
+            for (const end = Date.now() + 30000; Date.now() < end; await pause(500)) {
+                if (!(await page.locator("#panel-me.open").isVisible().catch(() => false))) await page.click("#me").catch(() => {});
+                const row = page.locator("#panel-me.open #me-money");
+                if (await row.isVisible().catch(() => false)) {
+                    wallet = (await row.innerText().catch(() => "")).replace(/\s+/g, " ").trim();
+                    if (/\d/.test(wallet)) break;
+                }
+            }
+            await page.keyboard.press("Escape").catch(() => {});
+            const has = Object.fromEntries(LISTED.map((n) => [n, cards.some((c) => new RegExp(`^${n}\\b`).test(c))]));
+            return { cards, has, listed, wallet, said };
+        };
+        const listingSaid = (l) => `the App Store's cards: ${l.cards.map((c) => `"${c.slice(0, 40)}"`).join(", ") || `none (the page says: "${l.said}")`}; its query lists: ${l.listed.join(", ")}; Home's account panel, the Wallet row: "${l.wallet}"`;
+        // (Before whatever brings the packages forward: the command with UPGRADE_WITH_CLI, the Packages page with CHANGED_PACKAGES.)
+        const BRINGS = WITH_CLI ? "THE COMMAND" : "THE PAGE'S UPDATE";
+        if (LISTED.length)
+            await step(p, `BEFORE ${BRINGS} (RECORDED: nothing is held): the App Store's cards (${LISTED.join(", ")}) and the Wallet row of Home's account panel, on the chain as it was made`, async () => {
+                given.listingBefore = await listingNow();
+                return listingSaid(given.listingBefore);
+            }, false);
+
         let token = "";
         // (UPGRADE_NAMES: the one command an operator runs for every chain package that changed, from the chain as it was.)
         const FIRST_NAMES = named("UPGRADE_NAMES").length ? named("UPGRADE_NAMES") : ["Packages", "Config"];
@@ -441,9 +492,17 @@ globalThis.walkOnAsProducer = async (given) => {
             check(login.code === 0, `psibase login was refused: ${lastWords(login.said)}`);
             token = login.out.trim().split("\n").filter(Boolean).pop() ?? "";
             check(token.length > 20, `psibase login printed no token: ${lastWords(login.said)}`);
+            // `psibase list --installed` FIRST: a name the chain does not have is not asked for (and is said).
+            const have = await P(["list", ...node, "--token", token, "--installed"]);
+            check(have.code === 0, `psibase list --installed was refused: ${lastWords(have.said)}`);
+            const installed = new Set(have.out.split(/\s+/).map((w) => w.trim()).filter(Boolean));
+            const dropped = FIRST_NAMES.filter((n) => !installed.has(n));
+            const NAMES = FIRST_NAMES.filter((n) => installed.has(n));
+            given.listSaid = `psibase list --installed named ${installed.size} words (${have.out.replace(/\s+/g, " ").trim().slice(0, 1500)}); DROPPED from the command as not installed: ${dropped.join(", ") || "none"}`;
+            check(NAMES.length > 0, `none of ${FIRST_NAMES.join(", ")} is installed: ${given.listSaid}`);
             const before = firstMoves.length ? await servedAll() : {};
             const started = Date.now();
-            const r = await P(["install", ...node, "--token", token, "--package-source", NEWER, "--reinstall", "-y", "--sign", exported, ...FIRST_NAMES]);
+            const r = await P(["install", ...node, "--token", token, "--package-source", NEWER, "--reinstall", "-y", "--sign", exported, ...NAMES]);
             const seconds = Math.round((Date.now() - started) / 1000);
             check(r.code === 0, `the upgrade was refused: ${lastWords(r.said)}`);
             const after = firstMoves.length ? await servedAll() : {};
@@ -452,8 +511,20 @@ globalThis.walkOnAsProducer = async (given) => {
             const stayed = firstMoves.filter((n) => before[n] === after[n]);
             check(stayed.length === 0, `--reinstall left the site of ${stayed.join(", ")} as it was: ${stayed.map((n) => `${n} ${before[n]}`).join(", ")}`);
             const replaced = r.said.split("\n").filter((l) => /^\s*(Reinstall|Install|Upgrade|Replace)\b/i.test(l)).map((l) => l.trim());
-            return `psibase login -a https://${host}:<port>/ --ca <ca.pem> --sign ${PRODUCER}.active.pem ${PRODUCER} (a token of ${token.length} characters); psibase install -a … --ca … --token <token> --package-source <dir> --reinstall -y --sign ${PRODUCER}.active.pem ${FIRST_NAMES.join(" ")}: status 0 in ${seconds} s; it said: ${replaced.join(" | ").slice(0, 900)}; its last words: ${lastWords(r.said)}${firstMoves.length ? `; served before -> after: ${firstMoves.map((n) => `${n} ${before[n]} -> ${after[n]}`).join(", ")}` : ""}`;
+            return `psibase login -a https://${host}:<port>/ --ca <ca.pem> --sign ${PRODUCER}.active.pem ${PRODUCER} (a token of ${token.length} characters); psibase install -a … --ca … --token <token> --package-source <dir> --reinstall -y --sign ${PRODUCER}.active.pem ${NAMES.join(" ")}: status 0 in ${seconds} s; ${given.listSaid}; it said: ${replaced.join(" | ").slice(0, 900)}; its last words: ${lastWords(r.said)}${firstMoves.length ? `; served before -> after: ${firstMoves.map((n) => `${n} ${before[n]} -> ${after[n]}`).join(", ")}` : ""}`;
         });
+
+        if (WITH_CLI && LISTED.length)
+            await step(p, `AFTER THE COMMAND: the App Store still has the cards ${LISTED.join(", ")}, and Home's account panel still shows the Wallet row with an amount`, async () => {
+                // (The fault: a card made by AppStore's scripts for another package's site, which counts only while that
+                // site is what it was when listed: the package installed again with other contents, and the card gone.)
+                const now = await listingNow();
+                const gone = LISTED.filter((n) => !now.has[n]);
+                const said = `${listingSaid(now)}; BEFORE the command: ${given.listingBefore ? listingSaid(given.listingBefore) : "(not read)"}`;
+                check(gone.length === 0, `the App Store has no card for ${gone.join(", ")} after the command; ${said}`);
+                check(/\d/.test(now.wallet), `Home's account panel shows no Wallet row with an amount after the command; ${said}`);
+                return said;
+            }, false);
 
         // (From here the chain has the Config that lists itself: the dock opens it.)
         outsideOk = process.env.CONFIG_OUTSIDE === "1";
@@ -462,7 +533,18 @@ globalThis.walkOnAsProducer = async (given) => {
                 // (The fault: a node that reads its package list once, at its start; the operator would then have to restart.)
                 const missing = wanted.filter((n) => !fs.existsSync(path.join(handOff.tools.packages, `${n}.psi`)));
                 const pid = handOff.node.pid;
-                await page.goto(`${HOME}/`);
+                // (Home loaded again. A load that does not end is said with what the tab was waiting for: its frames, and
+                // every request of this browser that had no answer yet.)
+                const waiting = new Map();
+                const wasSent = (r) => waiting.set(r, Date.now());
+                const wasAnswered = (r) => waiting.delete(r);
+                p.context.on("request", wasSent), p.context.on("requestfinished", wasAnswered), p.context.on("requestfailed", wasAnswered);
+                await page.goto(`${HOME}/`).catch(async (e) => {
+                    const now = Date.now();
+                    const states = await Promise.all(page.frames().map(async (f) => `${f.url().slice(0, 100)} [${await Promise.race([f.evaluate(() => document.readyState), new Promise((r) => setTimeout(() => r("no answer in 2 s"), 2000))]).catch(() => "not readable")}]`));
+                    throw new Error(`${e.message.split("\n")[0]} at ${HOME}/; the tab is at ${page.url()}; frames: ${states.join(", ")}; requests with no answer: ${[...waiting].map(([r, at]) => `${r.method()} ${r.url().slice(0, 120)} (${r.resourceType()}, ${Math.round((now - at) / 1000)} s)`).join(", ") || "none"}`);
+                });
+                p.context.off("request", wasSent), p.context.off("requestfinished", wasAnswered), p.context.off("requestfailed", wasAnswered);
                 let config = await configAt("Packages");
                 const did = asked.splice(0);
                 await pause(3000);
@@ -599,6 +681,18 @@ globalThis.walkOnAsProducer = async (given) => {
                 given.servedBefore = undefined;
                 return `${did.join(", ")}; passkey prompts: made ${W.touched.create - before.create}, used ${W.touched.get - before.get}; ${seconds} s to the page's last word; the page said: ${screens.join(" ; ")}; transactions pushed: ${pushes.slice(pushedBefore).map((x) => `${x.status} (${x.bytes} bytes)`).join(", ")}; served before -> after: ${UPDATES.map((n) => `${n} ${servedBefore[n]} -> ${servedAfter[n]}`).join(", ")}; the rows then: ${UPDATES.map((n) => `${n} ${rows[n]}`).join(", ")}${KEEPS.length ? `; the store lists, before -> after: ${KEEPS.map((a) => `${a} ${storeBefore[a]} -> ${storeAfter[a]}`).join(", ")}` : ""}; Home loaded again says "${bar.slice(0, 80)}"`;
             });
+
+        if (UPDATES.length && LISTED.length)
+            await step(p, `AFTER THE PAGE'S UPDATE of ${UPDATES.join(", ")}: the App Store still has the cards ${LISTED.join(", ")}, and Home's account panel still shows the Wallet row with an amount`, async () => {
+                // (The fault: the store's query still answers for the wallet, and Home, which draws the Wallet row only
+                // while the store lists the wallet and reads its amount from the Tokens just replaced, shows no row or no amount.)
+                const now = await listingNow();
+                const gone = LISTED.filter((n) => !now.has[n]);
+                const said = `${listingSaid(now)}; BEFORE the update: ${given.listingBefore ? listingSaid(given.listingBefore) : "(not read)"}`;
+                check(gone.length === 0, `the App Store has no card for ${gone.join(", ")} after the page's update; ${said}`);
+                check(/\d/.test(now.wallet), `Home's account panel shows no Wallet row with an amount after the page's update; ${said}`);
+                return said;
+            }, false);
 
         if (WITH_CLI && ALSO.length)
             await step(p, `THE COMMAND LINE AGAIN, ONE COMMAND FOR EVERY CHAIN PACKAGE THAT CHANGED: \`psibase install --reinstall Packages Config ${ALSO.join(" ")}\`: taken by the chain; the sites of ${SAME.filter((n) => ALSO.includes(n)).join(", ") || "(none named)"} then serve other files than before; and the person signed in to Home is still in Home as ${PRODUCER}`, async () => {
@@ -794,6 +888,63 @@ globalThis.walkOnAsProducer = async (given) => {
                 return `${said}; presses and answers: ${did.join(", ") || "none"}; passkey prompts: made ${found.first.prompts.create}, used ${found.first.prompts.get}; ${found.first.seconds} s; transactions pushed: ${pushes.slice(pushedBefore).map((x) => `${x.status} (${x.bytes} bytes)`).join(", ") || "none"}`;
             }, false);
     }
+
+    if (process.env.SIGN_OUT_IN === "1" && !given.held)
+        await step(p, `AT THE END, ${PRODUCER} presses Home's "Sign out", and signs in again with the passkey: IN HOME AS ${PRODUCER}`, async () => {
+            // (The fault, in WebKit: the sign-in ended in Home as nobody. As Home's production-walk-person.mjs walks it.)
+            const as = () => page.evaluate(() => (window.__home ? window.__home.account : undefined)).catch(() => undefined);
+            const atHome = () => new URL(page.url()).host === new URL(HOME).host;
+            await page.goto(`${HOME}/`);
+            for (const end = Date.now() + 60000; (await as()) !== PRODUCER; await pause(300)) check(Date.now() < end, `before the sign-out Home does not act as ${PRODUCER}: "${await words(page, 200)}"`);
+            await page.click("#me");
+            await page.waitForSelector("#panel-me.open", { timeout: T });
+            const out = page.locator('#panel-me.open [data-do="sign-out"]:visible').first();
+            const outLabel = (await out.innerText()).replace(/\s+/g, " ").trim();
+            await out.click({ timeout: T });
+            const did = [`pressed "${outLabel}"`];
+            for (const end = Date.now() + 60000; !(atHome() && (await as()) === null); await pause(300)) {
+                if (Date.now() > end) throw new Error(`signing out did not end in Home as nobody: the tab is at ${page.url().slice(0, 120)} and says "${await words(page, 200)}"`);
+                if (await page.locator("#leave-go").isVisible().catch(() => false)) (await page.click("#leave-go").catch(() => {})), did.push("pressed the leave screen's button");
+            }
+            const outSaid = await words(page, 120);
+            const before = { ...W.touched };
+            const inButton = page.locator('#welcome [data-do="sign-in"]:visible').first();
+            const inLabel = (await inButton.innerText()).replace(/\s+/g, " ").trim();
+            await inButton.click({ timeout: T });
+            did.push(`pressed "${inLabel}"`);
+            let typed = false, logged = 0, lastAt = "";
+            const started = Date.now();
+            for (const end = Date.now() + 90000; !(atHome() && (await as()) === PRODUCER); await pause(300)) {
+                const host = new URL(page.url()).host;
+                if (host !== lastAt) lastAt = host;
+                if (Date.now() > end) throw new Error(`the sign-in did not end in Home as ${PRODUCER} (did: ${did.join(", ")}): the tab is at ${page.url().slice(0, 140)}, Home acts as ${JSON.stringify(await as())}, passkey prompts used ${W.touched.get - before.get}; the page says "${await words(page, 300)}"`);
+                const go = page.locator("button.si-btn", { hasText: `Log in as ${PRODUCER}` }).first();
+                if (logged < 2 && (await go.isVisible().catch(() => false))) {
+                    await go.click().catch(() => {});
+                    logged++;
+                    did.push(`pressed "Log in as ${PRODUCER}"`);
+                    await pause(600);
+                } else if (!typed && (await page.locator("#view-welcome:not([hidden]) #start-name").isVisible().catch(() => false))) {
+                    await page.fill("#start-name", PRODUCER);
+                    const label = (await page.locator("#btn-create").innerText().catch(() => "")).replace(/\s+/g, " ").trim();
+                    await page.click("#btn-create");
+                    typed = true;
+                    did.push(`typed ${PRODUCER}`, `pressed "${label}"`);
+                } else if (host.startsWith("vault.") && (await page.locator("#act:not([hidden])").isVisible().catch(() => false))) {
+                    const label = (await page.locator("#act").innerText().catch(() => "")).trim();
+                    await page.click("#act").catch(() => {});
+                    did.push(`the Vault's page: pressed "${label}"`);
+                    await pause(500);
+                }
+            }
+            // (Held a moment longer: a Home that shows the account and then drops it.)
+            await pause(3000);
+            check(atHome() && (await as()) === PRODUCER, `Home acted as ${PRODUCER} and 3 s later acts as ${JSON.stringify(await as())} at ${page.url().slice(0, 120)}`);
+            check(W.touched.get - before.get >= 1, `signed in again and the passkey was not presented (did: ${did.join(", ")})`);
+            const bar = await words(page, 160);
+            check(bar.includes(`@${PRODUCER}`), `Home's window does not show @${PRODUCER}: "${bar}"`);
+            return `${did.join(", ")}; signed out Home said: "${outSaid}"; passkey prompts: made ${W.touched.create - before.create}, used ${W.touched.get - before.get}; ${Math.round((Date.now() - started) / 1000)} s from "${inLabel}" to Home as ${PRODUCER}; Home says: "${bar.slice(0, 100)}"`;
+        }, false);
 };
 
 if (!globalThis.walkHeld) await import("./production-handover.mjs");
