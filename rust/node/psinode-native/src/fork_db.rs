@@ -1074,6 +1074,7 @@ pub fn execute_block_state(
         verify_signature,
         stream_ui_events,
         false,
+        None,
     )
 }
 
@@ -1091,6 +1092,7 @@ fn execute_checked_block_state(
     verify_signature: bool,
     stream_ui_events: bool,
     body_checked: bool,
+    replay_parent_delta: Option<psibase::StateDeltaRef>,
 ) -> std::result::Result<ExecutedBlock, BlockFailure> {
     let mut traces = Vec::new();
     let result = (|| -> Result<ExecutedBlock> {
@@ -1115,7 +1117,14 @@ fn execute_checked_block_state(
         // what it executes and writes to the block log, and the block as
         // it was received stays with the fork database for its peers.
         phase(0, &mut since);
-        match previous_delta(system_context, writer, prev)? {
+        // Replay can outlive the parent's entry. Check the header against
+        // the reference saved at production, never against itself. Older
+        // stores without that copy still use the ordinary parent lookup.
+        let previous = match replay_parent_delta {
+            Some(reference) => Some(Some(reference)),
+            None => previous_delta(system_context, writer, prev)?,
+        };
+        match previous {
             // A node that has state deltas: the header names the delta of
             // the block before as this node made it, or the block is
             // refused.
@@ -2498,7 +2507,7 @@ impl ForkDb {
             return Ok(());
         }
         let text = block_text(&head.info.header, head.block_id());
-        let Some(before) = sc
+        let Some((before, parent_delta)) = sc
             .shared_database
             .get_before_head(&self.writer, &head.info.header.previous)?
         else {
@@ -2538,14 +2547,24 @@ impl ForkDb {
             .ok_or_else(|| Error::msg("the head block is not in the block log"))?;
         let mut again = head.clone();
         again.revision = None;
-        execute_block_state(&sc, &self.writer, &prev, again, &block, false, false, false).map_err(
-            |failure| {
-                Error::msg(format!(
-                    "{text}: making the state delta of the head again: {}",
-                    failure.error
-                ))
-            },
-        )?;
+        execute_checked_block_state(
+            &sc,
+            &self.writer,
+            &prev,
+            again,
+            &block,
+            false,
+            false,
+            false,
+            false,
+            parent_delta,
+        )
+        .map_err(|failure| {
+            Error::msg(format!(
+                "{text}: making the state delta of the head again: {}",
+                failure.error
+            ))
+        })?;
         deltas.stored(head.block_id())?;
         let reference = deltas.made(head.block_id())?.ok_or_else(|| {
             Error::msg(format!(
@@ -2787,6 +2806,7 @@ impl ForkDb {
                     !(self.catch_up && self.signature_settled.contains(id)),
                     self.stream_executed,
                     stored.body_checked,
+                    None,
                 )
                 .map(|executed| {
                     // For execute_fork, which makes the block the head
@@ -5098,6 +5118,7 @@ impl ForkDb {
                     &self.writer,
                     revision.clone(),
                     before,
+                    bc.previous_delta.get(),
                 )?,
                 _ => self
                     .system_context
