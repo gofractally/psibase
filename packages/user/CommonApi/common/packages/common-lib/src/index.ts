@@ -26,7 +26,7 @@ export * from "./client-plugin";
 // sign in, switch and sign out.
 export * from "./account";
 // An app's page in the dock (`home.<network>`): packages/user/Supervisor/DOCK-APPS.md.
-export { type DockRefusedWhy, DockRefused, refusedSentence, type DockScheme, type DockWindow, type Peer, type PeerMessage, type PeerErrorCode, type IceServers, type HostRefusal, HostRefused, PeerError, PEER_MAX_BYTES, dockOrigin, appAddressInDock, ownsTab, takeDockPreferences } from "./dock";
+export { type DockRefusedWhy, DockRefused, refusedSentence, type DockScheme, type DockWindow, type Peer, type PeerMessage, type PeerErrorCode, type IceServers, type HostRefusal, HostRefused, PeerError, PEER_MAX_BYTES, dockOrigin, appAddressInDock, onlyInHome, ownsTab, takeDockPreferences } from "./dock";
 // The user's preferences (appearance first), which every page honours: DOCK-APPS.md, "The user's preferences".
 export { type Appearance, type PreferencesListener, type Scheme, type UserPreferences, DEFAULT_PREFERENCES, keepPreferences, lacksPreferences, learnPreferences, preferences } from "./preferences";
 // An app's settings for a user: a sealed file in the user's own files (DOCK-APPS.md, "An app's settings").

@@ -230,6 +230,33 @@ export const returnToDock = (w: Pick<Window, "location" | "top"> & { self?: unkn
     }
 };
 
+/**
+ * AN APP IS USED IN HOME, NEVER AT ITS OWN ADDRESS. Called first thing by an app's page, before it draws, asks or
+ * frames anything: where the page is the top of its tab (not in any frame), the tab goes to Home with this same app
+ * open at this same place (`appAddressInDock`: the app's name from this page's own host, and its path, query and
+ * what follows `#`, less the dock's mark), in place of this page. `true`: the page is leaving and does nothing more.
+ * The page then draws no "Sign in", makes no frame of the supervisor's, and uses no account or key at its own
+ * address. What is carried is a place and nothing else: Home decides what opens (only an installed app, only a local
+ * path) and nothing in an address acts.
+ *
+ * `false`, and the page goes on: in a frame (Home's; under any other parent nothing is taken anywhere either, see
+ * `ownsTab`), on a host with no network above it (`networkHost`: there is no Home for it), and Home's own page.
+ */
+export const onlyInHome = (w: Pick<Window, "location" | "top"> & { self?: unknown } = window): boolean => {
+    try {
+        if (w.top !== (w as unknown)) return false;
+        const host = w.location.host;
+        if (!networkHost(host) || host.slice(0, host.indexOf(".")) === DOCK_APP) return false;
+        const query = new URLSearchParams(w.location.search);
+        query.delete(DOCK_RETURN);
+        const rest = query.toString();
+        w.location.replace(appAddressInDock(`${w.location.pathname}${rest ? `?${rest}` : ""}`, w.location.hash, w.location));
+        return true;
+    } catch {
+        return false;
+    }
+};
+
 type RouteHandler = (path: string) => void;
 
 /**

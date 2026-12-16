@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-const { DOCK_APP, DOCK_RETURN, appAddressInDock, HELD_TURNS, dock, dockOrigin, everyWhileVisible, framedByDock, makeVisibility, networkHost, ownsTab, returnToDock, withDockReturn } = await import("../src/dock.ts");
+const { DOCK_APP, DOCK_RETURN, appAddressInDock, HELD_TURNS, dock, dockOrigin, everyWhileVisible, framedByDock, makeVisibility, networkHost, onlyInHome, ownsTab, returnToDock, withDockReturn } = await import("../src/dock.ts");
 
 const DOCK = `https://${DOCK_APP}.net.example:8443`;
 const page = (ancestors, framed = true) => {
@@ -74,6 +74,35 @@ test("without the mark nothing happens, and nothing in a frame", () => {
     const framed = at(`?${DOCK_RETURN}=1`, false);
     assert.equal(returnToDock(framed.w), false);
     assert.deepEqual(framed.went, []);
+});
+
+test("AN APP'S PAGE AT THE TOP OF ITS TAB hands the tab to Home with the same app at the same place, and says it is leaving", () => {
+    const deep = at("?to=bob", true, "/send", "#memo");
+    assert.equal(onlyInHome(deep.w), true);
+    assert.deepEqual(deep.went, [`${DOCK}/@tokens/send?to=bob#memo`]);
+    const root = at("", true, "/");
+    assert.equal(onlyInHome(root.w), true);
+    assert.deepEqual(root.went, [`${DOCK}/@tokens/`]);
+    // (The dock's own mark is not carried on: it has done its work.)
+    const marked = at(`?${DOCK_RETURN}=1&to=bob`, true, "/send");
+    assert.equal(onlyInHome(marked.w), true);
+    assert.deepEqual(marked.went, [`${DOCK}/@tokens/send?to=bob`]);
+});
+
+test("in a frame the page stays and goes on; so does Home's own page, and a page whose host has no network above it", () => {
+    const framed = at("?to=bob", false);
+    assert.equal(onlyInHome(framed.w), false);
+    assert.deepEqual(framed.went, []);
+    const home = at("", true, "/@tokens/send");
+    home.w.location.host = `${DOCK_APP}.net.example:8443`;
+    assert.equal(onlyInHome(home.w), false);
+    assert.deepEqual(home.went, []);
+    for (const host of ["localhost:5173", "127.0.0.1:8443"]) {
+        const alone = at("", true, "/");
+        alone.w.location.host = host;
+        assert.equal(onlyInHome(alone.w), false);
+        assert.deepEqual(alone.went, []);
+    }
 });
 
 test("only a page of its own may take the tab somewhere without a press: a framed page never, in the dock or under any other parent", () => {
