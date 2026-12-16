@@ -1,5 +1,5 @@
 import { entryFloor } from "./host/read-at-least";
-import { type WireAction, type WireAnswer, answerOf, whyNotSent, whyNotWrapped } from "./host/roles-wire";
+import { type WireAction, type WireAnswer, answerOf, whyNotSent, whyNotWrapped, workingOf } from "./host/roles-wire";
 import { answeredNo, failedBy, legacySaid, vaultNamed, vaultRefusal } from "./host/acting";
 import { ROLES_HOOK, headline as rolesHeadline, sitePath as rolesSitePath } from "./plugin/roles-host";
 import {
@@ -627,9 +627,7 @@ export class Supervisor implements AppInterface {
             this.entryQueue = looked.catch(() => undefined);
             if (!(await looked)) return undefined;
             const said = await this.ownCall(callerOrigin, getCallArgs(service, "plugin", ROLES_HOOK, "working-on", [account, { sender: action.sender, service: action.service, method: action.method, rawData: fromHex(action.data) }]));
-            const state: unknown = said?.state;
-            if (state !== "none" && state !== "deciding" && state !== "sent" && state !== "declined") return undefined;
-            return { service, state, headline: rolesHeadline(said?.headline), link: rolesSitePath(said?.link) ?? null };
+            return workingOf(service, said, rolesHeadline, rolesSitePath);
         } catch {
             return undefined;
         }

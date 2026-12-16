@@ -43,7 +43,7 @@
 // behind `transact`, and a client plugin's transaction is handed to it
 // (`legacy.submit`). The host never sees a key. (The design's vault, its
 // own origin running vault.wasm, replaces this; it is not built.)
-import { type WireAction, actionsOf, isAccount, saidOf } from "./roles-wire";
+import { type WireAction, actionsOf, isAccount, saidOf, whyNotCounted, whyNotTheDocks } from "./roles-wire";
 import {
     CLIENT_PLUGIN_MESSAGE,
     type ClientPluginRequest,
@@ -690,14 +690,16 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             // is signed in as.
             const fail = (message: string) => post({ kind: "roles", id: request.id, ok: false, message: message.slice(0, 300) });
             const user = page.host ? page.user : undefined;
-            if (app !== DOCK_APP || page.channel.app !== DOCK_APP || page.channel.shell !== undefined || page.channel.terminal === true) return fail("only the dock unwinds a send");
-            if (!user || request.as !== user) return fail("this page is not signed in as that account");
+            // (WHO MAY ASK, for all four: ./roles-wire.ts `whyNotTheDocks`.)
+            const notTheDocks = whyNotTheDocks(DOCK_APP, { app, channel: page.channel, user }, request.as);
+            if (notTheDocks || !user) return fail(notTheDocks ?? "this page is not signed in as that account");
             const actions = actionsOf(request.actions);
             if (!isAccount(request.account) || !actions) return fail("not a send the host can read");
             const account = request.account;
             // (`roles-render`: one action, described by the plugin of the service that owns it, for a layer's ask page.)
             // (`roles-working`: one action, asked of the auth plugin of `account`, after a send: does it keep it waiting.)
-            if ((request.action === "roles-render" || request.action === "roles-working") && actions.length !== 1) return fail("one action is described at a time");
+            const miscounted = whyNotCounted(request.action, actions.length);
+            if (miscounted) return fail(miscounted);
             const doing =
                 request.action === "roles-wrap"
                     ? legacy.rolesWrap?.(page.origin, account, isAccount(request.parent) ? request.parent : undefined, actions, saidOf(request.said))
