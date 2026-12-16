@@ -252,6 +252,53 @@ fn an_app_lists_itself_only_with_the_folder_it_deployed(
     Ok(())
 }
 
+/// THE FAULT THIS HOLDS OFF: an app that another package's scripts list
+/// (Wallet, Files, Resources, Symbols: listed by the store's package) was
+/// listed by its whole site, so it was out of the store as soon as its own
+/// package was installed again with other pages: nothing listed the new
+/// site. Such an app is listed by a folder of its own INSIDE its site
+/// (`/site/listing`), and the row is true while that folder is what it
+/// was, whatever else of the site changed.
+#[psibase::test_case(packages("AppStore"))]
+fn an_app_listed_by_a_folder_inside_its_site_stays_listed_when_the_rest_of_the_site_changes(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let wallet = apps(&chain, &["wallet"])[0];
+    // (As a package's install leaves it: the files named as the site.)
+    let site = |page: &'static [u8], icon: &'static [u8]| -> Vec<(&'static str, &'static [u8])> {
+        vec![
+            ("index.html", page),
+            ("listing/profile.json", PROFILE.as_bytes()),
+            ("listing/appstore/img/icon.svg", icon),
+        ]
+    };
+    upload(&chain, wallet, "/site", &site(b"<p>one</p>", ICON));
+    assert_eq!(list(&chain, wallet, "/site/listing", "Wallet", "money"), "");
+    chain.finish_block();
+    assert_eq!(names(&chain, ""), ["wallet"]);
+    let listed_as = row(&chain, wallet).unwrap();
+
+    // The package installed again, with another page and the same listing.
+    upload(&chain, wallet, "/site", &site(b"<p>two</p>", ICON));
+    chain.finish_block();
+    assert_eq!(names(&chain, ""), ["wallet"]);
+    assert_eq!(
+        chain.get_auth(STORE, "/listing/wallet/icon", "")?.status,
+        200
+    );
+    assert_eq!(row(&chain, wallet).unwrap(), listed_as);
+
+    // What stays: a listing that itself changed is not the one that was
+    // listed, and is not shown until it is listed again.
+    upload(&chain, wallet, "/site", &site(b"<p>two</p>", BAD_ICON));
+    chain.finish_block();
+    assert_eq!(names(&chain, ""), Vec::<String>::new());
+    assert_eq!(list(&chain, wallet, "/site/listing", "Wallet", "money"), "");
+    chain.finish_block();
+    assert_eq!(names(&chain, ""), ["wallet"]);
+    Ok(())
+}
+
 #[psibase::test_case(packages("AppStore"))]
 fn a_listing_whose_site_is_gone_or_replaced_is_not_shown_and_anyone_may_remove_it(
     chain: psibase::Chain,

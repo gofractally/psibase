@@ -51,21 +51,25 @@ postinstall = [
     # store's own tests would find it booted before them, with no pages). Each of the four carries its listing
     # in its own site (<package>/listing), and the call is made HERE, sent as the app's own account (a script
     # names its senders; the words are those of that package's listing/profile.json).
+    # THE FOUR ARE LISTED BY A FOLDER OF THEIR OWN, `/site/listing`, NOT BY THE WHOLE SITE: a listing counts while
+    # the folder it named is what it was, and one of those packages installed again by itself (other pages, the
+    # same listing) runs none of these calls. Listed by `/site`, its app was then out of the store, and off
+    # Home, until this package was installed again. (A CHANGED listing of one of the four still waits for that.)
     # In BOTH scripts: `psibase install` names the site before the postinstall and lists there; a boot stores
     # every site after every postinstall, where these answer false, and lists in the postboot.
     # (`profiles` is not here: its pages are kept in `sites`, and the store lists an app with a site in Files.)
     { sender = "appstore", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "App Store", line = "The apps of this network: find one, read about it, add it.", category = "tools" } },
-    { sender = "tokens", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Wallet", line = "Your tokens: send, receive, and what is waiting for you.", category = "money" } },
-    { sender = "ipfs", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Files", line = "Keep files and folders on the network, and share them by a link.", category = "productivity" } },
-    { sender = "vserver", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Resources", line = "Your fuel, and what the network charges for it.", category = "network" } },
-    { sender = "symbol", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Symbols", line = "Buy a short name for a token you made.", category = "money" } },
+    { sender = "tokens", service = "appstore", method = "listIfReady", data = { folder = "/site/listing", name = "Wallet", line = "Your tokens: send, receive, and what is waiting for you.", category = "money" } },
+    { sender = "ipfs", service = "appstore", method = "listIfReady", data = { folder = "/site/listing", name = "Files", line = "Keep files and folders on the network, and share them by a link.", category = "productivity" } },
+    { sender = "vserver", service = "appstore", method = "listIfReady", data = { folder = "/site/listing", name = "Resources", line = "Your fuel, and what the network charges for it.", category = "network" } },
+    { sender = "symbol", service = "appstore", method = "listIfReady", data = { folder = "/site/listing", name = "Symbols", line = "Buy a short name for a token you made.", category = "money" } },
 ]
 postboot = [
     { sender = "appstore", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "App Store", line = "The apps of this network: find one, read about it, add it.", category = "tools" } },
-    { sender = "tokens", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Wallet", line = "Your tokens: send, receive, and what is waiting for you.", category = "money" } },
-    { sender = "ipfs", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Files", line = "Keep files and folders on the network, and share them by a link.", category = "productivity" } },
-    { sender = "vserver", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Resources", line = "Your fuel, and what the network charges for it.", category = "network" } },
-    { sender = "symbol", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Symbols", line = "Buy a short name for a token you made.", category = "money" } },
+    { sender = "tokens", service = "appstore", method = "listIfReady", data = { folder = "/site/listing", name = "Wallet", line = "Your tokens: send, receive, and what is waiting for you.", category = "money" } },
+    { sender = "ipfs", service = "appstore", method = "listIfReady", data = { folder = "/site/listing", name = "Files", line = "Keep files and folders on the network, and share them by a link.", category = "productivity" } },
+    { sender = "vserver", service = "appstore", method = "listIfReady", data = { folder = "/site/listing", name = "Resources", line = "Your fuel, and what the network charges for it.", category = "network" } },
+    { sender = "symbol", service = "appstore", method = "listIfReady", data = { folder = "/site/listing", name = "Symbols", line = "Buy a short name for a token you made.", category = "money" } },
 ]
 
 [dependencies]
