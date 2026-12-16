@@ -350,6 +350,7 @@ version = "0.29.0"
 dependencies = [
  "auth-recover",
  "auth-recover-plugin",
+ "psibase-system-workspace-hack",
  "r-auth-recover",
 ]
 
@@ -2355,16 +2356,43 @@ checksum = "824a4a32ab0318fedcd1c101a8d644d157741c9de1cf716a94368e6447a67946"
 name = "psibase-system-workspace-hack"
 version = "0.1.0"
 dependencies = [
+ "async-graphql",
+ "base16ct",
+ "bitflags 2.11.0",
+ "chrono",
+ "crypto-common 0.1.6",
+ "der",
+ "digest 0.10.7",
+ "ecdsa",
+ "elliptic-curve",
+ "ff",
+ "flate2",
+ "futures-channel",
+ "futures-sink",
+ "futures-util",
+ "getrandom 0.2.16",
  "getrandom 0.3.4",
+ "group",
  "indexmap",
  "libc",
  "memchr",
- "proc-macro2",
- "quote",
+ "num-traits",
+ "once_cell",
+ "percent-encoding",
+ "psio",
+ "rand_core 0.6.4",
+ "sec1",
  "serde",
  "serde_core",
  "serde_json",
+ "sha2",
+ "signature 2.2.0",
+ "simd-adler32",
+ "smallvec",
+ "syn 1.0.109",
  "syn 2.0.108",
+ "typenum",
+ "zeroize",
 ]
 
 [[package]]
@@ -3833,6 +3861,7 @@ dependencies = [
  "fn-dsa-kgen",
  "fn-dsa-sign",
  "fn-dsa-vrfy",
+ "psibase-system-workspace-hack",
 ]
 
 [[package]]
@@ -3864,6 +3893,7 @@ version = "0.29.0"
 dependencies = [
  "flate2",
  "ml-dsa",
+ "psibase-system-workspace-hack",
  "serde_json",
 ]
 
@@ -3897,6 +3927,7 @@ version = "0.29.0"
 dependencies = [
  "flate2",
  "p384",
+ "psibase-system-workspace-hack",
  "serde_json",
  "sha2",
 ]

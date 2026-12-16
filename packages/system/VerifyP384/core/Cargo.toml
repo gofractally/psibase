@@ -17,6 +17,7 @@ publish.workspace = true
 p384 = { version = "=0.13.1", default-features = false, features = ["ecdsa", "sha384"] }
 # SHA-384 of the message (the version p384 itself uses)
 sha2 = { version = "0.10", default-features = false }
+psibase-system-workspace-hack.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

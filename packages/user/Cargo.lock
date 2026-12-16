@@ -3957,36 +3957,98 @@ checksum = "824a4a32ab0318fedcd1c101a8d644d157741c9de1cf716a94368e6447a67946"
 name = "psibase-system-workspace-hack"
 version = "0.1.0"
 dependencies = [
+ "async-graphql",
+ "base16ct",
+ "bitflags 2.11.0",
+ "chrono",
+ "crypto-common",
+ "der",
+ "digest 0.10.7",
+ "ecdsa",
+ "elliptic-curve",
+ "ff",
+ "flate2",
+ "futures-channel",
+ "futures-sink",
+ "futures-util",
+ "getrandom 0.2.16",
  "getrandom 0.3.3",
+ "group",
  "indexmap",
  "libc",
  "memchr",
- "proc-macro2",
- "quote",
+ "num-traits",
+ "once_cell",
+ "percent-encoding",
+ "psio",
+ "rand_core 0.6.4",
+ "sec1",
  "serde",
  "serde_core",
  "serde_json",
+ "sha2",
+ "signature",
+ "simd-adler32",
+ "smallvec",
+ "syn 1.0.109",
  "syn 2.0.106",
+ "typenum",
+ "zeroize",
 ]
 
 [[package]]
 name = "psibase-user-workspace-hack"
 version = "0.1.0"
 dependencies = [
+ "aead",
+ "aes-gcm",
+ "async-graphql",
+ "base16ct",
+ "bitflags 2.11.0",
+ "chrono",
+ "cipher",
+ "crypto-common",
+ "der",
+ "digest 0.10.7",
+ "ecdsa",
+ "either",
+ "elliptic-curve",
+ "ff",
+ "futures-channel",
+ "futures-sink",
+ "futures-util",
  "generic-array",
+ "getrandom 0.2.16",
  "getrandom 0.3.3",
+ "group",
+ "hashbrown 0.14.5",
  "indexmap",
+ "k256",
+ "libc",
  "libsecp256k1-core",
  "memchr",
  "num-traits",
  "once_cell",
- "proc-macro2",
- "quote",
+ "p256",
+ "percent-encoding",
+ "pkcs8",
+ "portable-atomic",
+ "psibase_client_plugin",
+ "psio",
+ "rand_core 0.6.4",
+ "sec1",
  "serde",
  "serde_core",
  "serde_json",
+ "sha2",
+ "signature",
+ "smallvec",
+ "spki",
  "subtle",
+ "syn 1.0.109",
  "syn 2.0.106",
+ "typenum",
+ "wasmparser",
  "zeroize",
 ]
 
@@ -7167,6 +7229,20 @@ name = "zeroize"
 version = "1.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b97154e67e32c85465826e8bcc1c59429aaaf107c1e4a9e53c8d8ccd5eff88d0"
+dependencies = [
+ "zeroize_derive",
+]
+
+[[package]]
+name = "zeroize_derive"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.106",
+]
 
 [[package]]
 name = "zerotrie"

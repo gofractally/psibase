@@ -16,6 +16,7 @@ publish.workspace = true
 # floating point is used to verify). It implements the scheme as its author
 # expects the FN-DSA draft to be; see src/lib.rs, "NOT YET A STANDARD".
 fn-dsa-vrfy = { version = "=0.4.0", default-features = false }
+psibase-system-workspace-hack.workspace = true
 
 [dev-dependencies]
 # The tests make keys and signatures (the service only verifies).

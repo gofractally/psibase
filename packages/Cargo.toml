@@ -70,7 +70,9 @@ psibase = { path = "../rust/psibase", version = "0.29.0" }
 psibase_plugin = { path = "../rust/psibase_plugin", version = "0.29.0" }
 graphql_client = "0.16"
 serde = { version = "1.0.208", features = ["derive"] }
-serde_json = "1.0.125"
+# (`preserve_order`: a JSON object keeps its members in the order they were written. Asked for here, by name; it used
+# to be on only because the workspace-hack crate carried it.)
+serde_json = { version = "1.0.125", features = ["preserve_order"] }
 thiserror = "2.0"
 psibase-plugin-workspace-hack = { version = "0.1.0", path = "plugin-workspace-hack" }
 # Standard version for cargo-component 0.15.0
