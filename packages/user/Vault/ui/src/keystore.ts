@@ -443,11 +443,24 @@ const appKey = async (account: string, app: string, direct: boolean, epochs: Epo
         return key;
     }
     const grant = await grantOf(bytesToHex(chain), account, epochs);
-    // (This frame holds ONE app's grant: another app's data is not this place's to seal or open.)
-    if (!grant || grant.app !== app) throw new VaultError("no-key", "no key of this account is kept under this app's pages in this browser", { partition: true });
-    grant.signingKey.secret.fill(0);
-    grant.serviceSecret.fill(0);
-    grant.portable?.fill(0);
+    grant?.signingKey.secret.fill(0);
+    grant?.serviceSecret.fill(0);
+    grant?.portable?.fill(0);
+    if (!grant || grant.app !== app) {
+        grant?.settingsKey.fill(0);
+        // UNDER THE DOCK'S PAGES every app is used (an app's page is a frame of the dock's, and asks through it), and
+        // the dock's grant carries P for exactly that (`vaultForRoots`: an app's keys are made from it there). The
+        // app's settings key is made from the same P, as the vault's own storage makes it: the same key, to the byte.
+        // Under any other app's pages the frame holds that ONE app's grant, with no P in it: another app's data is
+        // not that place's to seal or open.
+        const p = await vaultSecretKept(bytesToHex(chain), account, epochs, chainKeyOf).catch(() => undefined);
+        if (!p) throw new VaultError("no-key", "no key of this account is kept under this app's pages in this browser", { partition: true });
+        const held = Portable.from(p);
+        p.fill(0);
+        const key = await settingsKeyOf(account, app, held).finally(() => held.fill(0));
+        if (!key) throw noPortable(account);
+        return key;
+    }
     // (A grant made while P was not in the vault carries no settings key: 32 zero bytes. enter/make-grant.ts.)
     if (grant.settingsKey.every((b) => b === 0)) throw noPortable(account);
     return grant.settingsKey;

@@ -197,6 +197,42 @@ describe("under the dock's pages, where the browser keeps the vault's own storag
         for (const ask of asks("bob")) there.push(await asked(ask));
         expect(there).toEqual(own);
     });
+    it("AN APP'S SEALED DATA (its settings, kept in the person's files) is sealed and opened there with the key the vault's own storage uses: each opens what the other sealed", async () => {
+        const k = passkey(0x2a, "bob");
+        const data = "c0ffee".repeat(8);
+        const own = browser();
+        own.use();
+        await open(k, "bob");
+        const sealedOwn = (await answer("host", "host", { op: "ks/seal", account: "bob", app: "chat", name: "seed", data } as never)) as { sealed: string };
+        at(T0 + 60);
+        const { key } = await placed(k, "home", true);
+        chainSays = { active: key };
+        expect(await asked({ op: "ks/open", account: "bob", app: "chat", name: "seed", sealed: sealedOwn.sealed })).toEqual({ data });
+        const sealedThere = (await asked({ op: "ks/seal", account: "bob", app: "chat", name: "seed", data })) as { sealed: string };
+        // (Another app's key, and another name, do not open it.)
+        await expect(asked({ op: "ks/open", account: "bob", app: "notes", name: "seed", sealed: sealedThere.sealed })).rejects.toMatchObject({ code: "invalid-input" });
+        await expect(asked({ op: "ks/open", account: "bob", app: "chat", name: "other", sealed: sealedThere.sealed })).rejects.toMatchObject({ code: "invalid-input" });
+        own.use();
+        await load(true);
+        await open(k, "bob");
+        expect(await answer("host", "host", { op: "ks/open", account: "bob", app: "chat", name: "seed", sealed: sealedThere.sealed } as never)).toEqual({ data });
+    });
+    it("NOT under another app's pages, and not under the dock's where its grant has no P: another app's data is not sealed or opened there (`no-key`)", async () => {
+        const k = passkey(0x2a, "bob");
+        at(T0 + 60);
+        for (const [app, withP] of [["notes", false], ["home", false]] as const) {
+            const { key } = await placed(k, app, withP);
+            chainSays = { active: key };
+            await expect(asked({ op: "ks/seal", account: "bob", app: "chat", name: "seed", data: "00" }), app).rejects.toMatchObject({ code: "no-key", detail: { partition: true } });
+        }
+    });
+    it("where the chain names another signing key for the account, or cannot be asked, the dock's grant seals nothing for another app", async () => {
+        const k = passkey(0x2a, "bob");
+        at(T0 + 60);
+        await placed(k, "home", true);
+        chainSays = { active: signing() };
+        await expect(asked({ op: "ks/seal", account: "bob", app: "chat", name: "seed", data: "00" })).rejects.toMatchObject({ code: "no-key" });
+    });
     it("under ANOTHER APP'S pages nothing of it is answered (`not-here`)", async () => {
         const k = passkey(0x2a, "bob");
         at(T0 + 60);

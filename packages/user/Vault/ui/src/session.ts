@@ -223,8 +223,8 @@ const same = (a: Uint8Array, b: Uint8Array) => {
  */
 export const settingsKeyOf = async (account: string, app: string, v: Uint8Array): Promise<Uint8Array | undefined> => {
     const scope = { chainId: await chainId(), account };
-    const id = await idOf(account);
-    const p = await store.portableOf(id, v, portableWrapKey(v, scope));
+    // (`v`: the vault's V, or P itself where the dock's grant carries it: `Portable`, below.)
+    const p = await portableGiven(account, v, scope.chainId);
     if (!p) return undefined;
     const ps = serviceSecret(p, scope, app);
     p.fill(0);

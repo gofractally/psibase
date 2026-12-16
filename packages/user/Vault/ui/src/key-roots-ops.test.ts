@@ -363,7 +363,7 @@ describe("WHERE THE BROWSER KEEPS THE VAULT'S STORAGE APART UNDER EACH SITE (a f
     };
     const asked = (request: Record<string, unknown>) => answer("host", "host", request as never, { bob: 0 });
 
-    it("AS IT IS TODAY for an app's sealed data: the frame serves the ONE app its grant is for, so under the dock (whose grant is `home`'s) another app's data is not sealed or opened", async () => {
+    it("an app's sealed data under a grant with no P in it: the frame serves the ONE app its grant is for, and another app's data is not sealed or opened (the dock's grant WITH P serves every app: dock-grant.test.ts)", async () => {
         await partition("home");
         const sealed = (await asked({ op: "ks/seal", account: "bob", app: "home", name: "preferences", data: label("dark") })) as { sealed: string };
         expect(sealed.sealed.length).toBeGreaterThan(0);
