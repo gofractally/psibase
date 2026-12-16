@@ -78,12 +78,10 @@ impl AppsTable {
         previous
     }
 
-    pub(crate) fn revoke_login(&self, user: &str) -> bool {
-        if self.get_logged_in_user().as_deref() != Some(user) {
-            return false;
+    pub(crate) fn revoke_login(&self, user: &str) {
+        if self.get_logged_in_user().as_deref() == Some(user) {
+            logged_in_user_table().delete(&self.app);
         }
-        logged_in_user_table().delete(&self.app);
-        true
     }
 
     pub(crate) fn connect(&self, user: &str) {

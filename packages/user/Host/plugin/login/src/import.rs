@@ -34,9 +34,7 @@ pub fn adopt_account(account: String, private_key: String, app: &str) -> Result<
     HostAccounts::connect(&account, HOST_APP);
 
     // The login needs the key imported above. It changes nothing if it fails.
-    session::login(&account, app)?;
-    HostAccounts::add_connected_app(&account, app);
-    Ok(())
+    session::login(&account, app)
 }
 
 /// Adopts an account whose active key the key vault holds already. Nothing is
@@ -50,7 +48,6 @@ pub fn adopt_vault_account(account: String, app: &str) -> Result<(), Error> {
     }
     session::login(&account, app)?;
     HostAccounts::connect(&account, HOST_APP);
-    HostAccounts::add_connected_app(&account, app);
     Ok(())
 }
 
@@ -65,9 +62,7 @@ pub fn login_for(app: &str, account: &str) -> Result<(), Error> {
     if !known_accounts().iter().any(|known| known == account) {
         return Err(UnknownAccount(account.to_string()).into());
     }
-    session::login(account, app)?;
-    HostAccounts::add_connected_app(account, app);
-    Ok(())
+    session::login(account, app)
 }
 
 /// Removes an account, and the key stored for it, from this device.
@@ -78,7 +73,6 @@ pub fn forget_account(account: &str) {
     // Out of every app first: a logout needs nothing that is removed below.
     for app in HostAccounts::get_connected_apps(account) {
         session::disconnect(account, &app);
-        HostAccounts::remove_connected_app(account, &app);
     }
     session::disconnect(account, HOST_APP);
 

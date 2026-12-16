@@ -5,7 +5,11 @@ use bindings::*;
 mod helpers;
 use helpers::*;
 
+mod query_token;
+
 use exports::host::auth::api::Guest as Api;
+
+use chrono::Utc;
 
 use crate::bindings::{
     host::{
@@ -48,25 +52,32 @@ fn post_to_app(app: &str, endpoint: &str, body: String) -> HttpRequest {
     }
 }
 
-const COOKIE_MAX_AGE: u64 = 30 * 24 * 60 * 60;
 const SET_HOST_COOKIE_PATH: &str = "/common/set-host-cookie";
 
-fn session_cookie_body(value: &str, max_age: u64) -> String {
+fn session_cookie_body(value: &str, max_age: i32) -> String {
     format!(
         r#"{{"name": "SESSION", "value": "{}", "maxAge": {}, "httpOnly": true}}"#,
         value, max_age
     )
 }
 
-fn set_active_query_token(query_token: &str, app: &str, user: &str) {
+fn remaining_lifetime_now(token: &str) -> i64 {
+    query_token::remaining_lifetime(token, Utc::now().timestamp())
+        .unwrap_or_else(|e| panic!("Malformed query token: {}", e))
+}
+
+fn set_active_query_token(token: &str, app: &str, user: &str) {
     let req = post_to_app(
         app,
         SET_HOST_COOKIE_PATH,
-        session_cookie_body(query_token, COOKIE_MAX_AGE),
+        session_cookie_body(
+            token,
+            query_token::cookie_max_age(remaining_lifetime_now(token)),
+        ),
     );
     Supervisor::send_request(&req, true).unwrap();
 
-    Bucket::new(DB, &bucket_id(user)).set(&app, &psio::to_pssz(&query_token.to_string()));
+    Bucket::new(DB, &bucket_id(user)).set(&app, &psio::to_pssz(&token.to_string()));
 }
 
 /// Asks the node to retire `token` (gofractally/psibase#2328): from then on
@@ -131,9 +142,16 @@ impl Api for HostAuth {
             "get-active-query-token@host:auth/api",
         );
 
-        Bucket::new(DB, &bucket_id(&user))
+        let bucket = Bucket::new(DB, &bucket_id(&user));
+        let token = bucket
             .get(&app)
-            .map(|t| psio::from_pssz::<String>(&t).unwrap())
+            .map(|t| psio::from_pssz::<String>(&t).unwrap())?;
+
+        if !query_token::remaining_lifetime(&token, Utc::now().timestamp()).is_ok_and(|r| r > 0) {
+            bucket.delete(&&app);
+            return None;
+        }
+        Some(token)
     }
 }
 
