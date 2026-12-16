@@ -49,7 +49,7 @@ import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, ope
 
 import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
 import { type Carried, accountControl, knownWho, welcomeShown, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore, STORE_ASKS, strayWords } from "./arrive";
-import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords } from "./roles-core";
+import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
 import { type Action, type Role, REGISTRY_APP, connectRoles, connectRolesSend, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { mayAskApps, throughHome } from "./asks";
@@ -2656,7 +2656,8 @@ const enterRole = (account: string, justMade = false): Promise<boolean> => {
             if (who !== as || inUse(as, rolePath) !== of) return false;
             const fresh = now.find((r) => r.account === account);
             if (!fresh) return readRoles(), false;
-            const next = entered(as, rolePath, { account, name: roles.nameOf(account), level: fresh.level, ...(fresh.owned && fresh.via ? { ownedBy: fresh.via } : {}) });
+            // (An owned account is marked owned from the row's own word, `via` or none: roles-core.ts `enteredFrom`.)
+            const next = entered(as, rolePath, enteredFrom(fresh, of, roles.nameOf(account)));
             if (next.length === rolePath.length) return false;
             rolePath = [...next];
             roleSaid = "";
@@ -2695,21 +2696,26 @@ const rolesSection = (): Node[] => {
     if (drawn.draw === "waiting") return [head, el("p", { class: "said", id: "roles-waiting" }, "\u00a0"), rule];
     if (drawn.draw === "none") return [head, el("p", { class: "said", id: "roles-none" }, drawn.words), rule];
     if (drawn.draw === "failed") return [head, el("p", { class: "said", id: "roles-failed", role: "status" }, drawn.words), el("button", { class: "item", type: "button", id: "roles-again", "data-do": drawn.again.press }, drawn.again.label), rule];
+    const listed = rowsListed(drawn.rows, roles.nameOf);
     return [
         head,
-        ...drawn.rows.map((r) => {
+        // (The registry's rows first, as it gave them; the owned accounts after, by name. roles-core.ts `rowsListed`)
+        ...listed.rows.map((r) => {
             const name = roles.nameOf(r.account);
             const words = roleRowWords({ ...r, name }, r.via ? roles.nameOf(r.via) : "", r.waiting, r.ready);
             return el(
                 "button",
-                { class: "item role-row", type: "button", "data-role-enter": r.account, "aria-label": `Act as ${words.name}: ${words.level}${words.waits ? `, ${words.waits}` : ""}` },
+                { class: "item role-row", type: "button", "data-role-enter": r.account, "aria-label": roleRowLabel(words) },
                 mark(r.account, name, "mark role"),
                 el("div", {}, el("span", { class: "name" }, words.name), el("small", {}, words.small)),
                 ...(words.waits ? [el("span", { class: "waits" }, words.waits)] : []),
-                el("span", { class: `lvl ${r.level}` }, words.level),
+                // (An owned account has no level's chip: whose it is is the line under its name.)
+                ...(words.level ? [el("span", { class: `lvl ${r.level}` }, words.level)] : []),
                 ...(r.deeper || r.owned ? [el("span", { class: "chev", "aria-hidden": "true" }, "›")] : []),
             );
         }),
+        // (THE REGISTRY'S ANSWER WAS CUT OFF: said, in a plain line under the rows.)
+        ...(listed.more ? [el("p", { class: "said", id: "roles-more" }, MORE_WORDS)] : []),
         el("div", { class: "rule" }),
     ];
 };
@@ -3139,6 +3145,9 @@ document.addEventListener("click", (event) => {
             return drawPanels();
         case "ask-close":
             return endAsking(true);
+        case "role-approve":
+            // THE PERSON'S OWN PRESS on the dock's approval sheet, as the browser says it: the one thing that lets a key be asked for.
+            return void (event.isTrusted === true && asking?.approval?.answer(true));
         case "role-left-ok":
             return leftRoleSeen();
         case "role-note-close":
@@ -3555,6 +3564,9 @@ type Asking = Asked & {
     roleSend?: { reply(answer: { result: "proposed" | "sent" } | { refused: string }): void };
     /** In a role: the vault is signing. */
     busy?: boolean;
+    /** In a role: THE DOCK'S OWN APPROVAL SHEET is up (no layer showed a page of its own), with the way its press is heard; and that the person approved. */
+    approval?: { sheet: ApprovalSheet; answer(yes: boolean): void };
+    approved?: boolean;
     /** In a role: what the page of the layer in turn said for its plugin (it is asked again with it); whether that page is up; how many times it asked. */
     said?: string;
     pageUp?: boolean;
@@ -3618,12 +3630,16 @@ const drawRoleAsk = () => {
         $("ask-mark").replaceChildren(mark(layer.service, appOf(layer.service)?.name ?? layer.service));
         $("ask-app").textContent = namedApp(layer.service, appOf(layer.service)?.name ?? "");
         $("ask-why").textContent = `asks for ${layer.account === who ? "you" : roles.nameOf(layer.account)} · ${pathWords(who, unwound)}`;
+    } else if (mine.approval) {
+        // (THE DOCK'S OWN SHEET: whose send it is, said first.)
+        $("ask-app").textContent = mine.approval.sheet.title;
+        $("ask-why").textContent = `${pathWords(who, unwound)} · asked by ${namedApp(mine.askerApp, appOf(mine.askerApp)?.name ?? "")}`;
     } else if (mine.roleSend) {
         // (No layer's page is up: a layer is being asked, or the vault signs. The dock's own plain words.)
         $("ask-app").textContent = `Sending as ${roles.nameOf(mine.relay?.order[0] ?? inUse(who, rolePath))}`;
         $("ask-why").textContent = `${pathWords(who, unwound)} · asked by ${namedApp(mine.askerApp, appOf(mine.askerApp)?.name ?? "")}`;
     }
-    const root = had ?? el("div", { id: "ask-role" }, el("div", { id: "ask-layer-box" }), el("div", { id: "ask-role-foot" }));
+    const root = had ?? el("div", { id: "ask-role" }, el("div", { id: "ask-layer-box" }), el("div", { id: "ask-approve" }), el("div", { id: "ask-role-foot" }));
     if (!had) $("ask").append(root);
     root.dataset.outcome = refused ? "refused" : "";
     $("ask").dataset.layer = layer?.account ?? "";
@@ -3634,12 +3650,28 @@ const drawRoleAsk = () => {
         box.dataset.key = key;
         box.replaceChildren(...(layer ? [el("iframe", { id: "ask-layer", title: `${layer.service} asks for ${roles.nameOf(layer.account)}`, "data-account": layer.account, "data-service": layer.service })] : []));
     }
+    // THE DOCK'S OWN APPROVAL (roles-core.ts `mustApprove`): every action the app asked for, in order, each with its
+    // argument behind a closed "Details". Drawn once for each time it is up (a redraw does not close what was opened).
+    const approval = !refused && !layer ? mine.approval : undefined;
+    const list = root.children[1] as HTMLElement;
+    list.hidden = !approval;
+    if (!approval) list.replaceChildren();
+    else if (!list.childElementCount)
+        list.replaceChildren(
+            el(
+                "ol",
+                { id: "ask-approve-list", "aria-label": "What is sent" },
+                ...approval.sheet.actions.map((action) => el("li", {}, el("span", { class: "what" }, action.line), el("details", {}, el("summary", {}, "Details"), el("code", {}, action.details)))),
+            ),
+        );
     const back = !!mine.shown?.length && !mine.busy;
-    (root.children[1] as HTMLElement).replaceChildren(
+    (root.children[2] as HTMLElement).replaceChildren(
         el(
             "div",
             { class: "row" },
-            el("button", { class: `press${refused ? "" : " quiet"}`, type: "button", "data-do": "ask-close", id: "ask-role-close" }, refused ? "Close" : "Cancel"),
+            // (ONE PRIMARY ACTION: "Approve", where the dock's sheet is up. Keys are asked for only after it.)
+            ...(approval ? [el("button", { class: "press", type: "button", "data-do": "role-approve", id: "ask-role-approve" }, approval.sheet.approve)] : []),
+            el("button", { class: `press${refused ? "" : " quiet"}`, type: "button", "data-do": "ask-close", id: "ask-role-close" }, refused ? "Close" : approval ? approval.sheet.cancel : "Cancel"),
             ...(refused?.page ? [el("button", { class: "press quiet", type: "button", "data-do": "ask-role-page", id: "ask-role-page" }, `See ${roles.nameOf(inUse(who, rolePath))}'s page`)] : []),
             ...(back ? [el("button", { class: "press quiet", type: "button", "data-do": "role-back", id: "ask-role-back" }, "Back")] : []),
         ),
@@ -3713,8 +3745,23 @@ const runRelay = async (mine: Asking, person: string): Promise<void> => {
             mine.relay = next;
             continue;
         }
-        const held = await roles.vaultHolds(answer.keys, account, person);
-        if (!still()) return;
+        // BEFORE ANY KEY IS USED: where no layer on the way showed the person a page of its own, the dock shows its
+        // own sheet, and the vault is asked for nothing until "Approve" (roles-core.ts `mustApprove`,
+        // `keysAfterApproval`). "Cancel" closes the window, and the app's call is refused as any closed window's is.
+        const went = await keysAfterApproval(
+            mustApprove(relay, { shown: mine.shown ?? [], pageUp: !!mine.pageUp, approved: !!mine.approved }),
+            () =>
+                new Promise<boolean>((answer) => {
+                    mine.approval = { sheet: approvalOf(relay, roles.nameOf), answer };
+                    drawAsking();
+                    document.getElementById("ask-role-approve")?.focus({ preventScroll: true });
+                }),
+            () => roles.vaultHolds(answer.keys, account, person),
+        );
+        delete mine.approval;
+        if (!still() || !went.approved) return;
+        mine.approved = true;
+        const held = went.keys;
         const keys = keysToSign(answer, held);
         if (!keys) {
             // THE VAULT HOLDS TOO FEW: nothing is sent. The layer's own page says why; one that asked on no page has the dock's plain line.
@@ -3725,14 +3772,18 @@ const runRelay = async (mine: Asking, person: string): Promise<void> => {
         drawAsking();
         const needed = answer.needed;
         return void roles.sign(person, turn, keys, relay.at > 0 ? relay.order[relay.at - 1] : undefined).then(
-            ({ id }) => {
+            async ({ id }) => {
                 if (asking !== mine) return;
                 roleSigned.push({ account, keys: keys.length, needed });
-                if (mine.roleSend) mine.roleSend.reply({ result: relayAnswer(relay) });
-                else carry?.roleAnswer(mine, { result: relayAnswer(relay) });
+                // SENT, OR PROPOSED: asked of the layers above the one that signed, AFTER the send (an owned account's
+                // actions ran in that transaction; a shared account's wait). Where one cannot be asked: by position.
+                const result = await relayAnswerAsked(relay, roles.workingState).catch(() => relayAnswer(relay));
+                if (asking !== mine) return;
+                if (mine.roleSend) mine.roleSend.reply({ result });
+                else carry?.roleAnswer(mine, { result });
                 // (And said to the asking page as the dock's own word, for a page that listens: which proposal, of which account.)
-                tell(mine.askerApp, { type: "role-sent", answer: relayAnswer(relay), id, account: relay.order[0] });
-                if (relayAnswer(relay) === "proposed") roleNote("proposed", proposedWords(roles.nameOf(relay.order[0])));
+                tell(mine.askerApp, { type: "role-sent", answer: result, id, account: relay.order[0] });
+                if (result === "proposed") roleNote("proposed", proposedWords(roles.nameOf(relay.order[0])));
                 delete mine.roleSend;
                 endAsking(true);
             },

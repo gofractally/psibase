@@ -83,13 +83,37 @@ export const barOf = (person: string, path: RolePath): { crumbs: Crumb[]; deepes
     return { crumbs, deepest, depth: path.length, level, chip, label: `You are acting as ${deepest} (${pathWords(person, path)}). Level: ${chip}. Open to return to ${person}.` };
 };
 
-/** The words of one row of the Roles section. */
+/**
+ * The words of one row of the Roles section. AN OWNED ACCOUNT says whose it is ("Owned by you"; "Owned by <via>" where
+ * it is reached through another account) and NO LEVEL: an owner does everything, and "Approve" beside an account of
+ * one's own means nothing to a person.
+ */
 export const roleRowWords = (role: { name: string; level: Level; public: boolean; owned: boolean; via?: string }, viaName: string, waiting: number, ready = 0): { name: string; small: string; level: string; waits: string } => ({
     name: role.name,
-    small: role.owned && role.via ? `Owned by ${viaName}` : role.via ? `via ${viaName}` : role.public ? "Public" : "as yourself",
-    level: role.level === "none" ? "" : LEVEL_NAME[role.level],
+    small: role.owned ? (role.via ? `Owned by ${viaName}` : "Owned by you") : role.via ? `via ${viaName}` : role.public ? "Public" : "as yourself",
+    level: role.owned || role.level === "none" ? "" : LEVEL_NAME[role.level],
     // (Waiting: what this person can still approve. Ready: approved, and only waiting to be sent.)
     waits: [waiting > 0 ? `${waiting} waiting` : "", ready > 0 ? `${ready} ready to send` : ""].filter(Boolean).join(" · "),
+});
+
+/** What a screen reader is told a row is for: the account, and its level or whose it is. */
+export const roleRowLabel = (words: { name: string; small: string; level: string; waits: string }): string => `Act as ${words.name}: ${words.level || words.small}${words.waits ? `, ${words.waits}` : ""}`;
+
+/**
+ * THE STEP INTO A ROLE, from the registry's row for it as asked NOW. `of`: the account the row was asked for (the
+ * account in use). AN OWNED ACCOUNT IS MARKED OWNED from the row's own `owned`, by the account it is reached
+ * through where the row names one (`via`), else by the account asked for: a person's own owned account has no `via`.
+ */
+export const enteredFrom = (row: { account: string; level: Level; owned: boolean; via?: string }, of: string, name: string): Entered => ({ account: row.account, name, level: row.level, ...(row.owned ? { ownedBy: row.via ?? of } : {}) });
+
+/**
+ * THE ROWS AS THE MENU LISTS THEM, and whether the registry's answer was CUT OFF (`more` on its last row). The rows
+ * the auth services told the registry come first, in the registry's order; the owned accounts after them, by name.
+ */
+export const MORE_WORDS = "More accounts are not shown";
+export const rowsListed = <R extends { account: string; owned: boolean; more?: boolean }>(rows: readonly R[], nameOf: (account: string) => string = (a) => a): { rows: R[]; more: boolean } => ({
+    rows: [...rows.filter((r) => !r.owned), ...rows.filter((r) => r.owned).sort((a, b) => nameOf(a.account).localeCompare(nameOf(b.account)) || a.account.localeCompare(b.account))],
+    more: rows.length > 0 && rows[rows.length - 1].more === true,
 });
 
 /**
@@ -150,6 +174,69 @@ export const keysToSign = (set: { keys: readonly string[]; needed: number }, hel
 export const relaySends = (relay: Relay): Action[] => relay.handed[relay.at];
 /** What the app's call is answered: "sent" where the account in use's own keys signed what it asked for; else it became something that waits, "proposed". */
 export const relayAnswer = (relay: Relay): "sent" | "proposed" => (relay.at === 0 ? "sent" : "proposed");
+
+/** What an account's auth service says of an action it was asked to send (its `working-on`): `none`, it keeps nothing waiting. */
+export type WorkingState = "none" | "deciding" | "sent" | "declined";
+/**
+ * WHAT THE APP'S CALL IS ANSWERED, ASKED AFTER THE SEND. A layer above the one that signed may have RUN what it was
+ * handed in that same transaction (an owned account: its owner's send is its own) or may keep it waiting (a shared
+ * account's proposal). Each such layer's own auth service is asked about the first action it was handed: all say
+ * `none`, nothing waits anywhere, and it was "sent"; any other word, "proposed". WHERE ONE COULD NOT BE ASKED
+ * (undefined, or the asking failed), the answer is by position, as before (`relayAnswer`).
+ */
+export const relayAnswerAsked = async (relay: Relay, workingOn: (account: string, action: Action) => Promise<WorkingState | undefined>): Promise<"sent" | "proposed"> => {
+    if (relay.at === 0) return "sent";
+    const states = await Promise.all(relay.order.slice(0, relay.at).map((account, i) => (relay.handed[i]?.[0] ? workingOn(account, relay.handed[i][0]).catch(() => undefined) : Promise.resolve(undefined))));
+    if (states.some((state) => state === undefined)) return relayAnswer(relay);
+    return states.every((state) => state === "none") ? "sent" : "proposed";
+};
+
+/**
+ * THE DOCK'S OWN APPROVAL, BEFORE ANY KEY IS USED. A send in a role ends where a layer answers keys. If NO LAYER ON
+ * THE WAY SHOWED THE PERSON A PAGE OF ITS OWN (an owned account's service has none; a person's own answers keys at
+ * once; a shared account whose keys this device holds answers at once too), the person has been shown nothing of
+ * what is signed: the dock then shows its own sheet, and no key is asked for until "Approve". Where a layer's own
+ * page was shown, that page was the asking, and there is no second one. Not in a role: never.
+ *   `shown`: the layers whose page was shown and went on; `pageUp`: the layer in turn answered from its page;
+ *   `approved`: the person already approved this send on the dock's sheet.
+ */
+export const mustApprove = (relay: Relay, seen: { shown: readonly number[]; pageUp: boolean; approved: boolean }): boolean => relay.order.length > 1 && !seen.approved && !seen.pageUp && seen.shown.length === 0;
+
+/** How much of an argument the sheet's "Details" shows: its size always, and this many bytes of it. */
+export const MAX_SHOWN_BYTES = 256;
+export interface ApprovalSheet {
+    /** "As <account>": the account in use. */
+    title: string;
+    /** EVERY action the app asked for, in order. */
+    actions: { line: string; details: string }[];
+    approve: string;
+    cancel: string;
+}
+/**
+ * WHAT THE SHEET SAYS: the account, and every action of `handed[0]` (WHAT THE APP ASKED FOR, never what a layer made
+ * of it), in order, each as "<service> · <method>", its argument behind "Details": the size, and the bytes up to a bound.
+ */
+export const approvalOf = (relay: Relay, nameOf: (account: string) => string): ApprovalSheet => ({
+    title: `As ${nameOf(relay.order[0])}`,
+    actions: (relay.handed[0] ?? []).map((action) => {
+        const hex = typeof action.data === "string" && /^(?:[0-9a-f]{2})*$/i.test(action.data) ? action.data : undefined;
+        const bytes = hex === undefined ? 0 : hex.length / 2;
+        return {
+            line: `${action.service} · ${action.method.slice(0, 64)}`,
+            details: hex === undefined ? "Its contents cannot be shown" : bytes === 0 ? "Nothing more is sent with it" : `${bytes} ${bytes === 1 ? "byte" : "bytes"}: ${hex.slice(0, 2 * MAX_SHOWN_BYTES)}${bytes > MAX_SHOWN_BYTES ? "…" : ""}`,
+        };
+    }),
+    approve: "Approve",
+    cancel: "Cancel",
+});
+/**
+ * THE ORDER OF IT: where the sheet is due, the person is asked FIRST, and the keys are asked for only after
+ * "Approve". Anything but a yes: no key is asked for. Where it is not due the person is not asked a second time.
+ */
+export const keysAfterApproval = async <K>(due: boolean, ask: () => Promise<boolean>, keys: () => Promise<K>): Promise<{ approved: true; keys: K } | { approved: false }> => {
+    if (due && (await ask()) !== true) return { approved: false };
+    return { approved: true, keys: await keys() };
+};
 
 /**
  * WHO IS HANDED THE WHOLE of what an account is to send: ONLY THAT ACCOUNT'S OWN AUTH SERVICE, as the accounts

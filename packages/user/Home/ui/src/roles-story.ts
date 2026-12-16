@@ -172,6 +172,8 @@ export const story: RolesHooks = {
         actions.forEach(record);
         return ok({ id });
     },
+    // (The story's services keep what they are handed waiting, except an owned account's: its owner's send is its own.)
+    workingState: (account) => Promise.resolve(RECORD[account] ? (RECORD[account].owned ? "none" : "deciding") : undefined),
     workingOn: (account, _action) => {
         const waits = proposed.find((p) => p.account === account);
         if (!waits) return ok(undefined);
