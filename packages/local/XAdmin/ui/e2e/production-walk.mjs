@@ -1139,11 +1139,80 @@ export const partOne = async (options = {}) => {
                     return new Response(JSON.stringify({ ...said, account: "producers" }), { status: 200, headers: { "Content-Type": "application/json" } });
                 };
             });
+        // (What the step "Preparing the transactions" says while it is the one going on, every time the page draws it:
+        // that step is over in a second or two here, less than this walk's own readings would catch much of.)
+        await W.page.evaluate(() => {
+            const seen = (window.__setupPreparing = []);
+            new MutationObserver(() => {
+                const step = document.querySelector('[data-testid="setup-step-preparing"]');
+                if (step?.dataset.status !== "now") return;
+                const text = step.textContent.replace(/\s+/g, " ").trim();
+                if (seen[seen.length - 1] !== text) seen.push(text);
+            }).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["data-status"] });
+        });
         await W.page.click('[data-testid="setup-buttons"] button:has-text("Boot")');
-        if (!options.stallLastPush && !options.dropWatch) await W.page.waitForTimeout(1500).then(() => narrow("6-booting"));
+        // FROM THE PRESS TO THE END THE SCREEN SHOWS THAT THE NETWORK IS BEING SET UP, AND HOW FAR (gofractally/
+        // psibase#2552): one progress element, in the window without scrolling, whose text or value changes as the
+        // work goes on. It is read several times a second from the press until the end screen (or a failure) is there.
+        // (The fault, met by hand in Safari while the public network was created: "preparing transactions can take
+        // a while and there is no animation or progress indicator while setting up the chain": a still page.)
+        const END = '[data-testid="boot-installed"], :text("Private Key"), :text("Secure your block producer account"), [data-testid="boot-failure"] [data-testid="boot-try-again"]';
+        const readProgress = () =>
+            W.page.evaluate(() => {
+                const el = document.querySelector('[data-testid="setup-progress"]');
+                if (!el || !el.checkVisibility()) return null;
+                const { top, bottom, left, right } = el.getBoundingClientRect();
+                return { text: el.innerText.replace(/\s+/g, " ").trim(), value: document.querySelector('[data-testid="setup-bar"]')?.getAttribute("aria-valuenow") ?? null, current: el.dataset.current ?? "", inWindow: top >= 0 && left >= 0 && bottom <= window.innerHeight && right <= window.innerWidth, scrolled: document.scrollingElement.scrollTop };
+            });
+        const progress = { samples: 0, outside: [], texts: [], values: [], currents: [], shot: { wide: false, narrow: false } };
+        const pressedAt = Date.now();
+        for (const until = pressedAt + (options.createWait ?? 15 * 60 * 1000); ; ) {
+            if (await W.page.locator(END).first().isVisible().catch(() => false)) break;
+            if (Date.now() > until) throw new Error(`the boot did not come to its end or to a failure: the page says: ${(await W.page.locator("body").innerText()).replace(/\s+/g, " ").slice(0, 400)}`);
+            const now = await readProgress().catch(() => null);
+            if (now) {
+                progress.samples += 1;
+                if (!now.inWindow || now.scrolled !== 0) progress.outside.push(now.text.slice(0, 80));
+                // (The seconds since the press are part of the text: taken out, so that a change is a change of the work.)
+                const work = now.text.replace(/\b\d+:\d\d\b/, "");
+                if (progress.texts[progress.texts.length - 1] !== work) progress.texts.push(work);
+                if (progress.values[progress.values.length - 1] !== now.value) progress.values.push(now.value);
+                if (progress.currents[progress.currents.length - 1] !== now.current) progress.currents.push(now.current);
+                // A picture of it part-way, wide; and on a narrow window, where it must be in the window too.
+                if (!progress.shot.wide && now.current === "sending" && Number(now.value) >= 20) {
+                    progress.shot.wide = true;
+                    if (process.env.SHOTS) await W.page.screenshot({ path: `${process.env.SHOTS}/create-progress-wide.png` }).catch(() => undefined);
+                } else if (progress.shot.wide && !progress.shot.narrow && !options.stallLastPush && !options.dropWatch && Number(now.value) >= 35) {
+                    progress.shot.narrow = true;
+                    await narrow("6-booting", async () => {
+                        const narrowNow = await readProgress();
+                        if (narrowNow && (!narrowNow.inWindow || narrowNow.scrolled !== 0)) createSaid.push("at 390x844 the set-up's progress is not in the window without scrolling");
+                        if (process.env.SHOTS) await W.page.screenshot({ path: `${process.env.SHOTS}/create-progress-narrow.png` }).catch(() => undefined);
+                    });
+                }
+            }
+            await W.page.waitForTimeout(200);
+        }
+        if (progress.samples === 0) createSaid.push("between the press and the end no progress element was on the screen");
+        else {
+            if (progress.outside.length) createSaid.push(`the set-up's progress was not in the window without scrolling ${progress.outside.length} of ${progress.samples} times it was read (first: "${progress.outside[0]}")`);
+            if (progress.texts.length < 3 && progress.values.length < 3) createSaid.push(`the set-up's progress did not change at least twice between the press and the end: its text was ${progress.texts.length} different things and its value ${JSON.stringify(progress.values)} in ${progress.samples} readings`);
+        }
+        // WHILE THE TRANSACTIONS ARE PREPARED, BEFORE ANYTHING IS SENT, THE COUNT OF THAT STEP MOVES: it is said by
+        // the page's wasm from inside the one call that builds them, which runs off the page's own thread. (The
+        // faults: a build that holds the page's thread, so that nothing is drawn until it is over; a count that
+        // reaches the page only when the building has ended.)
+        const preparing = await W.page.evaluate(() => window.__setupPreparing ?? []).catch(() => []);
+        if (preparing.length < 3) createSaid.push(`while the transactions were prepared the step's line did not change at least twice: it said ${JSON.stringify(preparing)}`);
+        console.log(`     while the transactions were prepared, that step's line was drawn as ${preparing.length} different things (first "${preparing[0] ?? ""}", last "${preparing[preparing.length - 1] ?? ""}")`);
+        // (How long each part took, as the page marked it: for whoever sets the bar's shares, src/lib/boot-setup.ts.)
+        const marks = await W.page.evaluate(() => Object.fromEntries(performance.getEntriesByType("mark").filter((m) => m.name.startsWith("create:")).map((m) => [m.name.slice(7), Math.round(m.startTime)]))).catch(() => ({}));
+        const took = (from, to) => (marks[from] !== undefined && marks[to] !== undefined ? `${((marks[to] - marks[from]) / 1000).toFixed(1)} s` : "not marked");
+        console.log(`     the set-up's progress: read ${progress.samples} times in ${Math.round((Date.now() - pressedAt) / 1000)} s; its text changed ${Math.max(0, progress.texts.length - 1)} times, its value went ${progress.values.join(" > ")}; the steps shown as going on: ${progress.currents.filter(Boolean).join(" > ")}`);
+        console.log(`     as the page marked it: reading the packages ${took("press", "read")}, preparing the transactions ${took("read", "prepared")}, to the first push sent ${took("prepared", "first-push")}, sending and applying the rest ${took("first-push", "applied")}, finishing ${took("applied", "end")}; the whole ${took("press", "end")}`);
         // (The fault: a key for the account made in the page, shown to be saved, and typed back.)
         // (The boot's end, or a failure with "Try again". A step that is only late says so and goes on waiting: that is not an end.)
-        await W.page.waitForSelector('[data-testid="boot-installed"], :text("Private Key"), :text("Secure your block producer account"), [data-testid="boot-failure"] [data-testid="boot-try-again"]', { timeout: options.createWait ?? 15 * 60 * 1000 });
+        await W.page.waitForSelector(END, { timeout: T });
         if (options.openingFails) {
             // WHAT A PERSON SEES WHEN THE BOOT'S LAST STEP IS REFUSED: which step, the chain's own words, that this
             // network cannot be finished, and what to do: start over. Not "Try again" as the thing to do.

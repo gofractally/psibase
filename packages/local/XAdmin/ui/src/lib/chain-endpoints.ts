@@ -180,8 +180,13 @@ class Chain {
         return understood("/config", psinodeConfigSchema, config);
     }
 
-    public async getPackages(fileNames: string[]): Promise<ArrayBuffer[]> {
-        return mapPool(fileNames, 6, getPackageBuffer);
+    /** `onEach`: called as each package has come (in whatever order they come). */
+    public async getPackages(fileNames: string[], onEach?: () => void): Promise<ArrayBuffer[]> {
+        return mapPool(fileNames, 6, async (fileName) => {
+            const buffer = await getPackageBuffer(fileName);
+            onEach?.();
+            return buffer;
+        });
     }
 
     private async mergeConfig(

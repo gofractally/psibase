@@ -9,7 +9,7 @@ use exports::psibase::x_admin::packages::Guest as Packages;
 use exports::psibase::x_admin::transactions::{Guest as Transactions, Head};
 use exports::psibase::x_admin::util::Guest as Util;
 
-use psibase::*;
+use ::psibase::*;
 
 const DEBUG_PRINT: bool = false;
 
@@ -44,11 +44,17 @@ impl Boot for XAdminPlugin {
         let initial_key = parse_public_key_pem(block_signing_key)?;
         let tx_key = parse_public_key_pem(producer_account_key)?;
 
+        // (Every package's archive is read through a reader that says where
+        // the building is: `Prepared`, below.)
+        let prepared = Prepared::new(js_packages.len(), |done, of| {
+            bindings::psibase::x_admin::progress::prepared(done, of)
+        });
         let mut ops = Vec::new();
+        let mut names = Vec::new();
         for s in js_packages {
-            ops.push(PackageOpFull::Install(
-                PackagedService::new(Cursor::new(s)).map_err(|e| e.to_string())?,
-            ));
+            let package = PackagedService::new(prepared.reader(s)).map_err(|e| e.to_string())?;
+            names.push(package.name().to_string());
+            ops.push(PackageOpFull::Install(package));
         }
         let mut schemas = SchemaMap::new();
         for op in &mut ops {
@@ -104,6 +110,8 @@ impl Boot for XAdminPlugin {
             Some(opening) => opening_actions(prod, opening)?,
             None => Vec::new(),
         };
+        // From here the packages are read in the order they are in now.
+        prepared.begin(&names, packages.iter().map(|package| package.name()));
         let (boot_transactions, groups) = create_boot_transactions_with(
             &initial_key,
             producer_account,
@@ -127,6 +135,7 @@ impl Boot for XAdminPlugin {
             println!("{:?}", tx_sizes);
         }
 
+        prepared.end();
         let boot_transactions = psio::to_pssz(&boot_transactions);
 
         let mut labels = Vec::new();
@@ -146,6 +155,138 @@ impl Boot for XAdminPlugin {
         }
 
         Ok((boot_transactions, transactions, labels))
+    }
+}
+
+/// HOW FAR THE BUILDING OF A BOOT'S TRANSACTIONS IS, IN PACKAGES
+/// (gofractally/psibase#2552: a page that showed nothing moving while this
+/// ran).
+///
+/// The building is ONE call of the boot library
+/// (`create_boot_transactions_with`), which returns when everything is
+/// built and says nothing on the way. What can be seen of it from here is
+/// what it READS: every package's archive is given to it behind a reader
+/// of ours, and the library reads a package's files when it works on that
+/// package (its services' code, the files it serves, its site: read,
+/// compressed or cut into chunks, and packed, before the next is read).
+///
+/// THE LIBRARY GOES OVER THE PACKAGES SEVERAL TIMES, each time in their
+/// order: the code of the services, then each package's installing (its
+/// files), then the sites kept in Files. A read of a package that is
+/// EARLIER in the order than the one read before it is therefore the start
+/// of another round. `ROUNDS` is how many of them read anything (measured
+/// once, on the 71 packages of this tree's ProdDefault: three; no other
+/// set was measured). The count that is told is the packages gone over, in all
+/// the rounds, divided by `ROUNDS`: the building's work in whole packages.
+/// It is told only when it grows, never past `of - 1` before the building
+/// has returned, and `of` when it has: a library that one day makes more
+/// or fewer rounds makes the count wait at the end or jump there, not lie
+/// about being done.
+struct Prepared<F: Fn(u32, u32)> {
+    state: std::rc::Rc<std::cell::RefCell<PreparedState<F>>>,
+}
+
+const ROUNDS: usize = 3;
+
+struct PreparedState<F: Fn(u32, u32)> {
+    tell: F,
+    of: usize,
+    /// The place in the order of each reader (by the number it was made
+    /// with); empty until the order is known: nothing is counted before.
+    place: Vec<usize>,
+    /// How many readers were made.
+    made: usize,
+    round: usize,
+    /// The place that was read last.
+    at: usize,
+    told: usize,
+}
+
+impl<F: Fn(u32, u32)> PreparedState<F> {
+    fn read(&mut self, reader: usize) {
+        let Some(&place) = self.place.get(reader) else {
+            return;
+        };
+        if place < self.at {
+            self.round += 1;
+        }
+        self.at = place;
+        // (The packages before this one are gone over in this round.)
+        let done = ((self.round * self.of + place) / ROUNDS).min(self.of.saturating_sub(1));
+        self.say(done);
+    }
+    fn say(&mut self, done: usize) {
+        if done > self.told {
+            self.told = done;
+            (self.tell)(done as u32, self.of as u32);
+        }
+    }
+}
+
+impl<F: Fn(u32, u32)> Prepared<F> {
+    fn new(of: usize, tell: F) -> Self {
+        Prepared {
+            state: std::rc::Rc::new(std::cell::RefCell::new(PreparedState {
+                tell,
+                of,
+                place: Vec::new(),
+                made: 0,
+                round: 0,
+                at: 0,
+                told: 0,
+            })),
+        }
+    }
+    /// The reader of the next package's archive.
+    fn reader(&self, bytes: Vec<u8>) -> PreparedReader<F> {
+        let number = {
+            let mut state = self.state.borrow_mut();
+            state.made += 1;
+            state.made - 1
+        };
+        PreparedReader {
+            inner: Cursor::new(bytes),
+            number,
+            state: self.state.clone(),
+        }
+    }
+    /// The building starts. `made`: the name of each reader's package, in
+    /// the order the readers were made; `order`: the packages' names in the
+    /// order they are built in. Reads before this are not counted.
+    fn begin<'a>(&self, made: &[String], order: impl Iterator<Item = &'a str>) {
+        let order: Vec<&str> = order.collect();
+        let mut state = self.state.borrow_mut();
+        state.place = made
+            .iter()
+            .map(|name| order.iter().position(|n| n == name).unwrap_or(0))
+            .collect();
+        state.round = 0;
+        state.at = 0;
+    }
+    /// Everything is built.
+    fn end(&self) {
+        let mut state = self.state.borrow_mut();
+        let of = state.of;
+        state.say(of);
+    }
+}
+
+struct PreparedReader<F: Fn(u32, u32)> {
+    inner: Cursor<Vec<u8>>,
+    number: usize,
+    state: std::rc::Rc<std::cell::RefCell<PreparedState<F>>>,
+}
+
+impl<F: Fn(u32, u32)> std::io::Read for PreparedReader<F> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.state.borrow_mut().read(self.number);
+        self.inner.read(buf)
+    }
+}
+
+impl<F: Fn(u32, u32)> std::io::Seek for PreparedReader<F> {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(pos)
     }
 }
 
@@ -423,6 +564,40 @@ mod tests {
         )
         .unwrap();
         assert_eq!(bare.len(), 5);
+    }
+
+    /// THE COUNT OF WHAT IS PREPARED (the faults: a count that goes back, or
+    /// says everything is done while the building still runs, or is told
+    /// again and again without having grown; a round that is not seen).
+    #[test]
+    fn the_prepared_count_grows_with_the_rounds_and_ends_only_at_the_end() {
+        use std::io::Read;
+        let told = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = told.clone();
+        let prepared = Prepared::new(6, move |done, of| sink.borrow_mut().push((done, of)));
+        let mut readers: Vec<_> = (0..6).map(|_| prepared.reader(vec![0u8; 64])).collect();
+        let mut buf = [0u8; 8];
+        // (Read while the packages are opened and ordered: not the building.)
+        readers[3].read(&mut buf).unwrap();
+        assert!(told.borrow().is_empty());
+        // The readers were made for f, e, d, c, b, a; the building's order is a..f.
+        let made: Vec<String> = ["f", "e", "d", "c", "b", "a"].iter().map(|s| s.to_string()).collect();
+        prepared.begin(&made, ["a", "b", "c", "d", "e", "f"].into_iter());
+        let reader_of = |place: usize| 5 - place;
+        // Three rounds over the six, each read twice; then one more round than is known of.
+        for _round in 0..4 {
+            for place in 0..6 {
+                for _ in 0..2 {
+                    readers[reader_of(place)].read(&mut buf).unwrap();
+                }
+            }
+        }
+        let seen = told.borrow().clone();
+        assert_eq!(seen, vec![(1, 6), (2, 6), (3, 6), (4, 6), (5, 6)]);
+        // Only the end says all of them.
+        prepared.end();
+        assert_eq!(told.borrow().last(), Some(&(6, 6)));
+        assert_eq!(told.borrow().len(), 6);
     }
 
     /// A P-256 public key, PEM (a fixed one: the generator point).

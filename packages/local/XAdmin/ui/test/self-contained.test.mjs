@@ -57,8 +57,11 @@ test("the document fetches nothing from another host", () => {
 
 test("the built styles and scripts name no other host", { skip: built ? false : "no build of the page here (dist/)" }, () => {
     const assets = fs.readdirSync(path.join(dist, "assets"));
-    // The shared library is in the bundle: the page's scripts are its own two files.
-    assert.deepEqual(assets.filter((name) => name.endsWith(".js")).map((name) => name.replace(/-[^.]*\./, ".")).sort(),["index.js", "vendor.js"]);
+    // The shared library is in the bundle: the page's scripts are its own two files, and the worker that builds a
+    // boot's transactions (src/lib/boot-worker.ts), which is held to the same below.
+    assert.deepEqual(assets.filter((name) => name.endsWith(".js")).map((name) => name.replace(/-[^.]{8}\.js$/, ".js")).sort(),["boot-worker.js", "index.js", "vendor.js"]);
+    // (Nothing of the page's is built beside `assets`: a script there would be one this test does not read.)
+    assert.deepEqual(fs.readdirSync(dist).filter((name) => /\.(js|wasm)$/.test(name)), []);
     for (const name of assets) {
         if (name.endsWith(".css")) {
             const css = fs.readFileSync(path.join(dist, "assets", name), "utf8");
