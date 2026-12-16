@@ -434,7 +434,7 @@ impl Chain {
             requests.push(HttpRequest {
                 host: services::x_packages::SERVICE.to_string() + "." + root_host,
                 method: "PUT".to_string(),
-                target: format!("/manifest/{}", psio::to_hex(package.hash())).into(),
+                target: crate::local_manifest_path(package.handle()).into(),
                 contentType: "application/json".to_string(),
                 headers: vec![],
                 body: psio::to_ijson(&package.manifest()).into_bytes(),

@@ -21,6 +21,12 @@ namespace psibase
    using UserService::PackageMeta;
    using UserService::PackageRef;
 
+   // One entry of a package index (index.json): what a package is, its
+   // file, the SHA-256 of the file (`sha256`: a check of a download and
+   // nothing else) and the file's IPFS handle as text (`ipfs`: what names
+   // the file). This library reads neither to name a file: the handle of
+   // a package it installs is computed from the bytes it was handed
+   // (PackagedService::handle).
    struct PackageInfo
    {
       std::string                name;
@@ -32,6 +38,7 @@ namespace psibase
       std::vector<AccountNumber> services;
       std::vector<PackageExport> exports;
       Checksum256                sha256;
+      std::string                ipfs;
       std::string                file;
    };
    PSIO_REFLECT(PackageInfo,
@@ -44,6 +51,7 @@ namespace psibase
                 services,
                 exports,
                 sha256,
+                ipfs,
                 file)
 
    std::weak_ordering operator<=>(const PackageInfo&, const PackageInfo&);
@@ -92,7 +100,8 @@ namespace psibase
       std::vector<char>                                                    buf;
       zip::ZipReader                                                       archive;
       PackageMeta                                                          meta;
-      Checksum256                                                          sha256;
+      // The IPFS handle of the package file: of `buf`.
+      site_files::Handle                                                   handle;
       std::vector<std::tuple<AccountNumber, zip::FileHeader, ServiceInfo>> services;
       std::vector<std::pair<AccountNumber, zip::FileHeader>>               data;
       std::vector<std::pair<AccountNumber, zip::FileHeader>>               site;

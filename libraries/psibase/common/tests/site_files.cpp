@@ -103,6 +103,41 @@ TEST_CASE("a file's id is the id the IPFS tools give it")
    }
 }
 
+// THE FAULT THIS HOLDS OFF: the handle a record holds for a file (36 bytes)
+// is not the content id of the file, or does not read back as it: a package
+// the C++ library installed would be named by something no index and no
+// other tool names it by.
+TEST_CASE("a file's handle is the 36 bytes of its content id")
+{
+   auto doc = load("vectors.json");
+   for (const auto& v : doc["vectors"].GetArray())
+   {
+      auto size = v["size"].GetUint64();
+      if (size > 6 * chunkSize)
+         continue;
+      INFO("size " << size);
+      auto bytes  = pattern(size);
+      auto handle = fileHandle(bytes);
+      CHECK(handleToString(handle) == v["cid"].GetString());
+      auto cid = cidOf(handle);
+      REQUIRE(cid.has_value());
+      CHECK(*cid == fileLink(bytes).first);
+      CHECK(handleOf(*cid) == handle);
+      CHECK(std::vector<unsigned char>(handle.begin(), handle.end()) == cidBytes(*cid));
+   }
+   // Bytes that are no content id: another version, another codec, another
+   // hash, another digest length. Their text is their hex.
+   auto handle = fileHandle(pattern(1000));
+   for (std::size_t at : {0, 1, 2, 3})
+   {
+      auto other = handle;
+      other[at] ^= 0x04;
+      CHECK(!cidOf(other).has_value());
+      CHECK(handleToString(other) == hex(std::vector<unsigned char>(other.begin(), other.end())));
+   }
+   CHECK(!cidOf(Handle{}).has_value());
+}
+
 TEST_CASE("a folder's id is the id the IPFS tools give it")
 {
    auto        doc     = load("folders.json");

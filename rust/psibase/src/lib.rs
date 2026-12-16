@@ -38,6 +38,7 @@ pub mod native;
 pub mod native_raw;
 mod native_tables;
 mod package;
+mod package_handle;
 mod plugin_error;
 #[cfg(not(target_family = "wasm"))]
 mod rpc;
@@ -89,6 +90,7 @@ pub use method_number::*;
 pub use native::*;
 pub use native_tables::*;
 pub use package::*;
+pub use package_handle::*;
 pub use paste;
 #[cfg(not(target_family = "wasm"))]
 pub use rpc::*;

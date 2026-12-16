@@ -651,7 +651,10 @@ namespace
            SystemService::AuthSig::KeySpec{spki, 7, AccountNumber{"verify-r1"}},
            SystemService::AuthSig::KeySpec::of(spki),
            std::optional<AccountNumber>{AccountNumber{"bob"}});
-      CALL(Packages, "packages", postinstall, meta, digest, bytes);
+      // (The handle of a package file: a content id of a raw leaf.)
+      UserService::PackageHandle packageHandle{1, 0x55, 0x12, 32};
+      std::ranges::copy(digest, packageHandle.begin() + 4);
+      CALL(Packages, "packages", postinstall, meta, packageHandle, bytes);
       CALL(Packages, "packages", setSchema, setcodeSchema);
       CALL(Sites, "sites", storeSys, "/index.html", "text/html", std::optional<std::string>{"gzip"},
            bytes);

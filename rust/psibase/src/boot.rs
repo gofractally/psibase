@@ -921,13 +921,13 @@ mod tests {
         assert_eq!(packed(&as_before), packed(&plain));
     }
 
-    /// A boot records each package with the SHA-256 of the bytes the boot
+    /// A boot records each package with the IPFS handle of the bytes the boot
     /// was handed for it: what a package index states of the file, so that
     /// a chain just made compares equal to the directory it was made from.
     /// (The fault: a record that does not say which file was installed; a
     /// package changed without a new version then reads as up to date.)
     #[test]
-    fn a_boot_records_each_package_with_the_hash_of_the_bytes_it_was_handed() {
+    fn a_boot_records_each_package_with_the_handle_of_the_bytes_it_was_handed() {
         use crate::services::packages;
         let bytes_of = |name: &str| {
             let mut out = ZipWriter::new(Cursor::new(Vec::new()));
@@ -957,7 +957,7 @@ mod tests {
             Vec::new(),
         )
         .unwrap();
-        let mut recorded: Vec<(String, [u8; 32])> = groups
+        let mut recorded: Vec<(String, [u8; 36])> = groups
             .iter()
             .flat_map(|(_, transactions, _)| transactions.iter())
             .flat_map(|trx| {
@@ -969,13 +969,18 @@ mod tests {
             .map(|a| {
                 let args =
                     psio::from_pssz::<packages::action_structs::postinstall>(&a.rawData).unwrap();
-                (args.package.name, args.sha256.into())
+                (args.package.name, args.handle)
             })
             .collect();
         recorded.sort();
-        let expected: Vec<(String, [u8; 32])> = [("Accounts", &handed[0]), ("Other", &handed[1])]
+        let expected: Vec<(String, [u8; 36])> = [("Accounts", &handed[0]), ("Other", &handed[1])]
             .into_iter()
-            .map(|(name, bytes)| (name.to_string(), Sha256::digest(bytes).into()))
+            .map(|(name, bytes)| {
+                (
+                    name.to_string(),
+                    crate::files_format::handle_of(bytes).to_bytes(),
+                )
+            })
             .collect();
         assert_eq!(recorded, expected);
         assert_ne!(expected[0].1, expected[1].1);

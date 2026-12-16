@@ -5,6 +5,7 @@ use crate::services::{
     transact, x_sites,
 };
 use crate::site_files::{remove_site_action, SitePlan};
+use crate::PackageHandle;
 use crate::{
     action_data_from_json, action_handlers_recording, nested_calls, new_account_owned_action,
     preapprove_action, reg_server, set_code_action, solve_dependencies, version_match,
@@ -160,7 +161,7 @@ pub struct Meta {
 }
 
 impl Meta {
-    pub fn info(&self, sha256: Checksum256, file: String) -> PackageInfo {
+    pub fn info(&self, handle: PackageHandle, file: String) -> PackageInfo {
         return PackageInfo {
             name: self.name.clone(),
             version: self.version.clone(),
@@ -170,13 +171,16 @@ impl Meta {
             accounts: self.accounts.clone(),
             services: self.services.clone(),
             exports: self.exports.clone(),
-            sha256,
+            handle,
             file,
         };
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, psio::JsonText, psio::Serde)]
+/// A package a source offers: what it is, the handle of its file
+/// ([`crate::package_handle`]) and where the source keeps the file. This
+/// is also what the chain's list of published packages answers.
+#[derive(Debug, Clone, PartialEq, Eq, psio::JsonText, psio::Serde)]
 pub struct PackageInfo {
     pub name: String,
     pub version: String,
@@ -186,8 +190,67 @@ pub struct PackageInfo {
     pub accounts: Vec<AccountNumber>,
     pub services: Vec<AccountNumber>,
     pub exports: Vec<PackageExport>,
-    pub sha256: Checksum256,
+    pub handle: PackageHandle,
     pub file: String,
+}
+
+/// One entry of a package index (`index.json`): what a package is, its
+/// file, the file's IPFS handle as text (`ipfs`: what names the file) and
+/// the SHA-256 of the file (`sha256`: a check of a download, and nothing
+/// else; no record holds it).
+#[derive(Debug, Clone, PartialEq, Eq, psio::JsonText, psio::Serde)]
+pub struct PackageIndexEntry {
+    pub name: String,
+    pub version: String,
+    pub scope: String,
+    pub description: String,
+    pub depends: Vec<PackageRef>,
+    pub accounts: Vec<AccountNumber>,
+    pub services: Vec<AccountNumber>,
+    pub exports: Vec<PackageExport>,
+    pub file: String,
+    pub sha256: Checksum256,
+    pub ipfs: String,
+}
+
+impl PackageIndexEntry {
+    /// The package as a source offers it. The index is refused when what
+    /// it states as a handle is not one.
+    pub fn info(self) -> Result<PackageInfo, anyhow::Error> {
+        let handle = crate::package_handle_from_text(&self.ipfs).ok_or_else(|| {
+            anyhow!(
+                "the package index states \"{}\" as the IPFS handle of {}: that is not a content id",
+                self.ipfs,
+                self.file
+            )
+        })?;
+        Ok(PackageInfo {
+            name: self.name,
+            version: self.version,
+            scope: self.scope,
+            description: self.description,
+            depends: self.depends,
+            accounts: self.accounts,
+            services: self.services,
+            exports: self.exports,
+            handle,
+            file: self.file,
+        })
+    }
+}
+
+/// The packages of an index, and what the index states as the SHA-256 of
+/// each file (by the file's name in the index).
+pub fn read_package_index(
+    entries: Vec<PackageIndexEntry>,
+) -> Result<(Vec<PackageInfo>, HashMap<String, Checksum256>), anyhow::Error> {
+    let mut stated = HashMap::new();
+    let mut index = Vec::new();
+    for entry in entries {
+        stated.insert(entry.file.clone(), entry.sha256);
+        index.push(entry.info()?);
+    }
+    Ok((index, stated))
 }
 
 impl PackageInfo {
@@ -229,7 +292,7 @@ impl InstalledPackageInfo {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, psio::JsonText, psio::Serde)]
+#[derive(Debug, Clone, PartialEq, Eq, psio::JsonText, psio::Serde)]
 pub struct LocalPackageInfo {
     pub name: String,
     pub version: String,
@@ -238,13 +301,14 @@ pub struct LocalPackageInfo {
     pub accounts: Vec<AccountNumber>,
     pub services: Vec<AccountNumber>,
     pub exports: Vec<PackageExport>,
-    pub sha256: Checksum256,
+    /// The handle of the package file that was installed.
+    pub handle: PackageHandle,
 }
 
 /// What `x-packages` is told about a package (C++ `LocalPackage`): every
 /// member is sent.
 impl LocalPackageInfo {
-    fn new(meta: &Meta, sha256: Checksum256) -> Self {
+    fn new(meta: &Meta, handle: PackageHandle) -> Self {
         LocalPackageInfo {
             name: meta.name.clone(),
             version: meta.version.clone(),
@@ -253,29 +317,29 @@ impl LocalPackageInfo {
             accounts: meta.accounts.clone(),
             services: meta.services.clone(),
             exports: meta.exports.clone(),
-            sha256,
+            handle,
         }
     }
 }
 
 impl From<&PackageInfo> for LocalPackageInfo {
     fn from(other: &PackageInfo) -> Self {
-        LocalPackageInfo::new(&other.meta(), other.sha256)
+        LocalPackageInfo::new(&other.meta(), other.handle)
     }
 }
 
 impl<R: Read + Seek> From<&PackagedService<R>> for LocalPackageInfo {
     fn from(other: &PackagedService<R>) -> Self {
-        LocalPackageInfo::new(other.meta(), *other.hash())
+        LocalPackageInfo::new(other.meta(), *other.handle())
     }
 }
 
 impl From<&(Meta, PackageOrigin)> for LocalPackageInfo {
     fn from(other: &(Meta, PackageOrigin)) -> Self {
-        let PackageOrigin::Local { sha256 } = &other.1 else {
+        let PackageOrigin::Local { handle } = &other.1 else {
             panic!("Expected a local package")
         };
-        LocalPackageInfo::new(&other.0, *sha256)
+        LocalPackageInfo::new(&other.0, *handle)
     }
 }
 
@@ -335,7 +399,8 @@ pub struct PackagedService<R: Read + Seek> {
     stored: HashSet<crate::files_format::Cid>,
     postinstall: Vec<PrettyAction>,
     postboot: Vec<PrettyAction>,
-    hash: Checksum256,
+    /// The handle of the bytes this was read from.
+    handle: PackageHandle,
 }
 
 /// The schemas of services by account. A schema is shared (`Arc`): a map
@@ -554,13 +619,12 @@ fn read<T: Read>(reader: &mut T) -> Result<Vec<u8>, anyhow::Error> {
 
 impl<R: Read + Seek> PackagedService<R> {
     pub fn new(mut reader: R) -> Result<Self, anyhow::Error> {
-        let mut hasher = Sha256::new();
-        std::io::copy(&mut reader, &mut hasher)?;
-        let hash: [u8; 32] = hasher.finalize().into();
+        let handle = crate::package_handle_of(&mut reader)?.to_bytes();
         reader.rewind()?;
-        Self::prehashed(reader, hash.into())
+        Self::with_handle(reader, handle)
     }
-    pub fn prehashed(reader: R, hash: Checksum256) -> Result<Self, anyhow::Error> {
+    /// Of a reader whose bytes have the handle `handle`.
+    fn with_handle(reader: R, handle: PackageHandle) -> Result<Self, anyhow::Error> {
         let mut archive = ZipArchive::new(reader)?;
         let mut info_files: HashMap<AccountNumber, usize> = HashMap::new();
         let mut service_files: Vec<(AccountNumber, usize)> = vec![];
@@ -643,7 +707,7 @@ impl<R: Read + Seek> PackagedService<R> {
             stored: HashSet::new(),
             postinstall,
             postboot,
-            hash,
+            handle,
         })
     }
     pub fn name(&self) -> &str {
@@ -655,8 +719,9 @@ impl<R: Read + Seek> PackagedService<R> {
     pub fn meta(&self) -> &Meta {
         &self.meta
     }
-    pub fn hash(&self) -> &Checksum256 {
-        &self.hash
+    /// The handle of the package file: of the bytes this was read from.
+    pub fn handle(&self) -> &PackageHandle {
+        &self.handle
     }
     pub fn get_genesis(&mut self, services: &mut Vec<GenesisService>) -> Result<(), anyhow::Error> {
         for (account, index, info) in &self.services {
@@ -975,9 +1040,9 @@ impl<R: Read + Seek> PackagedService<R> {
     }
 
     /// The record of the install, the last action of one: what the package
-    /// is and the hash of its file ([`PackagedService::hash`]: the SHA-256
-    /// of the bytes this was read from, which is what a package index
-    /// states as `sha256`).
+    /// is and the handle of its file ([`PackagedService::handle`]: the IPFS
+    /// handle of the bytes this was read from, which is what a package
+    /// index states as `ipfs`).
     pub fn commit_install(
         &mut self,
         sender: AccountNumber,
@@ -988,7 +1053,7 @@ impl<R: Read + Seek> PackagedService<R> {
         std::io::Write::write_all(&mut manifest_encoder, psio::to_ijson(&manifest).as_bytes())?;
         actions.push(packages::Wrapper::pack_from(sender).postinstall(
             self.meta.clone(),
-            self.hash,
+            self.handle,
             manifest_encoder.finish()?.into(),
         ));
         Ok(())
@@ -2276,23 +2341,32 @@ mod order_tests {
         assert_eq!(site_move_refused("Demo", &moved, &moved), None);
     }
 
-    fn installed_row(name: &str, version: &str, hash: u8) -> InstalledPackageInfo {
+    fn installed_row(name: &str, version: &str, file: u8) -> InstalledPackageInfo {
         InstalledPackageInfo {
             name: name.to_string(),
             version: version.to_string(),
-            sha256: [hash; 32].into(),
-            ..Default::default()
+            description: String::new(),
+            depends: Vec::new(),
+            accounts: Vec::new(),
+            services: Vec::new(),
+            exports: Vec::new(),
+            owner: AccountNumber::default(),
+            handle: [file; 36],
         }
     }
 
-    fn offered(name: &str, version: &str, hash: u8) -> PackageInfo {
+    fn offered(name: &str, version: &str, file: u8) -> PackageInfo {
         PackageInfo {
             name: name.to_string(),
             version: version.to_string(),
             scope: "network".to_string(),
-            sha256: [hash; 32].into(),
+            description: String::new(),
+            depends: Vec::new(),
+            accounts: Vec::new(),
+            services: Vec::new(),
+            exports: Vec::new(),
+            handle: [file; 36],
             file: format!("{name}.psi"),
-            ..Default::default()
         }
     }
 
@@ -2316,7 +2390,7 @@ mod order_tests {
                     old.name,
                     old.version,
                     new.version,
-                    psio::to_hex(&new.sha256[..1])
+                    psio::to_hex(&new.handle[..1])
                 ),
                 PackageOp::Remove(old) => format!("remove {}", old.name),
             })
@@ -2405,7 +2479,7 @@ mod order_tests {
             for info in index {
                 reg.insert_info(info.clone());
             }
-            reg.has_changed("A", "1.0.0", &[1; 32].into())
+            reg.has_changed("A", "1.0.0", &[1; 36])
         };
         // One source has the file installed, the other another file of
         // that version: neither listed nor replaced, in either order.
@@ -2428,28 +2502,29 @@ mod order_tests {
         let mut reg = PackageList::new();
         reg.insert_info(offered("A", "1.0.0", 2));
         reg.insert_info(offered("B", "0.9.0", 2));
-        assert!(reg.has_changed("A", "1.0.0", &[1; 32].into()));
-        assert!(!reg.has_changed("A", "1.0.0", &[2; 32].into()));
+        assert!(reg.has_changed("A", "1.0.0", &[1; 36]));
+        assert!(!reg.has_changed("A", "1.0.0", &[2; 36]));
         // (A lower version in the registry, and a package it has not.)
-        assert!(!reg.has_changed("B", "1.0.0", &[1; 32].into()));
-        assert!(!reg.has_changed("C", "1.0.0", &[1; 32].into()));
+        assert!(!reg.has_changed("B", "1.0.0", &[1; 36]));
+        assert!(!reg.has_changed("C", "1.0.0", &[1; 36]));
         // A second source with that version in the file installed: not
         // changed, whichever of the two the list keeps for the version.
         reg.insert_info(offered("A", "1.0.0", 1));
-        assert!(!reg.has_changed("A", "1.0.0", &[1; 32].into()));
-        assert!(!reg.has_changed("A", "1.0.0", &[2; 32].into()));
-        assert!(reg.has_changed("A", "1.0.0", &[3; 32].into()));
+        assert!(!reg.has_changed("A", "1.0.0", &[1; 36]));
+        assert!(!reg.has_changed("A", "1.0.0", &[2; 36]));
+        assert!(reg.has_changed("A", "1.0.0", &[3; 36]));
         let mut installed = PackageList::new();
         installed.insert_installed(installed_row("A", "1.0.0", 1));
-        assert_eq!(installed.recorded_hash("A"), Some(&[1; 32].into()));
-        assert_eq!(installed.recorded_hash("B"), None);
+        assert_eq!(installed.recorded_handle("A"), Some(&[1; 36]));
+        assert_eq!(installed.recorded_handle("B"), None);
     }
 
-    /// The record of an install carries the SHA-256 of the bytes the
+    /// The record of an install carries the IPFS handle of the bytes the
     /// package was read from (the fault: a record that does not say which
-    /// file was installed).
+    /// file was installed, or says it by another rule than the one a
+    /// package index and the Files app name a file by).
     #[test]
-    fn the_record_of_an_install_carries_the_hash_of_the_package_file() {
+    fn the_record_of_an_install_carries_the_handle_of_the_package_file() {
         use std::io::Write;
         let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         out.start_file("meta.json", zip::write::SimpleFileOptions::default())
@@ -2457,7 +2532,7 @@ mod order_tests {
         out.write_all(br#"{"name":"A","version":"1.0.0","scope":"network","description":"","depends":[],"accounts":[],"services":[],"exports":[]}"#)
             .unwrap();
         let bytes = out.finish().unwrap().into_inner();
-        let expected: [u8; 32] = Sha256::digest(&bytes).into();
+        let expected = crate::files_format::handle_of(&bytes).to_bytes();
         let mut package = PackagedService::new(std::io::Cursor::new(bytes)).unwrap();
         let mut actions = Vec::new();
         package
@@ -2467,7 +2542,7 @@ mod order_tests {
         let args =
             psio::from_pssz::<packages::action_structs::postinstall>(&actions[0].rawData).unwrap();
         assert_eq!(args.package.name, "A");
-        assert_eq!(<[u8; 32]>::from(args.sha256), expected);
+        assert_eq!(args.handle, expected);
     }
 
     #[test]
@@ -2938,8 +3013,10 @@ impl PackageRegistry for DirectoryRegistry {
         let f = File::open(&self.index)
             .with_context(|| format!("Cannot open {}", self.index.to_string_lossy()))?;
         let contents = std::io::read_to_string(f)?;
-        let result: Vec<PackageInfo> = psio::from_ijson(&contents)?;
-        Ok(result)
+        let entries: Vec<PackageIndexEntry> = psio::from_ijson(&contents)?;
+        Ok(read_package_index(entries)
+            .with_context(|| self.index.to_string_lossy().to_string())?
+            .0)
     }
     async fn get_by_info(
         &self,
@@ -2955,7 +3032,7 @@ impl PackageRegistry for DirectoryRegistry {
 // A virtual registry that contains packages from a set of files
 pub struct FileSetRegistry {
     info: Vec<PackageInfo>,
-    by_hash: HashMap<Checksum256, PathBuf>,
+    by_handle: HashMap<PackageHandle, PathBuf>,
 }
 
 impl FileSetRegistry {
@@ -2966,31 +3043,28 @@ impl FileSetRegistry {
         let mut not_files = Vec::new();
         let mut result = FileSetRegistry {
             info: Vec::new(),
-            by_hash: HashMap::new(),
+            by_handle: HashMap::new(),
         };
         for package in packages {
             let path: &Path = package.as_ref();
             if path.exists() {
                 let mut f =
                     File::open(path).with_context(|| format!("Cannot open {}", path.display()))?;
-                let mut hasher = Sha256::new();
-                std::io::copy(&mut f, &mut hasher)?;
-                let hash: [u8; 32] = hasher.finalize().into();
+                let handle = crate::package_handle_of(&mut f)?.to_bytes();
                 f.rewind()?;
                 let mut archive = ZipArchive::new(f)?;
 
                 let meta_contents = std::io::read_to_string(archive.by_name("meta.json")?)?;
                 let meta: Meta = psio::from_ijson(&meta_contents)?;
-                let sha256 = Checksum256::from(hash);
                 not_files.push(format!("{}-{}", meta.name, meta.version));
                 if result
-                    .by_hash
-                    .insert(sha256.clone(), PathBuf::from(path))
+                    .by_handle
+                    .insert(handle, PathBuf::from(path))
                     .is_none()
                 {
                     result
                         .info
-                        .push(meta.info(sha256, path.display().to_string()));
+                        .push(meta.info(handle, path.display().to_string()));
                 }
             } else {
                 not_files.push(
@@ -3014,7 +3088,7 @@ impl PackageRegistry for FileSetRegistry {
         &self,
         info: &PackageInfo,
     ) -> Result<PackagedService<Self::R>, anyhow::Error> {
-        let path = self.by_hash.get(&info.sha256).unwrap();
+        let path = self.by_handle.get(&info.handle).unwrap();
         let f = File::open(&path).with_context(|| format!("Cannot open {}", info.file))?;
         PackagedService::new(BufReader::new(f))
     }
@@ -3025,6 +3099,11 @@ pub struct HTTPRegistry {
     index_url: reqwest::Url,
     client: reqwest::Client,
     index: Vec<PackageInfo>,
+    /// Of a source that is a package index: the SHA-256 the index states
+    /// of each file, by the file's name. A check of a download; what
+    /// names a file is its handle. (A chain's list of published packages
+    /// states none.)
+    stated_sha256: HashMap<String, Checksum256>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -3055,11 +3134,15 @@ impl HTTPRegistry {
             .unwrap()
             .pop_if_empty()
             .push("index.json");
-        let index = crate::as_json::<Vec<PackageInfo>>(client.get(index_url.clone())).await?;
+        let entries =
+            crate::as_json::<Vec<PackageIndexEntry>>(client.get(index_url.clone())).await?;
+        let (index, stated_sha256) =
+            read_package_index(entries).with_context(|| index_url.to_string())?;
         Ok(HTTPRegistry {
             index_url,
             client,
             index,
+            stated_sha256,
         })
     }
     pub async fn with_account(
@@ -3076,7 +3159,7 @@ impl HTTPRegistry {
                 &mut client,
                 packages::SERVICE,
                 format!(
-                    "query {{ packages(owner: {}, first: 100, after: {}) {{ pageInfo {{ hasNextPage endCursor }} edges {{ node {{ name version scope description depends {{ name version }} accounts services exports {{ name service }} sha256 file }} }} }} }}",
+                    "query {{ packages(owner: {}, first: 100, after: {}) {{ pageInfo {{ hasNextPage endCursor }} edges {{ node {{ name version scope description depends {{ name version }} accounts services exports {{ name service }} handle file }} }} }} }}",
                     serde_json::to_string(&owner)?,
                     serde_json::to_string(&end_cursor)?,
                 ))
@@ -3093,6 +3176,7 @@ impl HTTPRegistry {
             index_url: owner.url(url)?,
             client,
             index,
+            stated_sha256: HashMap::new(),
         })
     }
     pub async fn with_source(
@@ -3141,12 +3225,23 @@ impl PackageRegistry for HTTPRegistry {
         info: &PackageInfo,
     ) -> Result<PackagedService<Self::R>, anyhow::Error> {
         let (f, hash) = self.download(&info.file).await?;
-        if hash != info.sha256 {
+        // The cheap check of a download from a package index.
+        if self
+            .stated_sha256
+            .get(&info.file)
+            .is_some_and(|stated| *stated != hash)
+        {
             Err(Error::PackageDigestFailure {
                 package: info.name.clone(),
             })?
         }
         let result = PackagedService::new(BufReader::new(f))?;
+        // What names the file: it is the one the source offered.
+        if *result.handle() != info.handle {
+            Err(Error::PackageDigestFailure {
+                package: info.name.clone(),
+            })?
+        }
         if result.meta != info.meta() {
             Err(Error::PackageMetaMismatch {
                 package: info.name.clone(),
@@ -3234,16 +3329,16 @@ impl<T: PackageRegistry> PackageRegistry for FilteredRegistry<T> {
 
 pub enum PackageOrigin {
     Installed { owner: AccountNumber },
-    Repo { sha256: Checksum256, file: String },
-    Local { sha256: Checksum256 },
+    Repo { handle: PackageHandle, file: String },
+    Local { handle: PackageHandle },
 }
 
 #[derive(Default)]
 pub struct PackageList {
     packages: HashMap<String, HashMap<String, (Meta, PackageOrigin)>>,
-    /// Of a list of installed packages: the hash of the file each was
+    /// Of a list of installed packages: the handle of the file each was
     /// installed from, by name.
-    recorded: HashMap<String, Checksum256>,
+    recorded: HashMap<String, PackageHandle>,
     /// Of a registry's list: every entry of its index, as it was given.
     /// `packages` keeps one file of a version; two sources may each have
     /// one.
@@ -3251,7 +3346,7 @@ pub struct PackageList {
 }
 
 /// The entry of `index` that an installed package (`name`, `version`,
-/// installed from the file whose SHA-256 is `recorded`) is behind without
+/// installed from the file whose handle is `recorded`) is behind without
 /// its version saying so: the index has that version, and none of its
 /// files of that version is the one installed. Every build makes its
 /// packages at one version, so this is how a changed package is told.
@@ -3261,13 +3356,13 @@ pub fn changed_at_same_version<'a>(
     index: &'a [PackageInfo],
     name: &str,
     version: &str,
-    recorded: &Checksum256,
+    recorded: &PackageHandle,
 ) -> Option<&'a PackageInfo> {
     let mut same = index
         .iter()
         .filter(|info| info.name == name && info.version == version);
     let first = same.next()?;
-    if first.sha256 == *recorded || same.any(|info| info.sha256 == *recorded) {
+    if first.handle == *recorded || same.any(|info| info.handle == *recorded) {
         None
     } else {
         Some(first)
@@ -3281,7 +3376,7 @@ pub fn changed_at_same_version<'a>(
 pub fn add_changed_packages(
     ops: &mut Vec<PackageOp>,
     index: &[PackageInfo],
-    installed: &[(Meta, Checksum256)],
+    installed: &[(Meta, PackageHandle)],
     names: &[String],
 ) -> Result<(), anyhow::Error> {
     fn name_of(op: &PackageOp) -> (u8, &str) {
@@ -3307,7 +3402,7 @@ pub fn add_changed_packages(
     Ok(())
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct InstalledEdge {
     node: InstalledPackageInfo,
 }
@@ -3332,7 +3427,7 @@ struct InstalledQuery {
     installed: InstalledConnection,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct LocalPackageEdge {
     node: LocalPackageInfo,
 }
@@ -3349,7 +3444,7 @@ struct LocalPackageQuery {
     installed: LocalPackageConnection,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct PackagesEdge {
     node: PackageInfo,
 }
@@ -3623,15 +3718,21 @@ pub async fn get_installed_manifest(
     crate::as_json(client.get(url)).await
 }
 
+/// Where `x-packages` keeps the manifest of the node-local package whose
+/// file has this handle: the handle's text.
+pub fn local_manifest_path(handle: &PackageHandle) -> String {
+    format!("/manifest/{}", crate::package_handle_text(handle))
+}
+
 #[cfg(not(target_family = "wasm"))]
 pub async fn get_local_manifest(
     base_url: &reqwest::Url,
     client: &mut reqwest::Client,
-    sha256: &Checksum256,
+    handle: &PackageHandle,
 ) -> Result<PackageManifest, anyhow::Error> {
     let url = x_packages::SERVICE
         .url(base_url)?
-        .join(&format!("/manifest/{}", psio::to_hex(sha256)))?;
+        .join(&local_manifest_path(handle))?;
     crate::as_json(client.get(url)).await
 }
 
@@ -3647,13 +3748,13 @@ pub async fn get_manifest<T: PackageRegistry + ?Sized>(
         PackageOrigin::Installed { owner } => {
             get_installed_manifest(base_url, client, &package.name, *owner).await
         }
-        PackageOrigin::Repo { sha256, file } => {
+        PackageOrigin::Repo { handle, file } => {
             let package = reg
-                .get_by_info(&package.info(sha256.clone(), file.clone()))
+                .get_by_info(&package.info(*handle, file.clone()))
                 .await?;
             Ok(package.manifest())
         }
-        PackageOrigin::Local { sha256 } => get_local_manifest(base_url, client, sha256).await,
+        PackageOrigin::Local { handle } => get_local_manifest(base_url, client, handle).await,
     }
 }
 
@@ -3711,7 +3812,7 @@ impl PackageList {
         let mut result = PackageList::new();
         loop {
             let data = crate::gql_query::<InstalledQuery>(base_url, client, packages::SERVICE,
-                                                          format!("query {{ installed(first: 100, after: {}) {{ pageInfo {{ hasNextPage endCursor }} edges {{ node {{ name version description depends {{ name version }}  accounts services exports {{ name service }} owner sha256 }} }} }} }}", serde_json::to_string(&end_cursor)?))
+                                                          format!("query {{ installed(first: 100, after: {}) {{ pageInfo {{ hasNextPage endCursor }} edges {{ node {{ name version description depends {{ name version }}  accounts services exports {{ name service }} owner handle }} }} }} }}", serde_json::to_string(&end_cursor)?))
                 .await.with_context(|| "Failed to list installed packages")?;
             for edge in data.installed.edges {
                 result.insert_installed(edge.node);
@@ -3732,7 +3833,7 @@ impl PackageList {
         let mut result = PackageList::new();
         loop {
             let data = crate::gql_query::<LocalPackageQuery>(base_url, client, x_packages::SERVICE,
-                                                             format!("query {{ installed(first: 100, after: {}) {{ pageInfo {{ hasNextPage endCursor }} edges {{ node {{ name version description depends {{ name version }} accounts services exports {{ name service }} sha256 }} }} }} }}", serde_json::to_string(&end_cursor)?))
+                                                             format!("query {{ installed(first: 100, after: {}) {{ pageInfo {{ hasNextPage endCursor }} edges {{ node {{ name version description depends {{ name version }} accounts services exports {{ name service }} handle }} }} }} }}", serde_json::to_string(&end_cursor)?))
                 .await.with_context(|| "Failed to list installed packages")?;
             for edge in data.installed.edges {
                 result.insert_local(edge.node);
@@ -3764,37 +3865,37 @@ impl PackageList {
         self.insert(
             info.meta(),
             PackageOrigin::Repo {
-                sha256: info.sha256.clone(),
+                handle: info.handle,
                 file: info.file.clone(),
             },
         );
     }
     pub fn insert_installed(&mut self, info: InstalledPackageInfo) {
-        self.recorded.insert(info.name.clone(), info.sha256);
+        self.recorded.insert(info.name.clone(), info.handle);
         self.insert(info.meta(), PackageOrigin::Installed { owner: info.owner });
     }
-    /// Of a list of installed packages: the hash of the file `name` was
+    /// Of a list of installed packages: the handle of the file `name` was
     /// installed from.
-    pub fn recorded_hash(&self, name: &str) -> Option<&Checksum256> {
+    pub fn recorded_handle(&self, name: &str) -> Option<&PackageHandle> {
         self.recorded.get(name)
     }
-    fn with_recorded_hash(&self) -> Vec<(Meta, Checksum256)> {
+    fn with_recorded_handle(&self) -> Vec<(Meta, PackageHandle)> {
         let mut result = vec![];
         for (name, versions) in &self.packages {
-            if let Some(hash) = self.recorded.get(name) {
+            if let Some(handle) = self.recorded.get(name) {
                 for (meta, _) in versions.values() {
-                    result.push((meta.clone(), *hash));
+                    result.push((meta.clone(), *handle));
                 }
             }
         }
         result
     }
     pub fn insert_local(&mut self, info: LocalPackageInfo) {
-        self.recorded.insert(info.name.clone(), info.sha256);
+        self.recorded.insert(info.name.clone(), info.handle);
         self.insert(
             info.meta(),
             PackageOrigin::Local {
-                sha256: info.sha256,
+                handle: info.handle,
             },
         )
     }
@@ -3872,7 +3973,7 @@ impl PackageList {
         )?;
         // A package at the version installed whose file is another one is
         // an update too: every build makes its packages at one version.
-        add_changed_packages(&mut result, &index, &self.with_recorded_hash(), packages)?;
+        add_changed_packages(&mut result, &index, &self.with_recorded_handle(), packages)?;
         check_destination(&result, local)?;
         Ok(result)
     }
@@ -3899,14 +4000,14 @@ impl PackageList {
             match op {
                 PackageOpFull::Install(package) => {
                     self.recorded
-                        .insert(package.name().to_string(), *package.hash());
+                        .insert(package.name().to_string(), *package.handle());
                     self.insert(package.meta().clone(), PackageOrigin::Installed { owner });
                 }
                 PackageOpFull::Replace(old, package) => {
                     self.packages.remove(&old.name);
                     self.recorded.remove(&old.name);
                     self.recorded
-                        .insert(package.name().to_string(), *package.hash());
+                        .insert(package.name().to_string(), *package.handle());
                     self.insert(package.meta().clone(), PackageOrigin::Installed { owner });
                 }
                 PackageOpFull::Remove(meta) => {
@@ -3956,7 +4057,7 @@ impl PackageList {
     /// [`changed_at_same_version`] over the registry's whole index, the
     /// rule `upgrade` replaces by: what is listed as changed is what an
     /// upgrade replaces.
-    pub fn has_changed(&self, package: &str, version: &str, recorded: &Checksum256) -> bool {
+    pub fn has_changed(&self, package: &str, version: &str, recorded: &PackageHandle) -> bool {
         changed_at_same_version(&self.index, package, version, recorded).is_some()
     }
     pub fn get_update(&self, package: &str, version: &str) -> Result<Option<&str>, anyhow::Error> {

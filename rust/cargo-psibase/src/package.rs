@@ -2,12 +2,11 @@ use crate::{build, build_plugins, Args, AsyncJobServer, PackageArtifact};
 use anyhow::anyhow;
 use cargo_metadata::{Metadata, Node, Package, PackageId};
 use psibase::{
-    AccountNumber, Checksum256, Meta, PackageExport, PackageInfo, PackageRef, PackagedService,
-    PrettyAction, ServiceInfo, ServiceSchema,
+    AccountNumber, Meta, PackageExport, PackageInfo, PackageRef, PackagedService, PrettyAction,
+    ServiceInfo, ServiceSchema,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{BufReader, Seek, Write};
@@ -721,11 +720,9 @@ impl<'a> PackageBuilder<'a> {
         } else {
             File::open(out_path)?
         };
-        // Calculate the package checksum
-        let mut hasher = Sha256::new();
-        std::io::copy(&mut file, &mut hasher)?;
-        let hash: [u8; 32] = hasher.finalize().into();
-        Ok(meta.info(Checksum256::from(hash), package_name.clone() + ".psi"))
+        // The handle of the package file: what names it
+        let handle = psibase::package_handle_of(&mut file)?.to_bytes();
+        Ok(meta.info(handle, package_name.clone() + ".psi"))
     }
 }
 

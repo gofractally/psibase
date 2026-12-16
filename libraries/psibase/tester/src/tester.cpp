@@ -270,7 +270,7 @@ namespace
          requests.push_back(HttpRequest{
              .host        = XPackages::service.str() + "." + rootHost,
              .method      = "PUT",
-             .target      = "/manifest/" + psio::to_hex(package.sha256.begin(), package.sha256.end()),
+             .target      = "/manifest/" + site_files::handleToString(package.handle),
              .contentType = "application/json",
              .body        = package.manifest(),
          });
@@ -288,7 +288,7 @@ namespace
                  .depends     = package.meta.depends,
                  .accounts    = package.meta.accounts,
                  .services    = package.meta.services,
-                 .sha256      = package.sha256,
+                 .handle      = package.handle,
              },
              postinstall.body);
          requests.push_back(std::move(postinstall));

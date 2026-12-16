@@ -138,6 +138,8 @@ def package_source():
     meta = json.loads(zipfile.ZipFile(PSI).read('meta.json'))
     meta['file'] = 'Exchange.psi'
     meta['sha256'] = hashlib.sha256(open(PSI, 'rb').read()).hexdigest()
+    # (What names the file: its IPFS handle, by the command line itself.)
+    meta['ipfs'] = subprocess.run([wt.PSIBASE, 'files', 'id', PSI], check=True, stdout=subprocess.PIPE, encoding='utf-8').stdout.split()[0]
     json.dump([meta], open(SOURCE + '/index.json', 'w'))
 
 
