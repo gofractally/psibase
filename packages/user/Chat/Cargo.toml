@@ -21,6 +21,16 @@ Ipfs = "0.29.0"
 # The store: the package lists itself (the service's postinstall and postboot: `appstore.listIfReady`).
 AppStore = "0.29.0"
 Transact = "0.29.0"
+# The page loads the network's own library and preferences script from its host at run time
+# (`/common/common-lib.js`, `/common/preferences.js`): what it imports from there has to be there.
+CommonApi = "0.29.0"
+# The app's pages are drawn in Home and nowhere else (common-lib `onlyInHome`), and ask the
+# supervisor's host of client plugins for everything they do.
+Home = "0.29.0"
+Supervisor = "0.29.0"
+# The client plugin asks these apps' plugins: people's names and pictures, and the person's contacts.
+Profiles = "0.29.0"
+Contacts = "0.29.0"
 
 [lib]
 crate-type = ["rlib"]
