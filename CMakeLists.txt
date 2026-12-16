@@ -816,11 +816,13 @@ add_rs_component_workspace(packages/:Plugins
     host-types
     login-prompt
     host-auth
+    host-login
     host-crypto
     host-vault
     web-crypto
     transact
     transact-admin
+    transact-query-auth
     workshop
     config
     producers
@@ -866,6 +868,7 @@ psibase_package(
     SERVICE transact
         SITE ${Plugins_OUTPUT_FILE_transact} /plugin.wasm
         SITE ${Plugins_OUTPUT_FILE_transact_admin} /admin.wasm
+        SITE ${Plugins_OUTPUT_FILE_transact_query_auth} /query-auth.wasm
     DEPENDS ${Plugins_DEP}
     PACKAGE_DEPENDS "TransactService(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "ClientData(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
 )
@@ -991,6 +994,7 @@ psibase_package(
         DATA ${Plugins_OUTPUT_FILE_host_prompt} /prompt.wasm
         DATA ${Plugins_OUTPUT_FILE_host_types} /types.wasm
         DATA ${Plugins_OUTPUT_FILE_host_auth} /auth.wasm
+        DATA ${Plugins_OUTPUT_FILE_host_login} /login.wasm
         DATA ${Plugins_OUTPUT_FILE_host_crypto} /crypto.wasm
         DATA ${Plugins_OUTPUT_FILE_host_vault} /vault.wasm
     DEPENDS ${Plugins_DEP}

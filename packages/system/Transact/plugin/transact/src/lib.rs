@@ -8,28 +8,22 @@ use errors::ErrorType::*;
 #[path = "../../shared/open_tx_table.rs"]
 mod open_tx_table;
 use open_tx_table::OpenTx;
-#[path = "../../shared/user_auth.rs"]
-mod user_auth;
 
 use transact::plugin::hook_handlers::*;
-use transact::plugin::types::Action as ImportAction;
 
 use host::client::api as Client;
 use host::http::api as Server;
-use host::types::types::{self as HostTypes, BodyTypes, Claim, PluginRef};
+use host::types::types::{self as HostTypes, PluginRef};
 
-use exports::transact::plugin::types::Action as ExportAction;
+use exports::transact::plugin::types::{Action, Claim};
 use exports::transact::plugin::{
-    api::Guest as Api, auth::Guest as Auth, authorized::Guest as Authorized, hooks::Guest as Hooks,
+    api::Guest as Api, authorized::Guest as Authorized, hooks::Guest as Hooks,
     network::Guest as Network,
 };
 
 use crate::trust::*;
 
 use psibase::services::transact::action_structs::setSnapTime;
-use psibase::{SignedTransaction, Tapos, TimePointSec, Transaction};
-use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 psibase::define_trust! {
     descriptions {
@@ -45,7 +39,7 @@ psibase::define_trust! {
         None => [add_evidence, add_signature, unhook_actions_sender, add_action_to_transaction, register_pre_publish_hook],
         Low => [],
         High => [hook_actions_sender],
-        Max => [set_propose_latch, propose, set_snapshot_time, get_query_token],
+        Max => [set_propose_latch, propose, set_snapshot_time],
     }
 }
 
@@ -113,7 +107,7 @@ fn schedule_action(
     validate_action_name(&method_name)?;
     let sender = get_action_sender(service.as_str(), method_name.as_str())?;
 
-    let action = psibase::Action::from(ImportAction {
+    let action = psibase::Action::from(Action {
         sender,
         service,
         method: method_name,
@@ -129,7 +123,7 @@ fn schedule_action(
     Ok(())
 }
 
-fn pack_staged_propose(actions: Vec<ImportAction>, auto_exec: bool) -> (String, String, Vec<u8>) {
+fn pack_staged_propose(actions: Vec<Action>, auto_exec: bool) -> (String, String, Vec<u8>) {
     let inner: Vec<psibase::Action> = actions.into_iter().map(Into::into).collect();
     (
         psibase::services::staged_tx::SERVICE.to_string(),
@@ -152,54 +146,13 @@ fn flush_propose_latch() -> Result<(), HostTypes::Error> {
         .map_err(|_| NotLoggedIn("flush_propose_latch").into())
 }
 
-/// The asks of `user_auth`, as this plugin makes them: `accounts` for the
-/// auth service, and that service's plugin's hooks.
-struct Chain;
-
-impl user_auth::Asks for Chain {
-    type Claim = Claim;
-    type Proof = transact::plugin::types::Proof;
-    type Error = HostTypes::Error;
-
-    fn auth_service(&mut self, user: &str) -> Result<String, HostTypes::Error> {
-        Ok(accounts::query::api::get_account(&user.to_string())?
-            .unwrap()
-            .auth_service)
-    }
-
-    fn claim(&mut self, auth_service: &str, user: &str) -> Result<Option<Claim>, HostTypes::Error> {
-        let plugin_ref = PluginRef::new(auth_service, "plugin", "transact-hook-user-auth");
-        on_user_auth_claim(plugin_ref, user)
-    }
-
-    fn proof(
-        &mut self,
-        auth_service: &str,
-        user: &str,
-        tx_hash: &[u8; 32],
-        claim: Option<&Claim>,
-    ) -> Result<Option<transact::plugin::types::Proof>, HostTypes::Error> {
-        let plugin_ref = PluginRef::new(auth_service, "plugin", "transact-hook-user-auth");
-        on_user_auth_proof(plugin_ref, user, tx_hash, claim)
-    }
-}
-
-impl From<ImportAction> for psibase::Action {
-    fn from(action: ImportAction) -> Self {
+impl From<Action> for psibase::Action {
+    fn from(action: Action) -> Self {
         psibase::Action {
             sender: action.sender.parse().unwrap(),
             service: action.service.parse().unwrap(),
             method: psibase::MethodNumber::from(action.method.as_str()),
             rawData: action.raw_data.into(),
-        }
-    }
-}
-
-impl From<Claim> for psibase::Claim {
-    fn from(claim: Claim) -> Self {
-        psibase::Claim {
-            service: claim.verify_service.parse().unwrap(),
-            rawData: claim.raw_data.clone(),
         }
     }
 }
@@ -289,18 +242,9 @@ impl Api for TransactPlugin {
         Ok(())
     }
 
-    fn propose(actions: Vec<ExportAction>, auto_exec: bool) -> Result<(), HostTypes::Error> {
+    fn propose(actions: Vec<Action>, auto_exec: bool) -> Result<(), HostTypes::Error> {
         assert_authorized_with_whitelist(FunctionName::propose, vec!["packages".into()])?;
 
-        let actions: Vec<ImportAction> = actions
-            .into_iter()
-            .map(|a| ImportAction {
-                sender: a.sender,
-                service: a.service,
-                method: a.method,
-                raw_data: a.raw_data,
-            })
-            .collect();
         let (service, method, packed) = pack_staged_propose(actions, auto_exec);
         schedule_action(service, method, packed)
     }
@@ -316,91 +260,6 @@ impl Network for TransactPlugin {
             <setSnapTime as psio::interface::Method>::NAME.to_string(),
             packed_args,
         )
-    }
-}
-
-#[derive(Deserialize)]
-struct LoginReply {
-    access_token: String,
-    #[allow(dead_code)]
-    token_type: String,
-}
-
-impl Auth for TransactPlugin {
-    fn get_query_token(app: String, user: String) -> Result<String, HostTypes::Error> {
-        assert_authorized_with_whitelist(FunctionName::get_query_token, vec!["host".into()])?;
-
-        let root_host: String = serde_json::from_str(&Server::get_json("/common/rootdomain")?)
-            .expect("Failed to deserialize rootdomain");
-        let actions = vec![ImportAction {
-            sender: user.clone(),
-            service: app,
-            method: "loginSys".to_string(),
-            raw_data: psio::to_pssz(&(root_host,)),
-        }];
-
-        let user_auth = user_auth::UserAuth::of(&mut Chain, &user)?;
-        let claims: Vec<Claim> = user_auth.claim().cloned().into_iter().collect();
-
-        let claims: Vec<psibase::Claim> = claims.into_iter().map(Into::into).collect();
-        let actions: Vec<psibase::Action> = actions.into_iter().map(Into::into).collect();
-
-        let now = chrono::Utc::now();
-        let expiration =
-            TimePointSec::from_chrono_floor(now + chrono::Duration::seconds(3)).unwrap();
-        // A login is good once: the node refuses one it has already exchanged
-        // for a token (gofractally/psibase#2390). Its expiry is a whole second,
-        // so two logins of one account to one app made within the same second
-        // were the same bytes, and the second was refused as a replay of the
-        // first (seen where two frames of the supervisor each ask for a token:
-        // a browser that keeps a frame's storage apart under each site). The
-        // millisecond the login is made in goes into a field of the reference
-        // block, which a login that is never broadcast has no other use for,
-        // so each login is its own. (The clock, not a random number: while a
-        // call waits for the vault's signature it is run again from the start
-        // and must build the same bytes that were signed; the supervisor holds
-        // the plugins' clock still for that.)
-        let made_at = (now.timestamp_millis() as u64 & 0xffff_ffff) as u32;
-        let tapos = Tapos {
-            expiration,
-            refBlockSuffix: made_at,
-            flags: Tapos::DO_NOT_BROADCAST_FLAG,
-            refBlockIndex: 0,
-        };
-
-        let tx = Transaction {
-            tapos,
-            actions,
-            claims,
-        };
-        let proofs: Vec<Vec<u8>> = user_auth
-            .proof(&mut Chain, &Sha256::digest(&psio::to_pssz(&tx)).into())?
-            .into_iter()
-            .map(|proof| proof.signature)
-            .collect();
-        let signed_tx = SignedTransaction {
-            transaction: psio::pssz::Nested::new(&tx).unwrap(),
-            proofs,
-            subjectiveData: None,
-        };
-        if signed_tx.proofs.len() != tx.claims.len() {
-            return Err(ClaimProofMismatch.into());
-        }
-
-        let response = Server::post(&HostTypes::PostRequest {
-            endpoint: "/login".to_string(),
-            body: HostTypes::BodyTypes::Bytes(psio::to_pssz(&signed_tx)),
-        })?;
-
-        let reply = match response {
-            BodyTypes::Json(t) => {
-                serde_json::from_str::<LoginReply>(&t).expect("Failed to deserialize response")
-            }
-            _ => {
-                return Err(BadResponse("Invalid body type").into());
-            }
-        };
-        Ok(reply.access_token)
     }
 }
 

@@ -96,7 +96,7 @@ describe("the dock's sign-out", () => {
         const source = readFileSync(new URL("../supervisor.ts", import.meta.url), "utf8");
         const body = source.slice(source.indexOf("hostSignOut(callerOrigin: string)"), source.indexOf("// The client plugin's transaction being signed"));
         const who = body.indexOf('getCallArgs("host", "accounts", "api", "get-current-user", [])');
-        const out = body.indexOf('getCallArgs("host", "accounts", "active-app", "logout", [])');
+        const out = body.indexOf('getCallArgs("host", "login", "api", "logout", [])');
         expect(who).toBeGreaterThan(0);
         expect(out).toBeGreaterThan(who);
         expect(body.slice(out)).toMatch(/return was;/);

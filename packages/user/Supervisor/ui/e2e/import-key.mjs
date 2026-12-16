@@ -1,6 +1,6 @@
 // An account that is held by a key file, brought to this browser
 // (gofractally/psibase#2275, #2334): the key is pasted on the sign-in page,
-// handed to `host:crypto` (through host:accounts and auth-sig's
+// handed to `host:crypto` (through host:login and auth-sig's
 // import-key) and kept by the vault from then on, where it signs. Then the
 // account is changed over to the visitor's passkey.
 //
