@@ -590,17 +590,29 @@ try {
         await shot("k-new-account");
         if (canCreate) await pressSeen("#new-account #na-go", "the New account page's Create account");
         const made = await page.locator("#new-account #na-use").waitFor({ state: "visible", timeout: 90000 }).then(() => true, () => false);
-        const page0 = (await page.locator("#new-account").innerText().catch(() => "")).replace(/\s+/g, " ").trim().slice(0, 300);
+        // (Every word of the page, with the service's own behind "Details".)
+        const page0 = (await page.locator("#new-account").evaluate((el) => el.textContent ?? "").catch(() => "")).replace(/\s+/g, " ").trim().slice(0, 400);
         await shot("k-new-account-made");
         sent = published(from);
         const prompts1 = await prompts();
         say(canCreate && made && sent.length === 1 && /^auth-delg::newaccount$/i.test(sent[0].join()) && applied() - before === 1, `k0. THE DOCK'S "New account" PAGE MAKES AN ACCOUNT OWNED BY THE PERSON IN ONE TRANSACTION: the name typed: "${hint}"; the page then: "${page0}"; published ${JSON.stringify(sent)}; applied ${applied() - before}; passkey prompts for it: ${prompts1 - prompts0}`);
-        if (!made) throw new Error(`the New account page did not make ${owned}: nothing of an owned account can be walked`);
-        // ("Use <name>": the page's one way on, into the account just made.)
-        await pressSeen("#new-account #na-use", "the New account page's Use");
-        const inIt = await page.waitForFunction(() => window.__home.role?.path?.length === 2, null, { timeout: T }).then(() => true, () => false);
-        say(inIt && (await page.locator("#new-account").isHidden()), `k0. "Use ${owned}" ENTERS IT: role ${JSON.stringify(await rolePath())}; the page's note: "${(await page.locator("#new-account .na-hint").last().innerText().catch(() => "")).trim()}"`);
-        if (!inIt) throw new Error(`${owned} was not entered`);
+        if (made) {
+            // ("Use <name>": the page's one way on, into the account just made.)
+            await pressSeen("#new-account #na-use", "the New account page's Use");
+            const inIt = await page.waitForFunction(() => window.__home.role?.path?.length === 2, null, { timeout: T }).then(() => true, () => false);
+            say(inIt && (await page.locator("#new-account").isHidden()), `k0. "Use ${owned}" ENTERS IT: role ${JSON.stringify(await rolePath())}; the page's note: "${(await page.locator("#new-account .na-hint").last().innerText().catch(() => "")).trim()}"`);
+            if (!inIt) throw new Error(`${owned} was not entered`);
+        } else {
+            // THE PAGE MADE NONE (said above, and counted): so that the sheet is walked all the same, the account is
+            // made from the command line as anybody may make one that names a person its owner, and entered by its row.
+            console.log(`(k: ${owned} is made from the command line, the page having made none, and entered by the menu's row)`);
+            push([{ sender: mate, service: "auth-delg", method: "newAccount", data: { name: owned, owner: name, mode: "requireNew" } }]);
+            await page.goto(`${HOME}/`);
+            await page.waitForFunction(() => window.__home?.account, null, { timeout: T });
+            await menu();
+            await pressSeen(`[data-role-enter="${owned}"]`, "the menu's row of the owned account");
+            await page.waitForFunction(() => window.__home.role?.path?.length === 2, null, { timeout: T });
+        }
         const signedBefore = () => page.evaluate(() => window.__home.roleSigned.length);
         // k1. CANCEL: the sheet lists what the app asked for; no key is used and nothing is sent.
         ({ f, from, before } = await typeAndSave("Owned " + owned));
