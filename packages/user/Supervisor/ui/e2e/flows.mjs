@@ -175,13 +175,13 @@ const FLOWS = [
     { id: "s5-grant-address-asks-first", start: "the address of the vault's page that gives an app's pages their keys, reached by a bare navigation, for an account whose vault is not open in this browser", state: 5, choice: "\"Not now\"", end: "the page asks before any passkey is used; declined, nothing was used and nobody is signed in", max: 3, why: "the vault's page, and the sign-in page it goes back to", passkey: 0, presses: 1, asked: 0 },
     { id: "e4-logout-stays-in-the-app", start: "e", state: 4, choice: "none", end: "nobody is signed in to the wallet, and the sign-in page's address that logs out was never visited: the wallet's page asked the supervisor's frame under it", max: 2, why: "the wallet's own answer to its first page (E), S", passkey: 0, presses: 0, asked: 0 },
     { id: "s1-forged-via-comes-to-rest", start: "the sign-in page's address with `via=enter` and a request, written by anyone: no entering page sent the visitor", state: 1, choice: "\"Create an account\"", end: "the sign-up service's first page, by the wallet's entering page, once", max: 3, why: "S (the forged address), E (once, for the one-time key), H", passkey: 0, presses: 1, asked: 0 },
-    { id: "b1-signin-button", start: "b", state: 1, choice: "\"Sign in\", then sign up through the provider", end: "Home, as the new account (the public home page, opened after that, is entered as it without asking)", max: 9, why: "S E H P Y I [K E O (the development provider has no page: 8). The home page asks the vault's frame for the request as its button is pressed, and the round still goes by the home page's entering page (E) between the sign-in page and the sign-up service, as measured: before #2532 this row was S H P N K E A, with no such visit", passkey: 1, presses: 4, asked: 0 },
+    { id: "b1-signin-button", start: "b", state: 1, choice: "\"Sign in\", then sign up through the provider", end: "Home, as the new account (the front page, opened after that, has the account's mark and no session)", max: 9, why: "S E H P Y I [K E O (the development provider has no page: 8). The home page asks the vault's frame for the request as its button is pressed, and the round still goes by the home page's entering page (E) between the sign-in page and the sign-up service, as measured: before #2532 this row was S H P N K E A, with no such visit", passkey: 1, presses: 4, asked: 0 },
     { id: "c1-create-button", start: "c", state: 1, choice: "\"Create your account\", then sign up through the provider", end: "Home, as the new account", max: 10, why: "the home page itself, then as b1-signin-button", passkey: 1, presses: 4, asked: 0 },
     // ---- signed in on this browser
     { id: "a4-open", start: "a", state: 4, choice: "none", end: "the wallet", max: 1, why: "A", passkey: 0, presses: 0, asked: 0 },
-    { id: "b4-open", start: "b", state: 4, choice: "none", end: "the home page, as the account", max: 1, why: "A", passkey: 0, presses: 0, asked: 0 },
+    { id: "b4-open", start: "b", state: 4, choice: "none", end: "the front page, with the account's mark; its host has no session", max: 1, why: "A", passkey: 0, presses: 0, asked: 0 },
     { id: "a2-open", start: "a", state: 2, choice: "none: the wallet is entered as whoever is signed in", end: "the wallet, as the account", max: [5, 6], why: ["E S L R A", "E S G S R A: nobody pressed on the sign-in page, so the vault's page asks"], passkey: 0, presses: [0, 1], asked: [0, 1] },
-    { id: "g2-home-quiet", start: "g", state: 2, choice: "none", end: ["the home page, as the account, with no question", "the public home page, with no question"], max: 5, why: ["A S L R A", "A S G S A: the vault's page is reached and, having to ask, gives nothing"], passkey: 0, presses: 0, asked: 0 },
+    { id: "g2-home-quiet", start: "g", state: 2, choice: "none", end: "the front page, with no question: it begins no round of signing in", max: 1, why: "A", passkey: 0, presses: 0, asked: 0 },
     { id: "a3-declined", start: "a", state: "3, and the browser has cleared what the vault's frame kept under the wallet's pages", only: "safari", choice: "\"Not now\" to the vault's question", end: "the accounts; nobody is signed in to the wallet", max: 5, why: "E S G S, and S once more for the accounts (the keys have to be fetched, and nobody pressed: the vault's page asks)", passkey: 0, presses: 1, asked: 1 },
     { id: "b2-signin-button", start: "b", state: 2, only: "safari", choice: "\"Sign in\" on the public home page", end: "the home page, as the account", max: 5, why: "S G S R A, and the vault's page asks", passkey: 0, presses: 1, asked: 1 },
     // ---- from the app's menu
@@ -206,14 +206,13 @@ const FLOWS = [
     { id: "a-after-logout-open", start: "a", state: "logged out of the app", choice: "none", end: "the accounts again: not signed back in", max: 2, why: "E S", passkey: 0, presses: 0, asked: 0 },
     { id: "a-after-logout-continue", start: "a", state: "logged out of the app", choice: "\"Continue as\" the account", end: "the wallet, as the account", max: 3, why: "L R A (as Safari too: logging out of the wallet left the account's keys under its pages, and the press is what enters)", passkey: 0, presses: 1, asked: 0 },
     { id: "a-after-logout-not-now", start: "a", state: "logged out of the app", choice: "\"Not now\"", end: ["the home page, entered by itself as the account", "the public home page"], max: 5, why: "the home page, and what g2-home-quiet does from there", passkey: 0, presses: 1, asked: 0 },
-    { id: "e4-logout-home", start: "e", state: 4, choice: "none (the home page is public)", end: "the public home page, and it stays so", max: 1, why: "A: the supervisor's frame under the home page logs out, with no visit", passkey: 0, presses: 0, asked: 0 },
     // ---- another app on the account library: the Bitcoin wallet (its keys are the vault's; its page shows "Sign in" when the node says nobody is signed in)
     { id: "w3-btcwallet-sign-in", start: "the Bitcoin wallet's own \"Sign in\" button, on a page of it that was left open", state: "3: the app was entered before and its session is gone", choice: "none: the browser is signed in and the wallet was entered as the account", end: "the Bitcoin wallet, as the account", max: 4, why: "S L R A: the button is common-lib's `account.signIn()`, so the request comes with the visitor from the wallet's page (its policy lets it hold the vault's frame) and the round does not go by the entering page for one; as Safari the wallet's pages hold the account's keys", passkey: 0, presses: 0, asked: 0 },
     { id: "w4-btcwallet-switch", start: "the Bitcoin wallet's menu: Switch account", state: 4, choice: "another account the Bitcoin wallet was entered as, from the menu's own list; the switching page asks, in a window of its own", end: "the Bitcoin wallet, as that account", max: 1, window: 1, why: "as d4-switch-listed; the Bitcoin wallet's page may load itself again when its account changes (lib/keys-vault.ts), which is its own doing", passkey: 0, presses: 1, asked: 0 },
     { id: "w4-btcwallet-logout", start: "the Bitcoin wallet's menu: Log out", state: 4, choice: "none", end: "nobody is signed in to the Bitcoin wallet; the sign-in page's address that logs out was never visited", max: 2, why: "the Bitcoin wallet's own answer to its first page (E), S", passkey: 0, presses: 0, asked: 0 },
     // ---- signed out of this browser; the passkey is still on the device
     { id: "a5-login", start: "a", state: 5, choice: "log in by typing the name", end: "the wallet, as the account", max: [7, 8], why: ["E S K S L R A", "E S K S G S R A"], passkey: 1, presses: 1, asked: 0 },
-    { id: "c5-login", start: "c", state: 5, choice: "\"Sign in\" on the home page, then the name", end: "the home page, as the account", max: [8, 9], why: ["A, and A once more (begun as the home page on the last visit's word, it loads itself anew as the landing page), S K S L R A", "A A S K S G S R A"], passkey: 1, presses: 1, asked: 0 },
+    { id: "c5-login", start: "c", state: 5, choice: "\"Sign in\" on the home page, then the name", end: "Home, as the account", max: [8, 9], why: ["A, and A once more (begun as the home page on the last visit's word, it loads itself anew as the landing page), S K S L R A", "A A S K S G S R A"], passkey: 1, presses: 1, asked: 0 },
     { id: "a5-login-cancelled", start: "a", state: 5, choice: "log in by name; the passkey prompt is cancelled once, then used", end: "the first screen, which says no passkey was used, and then the wallet", max: [9, 10], why: "as a5-login, and K S once more for the prompt that was cancelled", passkey: 2, presses: 2, asked: 0 },
     { id: "d5-login-another", start: "d", state: "4, and the visitor has another account that this browser does not list (its passkey is on the device)", choice: "the accounts' \"Log in to another account\", then that account's name", end: "the wallet, as the account that was typed; the accounts then list both", max: [7, 8], why: ["S S K S L R A: the accounts, the log-in screen in their place, the passkey on the vault's page, and the round's end as for any typed log-in", "S S K S G S R A: the wallet's pages do not hold that account's keys, so the vault's page gives them; the request came with the visitor from the wallet's page"], passkey: 1, presses: 2, asked: 0 },
 ];
@@ -573,15 +572,12 @@ const where = async (p) => {
     if (u.pathname.startsWith("/common/enter") || (await p.page.locator('script[src="/common/enter.js"]').count().catch(() => 0)) > 0)
         return { ...at, kind: "entering", says: `an entering page: "${await textOf(p, 80)}"` };
     if (u.host === `${home}.${root}`) {
-        if (await visible(p, "#account-button")) {
-            // The home page names the account in its menu.
-            await p.page.click("#account-button").catch(() => undefined);
-            const who = (await p.page.locator("#account-menu .who").innerText({ timeout: 3000 }).catch(() => "")).trim();
-            await p.page.keyboard.press("Escape").catch(() => undefined);
-            return { ...at, kind: "app", who, says: `the home page, as ${who || "nobody it names"}` };
-        }
-        if (await visible(p, "#landing")) return { ...at, kind: "public", says: "the public home page" };
-        return { ...at, kind: "app", who: "", says: `the home page, naming nobody yet: "${await textOf(p, 80)}"` };
+        // THE FRONT PAGE IS THE SAME FOR EVERYONE, and has no session. Its bar has the mark of the account in front on
+        // this device (named for someone who cannot see it), or a visitor's "Log in" and "Sign up".
+        const named = (await p.page.locator("#landing nav .nav-avatar >> visible=true").first().getAttribute("aria-label", { timeout: 1000 }).catch(() => "")) ?? "";
+        const who = /^Signed in as ([a-z0-9][a-z0-9-]*)$/.exec(named)?.[1] ?? "";
+        if (await visible(p, "#landing")) return { ...at, kind: "public", who, says: who ? `the front page, with ${who}'s mark` : "the front page, as a visitor has it" };
+        return { ...at, kind: "failure", says: `the front page's address, showing "${await textOf(p, 80)}"` };
     }
     if (u.host === `${homeApp}.${root}`) {
         // Home names the account on the button of its account panel ("Your account: <name>, fuel ..."); signed out it has none.
@@ -607,7 +603,7 @@ const showsAccount = async (p, name, ms = T) => {
     const end = Date.now() + ms;
     for (;;) {
         const at = await where(p).catch(() => ({ kind: "between", says: "between pages" }));
-        if (at.kind === "app" && at.who === name) return at;
+        if ((at.kind === "app" || at.kind === "public") && at.who === name) return at;
         if (Date.now() > end) return at;
         await p.page.waitForTimeout(400);
     }
@@ -946,7 +942,7 @@ const walletMember = async (key) => {
     if (at.who !== p.name) throw new Error(`to begin with, the wallet shows ${at.says} and not ${p.name}`);
     return p;
 };
-/** A visitor signed up from the home page's button, resting on the home page as their account. */
+/** A visitor signed up from the front page's button, resting on the front page, which has their mark. */
 const homeMember = async (key) => {
     let p = V[key];
     if (!p || p.broken || !p.name) {
@@ -956,12 +952,12 @@ const homeMember = async (key) => {
         await p.page.click("#landing a[data-sign-in] >> visible=true");
         await welcome(p.page);
         await press(p, PROVIDER);
-        // (The sign-up ends in Home; the home page, opened after it, is entered as the account without asking.)
+        // (The sign-up ends in Home; the front page, opened after it, has the account's mark.)
         await signUpFrom(p, p.name);
     }
     await p.page.goto(`${HOME}/`);
     const at = await showsAccount(p, p.name);
-    if (at.who !== p.name) throw new Error(`to begin with, the home page shows ${at.says} and not ${p.name}`);
+    if (at.who !== p.name) throw new Error(`to begin with, the front page shows ${at.says} and not ${p.name}'s mark`);
     return p;
 };
 /**
@@ -1040,8 +1036,8 @@ const expect = (r, ok, what) => {
 
 /**
  * THE END: the session of `host`, what the page shows, and both again after a reload.
- * `end`: { host, as } an app's page as an account; { host, public } the public page with nobody
- * signed in; { signIn: kind, host } a screen of the sign-in page, with nobody signed in to `host`.
+ * `end`: { host, as } an app's page as an account; { host, public } the public page, whose host has
+ * nobody's session (`front`: whose mark its bar has; null: a visitor's bar); { signIn: kind, host } a screen of the sign-in page, with nobody signed in to `host`.
  */
 const endState = async (r, p, end) => {
     const once = async (when) => {
@@ -1059,6 +1055,7 @@ const endState = async (r, p, end) => {
             ok = expect(r, at.kind === "public", `${when}: the tab rests on ${at.says}, not on the public page`) && ok;
             const who = await sessionAt(p, end.host);
             ok = expect(r, !who, `${when}: ${end.host}'s session is ${who} and the page is the public one`) && ok;
+            if ("front" in end) ok = expect(r, (at.who ?? "") === (end.front ?? ""), `${when}: the tab rests on ${at.says}, and ${end.front ? `${end.front}'s mark` : "a visitor's bar"} was expected`) && ok;
             return { ok, says: at.says };
         }
         const who = await sessionAt(p, end.host);
@@ -1452,10 +1449,9 @@ await flow("a-after-logout-not-now", async (r) => {
         act: async () => {
             await press(p, '#acct-below button:has-text("Not now")');
             await p.page.waitForURL((u) => u.host === `${home}.${root}`, { timeout: T });
-            // The home page may enter a signed-in browser by itself: it rests when that is over.
             await settle(p, 3000);
         },
-        end: SAFARI ? { host: home, public: true } : { host: home, as: p.name },
+        end: { host: home, public: true },
         back: { allow: ["chooser"], names: [p.name] },
     });
 });
@@ -2207,10 +2203,10 @@ await flow("b1-signin-button", async (r) => {
         end: { host: homeApp, as: p.name },
         back: { names: [p.name] },
     });
-    // The home page, opened after that, is entered as the account without asking.
+    // The front page, opened after that, has the account's mark; its host has no session, and is asked for none.
     await p.page.goto(`${HOME}/`);
     const there = await showsAccount(p, p.name);
-    expect(r, there.who === p.name && (await sessionAt(p, home)) === p.name, `the home page, opened after the sign-up, shows ${there.says} (session: ${(await sessionAt(p, home)) ?? "nobody's"})`);
+    expect(r, there.who === p.name && !(await sessionAt(p, home)), `the front page, opened after the sign-up, shows ${there.says} (session: ${(await sessionAt(p, home)) ?? "nobody's"})`);
 });
 
 await flow("b4-open", async (r) => {
@@ -2221,7 +2217,7 @@ await flow("b4-open", async (r) => {
             await p.page.goto(`${HOME}/`);
             await settle(p);
         },
-        end: { host: home, as: p.name },
+        end: { host: home, public: true, front: p.name },
         back: false,
     });
 });
@@ -2261,26 +2257,6 @@ await flow("a3-declined", async (r) => {
     }
 });
 
-await flow("e4-logout-home", async (r) => {
-    const p = await homeMember("three");
-    await measure(r, p, {
-        act: async () => {
-            await p.page.click("#account-button");
-            await menuItem(p, "Log out").click();
-            await p.page.waitForSelector("#landing a[data-sign-in]", { state: "visible", timeout: T });
-            await settle(p, 3000);
-        },
-        end: { host: home, public: true },
-        back: { never: [p.name] },
-    });
-    // Opened again in the same tab: still the public page, and nobody was signed back in.
-    await p.page.goto(`${HOME}/`);
-    await settle(p, 3000);
-    const at = await where(p);
-    expect(r, at.kind === "public" && !(await sessionAt(p, home)), `opened again after logging out, the home page is ${at.says} (session: ${(await sessionAt(p, home)) ?? "nobody's"})`);
-    p.broken = true;
-});
-
 // ---- V4: signs up from the network's own host; later signs out of the browser and logs in by name.
 
 await flow("c1-create-button", async (r) => {
@@ -2306,10 +2282,10 @@ await flow("c5-login", async (r) => {
             await landing(p, ROOT);
             await p.page.click('#landing a[data-sign-in]:has-text("Sign in") >> visible=true');
             await typeAndLogIn(p, p.name);
-            await p.page.waitForURL((u) => u.host === `${home}.${root}` && !u.pathname.startsWith("/common/enter"), { timeout: 90000 });
-            await arrived(p, home);
+            // (The front page's "Sign in" is the sign-in FOR HOME: the round ends there.)
+            await arrived(p, homeApp);
         },
-        end: { host: home, as: p.name },
+        end: { host: homeApp, as: p.name },
         back: { names: [p.name] },
     });
 });
@@ -2484,10 +2460,9 @@ await flow("g2-home-quiet", async (r) => {
     await measure(r, p, {
         act: async () => {
             await p.page.goto(`${HOME}/`);
-            // Entered by itself, or left as the public page: it rests when that is over.
             await settle(p, 4000, 60000);
         },
-        end: SAFARI ? { host: home, public: true } : { host: home, as: p.name },
+        end: { host: home, public: true },
         back: false,
     });
 });
