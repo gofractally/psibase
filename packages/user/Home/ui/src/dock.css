@@ -372,6 +372,24 @@ body[data-width="narrow"] #unpublished .press { min-height: 44px; }
 #carried code { font: 12.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); background: var(--hi); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; word-break: break-all; }
 #carried .press { flex: none; min-height: 32px; padding: 5px 12px; white-space: nowrap; }
 body[data-carried] #stage { top: calc(var(--top) + var(--carried-h, 0px)); }
+/* ---- "<A> opened <B>": the dock's own row under the bar while an app that another app's page brought forward is in
+   front (main.ts `drawOpened`, opened.ts). A row of its own: the stage starts under it, whatever its height. ---- */
+#opened { position: fixed; z-index: 21; top: var(--top); left: 0; right: 0; display: flex; align-items: center; gap: 10px; padding: 6px calc(8px + env(safe-area-inset-right, 0px)) 6px calc(14px + env(safe-area-inset-left, 0px));
+    background: var(--bar); border-bottom: 1px solid var(--line); font-size: 13px; color: var(--text); }
+#opened[hidden] { display: none; }
+#opened p { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+#opened .press { flex: none; min-height: 32px; padding: 5px 12px; white-space: nowrap; }
+#opened .opened-x { flex: none; width: 32px; height: 32px; border: 0; border-radius: 8px; background: none; color: var(--soft); font-size: 20px; line-height: 30px; }
+#opened .opened-x:hover, #opened .opened-x:focus-visible { background: var(--line); color: var(--text); }
+body[data-opened] #stage { top: calc(var(--top) + var(--opened-h, 0px)); }
+/* (Under the other rows that stand under the bar, where one is up too: the store's line; on a phone, the open window's.) */
+body[data-carried] #opened { top: calc(var(--top) + var(--carried-h, 0px)); }
+body[data-opened][data-carried] #stage { top: calc(var(--top) + var(--carried-h, 0px) + var(--opened-h, 0px)); }
+body[data-width="narrow"][data-win] #opened { top: calc(var(--top) + 44px); }
+body[data-width="narrow"][data-win][data-opened] #stage { top: calc(var(--top) + 44px + var(--opened-h, 0px)); }
+body[data-width="narrow"] #opened { font-size: 15px; }
+body[data-width="narrow"] #opened .press { min-height: 44px; min-width: 44px; }
+body[data-width="narrow"] #opened .opened-x { width: 44px; height: 44px; }
 /* (The store's page, brought up at a link's or another app's bidding, takes no press for a moment: main.ts `holdCarried`.) */
 body[data-carried-hold] #stage iframe { pointer-events: none; }
 body[data-width="narrow"] #carried { flex-direction: column; align-items: stretch; font-size: 15px; padding-top: 10px; padding-bottom: 10px; }

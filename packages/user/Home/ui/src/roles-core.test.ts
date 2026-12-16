@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { type Entered, MAX_PATH, roleUse, eventBlockOf, confirmDown, isRefusal, failureOf, REFUSED, saysUnread, UNREAD_SAID_AFTER, cantConfirmWords, askTillAnswered, oneAnswer, couldNotAsk, COULD_NOT_ASK, readThrough, SESSION_ENDED, READ_TRIES, stackOnStart, stackFor, notEnteredWords, PROPOSED_NOTE_MS, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, HELD_CONFIRMING, roleLeftWords, sendHold, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
+import { type Entered, MAX_PATH, roleUse, eventBlockOf, confirmDown, isRefusal, failureOf, REFUSED, saysUnread, UNREAD_SAID_AFTER, cantConfirmWords, askTillAnswered, oneAnswer, couldNotAsk, COULD_NOT_ASK, readThrough, SESSION_ENDED, READ_TRIES, stackOnStart, stackFor, notEnteredWords, PROPOSED_NOTE_MS, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, HELD_CONFIRMING, roleLeftWords, sendHold, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal, rolesAsked, rolesDrawn, ROLES_AGAIN } from "./roles-core";
 import { type Action, type Answer, layerHeight } from "./roles-hooks";
 import { story as roles } from "./roles-story";
 
@@ -580,5 +580,101 @@ describe("a question has three states: not asked, could not be asked, answered (
         give({ answer: "auth-multi" });
         expect(await team).toBe(true);
         expect(kept.known("team")).toEqual({ answer: "auth-multi" });
+    });
+});
+
+describe("the Roles section of the account's panel: none, could not ask, and not answered yet never look alike (rolesDrawn, rolesAsked)", () => {
+    type Row = { account: string };
+    const tick = () => new Promise<void>((done) => setTimeout(done, 0));
+    /** A registry that answers what it is told to, in turn; and what it was asked. */
+    const registry = (...answers: (Row[] | Error)[]) => {
+        const asked: string[] = [];
+        const ask = (of: string) => {
+            asked.push(of);
+            const next = answers.shift();
+            return next === undefined || next instanceof Error ? Promise.reject(next ?? new Error("nothing more")) : Promise.resolve(next);
+        };
+        return { asked, ask };
+    };
+
+    it("ANSWERED, WITH ROWS: the rows", () => {
+        expect(rolesDrawn({ answer: [{ account: "union" }] })).toEqual({ draw: "rows", rows: [{ account: "union" }] });
+    });
+    it("ANSWERED, AND THERE ARE NONE: a person is told so in plain words, with no press to ask again", () => {
+        expect(rolesDrawn<Row>({ answer: [] })).toEqual({ draw: "none", words: "You have no shared accounts yet." });
+    });
+    it("in a role, none is said of that account", () => {
+        expect(rolesDrawn<Row>({ answer: [] }, "Union")).toEqual({ draw: "none", words: "Union has no roles of its own." });
+    });
+    it("COULD NOT BE ASKED: said as that, with 'Try again'; never the words for none (as a person, and in a role)", () => {
+        const failed = { draw: "failed", words: "Shared accounts could not be read.", again: { press: ROLES_AGAIN, label: "Try again" } };
+        expect(rolesDrawn<Row>(COULD_NOT_ASK)).toEqual(failed);
+        expect(rolesDrawn<Row>(COULD_NOT_ASK, "Union")).toEqual(failed);
+    });
+    it("NOT ANSWERED YET: neither of the two is said", () => {
+        expect(rolesDrawn<Row>(undefined)).toEqual({ draw: "waiting" });
+        expect(rolesDrawn<Row>(undefined, "Union")).toEqual({ draw: "waiting" });
+    });
+
+    it("a registry that fails is kept as COULD NOT ASK (not as an empty answer), and the panel is told", async () => {
+        const { ask } = registry(new Error("the node did not answer"));
+        let told = 0;
+        const kept = rolesAsked<Row>(ask, () => ++told);
+        await kept.read("alice");
+        expect(kept.known("alice")).toBe(COULD_NOT_ASK);
+        expect(rolesDrawn(kept.known("alice")).draw).toBe("failed");
+        expect(told).toBe(1);
+    });
+    it("a registry that answers none is kept as an answer of none (not as a failure)", async () => {
+        const { ask } = registry([]);
+        const kept = rolesAsked<Row>(ask, () => undefined);
+        await kept.read("alice");
+        expect(kept.known("alice")).toEqual({ answer: [] });
+        expect(rolesDrawn(kept.known("alice")).draw).toBe("none");
+    });
+    it("'TRY AGAIN' ASKS AGAIN: the failure's line comes down at once, and the new answer is what is drawn", async () => {
+        const { ask, asked } = registry(new Error("the node did not answer"), [{ account: "union" }]);
+        const drawn: string[] = [];
+        const kept = rolesAsked<Row>(ask, () => drawn.push(rolesDrawn(kept.known("alice")).draw));
+        await kept.read("alice");
+        const again = kept.again("alice");
+        expect(asked).toEqual(["alice", "alice"]);
+        expect(kept.known("alice")).toBeUndefined();
+        await again;
+        expect(kept.known("alice")).toEqual({ answer: [{ account: "union" }] });
+        expect(drawn).toEqual(["failed", "waiting", "rows"]);
+    });
+    it("rows that cannot be read again are not shown as if they had been: the failure replaces them", async () => {
+        const { ask } = registry([{ account: "union" }], new Error("the node did not answer"));
+        const kept = rolesAsked<Row>(ask, () => undefined);
+        await kept.read("alice");
+        const second = kept.read("alice");
+        // (Until the new word is in, what was answered stays up.)
+        expect(kept.known("alice")).toEqual({ answer: [{ account: "union" }] });
+        await second;
+        expect(kept.known("alice")).toBe(COULD_NOT_ASK);
+    });
+    it("what is known is ONE ACCOUNT'S: nothing of it is said for another, and a word on its way for the account before is dropped", async () => {
+        let late: (rows: Row[]) => void = () => undefined;
+        const answers: Promise<Row[]>[] = [new Promise<Row[]>((done) => (late = done)), Promise.resolve([])];
+        const kept = rolesAsked<Row>(() => answers.shift()!, () => undefined);
+        void kept.read("alice");
+        await kept.read("union");
+        expect(kept.known("alice")).toBeUndefined();
+        late([{ account: "union" }]);
+        await tick();
+        expect(kept.known("union")).toEqual({ answer: [] });
+        expect(kept.known("alice")).toBeUndefined();
+    });
+    it("forgotten (the account in use changed): nothing is known, and an answer on its way is dropped", async () => {
+        let late: (rows: Row[]) => void = () => undefined;
+        let told = 0;
+        const kept = rolesAsked<Row>(() => new Promise<Row[]>((done) => (late = done)), () => ++told);
+        void kept.read("alice");
+        kept.forget();
+        late([{ account: "union" }]);
+        await tick();
+        expect(kept.known("alice")).toBeUndefined();
+        expect(told).toBe(0);
     });
 });

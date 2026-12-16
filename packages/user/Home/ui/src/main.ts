@@ -49,7 +49,7 @@ import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, ope
 
 import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
 import { type Carried, accountControl, knownWho, welcomeShown, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore, STORE_ASKS, strayWords } from "./arrive";
-import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
+import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
 import { type Action, type Role, REGISTRY_APP, connectRoles, connectRolesSend, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { mayAskApps, throughHome } from "./asks";
@@ -61,7 +61,8 @@ import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 
 import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
 import { forgetFragment, keptPlaceOf, placeForRound as roundPlace, takeFragment } from "./kept-fragment";
-import { type Desk, type HomeSettings, type Named, accountWays, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
+import { type Opened, OPENED_BACK, OPENED_CLOSE, backOf, openedAfter, openedStill, openedWords } from "./opened";
+import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, accountWays, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
 import { websiteRow } from "./website";
 import "./dock.css";
 import { sheetHeight } from "./ask-sheet";
@@ -129,10 +130,15 @@ let desk: Desk = { open: [], routes: {} };
  * the last. Everything about roles is asked of the one hooks module (roles-hooks.ts).
  */
 let rolePath: Entered[] = [];
-/** The Roles section as last read: the roles of the account in use, each with what waits. */
-let roleRows: { of: string; rows: Role[] } | undefined;
 /** Said once, in the account's panel, after a role was left because the account's members changed. */
 let roleSaid = "";
+/**
+ * Whether it is known yet if a welcome applies to this arrival (desk.ts `WelcomeKnown`): while it is not, the dock's
+ * own page paints its plain ground and not the landing page (`draw`, desk.ts `ownPagePaints`).
+ */
+let welcomeKnown: WelcomeKnown = "decided";
+/** "<A> opened <B>": the dock's notice under the bar while an app another app's page brought forward is in front (opened.ts). */
+let openedBy: Opened | undefined;
 /**
  * THE DOCK'S APPS: the account's own, as the app store has them on chain (the apps the network pre-adds for
  * everybody, less those the account removed, then those it added: README, decision 36). ON A NETWORK THAT HAS THE
@@ -588,10 +594,11 @@ const unloadAll = () => {
  * supervisor, and the node is not asked about the app through the dock's own host (it answers nobody there).
  * (Not "Account & keys": that is an account's.)
  */
-const showVisitor = (app: string, path: string | undefined, push: boolean): void => {
+const showVisitor = (app: string, path: string | undefined, push: boolean, asker?: string): void => {
     if (app === KEYS_APP) return;
     const loaded = frames.has(app);
     const route = path ?? desk.routes[app] ?? "/";
+    openedBy = openedAfter(openedBy, active, app, asker ? { app: asker, at: desk.routes[asker] ?? "/" } : undefined);
     active = app;
     desk.routes[app] = route;
     const url = address(app, route);
@@ -612,7 +619,7 @@ const showVisitor = (app: string, path: string | undefined, push: boolean): void
  */
 const show = (app: string, path: string | undefined, push: boolean, asker?: string, how?: Carried["how"]): void => {
     if (!isApp(app)) return;
-    if (!who) return showVisitor(app, path, push);
+    if (!who) return showVisitor(app, path, push, asker);
     // (A role was left unasked and the notice is not acknowledged: NO APP IS FRAMED meanwhile. It comes up on OK.)
     if (roleLeft) return void (roleLeft = { ...roleLeft, front: app, at: path });
     // (Whether it is the auth service of an account on the stack in use is not known until the frame has confirmed
@@ -718,6 +725,9 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
     pending = undefined;
     if (refused && app !== refused.askerApp) refused = undefined;
     if (offer && app !== offer.askerApp) offer = undefined;
+    // ANOTHER APP'S PAGE BROUGHT THIS ONE FORWARD: the dock says so under the bar, with the way back (opened.ts).
+    // (The place the asker is at NOW is the place "Back" returns to.)
+    openedBy = openedAfter(openedBy, active, app, asker ? { app: asker, at: desk.routes[asker] ?? "/" } : undefined);
     active = app;
     const url = placeOf(app, route);
     if (push && url !== `${location.pathname}${location.search}${location.hash}`) history.pushState(null, "", url);
@@ -852,12 +862,15 @@ const draw = () => {
     tellShown();
     // (An app waits for the store's answer on a visit after the first, `show`: the stage is the dock's plain ground for
     // that moment, not the landing page. If the store does not answer at the first asking, the landing page says so.)
-    $("desktop").hidden = !!active || !who || apart !== undefined || (!!pending && appsRead && !dockRead && dockTries === 0);
+    // (Nor while it is not known whether a welcome's step comes next, a new account's arrival: the plain ground, and
+    // then the right page, never the landing page for a moment first. desk.ts `ownPagePaints`.)
+    $("desktop").hidden = !!active || !who || apart !== undefined || (!!pending && appsRead && !dockRead && dockTries === 0) || ownPagePaints({ welcome: welcomeKnown, storeSilent: dockTries > 0 }) === "ground";
     $("tiles").hidden = !!stray;
     // (A visitor with an app in front: the app's place, not the welcome.)
     // (And only for somebody KNOWN to be a visitor: not while who is signed in is still being asked.)
     $("welcome").hidden = !welcomeShown(knownWho(answered, who), !!active);
     drawCarried();
+    drawOpened();
 
     const known = active ? appOf(active) : undefined;
     const title = active ? titles.get(active) : undefined;
@@ -934,6 +947,34 @@ const drawUnpublished = () => {
     const words = unpublishedWords(unpublished!);
     line.dataset.why = unpublished!;
     line.replaceChildren(el("p", {}, el("b", {}, words.said), " ", words.hint), el("button", { class: "press quiet", type: "button", "data-do": "unpublished-ok" }, words.ok));
+};
+
+/**
+ * "<A> OPENED <B>" (opened.ts): the dock's own row UNDER THE BAR while B is in front, with "Back" and a close. The
+ * stage starts under it, whatever its height: nothing of B's page is covered. Not in the bar, and not in B's frame.
+ */
+const drawOpened = () => {
+    const line = $("opened");
+    // (Up only while the app it is about is in front: any way of leaving that app ends it.)
+    openedBy = openedStill(openedBy, active);
+    const on = !!openedBy && apart === undefined;
+    line.hidden = !on;
+    document.body.toggleAttribute("data-opened", on);
+    if (!on || !openedBy) {
+        delete line.dataset.said;
+        return void line.replaceChildren();
+    }
+    const words = openedWords(openedBy, (app) => appOf(app)?.name ?? "");
+    const key = JSON.stringify(words);
+    if (line.dataset.said !== key) {
+        line.dataset.said = key;
+        line.replaceChildren(
+            el("p", { class: "grow", id: "opened-said" }, words.said),
+            el("button", { class: "press quiet", type: "button", id: "opened-back", "data-do": OPENED_BACK }, words.back),
+            el("button", { class: "opened-x", type: "button", id: "opened-close", "data-do": OPENED_CLOSE, "aria-label": words.closeLabel, title: words.closeLabel }, words.close),
+        );
+    }
+    document.body.style.setProperty("--opened-h", `${line.offsetHeight}px`);
 };
 
 const drawCarried = () => {
@@ -1325,6 +1366,14 @@ const endWelcome = () => {
 
 /** The step the itinerary stands at, of the apps this network has. */
 const welcomeStep = () => (desk.welcome && !desk.welcome.later ? welcomeSteps(desk.welcome.inviter, apps.map((a) => a.app), desk.welcome.invite)[desk.welcome.at] : undefined);
+
+/** IT IS KNOWN WHETHER A WELCOME APPLIES (its step is in front by now, or there is none): the dock's own page may paint the landing page. */
+const welcomeDecided = () => {
+    if (welcomeKnown === "decided") return;
+    welcomeKnown = "decided";
+    drawDesktop();
+    draw();
+};
 
 /** Shows the step the itinerary stands at; after the last, the landing page. */
 const stepWelcome = () => {
@@ -2131,21 +2180,21 @@ const appearanceRow = () => {
 
 /** The Roles section is read: the roles of the account in use, and what waits in each. */
 const readRoles = () => {
-    const as = who;
-    if (!as) return;
-    const of = inUse(as, rolePath);
-    // (Asked again where the host's session ended under it: a role was just entered or left. roles-core.ts `readThrough`.)
-    void readThrough(
-        () => roles.rolesOf(of),
-        () => who === as && inUse(as, rolePath) === of,
-    )
-        .then((rows) => {
-            if (who !== as || inUse(as, rolePath) !== of) return;
-            roleRows = { of, rows };
-            drawPanels();
-        })
-        .catch(() => undefined);
+    if (who) void roleRows.read(inUse(who, rolePath));
 };
+/**
+ * The Roles section as last read: the roles of the account in use, each with what waits; or THAT IT COULD NOT BE READ,
+ * which is never drawn as "none" (roles-core.ts `rolesAsked`, `rolesDrawn`).
+ */
+const roleRows = rolesAsked<Role>(
+    // (Asked again where the host's session ended under it: a role was just entered or left. roles-core.ts `readThrough`.)
+    (of) =>
+        readThrough(
+            () => roles.rolesOf(of),
+            () => !!who && inUse(who, rolePath) === of,
+        ),
+    () => drawPanels(),
+);
 /**
  * THE ACCOUNT IN USE CHANGED (a role entered or left): nothing of the account before stays loaded, the settings are
  * the new account's (kept per person, per role), and the app in front is loaded anew as it.
@@ -2358,7 +2407,7 @@ const confirmNow = (atLeast?: number): Promise<void> => {
         // (A rung is gone: no app goes on as the account that was in use.)
         unloadAll();
         active = undefined;
-        roleRows = undefined;
+        roleRows.forget();
         sessionAuth.forget();
         void readSessionAuth();
         takeSettings();
@@ -2382,7 +2431,7 @@ const roleChanged = () => {
     const before = rolePath;
     keepRole();
     unloadAll();
-    roleRows = undefined;
+    roleRows.forget();
     // (The auth service that may be framed was the account before's.)
     sessionAuth.forget();
     void readSessionAuth();
@@ -2410,8 +2459,8 @@ const enterRole = (account: string) => {
     const as = who;
     if (!as) return;
     const of = inUse(as, rolePath);
-    const listed = roleRows?.of === of ? roleRows.rows.find((r) => r.account === account) : undefined;
-    if (!listed) return;
+    const drawn = rolesDrawn(roleRows.known(of));
+    if (drawn.draw !== "rows" || !drawn.rows.some((r) => r.account === account)) return;
     // (The registry's level is the lowest along the way to it; asked again NOW, so that a row drawn a while ago
     // does not enter a role the person has since lost.)
     void roles.rolesOf(of).then((now) => {
@@ -2447,12 +2496,16 @@ roles.onMembersChanged((change) => {
 const rolesSection = (): Node[] => {
     if (!who) return [];
     const of = inUse(who, rolePath);
-    const rows = roleRows?.of === of ? roleRows.rows : undefined;
+    const drawn = rolesDrawn(roleRows.known(of), rolePath.length ? roles.nameOf(of) : undefined);
     const head = el("div", { class: "head" }, el("span", {}, rolePath.length ? `Roles of ${roles.nameOf(of)}` : "Roles"));
-    if (!rows || !rows.length) return rolePath.length ? [head, el("p", { class: "said", id: "roles-none" }, rows ? `${roles.nameOf(of)} has no roles of its own.` : "\u00a0"), el("div", { class: "rule" })] : [];
+    const rule = el("div", { class: "rule" });
+    // (Not answered yet: the section keeps its place, and says neither "none" nor that it failed.)
+    if (drawn.draw === "waiting") return [head, el("p", { class: "said", id: "roles-waiting" }, "\u00a0"), rule];
+    if (drawn.draw === "none") return [head, el("p", { class: "said", id: "roles-none" }, drawn.words), rule];
+    if (drawn.draw === "failed") return [head, el("p", { class: "said", id: "roles-failed", role: "status" }, drawn.words), el("button", { class: "item", type: "button", id: "roles-again", "data-do": drawn.again.press }, drawn.again.label), rule];
     return [
         head,
-        ...rows.map((r) => {
+        ...drawn.rows.map((r) => {
             const name = roles.nameOf(r.account);
             const words = roleRowWords({ ...r, name }, r.via ? roles.nameOf(r.via) : "", r.waiting, r.ready);
             return el(
@@ -2564,7 +2617,7 @@ const mePanel = (): (Node | string)[] => {
                   : el("button", { class: "item dim", type: "button", id: "me-new-account", "data-open": INVITE_APP, "data-path": "/" }, row.label),
         ),
         el("div", { class: "rule" }),
-        // THE ROLES: the accounts this one may adopt (none listed: no section). And why a role was left, once.
+        // THE ROLES: the accounts this one may adopt (none, and "could not be read", are each said: `rolesSection`). And why a role was left, once.
         ...(roleSaid ? [el("p", { class: "said", id: "role-said" }, roleSaid)] : []),
         ...rolesSection(),
         ...(isListed(PROFILE_APP) ? [el("button", { class: "item", type: "button", "data-open": PROFILE_APP }, "Profile")] : []),
@@ -2789,6 +2842,21 @@ document.addEventListener("click", (event) => {
         // (THE PERSON'S OWN PRESS on a row of the dock's: said as that where the app turns out not to be installed.)
         return show(t.dataset.open, t.dataset.path, true, undefined, "pressed");
     }
+    // ("<A> opened <B>", the dock's row under the bar: "Back" is A at the place it asked from, the person's own press;
+    // "×" only takes the row down.)
+    if (t.dataset.do === OPENED_BACK) {
+        if (!openedBy) return;
+        const back = backOf(openedBy, desk.routes[openedBy.asker]);
+        openedBy = undefined;
+        closePanel();
+        return show(back.app, back.path, true, undefined, "pressed");
+    }
+    if (t.dataset.do === OPENED_CLOSE) {
+        openedBy = undefined;
+        return draw();
+    }
+    // ("Try again", where the Roles section could not be read: it is asked again; the panel stays.)
+    if (t.dataset.do === ROLES_AGAIN) return void (who && void roleRows.again(inUse(who, rolePath)));
     // ("Get more apps", under the account's apps in the network's panel: the store's own page.)
     if (t.dataset.do === "net-store") {
         closePanel();
@@ -4156,7 +4224,8 @@ const start = (account_: string | null) => {
     document.getElementById("role-left")?.remove();
     // (Whoever waited to be told who is signed in looks again: `shownTo`, `whenRoleKnown`.)
     for (const go of roleWaiters.splice(0)) go();
-    roleRows = undefined;
+    roleRows.forget();
+    openedBy = undefined;
     roleSaid = "";
     roleNoteIs("role-changed");
     // (And what could not be read was the stack before: the count and the asking again are that stack's.)
@@ -4180,6 +4249,9 @@ const start = (account_: string | null) => {
     unpublished = undefined;
     drawUnpublished();
     desk = who ? deskOf(stored, who) : { open: [], routes: {} };
+    // (WHETHER A WELCOME APPLIES is known at once only where nothing asks for one: desk.ts `welcomeOnStart`. Decided
+    // below, once the store has answered and the invite's record was read: `welcomeDecided`.)
+    welcomeKnown = who ? welcomeOnStart(location.pathname, location.search, who, desk.welcome) : "decided";
     takeSettings();
     draw();
     drawDesktop();
@@ -4331,18 +4403,23 @@ const start = (account_: string | null) => {
             const made = (id: number) => (carry ? carry.ask(INVITE_APP, "made_me", { id }) : Promise.resolve(false)) as Promise<boolean>;
             void invitedBy(asked.inviter, asked.invite, account, made).then((invited) => {
                 // (Only if the account is still the one asked about and the person went nowhere meanwhile.)
-                if (next && invited && who === account && !desk.welcome) {
+                if (who !== account) return;
+                if (next && invited && !desk.welcome) {
                     desk.welcome = welcomeLater(welcomeBorneOut(asked, invited.fromHost));
-                    return save();
+                    save();
+                } else if (invited && !active && !desk.welcome && location.pathname === "/") {
+                    desk.welcome = welcomeBorneOut(asked, invited.fromHost);
+                    save();
+                    stepWelcome();
                 }
-                if (!invited || who !== account || active || desk.welcome || location.pathname !== "/") return;
-                desk.welcome = welcomeBorneOut(asked, invited.fromHost);
-                save();
-                stepWelcome();
+                // (THE RECORD HAS ANSWERED, whatever it said: the step is in front by now, or there is none.)
+                welcomeDecided();
             });
         }
         if (next) show(next.app, nextPath, true);
         else if (desk.welcome && !wanted && location.pathname === "/") stepWelcome();
+        // (Nothing more to wait for, unless the invite's record is being read: decided there, above.)
+        if (!asked?.inviter) welcomeDecided();
         void readFigures();
     };
     known();
@@ -4433,6 +4510,14 @@ const onDevice = (user: string) => {
     },
     get routes() {
         return { ...desk.routes };
+    },
+    /** "<A> opened <B>", the dock's row under the bar (opened.ts): who asked, from where, and the app in front; null: not up. */
+    get opened() {
+        return openedBy ? { ...openedBy } : null;
+    },
+    /** Whether it is known yet if a welcome applies to this arrival (desk.ts `WelcomeKnown`). */
+    get welcomeKnown() {
+        return welcomeKnown;
     },
     /**
      * A message envelope packed by the dock's own records (peer-schema-codec.ts), as an array of bytes: for a walk,

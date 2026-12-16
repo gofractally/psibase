@@ -41,3 +41,18 @@ describe("which service is an account's own (roles-hooks authServiceOf): could n
         await expect(roles.authServiceOf("alice")).rejects.toThrow(COULD_NOT_ASK);
     });
 });
+
+describe("the accounts an account may act as (roles-hooks rolesOf): only a list is an answer", () => {
+    it("the registry's list is the answer, and an empty list is an answer of none", async () => {
+        connectRoles(async () => [{ account: "union", auth_service: "auth-multi", level: "approve" }], () => "alice");
+        expect((await roles.rolesOf("alice")).map((r) => r.account)).toEqual(["union"]);
+        connectRoles(async () => [], () => "alice");
+        expect(await roles.rolesOf("alice")).toEqual([]);
+    });
+    it("THE REGISTRY COULD NOT BE ASKED, or answered something that is no list: the question FAILS; it does not answer 'none'", async () => {
+        connectRoles(noPlugin, () => "alice");
+        await expect(roles.rolesOf("alice")).rejects.toThrow();
+        connectRoles(async () => null, () => "alice");
+        await expect(roles.rolesOf("alice")).rejects.toThrow(COULD_NOT_ASK);
+    });
+});

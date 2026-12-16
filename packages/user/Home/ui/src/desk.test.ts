@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import page from "../index.html?raw";
 
-import { HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, favouritesOf, fuelPercent, isFavourite, toggleFavourite, type Desk, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList } from "./desk";
+import { HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, favouritesOf, fuelPercent, isFavourite, toggleFavourite, type Desk, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList, welcomeOnStart, ownPagePaints } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -490,5 +490,41 @@ describe("the account panel's two ways to an account that is not listed", () => 
     });
     it("a network without the Invite app: logging in, and nothing else", () => {
         expect(accountWays(false)).toEqual([{ way: "log-in", label: "Log in to another account" }]);
+    });
+});
+
+describe("the first thing painted after a new account arrives is the right one (welcomeOnStart, ownPagePaints)", () => {
+    it("AN ARRIVAL THAT ASKS FOR A WELCOME is undecided: by an invitation, or naming nobody", () => {
+        expect(welcomeOnStart("/", "?welcome=alice&invite=1z", "bob", undefined)).toBe("undecided");
+        expect(welcomeOnStart("/", "?welcome=alice&invite=1z&next=home/", "bob", undefined)).toBe("undecided");
+        expect(welcomeOnStart("/", "?welcome", "bob", undefined)).toBe("undecided");
+    });
+    it("a welcome KEPT for the account (it was in the middle of one, or one waits for the dock's own page) is undecided at the dock's own page", () => {
+        expect(welcomeOnStart("/", "", "bob", { inviter: "alice", at: 1, invite: "1z" })).toBe("undecided");
+        expect(welcomeOnStart("/", "", "bob", { inviter: "", at: 0, later: true })).toBe("undecided");
+    });
+    it("NOTHING ASKS FOR A WELCOME: there is nothing to decide, and nothing to wait for", () => {
+        expect(welcomeOnStart("/", "", "bob", undefined)).toBe("decided");
+        expect(welcomeOnStart("/", "?q=1", "bob", undefined)).toBe("decided");
+        // (An address that asks for none by the rules: no invite to check the inviter by; the account itself.)
+        expect(welcomeOnStart("/", "?welcome=alice", "bob", undefined)).toBe("decided");
+        expect(welcomeOnStart("/", "?welcome=bob&invite=1z", "bob", undefined)).toBe("decided");
+    });
+    it("at an app's address the app is shown: nothing to decide, whatever is kept", () => {
+        expect(welcomeOnStart("/@forum/c/x", "?welcome=alice&invite=1z", "bob", undefined)).toBe("decided");
+        expect(welcomeOnStart("/@forum/", "", "bob", { inviter: "", at: 0 })).toBe("decided");
+    });
+    it("WHILE UNDECIDED THE DOCK'S OWN PAGE PAINTS ITS PLAIN GROUND: never the landing page (its tiles, its sentence) for a moment", () => {
+        expect(ownPagePaints({ welcome: "undecided", storeSilent: false })).toBe("ground");
+    });
+    it("ONCE DECIDED: the landing page; the ground is not kept", () => {
+        expect(ownPagePaints({ welcome: "decided", storeSilent: false })).toBe("landing");
+        expect(ownPagePaints({ welcome: "decided", storeSilent: true })).toBe("landing");
+    });
+    it("THE STORE DID NOT ANSWER ITS FIRST ASKING: nothing is decided soon, and the landing page says that it waits; never plain for good", () => {
+        expect(ownPagePaints({ welcome: "undecided", storeSilent: true })).toBe("landing");
+    });
+    it("an ordinary visit paints the landing page from the first: decided at once", () => {
+        expect(ownPagePaints({ welcome: welcomeOnStart("/", "", "bob", undefined), storeSilent: false })).toBe("landing");
     });
 });

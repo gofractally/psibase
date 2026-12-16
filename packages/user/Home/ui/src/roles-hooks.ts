@@ -225,8 +225,9 @@ export const roles: RolesHooks = {
     rolesOf: async (who) => {
         if (!ACCOUNT.test(who)) return [];
         const said = await plugin(REGISTRY_APP, "roles_of", { who });
-        const rows = Array.isArray(said) ? said : [];
-        return rows.flatMap((row) => roleOf(row) ?? []).filter((role) => (role.via ?? who) === who);
+        // (ONLY A LIST IS AN ANSWER: anything else is "could not ask", never "asked, and there are none".)
+        if (!Array.isArray(said)) throw couldNotAsk("the registry answered no list");
+        return said.flatMap((row) => roleOf(row) ?? []).filter((role) => (role.via ?? who) === who);
     },
     waitingCount: async (person, role) => (await roles.rolesOf(person)).find((r) => r.account === role)?.waiting ?? 0,
     // (A display name is a profile's; until the dock reads profiles for roles, the account's own name.)
