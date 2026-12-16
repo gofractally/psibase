@@ -1363,6 +1363,15 @@ cargo_psibase_package(
     TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
 )
 
+# More signature key types (gofractally/psibase#2554), verify services only:
+# nothing names these packages as a dependency, and they are in no default
+# set and not in the package index.
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/VerifyP384.psi
+    PATH packages/system/VerifyP384
+    TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
+)
+
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Subgroups.psi
     PATH packages/user/Subgroups

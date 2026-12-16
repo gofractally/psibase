@@ -1892,6 +1892,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "p384"
+version = "0.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe42f1670a52a47d448f14b6a5c61dd78fce51856e68edaa38f7ae3a46b8d6b6"
+dependencies = [
+ "ecdsa",
+ "elliptic-curve",
+ "primeorder",
+ "sha2",
+]
+
+[[package]]
 name = "parking_lot"
 version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3643,6 +3655,40 @@ name = "vec_mut_scan"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68ed610a8d5e63d9c0e31300e8fdb55104c5f21e422743a9dc74848fa8317fd2"
+
+[[package]]
+name = "verify-p384"
+version = "0.29.0"
+dependencies = [
+ "p256",
+ "p384",
+ "psibase",
+ "psibase-system-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "verify-p384-core",
+ "verify-p384-pkg",
+]
+
+[[package]]
+name = "verify-p384-core"
+version = "0.29.0"
+dependencies = [
+ "flate2",
+ "p384",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "verify-p384-pkg"
+version = "0.29.0"
+dependencies = [
+ "psibase-system-workspace-hack",
+ "verify-p384",
+]
 
 [[package]]
 name = "version_check"
