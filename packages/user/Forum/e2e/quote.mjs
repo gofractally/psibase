@@ -188,6 +188,21 @@ const press = async (P, selector, what, { fixed = false, finger = false, page = 
         return !!at && (el === at || el.contains(at) || at.contains(el));
     }).catch(() => true));
     if (covered) red(`SOMETHING ELSE IS DRAWN OVER IT: ${what}: "${label}"`);
+    // A thing in an app's frame: Home may be drawing something of its own over the frame there (a question that is
+    // coming up). A person sees it and answers it first; so does the walk, and says so.
+    if (page === P.page && (await loc.evaluate(() => window !== window.top).catch(() => false))) {
+        const over = () => page.evaluate(([x, y]) => {
+            const at = document.elementFromPoint(x, y);
+            return !at || at.tagName === "IFRAME" ? "" : `${at.tagName.toLowerCase()}${at.id ? `#${at.id}` : ""}${at.className ? `.${String(at.className).split(" ")[0]}` : ""}`;
+        }, [box.x + box.width / 2, box.y + box.height / 2]);
+        const first = await over();
+        if (first) {
+            console.log(`     (Home draws ${first} over ${what}: "${label}": answered or waited for before the press)`);
+            for (const end = Date.now() + 15000; (await over()) && Date.now() < end; await page.waitForTimeout(150)) await allowProfiles(P);
+            if (await over()) red(`HOME DRAWS ${await over()} OVER IT: ${what}: "${label}"`);
+            box = await atRest(page, loc);
+        }
+    }
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
     return label;
 };
@@ -348,12 +363,18 @@ await step(`3. ${B} joins and answers post 1 with its own "Reply": post 2, marke
     // (The topic's foot: "Join this community to reply." and its button.)
     const join = f.locator('div:has(> span:text-is("Join this community to reply.")) button:has-text("Join community")');
     await until(b, `${B}: neither Join nor the reply's box`, async () => (await join.isVisible().catch(() => false)) || (await area(f).isVisible().catch(() => false)), () => allowProfiles(b));
-    if (!(await area(f).isVisible().catch(() => false))) await press(b, join, "Forum, the topic's foot: Join community");
+    let pressed = "";
+    if (!(await area(f).isVisible().catch(() => false))) {
+        const before = await atRest(b.page, join);
+        await press(b, join, "Forum, the topic's foot: Join community");
+        const after = await join.boundingBox().catch(() => null);
+        pressed = `; "Join community" was at y ${Math.round(before?.y ?? -1)} before the press and ${after ? `at y ${Math.round(after.y)}, saying "${words(await join.innerText().catch(() => ""))}"` : "gone"} right after`;
+    }
     // (What Forum says meanwhile in its notes is kept, to say it if the reply's box does not come.)
     const notes = new Set();
     const noting = setInterval(() => void forumFrame(b)?.locator("[data-sonner-toast]").allInnerTexts().then((all) => all.forEach((t) => notes.add(words(t)))).catch(() => {}), 150);
     try {
-        f = await inForum(b, 'textarea[aria-label="Your reply"]', () => `${B}: no reply box after Join; Forum's notes meanwhile: ${JSON.stringify([...notes])}`);
+        f = await inForum(b, 'textarea[aria-label="Your reply"]', () => `${B}: no reply box after Join${pressed}; Forum's notes meanwhile: ${JSON.stringify([...notes])}`);
     } finally {
         clearInterval(noting);
     }
