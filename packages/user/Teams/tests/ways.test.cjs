@@ -56,14 +56,13 @@ const run = async ({ top, hello, answer }) => {
     };
     const library = {
         account: { ready: Promise.resolve(hello ? hello.account : null) },
-        appAddressInDock: (path, hash) => `https://home.net.example/@teams${path}${hash}`,
         clientPlugin: () => (asked.plugins++, plugin),
         dock: {
             ready: Promise.resolve(hello),
             peer: { onMessage() {}, present: async () => void asked.presented++, isPresent: async () => false, send: async () => {} },
             every: () => void asked.every++,
         },
-        ownsTab: () => top,
+        onlyInHome: () => (top ? (asked.replaced.push("to Home"), true) : false),
         quietField: (input) => input,
     };
     const window = { TeamsWays: ways };
@@ -101,9 +100,9 @@ test("where Home does not carry, no plugin is made, nothing is said to the dock,
     }
 });
 
-test("at its own address the tab goes to Home's address for the same place, and nothing is asked", async () => {
+test("at its own address the tab is handed to Home by the library's one hand-over (common-lib test/dock.test.mjs has the address), and nothing is asked", async () => {
     const { asked } = await run({ top: true, hello: null });
-    assert.deepEqual([asked.replaced, asked.plugins, asked.calls], [["https://home.net.example/@teams/?open=dev#x"], 0, []]);
+    assert.deepEqual([asked.replaced, asked.plugins, asked.calls, asked.frames], [["to Home"], 0, [], 0]);
 });
 
 test("the vault's refusal, carried back by Home, is the plain sentence with the vault's words under Details", async () => {

@@ -8,7 +8,7 @@
 //
 // Kept on this device only, as a convenience: what was typed and not sent,
 // and how far each conversation was read.
-import { account, appAddressInDock, clientPlugin, dock, ownsTab, quietField } from "/common/common-lib.js";
+import { account, clientPlugin, dock, onlyInHome, quietField } from "/common/common-lib.js";
 
 const ways = window.TeamsWays;
 const handlers = {};
@@ -20,11 +20,11 @@ let me = null;
 // dock, which carries to its one supervisor: packages/user/Supervisor/DOCK-APPS.md), as Chat's and Forum's
 // pages do. Anywhere else nothing is asked: this page never makes a frame of the supervisor's or the vault's
 // (its policy, site-settings/_csp, allows no frame at all).
-const top = ownsTab();
-// At its own address there is nothing to use: the tab goes to Home with Teams open, at the same place in it.
-if (top) location.replace(appAddressInDock(`${location.pathname}${location.search}`, location.hash));
+// At its own address there is nothing to use: the tab goes to Home with Teams open, at the same place in it
+// (the library's `onlyInHome`, the one hand-over every app makes).
+const top = onlyInHome();
 // (In Home the account is Home's: the library's account part tells the dock this page's height, route and title.)
-else void account.ready;
+if (!top) void account.ready;
 const started = top ? new Promise(() => {}) : dock.ready.then((hello) => ways.where(false, hello));
 const plugin = started.then((at) => (at.ask ? clientPlugin() : null));
 
