@@ -14,6 +14,20 @@
 // the Token Bridge's front page as a visitor sees it (who can be sent to,
 // the tokens as tiles), the relay app's cards, and every address given out
 // before.
+//
+// THE PAIR: packages/user/Bridge/live/two-chains.sh (REGISTER=0 for PHASE=1), then tools/signup/open-signup.sh on
+// each chain (two-chains.sh does not open sign-up). A sign-up ends in the vault's window (every new account
+// enters by an invite, gofractally/psibase#2532): the person's page changes once, at their sign-up; their account
+// on the other network is made in a tab of its own.
+//
+// WHERE IT STOPS (2026-12-15), and why the steps are left as they are: R3 at “Keep <network>'s profile here”. With
+// the other network's content host on the person's list, the relay app answers “that network's profile cannot be
+// had now: it has none, or no address is known for it”, though that network has a profile and its address is
+// known: `GET https://ipfs.<other>/ipfs/<id>` answers 200 with the document and WITHOUT letting another origin
+// read it (no Access-Control-Allow-Origin), so a browser cannot keep a profile from another network. R3 accepts
+// only the words that say so (“could not be reached, or does not let this network read its answer”). R6 fails
+// with it (the step ends before “Connect this network on … too”), and in PHASE=2 Q1 (the network's icon in the
+// line) and Q2 (the card's description and icon) need the profile that was not kept.
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -60,13 +74,21 @@ const another = async (who) => {
     await cdp.send("WebAuthn.enable");
     ({ authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", { options: AUTHENTICATOR }));
 };
-/** Another tab of the same browser: it has the person's passkeys too. */
+/** The window the person's account on the other network was made in (`signUpThere`): its passkey is that window's. */
+let there = null;
+/**
+ * Another tab of the same browser: it has the person's passkeys too (those of the window they are on, and those of
+ * the window their account on the other network was made in). The tab's device.
+ */
 const equip = async (tab) => {
     const session = await context.newCDPSession(tab);
     await session.send("WebAuthn.enable");
     const added = await session.send("WebAuthn.addVirtualAuthenticator", { options: AUTHENTICATOR });
-    const { credentials } = await cdp.send("WebAuthn.getCredentials", { authenticatorId });
-    for (const credential of credentials) await session.send("WebAuthn.addCredential", { authenticatorId: added.authenticatorId, credential }).catch(() => {});
+    for (const from of [{ cdp, authenticatorId }, there].filter(Boolean)) {
+        const { credentials } = await from.cdp.send("WebAuthn.getCredentials", { authenticatorId: from.authenticatorId }).catch(() => ({ credentials: [] }));
+        for (const credential of credentials) await session.send("WebAuthn.addCredential", { authenticatorId: added.authenticatorId, credential }).catch(() => {});
+    }
+    return { cdp: session, authenticatorId: added.authenticatorId };
 };
 
 const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ").trim();
@@ -158,6 +180,26 @@ const signUp = async (root, name) => {
         },
         90000,
     );
+};
+/**
+ * The person's account ON THE OTHER NETWORK, made from its Token Bridge in a tab of its own: a sign-up ends in the
+ * vault's window and closes the page it began in, and the person's own page (with the passkey of their account
+ * here) is to stay. That window stays open, signed in there (`there`). The address it shows.
+ */
+const signUpThere = async (root, name) => {
+    const here = { page, cdp, authenticatorId };
+    page = await context.newPage();
+    watch(page, `${name}@${root}`);
+    ({ cdp, authenticatorId } = await equip(page));
+    try {
+        await page.goto(`https://bridge.${root}/`);
+        await bridgeDrawn();
+        await signUp(root, name);
+        there = { page, cdp, authenticatorId };
+        return await flat(t("address"));
+    } finally {
+        ({ page, cdp, authenticatorId } = here);
+    }
 };
 /** The Send form of the Token Bridge in `within`, filled and pressed. */
 const TOKEN = process.env.TOKEN ?? "PSI";
@@ -285,10 +327,7 @@ if (PHASE === "1") {
     });
 
     await step("R2b", `the same person has an account on the other network too: signed up as ${NAME} on ${rootB}, from its Token Bridge`, async () => {
-        await page.goto(`https://bridge.${rootB}/`);
-        await bridgeDrawn();
-        await signUp(rootB, NAME);
-        const address = await flat(t("address"));
+        const address = await signUpThere(rootB, NAME);
         if (address !== `${NAME}@${rootB}`) throw new Error(`the address there is ${address}`);
         await page.goto(`${APP}/`);
         await bridgeDrawn();

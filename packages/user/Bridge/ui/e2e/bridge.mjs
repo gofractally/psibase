@@ -10,6 +10,25 @@
 //   CARRY=<the carrier program> CARRY_AS_A=<account> CARRY_AS_B=<account> \
 //   node bridge.mjs <port of chain A> <port of chain B> [nameA] [nameB]
 //
+// THE PAIR: packages/user/Bridge/live/two-chains.sh, then live/demo.sh with
+// ENDORSE=1 ONLY_ENDORSE=1 (each chain's producers endorse the other's
+// channel), then tools/signup/open-signup.sh on each chain (two-chains.sh
+// does not open sign-up): the three steps of live/open-closed.sh, with names
+// and ports of the run's own.
+//
+// THE DOCK PART (D1 to D8; DOCK=0 leaves it out) NEEDS THE BRIDGE IN THE APP
+// STORE'S LIST: a new account's dock lists the account's apps and the
+// store's, and the Bridge is opened in the dock only once it is added from
+// there (D1). THE BRIDGE'S PACKAGE LISTS NOTHING IN THE STORE (it has no
+// `listing` and no `appstore.listIfReady`, 2026-12-15), so on a pair as
+// booted D1 fails saying the Bridge is neither among the account's apps nor
+// in the store's list, and D2 to D8 with it. On a pair where the Bridge was
+// listed by hand (`appstore.listIfReady` as `bridge`) D1 to D8 pass.
+//
+// A SIGN-UP ENDS IN THE VAULT'S WINDOW (every new account enters by an
+// invite, gofractally/psibase#2532): a person's page changes once, at their
+// sign-up; their account on the other chain is made in a tab of its own.
+//
 // THERE ARE NO DEFAULTS FOR THE CHAINS: the two ports are arguments and
 // the two hosts are named in the environment, so that a script run
 // without them never reaches a chain it was not meant for.
@@ -1515,13 +1534,49 @@ const enterDock = async (p) => {
         }
         return false;
     }, 120000);
-    await p.page.waitForSelector("#dock [data-open]", { timeout: 60000 });
+    // (The dock has read what the store says of the account's apps: its list, and the store's on the front page.)
+    await p.page.waitForFunction(() => window.__home?.store?.read === true, null, { timeout: 60000 });
+    await p.page.waitForSelector("#net", { timeout: 60000 });
     return pressed;
 };
-/** Opens `app` from the dock's list and waits for `up` in its frame; the dock's own "Open <app> as <account>", once, is pressed. */
+/** The dock's front page (the bar's Home): the network's button, then Home. */
+const dockHome = async (p) => {
+    if (await p.page.locator("#desktop").isVisible().catch(() => false)) return;
+    await p.page.click("#net");
+    await p.page.waitForSelector("#panel-net.open", { timeout: T });
+    await p.page.locator('#panel-net.open [data-do="desktop"]:visible').first().click({ timeout: T });
+    await p.page.waitForSelector("#desktop:not([hidden])", { timeout: T });
+};
+/** The account's apps as the dock lists them (the rows of "Your apps"): each app's account and its name. */
+const dockApps = (p) => p.page.evaluate(() => Object.fromEntries([...document.querySelectorAll("#tiles [data-open]")].map((t) => [t.getAttribute("data-open"), t.querySelector("b")?.textContent ?? ""])));
+/**
+ * An app that is not among the account's apps is added as a person adds one: "Add", in the store's list on the dock's
+ * front page. Whether it was added now. (The Bridge is not among a new account's apps.)
+ */
+const addToDock = async (p, app) => {
+    await p.page.waitForFunction(() => window.__home?.store?.read === true, null, { timeout: 60000 });
+    if (app in (await dockApps(p))) return false;
+    await dockHome(p);
+    const add = p.page.locator(`#desktop [data-add="${app}"]`);
+    if (!(await add.count())) throw new Error(`${app} is neither among ${p.name}'s apps (${Object.keys(await dockApps(p)).join(", ")}) nor in the store's list on the dock's front page`);
+    await add.click();
+    await p.page.waitForSelector(`#tiles [data-open="${app}"]`, { timeout: 60000 });
+    return true;
+};
+/**
+ * Opens `app` from the bar, as a person does (the network's button, the bar's first, and the app's row in what
+ * drops down: among the favourites, or under "All apps"), and waits for `up` in its frame. An app that is not among
+ * the account's apps is added from the store's list first. The dock's own "Open <app> as <account>", where it still
+ * shows, is pressed once.
+ */
 const openInDock = async (p, app, up) => {
-    await p.page.click(`#dock [data-open="${app}"]`);
-    let asked = "nothing was asked";
+    const added = await addToDock(p, app);
+    await p.page.click("#net");
+    await p.page.waitForSelector("#panel-net.open", { timeout: T });
+    const row = p.page.locator(`#panel-net.open [data-open="${app}"]:visible`).first();
+    if (!(await row.isVisible().catch(() => false))) await p.page.locator('#panel-net.open [data-do="net-all"]:visible').first().click();
+    await row.click({ timeout: T });
+    let asked = added ? "added from the store's list first; nothing was asked" : "nothing was asked";
     await until(p, `${app} did not come up in its frame of the dock`, async () => {
         const f = dockFrame(p, app);
         if (f && (await inDock(p)) && (await f.evaluate(up).catch(() => false))) return true;
@@ -1574,13 +1629,16 @@ const DOCK_AMOUNT = process.env.DOCK_AMOUNT ?? "3";
 
 if (process.env.DOCK !== "0") {
     let tabA = [];
-    await step("D1", `the dock of chain A opens as ${NAME.A} and lists the Wallet and the Bridge; the Wallet, opened from it, runs in a frame and shows the account's tokens`, a, async (page) => {
+    await step("D1", `the dock of chain A opens as ${NAME.A} and lists the Wallet among the account's apps; the Bridge is in the store's list on the front page, and “Add” puts it among them as Token Bridge; the Wallet, opened from the bar, runs in a frame and shows the account's tokens`, a, async (page) => {
         tabA = watchTab(a);
         const pressed = await enterDock(a);
-        const names = await page.locator("#dock .item .label").allInnerTexts();
-        for (const name of ["Wallet", "Token Bridge"]) if (!names.includes(name)) throw new Error(`the dock lists ${names.join(", ")}: no ${name}`);
-        const who = await flat(page.locator("#me .label"));
-        if (who !== NAME.A) throw new Error(`the dock's header says ${who}`);
+        const before = Object.values(await dockApps(a));
+        if (!before.includes("Wallet")) throw new Error(`the account's apps are ${before.join(", ")}: no Wallet`);
+        await addToDock(a, "bridge");
+        const names = Object.values(await dockApps(a));
+        if (!names.includes("Token Bridge")) throw new Error(`with the Bridge added the account's apps are ${names.join(", ")}: no Token Bridge`);
+        const who = await flat(page.locator("#me"));
+        if (!who.includes(`@${NAME.A}`)) throw new Error(`the dock's header says ${who}`);
         const asked = await openInDock(a, "tokens", () => !!document.querySelector('[data-testid="token-row"]'));
         return `the dock: ${names.join(", ")}${pressed ? "; its Sign in was pressed once" : ""}; the Wallet: ${asked}; ${await snap(a, "dock-wallet")}`;
     });
@@ -1831,75 +1889,54 @@ if (process.env.DOCK !== "0") {
     const c = await person("A");
     const ca = { ...c, root: rootA, name: NEW.A };
     const cb = { ...c, root: rootB, name: NEW.B };
-    /** Signs a new account up from the dock's own Sign in. */
+    /**
+     * Signs a new account up from the dock's own Sign in, in a tab of its own of the person's browser: the sign-in
+     * page's "Create an account", the sign-up service, its provider, the invite's own page, the vault's window, where
+     * the passkey is made, and Home (signup-steps.mjs). THE PERSON'S PAGE ON THAT NETWORK IS THE VAULT'S WINDOW
+     * (`p.page`), in the dock as the new account.
+     */
     const signUpAtDock = async (p) => {
-        const page = p.page;
-        await page.goto(`https://home.${p.root}/`);
-        const visible = (sel) => page.locator(sel).isVisible().catch(() => false);
-        const end = Date.now() + 180000;
-        let pressed = false, started = false, approved = false, created = false, how = false, named = false, kept = false;
-        while (!(await inDock(p))) {
-            if (Date.now() > end) throw new Error(`sign-up did not end in the dock as ${p.name}; at ${page.url()}`);
-            const host = hostOfUrl(page.url());
-            if (!pressed && host === `home.${p.root}` && (await visible('#welcome:not([hidden]) [data-do="sign-in"]'))) {
-                await page.click('#welcome:not([hidden]) [data-do="sign-in"]');
-                pressed = true;
-            } else if (!started && (await visible("#start-providers button"))) {
-                await page.click("#start-providers button >> nth=0");
-                started = true;
-            } else if (!approved && (await visible("#login"))) {
-                await page.fill("#login", p.name);
-                await page.click("#approve");
-                approved = true;
-            } else if (!created && (await visible("#acct-create:not([disabled])"))) {
-                await page.click("#acct-create");
-                created = true;
-            } else if (!how && host.startsWith("x-signup.") && (await visible("#providers button"))) {
-                await page.click("#providers button >> nth=0");
-                how = true;
-            } else if (!named && host.startsWith("x-signup.") && (await visible("#form:not([hidden]) #create"))) {
-                if ((await page.inputValue("#handle")) !== p.name) await page.fill("#handle", p.name);
-                await page.waitForSelector("#create:not([disabled])", { timeout: T });
-                await page.click("#create");
-                named = true;
-            } else if (!kept && (await visible("#fb-keep:not([hidden]) #fb-kept"))) {
-                await page.click("#fb-kept");
-                kept = true;
-            } else if (named || approved) {
-                await answerPrompts(p);
-            }
-            await page.waitForTimeout(250);
-        }
-        await page.waitForSelector('#dock [data-open="tokens"]', { timeout: 60000 });
+        const tab = await c.context.newPage();
+        listen(c, tab);
+        const visitor = { context: c.context, page: tab, ...(await equip(c, tab)), log: [], visited: [], hasPrf: true, handle: p.name };
+        await tab.goto(`https://home.${p.root}/`);
+        await tab.waitForSelector('#welcome:not([hidden]) [data-do="sign-in"]', { timeout: 60000 });
+        await tab.click('#welcome:not([hidden]) [data-do="sign-in"]');
+        await tab.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
+        await tab.waitForSelector("#start-providers button", { timeout: 60000 });
+        await tab.click("#start-providers button >> nth=0");
+        await carryOn(visitor, p.name, { host: `home.${p.root}` });
+        // (A sign-up for Home ends in Home: the invite's page, which says the account is made, is closed here.)
+        await visitor.invitePage?.close().catch(() => {});
+        p.page = visitor.page;
+        p.cdp = visitor.cdp;
+        p.authenticatorId = visitor.authenticatorId;
+        if (p.page !== tab) listen(c, p.page);
+        await until(p, `sign-up did not end in the dock as ${p.name}`, () => inDock(p), 60000);
+        await p.page.waitForFunction(() => window.__home?.store?.read === true, null, { timeout: 60000 });
     };
-    /** An app from the dock's list, with the dock's first-time "has not been opened as you" pressed where it shows. */
+    /** An app opened from the dock for the first time as the account. */
     const firstOpen = async (p, app, up) => {
-        const page = p.page;
         if (!(await inDock(p))) await enterDock(p);
-        await page.click(`#dock [data-open="${app}"]`);
-        const connect = page.locator('#note:not([hidden]) [data-do="connect"]');
-        const end = Date.now() + 8000;
-        let pressed = false;
-        while (Date.now() < end && !pressed) {
-            if (await connect.isVisible().catch(() => false)) {
-                pressed = true;
-                await connect.click().catch(() => {});
-                await until(p, `the round for ${app} did not come back to the dock`, async () => (await inDock(p)) && !(await connect.isVisible().catch(() => false)), 120000);
-            } else await page.waitForTimeout(300);
-        }
+        // (`openInDock` adds the app where it is not among the account's apps, and presses the dock's note where it shows.)
         await openInDock(p, app, up);
         return dockFrame(p, app);
     };
 
-    await step("D7", `A PERSON'S OWN FIRST USE, all in the dock: ${NEW.A} signs up at chain A's HOME page and ${NEW.B} at chain B's (one person, one browser; no app's host has a session); claims PSI in the Wallet; sends 2 to ${NEW.B}@${rootB} from the Bridge, a network this device never sent to; chain B's window opens NOT SIGNED IN, names the token in its question, and after “Sign in” there (a new document in that window) it answers and still DELIVERS: the page says so`, c, async (page) => {
+    await step("D7", `A PERSON'S OWN FIRST USE, all in the dock: ${NEW.A} signs up at chain A's HOME page and ${NEW.B} at chain B's (one person, one browser, a window on each; no app's host has a session); the Wallet shows the invite's gift; sends 2 to ${NEW.B}@${rootB} from the Bridge, a network this device never sent to; chain B's window opens NOT SIGNED IN, names the token in its question, and after “Sign in” there (a new document in that window) it answers and still DELIVERS: the page says so`, c, async () => {
         await signUpAtDock(ca);
         await signUpAtDock(cb);
-        // Something to send: the welcome payment, claimed in the Wallet inside the dock.
+        // ONE PERSON, ONE BROWSER, A WINDOW ON EACH NETWORK: the person goes on in the window their account on chain A
+        // was made in (the dock of chain A); the window of chain B's sign-up stays, in chain B's dock. Another tab of
+        // this browser is given the passkeys of both.
+        const page = ca.page;
+        c.page = page;
+        Object.assign(c, { cdp: ca.cdp, authenticatorId: ca.authenticatorId, there: { cdp: cb.cdp, authenticatorId: cb.authenticatorId } });
+        // Something to send: the invite's gift, which the sign-up took (gofractally/psibase#2532): the Wallet inside
+        // the dock shows it as the account's own.
         const w = await firstOpen(ca, "tokens", () => !!document.querySelector('[data-testid="token-row"], [data-testid="tabbar"]') && !/Log in to continue/.test(document.body.innerText));
         const row = w.locator('[data-testid="token-row"]').first();
         if (await row.isVisible().catch(() => false)) await row.click().catch(() => {});
-        await w.getByRole("button", { name: /terms to claim/ }).first().click({ timeout: 60000 });
-        await w.getByRole("button", { name: "Accept token and claim", exact: true }).click({ timeout: 30000 });
         await w.locator('main [data-testid="token-balance"]').getByText("100.0000", { exact: true }).waitFor({ timeout: 90000 });
         // The Bridge: the balances grant, then the send.
         await firstOpen(ca, "bridge", bridgeFront);
@@ -1995,7 +2032,10 @@ if (process.env.DOCK !== "0") {
         return question;
     };
 
-    await step("D8", `DECLINED ON THE WALLET'S PAGE, IN THE DOCK, AND ASKED AGAIN: (a) a payment: ${NEW.A} sends 1 more to ${NEW.B}@${rootB} and declines the wallet's question: nothing is sent and the page says so; Send again brings the wallet's page up AGAIN (a payment is asked anew each time), approved, delivered; (b) holding a token: on chain B's dock ${NEW.B} presses “Take into balance” for the token never held, declines: nothing is taken and the page says so; pressed again the wallet asks AGAIN, approved, and it is in the balance`, c, async (page) => {
+    await step("D8", `DECLINED ON THE WALLET'S PAGE, IN THE DOCK, AND ASKED AGAIN: (a) a payment: ${NEW.A} sends 1 more to ${NEW.B}@${rootB} and declines the wallet's question: nothing is sent and the page says so; Send again brings the wallet's page up AGAIN (a payment is asked anew each time), approved, delivered; (b) holding a token: on chain B's dock ${NEW.B} presses “Take into balance” for the token never held, declines: nothing is taken and the page says so; pressed again the wallet asks AGAIN, approved, and it is in the balance`, c, async () => {
+        // (The person's window on chain A; from (b) on, their window on chain B: `there`.)
+        const page = ca.page;
+        const there = cb.page;
         // (a) THE PAYMENT, on chain A's dock; chain B's window from the step before is still open and known.
         if (!(await inDock(ca))) await enterDock(ca);
         await openInDock(ca, "bridge", bridgeFront);
@@ -2052,7 +2092,7 @@ if (process.env.DOCK !== "0") {
         let note = null;
         const asks = await approvingInDock(cb, "asked again, the take was not answered", async () => {
             note = await said(received, 1000).catch(() => null);
-            return !!note && /is in your balance\.$/.test(note.text) && !(await page.locator("#ask:not([hidden])").count());
+            return !!note && /is in your balance\.$/.test(note.text) && !(await there.locator("#ask:not([hidden])").count());
         });
         if (asks.length < 1) throw new Error("asked again after a declined acceptance, the wallet's page did not come up");
         return `(a) the wallet asked “${askedPayment.slice(0, 110)}”; declined: the page says “${declined.text}”, nothing sent; again: asked again, approved, delivered. (b) arrived “${row}”; the wallet asked “${askedHold.slice(0, 110)}”; declined: “${notTaken.text}”; again: ${asks.length} page(s) on top, then “${note.text}”; ${await snap(c, "dock-declined-then-approved")}`;
