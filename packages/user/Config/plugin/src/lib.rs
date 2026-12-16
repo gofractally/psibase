@@ -163,16 +163,22 @@ impl Packaging for ConfigPlugin {
         )
     }
 
-    fn install_packages(owner: String, ops: Vec<PackageOpFull>) -> Result<(), Error> {
+    fn build_install(
+        owner: String,
+        ops: Vec<PackageOpFull>,
+    ) -> Result<(Vec<Vec<u8>>, Vec<Vec<u8>>), Error> {
         assert_caller_self();
-        let (data, install) = packages::plugin::private_api::build_transactions(&owner, &ops, 4)?;
-        for tx in data {
-            packages::plugin::private_api::push_data(&tx);
-        }
-        for tx in install {
-            packages::plugin::private_api::propose_install(&tx)?;
-        }
-        Ok(())
+        packages::plugin::private_api::build_transactions(&owner, &ops, 4)
+    }
+
+    fn upload_package_data(tx: Vec<u8>) -> Result<(), Error> {
+        assert_caller_self();
+        packages::plugin::private_api::push_data(&tx)
+    }
+
+    fn propose_install(tx: Vec<u8>) -> Result<(), Error> {
+        assert_caller_self();
+        packages::plugin::private_api::propose_install(&tx)
     }
 }
 
