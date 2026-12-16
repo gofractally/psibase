@@ -7,7 +7,7 @@
 // host is held to the same bytes and the same JSON.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { accountName, accountNumber } from "../account-number";
+import { accountName, accountNumber } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import type { HostCall } from "./broker";
 import { type Environment, makeDeps } from "./deps";
 import { PQL } from "./door";

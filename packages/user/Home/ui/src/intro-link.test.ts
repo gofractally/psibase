@@ -6,7 +6,7 @@ import { IDLE_MS, RESULT_WAIT_MS, RETRY_MS, type Delivery, type SocketLike, intr
 import { introCodec } from "./intro-codec";
 import { KIND, type Request } from "./intro-wire";
 import * as psio from "../../../../../external/psio/js/src/index";
-import { accountNumber } from "../../../Supervisor/ui/src/account-number";
+import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 
 const settle = async () => {
     for (let i = 0; i < 12; ++i) await Promise.resolve();

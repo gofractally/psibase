@@ -1,6 +1,6 @@
-// An account name as its binary number. Supervisor needs this and nothing
-// else of the key code, which lives on the vault's origin
-// (gofractally/psibase#2334).
+// An account name as its binary number, and back. The one copy: the library exports it (index.ts), and a page that
+// bundles it (the Supervisor, which needs this and nothing else of the key code, gofractally/psibase#2334; Home;
+// Config) or a script run by node imports THIS FILE by its path. It imports nothing and touches no `window`.
 // ------------------------------------------------- account name -> number
 // As psibase::AccountNumber (NameEncoder<u64, 10>{36}): at most 10 characters.
 

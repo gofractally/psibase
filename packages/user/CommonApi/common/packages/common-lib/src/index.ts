@@ -37,3 +37,5 @@ export { CHUNK, FileId, LINKS, cidBytes, cidFromText, cidText, fileCid, fileTop,
 export { raiseReadFloor, readFloor, atLeast } from "./read-floor";
 // A field that takes an account's name and is nobody's sign-in: what it says to a browser and a password manager (quiet-field.ts).
 export { type FieldWords, leaveField, quietField, quietProps } from "./quiet-field";
+// An account's name as its number and back (psibase::AccountNumber). A page that must not depend on the chain's copy of this library imports the file by its path.
+export { accountName, accountNumber } from "./account-number";

@@ -4,7 +4,7 @@
 import { buildLiveAppsRequest } from "@psibase/common-lib/messaging";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { accountNumber } from "../account-number";
+import { accountNumber } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { type CallHandler } from "../window-messaging";
 import { registerLiveApps } from "./feed";
 import { ACCESS_WORDS } from "./grants";

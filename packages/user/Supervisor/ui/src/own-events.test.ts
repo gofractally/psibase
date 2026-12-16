@@ -7,7 +7,7 @@ import {
     ownEventsTokenIs,
     registerOwnEvents,
 } from "./own-events";
-import { accountNumber } from "./account-number";
+import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 import { type CallHandler } from "./window-messaging";
 
 const MINE = accountNumber("myapp");

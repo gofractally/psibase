@@ -7,7 +7,7 @@
 // the account name coding is the supervisor's. This file only says what is
 // shown of each value.
 import * as psio from "../../../../../../external/psio/js/src/index";
-import { accountName } from "../../../../Supervisor/ui/src/account-number";
+import { accountName } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 
 /** One argument: its name in the schema and its value as text. */
 export type Argument = { name: string; value: string };

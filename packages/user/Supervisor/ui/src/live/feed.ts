@@ -123,7 +123,7 @@ const begin = async (to: Asked, asGranted: AsPage) => {
     // has the account numbers.
     const [codec, { accountNumber }] = await Promise.all([
         liveCodec(),
-        import("../account-number"),
+        import("../../../../CommonApi/common/packages/common-lib/src/account-number"),
     ]);
     // Stopped, or asked again, in the meantime.
     if (feed !== mine) return;

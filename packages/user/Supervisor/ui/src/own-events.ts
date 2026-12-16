@@ -376,7 +376,7 @@ export const registerOwnEvents = (
         try {
             const { app, origin, token } = await identify(msg.origin);
             // Loaded only when a page asks.
-            const { accountNumber } = await import("./account-number");
+            const { accountNumber } = await import("../../../CommonApi/common/packages/common-lib/src/account-number");
             const service = accountNumber(app);
             if (service === 0n) throw new Error(`${app} is not an account`);
             const codec = await ownEventsCodec();

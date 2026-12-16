@@ -19,7 +19,7 @@ registerHooks({
     },
 });
 const psio = await import(path.join(PSIO, "index.ts"));
-const { accountName, accountNumber } = await import(path.join(TREE, "packages/user/Supervisor/ui/src/account-number.ts"));
+const { accountName, accountNumber } = await import(path.join(TREE, "packages/user/CommonApi/common/packages/common-lib/src/account-number.ts"));
 
 const numberOf = (value) => (typeof value === "bigint" ? value : BigInt(value.value));
 const handlers = {

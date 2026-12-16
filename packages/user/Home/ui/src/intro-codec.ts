@@ -6,7 +6,7 @@ import { bytes, list, optional, record, u8, u32, u64 } from "../../../../../exte
 
 // (An account's name as its number, as psibase::AccountNumber has it: ONE statement of it for the network's own
 // pages, the supervisor's.)
-import { accountName, accountNumber } from "../../../Supervisor/ui/src/account-number";
+import { accountName, accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 
 const nameToNumber = (name: string): bigint => {
     const number = accountNumber(name);

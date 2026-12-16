@@ -33,7 +33,7 @@
 // terminal's host does the same with psio's Rust (rust/clpsi/src/pql.rs),
 // and pql-fixture.json holds what that one sends and reads.
 import * as psio from "../../../../../../external/psio/js/src/index";
-import { accountName, accountNumber } from "../account-number";
+import { accountName, accountNumber } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { PQL } from "./door";
 import { failure } from "./events";
 import type { Stamped } from "./host";
