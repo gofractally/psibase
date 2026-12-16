@@ -43,6 +43,7 @@
 //   PSIBASE=<the psibase binary> PSIBASE_HOST=<root host> PSIBASE_SCHEME=https PLAYWRIGHT_CORE=<dir with playwright-core>
 //   NODE_EXTRA_CA_CERTS=<the scratch CA> SHOTS=<folder for the pictures> ROLES_SOCKET=<the node's unix socket>
 //   ROLES_BUILD=<tool set dir> ROLES_CHAIN=<chain dir> [ROLES_FUEL=<this tree>/tools/apps-demo/fuel.sh]
+//   [WALK_BROWSER=webkit] [VIEW=1280x800 | 390x844]
 //   [ROLES_FUEL_AMOUNT=<ten-thousandths of PSI given to each account made, default 10000 = 1 PSI: the least that was seen to do; the treasury is read first and the walk refuses to start where it is too low>]
 //   node roles.mjs <port>
 // It ends "all held" or "<n> failed".
@@ -103,7 +104,9 @@ const union = "uni" + rand();
 const hold = "hold" + rand();
 const other = "oth" + rand();
 const gone = "gone" + rand();
-const p = await person();
+// (ONE SIZE A RUN: VIEW=<width>x<height>, e.g. 1280x800 or 390x844; none: the library's own.)
+const view = /^(\d+)x(\d+)$/.exec(process.env.VIEW ?? "");
+const p = await person(view ? { width: Number(view[1]), height: Number(view[2]) } : undefined);
 await signUpAtWww(p, name);
 cli(["create", "-i", mate]);
 for (const account of [team, union, hold, other, gone]) {
@@ -246,6 +249,7 @@ const asked = async () => {
     let pressed = false;
     for (const until = Date.now() + 90000; Date.now() < until && !(await over()); await page.waitForTimeout(250)) {
         if (pressed || !(await sheet())) continue;
+        await shot(`sheet-${approvals + 1}`);
         await page.locator("#ask-role-approve").click({ timeout: 5000 });
         pressed = true;
         approvals++;
