@@ -17,6 +17,8 @@ describe("the account menu's row to make an account", () => {
     it("the page stands on the stage, not in what the bar opens", () => {
         const stage = page.slice(page.indexOf('<main id="stage">'), page.indexOf("</main>"));
         expect(stage).toContain('<section id="new-account" hidden');
-        expect(main).toContain('mountNewAccount($("new-account")');
+        // (Put up the one way a page of the dock's own is: own-page.ts.)
+        expect(main).toContain('const newAccountPage = ownPage(() => $("new-account"));');
+        expect(main).toMatch(/newAccountPage\.put\(\(root\) =>\s*mountNewAccount\(root, el,/);
     });
 });

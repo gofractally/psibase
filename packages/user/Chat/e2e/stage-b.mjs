@@ -18,6 +18,7 @@ import zlib from "node:zlib";
 import { execFileSync } from "node:child_process";
 
 import { launch, newDevice, signUp, signIn, openApp, appFrame, fund, testName, until, sleep, originOf } from "/Users/dlarimer/agents/app/forum-build/chat/notes/e2e/chat-lib.mjs";
+import { openSettingsAt, leaveSettings } from "../../Home/ui/e2e/settings-steps.mjs";
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
 const SHOTS = process.env.SHOTS ?? "/Users/dlarimer/agents/app/forum-build/chat/logs/stage-b";
@@ -719,11 +720,11 @@ try {
     // ---------------------------------------------------------------- 10: dark and light (before the phone: the dock's panel as on a desk)
     const look = async (d, choice) => {
         const { page } = d;
-        if (!(await page.locator("#me-appearance").isVisible().catch(() => false))) {
-            if (!(await page.locator("#panel-me .item").first().isVisible().catch(() => false))) await page.click("#me");
-            await page.locator('#panel-me [data-do="me-settings"]').click();
-        }
-        await page.locator(`#me-appearance [data-do="look-${choice}"]`).click();
+        // (Appearance is in the dock's Settings > General, a page of its own on the stage; Back returns to Chat.)
+        await openSettingsAt(page, "general");
+        await page.locator(`#settings [data-do="look-${choice}"]`).click();
+        await page.locator(`#settings [data-do="look-${choice}"][aria-checked="true"]`).waitFor({ timeout: 30000 });
+        await leaveSettings(page);
         // (How light a colour is, in percent: the L of `oklch(L C h)` as the browser says the theme's colours, or of an rgb.)
         const lum = (c) => {
             const m = c.match(/[\d.]+/g)?.map(Number) ?? [0, 0, 0];

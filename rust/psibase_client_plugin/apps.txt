@@ -22,3 +22,5 @@ invite | Invite | Bring someone in: a new account with fuel and a welcome gift f
 cli | Terminal | Every app as a text screen, for people who like a keyboard.
 vserver | Resources | Your fuel, and what the network charges for it.
 chat | Chat | Private messages and small groups, sealed end to end.
+teams | Teams | Channels, direct messages and threads for a team, kept in your own files.
+mail | Mail | Letters to people on this network, sealed so that only the two of you can read them.
