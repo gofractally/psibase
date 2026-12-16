@@ -1,0 +1,370 @@
+/* The shared theme (both palettes: `:root` light, `.dark` dark; which one holds is the person's preference, applied
+   to the root by common-lib `preferences`), and what a mail page has no shared token for. */
+@import "../../../../shared-ui/styles/globals.css";
+
+:root {
+    --accent: oklch(0.5 0.17 255);
+    --accent-fg: oklch(0.99 0 0);
+    --chosen: oklch(0.95 0.02 255);
+    --warn: oklch(0.5 0.16 30);
+}
+.dark {
+    --accent: oklch(0.68 0.14 250);
+    --accent-fg: oklch(0.15 0 0);
+    --chosen: oklch(0.28 0.04 255);
+    --warn: oklch(0.78 0.13 40);
+}
+
+html,
+body,
+#root {
+    height: 100%;
+}
+html {
+    font-size: 15px;
+}
+body {
+    margin: 0;
+    background: var(--background);
+    color: var(--foreground);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    overscroll-behavior: none;
+    -webkit-text-size-adjust: 100%;
+}
+h1,
+h2,
+p,
+ul {
+    margin: 0;
+    padding: 0;
+}
+ul {
+    list-style: none;
+}
+/* (The two buttons Safari draws inside a field it takes for a sign-in's: not in these: common-lib `QUIET_FIELD_CSS`.) */
+input[data-form-type="other"]::-webkit-credentials-auto-fill-button,
+input[data-form-type="other"]::-webkit-contacts-auto-fill-button {
+    visibility: hidden;
+    display: none !important;
+    pointer-events: none;
+    position: absolute;
+    right: 0;
+}
+
+/* ------------------------------------------------------------ the frame: three columns */
+.mail {
+    display: grid;
+    grid-template-columns: 200px minmax(280px, 380px) 1fr;
+    height: 100dvh;
+    min-height: 0;
+}
+.side {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 12px;
+    border-right: 1px solid var(--border);
+}
+.list {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow-y: auto;
+    border-right: 1px solid var(--border);
+}
+.pane {
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+}
+
+/* ------------------------------------------------------------ what is pressed: 44 px at least */
+button {
+    font: inherit;
+    color: inherit;
+    min-height: 44px;
+    min-width: 44px;
+    border: 0;
+    border-radius: 10px;
+    background: none;
+    cursor: pointer;
+    padding: 0 14px;
+}
+button:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+}
+.primary {
+    background: var(--accent);
+    color: var(--accent-fg);
+    font-weight: 600;
+}
+.plain {
+    color: var(--accent);
+}
+.compose-button {
+    margin-bottom: 8px;
+}
+.folder {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    text-align: left;
+}
+.folder[aria-current] {
+    background: var(--chosen);
+    font-weight: 600;
+}
+.count {
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--accent);
+}
+
+.bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 52px;
+    padding: 0 12px;
+}
+.bar h2 {
+    font-size: 1.15rem;
+    font-weight: 700;
+}
+
+/* ------------------------------------------------------------ the list */
+.row {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 2px 8px;
+    width: 100%;
+    min-height: 72px;
+    padding: 10px 12px;
+    border-radius: 0;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+}
+.row[aria-current] {
+    background: var(--chosen);
+}
+.row .who {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.row .when {
+    font-size: 0.85rem;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+}
+.row .subject,
+.row .first {
+    grid-column: 1 / -1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.row .first {
+    color: var(--muted-foreground);
+    font-size: 0.92rem;
+}
+.row[data-unread] .who,
+.row[data-unread] .subject {
+    font-weight: 700;
+}
+.dot {
+    flex: none;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--accent);
+}
+
+.empty {
+    padding: 32px 16px;
+    text-align: center;
+    color: var(--muted-foreground);
+}
+.empty p + p,
+.empty p + button {
+    margin-top: 8px;
+}
+.empty.nothing,
+.empty.starting,
+.empty.signed-out {
+    padding-top: 20vh;
+}
+.note {
+    font-size: 0.88rem;
+    color: var(--muted-foreground);
+}
+.unopened {
+    padding: 12px;
+}
+.said {
+    margin: 4px 12px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--chosen);
+}
+.trouble {
+    margin: 4px 12px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--warn);
+    color: var(--warn);
+}
+.trouble details {
+    margin-top: 6px;
+    font-size: 0.85rem;
+    color: var(--muted-foreground);
+}
+.trouble summary {
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    cursor: pointer;
+}
+
+/* ------------------------------------------------------------ one letter */
+.letter h1 {
+    padding: 4px 20px 0;
+    font-size: 1.35rem;
+    font-weight: 700;
+    overflow-wrap: anywhere;
+}
+.letter .meta {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 4px 16px;
+    padding: 8px 20px 14px;
+    border-bottom: 1px solid var(--border);
+    color: var(--muted-foreground);
+}
+.letter .meta .who {
+    color: var(--foreground);
+    font-weight: 600;
+}
+.letter .body {
+    padding: 18px 20px 40px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    line-height: 1.5;
+    max-width: 72ch;
+}
+.letter .bar {
+    justify-content: flex-end;
+}
+.letter .back {
+    display: none;
+    margin-right: auto;
+}
+
+/* ------------------------------------------------------------ writing one */
+.compose {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+}
+.field {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 48px;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--border);
+}
+.field span {
+    flex: none;
+    width: 4.5em;
+    color: var(--muted-foreground);
+}
+.field input {
+    flex: 1;
+    min-width: 0;
+    min-height: 44px;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    /* (16 px at least: a phone's browser zooms the page for a smaller field.) */
+    font-size: max(1rem, 16px);
+}
+.compose .text {
+    flex: 1;
+    min-height: 160px;
+    padding: 14px 16px;
+    border: 0;
+    resize: none;
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-size: max(1rem, 16px);
+    line-height: 1.5;
+}
+.send {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--border);
+}
+.send .primary {
+    min-width: 96px;
+}
+
+/* ------------------------------------------------------------ narrow: ONE column, the list and then the letter */
+@media (max-width: 700px) {
+    .mail {
+        grid-template-columns: 1fr;
+        grid-template-rows: auto 1fr;
+    }
+    .side {
+        flex-direction: row;
+        align-items: center;
+        padding: 8px 12px;
+        border-right: 0;
+        border-bottom: 1px solid var(--border);
+    }
+    .compose-button {
+        order: 3;
+        margin: 0 0 0 auto;
+    }
+    .list {
+        border-right: 0;
+    }
+    .pane {
+        display: none;
+    }
+    .mail[data-view="letter"] .side,
+    .mail[data-view="letter"] .list,
+    .mail[data-view="compose"] .side,
+    .mail[data-view="compose"] .list {
+        display: none;
+    }
+    .mail[data-view="letter"],
+    .mail[data-view="compose"] {
+        grid-template-rows: 1fr;
+    }
+    .mail[data-view="letter"] .pane,
+    .mail[data-view="compose"] .pane {
+        display: block;
+    }
+    .letter .back {
+        display: inline-block;
+    }
+}

@@ -31,6 +31,7 @@
             "packages/user/Profiles/ui",
             "packages/user/Forum/ui",
             "packages/user/Chat/ui",
+            "packages/user/Mail/ui",
             "packages/user/Www/ui",
             "packages/user/Cli/ui",
             "packages/user/Home/ui",
