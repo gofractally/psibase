@@ -28,7 +28,7 @@
 // of the record: every word of it is set as text.
 // (This one module of the shared library, from its source: it imports nothing.)
 import { fetchHead } from "../../../CommonApi/common/packages/common-lib/src/tapos";
-import { arrivalPath, askNext, vaultWindow } from "./arrival";
+import { arrivalPath, askNext, vaultWindow, wayWords } from "./arrival";
 import { drawFailure } from "./failure";
 import { type Node, OUT_OF_FUEL, type Sent, failedReply, pushAnswer, refusalOf, sendFresh } from "./create";
 import { identiconElement } from "./identicon";
@@ -286,12 +286,13 @@ const start = async () => {
     /** `otherWay`: the press was of "Other options" (arrival.ts `vaultWindow`). */
     const begin = (otherWay: boolean) => {
         if (go.disabled) return;
+        byKey = otherWay;
         const name = input.value;
         // THE VAULT'S WINDOW, opened in this press (a browser opens none later). It learns the name and where
         // the account goes afterwards: Home, with the welcome its inviter's invite starts.
         const vault = vaultWindow(hostOf("vault"), name, arrivalPath(record.inviter, record.id, next), `${location.origin}${location.pathname}`, otherWay);
         const opened = window.open(vault, "_blank");
-        if (!opened) return fail("Your browser did not open the window where the passkey is made. Allow pop-ups for this page and press again.");
+        if (!opened) return fail(wayWords(otherWay).noWindow);
         busy = true;
         alert.hidden = true;
         // (The person goes on in the other window: the field is left, and a list a browser drew over it goes with the focus.)
@@ -309,9 +310,11 @@ const start = async () => {
     input.focus();
 };
 
+/** The person's last press was "Other options": what is said after it speaks of the secret key (arrival.ts `wayWords`). */
+let byKey = false;
+/** What is said of a failure the vault's window names by `code`. */
+const failed = (code: string): string => (code === "cancelled" || code === "unsupported" ? wayWords(byKey)[code] : (FAILED[code] ?? FAILED.failed!));
 const FAILED: { [code: string]: string } = {
-    cancelled: "The passkey was not made. Press again when you are ready.",
-    unsupported: "This browser could not make a passkey. Try a current Safari, Chrome, Edge or Firefox, on a device with a screen lock.",
     "name-taken": "That name was taken a moment ago. Choose another.",
     "name-invalid": "That name cannot be an account's. Choose another.",
     "ticket-unknown": "This invitation can no longer be used.",
@@ -387,7 +390,7 @@ const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; pu
             case "failed":
                 finished = true;
                 if (created) return void arrived(name, false);
-                fail(fuelShort ? outOfFuel(fromHost, record.inviter) : (FAILED[String(said.code)] ?? FAILED.failed), said.code === "refused" && !fuelShort ? detail : undefined);
+                fail(fuelShort ? outOfFuel(fromHost, record.inviter) : failed(String(said.code)), said.code === "refused" && !fuelShort ? detail : undefined);
                 return undefined;
             case "done":
                 finished = true;
@@ -414,7 +417,7 @@ const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; pu
         clearInterval(watch);
         if (finished) return;
         if (created) arrived(name, false);
-        else fail(FAILED.cancelled);
+        else fail(failed("cancelled"));
     }, 500);
 };
 
@@ -424,7 +427,7 @@ const arrived = (name: string, there: boolean) => {
     main.replaceChildren(identiconElement(name, 72));
     const line = el("h1");
     line.append("Welcome, ", el("b", `@${name}`));
-    main.append(line, el("p", there ? `Your account is made. ${record.network} is open in the other window; this one can be closed.` : "Your account is made. Sign in with the passkey you just made.", "lede"));
+    main.append(line, el("p", there ? `Your account is made. ${record.network} is open in the other window; this one can be closed.` : wayWords(byKey).signIn, "lede"));
     const home = el("a", `Go to ${record.network}`, "button primary");
     home.href = `${hostOf("home")}${arrivalPath(record.inviter, record.id, next)}`;
     main.append(home);

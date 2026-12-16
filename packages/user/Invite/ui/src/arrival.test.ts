@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { arrivalPath, askNext, vaultWindow, writtenNext } from "./arrival";
+import { arrivalPath, askNext, vaultWindow, wayWords, writtenNext } from "./arrival";
 
 describe("the arrival's address", () => {
     it("is the welcome and the invite, and the destination only when the sign-up service gave one", () => {
@@ -68,5 +68,22 @@ describe("the vault's window a sign-up opens", () => {
     it("says the person chose another way only when they pressed for it", () => {
         const to = new URL(vaultWindow(VAULT, "alice1", "/", BACK, true));
         expect(Object.fromEntries(to.searchParams)).toEqual({ do: "invite", account: "alice1", app: "home", path: "/", return: BACK, other: "1" });
+    });
+});
+
+describe("what the page says of the way the person chose", () => {
+    it("speaks of the passkey to a person who pressed the passkey's button, in the words it always had", () => {
+        expect(wayWords(false)).toEqual({
+            noWindow: "Your browser did not open the window where the passkey is made. Allow pop-ups for this page and press again.",
+            cancelled: "The passkey was not made. Press again when you are ready.",
+            unsupported: "This browser could not make a passkey. Try a current Safari, Chrome, Edge or Firefox, on a device with a screen lock.",
+            signIn: "Your account is made. Sign in with the passkey you just made.",
+        });
+    });
+    it('says nothing of a passkey to a person who pressed "Other options": every line speaks of the secret key', () => {
+        for (const [, line] of Object.entries(wayWords(true))) {
+            expect(line).not.toMatch(/passkey/i);
+            expect(line).toMatch(/secret key/);
+        }
     });
 });
