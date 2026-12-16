@@ -135,7 +135,7 @@ await step(p, "SYMBOLS, opened from the dock: its page runs in a frame, makes no
 });
 
 await step(p, "THE PICKER in the dock: \"Choose from my tokens\" brings the WALLET'S page up on top, asking whether Symbols may see them; allowed, it comes down and the symbol page's same call is answered: the person's own tokens (none yet, said in words), and nobody navigated", async () => {
-    await symbols.fill("#name", NAME);
+    await symbols.fill("#symbol", NAME);
     await symbols.click("#check");
     await symbols.waitForFunction(() => document.querySelector('#offer [data-offer="for-sale"]'), null, { timeout: T });
     await symbols.check('input[name="where"][value="token"]');
@@ -160,7 +160,7 @@ await step(p, "THE PICKER in the dock: \"Choose from my tokens\" brings the WALL
 }, false);
 
 await step(p, "BUY A SYMBOL in the dock: one press on the symbol page; the WALLET'S approval page comes up on top, named as the wallet's; the tab went nowhere and the symbol page shows no button of its own for it", async () => {
-    await symbols.fill("#name", NAME);
+    await symbols.fill("#symbol", NAME);
     await symbols.click("#check");
     await symbols.waitForFunction(() => document.querySelector('#offer [data-offer="for-sale"]'), null, { timeout: T });
     const offer = (await symbols.locator("#offer [data-offer]").innerText()).trim();
@@ -193,7 +193,7 @@ await step(p, "approved ON THE WALLET'S PAGE: it comes down, the symbol page's S
 
 await step(p, "declined on the wallet's page: it comes down and the symbol page says so; nothing was bought", async () => {
     const other = letters(5);
-    await symbols.fill("#name", other);
+    await symbols.fill("#symbol", other);
     await symbols.click("#check");
     await symbols.waitForFunction(() => document.querySelector('#offer [data-offer="for-sale"]'), null, { timeout: T });
     await symbols.check('input[name="where"][value="later"]');

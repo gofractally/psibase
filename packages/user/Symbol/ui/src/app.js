@@ -92,7 +92,7 @@ async function buy(draft) {
   try {
     const done = await plugin.call('buy', { token: draft.where === 'later' ? 0 : tokenNumber(draft.token), name: draft.name, max_price: String(draft.most), back: BACK });
     say(done.text, 'ok');
-    state.offer = null; state.choice = null; state.tokenText = ''; state.picked = ''; $('name').value = '';
+    state.offer = null; state.choice = null; state.tokenText = ''; state.picked = ''; $('symbol').value = '';
     readYours(); readMine(false);
   } catch (error) {
     const need = needsUser(error);
@@ -111,8 +111,8 @@ async function putOn(name, tokenText) {
 }
 
 // ---- what the person does
-$('find').addEventListener('submit', event => { event.preventDefault(); check($('name').value); });
-$('name').addEventListener('input', () => { if (state.offer) { state.offer = null; state.need = null; draw(); } });
+$('find').addEventListener('submit', event => { event.preventDefault(); check($('symbol').value); });
+$('symbol').addEventListener('input', () => { if (state.offer) { state.offer = null; state.need = null; draw(); } });
 $('purchase').addEventListener('change', event => {
   if (event.target.name === 'where') { state.where = event.target.value; draw(); }
   // The picker: one of the person's tokens (what the plugin said of it is at hand), or "another": its number is typed.
@@ -161,7 +161,7 @@ await entered(user);
 // fills the form: the purchase is then the person's press.)
 const kept = takeDraft(sessionStorage, state.user, Date.now());
 if (came.resume && kept) {
-  $('name').value = kept.name.toUpperCase(); state.where = kept.where; state.tokenText = String(kept.token ?? '');
+  $('symbol').value = kept.name.toUpperCase(); state.where = kept.where; state.tokenText = String(kept.token ?? '');
   await check(kept.name);
   if (state.where === 'token') await lookUpToken();
   if (!kept.fresh) say('That was more than ten minutes ago. Check it and press Buy.');
@@ -169,5 +169,5 @@ if (came.resume && kept) {
 } else {
   // From the wallet's "Get a symbol" on a token's page: that token, to start with.
   if (came.token) { state.tokenText = String(came.token); lookUpToken(); }
-  if (came.name) { $('name').value = came.name.toUpperCase(); check(came.name); }
+  if (came.name) { $('symbol').value = came.name.toUpperCase(); check(came.name); }
 }

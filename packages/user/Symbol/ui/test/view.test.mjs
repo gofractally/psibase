@@ -186,3 +186,26 @@ test('a chosen token without a name of its own: one plain line, with the wallet\
   assert.match(html, /data-unnamed="12"/);
   assert.doesNotMatch(purchaseHtml(gold, { where: 'later', tokenText: '12', choice: mine.tokens[2], busy: false, signedIn: true, mine, picked: '12', walletToken: where }), /data-unnamed/);
 });
+
+// THE FAULT THIS HOLDS OFF: the field for a symbol had `id="name" name="name"`, which a password manager reads as a
+// sign-in's first field (Safari lays its list of saved accounts over such a field).
+test('the symbol field is nobody\'s sign-in to a browser: no name, no word a password manager reads, the opt-outs', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const page = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+  const WORDS = /user|name|account|login|log-in|sign-?in|e-?mail|password|passkey/i;
+  const inputs = page.match(/<input\b[^>]*>/g) ?? [];
+  assert.equal(inputs.length, 1);
+  const [field] = inputs;
+  assert.doesNotMatch(field, /\sname=/);
+  const said = what => new RegExp(`\\s${what}="([^"]*)"`).exec(field)?.[1];
+  assert.equal(said('id'), 'symbol');
+  assert.equal(said('placeholder'), 'GOLD');
+  for (const what of ['id', 'placeholder', 'aria-label']) assert.doesNotMatch(said(what) ?? '', WORDS, what);
+  for (const [what, value] of [['autocomplete', 'off'], ['autocorrect', 'off'], ['autocapitalize', 'none'], ['spellcheck', 'false'], ['data-1p-ignore', 'true'], ['data-lpignore', 'true'], ['data-bwignore', 'true'], ['data-form-type', 'other']]) assert.equal(said(what), value, what);
+  assert.ok(page.includes('<label for="symbol">'));
+  // The page's script and its style know the field by that id, and by no other.
+  const app = await readFile(new URL('../src/app.js', import.meta.url), 'utf8');
+  assert.equal(app.match(/\$\('name'\)/g), null);
+  assert.ok(app.includes("$('symbol')"));
+  assert.ok((await readFile(new URL('../style.css', import.meta.url), 'utf8')).includes('#symbol {'));
+});

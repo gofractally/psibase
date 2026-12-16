@@ -33,9 +33,11 @@
     <section class="card" aria-labelledby="find-title">
       <h2 id="find-title">Get a symbol</h2>
       <form id="find" autocomplete="off">
-        <label for="name">Name</label>
+        <label for="symbol">Name</label>
         <div class="row">
-          <input id="name" name="name" inputmode="text" maxlength="7" placeholder="GOLD" spellcheck="false" aria-describedby="offer">
+          <!-- (A symbol, not anybody's sign-in: no `name`, an id that is no word a password manager reads, an example as
+               the placeholder, and the managers' opt-outs: common-lib quiet-field.ts, whose attributes these are.) -->
+          <input id="symbol" type="text" inputmode="text" maxlength="7" placeholder="GOLD" spellcheck="false" aria-describedby="offer" autocomplete="off" autocorrect="off" autocapitalize="none" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
           <button id="check" type="submit">Check</button>
         </div>
       </form>
