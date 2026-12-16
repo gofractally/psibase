@@ -12,6 +12,16 @@
 //                              failure, the producer's signing key exported at the Vault's page (A KEY FILE IS ON
 //                              DISK during that), `psibase install --reinstall Packages Config` from <dir> signed
 //                              with it, the key file deleted; then the apps, in the browser
+//     NODE_PACKAGES=1          (with it) after that upgrade the operator's other act: the files of <dir> are copied
+//                              into the directory the RUNNING node serves at /packages (Config reads that one, the
+//                              command line reads <dir>); the Packages page then offers what only <dir> had, and
+//                              the node is not restarted
+//     SAME_VERSION=<names>     (with it) packages the chain has at the version <dir> has, with other contents: what
+//                              the Packages page says for each (recorded), and what their sites serve
+//     UPGRADE_NAMES=<names>    (with it) what that first command reinstalls, in place of "Packages,Config": the one
+//                              command for every chain package that changed
+//     REINSTALL_ALSO=<names>   (with it) a second `psibase install --reinstall Packages Config <names>`, timed; what
+//                              the sites of SAME_VERSION serve before and after it
 //   CONFIG_OUTSIDE=1           for a chain made before Config listed itself in the App Store: Home then shows
 //                              "You were sent a link to config.<network>." / "Open it" (a tab of its own) and the
 //                              sign-in page's "Continue as <producer>"; the walk takes that path and says so
@@ -330,25 +340,170 @@ globalThis.walkOnAsProducer = async (given) => {
             return `${did.join("; ")}; passkey prompts: made ${W.touched.create - before.create}, used ${W.touched.get - before.get}; the page warns: "${warn.slice(0, 200)}"; the file: ${download.suggestedFilename()}, ${text.length} bytes, a PEM private key with no password`;
         });
 
-        await step(p, "THE COMMAND LINE, signing with that file: `psibase login`, then `psibase install --reinstall Packages Config` from the newer packages: taken by the chain", async () => {
+        const named = (v) => (process.env[v] ?? "").split(",").map((n) => n.trim()).filter(Boolean);
+        const SAME = named("SAME_VERSION");
+        const ALSO = named("REINSTALL_ALSO");
+        const { createHash } = await import("node:crypto");
+        const https = await import("node:https");
+        const zlib = await import("node:zlib");
+        /**
+         * What a package's site serves NOW, as this browser is served it: the page and every script and style sheet it
+         * names, hashed together. (Two builds of one package serve different files; the chain keeps no hash to ask.)
+         */
+        const SITES = { Home: `${HOME}/`, Supervisor: `https://supervisor.${root}/sign-in.html`, Vault: `https://vault.${root}/`, CommonApi: `${HOME}/common/common-lib.js`, Config: `https://config.${root}/` };
+        const served = async (name) => {
+            const at = SITES[name];
+            if (!at) return "(no address of this package is read)";
+            // (A site's files are stored compressed and sent only that way: asked for so, and opened here.)
+            // (Asked of the node's own listener with the host's name and this browser's cookies: a name under
+            // .localhost is the browser's to resolve, not this process's.)
+            const get = async (url) => {
+                const u = new URL(url);
+                const cookie = (await p.context.cookies(url).catch(() => [])).map((c) => `${c.name}=${c.value}`).join("; ");
+                return new Promise((resolve) => {
+                    const req = https.request({ host: "127.0.0.1", port: u.port, path: u.pathname + u.search, method: "GET", servername: u.hostname, rejectUnauthorized: false, timeout: 30000, headers: { Host: u.host, Accept: "*/*", "Accept-Encoding": "br, gzip", ...(cookie ? { Cookie: cookie } : {}) } }, (r) => {
+                        const chunks = [];
+                        r.on("data", (c) => chunks.push(c));
+                        r.on("end", () => {
+                            const sent = Buffer.concat(chunks);
+                            const how = r.headers["content-encoding"];
+                            let body = sent;
+                            try {
+                                body = how === "br" ? zlib.brotliDecompressSync(sent) : how === "gzip" ? zlib.gunzipSync(sent) : sent;
+                            } catch {
+                                // (hashed as sent)
+                            }
+                            resolve({ status: r.statusCode, body });
+                        });
+                    });
+                    req.on("timeout", () => req.destroy(new Error("no answer in 30 s")));
+                    req.on("error", (e) => resolve({ status: 0, body: Buffer.from(String(e.message)) }));
+                    req.end();
+                });
+            };
+            const first = await get(at);
+            if (first.status !== 200) return `status ${first.status} (${first.body.toString("utf8").replace(/\s+/g, " ").slice(0, 60)})`;
+            const hash = createHash("sha256").update(first.body);
+            const linked = [...new Set([...first.body.toString("utf8").matchAll(/(?:src|href)="([^"]+\.(?:js|css))"/g)].map((m) => new URL(m[1], at).href))].filter((u) => new URL(u).host === new URL(at).host).sort();
+            for (const url of linked) {
+                const r = await get(url);
+                hash.update(`${new URL(url).pathname} ${r.status}`).update(r.body);
+            }
+            return `${hash.digest("hex").slice(0, 12)} (${1 + linked.length} files)`;
+        };
+        const servedAll = async () => Object.fromEntries(await Promise.all(SAME.map(async (n) => [n, await served(n)])));
+        const rowsSaid = async (config) => {
+            const out = [];
+            for (const n of SAME) {
+                let row;
+                for (const end = Date.now() + 30000; !(row = await rowOf(config, n)) && Date.now() < end; ) await pause(300);
+                out.push(`${n}: ${row ? `"${row.button}" ${row.version}${(await row.row.locator("button.rounded-sm.border").isDisabled().catch(() => false)) ? " (the button is off)" : ""}` : "no row"}`);
+            }
+            return out.join("; ");
+        };
+
+        let token = "";
+        // (UPGRADE_NAMES: the one command an operator runs for every chain package that changed, from the chain as it was.)
+        const FIRST_NAMES = named("UPGRADE_NAMES").length ? named("UPGRADE_NAMES") : ["Packages", "Config"];
+        const firstMoves = SAME.filter((n) => FIRST_NAMES.includes(n) && SITES[n]);
+        await step(p, `THE COMMAND LINE, signing with that file: \`psibase login\`, then \`psibase install --reinstall ${FIRST_NAMES.join(" ")}\` from the newer packages: taken by the chain${firstMoves.length ? `; the sites of ${firstMoves.join(", ")} then serve other files than before` : ""}`, async () => {
             // (The faults: a key file the tool does not take; the exported key not an authority for the network's packages.)
             const login = await P(["login", ...node, "--sign", exported, PRODUCER]);
             check(login.code === 0, `psibase login was refused: ${lastWords(login.said)}`);
-            const token = login.out.trim().split("\n").filter(Boolean).pop() ?? "";
+            token = login.out.trim().split("\n").filter(Boolean).pop() ?? "";
             check(token.length > 20, `psibase login printed no token: ${lastWords(login.said)}`);
+            const before = firstMoves.length ? await servedAll() : {};
             const started = Date.now();
-            const r = await P(["install", ...node, "--token", token, "--package-source", NEWER, "--reinstall", "-y", "--sign", exported, "Packages", "Config"]);
+            const r = await P(["install", ...node, "--token", token, "--package-source", NEWER, "--reinstall", "-y", "--sign", exported, ...FIRST_NAMES]);
+            const seconds = Math.round((Date.now() - started) / 1000);
             check(r.code === 0, `the upgrade was refused: ${lastWords(r.said)}`);
-            return `psibase login -a https://${host}:<port>/ --ca <ca.pem> --sign ${PRODUCER}.active.pem ${PRODUCER} (a token of ${token.length} characters); psibase install -a … --ca … --token <token> --package-source <dir> --reinstall -y --sign ${PRODUCER}.active.pem Packages Config: status 0 in ${Math.round((Date.now() - started) / 1000)} s; its last words: ${lastWords(r.said)}`;
+            const after = firstMoves.length ? await servedAll() : {};
+            const unread = firstMoves.filter((n) => before[n].startsWith("status") || after[n].startsWith("status"));
+            check(unread.length === 0, `what ${unread.join(", ")} serves could not be read: ${unread.map((n) => `${n} ${before[n]} -> ${after[n]}`).join(", ")}`);
+            const stayed = firstMoves.filter((n) => before[n] === after[n]);
+            check(stayed.length === 0, `--reinstall left the site of ${stayed.join(", ")} as it was: ${stayed.map((n) => `${n} ${before[n]}`).join(", ")}`);
+            const replaced = r.said.split("\n").filter((l) => /^\s*(Reinstall|Install|Upgrade|Replace)\b/i.test(l)).map((l) => l.trim());
+            return `psibase login -a https://${host}:<port>/ --ca <ca.pem> --sign ${PRODUCER}.active.pem ${PRODUCER} (a token of ${token.length} characters); psibase install -a … --ca … --token <token> --package-source <dir> --reinstall -y --sign ${PRODUCER}.active.pem ${FIRST_NAMES.join(" ")}: status 0 in ${seconds} s; it said: ${replaced.join(" | ").slice(0, 900)}; its last words: ${lastWords(r.said)}${firstMoves.length ? `; served before -> after: ${firstMoves.map((n) => `${n} ${before[n]} -> ${after[n]}`).join(", ")}` : ""}`;
         });
+
+        // (From here the chain has the Config that lists itself: the dock opens it.)
+        outsideOk = process.env.CONFIG_OUTSIDE === "1";
+        if (process.env.NODE_PACKAGES === "1")
+            await step(p, `THE NODE'S OWN PACKAGE DIRECTORY (${handOff.tools.packages}), which Config reads at /packages, is given the files of the newer build WHILE THE NODE RUNS: the Packages page, which offered no ${wanted.filter((n) => !fs.existsSync(path.join(handOff.tools.packages, `${n}.psi`))).join(" or ") || "(nothing was missing)"}, then offers it, and the node was not restarted`, async () => {
+                // (The fault: a node that reads its package list once, at its start; the operator would then have to restart.)
+                const missing = wanted.filter((n) => !fs.existsSync(path.join(handOff.tools.packages, `${n}.psi`)));
+                const pid = handOff.node.pid;
+                await page.goto(`${HOME}/`);
+                let config = await configAt("Packages");
+                const did = asked.splice(0);
+                await pause(3000);
+                const beforeRows = [];
+                for (const n of missing) beforeRows.push(`${n}: ${(await rowOf(config, n)) ? "a row" : "no row"}`);
+                check(missing.every((_, i) => beforeRows[i].endsWith("no row")), `the page already offers what the node's directory does not hold: ${beforeRows.join(", ")}`);
+                const files = fs.readdirSync(NEWER).filter((f) => f.endsWith(".psi"));
+                for (const f of files) fs.copyFileSync(path.join(NEWER, f), path.join(handOff.tools.packages, f));
+                // (The list last, and whole at once: a reader sees the old list or the new one.)
+                fs.copyFileSync(path.join(NEWER, "index.json"), path.join(handOff.tools.packages, "index.json.new"));
+                fs.renameSync(path.join(handOff.tools.packages, "index.json.new"), path.join(handOff.tools.packages, "index.json"));
+                let how = "as the page stood";
+                const offered = async () => (await Promise.all(missing.map((n) => rowOf(config, n)))).every(Boolean);
+                for (const end = Date.now() + 15000; !(await offered()) && Date.now() < end; ) await pause(500);
+                if (!(await offered())) {
+                    how = "after the page was loaded again";
+                    await page.reload();
+                    config = await configAt("Packages");
+                    for (const end = Date.now() + 60000; !(await offered()) && Date.now() < end; ) await pause(500);
+                }
+                check(await offered(), `the Packages page still has no row for ${missing.join(", ")}: ${await words(config, 300)}`);
+                let alive = true;
+                try { process.kill(pid, 0); } catch { alive = false; }
+                check(alive, `the node (pid ${pid}) is not running any more`);
+                return `${did.join(", ")}; before: ${beforeRows.join(", ") || "nothing was missing"}; ${files.length} .psi files and index.json copied into ${handOff.tools.packages}; the rows came ${how}; the node is the same process (pid ${pid})`;
+            }, false);
+
+        if (SAME.length)
+            await step(p, `PACKAGES THE CHAIN HAS AT THE SAME VERSION AS THE NEWER BUILD, WITH OTHER CONTENTS (${SAME.join(", ")}): what Config's Packages page says for each (RECORDED: nothing is held), and what their sites serve now`, async () => {
+                const config = await configAt("Packages");
+                asked.length = 0;
+                const rows = await rowsSaid(config);
+                given.servedBefore = await servedAll();
+                return `the Packages page: ${rows}; served now: ${SAME.map((n) => `${n} ${given.servedBefore[n]}`).join(", ")}`;
+            }, false);
+
+        if (ALSO.length)
+            await step(p, `THE COMMAND LINE AGAIN, ONE COMMAND FOR EVERY CHAIN PACKAGE THAT CHANGED: \`psibase install --reinstall Packages Config ${ALSO.join(" ")}\`: taken by the chain; the sites of ${SAME.filter((n) => ALSO.includes(n)).join(", ") || "(none named)"} then serve other files than before; and the person signed in to Home is still in Home as ${PRODUCER}`, async () => {
+                // (The faults: --reinstall leaving a package of the same version as it was; a postinstall that cannot run twice;
+                // a person signed out, or left on a page that no longer works, when Home and the sign-in page are replaced.)
+                const before = given.servedBefore ?? (await servedAll());
+                const started = Date.now();
+                const r = await P(["install", ...node, "--token", token, "--package-source", NEWER, "--reinstall", "-y", "--sign", exported, "Packages", "Config", ...ALSO]);
+                const seconds = Math.round((Date.now() - started) / 1000);
+                check(r.code === 0, `the command was refused after ${seconds} s: ${lastWords(r.said)}`);
+                const replaced = r.said.split("\n").filter((l) => /^\s*(Reinstall|Install|Upgrade|Replace)\b/i.test(l)).map((l) => l.trim());
+                const after = await servedAll();
+                const moved = SAME.filter((n) => SITES[n] && after[n] !== before[n]);
+                const stayed = SAME.filter((n) => SITES[n] && after[n] === before[n]);
+                // (Config and Packages were brought forward by the first command: theirs are expected to stay.)
+                const owed = stayed.filter((n) => ALSO.includes(n));
+                const unread = SAME.filter((n) => SITES[n] && (before[n].startsWith("status") || after[n].startsWith("status")));
+                check(unread.length === 0, `what ${unread.join(", ")} serves could not be read: ${unread.map((n) => `${n} ${before[n]} -> ${after[n]}`).join(", ")}`);
+                check(owed.length === 0, `--reinstall left the site of ${owed.join(", ")} as it was: ${owed.map((n) => `${n} ${before[n]}`).join(", ")}`);
+                // THE PERSON, WHO WAS SIGNED IN ALL ALONG: the tab they have open, loaded again.
+                await page.goto(`${HOME}/`);
+                let bar = "";
+                for (const end = Date.now() + 60000; Date.now() < end; await pause(500)) {
+                    bar = await words(page, 200);
+                    if (bar.includes(`@${PRODUCER}`)) break;
+                }
+                check(bar.includes(`@${PRODUCER}`) && new URL(page.url()).host === new URL(HOME).host, `after the command Home does not show ${PRODUCER}: the tab is at ${page.url()} and says "${bar}"`);
+                return `psibase install -a … --ca … --token <token> --package-source <dir> --reinstall -y --sign ${PRODUCER}.active.pem Packages Config ${ALSO.join(" ")}: status 0 in ${seconds} s; it said: ${replaced.join(" | ").slice(0, 900) || lastWords(r.said)}; served before -> after: ${SAME.map((n) => `${n} ${before[n]} -> ${after[n]}`).join(", ")}; changed: ${moved.join(", ") || "none"}; Home loaded again says "${bar.slice(0, 80)}"`;
+            }, false);
 
         await step(p, "the exported key file is deleted", async () => {
             fs.rmSync(exported);
             check(!fs.existsSync(exported), "the key file is still there");
             return `${exported} is gone`;
         });
-        // (From here the chain has the Config that lists itself: the dock opens it.)
-        outsideOk = process.env.CONFIG_OUTSIDE === "1";
         await page.goto(`${HOME}/`);
     }
 
