@@ -1,0 +1,24 @@
+# What the `verify-fn5` service decides, as a function of bytes: no psibase
+# crate is used here, so the known answers of the library's authors run
+# against it natively (`cargo test --target <host>` in this directory).
+[package]
+name = "verify-falcon-core"
+description = "FN-DSA-512 (Falcon-512) verification, for the verify-fn5 service"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[dependencies]
+# FN-DSA verification by Thomas Pornin: pure Rust, no_std, integers only (no
+# floating point is used to verify). It implements the scheme as its author
+# expects the FN-DSA draft to be; see src/lib.rs, "NOT YET A STANDARD".
+fn-dsa-vrfy = { version = "=0.4.0", default-features = false }
+
+[dev-dependencies]
+# The tests make keys and signatures (the service only verifies).
+fn-dsa-comm = { version = "=0.4.0", default-features = false }
+fn-dsa-kgen = { version = "=0.4.0", default-features = false }
+fn-dsa-sign = { version = "=0.4.0", default-features = false }

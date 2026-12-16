@@ -1371,6 +1371,11 @@ cargo_psibase_package(
     PATH packages/system/VerifyP384
     TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
 )
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/VerifyFalcon.psi
+    PATH packages/system/VerifyFalcon
+    TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
+)
 
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Subgroups.psi

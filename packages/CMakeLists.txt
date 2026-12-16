@@ -85,6 +85,7 @@ if(DEFINED IS_WASM)
     # service run in verify mode. (The published vectors run natively:
     # `cargo test -p verify-p384-core --target <host>` in packages/system.)
     add_sys_cargo_psibase_test(VerifyP384)
+    add_sys_cargo_psibase_test(VerifyFalcon)
 
     add_usr_cargo_psibase_test(Branding)
     add_usr_cargo_psibase_test(BrotliSvc)
