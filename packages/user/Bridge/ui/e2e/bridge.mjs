@@ -19,11 +19,9 @@
 // THE DOCK PART (D1 to D8; DOCK=0 leaves it out) NEEDS THE BRIDGE IN THE APP
 // STORE'S LIST: a new account's dock lists the account's apps and the
 // store's, and the Bridge is opened in the dock only once it is added from
-// there (D1). THE BRIDGE'S PACKAGE LISTS NOTHING IN THE STORE (it has no
-// `listing` and no `appstore.listIfReady`, 2026-12-15), so on a pair as
-// booted D1 fails saying the Bridge is neither among the account's apps nor
-// in the store's list, and D2 to D8 with it. On a pair where the Bridge was
-// listed by hand (`appstore.listIfReady` as `bridge`) D1 to D8 pass.
+// there (D1). The Bridge's package lists itself (its `listing`, and
+// `appstore.listIfReady` in its postinstall and postboot), so a pair as
+// booted has it.
 //
 // A SIGN-UP ENDS IN THE VAULT'S WINDOW (every new account enters by an
 // invite, gofractally/psibase#2532): a person's page changes once, at their
