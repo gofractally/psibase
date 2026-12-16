@@ -50,6 +50,7 @@ async function installPackages(
     packages: string[],
     requestPref: PackagePreference,
     nonRequestPref: PackagePreference,
+    said: (words: string) => void,
 ) {
     const resolved = await resolvePackageOps(
         owner,
@@ -58,7 +59,22 @@ async function installPackages(
         nonRequestPref,
     );
     const ops = await loadPackages(resolved);
-    await callPluginFunction(config.packaging.installPackages, [owner, ops]);
+    // ONE CALL, AND SO ONE TRANSACTION, FOR EACH STEP: every upload (a
+    // service's code, the files of its pages) as the person signed in,
+    // and only then the proposals that install. An upload that fails ends
+    // it there: nothing is proposed that names what was not sent.
+    const [uploads, installs] = await callPluginFunction(
+        config.packaging.buildInstall,
+        [owner, ops],
+    );
+    for (const [i, tx] of uploads.entries()) {
+        said(`Uploading ${i + 1} of ${uploads.length}`);
+        await callPluginFunction(config.packaging.uploadPackageData, [tx]);
+    }
+    for (const tx of installs) {
+        said("Installing");
+        await callPluginFunction(config.packaging.proposeInstall, [tx]);
+    }
 }
 
 function flattenPackageIndex(index: PackageRepo[]) {
@@ -94,15 +110,20 @@ async function loadPackages(ops: PackageOp[]): Promise<PackageInstallOp[]> {
     );
 }
 
+const INSTALL_TOAST = "install-packages";
+
 export const useInstallPackages = () => {
     const navigate = useNavigate();
 
     return useMutation<void, Error, string[], string | number>({
         onMutate: () => {
-            return toast.loading("Loading...");
+            return toast.loading("Loading...", { id: INSTALL_TOAST });
         },
         mutationFn: async (packages) => {
-            await installPackages("root", packages, "best", "current");
+            // (The one toast of this install, opened in `onMutate`, says where it is.)
+            await installPackages("root", packages, "best", "current", (words) =>
+                toast.loading(words, { id: INSTALL_TOAST }),
+            );
         },
         onError: (errorObj, _, id) => {
             toast.error("Failed installing", {

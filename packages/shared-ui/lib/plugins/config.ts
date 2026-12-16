@@ -46,11 +46,25 @@ class Packaging extends PluginInterface {
         >("resolvePackages");
     }
 
-    /** Builds, uploads, and proposes installation of already-fetched packages. */
-    get installPackages() {
-        return this._call<[owner: string, ops: PackageInstallOp[]]>(
-            "installPackages",
-        );
+    /**
+     * The transactions that install already-fetched packages: `[uploads, installs]`. Each is bytes, passed as it
+     * is to `uploadPackageData` or `proposeInstall`, one call for each.
+     */
+    get buildInstall() {
+        return this._call<
+            [owner: string, ops: PackageInstallOp[]],
+            [uploads: Uint8Array[], installs: Uint8Array[]]
+        >("buildInstall");
+    }
+
+    /** Sends one upload transaction of `buildInstall` as the person signed in. */
+    get uploadPackageData() {
+        return this._call<[tx: Uint8Array]>("uploadPackageData");
+    }
+
+    /** Proposes one install transaction of `buildInstall`. */
+    get proposeInstall() {
+        return this._call<[tx: Uint8Array]>("proposeInstall");
     }
 }
 

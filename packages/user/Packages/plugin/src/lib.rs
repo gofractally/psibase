@@ -28,7 +28,8 @@ use psibase::{
 };
 
 use psibase::services::{
-    packages as PackagesService, setcode as SetCodeService, sites as SitesService,
+    ipfs as FilesService, packages as PackagesService, setcode as SetCodeService,
+    sites as SitesService,
 };
 
 use async_trait::async_trait;
@@ -573,11 +574,21 @@ impl PrivateApi for PackagesPlugin {
         }
         Ok((upload_transactions, install_transactions))
     }
-    // Only callable by the UI
-    fn push_data(tx: Vec<u8>) {
+    // Only callable by the UI.
+    //
+    // One transaction of a package's data, sent AS THE PERSON SIGNED IN,
+    // before the install is proposed: a file for `sites`, a service's code
+    // to stage, the chunks of a site kept in Files (`ipfs::putChunks`). The
+    // chunks are held by that person until the install's file trees and
+    // folders name them, exactly as `psibase install` uploads them as its
+    // proposer. An action this does not know how to send is REFUSED: a
+    // step left out here leaves an install that names what was never sent.
+    fn push_data(tx: Vec<u8>) -> Result<(), HostTypes::Error> {
         assert_caller_config_or_self("push_data");
 
+        let user = HostAccounts::get_current_user().ok_or(ErrorType::NoLoggedInUser)?;
         let tx = psio::from_pssz::<Vec<Action>>(&tx).unwrap();
+        let mut chunks: Vec<Action> = Vec::new();
         for action in tx {
             if action.service == SitesService::SERVICE && action.method == method!("storeSys") {
                 let data =
@@ -589,9 +600,9 @@ impl PrivateApi for PackagesPlugin {
                     content: data.content,
                 };
                 if let Some(encoding) = data.contentEncoding {
-                    Sites::upload_encoded(&file, &encoding).unwrap()
+                    Sites::upload_encoded(&file, &encoding)?
                 } else {
-                    Sites::upload(&file, 0).unwrap()
+                    Sites::upload(&file, 0)?
                 }
             } else if action.service == SetCodeService::SERVICE
                 && action.method == method!("stageCode")
@@ -602,8 +613,33 @@ impl PrivateApi for PackagesPlugin {
                 assert!(data.vmType == 0);
                 assert!(data.vmVersion == 0);
                 SetCode::stage_service_code(&data.service.to_string(), data.id, &data.code)
+            } else if action.service == FilesService::SERVICE
+                && action.method == method!("putChunks")
+                && action.sender.to_string() == user
+            {
+                chunks.push(action);
+            } else {
+                return Err(ErrorType::UnknownUpload(format!(
+                    "{}::{} from {}",
+                    action.service, action.method, action.sender
+                ))
+                .into());
             }
         }
+        if !chunks.is_empty() {
+            // The Files service has no plugin of this kind to hand chunks
+            // to, and a plugin adds actions for its own service only. The
+            // one way this plugin has to send another service's action as
+            // the person is a proposal of theirs that runs at once: every
+            // action in it is their own, so their proposing it is all the
+            // approval it needs, and it runs in the transaction that
+            // proposes it.
+            propose(
+                &chunks.into_iter().map(|a| a.into()).collect::<Vec<_>>(),
+                true,
+            )?;
+        }
+        Ok(())
     }
     fn propose_install(tx: Vec<u8>) -> Result<(), HostTypes::Error> {
         assert_caller_config_or_self("propose_install");

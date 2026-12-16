@@ -1,0 +1,13 @@
+[
+    {
+        "sender": "config",
+        "service": "appstore",
+        "method": "listIfReady",
+        "data": {
+            "folder": "/site",
+            "name": "Config",
+            "line": "Network settings, packages and proposals for the people who run this network.",
+            "category": "tools"
+        }
+    }
+]

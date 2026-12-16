@@ -99,7 +99,9 @@ interface private-api {
     // should only be passed to push-data and stage-install.
     build-transactions: func(owner: string, packages: list<package-op-full>, compression-level: u8) -> result<tuple<list<list<u8>>, list<list<u8>>>, error>;
 
-    push-data: func(tx: list<u8>);
+    // Sends one transaction of package data as the person signed in. An
+    // action in it that cannot be sent from here is an error.
+    push-data: func(tx: list<u8>) -> result<_, error>;
     propose-install: func(tx: list<u8>) -> result<_, error>;
     set-account-sources: func(accounts: list<string>) -> result<_, error>;
 }

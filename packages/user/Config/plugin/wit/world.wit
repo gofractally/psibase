@@ -28,9 +28,18 @@ interface packaging {
     /// the install/update/remove operations needed to satisfy `request`.
     resolve-packages: func(index: list<package-info>, request: list<string>, request-pref: package-preference, non-request-pref: package-preference) -> result<list<package-op-info>, error>;
 
-    /// Builds, uploads, and proposes installation of packages whose contents
-    /// have already been fetched by the UI.
-    install-packages: func(owner: string, ops: list<package-op-full>) -> result<_, error>;
+    /// The transactions that install packages whose contents the UI has
+    /// fetched: first those that upload the packages' data (in any order),
+    /// then those that propose the install (in order, after every upload).
+    /// Each is passed, as it is, to `upload-package-data` or
+    /// `propose-install`: ONE CALL, AND SO ONE TRANSACTION, FOR EACH.
+    build-install: func(owner: string, ops: list<package-op-full>) -> result<tuple<list<list<u8>>, list<list<u8>>>, error>;
+
+    /// Sends one upload transaction of `build-install` as the person signed in.
+    upload-package-data: func(tx: list<u8>) -> result<_, error>;
+
+    /// Proposes one install transaction of `build-install`.
+    propose-install: func(tx: list<u8>) -> result<_, error>;
 }
 
 interface staged {
