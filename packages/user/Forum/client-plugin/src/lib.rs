@@ -21,6 +21,15 @@ pub mod answers;
 pub mod body;
 pub mod markdown;
 
+/// A plugin has one thread and no scheduler to yield to. The Markdown cleaner's interned names sit behind a lock that
+/// would yield to the system if another thread held it; none can. Defining the C library's `sched_yield` here keeps
+/// the system's own out of the module, and with it an import no host of client plugins provides.
+#[cfg(target_os = "wasi")]
+#[no_mangle]
+pub extern "C" fn sched_yield() -> i32 {
+    0
+}
+
 use api::{events, ApiHandler};
 use forum_core::events as wire;
 use forum_core::rows::{category_flag, policy, standing, topic_flag};

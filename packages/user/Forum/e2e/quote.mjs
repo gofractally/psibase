@@ -101,7 +101,7 @@ const step = async (label, fn) => {
         console.log(`FAIL ${tag} ${label} — ${String(e?.message ?? e).slice(0, 3000)}`);
         for (const P of people) {
             if (shots) await P.page.screenshot({ path: `${shots}/quote-fail-${ENGINE}-${VIEW}-${failed}-${P.name}.png` }).catch(() => {});
-            console.log(`     at ${P.name}: ${P.page.url().slice(0, 160)}: "${words(await P.page.locator("body").innerText().catch(() => "")).slice(0, 200)}" | Forum: "${words((await forumFrame(P)?.locator("body").innerText().catch(() => "")) ?? "").slice(0, 700)}"`);
+            console.log(`     at ${P.name}: ${P.page.url().slice(0, 160)}: "${words(await P.page.locator("body").innerText().catch(() => "")).slice(0, 200)}" | Forum: "${words((await forumFrame(P)?.locator("body").innerText().catch(() => "")) ?? "").slice(0, 700)}"${P.said.length ? ` | errors: ${P.said.slice(-4).join(" ¦ ")}` : ""}`);
         }
         await finish();
     }
@@ -133,6 +133,11 @@ const person = async (name) => {
             // (Not an address of a host.)
         }
     });
+    P.said = [];
+    P.context.on("console", (m) => {
+        if (m.type() === "error") P.said.push(m.text().slice(0, 200));
+    });
+    P.context.on("weberror", (e) => P.said.push(String(e.error()).slice(0, 200)));
     P.page = await P.context.newPage();
     people.push(P);
     return P;
@@ -268,7 +273,18 @@ const area = (f) => f.locator('textarea[aria-label="Your reply"]');
 /** The reply as it stands is posted, and is post `number`. */
 const post = async (P, number) => {
     const f = forumFrame(P);
-    await press(P, composer(f).locator('button:has-text("Reply")').last(), "Forum, the reply: Reply", { finger: false });
+    const button = composer(f).locator('button:has-text("Reply")').last();
+    // (Scrolled to the middle of the window, clear of the bar a phone's window has at its foot. A note that something
+    // was posted is drawn for a few seconds in this corner; a person waits for it to go.)
+    await button.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await until(P, "what is drawn over the reply's button did not go", () => button.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return !!at && (el === at || el.contains(at));
+    }), async () => {}, 30000);
+    await press(P, button, "Forum, the reply: Reply");
+    // (The pointer is taken off the button: the note that it was posted stays for as long as the pointer is on it.)
+    await P.page.mouse.move(P.page.viewportSize().width / 2, 120);
     await until(P, async () => `${P.name}'s reply did not become post ${number}: shown ${JSON.stringify(await postsShown(forumFrame(P)).catch(() => []))}; the reply's box: "${words((await composer(forumFrame(P)).innerText().catch(() => "")) ?? "").slice(0, 300)}"`, async () => (await postsShown(forumFrame(P)).catch(() => [])).includes(number), () => allowProfiles(P), 120000);
 };
 
@@ -329,8 +345,10 @@ await step(`2. ${A} starts the community ${SLUG} and a topic; its first post is 
 await step(`3. ${B} joins and answers post 1 with its own "Reply": post 2, marked as an answer to @${A}`, async () => {
     await b.page.goto(TOPIC());
     let f = await inForum(b, '[data-testid="post"]', `${B}: the topic did not come up`);
-    await until(b, `${B}: neither Join nor the reply's box`, async () => (await f.locator('button:has-text("Join")').first().isVisible().catch(() => false)) || (await area(f).isVisible().catch(() => false)), () => allowProfiles(b));
-    if (!(await area(f).isVisible().catch(() => false))) await press(b, f.locator('button:has-text("Join")').first(), "Forum, the topic's foot: Join");
+    // (The topic's foot: "Join this community to reply." and its button.)
+    const join = f.locator('div:has(> span:text-is("Join this community to reply.")) button:has-text("Join community")');
+    await until(b, `${B}: neither Join nor the reply's box`, async () => (await join.isVisible().catch(() => false)) || (await area(f).isVisible().catch(() => false)), () => allowProfiles(b));
+    if (!(await area(f).isVisible().catch(() => false))) await press(b, join, "Forum, the topic's foot: Join community");
     f = await inForum(b, 'textarea[aria-label="Your reply"]', `${B}: no reply box after Join`);
     await press(b, f.locator("#p1").getByRole("button", { name: "Reply", exact: true }), "Forum, post 1: Reply");
     await composer(f).filter({ hasText: "Replying to post 1" }).waitFor({ state: "visible", timeout: T });
@@ -450,9 +468,10 @@ await step(`6. the reply is posted: post 3 shows the quote as a block, "@${A} sa
 
 await step("7. the quote's link goes to the quoted post, in the page", async () => {
     const f = forumFrame(b);
+    const tabs = b.context.pages().length;
     await press(b, body(f, 3).locator("blockquote.quote .quote-by a"), "Forum, post 3: the quote's link");
     await until(b, async () => `after the quote's link: Forum at ${new URL(forumFrame(b)?.url() ?? "https://x/").pathname}, Home at ${new URL(b.page.url()).pathname}; ${b.context.pages().length} tab(s)`, async () => new URL(forumFrame(b)?.url() ?? "https://x/").pathname === `/c/${SLUG}/t/${TOPIC_ID}/1` && new URL(b.page.url()).pathname === `/@forum/c/${SLUG}/t/${TOPIC_ID}/1`, async () => {}, 20000);
-    check(b.context.pages().length === 1, `the link opened another tab (${b.context.pages().length})`);
+    check(b.context.pages().length === tabs, `the link opened another tab (${b.context.pages().map((p) => p.url()).join(" , ")})`);
     const box = await atRest(b.page, forumFrame(b).locator("#p1"));
     check(box && box.y < b.page.viewportSize().height && box.y + box.height > 0, `post 1 is not in the window (${JSON.stringify(box)})`);
     return `Home at ${new URL(b.page.url()).pathname}; post 1 in the window`;

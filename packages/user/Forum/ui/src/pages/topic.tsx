@@ -7,7 +7,7 @@
 // how far the user has read (`mark_read`, a moment after the scrolling
 // stops), and it keeps that on the device.
 import { CornerUpLeft, EyeOff, Flag, Heart, Lock, Pencil, Pin, Quote, Shield, Trash2 } from "lucide-react";
-import { type ComponentProps, type MouseEvent, type MutableRefObject, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ComponentProps, type MutableRefObject, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { Account } from "@/components/account";
@@ -745,16 +745,24 @@ const TopicBody = ({ topic, asked }: { topic: Topic; asked: number }) => {
         const of = byNumber.get(picked.number);
         if (fresh && !replyTo && of) setReplyTo(of);
     };
-    /** A link in a post's text to a post of this topic (a quote's first line): a plain press goes there in this page. */
-    const toPost = (event: MouseEvent<HTMLElement>) => {
-        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-        const link = (event.target as Element).closest?.(".md a[href]");
-        const number = link ? postOfLink(link.getAttribute("href") ?? "", topicLink) : undefined;
-        if (number === undefined) return;
-        event.preventDefault();
-        navigate(postPath(here.base, topic.id, number));
-        document.getElementById(`p${number}`)?.scrollIntoView({ block: "start" });
-    };
+    // A LINK IN A POST'S TEXT TO A POST OF THIS TOPIC (a quote's first line): a plain press goes there in this page.
+    // Heard on the window as the press goes DOWN the page, before the dock's library (common-lib dock.ts), which
+    // takes a link that opens a tab of its own and asks the dock for one. Any other press of it (a new tab, a new
+    // window) is left to the browser and the dock, with the post's address in Home.
+    useEffect(() => {
+        const toPost = (event: MouseEvent) => {
+            if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            const link = (event.target as Element | null)?.closest?.(".md a[href]");
+            const number = link ? postOfLink(link.getAttribute("href") ?? "", topicLink) : undefined;
+            if (number === undefined) return;
+            event.preventDefault();
+            event.stopPropagation();
+            navigate(postPath(here.base, topic.id, number));
+            document.getElementById(`p${number}`)?.scrollIntoView({ block: "start" });
+        };
+        window.addEventListener("click", toPost, true);
+        return () => window.removeEventListener("click", toPost, true);
+    }, [navigate, here.base, topic.id, topicLink]);
 
     return (
         <Page>
@@ -762,7 +770,7 @@ const TopicBody = ({ topic, asked }: { topic: Topic; asked: number }) => {
                 <Title topic={topic} here={here} />
             </div>
             <div className="mt-2 grid grid-cols-1 gap-7 md:grid-cols-[minmax(0,1fr)_120px]">
-                <div onClick={toPost}>
+                <div>
                     {mayReply && <QuoteButton onQuote={quote} />}
                     {posts.hasEarlier && (
                         <div className="border-t py-3 text-center">
