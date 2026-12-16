@@ -1017,3 +1017,14 @@ header .members {
         font-size: 16px;
     }
 }
+
+/* A field that takes a teammate's account is nobody's sign-in: the two buttons Safari draws inside a field it takes
+   for one are not drawn (the network library's own rule for a quiet field, `QUIET_FIELD_CSS`). */
+input[data-form-type="other"]::-webkit-credentials-auto-fill-button,
+input[data-form-type="other"]::-webkit-contacts-auto-fill-button {
+    visibility: hidden;
+    display: none !important;
+    pointer-events: none;
+    position: absolute;
+    right: 0;
+}
