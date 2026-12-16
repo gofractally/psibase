@@ -349,7 +349,9 @@ const writeAndSend = async (p, frame, { to, typedTo, subject, body }) => {
             await answerQuestion(p);
         },
     );
-    check((await viewOf(frame)) === "list", `after the send Mail shows ${await viewOf(frame)}`);
+    // (After a new letter the list is shown; after a reply, the letter that was answered, where the person was.)
+    const after = await viewOf(frame);
+    check(after === "list" || (!typedTo && after === "letter"), `after the send Mail shows ${after}`);
     return `transactions pushed by this send: ${p.pushed.length - before.pushed}; questions: ${p.questions.length - before.questions}; passkey prompts: ${promptsOf(p).length - before.prompts}`;
 };
 /** The row of the inbox that is from `from` with `subject`; Mail's own "Check" is pressed while it is not there. */

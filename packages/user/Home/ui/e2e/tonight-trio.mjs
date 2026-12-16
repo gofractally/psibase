@@ -378,7 +378,16 @@ await step(`1a. ${NAME}'s account panel: the Roles heading and "You have no shar
 
 await step(`1b. EVERY REQUEST TO THE ROLE REGISTRY FAILS in the browser: the panel says "Shared accounts could not be read." with "Try again", and NOT that there are none; "Try again" asks again; once the registry answers, "Try again" brings the first line back`, async () => {
     await context.route(ROLES, fails);
+    // (What the browser asks that names the registry, wherever it is asked: said if the walk's hand was not on it.)
+    const namesRoles = [];
+    const hears = (r) => /roles/.test(r.url()) && namesRoles.push(`${r.method()} ${r.url().slice(0, 120)}`);
+    context.on("request", hears);
     try {
+        // (The panel keeps what the registry answered while the page is up: the page is loaded again, as a person
+        // who opens Home again, so that the registry is asked anew.)
+        await closeMe().catch(() => {});
+        await page.reload();
+        await until(`Home is up again as ${NAME}`, async () => (await homeState(page)).account === NAME, T);
         await openMe();
         const said = await until("the Roles section says it could not be read", async () => {
             const s = await rolesSay();
@@ -386,7 +395,7 @@ await step(`1b. EVERY REQUEST TO THE ROLE REGISTRY FAILS in the browser: the pan
         }, 60000);
         await page.locator("#roles-failed").scrollIntoViewIfNeeded().catch(() => {});
         await shot("1b-could-not-be-read");
-        check(blocked > 0, `THE WALK DID NOT GET IN THE WAY of the registry's request in ${ENGINE} (none of ${ROLES} was seen: it is made by the supervisor's worker): the failure line is NOT SHOWN TO WORK here; the panel says ${JSON.stringify(said)}`);
+        check(blocked > 0, `THE WALK DID NOT GET IN THE WAY of the registry's request in ${ENGINE} (none of ${ROLES} was seen; requests that name the registry: ${namesRoles.slice(0, 6).join(" | ") || "none that the walk can hear"}): the failure line is NOT SHOWN TO WORK here; the panel says ${JSON.stringify(said)}`);
         check(said.failed === "Shared accounts could not be read." && said.again === "Try again" && said.none === "" && said.rows === 0, `with ${blocked} request(s) failed the panel says ${JSON.stringify(said)}`);
         // "TRY AGAIN" WHILE IT STILL FAILS: asked again (a request more is seen), and the same line stands.
         const before = blocked;
