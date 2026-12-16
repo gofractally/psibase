@@ -1,7 +1,8 @@
 // THE FAUCET ON A PRODUCTION CHAIN, end to end (gofractally/psibase#2506): on a chain made by the admin page's
 // Create (the Production set, a node with no test flag, visitors asked to sign in), the operator pays the miner's
 // pot from the admin page with one touch of the passkey; a person who signed up opens Mining from the dock,
-// presses Start, and their wallet's balance of the network's token rises by a paid proof.
+// presses Start, sees ONE amount earned grow while their wallet is sent nothing, presses Claim ONCE, and their
+// wallet has the whole of it (gofractally/psibase#2550).
 //
 // Nothing is set up by hand: mining was started as a faucet by its own package's scripts at the boot, and listed
 // in the store by them. The chain is made by part 1 of the production walk
@@ -88,17 +89,27 @@ const walletShows = async (until) => {
     }
     return { ...shown, wallet };
 };
-/** The figure "Paid" of the Mining page. */
-const paidOf = async () => Number(/([0-9][0-9,.]*)/.exec((await mining.locator("#paid").innerText()).replace(/^\s*Paid\s*/i, ""))?.[1].replace(/,/g, "") ?? NaN);
+/** The figure "Earned" of the Mining page: what the person has earned and not claimed. */
+const earnedOf = async () => Number(/([0-9][0-9,.]*)/.exec(await mining.locator("#earned").innerText())?.[1].replace(/,/g, "") ?? NaN);
+/** ONE press of Claim on the Mining page (brought to the front); the amount the page says was claimed. */
+const claimOnce = async () => {
+    await open("mining");
+    await mining.locator("#claim:not([disabled])").click({ timeout: T });
+    await mining.locator("#claimed").waitFor({ timeout: 120000 });
+    const said = (await mining.locator("#claimed").innerText()).replace(/\s+/g, " ").trim();
+    check(/^Claimed /.test(said), `after Claim the page says: ${said}`);
+    return Number(/([0-9][0-9,.]*)/.exec(said)?.[1].replace(/,/g, "") ?? NaN);
+};
 
 await step(p, `the operator pays ${POT} into the miner's pot at the admin page, with ONE touch of the passkey, and the page says what the pot holds`, async () => {
     // (The faults: mining not started by its package at the boot, so that the admin page has no pot to show; the
     // payment made with no touch, or with two; a payment that waits because the service never accepted the token,
     // so that the pot still holds nothing.)
+    // (What the pot held before is what Create paid into it, if it did: the payment adds to it.)
     const said = await one.payMinerPot(POT);
-    check(/^The pot holds 0 /.test(said.before), `before anybody paid, the page said: ${said.before}`);
-    const holds = Number(/^The pot holds ([0-9,.]+) /.exec(said.after)?.[1].replace(/,/g, "") ?? NaN);
-    check(holds === Number(POT), `after the payment the page said: ${said.after}`);
+    const held = (words) => Number(/^The pot holds ([0-9,.]+) /.exec(words)?.[1].replace(/,/g, "") ?? NaN);
+    check(held(said.before) >= 0, `before this payment, the page said: ${said.before}`);
+    check(held(said.after) === held(said.before) + Number(POT), `the page said "${said.before}", and after the payment of ${POT}: ${said.after}`);
     check(/that is [1-9][0-9,]* more windows\.$/.test(said.after), `the page does not say how many windows that pays: ${said.after}`);
     return `${said.before} -> ${said.after}`;
 });
@@ -165,26 +176,24 @@ await step(p, "the person presses Start: a proof is found and taken by the chain
     await mining.waitForFunction(() => Number(document.querySelector("#proofs")?.textContent?.replace(/\D+/g, "")) >= 1, null, { timeout: 120000 });
     measured.firstProof = (Date.now() - measured.pressed) / 1000;
     const first = await mining.locator("#found li").first().getAttribute("data-state");
-    check(first === "waiting" || first === "paid", `the first proof is ${first}: ${await mining.locator("#found").innerText()}`);
+    check(first === "waiting" || first === "credited", `the first proof is ${first}: ${await mining.locator("#found").innerText()}`);
     measured.rate = (await mining.locator("#rate").innerText()).replace(/\s+/g, " ").trim();
     return `a first proof ${measured.firstProof.toFixed(1)} s after the press; ${measured.rate}; target ${(await mining.locator("#target").innerText()).replace(/\s+/g, " ").trim()}`;
 });
 
-await step(p, `the window is paid from the pot: the Mining page shows the payment, and ${name}'s WALLET shows it, held for them by mining until they claim it`, async () => {
+await step(p, `the window's pot is shared: the Mining page shows ONE amount earned, and ${name}'s WALLET is sent nothing for it yet (no transfer a proof)`, async () => {
     // (The faults: a pot that pays nothing, because nobody filled it or the service does not hold the token; a
-    // payment the page shows and the chain did not make; a payment the person's wallet never shows.)
-    // (The page's own figure: its list holds only the newest few proofs, and a paid one may have left it.)
-    for (const end = Date.now() + 180000; !((await paidOf()) > 0); ) {
-        if (Date.now() > end) throw new Error(`nothing was paid in 180 s; the page: ${(await mining.locator("body").innerText()).replace(/\s+/g, " ").slice(0, 500)}`);
+    // transfer for each proof, each waiting in the wallet to be accepted by itself.)
+    for (const end = Date.now() + 180000; !((await earnedOf()) > 0); ) {
+        if (Date.now() > end) throw new Error(`nothing was earned in 180 s; the page: ${(await mining.locator("body").innerText()).replace(/\s+/g, " ").slice(0, 500)}`);
         await page.waitForTimeout(500);
     }
     measured.firstPaid = (Date.now() - measured.pressed) / 1000;
-    const paid = await paidOf();
-    check(paid > 0, `the page's Paid figure: ${await mining.locator("#paid").innerText()}`);
-    const shown = await walletShows((w) => w.yours + w.held >= measured.before + paid - 0.0001);
-    check(shown.yours + shown.held >= measured.before + paid - 0.0001, `the wallet shows ${shown.yours} and ${shown.held} held for the person: less than the ${measured.before} of before and the ${paid} the Mining page says was paid`);
-    measured.held = shown.held;
-    return `paid ${measured.firstPaid.toFixed(1)} s after the press (the page: ${paid}); the wallet: yours ${shown.yours}, held for you ${shown.held}`;
+    const earned = await earnedOf();
+    check((await mining.locator("#claim").count()) === 1 && (await mining.locator("#claim").isEnabled()), "the page does not offer its one Claim button for the amount");
+    const shown = await walletShows();
+    check(shown.yours === measured.before && shown.held === 0, `the wallet shows ${shown.yours} (${measured.before} before mining) and ${shown.held} held for the person: something was sent before any Claim`);
+    return `earned ${measured.firstPaid.toFixed(1)} s after the press (the page: ${earned}); the wallet: yours ${shown.yours}, held for you ${shown.held}`;
 });
 
 await step(p, "with the wallet in front the miner PAUSED (its page says so, and its hashes a second came to 0); Mining in front again: it goes on", async () => {
@@ -214,16 +223,16 @@ await step(p, "with the wallet in front the miner PAUSED (its page says so, and 
 });
 
 await step(p, `mining for ${MINE_SECONDS} s more, in front: what one browser is paid in a minute`, async () => {
-    const from = await paidOf();
+    const from = await earnedOf();
     const at = Date.now();
     const counted = () => mining.evaluate(() => { const c = window.__mining; return c ? { found: c.found, sent: c.sent, taken: c.taken, refused: c.refused, dropped: c.dropped, landed: c.landed.slice() } : null; });
     const c0 = await counted();
     const states = () => mining.locator("#found li").evaluateAll((rows) => rows.reduce((n, r) => ((n[r.getAttribute("data-state")] = (n[r.getAttribute("data-state")] ?? 0) + 1), n), {}));
     await page.waitForTimeout(MINE_SECONDS * 1000);
-    const to = await paidOf();
+    const to = await earnedOf();
     const minutes = (Date.now() - at) / 60000;
     measured.perMinute = (to - from) / minutes;
-    check(to > from, `nothing more was paid in ${MINE_SECONDS} s`);
+    check(to > from, `nothing more was earned in ${MINE_SECONDS} s`);
     measured.rate = (await mining.locator("#rate").innerText()).replace(/\s+/g, " ").trim();
     // (How the proofs in the page's list stand: one "refused" was not taken by the chain.)
     measured.states = await states();
@@ -248,10 +257,26 @@ await step(p, `mining for ${MINE_SECONDS} s more, in front: what one browser is 
     return `delay ${DELAY_MS} ms; a minute: ${JSON.stringify(measured.perMinuteCounts ?? {})}; ${measured.ages ?? ""}; of the newest ${newest} proofs ${measured.states.refused ?? 0} were refused${measured.why ? ` ("${measured.why.replace(/\s+/g, " ").slice(0, 110)}")` : ""}; all: ${JSON.stringify(measured.states)}; ${(to - from).toFixed(4)} in ${(minutes * 60).toFixed(0)} s: ${measured.perMinute.toFixed(1)} a minute; ${(await mining.locator("#proofs").innerText()).replace(/\s+/g, " ").trim()}; ${measured.rate}`;
 });
 
-await step(p, `${name} tells the wallet ONCE to take the network's token in automatically (the wallet's own switch); mining's payments then LAND in the balance with no Claim pressed`, async () => {
-    // (The faults: payments that only ever wait, a Claim for each; a switch that changes nothing of what mining
-    // pays.) The choice is the person's and the wallet's: no app sets it for them (the token service's state of
-    // the account for that token; it is for every sender of the token, not for mining alone).
+await step(p, `ONE press of Claim on the Mining page: all that ${name} earned is in their WALLET as ONE transfer held for them (a new account's wallet lets what others send wait), and the page's amount starts again from nothing`, async () => {
+    // (The faults: a claim that pays part; a transfer for each proof after all; an amount the page keeps after
+    // it was claimed.)
+    const before = await walletShows();
+    const earned = await earnedOf();
+    const claimed = await claimOnce();
+    check(claimed >= earned - 0.0001, `the page showed ${earned} earned and says it claimed ${claimed}`);
+    // (Mining goes on: what is earned after the claim is a new, smaller amount.)
+    const left = await earnedOf();
+    check(left < claimed, `after the claim the page still shows ${left} earned (${claimed} was claimed)`);
+    const shown = await walletShows((w) => w.held >= before.held + claimed - 0.0001);
+    check(shown.held >= before.held + claimed - 0.0001 && shown.yours === before.yours, `the wallet shows yours ${shown.yours} (${before.yours} before) and ${shown.held} held (${before.held} before); ${claimed} was claimed`);
+    measured.held = shown.held;
+    return `claimed ${claimed}; the wallet: yours ${shown.yours}, held for you ${before.held} -> ${shown.held}; the page now shows ${left} earned`;
+});
+
+await step(p, `${name} tells the wallet ONCE to take the network's token in automatically (the wallet's own switch); the next Claim on the Mining page then LANDS in the balance, with nothing pressed in the wallet`, async () => {
+    // (The faults: a claim that only ever waits; a switch that changes nothing of what mining pays.) The choice
+    // is the person's and the wallet's: no app sets it for them (the token service's state of the account for
+    // that token; it is for every sender of the token, not for mining alone).
     const { wallet } = await walletShows();
     await wallet.getByText("Change", { exact: true }).first().click({ timeout: T });
     const auto = wallet.locator("#token-auto-accept");
@@ -260,27 +285,28 @@ await step(p, `${name} tells the wallet ONCE to take the network's token in auto
     await wallet.locator('#token-auto-accept[aria-checked="true"]').waitFor({ timeout: T });
     const then = await walletShows();
     measured.heldAtSwitch = then.held;
-    // Mining in front again, mining on; no press in the wallet from here.
+    // Mining in front again, mining on, until there is an amount; then the one press.
     await open("mining");
-    const paidThen = await paidOf();
-    for (const end = Date.now() + 90000; Date.now() < end && !((await paidOf()) > paidThen); ) await page.waitForTimeout(1000);
-    check((await paidOf()) > paidThen, "nothing more was paid in 90 s");
-    const shown = await walletShows((w) => w.yours > then.yours);
-    check(shown.yours > then.yours, `after the switch the wallet shows ${shown.yours} as the person's to spend, as before it (${then.yours}), and ${shown.held} held: mining's payments still wait`);
+    for (const end = Date.now() + 120000; Date.now() < end && !((await earnedOf()) > 0); ) await page.waitForTimeout(1000);
+    check((await earnedOf()) > 0, "nothing more was earned in 120 s");
+    const claimed = await claimOnce();
+    const shown = await walletShows((w) => w.yours >= then.yours + claimed - 0.0001);
+    check(shown.yours >= then.yours + claimed - 0.0001 && shown.held === then.held, `after the switch and a claim of ${claimed} the wallet shows ${shown.yours} as the person's to spend (${then.yours} before) and ${shown.held} held (${then.held} before)`);
     measured.landed = shown.yours - then.yours;
-    return `yours ${then.yours} -> ${shown.yours} with no Claim; held for you ${then.held} -> ${shown.held}`;
+    return `claimed ${claimed}: yours ${then.yours} -> ${shown.yours} with nothing pressed in the wallet; held for you ${then.held} -> ${shown.held}`;
 });
 
-await step(p, `what mining paid BEFORE the switch still waits for ${name}, and one Claim takes a payment of it`, async () => {
-    // (The fault: payments made before the person's choice lost, or no longer the person's to take.)
+await step(p, `what ${name} claimed BEFORE the switch still waits for them in the wallet, and one Claim there takes it`, async () => {
+    // (The fault: a transfer made before the person's choice lost, or no longer the person's to take.)
     const before = await walletShows((w) => w.held > 0);
     check(before.held > 0, `nothing is held for ${name} any more: ${before.held} (it was ${measured.heldAtSwitch} at the switch)`);
     await before.wallet.getByRole("link", { name: "Wallet", exact: true }).first().click({ timeout: T }).catch(() => undefined);
     await before.wallet.getByRole("button", { name: "Claim", exact: true }).first().click({ timeout: T });
     // (The wallet asks once more, with room for a memo: the same word again.)
     await before.wallet.getByRole("dialog").getByRole("button", { name: "Claim", exact: true }).click({ timeout: T });
-    const shown = await walletShows((w) => w.held < before.held);
-    check(shown.held < before.held && shown.yours > before.yours, `after Claim the wallet shows yours ${shown.yours} (${before.yours} before) and ${shown.held} held (${before.held} before)`);
+    // (It was ONE transfer: nothing is held after it.)
+    const shown = await walletShows((w) => w.held === 0);
+    check(shown.held === 0 && shown.yours > before.yours, `after the wallet's Claim it shows yours ${shown.yours} (${before.yours} before) and ${shown.held} held (${before.held} before)`);
     await open("mining");
     return `held for you ${before.held} -> ${shown.held}; yours ${before.yours} -> ${shown.yours}`;
 });
@@ -288,9 +314,9 @@ await step(p, `what mining paid BEFORE the switch still waits for ${name}, and o
 await step(p, "Stop stops it", async () => {
     await mining.click("#stop");
     await mining.waitForSelector("#start", { timeout: T });
-    return (await mining.locator("#paid").innerText()).replace(/\s+/g, " ").trim();
+    return (await mining.locator("#earned").innerText()).replace(/\s+/g, " ").trim();
 });
 
-console.log(`measured: a first proof ${measured.firstProof?.toFixed(1)} s after Start; the first payment ${measured.firstPaid?.toFixed(1)} s after Start; ${measured.perMinute?.toFixed(1)} of the token a minute for one browser (${measured.rate})`);
+console.log(`measured: a first proof ${measured.firstProof?.toFixed(1)} s after Start; the first amount earned ${measured.firstPaid?.toFixed(1)} s after Start; ${measured.perMinute?.toFixed(1)} of the token a minute for one browser (${measured.rate})`);
 await one.close({ keep: process.env.KEEP_RUNNING === "1" }).catch(() => undefined);
 await done();

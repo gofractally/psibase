@@ -1,8 +1,10 @@
 // The Mining page (mining.<root>) end to end in Chromium, with a virtual
 // passkey, against a running chain whose mining was started with an easy
 // target (../../live/demo-chain.sh): sign in, press start, a proof is
-// found, `submit` goes through, the window is paid, the page shows the
-// payment. Also: nothing runs before the press and nothing for a visitor;
+// found, `submit` goes through; what the proofs earn adds up in ONE amount
+// on the page, which grows; ONE press of Claim takes all of it out of the
+// service and the amount is back at zero (gofractally/psibase#2550).
+// Also: nothing runs before the press and nothing for a visitor;
 // the rates measured, per thread and together; what the graphics
 // processor answered; screenshots light, dark and at phone width.
 //
@@ -22,6 +24,14 @@ const rateOf = (words) => {
     return Number(n) * ({ thousand: 1e3, million: 1e6, billion: 1e9, trillion: 1e12 }[unit] ?? 1);
 };
 const measured = {};
+/** The figure in an element's words: "Earned 1,250.5 PSI" -> 1250.5 */
+const figureOf = async (sel) => Number(/([0-9][0-9,.]*)/.exec(await text(p, sel))?.[1].replace(/,/g, "") ?? NaN);
+/** The mining service's own public word: what accounts have earned and not claimed, in all, in the token's smallest units; and the token's precision. */
+const owedNow = () =>
+    p.page.evaluate(async () => {
+        const answer = await fetch("/graphql", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: "{ rules { owed precision } }" }) });
+        return (await answer.json()).data.rules;
+    });
 
 // ---- a visitor: no account, nothing hashed ---------------------------------
 const visitor = await person();
@@ -129,17 +139,33 @@ await step(p, "a proof is found and submit goes through", async () => {
     // seen "not taken: the block id is not a block of this chain within the freshness limit" while others were
     // taken and paid (2026-12-14; that node's head does not move while nothing is sent to it, so its blocks
     // are not a second apart while a browser sends several proofs a second; why exactly is not established).
-    const taken = page.locator('#found li[data-state="waiting"], #found li[data-state="paid"]');
+    const taken = page.locator('#found li[data-state="waiting"], #found li[data-state="credited"]');
     await taken.first().waitFor({ timeout: 60000 }).catch(() => undefined);
     check((await taken.count()) >= 1, `no proof was taken: ${(await text(p, "#found")).slice(0, 400)}`);
     await shot(p, "01-mining-light");
     return `${await text(p, "#proofs")} proof(s); ${await taken.first().innerText()}`;
 });
 
-await step(p, "the window is paid and the page shows the payment", async () => {
-    await page.waitForFunction(() => !!document.querySelector('#found li[data-state="paid"]') && !document.querySelector("#paid")?.textContent?.startsWith("0 "), null, { timeout: 180000 });
-    await shot(p, "02-paid-light");
-    return `paid: ${await text(p, "#paid")}; ${await page.locator('#found li[data-state="paid"]').first().innerText()}`;
+await step(p, "what the proofs earn adds up in ONE amount on the page, which grows; there is one Claim button", async () => {
+    // (The faults: a payment a proof, each to be accepted by itself; an amount that does not follow the chain; a
+    // page that offers more than one thing to press for it.)
+    check((await page.locator("#earned").count()) === 1 && (await page.locator("#claim").count()) === 1, "the page does not show one amount and one Claim button");
+    await page.waitForFunction(() => Number(/([0-9][0-9,.]*)/.exec(document.querySelector("#earned")?.textContent ?? "")?.[1].replace(/,/g, "")) > 0, null, { timeout: 180000 });
+    const first = await figureOf("#earned");
+    await page.waitForFunction((first) => Number(/([0-9][0-9,.]*)/.exec(document.querySelector("#earned")?.textContent ?? "")?.[1].replace(/,/g, "")) > first, first, { timeout: 180000 });
+    const second = await figureOf("#earned");
+    check(await page.locator("#claim").isEnabled(), "there is an amount and Claim cannot be pressed");
+    check((await page.locator('#found li[data-state="credited"]').count()) >= 1, "no proof in the list is said to be counted");
+    await shot(p, "02-earned-light");
+    // The page as a person has it, at a desk's width and a phone's (light).
+    for (const [label, size] of [["earned-wide", { width: 1280, height: 720 }], ["earned-narrow", { width: 390, height: 844 }]]) {
+        await page.setViewportSize(size);
+        await page.waitForTimeout(500);
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await page.screenshot({ path: `${shots}/${label}.png` });
+    }
+    await page.setViewportSize({ width: 1100, height: 1000 });
+    return `earned ${first}, then ${second}: ${await text(p, "#earned")}`;
 });
 
 await step(p, "the rate with more threads, and with half the effort", async () => {
@@ -220,7 +246,36 @@ await step(p, "stop stops it", async () => {
     await page.waitForSelector("#start", { timeout: T });
     await page.waitForTimeout(500);
     check(workers(p) === 0, `${workers(p)} background thread(s) after stop`);
-    return `in all: ${await text(p, "#proofs")} proof(s), paid ${await text(p, "#paid")}`;
+    return `in all: ${await text(p, "#proofs")} proof(s), earned ${await text(p, "#earned")}`;
+});
+
+await step(p, "ONE press of Claim takes all of it out of the service, and the amount is back at zero with nothing to press", async () => {
+    // (The faults: a claim that takes part; an amount the page keeps showing after it was claimed; a Claim that
+    // can be pressed with nothing to claim.) Mining is stopped: nothing more is counted while this looks.
+    let earned = await figureOf("#earned");
+    for (let steady = 0; steady < 6; ) {
+        await page.waitForTimeout(1000);
+        const now = await figureOf("#earned");
+        steady = now === earned ? steady + 1 : 0;
+        earned = now;
+    }
+    check(earned > 0, `nothing is earned to claim: ${await text(p, "#earned")}`);
+    const before = await owedNow();
+    await page.click("#claim");
+    await page.waitForSelector("#claimed", { timeout: 120000 });
+    const said = await text(p, "#claimed");
+    check(/^Claimed /.test(said) && (await figureOf("#claimed")) === earned, `the page showed ${earned} earned and says: ${said}`);
+    await page.waitForFunction(() => /^0(\s|$)/.test(document.querySelector("#earned")?.textContent?.trim() ?? "") && document.querySelector("#claim")?.disabled === true, null, { timeout: 60000 });
+    // The service's own word: what it owes fell by exactly that amount.
+    let after = await owedNow();
+    const units = BigInt(Math.round(earned * 10 ** before.precision));
+    for (const end = Date.now() + 15000; Date.now() < end && BigInt(before.owed) - BigInt(after.owed) !== units; ) {
+        await page.waitForTimeout(500);
+        after = await owedNow();
+    }
+    check(BigInt(before.owed) - BigInt(after.owed) === units, `the service owed ${before.owed} and owes ${after.owed}; the page claimed ${earned} (${units} units)`);
+    await shot(p, "06-claimed-light");
+    return `${said} | the service owed ${before.owed}, now ${after.owed}`;
 });
 
 fs.writeFileSync(`${shots}/measured.json`, JSON.stringify(measured, null, 2));
