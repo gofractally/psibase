@@ -52,7 +52,7 @@ pub const DEBOUNCE_MS: u64 = 1_000;
 /// a moment before a transaction pushed to it is tried on a state that has the mail: an `ack` pushed within
 /// that moment is refused, "no such mail", and everything in its transaction with it (measured on a node of
 /// one-second blocks: pushed 140 ms after the event, refused). So acknowledgements younger than this are
-/// left out of a transaction; `sync` and `mark_read`, which nobody waits for, wait until they are not.
+/// left out of a transaction; `sync`, which nobody waits for, waits until they are not.
 pub const ACK_SETTLE_MS: u64 = 1_000;
 /// How often in a row a view is asked to `sync` again after the chain refused an acknowledgement of mails that are still there.
 const ACK_TRIES: u8 = 3;
@@ -92,6 +92,10 @@ pub struct Core {
     /// When the newest of them was noted (ms): see [`ACK_SETTLE_MS`].
     acks_at: u64,
     pub due: Vec<DueRow>,
+    /// READ RECEIPTS THAT WAIT FOR THE USER'S OWN WORD in their conversation ([`owe_read`]): reading says
+    /// nothing to anybody by itself. No transaction is made for them and none carries them until the user
+    /// sends something there ([`release_reads`]), so they are no pending work.
+    pub reads: Vec<DueRow>,
     /// When the oldest pending work was noted (ms); 0: none is pending.
     pending_since: u64,
     syncing: bool,
@@ -1176,8 +1180,10 @@ pub async fn forget_conv(identity: &Identity, conv: &Id) -> Result<()> {
     with(|core| {
         core.convs.remove(conv);
         core.due.retain(|due| due.conv != *conv);
+        core.reads.retain(|due| due.conv != *conv);
     });
     save_due(identity).await?;
+    save_reads(identity).await?;
     save_conv(identity, conv).await
 }
 
@@ -1215,35 +1221,80 @@ pub async fn owe(
         }
         return Ok(());
     }
-    with(|core| {
-        let at = match core
-            .due
-            .iter()
-            .position(|row| row.conv == *conv && row.to == to)
-        {
-            Some(at) => at,
-            None => {
-                core.due.push(DueRow {
-                    conv: *conv,
-                    to,
-                    ..DueRow::default()
-                });
-                core.due.len() - 1
-            }
-        };
-        let row = &mut core.due[at];
-        for id in delivered {
-            if !row.delivered.contains(id) && row.delivered.len() < wire::MAX_RECEIPT_IDS {
-                row.delivered.push(*id);
-            }
-        }
-        for id in read {
-            if !row.read.contains(id) && row.read.len() < wire::MAX_RECEIPT_IDS {
-                row.read.push(*id);
-            }
-        }
-    });
+    with(|core| note_due(&mut core.due, conv, to, delivered, read));
     save_due(identity).await
+}
+
+/// Adds receipts for `to` about messages of `conv` to `rows`: one row for each (conversation, account).
+fn note_due(rows: &mut Vec<DueRow>, conv: &Id, to: Account, delivered: &[Id], read: &[Id]) {
+    let at = match rows
+        .iter()
+        .position(|row| row.conv == *conv && row.to == to)
+    {
+        Some(at) => at,
+        None => {
+            rows.push(DueRow {
+                conv: *conv,
+                to,
+                ..DueRow::default()
+            });
+            rows.len() - 1
+        }
+    };
+    let row = &mut rows[at];
+    for id in delivered {
+        if !row.delivered.contains(id) && row.delivered.len() < wire::MAX_RECEIPT_IDS {
+            row.delivered.push(*id);
+        }
+    }
+    for id in read {
+        if !row.read.contains(id) && row.read.len() < wire::MAX_RECEIPT_IDS {
+            row.read.push(*id);
+        }
+    }
+}
+
+async fn save_reads(identity: &Identity) -> Result<()> {
+    let rows = with(|core| DueRows {
+        rows: core.reads.clone(),
+    });
+    store::put::<store::Meta>(identity, store::META_READS, &store::pack(&rows)).await
+}
+
+/// THE USER READ the messages `read` of `to` in `conv`. NOTHING IS SENT FOR IT, over no carrier: a page
+/// shows a conversation because its address says so, which is no press of the user's, and another app can
+/// open that address. The receipts are kept on the device until the user sends something in that
+/// conversation ([`release_reads`]). Under the lock.
+pub async fn owe_read(identity: &Identity, conv: &Id, to: Account, read: &[Id]) -> Result<()> {
+    if read.is_empty() {
+        return Ok(());
+    }
+    with(|core| note_due(&mut core.reads, conv, to, &[], read));
+    save_reads(identity).await
+}
+
+/// THE USER SENDS SOMETHING IN `conv`: the read receipts that waited for that ([`owe_read`]) are owed now,
+/// once: they go with what is being sent (over the channel that is open to their account, or in the
+/// transaction the command makes). Under the lock.
+pub async fn release_reads(identity: &Identity, conv: &Id) -> Result<()> {
+    let mine: Vec<DueRow> = with(|core| {
+        let (mine, rest): (Vec<DueRow>, Vec<DueRow>) = std::mem::take(&mut core.reads)
+            .into_iter()
+            .partition(|row| row.conv == *conv);
+        core.reads = rest;
+        mine
+    });
+    if mine.is_empty() {
+        return Ok(());
+    }
+    save_reads(identity).await?;
+    if with(|core| core.convs.get(conv).is_none_or(|row| row.request)) {
+        return Ok(());
+    }
+    for row in mine {
+        owe(identity, conv, row.to, &[], &row.read).await?;
+    }
+    Ok(())
 }
 
 // --------------------------------------------------------------- receiving
@@ -3313,8 +3364,11 @@ async fn put_back(identity: &Identity, items: Vec<Item>, why: &Error) -> Result<
             Item::Ack(ids) => with(|core| core.acks.extend(ids)),
             // (An introduction is of the moment: it is not tried again.)
             Item::Signal(..) => {}
+            // (What was read waits for the user's next word in its conversation again: a transaction
+            // that only tries this one again is not theirs.)
             Item::Receipt(due, _) => {
-                owe(identity, &due.conv, due.to, &due.delivered, &due.read).await?
+                owe(identity, &due.conv, due.to, &due.delivered, &[]).await?;
+                owe_read(identity, &due.conv, due.to, &due.read).await?
             }
             Item::Message(id) => carried(id, Carried::Failed(why.text().to_string())).await?,
         }
@@ -3498,6 +3552,10 @@ pub async fn unlock(seed: [u8; 32]) -> Result<()> {
         Some(plain) => store::unpack::<DueRows>(&plain)?.rows,
         None => Vec::new(),
     };
+    let reads = match store::get::<store::Meta>(&identity, store::META_READS).await? {
+        Some(plain) => store::unpack::<DueRows>(&plain)?.rows,
+        None => Vec::new(),
+    };
 
     direct::forget();
     with(|core| {
@@ -3517,6 +3575,7 @@ pub async fn unlock(seed: [u8; 32]) -> Result<()> {
             held: held.into(),
             outbox,
             due,
+            reads,
             ..Core::default()
         };
         if core.pending() != 0 {

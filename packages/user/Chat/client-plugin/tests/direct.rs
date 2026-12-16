@@ -570,17 +570,23 @@ fn a_message_over_a_channel_is_delivered_and_read_with_no_transaction_on_either_
     assert_eq!(alice.line(&conv, &id).state, "delivered");
     assert_eq!((net.sent("mail"), net.sent("ack")), (1, 1));
 
-    // Bob reads: the receipt is mail on the channel (acknowledged like any), and alice's line is read.
+    // Bob reads: on his device. Nothing goes over the channel for it.
     bob.mark_read(&conv);
     net.run();
-    assert_eq!(alice.line(&conv, &id).state, "read");
+    assert_eq!(alice.line(&conv, &id).state, "delivered");
     assert_eq!(bob.conv(&conv).unwrap().unread, 0);
-    assert_eq!((net.sent("mail"), net.sent("ack")), (2, 2));
+    assert_eq!((net.sent("mail"), net.sent("ack")), (1, 1));
 
-    // And back, with a reaction.
+    // He answers: the receipt is mail on the channel with his message (acknowledged like any), once, and
+    // alice's line is read.
     let reply = bob.send(&conv, "hello back");
+    net.run();
+    assert_eq!(alice.line(&conv, &id).state, "read");
+    assert_eq!((net.sent("mail"), net.sent("ack")), (3, 3));
+    // And a reaction.
     bob.react(&conv, &id, "+1", true);
     net.run();
+    assert_eq!((net.sent("mail"), net.sent("ack")), (4, 4));
     assert_eq!(alice.texts(&conv), ["hello over the channel", "hello back"]);
     assert_eq!(bob.line(&conv, &reply).state, "delivered");
     assert_eq!(alice.line(&conv, &id).reactions[0].by, ["bob"]);
