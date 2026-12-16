@@ -162,7 +162,7 @@ describe("signing out of the browser while an arrival's note is still waiting", 
         expect(device()).toBeNull();
     });
     it("the sign-in page's sign-out of the browser does it (sign-in/main.ts)", () => {
-        const main = readFileSync(new URL("./sign-in/main.ts", import.meta.url), "utf8");
+        const main = readFileSync(decodeURIComponent(new URL("./sign-in/main.ts", import.meta.url).pathname), "utf8");
         const from = main.indexOf("const signOutEverywhere = async () => {");
         expect(main.slice(from, main.indexOf("\n};", from))).toMatch(/clearDevice\(\);\s*clearGuestSession\(\);\s*(?:\/\/[^\n]*\n\s*)*forgetArrivals\(\);/);
     });
