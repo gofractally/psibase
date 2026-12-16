@@ -31,6 +31,11 @@
 //      at that event's block), no app stays framed and nothing is sent
 //   i  a role the frame does not confirm at all is left with a BLOCKING notice; until OK no app is framed; on OK the
 //      app in front is loaded afresh as the person
+//   d, f, g also: where a layer's own page asked, the dock's own approval sheet does not ask as well
+//   k  (ROLES_OWNED=1 only: a chain with owned accounts) an account the person owns: its row says "Owned by you" and
+//      no level; a Save there brings up THE DOCK'S OWN SHEET, which lists every action the app asked for, in order,
+//      before any key is used; Cancel uses no key and sends nothing; one Approve is one transaction of the owner's,
+//      and the app is told it was SENT
 //
 // HOW IT IS RUN (a scratch chain with Home, Supervisor, CommonApi, Profiles, AuthMulti and union-vote installed;
 // never somebody's demo). Like the other walks here, from a folder where `playwright-core` resolves,
@@ -223,9 +228,29 @@ const layer = async (service) => {
     if (!lf) throw new Error(`no ask page of ${service} came up; strip: ${await strip()}`);
     return lf;
 };
-/** The window is over: closed, or it says the send was not sent. What it says where it was not. */
+/**
+ * THE DOCK'S OWN APPROVAL SHEET (a send in a role in which no layer's page showed: Home roles-core.ts `mustApprove`):
+ * what it lists, as a person reads it; null: it is not up.
+ */
+const sheet = () =>
+    page.evaluate(() => {
+        const approve = document.getElementById("ask-role-approve");
+        if (!approve || !approve.checkVisibility()) return null;
+        return { title: document.getElementById("ask-app")?.textContent ?? "", lines: [...document.querySelectorAll("#ask-approve-list .what")].map((x) => x.textContent ?? ""), open: document.querySelectorAll("#ask-approve-list details[open]").length, cancel: document.getElementById("ask-role-close")?.textContent ?? "" };
+    });
+/** How many times the walk pressed the sheet's "Approve". */
+let approvals = 0;
+/** The window is over: closed, or it says the send was not sent. What it says where it was not. (The dock's own sheet, where it comes up, is approved by its visible button, once.) */
 const asked = async () => {
-    await page.waitForFunction(() => !document.getElementById("ask-strip") || document.getElementById("ask-role")?.dataset.outcome === "refused", null, { timeout: 90000 });
+    const over = () => page.evaluate(() => !document.getElementById("ask-strip") || document.getElementById("ask-role")?.dataset.outcome === "refused");
+    let pressed = false;
+    for (const until = Date.now() + 90000; Date.now() < until && !(await over()); await page.waitForTimeout(250)) {
+        if (pressed || !(await sheet())) continue;
+        await page.locator("#ask-role-approve").click({ timeout: 5000 });
+        pressed = true;
+        approvals++;
+    }
+    await page.waitForFunction(() => !document.getElementById("ask-strip") || document.getElementById("ask-role")?.dataset.outcome === "refused", null, { timeout: 1000 });
     return page.evaluate(() => (document.getElementById("ask-role")?.dataset.outcome === "refused" ? document.getElementById("ask-app")?.textContent : null));
 };
 const errorsAboutProposed = () => p.log.filter((l) => /console\.error.*(Call to .* failed|proposed: )/.test(l)).length;
@@ -314,6 +339,7 @@ try {
     let calm = !((await f.locator("#save-status").getAttribute("class").catch(() => "bad")) ?? "").includes("bad");
     say(status === `Proposed for ${team} — waiting for approval` && calm && (await f.inputValue("#display-name")) === "Team " + team, `d. THE PAGE SAYS IT CALMLY AND KEEPS THE FORM: "${status}" (calm: ${calm}); as typed: ${await f.inputValue("#display-name")}`);
     say(errorsAboutProposed() === 0, `d. THE CONSOLE HAS NO ERROR LINE FOR THE PROPOSAL: ${errorsAboutProposed()}`);
+    say(approvals === 0, `d. THE TEAM'S OWN PAGE WAS THE ASKING: the dock's own sheet did not ask a second time (its Approve pressed ${approvals} time(s))`);
     await shot("d-team-proposed");
     await page.locator('[data-do="role-note-close"]').click({ timeout: 2000 }).catch(() => undefined);
 
@@ -348,6 +374,7 @@ try {
     say(!refused && sent.length === 1 && sent[0].join() === "auth-multi::propose" && (await rolePath())?.length === 3, `f. TWO DEEP, A SAVE UNWINDS union-vote THEN auth-multi INTO ONE PROPOSAL: strips "${strip1}" then "${strip2}"; not sent: ${refused}; published ${JSON.stringify(sent)}`);
     status = await f.locator("#save-status").innerText().catch(() => "?");
     say(status === `Proposed for ${union} — waiting for approval`, `f. the page: "${status}"`);
+    say(approvals === 0, `f. two layers' own pages were the asking: the dock's own sheet did not ask as well (its Approve pressed ${approvals} time(s))`);
     await shot("f-union-proposed");
     await page.locator('[data-do="role-note-close"]').click({ timeout: 2000 }).catch(() => undefined);
 
@@ -380,6 +407,7 @@ try {
     const went = applied() - before;
     say(early === 0 && !unionAsk && !refused && went === 1 && sent.length > 0 && sent[sent.length - 1].join() === "auth-multi::propose", `g. A LEGACY VOTE UNWINDS FROM THE TEAM DOWNWARD into one proposal: out before the question: ${early}; the union's own ask up: ${unionAsk}; not sent: ${refused}; applied since the press: ${went}; built ${JSON.stringify(sent)}`);
     say(errorsAboutProposed() === 0, `g. the console has no error line for the proposals: ${errorsAboutProposed()}`);
+    say(approvals === 0, `g. the dock's own sheet did not ask as well (its Approve pressed ${approvals} time(s))`);
     await shot("g-vote-proposed");
     await page.locator('[data-do="role-note-close"]').click({ timeout: 2000 }).catch(() => undefined);
 
@@ -510,6 +538,51 @@ try {
     const after = await toldTo(pf);
     say((await page.locator("#role-left").count()) === 0 && after === name && (await rolePath()) === null && published(from).length === 0, `i. ON OK THE APP IN FRONT IS LOADED AFRESH AND TOLD ${after} (the person, ${name}); published by the OK: ${published(from).length}`);
     await shot("i-after-ok");
+
+    // k. AN OWNED ACCOUNT (ROLES_OWNED=1: a chain whose auth-delg answers the roles hooks and whose registry lists
+    // owned accounts). No layer has a page of its own: the dock's own sheet is the asking.
+    if (process.env.ROLES_OWNED === "1") {
+        const owned = "own" + rand();
+        push([{ sender: mate, service: "auth-delg", method: "newAccount", data: { name: owned, owner: name, mode: "requireNew" } }]);
+        await page.goto(`${HOME}/`);
+        await page.waitForFunction(() => window.__home?.account, null, { timeout: T });
+        await menu();
+        const row = page.locator(`[data-role-enter="${owned}"]`);
+        await row.waitFor({ timeout: 30000 });
+        const rowWords = (await row.innerText()).replace(/\s+/g, " ").trim();
+        say(rowWords.includes("Owned by you") && !/Approve|Propose|View/.test(rowWords), `k. THE MENU'S ROW OF AN OWNED ACCOUNT says whose it is and no level: "${rowWords}"`);
+        await row.click({ timeout: 20000 });
+        await page.waitForFunction(() => window.__home.role?.path?.length === 2, null, { timeout: T });
+        const signedBefore = () => page.evaluate(() => window.__home.roleSigned.length);
+        // k1. CANCEL: the sheet lists what the app asked for; no key is used and nothing is sent.
+        ({ f, from, before } = await typeAndSave("Owned " + owned));
+        const signed0 = await signedBefore();
+        await page.waitForSelector("#ask-role-approve", { state: "visible", timeout: 30000 });
+        let up = await sheet();
+        await shot("k-owned-sheet");
+        say(!!up && up.title === `As ${owned}` && up.lines.join() === "profiles · setProfile,profiles · setProvider" && up.open === 0 && up.cancel === "Cancel", `k1. BEFORE ANY KEY IS USED THE DOCK'S SHEET LISTS EVERY ACTION THE APP ASKED FOR, IN ORDER, Details closed: ${JSON.stringify(up)}`);
+        say((await signedBefore()) === signed0 && applied() === before && published(from).length === 0, `k1. with the sheet up nothing is signed or sent: signed ${(await signedBefore()) - signed0}, applied ${applied() - before}, published ${published(from).length}`);
+        await page.locator("#ask-role-close").click({ timeout: 5000 });
+        await page.waitForFunction(() => !document.getElementById("ask-strip"), null, { timeout: 20000 });
+        await page.waitForTimeout(8000);
+        status = await f.locator("#save-status").innerText().catch(() => "?");
+        say((await signedBefore()) === signed0 && applied() === before && published(from).length === 0 && !/Saved/.test(status) && !/^Proposed/.test(status), `k1. CANCEL USES NO KEY AND SENDS NOTHING: signed ${(await signedBefore()) - signed0}, applied ${applied() - before}, published ${JSON.stringify(published(from))}; the page: "${status}"`);
+        // k2. APPROVE: one press, one transaction of the owner's, and the app is told it was SENT.
+        const pressedBefore = approvals;
+        ({ f, from, before } = await typeAndSave("Owned " + owned));
+        await page.waitForSelector("#ask-role-approve", { state: "visible", timeout: 30000 });
+        up = await sheet();
+        say(!!up && up.lines.join() === "profiles · setProfile,profiles · setProvider" && (await signedBefore()) === signed0, `k2. the sheet again, before any key: ${JSON.stringify(up)}`);
+        refused = await asked();
+        await f.locator("#save-status", { hasText: /Saved|Not saved|Proposed/ }).waitFor({ timeout: 60000 }).catch(() => undefined);
+        await page.waitForTimeout(8000);
+        sent = published(from);
+        status = await f.locator("#save-status").innerText().catch(() => "?");
+        const noteUp = await page.locator("#role-note").count();
+        await shot("k-owned-sent");
+        say(!refused && approvals - pressedBefore === 1 && (await signedBefore()) === signed0 + 1 && sent.length === 1 && /^auth-delg::actas$/i.test(sent[0].join()), `k2. AFTER ONE APPROVE, ONE TRANSACTION OF THE OWNER'S: not sent: ${refused}; Approve pressed ${approvals - pressedBefore}; signed ${(await signedBefore()) - signed0}; published ${JSON.stringify(sent)}`);
+        say(/Saved/.test(status) && !/Proposed/.test(status) && noteUp === 0, `k2. THE APP IS TOLD IT WAS SENT, and the dock says nothing of a proposal: the page: "${status}"; the dock's notice up: ${noteUp}`);
+    } else console.log("(k, an owned account, was not walked: ROLES_OWNED is not 1)");
 } catch (e) {
     failed++;
     console.log("FAILED AT", String(e).slice(0, 500));
