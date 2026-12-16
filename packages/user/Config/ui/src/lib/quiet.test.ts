@@ -1,8 +1,10 @@
+// @vitest-environment happy-dom
+// (The library's index, which the fields' words come through, reads the page's address as it loads.)
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { WORDS_A_MANAGER_READS } from "../../../../CommonApi/common/packages/common-lib/src/quiet-field";
-import { FEES_PAID_TO_EXAMPLE, FREEZE_SEARCH_WORDS, NO_NAME, PAYMENT_APP_WORDS, quietProps } from "./quiet";
+import { FEES_PAID_TO_WORDS, FREEZE_SEARCH_WORDS, NO_NAME, PAYMENT_APP_WORDS, quietProps } from "./quiet";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 
@@ -16,7 +18,7 @@ describe("Config's fields that take an account's name", () => {
             expect([props.id, props.placeholder, props.name, props.autoComplete, props.autoCapitalize, props.spellCheck]).toEqual([id, example, undefined, "off", "none", false]);
             for (const word of [props.id, props.placeholder]) expect(word).not.toMatch(WORDS_A_MANAGER_READS);
         }
-        expect(FEES_PAID_TO_EXAMPLE).toBe("alice");
+        expect(FEES_PAID_TO_WORDS).toEqual({ example: "alice" });
         expect(NO_NAME).toEqual({ name: undefined });
     });
     it("are made with those words, given last, and no page of Config writes a manager's word into a placeholder or an id", () => {
@@ -27,7 +29,8 @@ describe("Config's fields that take an account's name", () => {
         const input = providers.slice(providers.indexOf("<Input", from), providers.indexOf("/>", providers.indexOf("<Input", from)));
         expect(input.trimEnd().endsWith("{...quietProps(PAYMENT_APP_WORDS)}")).toBe(true);
         expect(input).not.toMatch(/placeholder=|\bname=|\bid=|aria-label=|autoComplete=/);
-        expect(read("../components/billing.tsx")).toMatch(/placeholder=\{FEES_PAID_TO_EXAMPLE\}/);
+        // (What Billing's field is in the page: components/billing.test.tsx.)
+        expect(read("../components/billing.tsx")).not.toMatch(/FieldAccountExisting/);
         expect(read("../pages/branding.tsx")).toMatch(/<field\.TextField label="Network name" \{\.\.\.NO_NAME\} \/>/);
         for (const path of ["../pages/freeze-accounts.tsx", "../pages/resource-providers.tsx", "../components/billing.tsx", "../pages/branding.tsx"])
             // (One-line text fields: a memo's text area is nobody's sign-in to any manager.)
