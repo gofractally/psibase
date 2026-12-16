@@ -13,7 +13,7 @@
 // account's active key, for the supervisor's key store.
 import { type SignupProvider, type StatusAnswer, answerOf, newHereOf } from "./new-here";
 import { noteRelogin, noteTakeover, takeRelogin, takeTakeover } from "./switch-sent";
-import { type Arrival, arrivedAt, settleArrivals } from "../arrived-list";
+import { type Arrival, arrivedAt, forgetArrivals, settleArrivals } from "../arrived-list";
 import { dropHostSession } from "../host/sign-out";
 import { takeLeft, takeSignedOut } from "../left-list";
 import { type HandOver, keepForVaultReturn, leaveBy, submitting } from "./last-step";
@@ -603,6 +603,9 @@ const signOutEverywhere = async () => {
     forgetPasskeyHint();
     clearDevice();
     clearGuestSession();
+    // Nor a note of an account that arrived a moment ago and no sign-in page has taken up yet (arrived-list.ts): the
+    // next sign-in page would list it again.
+    forgetArrivals();
     // The host of client plugins forgets its own records of who was here.
     // WHAT THE APPS SAVED ON THIS DEVICE STAYS (contacts, approvals: the
     // plugins' tables, filed under the account's name): signing out removes

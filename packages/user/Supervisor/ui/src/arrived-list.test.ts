@@ -3,7 +3,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { keyless } from "./arrive";
-import { arrivedAt, keepArrival, noteArrival, recordArrival, settleArrivals } from "./arrived-list";
+import { readFileSync } from "node:fs";
+
+import { arrivedAt, forgetArrivals, keepArrival, noteArrival, recordArrival, settleArrivals } from "./arrived-list";
 
 const DEVICE = "psibase.accounts.v1";
 const NETWORK = "psibase.network.v1";
@@ -145,5 +147,23 @@ describe("what the arriving frame keeps of an arrival (keepArrival)", () => {
         expect(rows()).toEqual([ENTRY]);
         expect(noted()).toBe(false);
         expect(JSON.parse(window.localStorage.getItem(SESSION) ?? "{}")).toMatchObject({ token: "t" });
+    });
+});
+
+describe("signing out of the browser while an arrival's note is still waiting", () => {
+    it("THE NOTE GOES: the next sign-in page takes nothing up, and the account is not listed again", async () => {
+        node();
+        window.localStorage.setItem(NETWORK, THIS);
+        keepArrival({ app: "home", account: "bob", credentialId: "cred", proof: proof() }, true, true);
+        // ("Sign out of this browser": the list goes, and the note with it.)
+        window.localStorage.removeItem(DEVICE);
+        forgetArrivals();
+        expect(await settleArrivals("https://transact.example/guest-login", forget)).toEqual([]);
+        expect(device()).toBeNull();
+    });
+    it("the sign-in page's sign-out of the browser does it (sign-in/main.ts)", () => {
+        const main = readFileSync(new URL("./sign-in/main.ts", import.meta.url), "utf8");
+        const from = main.indexOf("const signOutEverywhere = async () => {");
+        expect(main.slice(from, main.indexOf("\n};", from))).toMatch(/clearDevice\(\);\s*clearGuestSession\(\);\s*(?:\/\/[^\n]*\n\s*)*forgetArrivals\(\);/);
     });
 });

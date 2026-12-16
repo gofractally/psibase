@@ -175,6 +175,12 @@ export const keepArrival = (arrival: Arrival, apart: boolean, dock: boolean, gue
     if (dock) recordArrival({ app, account, credentialId });
 };
 
+/**
+ * THE PERSON SIGNED OUT OF THE BROWSER: no note of an arrival is left. One left behind would be taken up by the
+ * next sign-in page as an account that has just arrived, and the account would be listed again.
+ */
+export const forgetArrivals = (): void => write([]);
+
 export const takeUpArrivals = (): void => {
     const arrived = read();
     const waiting = arrived.filter((a) => a.proof && a.proof.exp > Date.now() / 1000);
