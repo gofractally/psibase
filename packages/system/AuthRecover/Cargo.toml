@@ -26,3 +26,4 @@ crate-type = ["rlib"]
 auth-recover = { path = "service", version = "0.29.0" }
 r-auth-recover = { path = "query-service", version = "0.29.0" }
 auth-recover-plugin = { path = "plugin", version = "0.29.0" }
+psibase-system-workspace-hack.workspace = true
