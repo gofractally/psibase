@@ -200,10 +200,16 @@ export const signInWithSecretKey = async ({ page, root, name, secret, touch = fa
             await pressAs(elsewhere.first(), touch);
             another = true;
             did.push('pressed "Log in to another account"');
-        } else if (asked && !typed && h.startsWith("vault.") && (await visible(page, "#sk-field"))) {
+        } else if (!typed && h.startsWith("vault.") && (await visible(page, "#sk-field"))) {
             said = await typeSecretKey(page, root, secret, { touch });
             typed = true;
             did.push(`typed the key at the vault's "${said.title}"`);
+        } else if (!typed && h.startsWith("vault.") && (await visible(page, "#other-way"))) {
+            // (The sign-in page knew who it was and sent the person on to the vault's own page, which waits for a
+            // passkey: its own "Other options" is what a person with no passkey presses there.)
+            await seen(page.locator("#other-way"), 'the vault page\'s "Other options"');
+            asked = true;
+            did.push('pressed "Other options" on the vault\'s page, which was waiting for a passkey');
         } else if (typed && sup && continued < 2 && (await go.isVisible().catch(() => false))) {
             await pressAs(go, touch);
             continued++;

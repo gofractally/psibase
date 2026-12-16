@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import tls from "node:tls";
 import { createHash } from "node:crypto";
-import { chromium } from "playwright-core";
+import { chromium, webkit } from "playwright-core";
 
 export const port = process.argv[2];
 if (!/^\d+$/.test(port ?? "")) {
@@ -86,7 +86,19 @@ const pinned = async () => {
     });
     return [`--ignore-certificate-errors-spki-list=${createHash("sha256").update(der).digest("base64")}`, `--host-resolver-rules=MAP ${name} 127.0.0.1, MAP *.${name} 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`];
 };
-export const browser = await chromium.launch({ executablePath: exe, headless: true, args: ["--disable-features=LocalNetworkAccessChecks", ...(await pinned())] });
+/** The engine walked: Chromium, or (WALK_BROWSER=webkit) Playwright's WebKit from its offline cache. That is not Safari. */
+export const ENGINE = process.env.WALK_BROWSER === "webkit" ? "webkit" : "chromium";
+// (WebKit takes no pinned certificate and no resolver rules: its contexts are told to accept the node's certificate,
+// which `pinned` has checked against the CA all the same, and the network's names are looked up as the machine does.)
+const launched = async () => {
+    const args = await pinned();
+    if (ENGINE !== "webkit") return chromium.launch({ executablePath: exe, headless: true, args: ["--disable-features=LocalNetworkAccessChecks", ...args] });
+    const wk = await webkit.launch({ headless: true });
+    const newContext = wk.newContext.bind(wk);
+    wk.newContext = (options = {}) => newContext({ ignoreHTTPSErrors: true, ...options });
+    return wk;
+};
+export const browser = await launched();
 export const T = 60000;
 
 /**

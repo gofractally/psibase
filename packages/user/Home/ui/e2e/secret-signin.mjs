@@ -1,6 +1,6 @@
 // A PERSON WHO HAS NO PASSKEY DEVICE AT ALL signs up and signs in with the account's SECRET KEY, typed on the
-// vault's page behind "Other options" (Vault ui/src/passkey/secret-key.ts), end to end in Chromium against a running
-// node. The browser is given NO virtual authenticator and no stand-in for `navigator.credentials`: every passkey
+// vault's page behind "Other options" (Vault ui/src/passkey/secret-key.ts), end to end against a running node, in Chromium
+// or (WALK_BROWSER=webkit) in Playwright's WebKit, which is not Safari. The browser is given NO virtual authenticator and no stand-in for `navigator.credentials`: every passkey
 // request any page makes is heard (secret-key-steps.mjs `passkeyEars`), and the walk holds that there was none.
 //
 // Once at 1280x800 and once at 390x844 (touch), each with a new account and a new key:
@@ -19,7 +19,7 @@
 //
 // (With lib.mjs and secret-key-steps.mjs beside it. VIEWS=wide or VIEWS=phone walks one of the two. SEND_TO=<an
 // account>: who the 1 is sent to, where the arrival's address does not name who invited.)
-import { HOME, T, browser, check, dockEars, done, needsNewAccounts, originOf, rand, root, step } from "./lib.mjs";
+import { ENGINE, HOME, T, browser, check, dockEars, done, needsNewAccounts, originOf, rand, root, step } from "./lib.mjs";
 import { atHomeAs, newSecretKey, passkeyEars, signInWithSecretKey, signUpWithSecretKey } from "./secret-key-steps.mjs";
 
 const VIEWS = { wide: { viewport: { width: 1280, height: 800 } }, phone: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true } };
@@ -49,7 +49,7 @@ const walk = async (view) => {
     const says = async () => (await p.page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ");
     const none = (when) => check(asked.prompts().length === 0, `${when}, a passkey was asked for: ${asked.prompts().map((a) => `${a.op} at ${a.at} under ${a.top}`).join("; ")}`);
 
-    await step(p, `[${view}] a new person with no passkey device signs up as ${A} with a secret key: "Other options" on the invitation, the key on the vault's page, and they are in Home as themselves`, async () => {
+    await step(p, `[${ENGINE} ${view}] a new person with no passkey device signs up as ${A} with a secret key: "Other options" on the invitation, the key on the vault's page, and they are in Home as themselves`, async () => {
         await p.page.goto(`${HOME}/`);
         await p.page.waitForSelector('#welcome [data-do="sign-in"]', { timeout: T });
         await press(p.page.locator('#welcome [data-do="sign-in"]:visible').first());
@@ -61,7 +61,7 @@ const walk = async (view) => {
         return `${came.did.join("; ")}; the screen said "${came.said.lede}"`;
     });
 
-    await step(p, `[${view}] ${A} signs out in Home: Home as nobody`, async () => {
+    await step(p, `[${ENGINE} ${view}] ${A} signs out in Home: Home as nobody`, async () => {
         await p.page.goto(`${HOME}/`);
         await p.page.waitForFunction((a) => window.__home?.account === a, A, { timeout: T });
         await press(p.page.locator("#me"));
@@ -75,9 +75,14 @@ const walk = async (view) => {
         none("signing out");
     });
 
-    await step(p, `[${view}] ${A} signs in again with the SAME key: "Other options" under "Log in", the key on the vault's page, and they are in Home as ${A}`, async () => {
+    await step(p, `[${ENGINE} ${view}] ${A} signs in again with the SAME key: "Other options" under "Log in", the key on the vault's page, and they are in Home as ${A}`, async () => {
         await press(p.page.locator('#welcome [data-do="sign-in"]:visible').first());
-        const came = await signInWithSecretKey({ page: p.page, root, name: A, secret, touch });
+        const from = went.length;
+        // (Where it does not end in Home as them: the pages the tab went through, in order, are said.)
+        const came = await signInWithSecretKey({ page: p.page, root, name: A, secret, touch }).catch((e) => {
+            const short = (u) => `${new URL(u).host.split(".")[0]}${new URL(u).pathname}${[...new URL(u).searchParams.keys()].length ? `?${[...new URL(u).searchParams.keys()].join("&")}` : ""}`;
+            throw new Error(`${e.message}; the tab went: ${went.slice(from).map(short).join(" > ")}`);
+        });
         await p.page.waitForTimeout(2000);
         check(!/cannot act as/i.test(await says()), "Home says this browser cannot act as them");
         none("signing in");
@@ -103,7 +108,7 @@ const walk = async (view) => {
     };
     const amountOf = async (row) => Number((await row.locator('[data-testid="token-amount"]').innerText()).replace(/,/g, ""));
 
-    await step(p, `[${view}] signed in by the key, ${A} sends 1 from the wallet: a transaction the network took, and the balance is one less`, async () => {
+    await step(p, `[${ENGINE} ${view}] signed in by the key, ${A} sends 1 from the wallet: a transaction the network took, and the balance is one less`, async () => {
         // Who it is sent to: whoever invited them (an account the chain has, and not one of the walk's making).
         const to = new URL(went.find((u) => u.startsWith(`${HOME}/?`) && u.includes("welcome=")) ?? `${HOME}/?welcome=`).searchParams.get("welcome") || process.env.SEND_TO;
         check(to, "nobody to send to: the arrival did not name who invited, and SEND_TO is not set");
@@ -126,7 +131,7 @@ const walk = async (view) => {
         }
     });
 
-    await step(p, `[${view}] in the whole walk a passkey was asked for nowhere, by nobody`, async () => {
+    await step(p, `[${ENGINE} ${view}] in the whole walk a passkey was asked for nowhere, by nobody`, async () => {
         none("in the whole walk");
         const silent = asked.all.filter((a) => a.silent);
         return `0 requests a person would be shown${silent.length ? `; ${silent.length} silent look(s) that show nothing: ${[...new Set(silent.map((a) => `${a.op} at ${a.at}`))].join(", ")}` : ", and no silent look either"}`;
