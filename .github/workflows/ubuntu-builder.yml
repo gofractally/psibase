@@ -34,6 +34,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       can-publish: ${{ !! secrets.publish-package-login }}
+      # Playwright e2e runs only on this Ubuntu builder image (browsers preinstalled).
+      run-e2e: ${{ matrix.ubuntu-version == '2204' }}
     strategy:
       fail-fast: false
       matrix:
@@ -69,7 +71,7 @@ jobs:
         run: |
           BUILDER_IMAGE="ghcr.io/${{ github.repository_owner }}/psibase-builder-ubuntu-${{ matrix.ubuntu-version }}:$BUILDER_IMAGE_${{ matrix.ubuntu-version }}"
           echo $BUILDER_IMAGE
-          bash ${GITHUB_WORKSPACE}/.github/scripts/build.sh ${GITHUB_WORKSPACE} "$BUILDER_IMAGE" ${{ matrix.ubuntu-version }} ${{ matrix.ubuntu-version == '2204' }}
+          bash ${GITHUB_WORKSPACE}/.github/scripts/build.sh ${{ fromJSON(env.run-e2e) && '-e' || '' }} ${GITHUB_WORKSPACE} "$BUILDER_IMAGE" ${{ matrix.ubuntu-version }}
       - name: Publish packages
         if: fromJSON(env.can-publish) && matrix.ubuntu-version == '2404'
         env:
@@ -87,7 +89,7 @@ jobs:
           name: psidk-book
           path: psidk-book.tar.gz
       - name: Upload Playwright artifacts
-        if: failure() && matrix.ubuntu-version == '2204'
+        if: failure() && fromJSON(env.run-e2e)
         uses: actions/upload-artifact@v4
         with:
           name: playwright-artifacts

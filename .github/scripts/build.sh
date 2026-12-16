@@ -1,10 +1,28 @@
 #!/usr/bin/env bash
+set -e
+
+usage() {
+  echo "Usage: $0 [-e] WORKSPACE_ROOT BUILDER_IMAGE UBUNTU_BUILD_VER" >&2
+  echo "  -e  Run Playwright e2e tests (ctest -L e2e)" >&2
+  exit 1
+}
+
+RUN_E2E=false
+while getopts ":e" opt; do
+  case "$opt" in
+    e) RUN_E2E=true ;;
+    \?) usage ;;
+  esac
+done
+shift $((OPTIND - 1))
+
+if [[ $# -ne 3 ]]; then
+  usage
+fi
+
 WORKSPACE_ROOT=$1
 BUILDER_IMAGE=$2
 UBUNTU_BUILD_VER=$3
-RUN_E2E=${4:-false}
-
-set -e
 
 if [ -z "$WORKSPACE_ROOT" ]; then
   echo "Error: WORKSPACE_ROOT is not set."
@@ -65,7 +83,7 @@ echo =====
 ${DOCKER} bash -c "cd rust && cargo build --target-dir ../build/rust --release"
 echo =====
 ${DOCKER} bash -c "cd build && ctest --output-on-failure -j $(nproc) --timeout 600 -LE e2e"
-if [ "$RUN_E2E" = "true" ]; then
+if [ "$RUN_E2E" = true ]; then
   echo "===== e2e ====="
   ${DOCKER} bash -c "cd build && ctest --output-on-failure --timeout 600 -L e2e"
 fi

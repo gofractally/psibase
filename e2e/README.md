@@ -44,8 +44,8 @@ ctest -R e2e-webkit
 Each browser project is its own CTest entry, registered with
 `psibase_add_e2e_test(<name> <browser> [playwright args...])` in
 `CMakeLists.txt`; extra args can narrow a test to a spec folder. Default CI
-runs use `ctest -LE e2e`; on Ubuntu 22.04, `build.sh` is passed `RUN_E2E=true`
-so it also runs `ctest -L e2e` (browsers already present in the builder image).
+runs use `ctest -LE e2e`; on the Playwright Ubuntu image, `build.sh -e` also
+runs `ctest -L e2e` (browsers already present in the builder image).
 
 ## Running the suite
 

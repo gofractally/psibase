@@ -14,13 +14,6 @@ file(GLOB common-misc-resources LIST_DIRECTORIES false ${CMAKE_CURRENT_SOURCE_DI
 add_custom_target(YarnInstall
     COMMAND cd ${CMAKE_CURRENT_SOURCE_DIR}/packages && yarn --version && yarn
     COMMENT "Installing yarn dependencies"
-    BUILD_ALWAYS 1
-)
-
-add_custom_target(E2eYarnInstall
-    COMMAND cd ${CMAKE_CURRENT_SOURCE_DIR}/e2e && yarn --version && yarn
-    COMMENT "Installing e2e yarn dependencies"
-    BUILD_ALWAYS 1
 )
 
 # Common library that other UIs depend on
