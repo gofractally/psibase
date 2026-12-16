@@ -284,6 +284,12 @@ packages in `<prefix>/share/psibase/packages` before the node serves:
 - Packages an administrator installed beside the template are left alone.
 
 The node's record of what it installed is `LocalBuildRow` (native table
-28, `nativeSubjective`): name, version, sha256 and files of each package.
+28, `nativeSubjective`, at the key `local_build_key`): name, version, the
+IPFS handle of the file, and the files of each package. A database whose
+record was written by a build from before the handle (those kept a sha256,
+at the key of the table and index alone) is not read and not installed
+over: the node says "the record of this node's local packages was written
+by an earlier build and cannot be read by this one: start this build on a
+new database", ends with status 1 without listening, and writes nothing.
 A database from before the record was kept gets every package of the
 build once, at its first start on a build that keeps it.

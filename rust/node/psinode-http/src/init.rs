@@ -605,6 +605,14 @@ pub fn plan_local_packages(
 /// (`LocalBuildRow`): either the database is at this build's packages or
 /// it is as it was, and then the start fails and the node does not serve.
 /// A package an administrator installed beside these is not looked at.
+///
+/// A database whose record was written by a build from before the handle
+/// (a row at `earlier_local_build_key`) is refused, in words, and nothing
+/// is written to it.
+/// What the node says, and ends with, on a database whose record of the
+/// node-local packages is an earlier build's.
+const EARLIER_BUILDS_RECORD: &str = "the record of this node's local packages was written by an earlier build and cannot be read by this one: start this build on a new database (nothing was installed or removed in this one)";
+
 pub fn initialize_database(
     node: &Rc<Node>,
     packages_dir: &Path,
@@ -651,6 +659,23 @@ pub fn initialize_database(
         // What the node installed at an earlier start. A database from
         // before the row was kept has services and no row: everything of
         // the build is then installed over what is there.
+        //
+        // A row at the key of the builds from before the handle is one of
+        // theirs (this build keeps its row elsewhere and writes nothing
+        // there). It is not read: the start is refused here, before
+        // anything is written. Installing over such a database would
+        // leave the files its packages put on their hosts with no owner
+        // (the row's list of them is how they are removed).
+        if bc
+            .db
+            .kv_get_raw(
+                DbId::NativeSubjective,
+                &psio::to_key(&psibase::earlier_local_build_key()),
+            )?
+            .is_some()
+        {
+            return Err(Error::msg(EARLIER_BUILDS_RECORD));
+        }
         let before: psibase::LocalBuildRow = if fresh {
             Default::default()
         } else {

@@ -257,8 +257,17 @@ fn look(
     ))
 }
 
-#[test]
-fn a_start_brings_the_node_local_packages_to_the_build() {
+/// A directory with an installation of its own: the build's packages,
+/// copied, and the node's binary. `None`: the build has no packages
+/// (SKIPPED is printed; under `PSINODE_REQUIRE=1` the test fails).
+struct Installation {
+    _keep: tempfile::TempDir,
+    dir: PathBuf,
+    binary: PathBuf,
+    build: PathBuf,
+}
+
+fn installation() -> Option<Installation> {
     let packages = std::env::var_os("PSINODE_CPP_BUILD")
         .map(|b| PathBuf::from(b).join("share/psibase/packages"))
         .filter(|p| p.join("index.json").exists());
@@ -268,13 +277,13 @@ fn a_start_brings_the_node_local_packages_to_the_build() {
             panic!("PSINODE_REQUIRE=1: {what}");
         }
         eprintln!("SKIPPED: {what}");
-        return;
+        return None;
     };
-    let dir = tempfile::Builder::new()
+    let keep = tempfile::Builder::new()
         .prefix("psinode-rs-lp")
         .tempdir_in("/tmp")
         .unwrap();
-    let dir = std::fs::canonicalize(dir.path()).unwrap();
+    let dir = std::fs::canonicalize(keep.path()).unwrap();
     let prefix = dir.join("prefix");
     let build = prefix.join("share/psibase/packages");
     std::fs::create_dir_all(prefix.join("bin")).unwrap();
@@ -288,6 +297,25 @@ fn a_start_brings_the_node_local_packages_to_the_build() {
     }
     let binary = prefix.join("bin/psinode-rs");
     std::fs::copy(env!("CARGO_BIN_EXE_psinode-rs"), &binary).unwrap();
+    Some(Installation {
+        _keep: keep,
+        dir,
+        binary,
+        build,
+    })
+}
+
+#[test]
+fn a_start_brings_the_node_local_packages_to_the_build() {
+    let Some(Installation {
+        _keep,
+        dir,
+        binary,
+        build,
+    }) = installation()
+    else {
+        return;
+    };
 
     // Build A (version 1.0.0 of XAdmin, whatever the build's is): the
     // database is made by it. A note is kept in x-sites, and the vault
@@ -444,4 +472,176 @@ fn a_start_brings_the_node_local_packages_to_the_build() {
     );
     let (back, log) = look(&dir, &binary, &[(GO_BACK, "1")]).unwrap();
     assert_eq!(back, Seen { loaded: 1, ..first }, "{log}");
+}
+
+/// One node-local package as the builds before the handle recorded it:
+/// the sha256 of the file (32 bytes) where the handle (36 bytes) now is.
+#[derive(psio::PsszPack, psio::PsszUnpack)]
+struct EarlierPackage {
+    name: String,
+    version: String,
+    sha256: [u8; 32],
+    files: Vec<(psibase::AccountNumber, String)>,
+}
+
+/// The node's record as those builds wrote it, at the key (28, 0).
+#[derive(psio::PsszPack, psio::PsszUnpack)]
+struct EarlierRow {
+    packages: Vec<EarlierPackage>,
+}
+
+/// Where the earlier builds kept the record: native table 28, index 0,
+/// and nothing after.
+fn earlier_key() -> Vec<u8> {
+    psio::to_key(&(28u16, 0u8))
+}
+
+/// The node's own records in the stopped node's database, read (and,
+/// with `edit`, written in one section) as the node does it. Returns the
+/// rows at the earlier builds' key and at this build's.
+fn records(
+    db: &Path,
+    edit: impl FnOnce(&psinode_native::db::Database),
+) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    use psibase::DbId;
+    use psinode_native::db::{Database, SharedDatabase};
+    let config = psinode_storage::DatabaseConfig::with_sizes(1 << 30);
+    let shared = SharedDatabase::open(db, &config, psinode_storage::OpenMode::Resize).unwrap();
+    let writer = shared.create_writer();
+    let database = Database::new(shared.clone(), shared.get_head());
+    let session = database.start_write(writer).unwrap();
+    database.checkout_subjective().unwrap();
+    edit(&database);
+    let rows = (
+        database
+            .kv_get_raw(DbId::NativeSubjective, &earlier_key())
+            .unwrap(),
+        database
+            .kv_get_raw(
+                DbId::NativeSubjective,
+                &psio::to_key(&psibase::local_build_key()),
+            )
+            .unwrap(),
+    );
+    assert!(database.commit_subjective().unwrap());
+    drop(session);
+    rows
+}
+
+/// THE FAULT THIS HOLDS OFF: a database whose record of the node-local
+/// packages was written by a build from before the handle (a sha256 where
+/// the handle is). This build cannot read that record, and without it
+/// cannot tell which files the installed packages put on their hosts; if
+/// it installed its packages over them all the same, the files only the
+/// old ones had would stay with no owner. So the start is refused, in
+/// words, and nothing is written.
+#[test]
+fn a_database_with_an_earlier_builds_record_is_refused() {
+    use psibase::DbId;
+    let Some(Installation {
+        _keep,
+        dir,
+        binary,
+        build,
+    }) = installation()
+    else {
+        return;
+    };
+    // The database is made by this build, with its own page.
+    let original = std::fs::read(build.join("XAdmin.psi")).unwrap();
+    let a = x_admin(&original, "1.0.0", |name, bytes| {
+        Some(if name == "data/x-admin/index.html" {
+            b"<!doctype html><title>build A</title>".to_vec()
+        } else {
+            bytes
+        })
+    });
+    put_x_admin(&build, "1.0.0", Some(&a));
+    let (first, log) = look(&dir, &binary, &[]).unwrap();
+    assert_eq!(
+        first.page,
+        (200, "<!doctype html><title>build A</title>".into()),
+        "{log}"
+    );
+
+    // Its record is put back as an earlier build kept it: the same
+    // packages and files, a sha256 for each handle, at the earlier key;
+    // nothing at this build's key.
+    let db = dir.join("db");
+    let (none, own) = records(&db, |_| {});
+    assert_eq!(none, None);
+    let own = own.expect("the node's record of its local packages");
+    let row: psibase::LocalBuildRow = psio::from_pssz(&own).unwrap();
+    assert!(row.packages.iter().any(|p| p.name == "XAdmin"));
+    let earlier = psio::to_pssz(&EarlierRow {
+        packages: row
+            .packages
+            .iter()
+            .map(|p| EarlierPackage {
+                name: p.name.clone(),
+                version: p.version.clone(),
+                sha256: p.handle[4..].try_into().unwrap(),
+                files: p.files.clone(),
+            })
+            .collect(),
+    });
+    let planted = records(&db, |database| {
+        database
+            .kv_remove_raw(
+                DbId::NativeSubjective,
+                &psio::to_key(&psibase::local_build_key()),
+            )
+            .unwrap();
+        database
+            .kv_put_raw(DbId::NativeSubjective, &earlier_key(), &earlier)
+            .unwrap();
+    });
+    assert_eq!(planted, (Some(earlier.clone()), None));
+    assert_eq!(records(&db, |_| {}), (Some(earlier.clone()), None));
+
+    // The build's XAdmin is another file now (so a start that installed
+    // would show): the start is refused in words, twice the same, the
+    // node does not listen, and the records are as they were.
+    let b = x_admin(&original, "1.0.0", |name, bytes| {
+        Some(if name == "data/x-admin/index.html" {
+            b"<!doctype html><title>build B</title>".to_vec()
+        } else {
+            bytes
+        })
+    });
+    put_x_admin(&build, "1.0.0", Some(&b));
+    for _ in 0..2 {
+        let (code, log) = look(&dir, &binary, &[]).unwrap_err();
+        assert_eq!(code, Some(1), "{log}");
+        assert!(!log.contains("Listening on"), "{log}");
+        assert!(!log.contains("is brought to this build"), "{log}");
+        assert!(!log.contains("]: Loading "), "{log}");
+        assert!(
+            log.lines().last().unwrap().contains(
+                "the record of this node's local packages was written by an earlier build and cannot be read by this one: start this build on a new database"
+            ),
+            "{log}"
+        );
+        assert_eq!(records(&db, |_| {}), (Some(earlier.clone()), None), "{log}");
+    }
+
+    // Nothing was installed either: with the record as this build wrote
+    // it and the build's first file, the node serves the first page and
+    // loads nothing.
+    put_x_admin(&build, "1.0.0", Some(&a));
+    records(&db, |database| {
+        database
+            .kv_remove_raw(DbId::NativeSubjective, &earlier_key())
+            .unwrap();
+        database
+            .kv_put_raw(
+                DbId::NativeSubjective,
+                &psio::to_key(&psibase::local_build_key()),
+                &own,
+            )
+            .unwrap();
+    });
+    let (after, log) = look(&dir, &binary, &[]).unwrap();
+    assert_eq!(after, Seen { loaded: 0, ..first }, "{log}");
+    assert!(!log.contains("is installed from this build"), "{log}");
 }
