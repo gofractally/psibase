@@ -5,6 +5,7 @@
 
 #include <catch2/catch_all.hpp>
 #include <psibase/DefaultTestChain.hpp>
+#include <psibase/fileUtil.hpp>
 #include <psibase/package.hpp>
 
 using namespace psibase;
@@ -491,9 +492,14 @@ TEST_CASE("the record of an installed package holds the hash of the file that wa
    CHECK_THAT(after, !Catch::Matchers::ContainsSubstring(row(first)));
 }
 
-// The chain's own packages are recorded at its start with the hash of each
-// file, as the package index states it (the SHA-256 of the whole .psi file):
-// a chain just made compares equal to the directory it was made from.
+// THE FAULT THIS HOLDS OFF: the C++ library records something other than the
+// hash of the file it read (zeros, or the hash of an archive it made again),
+// so a chain the C++ tester or psinode started would show every package as
+// changed beside the directory it was made from.
+//
+// Every package of a chain's start is recorded with the SHA-256 of its .psi
+// file's bytes as they are in the package directory, which is also what the
+// directory's index.json states.
 TEST_CASE("the packages of a chain's start are recorded with the hash of their files")
 {
    DefaultTestChain t;
@@ -502,16 +508,29 @@ TEST_CASE("the packages of a chain's start are recorded with the hash of their f
        GraphQLBody{R"( query { installed(first: 500) { edges { node { name sha256 } } } } )"});
    std::string said(reply.body.begin(), reply.body.end());
 
-   // What the directory's index.json says of the file.
-   bool found = false;
-   for (auto& info : DirectoryRegistry(TestChain::defaultPackageDir()).index())
+   std::size_t recorded = 0;
+   for (std::size_t pos = 0; (pos = said.find(R"({"node":{"name":)", pos)) != std::string::npos;
+        ++pos)
+      ++recorded;
+
+   auto        dir     = TestChain::defaultPackageDir();
+   std::size_t checked = 0;
+   for (auto& info : DirectoryRegistry(dir).index())
    {
-      if (info.name != "Packages")
-         continue;
-      found = true;
-      CHECK_THAT(said, Catch::Matchers::ContainsSubstring(
-                           R"({"node":{"name":"Packages","sha256":)" + psio::to_ijson(info.sha256) +
-                           "}}"));
+      auto name = R"({"node":{"name":)" + psio::to_ijson(info.name) + ",";
+      if (said.find(name) == std::string::npos)
+         continue;  // in the directory, not on this chain
+      ++checked;
+      INFO(info.name);
+      // The file's bytes, read here and hashed here.
+      auto bytes = readWholeFile(dir + "/" + info.file);
+      auto hash  = psibase::sha256(bytes.data(), bytes.size());
+      CHECK(hash != Checksum256{});
+      CHECK(psio::to_ijson(hash) == psio::to_ijson(info.sha256));
+      CHECK_THAT(said, Catch::Matchers::ContainsSubstring(name + R"("sha256":)" +
+                                                          psio::to_ijson(hash) + "}}"));
    }
-   CHECK(found);
+   // Every record was compared, and the chain has more than one package.
+   CHECK(recorded > 1);
+   CHECK(checked == recorded);
 }
