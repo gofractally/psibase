@@ -21,18 +21,24 @@ type WireWork = {
     proof_blocks: number;
 };
 
-type WireProof = { header: string; state: "waiting" | "paid" | "gone"; amount: number | string };
+type WireProof = { header: string; state: "waiting" | "credited" | "gone"; amount: number | string };
+
+/** What the account has earned and not claimed, as the plugin holds it (its `Earned`). */
+export type WireEarned = { known: boolean; amount: number | string; token: number; precision: number; token_name: string; claiming: boolean };
 
 export type Methods = {
     work: { args: Record<string, never>; result: WireWork };
     submit: { args: { header: string; block_id: string }; result: string };
     collect: { args: { headers: string[] }; result: WireProof[] };
+    earned: { args: Record<string, never>; result: WireEarned };
+    claim: { args: Record<string, never>; result: number | string };
 };
 
-export type Events = Record<string, never>;
+export type Events = { earned_changed: { earned: WireEarned } };
 
 export interface MiningPlugin {
     call<K extends keyof Methods>(method: K, args: Methods[K]["args"]): Promise<Methods[K]["result"]>;
+    on<K extends keyof Events>(event: K, handler: (args: Events[K]) => void): () => void;
     state(): ClientPluginState;
     onState(handler: (state: ClientPluginState) => void): () => void;
     onSession(handler: (state: ClientPluginState) => void): () => void;
@@ -63,7 +69,7 @@ export type Work = {
     proofBlocks: number;
 };
 
-export type Collected = { header: Uint8Array; state: "waiting" | "paid" | "gone"; amount: bigint };
+export type Collected = { header: Uint8Array; state: "waiting" | "credited" | "gone"; amount: bigint };
 
 export const readWork = async (plugin: MiningPlugin): Promise<Work> => {
     const w = await plugin.call("work", {});

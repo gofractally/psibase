@@ -1,11 +1,14 @@
 // The Mining page (gofractally/psibase#2506; psi.md "Mining in the
 // browser"). One press starts it. The account signed in is the account
 // paid. What it shows: hashes a second, the target, how long a proof is
-// expected to take at that rate, proofs found, what was paid.
+// expected to take at that rate, proofs found, and ONE amount earned with
+// ONE Claim button (gofractally/psibase#2550).
 import { Pickaxe } from "lucide-react";
 
 import { AccountName } from "@/components/account-name";
+import { useEarned } from "@/hooks/use-earned";
 import { type Found, useMiner } from "@/hooks/use-miner";
+import { earnedShown } from "@/lib/earned";
 import type { MiningPlugin } from "@/lib/plugin";
 import { amountWords, rateWords, shortHex, waitWords } from "@/lib/words";
 import { AccountMenu } from "@shared/components/account-menu";
@@ -27,14 +30,16 @@ const Figure = ({ id, label, value, note }: { id: string; label: string; value: 
 const stateWords: Record<Found["state"], string> = {
     sent: "sent",
     waiting: "waits for its window to close",
-    paid: "paid",
-    gone: "paid",
+    credited: "counted",
+    gone: "counted",
     refused: "not taken",
     dropped: "dropped: found too late to send",
 };
 
 export const App = ({ plugin }: { plugin: MiningPlugin }) => {
     const m = useMiner(plugin);
+    const e = useEarned(plugin, m.user || undefined);
+    const earned = earnedShown(e.earned);
     const { mutate: signIn } = useConnectAccount();
     const mining = m.phase === "mining" || m.phase === "paused" || m.phase === "starting";
     const token = m.work?.tokenName || "PSI";
@@ -94,6 +99,27 @@ export const App = ({ plugin }: { plugin: MiningPlugin }) => {
                         </div>
                     </div>
 
+                    {/* WHAT WAS EARNED: one amount, which grows as proofs are counted, and one press that claims all of it. */}
+                    <div id="earned-card" className="bg-card flex flex-col gap-2 rounded-lg border p-4">
+                        <div className="flex items-center justify-between gap-3">
+                            <div>
+                                <div className="text-muted-foreground text-xs">Earned</div>
+                                <div id="earned" className="mt-1 break-words text-2xl font-semibold tabular-nums">
+                                    {earned.amount}
+                                </div>
+                            </div>
+                            <Button id="claim" size="lg" disabled={!earned.canClaim} onClick={() => void e.claim()}>
+                                {earned.button}
+                            </Button>
+                        </div>
+                        <div className="text-muted-foreground text-xs">Each proof adds to it when its window closes. Claim sends all of it to your Wallet in one transfer.</div>
+                        {e.said && (
+                            <div id="claimed" role={e.said.ok ? "status" : "alert"} className={e.said.ok ? "text-sm" : "text-destructive text-sm"}>
+                                {e.said.words}
+                            </div>
+                        )}
+                    </div>
+
                     {m.failure && (
                         <div id="failure" role="alert" className="text-destructive text-sm">
                             {m.failure}
@@ -105,7 +131,6 @@ export const App = ({ plugin }: { plugin: MiningPlugin }) => {
                         <Figure id="wait" label="A proof is expected" value={m.wait ? waitWords(m.wait) : "—"} note={m.wait ? "at this rate" : undefined} />
                         <Figure id="target" label="Target" value={m.work ? shortHex(m.work.target) : "—"} note={m.expected ? `one hash in ${rateWords(m.expected)}` : undefined} />
                         <Figure id="proofs" label="Proofs taken" value={String(taken.length)} note={m.notSent > 0 ? `${m.notSent} more found and not sent: one is sent at a time` : undefined} />
-                        <Figure id="paid" label="Paid to you" value={`${amountWords(m.paid, precision)} ${token}`} note="in your Wallet: held for you until you take it in, unless it takes this token in by itself" />
                         <Figure id="pot" label="A window's pot" value={m.work ? `${amountWords(m.work.pot, precision)} ${token}` : "Shown when you start"} note="shared by its proofs" />
                     </div>
 
@@ -169,7 +194,7 @@ export const App = ({ plugin }: { plugin: MiningPlugin }) => {
                                 <li key={i} data-state={f.state} className="flex items-baseline justify-between gap-3 border-b py-1 last:border-b-0">
                                     <span className="font-mono text-xs">{f.state === "refused" || f.state === "dropped" ? "a proof" : shortHex(f.hash)}</span>
                                     <span className={f.state === "refused" || f.state === "dropped" ? "text-muted-foreground" : ""}>
-                                        {f.state === "paid" && f.amount > 0n ? `paid ${amountWords(f.amount, precision)} ${token}` : stateWords[f.state]}
+                                        {f.state === "credited" && f.amount > 0n ? `earned ${amountWords(f.amount, precision)} ${token}` : stateWords[f.state]}
                                         {f.state === "refused" && f.note ? `: ${f.note}` : ""}
                                     </span>
                                 </li>

@@ -1,6 +1,6 @@
-// The page's state: who is signed in, what is being hashed, how fast, what
-// was found and what was paid. The miner hashes; the plugin does all that
-// touches the chain.
+// The page's state: who is signed in, what is being hashed, how fast, and
+// what was found. The miner hashes; the plugin does all that touches the
+// chain, and holds what the account has earned (hooks/use-earned.ts).
 import { type ClientPluginState, dock } from "@psibase/common-lib";
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -12,13 +12,13 @@ import type { GpuMiner } from "@/miner/gpu";
 import { expectedHashes, headerFor } from "@/miner/header";
 import { type Engine, Miner, graphicsAgrees } from "@/miner/miner";
 
-export type Found = { hash: Uint8Array; state: "sent" | "waiting" | "paid" | "gone" | "refused" | "dropped"; amount: bigint; note?: string };
+export type Found = { hash: Uint8Array; state: "sent" | "waiting" | "credited" | "gone" | "refused" | "dropped"; amount: bigint; note?: string };
 
 export type Counts = { found: number; sent: number; taken: number; refused: number; dropped: number; landed: { age: number; ms: number; taken: boolean }[] };
 
 export type Phase = "idle" | "starting" | "mining" | "paused" | "not-started";
 
-/** How often the chain is asked for the newest block, and proofs collected. */
+/** How often the chain is asked for the newest block, and proofs' shares are had credited. */
 const TICK_MS = 3000;
 /** The rate is of the last this many seconds. */
 const RATE_SECONDS = 5;
@@ -32,7 +32,6 @@ export const useMiner = (plugin: MiningPlugin) => {
     const [rate, setRate] = useState(0);
     const [total, setTotal] = useState(0);
     const [found, setFound] = useState<Found[]>([]);
-    const [paid, setPaid] = useState(0n);
     /** Proofs found and not sent, because a newer one took their place while another was being sent. */
     const [notSent, setUnsent] = useState(0);
     const [failure, setFailure] = useState<string | null>(null);
@@ -239,15 +238,13 @@ export const useMiner = (plugin: MiningPlugin) => {
                             plugin,
                             open.map((f) => f.hash),
                         );
-                        let gained = 0n;
+                        // (What each earned is said in the list; the amount to claim is the plugin's to say.)
                         const next = foundRef.current.map((f) => {
                             const r = results.find((r) => r.header.every((b, i) => b === f.hash[i]));
                             if (!r || f.state !== "waiting" || r.state === "waiting") return f;
-                            gained += r.amount;
                             return { ...f, state: r.state, amount: r.amount };
                         });
                         update(next);
-                        if (gained > 0n) setPaid((p) => p + gained);
                     }
                     setFailure(null);
                 } catch (error) {
@@ -294,7 +291,6 @@ export const useMiner = (plugin: MiningPlugin) => {
                 update([]);
                 line.clear();
                 setUnsent(0);
-                setPaid(0n);
                 setTotal(0);
             }),
         ];
@@ -314,7 +310,6 @@ export const useMiner = (plugin: MiningPlugin) => {
         total,
         found,
         notSent,
-        paid,
         failure,
         /** Seconds a proof is expected to take at the measured rate; 0: not known. */
         wait: rate > 0 && expected > 0 ? expected / rate : 0,
