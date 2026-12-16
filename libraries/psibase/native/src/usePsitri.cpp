@@ -197,6 +197,18 @@ namespace psibase
       }
    }  // namespace
 
+   static std::optional<Checksum256> loadHeadId(storage::read_session&      s,
+                                                const storage::shared_root& topRoot)
+   {
+      std::vector<char> bytes;
+      if (!s.get(topRoot, layout::headKey, &bytes, nullptr))
+         return std::nullopt;
+      Checksum256 id;
+      check(bytes.size() == id.size(), "wrong size of the head id");
+      std::memcpy(id.data(), bytes.data(), id.size());
+      return id;
+   }
+
    // The state of a block from its entry in the fork database. Null when the
    // block has no entry.
    static std::shared_ptr<Revision> loadRevision(storage::read_session&      s,
@@ -335,13 +347,9 @@ namespace psibase
          topRoot = s->get_top_root();
          // The head is a key of the fork database: the id of the head block,
          // whose entry holds its state.
-         std::vector<char> headId;
-         if (s->get(topRoot, layout::headKey, &headId, nullptr))
+         if (auto id = loadHeadId(*s, topRoot))
          {
-            check(headId.size() == std::tuple_size<Checksum256>(), "wrong size of the head id");
-            Checksum256 id;
-            std::memcpy(id.data(), headId.data(), id.size());
-            auto loaded = loadRevision(*s, topRoot, id);
+            auto loaded = loadRevision(*s, topRoot, *id);
             check(loaded != nullptr, "the head block has no entry in the fork database");
             head = std::move(loaded);
          }
@@ -397,9 +405,15 @@ namespace psibase
             std::lock_guard lock{topMutex};
             auto            proposed = topRoot;
             if (r->blockId)
-               session.upsert(proposed, layout::headKey,
-                              std::span<const char>{reinterpret_cast<const char*>(r->blockId->data()),
-                                                    r->blockId->size()});
+            {
+               // A retained revision may have been pruned or replaced. Link
+               // its trees and name it in the same publication.
+               linkRevision(session, proposed, idBytes(*r->blockId), *r);
+               session.upsert(
+                   proposed, layout::headKey,
+                   std::span<const char>{reinterpret_cast<const char*>(r->blockId->data()),
+                                         r->blockId->size()});
+            }
             else
             {
                // Only the state of no block at all has no id: a chain reset
@@ -412,26 +426,17 @@ namespace psibase
             session.set_top_root(proposed, true);
             topRoot = std::move(proposed);
             session.set_head_cache(r->roots[objectiveTree]);
-         }
-         {
-            std::lock_guard<std::mutex> lock(headMutex);
+            std::lock_guard headLock{headMutex};
             head = std::move(r);
          }
          publication->finish();
       }
 
-      // Appends a block to the fork database: its entry is the trees of its
-      // state, each linked whole, and what names its state delta where
-      // there is one. Committed without a flush; the head has not moved.
-      void writeRevision(storage::write_session&             session,
-                         const Checksum256&                  blockId,
-                         const Revision&                     r,
-                         const std::optional<StateDeltaRef>& deltaRef)
+      static void linkRevision(storage::write_session&     session,
+                               storage::shared_root&       proposed,
+                               const layout::BlockIdBytes& id,
+                               const Revision&             r)
       {
-         check(trie->owns(session), "writer belongs to another database view");
-         const auto      id = idBytes(blockId);
-         std::lock_guard lock{topMutex};
-         auto            proposed = topRoot;
          session.upsert_tree(proposed, layout::blockPartKey(id, layout::BlockPart::light),
                              r.roots[lightTree]);
          session.upsert_tree(proposed, layout::blockPartKey(id, layout::BlockPart::objective),
@@ -453,6 +458,21 @@ namespace psibase
             else
                session.remove(proposed, part);
          }
+      }
+
+      // Appends a block to the fork database: its entry is the trees of its
+      // state, each linked whole, and what names its state delta where
+      // there is one. Committed without a flush; the head has not moved.
+      void writeRevision(storage::write_session&             session,
+                         const Checksum256&                  blockId,
+                         const Revision&                     r,
+                         const std::optional<StateDeltaRef>& deltaRef)
+      {
+         check(trie->owns(session), "writer belongs to another database view");
+         const auto      id = idBytes(blockId);
+         std::lock_guard lock{topMutex};
+         auto            proposed = topRoot;
+         linkRevision(session, proposed, id, r);
          if (deltaRef)
          {
             const auto value = layout::deltaRefValue(idBytes(deltaRef->id), deltaRef->size);
@@ -600,9 +620,10 @@ namespace psibase
    {
       check(impl->trie->owns(writer), "writer belongs to another database view");
       auto            nativeSubjective = impl->getNativeSubjective();
-      std::lock_guard lock{impl->topMutex};
-      auto            proposed        = impl->topRoot;
-      bool            hasIrreversible = false;
+      std::lock_guard   lock{impl->topMutex};
+      auto              proposed        = impl->topRoot;
+      const auto        head            = loadHeadId(writer, proposed);
+      bool              hasIrreversible = false;
       std::vector<char> tmpKey, scratch;
 
       // The entries are in height order, each block's parts together. `key`
@@ -624,14 +645,16 @@ namespace psibase
       };
       auto removeBlock = [&](const Checksum256& id)
       {
+         if (head == id)
+            return;
          const auto begin = layout::blockPrefix(idBytes(id));
          auto       end   = std::vector<char>(begin.begin(), begin.end());
          end.push_back(static_cast<char>(0xff));
          writer.remove_range(proposed, begin, end);
       };
 
-      // Remove everything with a blockNum <= irreversible's, except irreversible
-      // and saved snapshots.
+      // Keep the irreversible block, the head and saved snapshots at or
+      // below the irreversible height.
       Checksum256 id;
       std::vector<Checksum256> later;
       while (next(id))
