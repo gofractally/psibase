@@ -86,13 +86,24 @@ const pinned = async () => {
     });
     return [`--ignore-certificate-errors-spki-list=${createHash("sha256").update(der).digest("base64")}`, `--host-resolver-rules=MAP ${name} 127.0.0.1, MAP *.${name} 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`];
 };
-/** The engine walked: Chromium, or (WALK_BROWSER=webkit) Playwright's WebKit from its offline cache. That is not Safari. */
+/**
+ * The engine of the walk's MAIN browser: Chromium, or (WALK_BROWSER=webkit) Playwright's WebKit from its offline cache.
+ * That is not Safari. The environment names only this default: a walk that needs another browser of a named engine
+ * beside it (a visitor with a virtual passkey device, which only Chromium has) asks for it (`browserOf`, `person`).
+ */
 export const ENGINE = process.env.WALK_BROWSER === "webkit" ? "webkit" : "chromium";
+const ENGINES = ["chromium", "webkit"];
+/** The engine asked for (none: the walk's own, `ENGINE`). Any other word ends the walk with a sentence. */
+const engineOf = (engine) => {
+    if (engine === undefined || engine === null) return ENGINE;
+    if (!ENGINES.includes(engine)) throw new Error(`a browser was asked for in the engine ${JSON.stringify(engine)}: it is "chromium" or "webkit"`);
+    return engine;
+};
 // (WebKit takes no pinned certificate and no resolver rules: its contexts are told to accept the node's certificate,
 // which `pinned` has checked against the CA all the same, and the network's names are looked up as the machine does.)
-const launched = async () => {
+const launched = async (engine) => {
     const args = await pinned();
-    if (ENGINE !== "webkit") return chromium.launch({ executablePath: exe, headless: true, args: ["--disable-features=LocalNetworkAccessChecks", ...args] });
+    if (engine !== "webkit") return chromium.launch({ executablePath: exe, headless: true, args: ["--disable-features=LocalNetworkAccessChecks", ...args] });
     const wk = await webkit.launch({ headless: true });
     // (Nor does WebKit under Playwright extend that acceptance to a shared worker's first request of a host: the
     // host of client plugins is one. Supervisor's e2e/first-contact.mjs has a document ask the host first; it is
@@ -101,12 +112,26 @@ const launched = async () => {
     const newContext = wk.newContext.bind(wk);
     wk.newContext = async (options = {}) => {
         const context = await newContext({ ignoreHTTPSErrors: true, ...options });
-        await firstContact(context, ENGINE);
+        await firstContact(context, engine);
         return context;
     };
     return wk;
 };
-export const browser = await launched();
+const open = new Map();
+/**
+ * THE BROWSER OF AN ENGINE, launched once for the walk. `engine`: "chromium" or "webkit"; none: the walk's own
+ * (`ENGINE`). Every browser opened here is closed when the walk ends (`done`, or a step that ends the run).
+ */
+export const browserOf = (engine) => {
+    const which = engineOf(engine);
+    if (!open.has(which)) open.set(which, launched(which));
+    return open.get(which);
+};
+const closeAll = async () => {
+    for (const one of open.values()) await (await one.catch(() => undefined))?.close().catch(() => {});
+};
+/** The walk's main browser, in the engine the environment names. */
+export const browser = await browserOf();
 export const T = 60000;
 
 /**
@@ -121,6 +146,11 @@ const equip = async (p, page, from) => {
     });
     page.on("requestfailed", (r) => p.log.push(`[failed] ${r.url().slice(0, 160)} ${r.failure()?.errorText}`));
     page.on("framenavigated", (f) => p.navigations.push({ top: f === page.mainFrame(), depth: depthOf(f), url: f.url() }));
+    // (The virtual passkey device is Chromium's own, spoken to over CDP. WebKit has none: said here in a sentence,
+    // before the engine's own refusal.)
+    const engine = page.context().browser()?.browserType().name();
+    if (engine !== "chromium")
+        throw new Error(`a visitor with a virtual passkey device (CDP) was asked for in ${engine}: only Chromium has one. Ask for it by name, person(viewport, { engine: "chromium" }), whatever WALK_BROWSER says; a walk in WebKit takes the software passkey (Vault e2e/soft-passkey.mjs) on a context of its own.`);
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("WebAuthn.enable");
     const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
@@ -199,11 +229,17 @@ export const dockEars = (context) =>
         if (shim) window.parent.postMessage({ dock: 1, type: "ask-word" }, "*");
     }, SHIM);
 
-export const person = async (viewport = { width: 1280, height: 900 }) => {
-    const context = await browser.newContext({ viewport });
+/**
+ * `engine`: the engine this visitor's browser is, by name ("chromium" | "webkit"); none: the walk's own (`ENGINE`).
+ * A visitor has a virtual passkey device, which is Chromium's: asked for in WebKit, the answer is a sentence that
+ * says so (`equip`). So a walk whose main browser is WebKit names Chromium here for a visitor beside it.
+ */
+export const person = async (viewport = { width: 1280, height: 900 }, { engine } = {}) => {
+    const which = engineOf(engine);
+    const context = await (await browserOf(which)).newContext({ viewport });
     await dockEars(context);
     const first = await context.newPage();
-    const p = { context, log: [], navigations: [] };
+    const p = { context, engine: which, log: [], navigations: [] };
     Object.assign(p, await equip(p, first));
     p.page = following(first);
     return p;
@@ -239,7 +275,7 @@ export const step = async (p, label, fn, fatal = true) => {
         for (const l of p.log.slice(-25)) console.log("     " + l);
         if (fatal) {
             console.log(`\n${passed} passed, ${failed} failed`);
-            await browser.close();
+            await closeAll();
             process.exit(1);
         }
         return false;
@@ -378,6 +414,6 @@ export const frameOf = (page, app) => page.frames().find((f) => f.parentFrame() 
 export const dockState = (page) => page.evaluate(() => JSON.parse(JSON.stringify({ account: window.__home.account, active: window.__home.active, open: window.__home.open, routes: window.__home.routes, frames: window.__home.frames, titles: window.__home.titles, heights: window.__home.heights, others: window.__home.others, oneSupervisor: window.__home.oneSupervisor })));
 export const done = async () => {
     console.log(`\n${passed} passed, ${failed} failed`);
-    await browser.close();
+    await closeAll();
     process.exit(failed ? 1 : 0);
 };
