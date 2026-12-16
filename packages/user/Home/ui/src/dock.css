@@ -403,3 +403,27 @@ body[data-width="narrow"] #carried { flex-direction: column; align-items: stretc
 body[data-width="narrow"] #carried code { font-size: 14px; }
 body[data-width="narrow"] #carried .press { min-height: 44px; }
 #welcome .row { justify-content: center; }
+
+/* ---- "New account": the dock's own page that makes an account owned by the one signed in (new-account.ts) ---- */
+#new-account { max-width: 480px; margin: 0 auto; padding: 40px 24px; }
+body[data-width="narrow"] #new-account { padding: 20px 16px; }
+#new-account h1 { outline: 0; overflow-wrap: anywhere; }
+.na-field { display: block; width: 100%; min-height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bar); color: var(--text); font: inherit; font-size: 17px; }
+.na-field:focus { outline: 0; border-color: var(--acc); }
+.na-field::placeholder { color: var(--dim); }
+/* (The two buttons Safari draws inside a field it takes for a sign-in's: common-lib quiet-field.ts `QUIET_FIELD_CSS`.) */
+.na-field::-webkit-credentials-auto-fill-button, .na-field::-webkit-contacts-auto-fill-button { visibility: hidden; display: none !important; pointer-events: none; position: absolute; right: 0; }
+.na-hint { margin: 8px 2px 16px; min-height: 1.3em; color: var(--dim); }
+.na-hint[data-tone="good"] { color: var(--ok); }
+.na-hint[data-tone="stop"] { color: var(--warn); }
+.na-line { margin: 0 2px 6px; }
+.na-line.dim, .na-refusal .dim { color: var(--dim); }
+.na-refusal { margin: 14px 0 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+.na-refusal p { margin: 0; overflow-wrap: anywhere; }
+.na-refusal summary { min-height: 44px; display: flex; align-items: center; color: var(--acc); cursor: pointer; }
+#new-account .row { margin-top: 20px; }
+#new-account .press { min-height: 44px; min-width: 44px; font: inherit; font-weight: 600; cursor: pointer; }
+#new-account .press.quiet { font-weight: 400; }
+#new-account .press:disabled { opacity: .45; cursor: default; }
+body[data-width="narrow"] #new-account .row { flex-direction: column; }
+body[data-width="narrow"] #new-account .press { width: 100%; }

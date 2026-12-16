@@ -484,12 +484,10 @@ describe("an app that leaves the account's list", () => {
 describe("the account panel's two ways to an account that is not listed", () => {
     // THE FAULTS: the old label back ("＋ Another account", which a person looking to MAKE an account pressed and
     // was sent to the sign-in page's chooser); the two rows the other way round; the making not set apart by a rule;
-    // a "＋" on the row that makes nothing; a row to make an account on a network that has no Invite app.
+    // a "＋" on the row that makes nothing; the row to make one missing where the network has no Invite app (it is
+    // the dock's own page now, and no app's).
     it("logging in comes first, in the sign-in page's own words and with no ＋; making one stands under a rule of its own", () => {
-        expect(accountWays(true)).toEqual([{ way: "log-in", label: "Log in to another account" }, { way: "rule" }, { way: "create", label: "＋ Create a new account" }]);
-    });
-    it("a network without the Invite app: logging in, and nothing else", () => {
-        expect(accountWays(false)).toEqual([{ way: "log-in", label: "Log in to another account" }]);
+        expect(accountWays()).toEqual([{ way: "log-in", label: "Log in to another account" }, { way: "rule" }, { way: "create", label: "＋ Create a new account" }]);
     });
 });
 
