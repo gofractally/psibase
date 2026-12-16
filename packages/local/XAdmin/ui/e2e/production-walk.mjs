@@ -122,12 +122,51 @@ const results = { passed: 0, failed: [] };
  * (which the walk removes): a picture of the page, and a text file with the
  * page's address, its console and the requests that failed or were refused
  * since the walk began. The paths are printed. One place, for every step.
+ *
+ * THE WINDOW AS THE PAGE HAS IT is read FIRST, before the picture (taking a picture makes the browser draw the page
+ * again, and what was so at the failure may not be so after it): the window's size as the page says it and as the
+ * walk set it, whether the page is shown and has the focus, and, where the failed action names what it was done to
+ * (`error`: Playwright's "waiting for locator('...')"), that element's box and what is on top at its centre. Text
+ * only, in the text file. (For a WebKit walk whose click after a change of the window's size was refused with
+ * "<html> intercepts pointer events", twice on 2026-12-15 while this machine's display was off and never while it
+ * was on: the cause is not established.)
  */
-const keepWhatThePageShowed = async (name) => {
+const theWindowAtTheFailure = async (error) => {
+    const lines = [];
+    try {
+        const set = W.page.viewportSize();
+        lines.push(`the window's size as the walk set it: ${set ? `${set.width}x${set.height}` : "not set"}`);
+        const page = await W.page.evaluate(() => ({ inner: `${window.innerWidth}x${window.innerHeight}`, visual: window.visualViewport ? `${window.visualViewport.width}x${window.visualViewport.height} at scale ${window.visualViewport.scale}` : "none", shown: document.visibilityState, focus: document.hasFocus() }));
+        lines.push(`as the page says it: innerWidth x innerHeight ${page.inner}; the visual viewport ${page.visual}; document.visibilityState ${page.shown}; document.hasFocus() ${page.focus}`);
+        // (Playwright writes a plain selector as locator('...'); a target written any other way is not read back.)
+        const selector = /waiting for locator\('((?:[^'\\]|\\.)*)'\)\s*(?:\u001b\[[0-9;]*m)*$/m.exec(String(error?.message ?? ""))?.[1]?.replace(/\\(.)/g, "$1");
+        if (!selector) lines.push("the failed action's target: none that can be read from the error");
+        else {
+            lines.push(`the failed action's target: ${selector}`);
+            const target = W.page.locator(selector).first();
+            if ((await target.count()) === 0) lines.push("  it is not in the page now");
+            else
+                lines.push(
+                    `  ${await target.evaluate((el) => {
+                        const said = (e) => (e ? `<${e.tagName.toLowerCase()}${e.id ? ` id="${e.id}"` : ""}${typeof e.className === "string" && e.className ? ` class="${e.className}"` : ""}>` : "nothing");
+                        const r = el.getBoundingClientRect();
+                        const x = r.left + r.width / 2;
+                        const y = r.top + r.height / 2;
+                        return `its box: left ${r.left}, top ${r.top}, width ${r.width}, height ${r.height}; elementFromPoint at its centre (${x}, ${y}): ${said(document.elementFromPoint(x, y))}; the element itself: ${said(el)}${el.disabled ? " (disabled)" : ""}`;
+                    }, undefined, { timeout: 2000 })}`,
+                );
+        }
+    } catch (e) {
+        lines.push(`(the window could not be read: ${String(e?.message ?? e).split("\n")[0]})`);
+    }
+    return lines;
+};
+const keepWhatThePageShowed = async (name, error) => {
     if (!W?.page || !W.chainDir) return;
     W.kept = (W.kept ?? 0) + 1;
     const base = `${W.chainDir}.failed-${W.kept}`;
     const said = [];
+    const windowWas = await theWindowAtTheFailure(error);
     try {
         await W.page.screenshot({ path: `${base}.png`, fullPage: true, timeout: 10000 });
         said.push(`${base}.png`);
@@ -136,7 +175,7 @@ const keepWhatThePageShowed = async (name) => {
     }
     try {
         const seen = W.seen ?? { console: [], requests: [] };
-        fs.writeFileSync(`${base}.txt`, [`step: ${name}`, `the page is at: ${W.page.url()}`, "", "console:", ...seen.console, "", "requests that failed or were answered 400 or more:", ...seen.requests, ""].join("\n"));
+        fs.writeFileSync(`${base}.txt`, [`step: ${name}`, `the page is at: ${W.page.url()}`, "", "console:", ...seen.console, "", "requests that failed or were answered 400 or more:", ...seen.requests, "", "the window at the failure, read before the picture was taken:", ...windowWas, ""].join("\n"));
         said.push(`${base}.txt`);
     } catch (e) {
         said.push(`(no text: ${e?.message ?? e})`);
@@ -152,7 +191,7 @@ const step = async (name, run) => {
     } catch (e) {
         results.failed.push(name);
         console.log(`FAIL ${name}\n     ${String(e?.message ?? e).split("\n").join("\n     ")}`);
-        await keepWhatThePageShowed(name).catch(() => undefined);
+        await keepWhatThePageShowed(name, e).catch(() => undefined);
     }
 };
 
