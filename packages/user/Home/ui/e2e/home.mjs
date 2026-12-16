@@ -52,14 +52,11 @@ import { chainTool } from "./chain-tool.mjs";
 import { HOME, SHIM, T, carryOn, check, done, dockState, frameOf, needsNewAccounts, originOf, person, pressSignInAtWww, rand, root, shots, step } from "./lib.mjs";
 
 const A = `dk${rand()}`;
-// THE ASKING APP STANDS AT AN ACCOUNT OF ITS OWN, WHICH NO PACKAGE HAS (a name with a digit in it, as a free name
-// has): the walk makes the account, puts the test plugin (clpsi's) and a service that takes any action there, and
-// puts it on the store's pre-added list, which is what puts an account in everybody's dock. It is in no listing, so
-// the dock names it by its account alone. (It stood at `bridge` until 2026-12-15, which a chain with the Bridge
-// package cannot give it: the walk's service could not be deployed over the real one.)
-const SHOP = "shop7walk";
-/** The asking app as the dock's sentences name it: its account, and no listing's name (it has none). */
-const SHOP_SAID = `@${SHOP}`;
+// THE ASKING APP STANDS AT THE ACCOUNT `bridge`. The dock shows only the apps of its list, so the test's asking app
+// (clpsi's test plugin) is put at a listed app's account that the chain under test does not have: THE CHAIN IS BOOTED
+// WITHOUT THE BRIDGE PACKAGE. (The real Bridge in the dock is its own builder's walk; that the Terminal offers the
+// bridge is held by packages/user/Cli/ui/src/apps.test.ts.)
+const SHOP = "bridge";
 const HARNESS = "/common/chainid";
 const OTHER = "https://bridge.other-network.example";
 
@@ -578,7 +575,7 @@ await step(p, `the apps this walk opens are put on the chain's pre-added list ($
     });
     check(Array.isArray(before) && before.includes("tokens"), `the store's pre-added list could not be read: ${JSON.stringify(before)}`);
     const had = (await seen(page)).apps;
-    check(!had.includes(SHOP), `${SHOP} is in ${A}'s dock before the walk put it there: an earlier run did not put the list back`);
+    check(!had.includes(SHOP), `${SHOP} is in ${A}'s dock before the walk put it there: the chain under test has the Bridge package, or an earlier run did not put the list back`);
     const wanted = [...before, ...NEEDED.filter((app) => !before.includes(app))];
     // (The store's account pays for its own action.)
     fuel("appstore");
@@ -761,9 +758,9 @@ await step(p, "the shop asks the wallet for a payment nothing covers: THE WALLET
     await page.waitForSelector("#ask:not([hidden])", { timeout: T });
     const said = (await page.locator("#ask > header").innerText()).replace(/\s+/g, " ");
     // THE WINDOW'S TITLE BAR IS THE DOCK'S, AND SAYS A GRANT: who wants to act through whom, both by their accounts
-    // first (the asking app is named as the dock names the account it stands at: by its account: it is in no listing).
+    // first (the asking app is named as the dock names the account it stands at: the one list's name for `bridge`).
     // The words are the dock's own from the two accounts it knows; the framed page has no say in them.
-    check(said.includes(`${SHOP_SAID} wants to act through @tokens ("Wallet")`) && said.includes("@tokens's own page"), `the window's title bar says: ${said}`);
+    check(said.includes('@bridge ("Token Bridge") wants to act through @tokens ("Wallet")') && said.includes("@tokens's own page"), `the window's title bar says: ${said}`);
     // A WINDOW, NOT THE WHOLE SCREEN (on a desktop): narrower than the stage, with the app visible around it.
     const box = await page.evaluate(() => {
         const r = (e) => e.getBoundingClientRect();
@@ -1468,7 +1465,7 @@ const offerText = async () => (await page.locator("#block-offer").isVisible().ca
 /** Which apps are blocked, as the dock holds it now; and as the account's settings record has it (what was last written or read). */
 const blockedNow = () => page.evaluate(() => window.__home.asks);
 const blockedStored = () => page.evaluate(() => window.__home.settings.values?.asks ?? {});
-const OFFER = `Block ${SHOP_SAID} from making requests? You can re-enable it in Settings.`;
+const OFFER = `Block @${SHOP} ("Token Bridge") from making requests? You can re-enable it in Settings.`;
 
 await step(p, `THE APPROVAL WINDOW'S PAGE IS UNDER THE SAME RULE: the wallet's approval page is answered here by a page with no library, which says only what this walk tells it to. Before any hello nothing of it is drawn; a hello with NO word, and one with a made-up word, each with the true path, do not show it and it is told nothing of who is signed in; the window then says the wallet could not show its question; the word of its load with ANOTHER path does not show it either; the shop's call is answered undecided when the window is closed; and the SAME request, asked again with the wallet's own page back, is declined there, so this step leaves nothing waiting`, async () => {
     const approveAt = `${originOf("tokens")}/approve.html`;
@@ -1637,7 +1634,7 @@ await step(p, `ALLOW AGAIN, in the account's panel: the row names @${SHOP} and s
     const row = page.locator(`#panel-me [data-do="asks-allow"][data-app="${SHOP}"]`);
     await row.waitFor({ timeout: T });
     const text = (await row.innerText()).replace(/\s+/g, " ");
-    check(text.includes(SHOP_SAID) && text.includes("Approval requests: blocked") && text.includes("Allow again"), `the row says: ${text}`);
+    check(text.includes(`@${SHOP} ("Token Bridge")`) && text.includes("Approval requests: blocked") && text.includes("Allow again"), `the row says: ${text}`);
     check((await page.locator('#panel-me [data-do="asks-allow"]').count()) === 1, "more than one app is shown as blocked");
     await shot("6-blocked-row");
     await row.click();
