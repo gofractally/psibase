@@ -33,9 +33,19 @@ data = [
     # avatar, and the home dock as the one page besides the app's own that
     # may hold these pages in a frame. A policy is set whole.
     { src = "../site-settings", dst = "/" },
+    # The store's listing (../listing: `profile.json` and `appstore/`) rides in the site.
+    { src = "../listing", dst = "/" },
 ]
+# THE STORE: the package lists itself (packages/user/AppStore/STORE.md, "A package that lists itself") with the
+# store's `listIfReady`, the words of ../listing/profile.json, in BOTH scripts: `psibase install` names the site
+# before the postinstall and lists there; a boot stores every site after every postinstall and lists in the postboot.
+# Listed, the Bridge is an app Home's dock opens (`_csp` already lets the dock frame its pages).
 postinstall = [
     { sender = "bridge", service = "http", method = "setPublic", data = { isPublic = true } },
+    { sender = "bridge", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Token Bridge", line = "Send tokens to an account on another network.", category = "tools" } },
+]
+postboot = [
+    { sender = "bridge", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Token Bridge", line = "Send tokens to an account on another network.", category = "tools" } },
 ]
 
 [dependencies]
