@@ -606,7 +606,7 @@ try {
             // THE PAGE MADE NONE (said above, and counted): so that the sheet is walked all the same, the account is
             // made from the command line as anybody may make one that names a person its owner, and entered by its row.
             console.log(`(k: ${owned} is made from the command line, the page having made none, and entered by the menu's row)`);
-            push([{ sender: mate, service: "auth-delg", method: "newAccount", data: { name: owned, owner: name, mode: "requireNew" } }]);
+            push([{ sender: "prod", service: "auth-delg", method: "newAccount", data: { name: owned, owner: name, mode: "requireNew" } }]);
             await page.goto(`${HOME}/`);
             await page.waitForFunction(() => window.__home?.account, null, { timeout: T });
             await menu();
