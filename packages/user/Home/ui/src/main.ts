@@ -49,7 +49,7 @@ import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, ope
 
 import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
 import { type Carried, accountControl, knownWho, welcomeShown, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore, STORE_ASKS, strayWords } from "./arrive";
-import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
+import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords } from "./roles-core";
 import { type Action, type Role, REGISTRY_APP, connectRoles, connectRolesSend, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { mayAskApps, throughHome } from "./asks";
@@ -58,6 +58,9 @@ import { isAccount, peerRouter } from "./peer";
 import { schemaCheck } from "./peer-schema";
 // (The one list of what each app is called: read as text, as it is written.)
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
+import { ownPage } from "./own-page";
+import { settingsView } from "./settings";
+import { type SectionId, settingsAddress, settingsAt, settingsStoreFor, shownFor } from "./settings-core";
 
 import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
 import { forgetFragment, keptPlaceOf, placeForRound as roundPlace, takeFragment } from "./kept-fragment";
@@ -849,7 +852,8 @@ const showDesktop = (push: boolean) => {
         stray = undefined;
         drawDesktop();
     }
-    if (push && location.pathname !== "/") history.pushState(null, "", "/");
+    // (Settings is at the dock's own address with a fragment: a press that goes to the dock's first page leaves it.)
+    if (push && (location.pathname !== "/" || settingsAt(location.pathname, location.hash))) history.pushState(null, "", "/");
     draw();
     // THE DOCK'S OWN PAGE, and a welcome waited for it (the new account was taken where it was going first).
     if (who && desk.welcome?.later) stepWelcome();
@@ -892,6 +896,78 @@ const mark = (name: string, label: string, cls = "mark") => {
 /** An account's name as the dock says it, everywhere it says one: the mark in front, whole. ONE FUNCTION. */
 const acct = (name: string) => el("span", { class: "acct" }, `@${name}`);
 
+// ---------------------------------------------------------------------
+// SETTINGS: a full frame of the dock's own on the stage (settings.ts; the rules: settings-core.ts). Never in the
+// account's drop-down, which has one "Settings" row that opens it. THE ROWS ARE THE DOCK'S OWN, as they always were:
+// what a press in them changes is written where it always was (`putSettings`), for the account in use.
+
+/** What the dock's address asks of Settings now: only for somebody signed in, on this device as themselves, with no app in front and no welcome under way. */
+const settingsWanted = () => (who && apart === undefined && !active && !desk.welcome ? settingsAt(location.pathname, location.hash) : undefined);
+
+/** A section's rows, as the dock draws them now. */
+const settingsRows = (section: SectionId | "role"): (Node | string)[] => {
+    if (!who) return [];
+    if (section === "role") return roleSettings(who);
+    if (section === "general")
+        return [
+            appearanceRow(),
+            el("div", { class: "rule" }),
+            // (Installing the network on this device, where it is not, shown as it is done here; "Reload" in the installed app: pwa.ts.)
+            ...pwa.rows("settings"),
+            el("button", { class: "item", type: "button", "data-do": "net-all" }, el("div", {}, "Favourite apps", el("small", {}, "Which apps the network's button lists first"))),
+            // (The web, the installed app, the desktop app: what each gives and whose word each takes. A document of its own: ways.ts.)
+            el("a", { class: "item", id: "me-ways", href: "/ways.html" }, el("div", {}, `Ways to use ${networkLabel()}`, el("small", {}, "Web, installed, or the desktop app: what each gives"))),
+            el("div", { class: "rule" }),
+            el("button", { class: "item", type: "button", "data-do": "forget-places" }, el("div", {}, forgot ? "Forgotten" : "Forget where each app was", el("small", {}, "Each app then opens at its first page"))),
+            synced ? el("p", { class: "said", id: "me-kept" }, "Kept in your files, sealed with your passkey: the same wherever you sign in.") : el("p", { class: "said", id: "me-kept" }, "Kept on this device, for ", acct(who), " only."),
+        ];
+    if (section === "apps") {
+        // (The hosts each app may contact are the supervisor's list: read for the apps the dock has now.)
+        if (hostLinesFor !== who || hostLinesOf !== apps.length) readLines();
+        const rows = [...reachRows(), ...mediaRows(), ...askRows(), ...hostRows()];
+        return rows.length ? rows : [el("p", { class: "said", id: "settings-apps-none" }, "Nothing to set yet. An app is listed here once it can reach you while closed, asks for the camera or microphone, or contacts a host outside this network.")];
+    }
+    const rows = keyRowsList();
+    if (rows.length) return rows;
+    // (Not said yet: the section keeps its place and says neither "none" nor that it failed.)
+    const none = noDirectory ? "Apps on this network do not publish keys." : rows ? "You have not published a key in any app. An app publishes one when you first use it to write to somebody privately." : "\u00a0";
+    return [el("p", { class: "said", id: "settings-keys-none" }, none)];
+};
+
+const settingsUi = settingsView(el, {
+    shown: () => shownFor(settingsWanted() ?? { word: "" }, document.body.dataset.width === "narrow", rolePath.length > 0),
+    rows: settingsRows,
+    role: () => {
+        const name = who ? roles.nameOf(inUse(who, rolePath)) : "";
+        return { name: `Settings for you in ${name}`, about: `Only you see these, and only while you act as ${name}. Your own settings as @${who ?? ""} are separate` };
+    },
+    // ON A PHONE the list leads to a section and the section's row leads back: one entry of the tab's history each
+    // way, so the browser's Back does what the row does. Wide, the list stands beside the section: choosing another
+    // section is no step of the history, and Back leaves Settings.
+    go: (section) => {
+        const narrow = document.body.dataset.width === "narrow";
+        if (!section) {
+            if ((history.state as { settingsList?: boolean } | null)?.settingsList) return history.back();
+            history.replaceState(null, "", settingsAddress());
+        } else if (narrow) history.pushState({ settingsList: true }, "", settingsAddress(section));
+        else history.replaceState(null, "", settingsAddress(section));
+        draw();
+    },
+});
+const settingsPage = ownPage(() => $("settings"));
+
+/** "Settings" in the account's drop-down: the frame, at the dock's own address for it. An address only shows it (`draw`). */
+const openSettingsPage = () => {
+    if (!who || apart !== undefined) return;
+    closePanel();
+    endWelcome();
+    roleCopied = false;
+    forgot = false;
+    if (!settingsAt(location.pathname, location.hash)) history.pushState(null, "", settingsAddress());
+    showDesktop(false);
+    $("settings").querySelector<HTMLElement>("#st-title, #st-top")?.focus({ preventScroll: true });
+};
+
 const draw = () => {
     const width = widthClass(window.innerWidth);
     document.body.dataset.width = width;
@@ -899,6 +975,13 @@ const draw = () => {
     document.body.dataset.view = active ? "app" : "desktop";
     document.body.dataset.device = who && apart !== undefined ? "apart" : "";
     pwa.seen({ who, active, network: networkLabel() });
+    // SETTINGS (settings.ts): up while the dock's own address says so, for somebody signed in with no app in front.
+    if (settingsWanted() && !settingsPage.up) {
+        settingsPage.put(settingsUi.mount);
+        // (Its published keys: asked when Settings is opened, never at the dock's start.)
+        readKeyRows(false);
+    } else if (!settingsWanted()) settingsPage.take();
+    settingsPage.show();
     drawTop();
     drawPanels();
 
@@ -908,7 +991,7 @@ const draw = () => {
     // that moment, not the landing page. If the store does not answer at the first asking, the landing page says so.)
     // (Nor while it is not known whether a welcome's step comes next, a new account's arrival: the plain ground, and
     // then the right page, never the landing page for a moment first. desk.ts `ownPagePaints`.)
-    $("desktop").hidden = !!active || !who || apart !== undefined || (!!pending && appsRead && !dockRead && dockTries === 0) || ownPagePaints({ welcome: welcomeKnown, storeSilent: dockTries > 0 }) === "ground";
+    $("desktop").hidden = !!active || !who || apart !== undefined || (!!pending && appsRead && !dockRead && dockTries === 0) || ownPagePaints({ welcome: welcomeKnown, storeSilent: dockTries > 0 }) === "ground" || settingsPage.up;
     $("tiles").hidden = !!stray;
     // (A visitor with an app in front: the app's place, not the welcome.)
     // (And only for somebody KNOWN to be a visitor: not while who is signed in is still being asked.)
@@ -918,7 +1001,7 @@ const draw = () => {
 
     const known = active ? appOf(active) : undefined;
     const title = active ? titles.get(active) : undefined;
-    document.title = active ? `${known?.name ?? active}${title ? `: ${title}` : ""}` : "Home";
+    document.title = active ? `${known?.name ?? active}${title ? `: ${title}` : ""}` : settingsPage.up ? "Settings" : "Home";
     // What is on top of an app belongs to that app's place on the stage: shown only while it is in front.
     $("ask").hidden = !asking || asking.askerApp !== active;
     drawBar();
@@ -1880,7 +1963,13 @@ const drawTop = () => {
 
     // WHICH APP IS OPEN: the dock's own word (its list's name for the app in front), and nothing the app said.
     const known = active ? appOf(active) : undefined;
-    $("here").replaceChildren(...(active ? [mark(active, known?.name ?? active), el("b", {}, known?.name ?? active)] : [el("span", { class: "mark plain", "aria-hidden": "true" }, "⌂"), el("b", {}, "Home")]));
+    $("here").replaceChildren(
+        ...(active
+            ? [mark(active, known?.name ?? active), el("b", {}, known?.name ?? active)]
+            : settingsPage.up
+              ? [el("span", { class: "mark plain", "aria-hidden": "true" }, "⚙"), el("b", {}, "Settings")]
+              : [el("span", { class: "mark plain", "aria-hidden": "true" }, "⌂"), el("b", {}, "Home")]),
+    );
 
     // SOMEBODY IS TRYING TO REACH THE ACCOUNT in an app whose page is not open: how many, said here. The dock's own
     // word (who asked, for which app); nothing an app said and nothing of what was sent.
@@ -1962,7 +2051,7 @@ const drawTop = () => {
 type Panel = "net" | "me" | "intro";
 /** What the bar has open, and which of its views. */
 let panel: Panel | undefined;
-let view: "main" | "all" | "settings" = "main";
+let view: "main" | "all" = "main";
 let forgot = false;
 
 const openPanel = (which: Panel, of: typeof view = "main") => {
@@ -2130,7 +2219,7 @@ const takeSettings = () => {
     // the file (the person's `roles/<role>/apps/home/...`, sealed for that role) is the Files app's and the vault's
     // to give, and neither does yet; so no file is read or written and nothing is sealed.
     const inRole = rolePath.length > 0;
-    const key = settingsKeyOf(settingsSlot(who, rolePath));
+    const key = settingsStoreFor(who, rolePath);
     /** A change could not be put in the account's file now: the panel says the settings are on this device (till a later try succeeds). */
     const notWritten = () => {
         if (settings !== mine || !synced) return;
@@ -2212,7 +2301,7 @@ const choose = (appearance: Appearance) => {
     tellPreferences();
     drawPanels();
     // (The choice that holds keeps the keyboard: the panel was drawn anew.)
-    document.querySelector<HTMLElement>(`#panel-me [data-do="look-${appearance}"]`)?.focus();
+    document.querySelector<HTMLElement>(`#settings [data-do="look-${appearance}"]`)?.focus();
 };
 
 const APPEARANCES: readonly (readonly [Appearance, string])[] = [["dark", "Dark"], ["auto", "Auto"], ["light", "Light"]];
@@ -2592,12 +2681,10 @@ const roleMenu = (person: string): (Node | string)[] => {
         el("button", { class: "item", type: "button", "data-do": "sign-out" }, "Sign out"),
     ];
 };
-/** Settings IN A ROLE: the person's own in that role, on this device; a one-time copy from their own. */
+/** Settings IN A ROLE: the person's own in that role, on this device; a one-time copy from their own. (The frame's one page in a role.) */
 const roleSettings = (person: string): (Node | string)[] => {
     const name = roles.nameOf(inUse(person, rolePath));
     return [
-        el("div", { class: "head" }, el("span", { id: "role-settings-head" }, `Settings for you in ${name}`), el("button", { class: "link", type: "button", "data-do": "me-main" }, "Back")),
-        el("p", { class: "said" }, `Only you see these, and only while you act as ${name}. Your own settings as @${person} are separate.`),
         appearanceRow(),
         el("div", { class: "rule" }),
         el("button", { class: "item", type: "button", id: "role-copy", "data-do": "role-copy" }, el("div", {}, roleCopied ? "Copied" : `Copy settings from @${person}`, el("small", {}, "Copied once; later changes on either side do not follow"))),
@@ -2625,26 +2712,7 @@ const copyToRole = () => {
 
 const mePanel = (): (Node | string)[] => {
     if (!who) return [];
-    if (view === "settings" && rolePath.length) return roleSettings(who);
-    if (view !== "settings" && rolePath.length) return roleMenu(who);
-    if (view === "settings")
-        return [
-            el("div", { class: "head" }, el("span", {}, "Settings"), el("button", { class: "link", type: "button", "data-do": "me-main" }, "Back")),
-            // (Installing the network on this device, where it is not, shown as it is done here; "Reload" in the installed app: pwa.ts.)
-            ...pwa.rows("settings"),
-            appearanceRow(),
-            el("div", { class: "rule" }),
-            el("button", { class: "item", type: "button", "data-do": "net-all" }, el("div", {}, "Favourite apps", el("small", {}, "Which apps the network's button lists first"))),
-            // (The web, the installed app, the desktop app: what each gives and whose word each takes. A document of its own: ways.ts.)
-            el("a", { class: "item", id: "me-ways", href: "/ways.html" }, el("div", {}, `Ways to use ${networkLabel()}`, el("small", {}, "Web, installed, or the desktop app: what each gives"))),
-            ...reachRows(),
-            ...mediaRows(),
-            ...askRows(),
-            ...hostRows(),
-            el("div", { class: "rule" }),
-            el("button", { class: "item", type: "button", "data-do": "forget-places" }, el("div", {}, forgot ? "Forgotten" : "Forget where each app was", el("small", {}, "Each app then opens at its first page"))),
-            synced ? el("p", { class: "said", id: "me-kept" }, "Kept in your files, sealed with your passkey: the same wherever you sign in.") : el("p", { class: "said", id: "me-kept" }, "Kept on this device, for ", acct(who), " only."),
-        ];
+    if (rolePath.length) return roleMenu(who);
     const rest = account.accounts.filter((name) => name !== who);
     const line = fuelLine();
     const resources = el("span", { class: "dim" }, "Get resources ›");
@@ -2678,7 +2746,7 @@ const mePanel = (): (Node | string)[] => {
         // (The account's own page at its account service, wherever that service says it lives: roles-hooks.ts `page`.)
         el("button", { class: "item", type: "button", id: "me-security", "data-do": "role-page" }, "Sign-in & security"),
         el("button", { class: "item", type: "button", "data-do": "manage" }, "Account & keys"),
-        ...keyRowsList(),
+        // (Its published keys are a section of Settings. A key of somebody else's that changed is said here: it waits for an answer.)
         ...changedKeysList(),
         el("button", { class: "item", type: "button", "data-do": "me-settings" }, "Settings"),
         el("button", { class: "item", type: "button", "data-do": "sign-out" }, "Sign out"),
@@ -2756,11 +2824,14 @@ const askRows = (): Node[] => {
  */
 let hostLines: OutsideLine[] = [];
 let hostLinesFor = "";
+/** How many apps the list was last asked for: asked again when the dock's apps are read. */
+let hostLinesOf = -1;
 const readLines = () => {
     const as = who;
     if (!as || !carry) return;
     if (hostLinesFor !== as) hostLines = [];
     hostLinesFor = as;
+    hostLinesOf = apps.length;
     const asked = apps.map((a) => a.app);
     void Promise.all(asked.map((app) => carry!.outside(app, "outside-list").then((answer) => (answer.ok ? linesOf(answer.lines, app) : [])))).then((all) => {
         if (who !== as) return;
@@ -2833,10 +2904,13 @@ const drawPanels = () => {
         section.replaceChildren(...holder.childNodes);
         if (key) [...section.querySelectorAll<HTMLElement>("button, a")].find((b) => ["data-open", "data-do", "data-star", "data-switch"].map((name) => `${name}=${b.getAttribute(name) ?? ""}`).join("|") === key)?.focus({ preventScroll: true });
     }
+    // (Settings shows the same rows: drawn again whenever the panels are.)
+    if (settingsPage.up) settingsUi.draw();
 };
 
 // (A row of pwa.ts would now read differently: an install became possible, a new build is ready.)
 pwa.onChange(() => drawPanels());
+
 
 document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && panel) return closePanel();
@@ -2982,7 +3056,7 @@ document.addEventListener("click", (event) => {
             const now = settings.get();
             putSettings({ media: { ...now.media, [app]: !mayUseMedia(now, app) } });
             drawPanels();
-            return void document.querySelector<HTMLElement>(`#panel-me [data-do="media"][data-app="${app}"]`)?.focus();
+            return void document.querySelector<HTMLElement>(`#settings [data-do="media"][data-app="${app}"]`)?.focus();
         }
         case "close-panel":
             return closePanel();
@@ -3001,11 +3075,7 @@ document.addEventListener("click", (event) => {
         case "role-back":
             return backRole();
         case "me-settings":
-            roleCopied = false;
-            readLines();
-            return openPanel("me", "settings");
-        case "me-main":
-            return openPanel("me");
+            return openSettingsPage();
         case "look-dark":
         case "look-auto":
         case "look-light":

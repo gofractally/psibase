@@ -49,6 +49,7 @@ import { carryOn } from "../../../Supervisor/ui/e2e/signup-steps.mjs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { leaveSettings, openSettingsAt } from "./settings-steps.mjs";
 
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "agents/psibase-page-load/tools/page-load");
 const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
@@ -598,23 +599,21 @@ try {
     {
         // THE SAME EXAMPLE IN SETTINGS: one component, the same steps.
         await closeSheet();
-        await page.click("#me");
-        await page.waitForSelector("#panel-me.open", { timeout: 5000 });
-        await page.locator('#panel-me [data-do="me-settings"]').click();
-        await page.waitForSelector("#panel-me #pwa-install", { timeout: 5000 });
-        const before = await page.evaluate(() => ({ expanded: document.getElementById("pwa-install").getAttribute("aria-expanded"), text: document.getElementById("pwa-install").textContent, shown: !!document.querySelector("#panel-me .x") }));
+        await openSettingsAt(page, "general");
+        await page.waitForSelector("#settings #pwa-install", { timeout: 5000 });
+        const before = await page.evaluate(() => ({ expanded: document.getElementById("pwa-install").getAttribute("aria-expanded"), text: document.getElementById("pwa-install").textContent, shown: !!document.querySelector("#settings .x") }));
         await page.click("#pwa-install");
-        await page.waitForSelector("#panel-me .x", { timeout: 5000 });
+        await page.waitForSelector("#settings .x", { timeout: 5000 });
         await sleep(300);
         const inSettings = await page.evaluate(() => {
-            const x = document.querySelector("#panel-me .x");
-            return { way: x.dataset.way, steps: [...x.querySelectorAll(".x-steps li")].map((li) => li.textContent), expanded: document.getElementById("pwa-install").getAttribute("aria-expanded"), loose: document.querySelectorAll("#panel-me .pwa-steps").length };
+            const x = document.querySelector("#settings .x");
+            return { way: x.dataset.way, steps: [...x.querySelectorAll(".x-steps li")].map((li) => li.textContent), expanded: document.getElementById("pwa-install").getAttribute("aria-expanded"), loose: document.querySelectorAll("#settings .pwa-steps").length };
         });
         hold(before.expanded === "false" && !before.shown && /^Install to Home Screen/.test(before.text) && /progressive web app/.test(before.text) && !/PWA/.test(before.text), "Settings (as an iPhone): a row \"Install to Home Screen\", closed at first", before);
         hold(inSettings.way === "ios" && same(inSettings.steps, examples["iphone-safari"].steps) && inSettings.expanded === "true" && inSettings.loose === 0, "Settings: the row opens the same example with the same steps (one component; no list of steps of its own)", inSettings);
         hold(same(await overflow(), []), "Settings with the example open: nothing is wider than the window", await overflow());
         await shot("settings-iphone-390-light");
-        await page.keyboard.press("Escape");
+        await leaveSettings(page);
         await sleep(250);
     }
     await example(
@@ -658,12 +657,10 @@ try {
     {
         const settings = await page.evaluate(() => window.__home_pwa.way);
         await closeSheet();
-        await page.click("#me");
-        await page.waitForSelector("#panel-me.open", { timeout: 5000 });
-        await page.locator('#panel-me [data-do="me-settings"]').click();
+        await openSettingsAt(page, "general");
         await sleep(300);
-        hold(settings === "cannot" && !(await visible(page.locator("#panel-me #pwa-install"))), "Settings (as Firefox): no row that could install nothing");
-        await page.keyboard.press("Escape");
+        hold(settings === "cannot" && !(await visible(page.locator("#settings #pwa-install"))), "Settings (as Firefox): no row that could install nothing");
+        await leaveSettings(page);
     }
     // ----------------------------------------------------------------- not offered: the menu's path, and WHY
     {
@@ -850,16 +847,14 @@ try {
         // The same button in Settings asks the same question.
         await become({ width: 1280 });
         await offerInstall("dismissed");
-        await page.click("#me");
-        await page.waitForSelector("#panel-me.open", { timeout: 5000 });
-        await page.locator('#panel-me [data-do="me-settings"]').click();
-        await page.waitForSelector("#panel-me #pwa-install", { timeout: 5000 });
+        await openSettingsAt(page, "general");
+        await page.waitForSelector("#settings #pwa-install", { timeout: 5000 });
         await page.click("#pwa-install");
-        await page.waitForSelector("#panel-me .x .x-btn", { timeout: 5000 });
+        await page.waitForSelector("#settings .x .x-btn", { timeout: 5000 });
         await sleep(300);
         const out = await page.evaluate(() => {
-            const panel = document.getElementById("panel-me").getBoundingClientRect();
-            return [...document.querySelectorAll("#panel-me .x, #panel-me .x *")]
+            const panel = document.querySelector("#settings .st-pane").getBoundingClientRect();
+            return [...document.querySelectorAll("#settings .x, #settings .x *")]
                 .filter((el) => !el.closest(".x-desk, .x-phone") || el.matches(".x-desk, .x-phone"))
                 .filter((el) => {
                     const r = el.getBoundingClientRect();
@@ -867,13 +862,13 @@ try {
                 })
                 .map((el) => `${el.tagName}.${el.className} ${Math.round(el.getBoundingClientRect().left)}..${Math.round(el.getBoundingClientRect().right)} of ${Math.round(panel.left)}..${Math.round(panel.right)}`);
         });
-        hold(out.length === 0, "Settings (desktop Chromium that offered): the example fits the account's panel", out);
+        hold(out.length === 0, "Settings (desktop Chromium that offered): the example fits the section", out);
         await shot("settings-chromium-1280-light");
-        await page.click("#panel-me .x .x-btn");
+        await page.click("#settings .x .x-btn");
         await sleep(500);
         hold((await page.evaluate(() => window.__asked)) === 1, "Settings: its button calls the browser's prompt() too", await page.evaluate(() => window.__asked));
         hold((await pwa()).level === "web" && (await bar()).shown, "a person who said no to the browser is still on the web, and the item stays");
-        await page.keyboard.press("Escape");
+        await leaveSettings(page);
     }
 
     // ----------------------------------------------------------------- reduced motion
@@ -904,12 +899,10 @@ try {
         await page.keyboard.press("Escape");
         await sleep(200);
         if (width === 1280) {
-            await page.click("#me");
-            await page.waitForSelector("#panel-me.open", { timeout: 5000 });
-            await page.locator('#panel-me [data-do="me-settings"]').click();
+            await openSettingsAt(page, "general");
             await sleep(300);
-            hold((await visible(page.locator("#panel-me #pwa-reload"))) && !(await visible(page.locator("#panel-me #pwa-install"))), "standalone: Settings has Reload and no row to install");
-            await page.keyboard.press("Escape");
+            hold((await visible(page.locator("#settings #pwa-reload"))) && !(await visible(page.locator("#settings #pwa-install"))), "standalone: Settings has Reload and no row to install");
+            await leaveSettings(page);
         }
     }
     for (const [mode, level] of [["light", "light"], ["full", "full"]]) {

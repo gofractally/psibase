@@ -403,3 +403,35 @@ body[data-width="narrow"] #carried { flex-direction: column; align-items: stretc
 body[data-width="narrow"] #carried code { font-size: 14px; }
 body[data-width="narrow"] #carried .press { min-height: 44px; }
 #welcome .row { justify-content: center; }
+
+/* ---- Settings: the dock's own page for the account's settings (settings.ts), where an app's page would be. Wide:
+   the sections down the side, one open beside. Narrow: the list, then a section with the row back. The colours are
+   the dock's own, so the person's Dark / Auto / Light holds here as in the bar. Every press is 44 px high. ---- */
+#settings { min-height: 100%; }
+#settings.st-two { display: grid; grid-template-columns: 264px minmax(0, 1fr); }
+#settings .st-list { padding: 28px 12px; border-right: 1px solid var(--line); }
+#settings.st-only-list .st-list { max-width: 640px; margin: 0 auto; padding: 20px 16px 40px; border-right: 0; }
+#settings .st-list h1 { margin: 0 8px 14px; font-size: 22px; outline: 0; }
+#settings.st-only-list .st-list h1 { margin: 8px 2px 16px; font-size: 28px; }
+#settings .st-side { display: grid; gap: 2px; }
+#settings .st-side .item { min-height: 44px; padding: 8px 12px; border-radius: 10px; }
+#settings .st-side .item.on { font-weight: 600; }
+#settings .st-main { width: 100%; max-width: 680px; min-width: 0; margin: 0 auto; padding: 28px 32px 64px; }
+#settings .st-head { margin: 0 2px 20px; }
+#settings .st-head h2 { margin: 0 0 4px; font-size: 22px; outline: 0; overflow-wrap: anywhere; }
+#settings .st-head p { margin: 0; color: var(--dim); }
+#settings .st-pane { display: flex; flex-direction: column; gap: 8px; }
+#settings .st-card { border: 1px solid var(--line); border-radius: 14px; background: var(--card); overflow: hidden; }
+#settings .st-card > * + * { border-top: 1px solid var(--line); }
+#settings .st-card .item { min-height: 44px; padding: 8px 14px; border-radius: 0; }
+#settings .st-card + .st-card { margin-top: 8px; }
+#settings .item > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#settings .item .chev { flex: none; color: var(--dim); }
+#settings .st-group { margin: 16px 14px 0; font-size: 12px; font-weight: 600; color: var(--dim); text-transform: uppercase; letter-spacing: .04em; }
+#settings .st-group:first-child { margin-top: 0; }
+#settings .st-pane > .said { margin: 0 14px; padding: 0; }
+#settings .choice { padding: 12px 14px; }
+#settings .seg button { min-height: 44px; }
+#settings .st-back { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; min-width: 44px; margin: 0 0 4px -6px; padding: 0 10px 0 6px; border: 0; border-radius: 8px; background: none; color: var(--acc); font: inherit; }
+#settings .st-back:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+body[data-width="narrow"] #settings .st-main { padding: 8px 16px 40px; }
