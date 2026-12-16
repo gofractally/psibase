@@ -223,6 +223,21 @@ pub struct Meta {
     pub description: String,
 }
 
+/// A text to draw: a post's Markdown, and the accounts it carries
+/// (`Post::mentions`): the only names drawn as accounts in it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Written {
+    pub text: String,
+    pub mentions: Vec<String>,
+}
+
+/// Who wrote a post of the topic, as the view has it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Wrote {
+    pub number: u16,
+    pub author: String,
+}
+
 interface! {
     pub trait Api = "forum" {
         fn login(user: String, service: String, chain: String);
@@ -256,6 +271,17 @@ interface! {
         fn staff_log(community: u32, page: Page) -> Connection<LogEntry>;
         /// An account's name, words and picture, from Profiles.
         fn person(account: String) -> Person;
+
+        /// Each text as HTML the view may put into its page: Markdown, read
+        /// and cleaned HERE (`markdown.rs`), so that nothing its writer
+        /// typed is an element, an attribute or an address of the page's
+        /// unless it is one a post may use. In the same order as `texts`.
+        /// `topic_link`: the address of this topic's posts, to which a
+        /// post's number is added; a block quote that begins with a link
+        /// to one of them is a quote of that post, and is headed by THAT
+        /// POST'S AUTHOR as `authors` has it (never by a name in the text).
+        /// Nothing is asked of anybody: no query, no transaction.
+        fn render(texts: Vec<Written>, topic_link: String, authors: Vec<Wrote>) -> Vec<String>;
 
         // ---- on the device: no transaction ----
 

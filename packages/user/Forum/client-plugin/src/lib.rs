@@ -19,6 +19,7 @@ pub use forum_client_api as api;
 
 pub mod answers;
 pub mod body;
+pub mod markdown;
 
 use api::{events, ApiHandler};
 use forum_core::events as wire;
@@ -758,6 +759,27 @@ impl ApiHandler for Forum {
         let (data, block) = ask(asked, true).await?;
         // Each post's text is decompressed as it is read (`body::read`).
         answers::page(&data, "posts", block, |row: answers::PostRow| row.into())
+    }
+
+    async fn render(
+        &self,
+        texts: Vec<api::Written>,
+        topic_link: String,
+        authors: Vec<api::Wrote>,
+    ) -> Result<Vec<String>> {
+        own_view_only()?;
+        let authors: Vec<(u16, String)> = authors
+            .into_iter()
+            .map(|wrote| (wrote.number, wrote.author))
+            .collect();
+        let topic = markdown::Topic {
+            link: &topic_link,
+            authors: &authors,
+        };
+        Ok(texts
+            .iter()
+            .map(|written| markdown::render(&written.text, &written.mentions, &topic))
+            .collect())
     }
 
     async fn likes(

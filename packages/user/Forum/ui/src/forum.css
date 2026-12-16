@@ -99,6 +99,44 @@ html {
     color: var(--link);
     text-decoration: underline;
 }
+/* An account the post carries (a mention; who a quote is of): as components/account.tsx draws one. */
+.md .account {
+    color: var(--link);
+    white-space: nowrap;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.86em;
+}
+/* A quote of a post: who said it, which is the link back to that post, over the words. */
+.md blockquote.quote {
+    padding: 6px 12px 4px;
+    border-radius: 0 8px 8px 0;
+    background: color-mix(in oklab, var(--muted) 55%, transparent);
+    color: inherit;
+}
+.md .quote-by {
+    margin: 0 0 0.15em;
+    font-size: 0.86em;
+    color: var(--muted-foreground);
+}
+.md .quote-by a {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3em;
+    color: inherit;
+    text-decoration: none;
+}
+.md .quote-by a:hover {
+    text-decoration: underline;
+}
+.md .quote-by .account {
+    font-size: 1em;
+}
+@media (max-width: 767px) {
+    /* (A finger's size for the way back to the quoted post.) */
+    .md .quote-by a {
+        min-height: 44px;
+    }
+}
 
 /* (The buttons Safari draws inside a field it takes for a sign-in's or a contact's: a field that takes somebody's
    name here is nobody's sign-in. The same rule as common-lib's QUIET_FIELD_CSS.) */

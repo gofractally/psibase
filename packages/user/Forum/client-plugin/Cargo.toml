@@ -24,3 +24,6 @@ profiles-client-api = { path = "../../Profiles/client-plugin/api", version = "0.
 brotli = { version = "7.0.0" }
 serde.workspace = true
 serde_json.workspace = true
+# A post's Markdown becomes sanitized HTML here: pulldown-cmark parses, ammonia keeps only the allowed tags.
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
+ammonia = { version = "4.1.2" }
