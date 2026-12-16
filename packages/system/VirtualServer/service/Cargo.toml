@@ -19,10 +19,12 @@ data = [
     # The site's settings, which are files of the folder (Ipfs/SITES.md):
     # `_csp`, the page's content policy.
     { src = "../site-settings", dst = "/" },
-    # The store's listing (../listing: `profile.json` and `appstore/`) rides in the site. This package is one
-    # the AppStore package depends on, so it cannot name the store: the store's own scripts list this account
-    # (packages/user/AppStore/service/Cargo.toml).
-    { src = "../listing", dst = "/" },
+    # The store's listing (../listing: `profile.json` and `appstore/`) rides in the site, IN A FOLDER OF ITS OWN
+    # (`/site/listing`). This package is one the AppStore package depends on, so it cannot name the store: the
+    # store's own scripts list this account (packages/user/AppStore/service/Cargo.toml), and nothing lists it
+    # again when this package alone is installed again. A listing counts while the folder it named is what it
+    # was: the listing's own folder is, whatever else of the site changed.
+    { src = "../listing", dst = "/listing" },
 ]
 flags = ["isPrivileged"]
 server = "virtual-server"

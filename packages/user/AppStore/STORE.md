@@ -179,13 +179,22 @@ account name): a boot sends the actions as whoever they name, and an
 install is signed by an account that may act for them (the producers'
 `root`, which owns every package's accounts).
 
-**The weakness of that.** `tokens`, `ipfs`, `vserver` and `symbol` are
-listed by AppStore's own scripts, not by their own. Upgrading one of
-those four packages ALONE changes its site, its row is then no longer
-true, and nothing lists the new site: the app is out of the store until
-AppStore is installed again (its postinstall lists all four) or the
-app's account sends `list`. The six that list themselves do not have
-this: their own postinstall lists the new site in the same install.
+**What that asks of the four.** `tokens`, `ipfs`, `vserver` and `symbol`
+are listed by AppStore's own scripts, not by their own, so nothing lists
+one of them again when its package ALONE is installed again. Listed by
+`/site`, the app was then out of the store (and off Home) until AppStore
+was installed again: every new build changes the site, and a row counts
+only while the folder it named is what it was. So each of the four keeps
+its listing in a folder of its own inside its site, `/site/listing`
+(`profile.json` and `appstore/` under it), and AppStore's scripts list
+that folder: the row stays true while the listing itself is unchanged,
+whatever else of the site changed.
+
+What is left: a CHANGED listing of one of the four (another icon, other
+words in `listing.md`) is not shown until AppStore is installed again or
+the app's account sends `list`; until then the app is out of the store.
+The six that list themselves do not have this: their own postinstall
+lists the new site in the same install.
 
 Profiles has a listing folder and is NOT listed:
 its pages are kept in `sites`, and the store lists an app whose site is
