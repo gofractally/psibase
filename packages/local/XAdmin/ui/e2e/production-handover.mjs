@@ -229,6 +229,10 @@ if (handOff.walk.failed.length || !handOff.signup.open) {
 process.argv[2] = String(handOff.network.httpsPort);
 process.env.PSIBASE_HOST = handOff.network.host;
 process.env.PSIBASE_CA = path.dirname(handOff.network.caCert);
+// (WALK_BROWSER=webkit is part 1's: THE OPERATOR's browser, already open, is WebKit with a software passkey. Home's
+// walk library has since learned the same name for ITS browser, the visitor's here, whose `person` needs
+// Chromium's virtual passkey device: the visitor stays in Chromium, as it was before the library read the name.)
+if (process.env.WALK_BROWSER === "webkit") process.env.WALK_BROWSER = "webkit-operator-only";
 const { person, step, check, frameOf, root, HOME, T, shots, done } = await import("./lib.mjs");
 
 const PRODUCER = handOff.chain.producer;
