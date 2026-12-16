@@ -77,6 +77,20 @@ pub struct Invite {
     pub in_contacts: bool,
 }
 
+/// How an invite's link looks where it is pasted (a chat, a post): what the
+/// link's own document says of itself to whoever previews it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct LinkCard {
+    pub title: String,
+    pub description: String,
+    /// The picture's address under the link's own host (it begins with
+    /// `/`); empty: the link has no picture.
+    pub picture: String,
+    /// What the picture measures.
+    pub width: u32,
+    pub height: u32,
+}
+
 /// The most characters of a label (what a nickname in Contacts may be,
 /// since that is what it is offered as).
 pub const MAX_WHOM: usize = 40;
@@ -97,6 +111,10 @@ interface! {
         fn quote() -> Quote;
         /// The gift invites the signed-in account made (at most 100), the newest first.
         fn invites() -> Vec<Invite>;
+        /// How the link of the invite `id` looks where it is pasted: asked
+        /// of the invite service, which answers what the link's own
+        /// document says in its head. Nothing of the link's secret is in it.
+        fn link_card(id: u32) -> LinkCard;
         /// Makes the gift invite `id` in ONE transaction this plugin
         /// opens: where the account's deposit with the invite service is
         /// short of `fuel + gift + cost`, the wallet is asked for the

@@ -15,7 +15,7 @@
 
 pub use invite_client_api as api;
 
-use api::{ApiHandler, Done, Invite, Quote};
+use api::{ApiHandler, Done, Invite, LinkCard, Quote};
 use psibase::services::invite::{InvPayload, Wrapper as Service, KIND_DEPOSIT};
 use psibase::services::token_types::Quantity;
 use psibase::ServiceWrapper;
@@ -290,6 +290,35 @@ impl ApiHandler for Plugin {
             cost_units: row.cost_units,
             deposit: plain_decimal(&row.deposit),
             deposit_units: row.deposit_units,
+        })
+    }
+
+    async fn link_card(&self, id: u32) -> Result<LinkCard> {
+        own_view()?;
+        #[derive(Deserialize)]
+        struct Row {
+            title: String,
+            description: String,
+            picture: String,
+            width: u32,
+            height: u32,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Data {
+            link_card: Row,
+        }
+        let row = ask::<Data>(format!(
+            "query {{ linkCard(id: {id}) {{ title description picture width height }} }}"
+        ))
+        .await?
+        .link_card;
+        Ok(LinkCard {
+            title: row.title,
+            description: row.description,
+            picture: row.picture,
+            width: row.width,
+            height: row.height,
         })
     }
 

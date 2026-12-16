@@ -101,6 +101,14 @@
             .link code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 0.85rem ui-monospace, SFMono-Regular, Menlo, monospace; }
             .qr { display: block; width: min(15rem, 70%); margin: 1.1rem auto 0; padding: 0.4rem; background: #fff; border-radius: 14px; }
             .qr svg { display: block; width: 100%; height: auto; }
+            /* How the link looks where it is pasted: a picture, a title, a line or two, the host. */
+            .caption { margin: 2rem 0.1rem 0.6rem; font-size: 0.9rem; color: var(--muted); }
+            .card { overflow: hidden; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
+            .card img { display: block; width: 100%; height: auto; background: var(--line); }
+            .card .words { padding: 0.7rem 0.9rem 0.8rem; }
+            .card b { display: block; overflow-wrap: anywhere; line-height: 1.25; }
+            .card p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin: 0.25rem 0 0; font-size: 0.9rem; color: var(--muted); }
+            .card small { display: block; margin-top: 0.4rem; font-size: 0.78rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
             .invite { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.5rem; min-height: 56px; padding: 0.55rem 0; border-top: 1px solid var(--line); }
             .invite:first-child { border-top: 0; }
             .invite .what { flex: 1 1 100%; min-width: 0; }
@@ -198,6 +206,14 @@
                 <p class="note" id="until"></p>
                 <p class="status" id="ready-says" role="status" hidden></p>
                 <div class="buttons"><button class="small" id="back">‹ All invites</button></div>
+                <!-- Under everything that is pressed: how the link looks where it is pasted (src/card.ts). -->
+                <div id="preview" hidden>
+                    <p class="caption" id="card-caption">How your link looks when you share it</p>
+                    <div class="card" id="card" role="group" aria-labelledby="card-caption">
+                        <img id="card-picture" alt="" hidden />
+                        <div class="words"><b id="card-title"></b><p id="card-description"></p><small id="card-host"></small></div>
+                    </div>
+                </div>
             </section>
         </main>
         <script type="module" src="/src/main.ts"></script>

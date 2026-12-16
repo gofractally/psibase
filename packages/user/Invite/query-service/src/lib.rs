@@ -568,6 +568,20 @@ mod service {
     struct Query {
         /// Who is signed in to the invite service's own host; nobody otherwise.
         user: Option<AccountNumber>,
+        /// The host the request reached this service at ([`crate::reached_at`]).
+        host: String,
+    }
+
+    /// How an invite's link looks where it is pasted: exactly what the
+    /// head of the link's own document says (`page::LinkCard`).
+    #[derive(psio::GraphqlObject)]
+    struct LinkCard {
+        title: String,
+        description: String,
+        /// The picture's address under this service's own host; empty: none.
+        picture: String,
+        width: u32,
+        height: u32,
     }
 
     #[psio::graphql_object]
@@ -618,6 +632,22 @@ mod service {
             invite::Wrapper::call()
                 .getGift(id)
                 .map(|gift| gift_of(gift, self.user))
+        }
+
+        /// How the link of the invite `id` looks where it is pasted: the
+        /// title, the description and the picture the link's own document
+        /// names in its head, from the same words (`page::Shown::link_card`).
+        /// For anybody, as the document is; an id that is no invite's has
+        /// the document's words for that, and no picture.
+        fn link_card(&self, id: u32) -> LinkCard {
+            let said = shown(&crate::id_text(id), &self.host, None).link_card();
+            LinkCard {
+                title: said.title,
+                description: said.description,
+                picture: said.picture,
+                width: said.width,
+                height: said.height,
+            }
         }
 
         /// The gift invites `inviter` made, whatever became of them: at
@@ -943,7 +973,8 @@ mod service {
                 root.to_string_lossy()
             ))
         });
-        serve_pql(&request, &Query { user }).or_else(|| serve_invite(&request, socket, user))
+        let host = crate::reached_at(&request.host, &request.headers);
+        serve_pql(&request, &Query { user, host }).or_else(|| serve_invite(&request, socket, user))
     }
 }
 
