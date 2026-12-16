@@ -2393,6 +2393,35 @@ mod order_tests {
         );
     }
 
+    /// THE FAULT THIS HOLDS OFF: `list --updates` and `upgrade` each state
+    /// the rule for a changed file, and differ when two sources have the
+    /// version installed: the list, keeping one file of a version, prints
+    /// "(changed)" for a package that an upgrade then leaves as it is.
+    #[test]
+    fn with_two_sources_the_list_and_the_upgrade_agree() {
+        let installed = [installed_row("A", "1.0.0", 1)];
+        let listed = |index: &[PackageInfo]| {
+            let mut reg = PackageList::new();
+            for info in index {
+                reg.insert_info(info.clone());
+            }
+            reg.has_changed("A", "1.0.0", &[1; 32].into())
+        };
+        // One source has the file installed, the other another file of
+        // that version: neither listed nor replaced, in either order.
+        for index in [
+            [offered("A", "1.0.0", 2), offered("A", "1.0.0", 1)],
+            [offered("A", "1.0.0", 1), offered("A", "1.0.0", 2)],
+        ] {
+            assert!(!listed(&index));
+            assert_eq!(upgrade_names(&installed, &index, &[]), Vec::<String>::new());
+        }
+        // Neither source has the file installed: listed, and replaced.
+        let index = [offered("A", "1.0.0", 2), offered("A", "1.0.0", 3)];
+        assert!(listed(&index));
+        assert_eq!(upgrade_names(&installed, &index, &[]).len(), 1);
+    }
+
     /// The same comparison for `psibase list --updates`.
     #[test]
     fn a_registry_list_says_whether_the_version_installed_is_another_file() {
@@ -2404,6 +2433,12 @@ mod order_tests {
         // (A lower version in the registry, and a package it has not.)
         assert!(!reg.has_changed("B", "1.0.0", &[1; 32].into()));
         assert!(!reg.has_changed("C", "1.0.0", &[1; 32].into()));
+        // A second source with that version in the file installed: not
+        // changed, whichever of the two the list keeps for the version.
+        reg.insert_info(offered("A", "1.0.0", 1));
+        assert!(!reg.has_changed("A", "1.0.0", &[1; 32].into()));
+        assert!(!reg.has_changed("A", "1.0.0", &[2; 32].into()));
+        assert!(reg.has_changed("A", "1.0.0", &[3; 32].into()));
         let mut installed = PackageList::new();
         installed.insert_installed(installed_row("A", "1.0.0", 1));
         assert_eq!(installed.recorded_hash("A"), Some(&[1; 32].into()));
@@ -3209,6 +3244,10 @@ pub struct PackageList {
     /// Of a list of installed packages: the hash of the file each was
     /// installed from, by name.
     recorded: HashMap<String, Checksum256>,
+    /// Of a registry's list: every entry of its index, as it was given.
+    /// `packages` keeps one file of a version; two sources may each have
+    /// one.
+    index: Vec<PackageInfo>,
 }
 
 /// The entry of `index` that an installed package (`name`, `version`,
@@ -3660,6 +3699,7 @@ impl PackageList {
         PackageList {
             packages: HashMap::new(),
             recorded: HashMap::new(),
+            index: Vec::new(),
         }
     }
     #[cfg(not(target_family = "wasm"))]
@@ -3720,6 +3760,7 @@ impl PackageList {
             .insert(version, (meta, origin));
     }
     pub fn insert_info(&mut self, info: PackageInfo) {
+        self.index.push(info.clone());
         self.insert(
             info.meta(),
             PackageOrigin::Repo {
@@ -3911,14 +3952,12 @@ impl PackageList {
         Ok(result)
     }
     /// Of a registry's list: whether it has `package` at `version` in a
-    /// file other than the one installed (`recorded`). The comparison of
-    /// [`changed_at_same_version`], for a list that keeps one file of a
-    /// version.
+    /// file other than the one installed (`recorded`). This is
+    /// [`changed_at_same_version`] over the registry's whole index, the
+    /// rule `upgrade` replaces by: what is listed as changed is what an
+    /// upgrade replaces.
     pub fn has_changed(&self, package: &str, version: &str, recorded: &Checksum256) -> bool {
-        match self.packages.get(package).and_then(|v| v.get(version)) {
-            Some((_, PackageOrigin::Repo { sha256, .. })) => sha256 != recorded,
-            _ => false,
-        }
+        changed_at_same_version(&self.index, package, version, recorded).is_some()
     }
     pub fn get_update(&self, package: &str, version: &str) -> Result<Option<&str>, anyhow::Error> {
         Ok(if let Some(versions) = self.packages.get(package) {
