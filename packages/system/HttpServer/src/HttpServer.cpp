@@ -326,12 +326,12 @@ namespace SystemService
          {
             auto requests = Session{}.open<PendingRequestTable>();
             auto row      = requests.get(socket);
-            if (row && row->owner == sender)
+            okay          = row && row->owner == sender;
+            if (okay)
             {
                via = viaOf(row->proxied, row->picture);
                requests.remove(*row);
                to<XHttp>().autoClose(socket, true);
-               okay = true;
             }
          }
       }

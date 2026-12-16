@@ -1222,6 +1222,9 @@ namespace
          std::tuple<std::vector<std::int32_t>, std::vector<std::int32_t>> claimed;
          PSIBASE_SUBJECTIVE_TX
          {
+            trace.reset();
+            id.reset();
+            claimed = {};
             if (auto iter = byExpiration.begin(); iter != byExpiration.end())
             {
                auto failedTx = *iter;

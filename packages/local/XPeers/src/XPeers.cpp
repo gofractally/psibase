@@ -142,16 +142,21 @@ namespace
       return false;
    }
 
-   std::vector<std::string> removeUrls(std::vector<std::string>&& urls)
+   std::vector<std::string> removeUrls(const std::vector<std::string>& urls)
    {
-      auto table  = XPeers{}.open<UrlTable>();
-      auto timers = XPeers{}.open<UrlTimerTable>();
+      auto                     table  = XPeers{}.open<UrlTable>();
+      auto                     timers = XPeers{}.open<UrlTimerTable>();
+      std::vector<std::string> result;
       PSIBASE_SUBJECTIVE_TX
       {
-         std::erase_if(urls,
-                       [&](const std::string& url) { return !removeUrl(table, timers, url); });
+         result.clear();
+         for (const auto& url : urls)
+         {
+            if (removeUrl(table, timers, url))
+               result.push_back(url);
+         }
       }
-      return std::move(urls);
+      return result;
    }
 
    std::int32_t connect(std::string                 peer,
@@ -361,7 +366,7 @@ namespace
          auto row = table.get(socket).value();
          updateHosts(hostIds, row, {});
          table.remove(row);
-         reconnectNow = removeUrls(std::move(row.urls));
+         reconnectNow = removeUrls(row.urls);
       }
       for (auto& url : reconnectNow)
       {
@@ -909,7 +914,7 @@ void XPeers::errP2P(std::int32_t socket, std::optional<HttpReply> reply)
       auto conn = peers.get(socket);
       check(conn.has_value(), "Missing PeerConnection");
       peers.remove(*conn);
-      reconnectNow = removeUrls(std::move(conn->urls));
+      reconnectNow = removeUrls(conn->urls);
    }
    if (request)
    {
