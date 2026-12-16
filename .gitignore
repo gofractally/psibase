@@ -44,6 +44,8 @@ target/
 .clangd
 AGENTS.md
 .direnv
+/result
+/result-*
 # FetchContent sources are independent canonical repositories, never vendored.
 /external/psio/
 /external/psitri/
