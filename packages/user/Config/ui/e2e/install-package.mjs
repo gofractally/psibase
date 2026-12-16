@@ -22,8 +22,19 @@
 // the others).
 import path from "node:path";
 
-/** package | the app's account | held to the end state (the others: what was found is printed, nothing fails) */
-const APPS = { Chat: { account: "chat", held: true }, Forum: { account: "forum", held: true, store: true }, Mailbox: { account: "mailbox", held: false }, Teams: { account: "teams", held: true, store: true }, Mail: { account: "mail", held: true, store: true } };
+/**
+ * package | the app's account | held to the end state (the others: what was found is printed, nothing fails) |
+ * `store`: the package lists itself in the App Store, so the dock must frame it | `asks`: the address its service
+ * answers a query at (default /graphql; null: the service has no query, its one answer is its site) | `first`: the
+ * app's first screen, answered as a person answers it and held to be usable (FIRST below).
+ */
+const APPS = {
+    Chat: { account: "chat", held: true, store: true, asks: "/pql-schema", first: "chat" },
+    Forum: { account: "forum", held: true, store: true },
+    Mailbox: { account: "mailbox", held: false },
+    Teams: { account: "teams", held: true, store: true, asks: null, first: "teams" },
+    Mail: { account: "mail", held: true, store: true, asks: "/pql-schema", first: "mail" },
+};
 const wanted = (process.env.INSTALL_APPS ?? "Chat,Forum,Mailbox").split(",").map((name) => name.trim()).filter(Boolean);
 
 globalThis.walkOnAsProducer = async (given) => {
@@ -65,6 +76,105 @@ globalThis.walkOnAsProducer = async (given) => {
      * in the dock's list, and Home offers "Open it") a tab of its own at config.<network>. `where` says which.
      */
     const added = new Set();
+    /**
+     * ANOTHER APP'S QUESTION, WHICH HOME PUTS ON TOP of the app that asked (Profiles: may the app read names; Files:
+     * room for the app in the person's files): the person reads it and allows it. Its words are kept in `did`.
+     */
+    const answerOnTop = async (did) => {
+        const ask = page.frames().find((f) => f.parentFrame() === page.mainFrame() && new URL(f.url() || "about:blank").host.endsWith(`.${root}`) && new URL(f.url()).pathname === "/approve.html");
+        // (Home gives the page on top no press for a moment after it appears: `.hold`.)
+        if (!ask || !(await page.locator("#ask:not([hidden]):not(.hold)").isVisible().catch(() => false)) || !(await ask.locator("#allow").isVisible().catch(() => false))) return false;
+        const label = (await ask.locator("#allow").innerText().catch(() => "")).replace(/\s+/g, " ").trim();
+        if (!label) return false;
+        const from = new URL(ask.url()).host.split(".")[0];
+        const says = (await ask.locator("#asks").innerText().catch(() => "")).replace(/\s+/g, " ").trim() || (await words(ask, 300));
+        await ask.locator("#allow").click().catch(() => {});
+        did.push(`Home put a question of ${from} on top: "${says}"; pressed "${label}"`);
+        for (const gone = Date.now() + 60000; Date.now() < gone && page.frames().includes(ask) && !ask.isDetached(); ) await pause(200);
+        return true;
+    };
+    /**
+     * AN APP'S FIRST SCREEN, ANSWERED AS A PERSON ANSWERS IT, the plainest way: `it` is the app's frame in the dock.
+     * Each returns what the screen said and what was pressed; each throws with the page's own words where the
+     * screen is not usable. Questions other apps put on top meanwhile are allowed (`did`).
+     */
+    const until = async (what, done, did, of, ms = 120000) => {
+        for (const end = Date.now() + ms; !(await done().catch(() => false)); await pause(250)) {
+            await answerOnTop(did);
+            if (Date.now() > end) throw new Error(`${what} did not come in ${ms / 1000} s; pressed: ${did.join(", ") || "nothing"}; the page says: "${await words(of, 400)}"`);
+        }
+    };
+    const FIRST = {
+        // Teams, with no team yet, opens on "Create a team": a name typed, "Create team"; the team then opens.
+        teams: async (it, did) => {
+            await until("Teams' page (its #app no longer busy)", async () => (await it.locator("#app:not([aria-busy])").count()) === 1, did, it);
+            const cannot = (await it.locator("#cannot-start").innerText({ timeout: 500 }).catch(() => "")).replace(/\s+/g, " ").trim();
+            check(cannot === "", `Teams could not start: "${cannot}"`);
+            const name = it.locator('.card input[name="team"]');
+            const side = async () => (await it.locator(".side h1").innerText({ timeout: 500 }).catch(() => "")).replace(/\s+/g, " ").trim();
+            if (!(await name.isVisible().catch(() => false))) {
+                check((await side()) !== "", `Teams shows neither "Create a team" nor a team: "${await words(it, 300)}"`);
+                return `Teams opened on the team "${await side()}" (made in an earlier round)`;
+            }
+            const asked = await words(it, 200);
+            const TEAM = "Operators";
+            await name.click();
+            await name.pressSequentially(TEAM);
+            const create = it.locator(".card .primary");
+            const label = (await create.innerText()).replace(/\s+/g, " ").trim();
+            await create.click();
+            did.push(`typed "${TEAM}" as the team's name`, `pressed "${label}"`);
+            await until(`the team ${TEAM}`, async () => (await side()) === TEAM && (await it.locator(".card").count()) === 0, did, it, 180000).catch(async (e) => {
+                throw new Error(`${e.message}; the form says: "${(await it.locator(".card .problem").innerText({ timeout: 500 }).catch(() => "")).replace(/\s+/g, " ").trim()}"`);
+            });
+            return `the first screen asked: "${asked}"; then: "${await words(it, 160)}"`;
+        },
+        // Chat, never set up for the account, opens on "Set up Chat" with one button; the conversations then show.
+        chat: async (it, did) => {
+            const gate = it.locator('[data-testid^="gate-"]:not([data-testid="gate-starting"])').first();
+            const shell = it.locator('[data-testid="shell"]');
+            await until("Chat's first screen", async () => (await gate.isVisible()) || (await shell.isVisible()), did, it);
+            if (await shell.isVisible().catch(() => false)) return `Chat opened on its conversations (set up in an earlier round): "${await words(it, 120)}"`;
+            const asked = await words(it, 200);
+            check((await gate.getAttribute("data-testid")) === "gate-setup", `Chat's first screen is not "Set up Chat": "${asked}"`);
+            const button = gate.locator("button.primary");
+            const label = (await button.innerText()).replace(/\s+/g, " ").trim();
+            await button.click();
+            did.push(`pressed "${label}"`);
+            // (Whatever stands between: Files' question on top is allowed; a screen that offers to ask again is pressed once.)
+            let again = 0;
+            await until("Chat's conversations", async () => {
+                if (await shell.isVisible()) return true;
+                const now = await gate.getAttribute("data-testid", { timeout: 500 }).catch(() => null);
+                check(now !== "gate-error", `Chat says: "${await words(it, 300)}"`);
+                const retry = gate.locator("button.primary");
+                if (now === "gate-grant" && again < 3 && !(await page.locator("#ask:not([hidden])").isVisible().catch(() => false)) && (await retry.isEnabled().catch(() => false))) {
+                    const word = (await retry.innerText()).replace(/\s+/g, " ").trim();
+                    did.push(`Chat said: "${await words(it, 200)}"; pressed "${word}"`);
+                    await retry.click().catch(() => {});
+                    again++;
+                }
+                return false;
+            }, did, it, 180000);
+            return `the first screen asked: "${asked}"; then: "${await words(it, 160)}"`;
+        },
+        // Mail asks nothing first: its folders and "Compose", which opens a new letter and is put away again.
+        mail: async (it, did) => {
+            const compose = it.locator(".mail .compose-button");
+            await until("Mail's folders", async () => (await compose.isVisible()) && (await compose.isEnabled()), did, it);
+            const first = await words(it, 200);
+            await compose.click();
+            did.push('pressed "Compose"');
+            await until("Mail's new letter", async () => (await it.locator('.mail[data-view="compose"]').count()) === 1, did, it, 30000);
+            const letter = await words(it, 160);
+            const away = it.getByRole("button", { name: "Discard", exact: true });
+            const label = (await away.innerText()).replace(/\s+/g, " ").trim();
+            await away.click();
+            did.push(`pressed "${label}"`);
+            await until("Mail's folders again", async () => (await it.locator('.mail[data-view="list"]').count()) === 1, did, it, 30000);
+            return `the first screen asked nothing: "${first}"; "Compose" showed: "${letter}"`;
+        },
+    };
     const shownNow = (account) => frameOf(page, account) ?? (new URL(page.url()).host === `${account}.${root}` ? page : undefined);
     /**
      * An app's page, as a person in Home gets to it: `home.<network>/@<account>/`, and whatever is asked after.
@@ -117,6 +227,7 @@ globalThis.walkOnAsProducer = async (given) => {
                     await pause(1500);
                 }
             }
+            await answerOnTop(did);
             if (Date.now() > end) await stuck(`${account} did not come up (${shown ? `${shown.url().slice(0, 100)}: ${await words(shown, 300)}` : "no frame of the dock and not the tab itself"})`, [`went to ${HOME}/@${account}/`, ...did]);
             await pause(300);
         }
@@ -340,9 +451,11 @@ globalThis.walkOnAsProducer = async (given) => {
             const docked = frame ? await words(frame, 200) : "";
             found.docked = inDock === true;
             const fetched = async (target) => (frame ? frame.evaluate(async (t) => { const r = await fetch(t, { credentials: "include" }); return { status: r.status, text: (await r.text()).slice(0, 4000), length: Number(r.headers.get("content-length") ?? 0) }; }, target).catch((e) => ({ status: 0, text: String(e.message) })) : { status: 0, text: "the dock has no frame of the app" });
-            const service = await fetched("/graphql");
+            // (A service with no query at all, Teams': its one answer is its site, held by the page below.)
+            const asks = app.asks === undefined ? "/graphql" : app.asks;
+            const service = asks ? await fetched(asks) : { status: "has no query (its site is its one answer)", text: "" };
             const site = await fetched("/");
-            hold(service.status === 200, `GET ${app.account}/graphql, asked from the app's page, answered ${service.status}: ${service.text.replace(/\s+/g, " ").slice(0, 160)}`);
+            if (asks) hold(service.status === 200, `GET ${app.account}${asks}, asked from the app's page, answered ${service.status}: ${service.text.replace(/\s+/g, " ").slice(0, 160)}`);
             hold(site.status === 200 && /<html|<!doctype/i.test(site.text), `GET https://${app.account}.${root}/ answered ${site.status}: ${site.text.replace(/\s+/g, " ").slice(0, 200)}`);
             hold(docked.length > 20 && !/not found|404|no such/i.test(docked), `${name}'s page shows: "${docked}"`);
             // IN THE DOCK: held for an app whose package lists itself in the App Store (the dock frames what the store
@@ -378,6 +491,23 @@ globalThis.walkOnAsProducer = async (given) => {
             check(faults.length === 0, `${faults.join(" ;; ")} [${said}]; the node's log: ${path.join(chainDir, "node.log")}`);
             return said;
         }, false);
+
+        if (app.first)
+            await step(p, `${name}: ITS FIRST SCREEN, IN HOME'S DOCK, answered as a person answers it: whatever ${name} asks first is given the plainest answer, another app's question on top is allowed, and ${name} is then up in the dock and usable`, async () => {
+                // (The faults: an app whose first screen cannot be got past by its own buttons; one that leaves the dock
+                // or loses the person's account on its first press.)
+                const did = [];
+                const before = { ...W.touched };
+                const pushedBefore = pushes.length;
+                const started = Date.now();
+                const { shown, docked } = await arrive(app.account, async (it) => (await words(it, 200)).length > 20, did);
+                check(docked, `${name} is not shown in the dock (${new URL(shown.url()).host}): ${did.join(", ")}`);
+                const said = await FIRST[app.first](shown, did);
+                check(frameOf(page, app.account) === shown && new URL(page.url()).host === new URL(HOME).host && new URL(page.url()).pathname.startsWith(`/@${app.account}`), `after its first screen ${name} is not the app in Home's dock: the tab is at ${page.url()}`);
+                await shot(`install-${name}-first`);
+                found.first = { presses: did.length, prompts: { create: W.touched.create - before.create, get: W.touched.get - before.get }, seconds: Math.round((Date.now() - started) / 1000) };
+                return `${said}; presses and answers: ${did.join(", ") || "none"}; passkey prompts: made ${found.first.prompts.create}, used ${found.first.prompts.get}; ${found.first.seconds} s; transactions pushed: ${pushes.slice(pushedBefore).map((x) => `${x.status} (${x.bytes} bytes)`).join(", ") || "none"}`;
+            }, false);
     }
 };
 
