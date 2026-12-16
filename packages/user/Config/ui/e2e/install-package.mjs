@@ -31,8 +31,8 @@
 // the others).
 import path from "node:path";
 
-/** package | the app's account | held to the end state (the others: what was found is printed, nothing fails) */
-const APPS = { Chat: { account: "chat", held: true, store: true }, Forum: { account: "forum", held: true, store: true }, Mailbox: { account: "mailbox", held: false }, Teams: { account: "teams", held: true, store: true }, Mail: { account: "mail", held: true, store: true }, Exchange: { account: "exchange", held: true, store: true } };
+/** package | the app's account | held to the end state (the others: what was found is printed, nothing fails) | `asks`: the path the service answers a query at (default /graphql; null: the service has no query, its one answer is its site: Teams keeps nothing on chain) */
+const APPS = { Chat: { account: "chat", held: true, store: true }, Forum: { account: "forum", held: true, store: true }, Mailbox: { account: "mailbox", held: false }, Teams: { account: "teams", held: true, store: true, asks: null }, Mail: { account: "mail", held: true, store: true }, Exchange: { account: "exchange", held: true, store: true } };
 const wanted = (process.env.INSTALL_APPS ?? "Exchange").split(",").map((name) => name.trim()).filter(Boolean);
 /** The apps the Production set carries: there after Create, with nothing installed by anybody. */
 const present = (process.env.PRESENT_APPS ?? "Chat,Teams,Mail,Forum").split(",").map((name) => name.trim()).filter(Boolean);
@@ -127,6 +127,18 @@ globalThis.walkOnAsProducer = async (given) => {
                     did.push(`pressed "${label}" on the App Store's page`);
                     await pause(1500);
                 }
+            }
+            // (A QUESTION ANOTHER APP PUTS OVER THE APP'S PAGE on a first use, e.g. Profile's "May @teams show people's
+            // names and pictures?": the app's first screen waits for the answer. Answered as a person who agrees
+            // answers it, with the question's own button; what was asked and pressed is said.)
+            for (const frame of page.frames()) {
+                const yes = frame.locator('[data-testid="approve-yes"]');
+                if (!(await yes.isVisible().catch(() => false))) continue;
+                const label = (await yes.innerText().catch(() => "")).replace(/\s+/g, " ").trim();
+                const asks = (await frame.locator('[data-testid="approve-asks"]').innerText().catch(() => "")).replace(/\s+/g, " ").trim();
+                await yes.click().catch(() => {});
+                did.push(`${new URL(frame.url()).host.split(".")[0]}'s own page, over the app's, asked: "${asks}"; pressed "${label}"`);
+                await pause(1000);
             }
             if (Date.now() > end) await stuck(`${account} did not come up (${shown ? `${shown.url().slice(0, 100)}: ${await words(shown, 300)}` : "no frame of the dock and not the tab itself"})`, [`went to ${HOME}/@${account}/`, ...did]);
             await pause(300);
@@ -271,9 +283,10 @@ globalThis.walkOnAsProducer = async (given) => {
             const docked = frame ? await words(frame, 200) : "";
             found.docked = inDock === true;
             const fetched = async (target) => (frame ? frame.evaluate(async (t) => { const r = await fetch(t, { credentials: "include" }); return { status: r.status, text: (await r.text()).slice(0, 4000), length: Number(r.headers.get("content-length") ?? 0) }; }, target).catch((e) => ({ status: 0, text: String(e.message) })) : { status: 0, text: "the dock has no frame of the app" });
-            const service = await fetched("/graphql");
+            const asks = app.asks === undefined ? "/graphql" : app.asks;
+            const service = asks === null ? { status: "has no query", text: "" } : await fetched(asks);
             const site = await fetched("/");
-            hold(service.status === 200, `GET ${app.account}/graphql, asked from the app's page, answered ${service.status}: ${service.text.replace(/\s+/g, " ").slice(0, 160)}`);
+            hold(asks === null || service.status === 200, `GET ${app.account}${asks}, asked from the app's page, answered ${service.status}: ${service.text.replace(/\s+/g, " ").slice(0, 160)}`);
             hold(site.status === 200 && /<html|<!doctype/i.test(site.text), `GET https://${app.account}.${root}/ answered ${site.status}: ${site.text.replace(/\s+/g, " ").slice(0, 200)}`);
             hold(docked.length > 20 && !/not found|404|no such/i.test(docked), `${name}'s page shows: "${docked}"`);
             // IN THE DOCK: held for an app whose package lists itself in the App Store (the dock frames what the store
@@ -307,7 +320,7 @@ globalThis.walkOnAsProducer = async (given) => {
             // LISTED: held for an app the set carries (its own postboot lists it as the boot ends; the fault: a package
             // in the set that lists at an install only, or never).
             if (carried) hold(found.store === true, `the App Store, as ${PRODUCER} sees it, does not list ${name}: "${store.slice(0, 300)}"`);
-            const said = `service ${service.status}; page ${site.status} (${site.text.length} bytes); ${inDock ? "shown IN THE DOCK" : `shown OUTSIDE the dock (${did.join(", ")})`}: "${docked.slice(0, 80)}"; Config: "${row?.button}" ${row?.version}; the App Store ${found.store ? "lists" : "does NOT list"} ${name}`;
+            const said = `service ${service.status}; page ${site.status} (${site.text.length} bytes); ${inDock ? `shown IN THE DOCK${did.length ? ` (${did.join(", ")})` : ""}` : `shown OUTSIDE the dock (${did.join(", ")})`}: "${docked.slice(0, 80)}"; Config: "${row?.button}" ${row?.version}; the App Store ${found.store ? "lists" : "does NOT list"} ${name}`;
             if (!app.held) return `REPORTED ONLY: ${said}${faults.length ? `; NOT AS WANTED: ${faults.join(" ;; ")}` : ""}`;
             check(faults.length === 0, `${faults.join(" ;; ")} [${said}]; the node's log: ${path.join(chainDir, "node.log")}`);
             return said;
@@ -327,7 +340,13 @@ globalThis.walkOnAsProducer = async (given) => {
                 if (Date.now() > end) throw new Error(`the Packages page has no row for ${name}; it says: ${await words(frame)}`);
                 await pause(300);
             }
-            check(row.button === "Up to date", `${name}'s row says "${row.button}" (${row.version}) on a chain nobody installed anything on: the set does not carry it`);
+            // (The row says "Installed" for a moment, until the page has what the node offers to hold it against: the
+            // word is read once it has settled, as after an install below. "Install" is never a word on the way.)
+            for (const end = Date.now() + 30000; row && row.button !== "Up to date" && row.button !== "Install" && Date.now() < end; ) {
+                await pause(500);
+                row = await rowOf(frame, name);
+            }
+            check(row?.button === "Up to date", `${name}'s row says "${row?.button}" (${row?.version}) on a chain nobody installed anything on: the set does not carry it, or the node does not offer it`);
             check(/\d+\.\d+\.\d+/.test(row.version), `${name}'s row has no version: "${row.version}"`);
             found.offered = row.version;
             return `${did.join(", ")}${did.length ? "; " : ""}${name}: "${row.button}", ${row.version}`;
