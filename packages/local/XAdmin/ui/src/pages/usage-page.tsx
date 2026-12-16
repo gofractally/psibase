@@ -27,6 +27,8 @@ import {
 } from "../hooks/use-usage";
 import { type UsageCountersType } from "../lib/usage";
 
+import { QUOTA_WORDS, quietProps } from "@/lib/quiet";
+
 const kinds = ["", "account", "ip", "peer", "local"];
 const orders = [
     "units",
@@ -314,11 +316,11 @@ export const UsagePage = () => {
                             Identity
                             <Input
                                 className="w-64 font-mono"
-                                placeholder="account:alice"
                                 value={quotaIdentity}
                                 onChange={(e) =>
                                     setQuotaIdentity(e.target.value)
                                 }
+                                {...quietProps(QUOTA_WORDS)}
                             />
                         </label>
                         {quotaFields.map((field) => (

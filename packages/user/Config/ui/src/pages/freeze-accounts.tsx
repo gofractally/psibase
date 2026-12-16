@@ -20,6 +20,8 @@ import { Checkbox } from "@shared/shadcn/ui/checkbox";
 import { Spinner } from "@shared/shadcn/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@shared/shadcn/ui/tabs";
 
+import { FREEZE_SEARCH_WORDS, quietProps } from "@/lib/quiet";
+
 type AccountRow = {
     account: string;
     detail: string;
@@ -269,11 +271,8 @@ export const FreezeAccounts = () => {
                         <freezeForm.AppField name="search">
                             {(field) => (
                                 <field.TextField
-                                    id="account-search"
-                                    label="Search"
-                                    placeholder="Account name prefix"
-                                    autoComplete="off"
-                                    spellCheck={false}
+                                    label="Search by the first letters"
+                                    {...quietProps(FREEZE_SEARCH_WORDS)}
                                 />
                             )}
                         </freezeForm.AppField>

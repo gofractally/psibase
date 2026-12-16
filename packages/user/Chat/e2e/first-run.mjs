@@ -201,8 +201,8 @@ try {
         const c = await openApp(A, "contacts");
         await wait("Contacts' Add", () => c.locator('[data-testid="add"]').isVisible());
         await c.locator('[data-testid="add"]').click();
-        await c.locator('[data-testid="add-form"] #account').fill(peer);
-        await c.locator('[data-testid="add-form"] #nickname').fill(nick);
+        await c.locator('[data-testid="add-form"] #contact-who').fill(peer);
+        await c.locator('[data-testid="add-form"] #contact-called').fill(nick);
         await c.locator('[data-testid="add-form"] button[type="submit"]').click();
         await wait("the contact in the list", () => c.locator('[data-testid="contact-row"]').first().isVisible());
     });

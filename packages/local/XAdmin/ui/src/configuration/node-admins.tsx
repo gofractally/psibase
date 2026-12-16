@@ -5,7 +5,6 @@ import { useToast } from "@/components/ui/use-toast";
 
 import { EmptyBlock } from "@shared/components/empty-block";
 import { useAppForm } from "@shared/components/form/app-form";
-import { FieldAccountExisting } from "@shared/components/form/field-account-existing";
 import {
     AlertDialog,
     AlertDialogAction,
@@ -37,6 +36,9 @@ import {
     useAdminAccounts,
     useSetAdminAccount,
 } from "../hooks/use-admin-accounts";
+
+import { FieldAccountQuiet } from "@/components/forms/field-account-quiet";
+import { ADMIN_WORDS, leaveField } from "@/lib/quiet";
 
 export const NodeAdminsContent = () => {
     const { data: adminAccounts, isLoading, isError } = useAdminAccounts();
@@ -97,6 +99,7 @@ export const NodeAdminsContent = () => {
             <Dialog
                 open={showAddAdmin}
                 onOpenChange={(show) => {
+                    if (!show) leaveField();
                     setShowAddAdmin(show);
                     if (!show) {
                         addForm.reset();
@@ -117,14 +120,12 @@ export const NodeAdminsContent = () => {
                             <DialogTitle>Add node admin</DialogTitle>
                         </DialogHeader>
                         <div className="py-4">
-                            <FieldAccountExisting
+                            <FieldAccountQuiet
                                 form={addForm}
                                 fields="admin"
                                 label="Account name"
-                                description={undefined}
-                                placeholder="Account name"
+                                words={ADMIN_WORDS}
                                 disabled={isPending}
-                                onValidate={undefined}
                             />
                         </div>
                         <DialogFooter>

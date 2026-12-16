@@ -10,6 +10,7 @@ import { percent, ppm, symbol as checkSymbol, units } from "./money.mjs";
 import type { Quote, Request, Tie } from "./plugin";
 import { Field, Sheet, Switch } from "./ui";
 import { ACCOUNT, DEFAULT_SYMBOL, NOT_READY, accountTyped, amountOf, isZero, whenOf, why } from "./words";
+import { FOR_WHOM_WORDS, WHO_WORDS, quietProps } from "./quiet";
 
 type FormProps = { model: Model; snapshot: Snapshot; onClose: () => void; onDone: (text: string) => void };
 
@@ -63,7 +64,7 @@ const SymbolField = ({ value, onChange }: { value: string; onChange: (value: str
 
 const AccountField = ({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) => (
     <Field label={label}>
-        <input value={value} onChange={(event) => onChange(event.target.value)} placeholder="account name" autoCapitalize="none" autoComplete="off" autoCorrect="off" spellCheck={false} data-testid="field-account" />
+        <input value={value} onChange={(event) => onChange(event.target.value)} data-testid="field-account" {...quietProps(WHO_WORDS)} />
     </Field>
 );
 
@@ -407,7 +408,7 @@ export const RequestForm = ({ model, snapshot, onClose }: Omit<FormProps, "onDon
                 <AmountField label="How much" hint="Leave empty for any amount." value={amount} onChange={setAmount} placeholder="Any amount" />
                 <SymbolField value={denomination} onChange={setDenomination} />
                 <Field label="For whom" hint="Leave empty for whoever holds the secret.">
-                    <input value={from} onChange={(event) => setFrom(event.target.value)} placeholder="account name" autoCapitalize="none" autoComplete="off" spellCheck={false} data-testid="field-from" />
+                    <input value={from} onChange={(event) => setFrom(event.target.value)} data-testid="field-from" {...quietProps(FOR_WHOM_WORDS)} />
                 </Field>
                 <Field label="Good for">
                     <select value={seconds} onChange={(event) => setSeconds(Number(event.target.value))} data-testid="field-period">

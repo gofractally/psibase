@@ -208,8 +208,8 @@ describe("add, change, remove", () => {
         plugin.accounts.add("erin");
         await show(plugin);
         await press(find("add"));
-        await type(field("account"), "erin");
-        await type(field("nickname"), "E");
+        await type(field("contact-who"), "erin");
+        await type(field("contact-called"), "E");
         await type(field("note"), "from work");
         await press(button("Add"));
         expect(plugin.made("add")).toEqual([{ account: "erin", nickname: "E", note: "from work" }]);
@@ -222,7 +222,7 @@ describe("add, change, remove", () => {
         const plugin = alice();
         await show(plugin);
         await press(find("add"));
-        await type(field("account"), "bbo");
+        await type(field("contact-who"), "bbo");
         await press(button("Add"));
         expect(plugin.made("add")).toEqual([{ account: "bbo", nickname: "", note: "" }]);
         expect(find("said")!.textContent).toBe("There is no account named bbo on this network.");
@@ -236,13 +236,13 @@ describe("add, change, remove", () => {
         expect(plugin.made("contact")).toEqual([{ account: "bob" }]);
         expect(text()).toContain("Change a contact");
         expect(find("account")!.textContent).toBe("bob");
-        expect(field("nickname")!.value).toBe("Buddy");
+        expect(field("contact-called")!.value).toBe("Buddy");
         expect(field("note")!.value).toBe("owes me lunch");
         expect(text()).toContain("Added on 4 December 2026");
-        await type(field("nickname"), "Aunt Carol");
+        await type(field("contact-called"), "Aunt Carol");
         await press(button("Save"));
         expect(find("said")!.textContent).toBe("You already call carol “Aunt Carol”. A nickname is one contact's.");
-        await type(field("nickname"), "Bobby");
+        await type(field("contact-called"), "Bobby");
         await press(button("Save"));
         expect(plugin.made("edit")).toEqual([
             { account: "bob", nickname: "Aunt Carol", note: "owes me lunch" },
@@ -258,7 +258,7 @@ describe("add, change, remove", () => {
         await show(plugin);
         expect(plugin.made("contact")).toEqual([{ account: "bob" }]);
         expect(text()).toContain("Change a contact");
-        expect(field("nickname")!.value).toBe("Buddy");
+        expect(field("contact-called")!.value).toBe("Buddy");
         expect(window.location.search).toBe("");
         await act(async () => root.unmount());
         document.body.innerHTML = "";

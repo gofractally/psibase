@@ -12,6 +12,8 @@ import { Button } from "@shared/shadcn/ui/button";
 import { Input } from "@shared/shadcn/ui/input";
 import { Label } from "@shared/shadcn/ui/label";
 
+import { SELLER_WORDS, leaveField, quietProps } from "@/lib/quiet";
+
 const NAME = /^[a-z][a-z0-9-]{0,17}$/;
 
 /**
@@ -157,13 +159,15 @@ export const NewDealPage = () => {
             data-testid="new-deal"
             onSubmit={(e) => {
                 e.preventDefault();
+                // (The deal as stated takes the form's place: the field is left first.)
+                leaveField();
                 if (ready) setStated(true);
             }}
         >
             <h2 className="text-lg font-semibold">New deal</h2>
             <div>
                 <Label htmlFor="seller">Seller</Label>
-                <Input id="seller" name="seller" autoComplete="off" value={seller} onChange={(e) => setSeller(e.target.value.trim().toLowerCase())} />
+                <Input value={seller} onChange={(e) => setSeller(e.target.value.trim().toLowerCase())} {...quietProps(SELLER_WORDS)} />
             </div>
             <div>
                 <Label htmlFor="agent">Agent</Label>

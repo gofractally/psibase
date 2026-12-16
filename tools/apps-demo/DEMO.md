@@ -80,13 +80,17 @@ PSIBASE_HOST=apps.lvh.me /Users/dlarimer/agents/app/apps-www/tools/apps-demo/fue
 
 ## Tests
 
-- `packages/user/Www/ui/e2e/apps.mjs <port>` (Chromium with a virtual
-  passkey; `PSIBASE_HOST`, `PLAYWRIGHT_CORE`): a visitor sees no apps; a
-  new account sees the five tiles; each opens its app as the same account,
-  does one small thing, and leads back to www.
-- `yarn test` in `packages/user/Www/ui`: what the section draws from what
-  the plugin answers. `ctest -R 'Www-client-tests|rs-test-Www'`: the plugin
-  with a played host, and the service on a test chain.
+- NO WALK OF THIS DEMO AT PRESENT. `packages/user/Www/ui/e2e/apps.mjs` (a
+  new account sees the five tiles at www, opens each app and does one small
+  thing) is removed, with www's signed-in view: www is the same landing
+  page for a visitor and for an account. What is walked now:
+  `packages/user/Www/ui/e2e/landing.mjs <port>` (the landing page, sign-up
+  from it, "Open Home") and `packages/user/Home/ui/e2e/home.mjs <port>` (a
+  person's apps, opened from the dock), each in Chromium with a virtual
+  passkey (`PSIBASE_HOST`, `PLAYWRIGHT_CORE`).
+- `yarn test` in `packages/user/Www/ui`: what the landing page draws.
+  `ctest -R 'Www-client-tests|rs-test-Www'`: the plugin with a played host,
+  and the service on a test chain.
 - `yarn test` in `packages/user/Contacts/ui`: the Contacts page.
 
 ## What does not work

@@ -26,6 +26,8 @@ import {
 } from "@shared/shadcn/ui/command";
 import { Dialog, DialogContent, DialogTitle } from "@shared/shadcn/ui/dialog";
 
+import { SEARCH_WORDS, leaveField, quietProps } from "@/lib/quiet";
+
 const KIND_HINT: Record<string, string> = {
     "block-number": "Go to block",
     hash: "Look up block",
@@ -163,7 +165,14 @@ export const GlobalSearch = ({ className }: { className?: string }) => {
                 </kbd>
             </button>
 
-            <Dialog open={open} onOpenChange={setOpen}>
+            <Dialog
+                open={open}
+                onOpenChange={(to) => {
+                    // (Closing: the field is left first, and a browser's own list under it goes with the focus.)
+                    if (!to) leaveField();
+                    setOpen(to);
+                }}
+            >
                 <DialogContent
                     className="top-[15%] translate-y-0 overflow-hidden p-0 sm:max-w-2xl"
                     showCloseButton={false}
@@ -176,7 +185,6 @@ export const GlobalSearch = ({ className }: { className?: string }) => {
                         <CommandInput
                             value={value}
                             onValueChange={setValue}
-                            placeholder="Block number, block ID, account, or public key"
                             className="h-12 border-0 font-mono text-sm shadow-none ring-0 focus:border-0 focus:ring-0 focus:ring-offset-0 focus-visible:ring-0"
                             onKeyDown={(e) => {
                                 if (e.key === "Enter" && !e.defaultPrevented) {
@@ -189,6 +197,7 @@ export const GlobalSearch = ({ className }: { className?: string }) => {
                                     }
                                 }
                             }}
+                            {...quietProps(SEARCH_WORDS)}
                         />
                         <CommandList className="max-h-[420px]">
                             {term && (

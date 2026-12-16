@@ -132,7 +132,7 @@ const decideInWallet = async (approve = true) => {
 
 /** Types a name and has the page say what it costs. */
 const check = async (name) => {
-    await page.fill("#name", name);
+    await page.fill("#symbol", name);
     await page.click("#check");
     await page.waitForFunction(() => document.querySelector("#offer [data-offer]"), null, { timeout: 30000 });
     return { state: await page.getAttribute("#offer [data-offer]", "data-offer"), says: await text("#offer [data-offer]") };

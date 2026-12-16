@@ -9,6 +9,8 @@ import { DialogFooter, DialogHeader, DialogTitle } from "@shared/shadcn/ui/dialo
 import { Input } from "@shared/shadcn/ui/input";
 import { Label } from "@shared/shadcn/ui/label";
 
+import { CALLED_ID, WHO_WORDS, quietProps } from "@/lib/quiet";
+
 /** What the plugin said when it did not do it; null: it is done. */
 type Said = Promise<string | null>;
 
@@ -25,8 +27,8 @@ const Fields = ({
 }) => (
     <>
         <div className="space-y-1.5">
-            <Label htmlFor="nickname">Nickname (only you see it)</Label>
-            <Input id="nickname" value={nickname} autoComplete="off" onChange={(event) => onNickname(event.target.value)} />
+            <Label htmlFor={CALLED_ID}>Nickname (only you see it)</Label>
+            <Input id={CALLED_ID} value={nickname} autoComplete="off" onChange={(event) => onNickname(event.target.value)} />
         </div>
         <div className="space-y-1.5">
             <Label htmlFor="note">Note (only you see it)</Label>
@@ -63,8 +65,8 @@ export const AddContact = ({
                 <DialogTitle>Add a contact</DialogTitle>
             </DialogHeader>
             <div className="space-y-1.5">
-                <Label htmlFor="account">Account</Label>
-                <Input id="account" value={account} autoComplete="off" autoCapitalize="none" onChange={(event) => setAccount(event.target.value)} />
+                <Label htmlFor={WHO_WORDS.id}>Account</Label>
+                <Input value={account} onChange={(event) => setAccount(event.target.value)} {...quietProps(WHO_WORDS)} />
             </div>
             <Fields nickname={nickname} note={note} onNickname={setNickname} onNote={setNote} />
             <Sentence text={said} />

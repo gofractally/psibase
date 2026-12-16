@@ -24,7 +24,7 @@ const forUser = asked.get("user");
 
 const add = $<HTMLButtonElement>("add");
 const skip = $<HTMLButtonElement>("skip");
-const nickname = $<HTMLInputElement>("nickname");
+const nickname = $<HTMLInputElement>("called");
 const choices = $<HTMLUListElement>("choices");
 const moreChoices = $<HTMLButtonElement>("more-choices");
 const status = $("status");

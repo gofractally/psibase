@@ -765,6 +765,15 @@ describe("a link from another app", () => {
         // THE FAULT: a form filled by an address looked like one the person had typed.
         expect(words(one("filled-by-link", section("send")))).toBe("The link you opened filled in this form. Check who receives it and how much before you send.");
     });
+    // THE FAULT THIS HOLDS OFF: "To" read by a password manager as a sign-in's field (its placeholder said "name@network").
+    it("“To” is nobody's sign-in to a browser: an example as its placeholder, no name, the managers' opt-outs; its label points at it", async () => {
+        const plugin = new FakePlugin("alice");
+        await show(plugin);
+        const to = one("send-to") as HTMLInputElement;
+        expect([to.id, to.placeholder, to.hasAttribute("name"), to.getAttribute("autocomplete"), to.getAttribute("autocapitalize"), to.getAttribute("spellcheck"), to.getAttribute("data-1p-ignore"), to.getAttribute("data-form-type")]).toEqual(["send-to", "alice@network", false, "off", "none", "false", "true", "other"]);
+        for (const what of ["id", "placeholder", "aria-label"]) expect(to.getAttribute(what) ?? "", what).not.toMatch(/user|name|account|login|log-in|sign-?in|e-?mail|password|passkey/i);
+        expect(document.querySelector('label[for="send-to"]')?.textContent).toBe("To");
+    });
     it("a form the person filled themselves says nothing of a link", async () => {
         const plugin = new FakePlugin("alice");
         await show(plugin);

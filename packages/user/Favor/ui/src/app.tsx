@@ -20,6 +20,7 @@ import { MARK_WORDS, type PersonRow, historyWith, peopleOf } from "./people";
 import type { Entry, FavorPlugin, Request, Tie } from "./plugin";
 import { Face, Figures, ICONS, Sheet, Switch, Who } from "./ui";
 import { NOT_READY, REQUEST_STATE_WORDS, isZero, passingOf, requestLine, requestState, standingOf, tell, whenOf, why } from "./words";
+import { leaveField } from "./quiet";
 
 /** What the page needs of the dock (common-lib's `dock`); the tests give another. */
 export type DockLike = {
@@ -544,6 +545,7 @@ export const App = ({ plugin, dock, ownTab, signIn, model: given }: AppProps) =>
     }, [model, dock]);
 
     const go = useCallback((to: Route) => {
+        leaveField();
         const path = pathOf(to);
         if (path !== window.location.pathname) window.history.pushState(null, "", path);
         setRoute(to);
@@ -575,8 +577,13 @@ export const App = ({ plugin, dock, ownTab, signIn, model: given }: AppProps) =>
         return () => clearTimeout(timer);
     }, [notice]);
 
-    const close = useCallback(() => setSheet(null), []);
+    // (A sheet's field is left before the sheet goes: a list a browser drew under it goes with the focus.)
+    const close = useCallback(() => {
+        leaveField();
+        setSheet(null);
+    }, []);
     const done = useCallback((text: string) => {
+        leaveField();
         setSheet(null);
         setNotice(text);
     }, []);

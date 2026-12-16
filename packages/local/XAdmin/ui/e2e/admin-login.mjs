@@ -717,7 +717,7 @@ await step("the dashboard: memory from the admin host, transaction counts from t
 });
 
 await step("setup: the node's configuration, its loggers, its specs (the chain's) and its admins", async () => {
-    await panel(v, { go: at(v, "#/configuration", 'h2:has-text("Setup")'), asks: [[host, "/config"]], shows: async () => expect(await v.page.locator("#blockProducerName").isVisible(), "no block producer field") });
+    await panel(v, { go: at(v, "#/configuration", 'h2:has-text("Setup")'), asks: [[host, "/config"]], shows: async () => expect(await v.page.locator("#block-producer").isVisible(), "no block producer field") });
     await panel(v, { go: tab(v, "Logs"), shows: async (text) => expect(text.includes("Loggers"), `no loggers: "${text.slice(0, 200)}"`) });
     await panel(v, { go: tab(v, "Node Specs"), asks: [[sibling("vserver"), "/graphql"]] });
     await panel(v, {

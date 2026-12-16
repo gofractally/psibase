@@ -5,11 +5,14 @@ import { useSetEnableBilling } from "@/hooks/use-set-enable-billing";
 import { useSetFeeReceiverAccount } from "@/hooks/use-set-fee-receiver-account";
 
 import { useAppForm } from "@shared/components/form/app-form";
-import { FieldAccountExisting } from "@shared/components/form/field-account-existing";
 import { useBillingConfig } from "@shared/hooks/use-billing-config";
 import { parseError } from "@shared/lib/parse-error-message";
 import { Button } from "@shared/shadcn/ui/button";
 import { Label } from "@shared/shadcn/ui/label";
+
+import { FEES_PAID_TO_WORDS } from "@/lib/quiet";
+
+import { FieldAccountQuiet } from "./field-account-quiet";
 
 interface BillingFormData {
     tokenFeeReceiverAccount: { account: string };
@@ -144,16 +147,14 @@ export const Billing = () => {
                             </div>
                         )}
                         <div>
-                            <FieldAccountExisting
+                            <FieldAccountQuiet
                                 form={billingForm}
                                 fields={{
                                     account: "tokenFeeReceiverAccount.account",
                                 }}
                                 label="Billing fees paid to:"
-                                placeholder="Enter account name"
+                                words={FEES_PAID_TO_WORDS}
                                 disabled={hasFeeReceiverAccount}
-                                description={undefined}
-                                onValidate={undefined}
                             />
                             <billingForm.Subscribe selector={(state) => state}>
                                 {(state) => {

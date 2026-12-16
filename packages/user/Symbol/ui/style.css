@@ -11,7 +11,7 @@ main { max-width: 720px; margin: 0 auto; padding: 8px 20px 48px; display: grid; 
 label { display: block; font-size: 13px; font-weight: 600; color: var(--soft); margin-bottom: 6px; }
 .row { display: flex; gap: 10px; }
 input, select { flex: 1; min-width: 0; font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
-#name { text-transform: uppercase; letter-spacing: 0.06em; font-weight: 600; }
+#symbol { text-transform: uppercase; letter-spacing: 0.06em; font-weight: 600; }
 input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 button { font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: 10px 16px; background: var(--accent); color: var(--accent-ink); cursor: pointer; }
 button:disabled { opacity: 0.5; cursor: default; }

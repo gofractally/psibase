@@ -42,6 +42,8 @@ import { SignupSettingsContent } from "./signup-settings";
 import { VisitorGateContent } from "./visitor-gate";
 import { newId, writeConfig } from "./utils";
 
+import { NODE_PRODUCER_WORDS, quietProps } from "@/lib/quiet";
+
 const getHumanFriendlyNumber = (
     value: number,
     baseUnit: string,
@@ -292,13 +294,21 @@ export const ConfigurationForm = ({
                         </TabsList>
                         <TabsContent value="connections" className="space-y-6">
                             <div className="grid w-full max-w-md items-center gap-1.5">
-                                <Label htmlFor="blockProducerName">
+                                <Label htmlFor={NODE_PRODUCER_WORDS.id}>
                                     Block producer name
                                 </Label>
+                                {/* (Not a sign-in: the field has no `name`, so the form is told of each change
+                                    here instead of by `register`.) */}
                                 <Input
-                                    id="blockProducerName"
-                                    autoComplete="off"
-                                    {...configForm.register("producer")}
+                                    value={configForm.watch("producer") ?? ""}
+                                    onChange={(e) =>
+                                        configForm.setValue(
+                                            "producer",
+                                            e.target.value,
+                                            { shouldDirty: true },
+                                        )
+                                    }
+                                    {...quietProps(NODE_PRODUCER_WORDS)}
                                 />
                             </div>
                             <div className="space-y-3">

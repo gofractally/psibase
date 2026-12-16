@@ -6,6 +6,7 @@
 // SHOWN HERE ONLY WHAT SOMETHING ANSWERS TODAY. The mock's lines for what
 // the account has used and paid, "Pay ahead", "Choose hosts" and a
 // folder's own level are not here: nothing answers them yet.
+import { READERS_WORDS, leaveField, quietProps } from "@/lib/quiet";
 import { Lock, LockOpen, Server } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -148,15 +149,11 @@ const ShareSheet = ({
                                 </span>
                                 {level.read === READ.LIST && sharing.read === READ.LIST && (
                                     <input
-                                        type="text"
                                         data-testid="share-readers"
-                                        aria-label="Accounts that may read, separated by spaces"
-                                        placeholder="bob carol"
-                                        autoCapitalize="none"
-                                        spellCheck={false}
                                         className="border-input bg-background focus-visible:ring-ring/50 mt-2 h-9 w-full rounded-md border px-2 text-sm outline-none focus-visible:ring-2"
                                         value={sharing.readers}
                                         onChange={(event) => onChange({ ...sharing, readers: event.target.value })}
+                                        {...quietProps(READERS_WORDS)}
                                     />
                                 )}
                             </span>
@@ -307,6 +304,7 @@ export const HostView = ({ plugin, reach, host, onSave }: HostViewProps) => {
         });
 
     const share = () => {
+        leaveField();
         if (!sharing) return;
         const { path, read, readers } = sharing;
         setSharing(null);
@@ -480,7 +478,7 @@ export const HostView = ({ plugin, reach, host, onSave }: HostViewProps) => {
                     // In its place: at the same name, and sealed or not as the file there is.
                     if (file && old) void put(old.path, file, old.sealed_key !== "");
                 }} />
-            {sharing && <ShareSheet sharing={sharing} host={host} onChange={setSharing} onSave={share} onCancel={() => setSharing(null)} />}
+            {sharing && <ShareSheet sharing={sharing} host={host} onChange={setSharing} onSave={share} onCancel={() => { leaveField(); setSharing(null); }} />}
             {confirmSheet}
         </div>
     );
