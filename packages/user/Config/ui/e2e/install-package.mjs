@@ -23,7 +23,7 @@
 import path from "node:path";
 
 /** package | the app's account | held to the end state (the others: what was found is printed, nothing fails) */
-const APPS = { Chat: { account: "chat", held: true }, Forum: { account: "forum", held: true, store: true }, Mailbox: { account: "mailbox", held: false } };
+const APPS = { Chat: { account: "chat", held: true }, Forum: { account: "forum", held: true, store: true }, Mailbox: { account: "mailbox", held: false }, Teams: { account: "teams", held: true, store: true }, Mail: { account: "mail", held: true, store: true } };
 const wanted = (process.env.INSTALL_APPS ?? "Chat,Forum,Mailbox").split(",").map((name) => name.trim()).filter(Boolean);
 
 globalThis.walkOnAsProducer = async (given) => {
