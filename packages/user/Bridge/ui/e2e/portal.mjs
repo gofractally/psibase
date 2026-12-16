@@ -15,19 +15,19 @@
 // the tokens as tiles), the relay app's cards, and every address given out
 // before.
 //
-// THE PAIR: packages/user/Bridge/live/two-chains.sh (REGISTER=0 for PHASE=1), then tools/signup/open-signup.sh on
+// THE PAIR: packages/user/Bridge/live/two-chains.sh (REGISTER=0 for PHASE=1; ICON_A and ICON_B each an image file, so
+// that each network's profile names an icon: R4, R6, Q1 and Q2 look for it), then tools/signup/open-signup.sh on
 // each chain (two-chains.sh does not open sign-up). A sign-up ends in the vault's window (every new account
 // enters by an invite, gofractally/psibase#2532): the person's page changes once, at their sign-up; their account
 // on the other network is made in a tab of its own.
 //
-// WHERE IT STOPS (2026-12-15), and why the steps are left as they are: R3 at “Keep <network>'s profile here”. With
-// the other network's content host on the person's list, the relay app answers “that network's profile cannot be
-// had now: it has none, or no address is known for it”, though that network has a profile and its address is
-// known: `GET https://ipfs.<other>/ipfs/<id>` answers 200 with the document and WITHOUT letting another origin
-// read it (no Access-Control-Allow-Origin), so a browser cannot keep a profile from another network. R3 accepts
-// only the words that say so (“could not be reached, or does not let this network read its answer”). R6 fails
-// with it (the step ends before “Connect this network on … too”), and in PHASE=2 Q1 (the network's icon in the
-// line) and Q2 (the card's description and icon) need the profile that was not kept.
+// THE TWO NETWORKS MUST BE TWO SITES TO THE BROWSER (names that share no registrable domain, as a.localhost and
+// b.localhost do not, with PSIBASE_CA=~/.psibase-dev-ca): R3 keeps the other network's profile, which this network's
+// page fetches from that network's content host (`GET https://ipfs.<other>/ipfs/<id>`). Under ONE registrable domain
+// (a.lvh.me and b.lvh.me) a browser calls that request same-site, and the other network's http service refuses it as
+// one app's page asking another app's host (403, “a page may not ask another app's host”): the relay app then says
+// “that network's profile cannot be had now”, R3 fails there, and in PHASE=2 Q1 and Q2 with it (the network's icon in
+// the line, the card's description and icon: both need the profile kept in PHASE=1 on the same pair).
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -292,8 +292,6 @@ const cardOf = async (within) => {
 if (PHASE === "1") {
     // (Sent to the person's own account on the other network: an account that exists there.)
     const RECEIVER = NAME;
-    /** The other network's profile was kept here from the browser (false: the host defect that keeps a browser from fetching it). */
-    let keptHere = false;
     await step("R1", "THE RELAY APP'S PAGE on a first visit, nobody signed in: “Networks”, a friendly empty state, and one thing to do", async () => {
         await page.goto(`${RELAY}/`);
         await relayDrawn();
@@ -375,13 +373,14 @@ if (PHASE === "1") {
             await t("keep").click();
             await until("with the host allowed, Keep was not done", async () => (await t("kept").count()) > 0 || ((await t("keep-bad").count()) > 0 && (await t("keep").isEnabled())), 90000);
             context.off("request", seenKeep);
-            keptHere = (await t("kept").count()) > 0;
-            // A HOST DEFECT, reported and not routed around: the other network's content host answers `GET /ipfs/<id>`
-            // without letting another origin read it, so a browser cannot fetch a profile from another network at all.
-            if (!keptHere && !/could not be reached, or does not let this network read its answer/.test(await flat(t("keep-bad")))) throw new Error(`with ipfs.${rootB} on the person's list, Keep says: ${await flat(t("keep-bad"))}`);
-            if (keptHere && keeps.length !== 1) throw new Error(`keeping the profile pushed ${keeps.length} transactions`);
-        } else keptHere = true;
-        made.out += `; “${keepSays.slice(0, 40)}…”: first “${refusedKeep}”; with ipfs.${rootB} on the person's list of outside hosts: “${keptHere ? await flat(t("kept")) : `NOT KEPT (host defect): ${await flat(t("keep-bad"))}`}”; ${await shot("profile-keep")}`;
+            // (The document is fetched from the other network's content host by its id, checked against the id, and
+            // stored here in ONE transaction, the relay app's own.)
+            if (!(await t("kept").count())) throw new Error(`with ipfs.${rootB} on the person's list, Keep says: ${await flat(t("keep-bad"))}`);
+            if (keeps.length !== 1) throw new Error(`keeping the profile pushed ${keeps.length} transactions`);
+        }
+        const keptSays = await flat(t("kept"));
+        if (keptSays !== "Its profile is kept here.") throw new Error(`with the profile kept the page says: ${keptSays}`);
+        made.out += `; “${keepSays.slice(0, 40)}…”: first “${refusedKeep}”; with ipfs.${rootB} on the person's list of outside hosts: “${keptSays}”; ${await shot("profile-keep")}`;
         // BOTH SIDES IN ONE VISIT: the person has an account there too. One press here opens that network's window with
         // this network's own word of itself; there, signed in as the same person, ONE press: that network's own Connect.
         const offer = await flat(t("connect-there"));
@@ -418,12 +417,12 @@ if (PHASE === "1") {
             return false;
         }, 240000).catch(async (e) => { throw new Error(`${e.message}; the window (${thereTab.isClosed() ? "closed" : thereTab.url()}): ${thereTab.isClosed() ? "" : (await flat(thereTab.locator("body")).catch(() => "")).slice(0, 300)}; this page: ${(await flat(t("add-done")).catch(() => "")).slice(0, 200)}`); });
         context.off("request", seenThere);
-        if (pushesThere.length !== (keptHere ? 2 : 1)) throw new Error(`connecting${keptHere ? " and keeping the profile" : ""} there pushed ${pushesThere.length} transactions`);
+        if (pushesThere.length !== 2) throw new Error(`connecting and keeping the profile there pushed ${pushesThere.length} transactions`);
         if (!askedThere.includes(rootA)) throw new Error(`that network's window showed: ${askedThere}`);
         const both = await flat(t("done-text"));
         if (await t("other-way").count()) throw new Error("after both ways the page still says the other side needs connecting");
         const shotBoth = await shot("both-ways");
-        made.out += `; THEN “${offer}”: that network's window${signedThere ? " (Sign in pressed once there)" : ""} showed “${askedThere}”, Connect${keptHere ? " and its profile kept" : " (its profile not kept: the same host defect)"} there = ${pushesThere.length} transaction(s) there; this page: “${both}”; ${shotThere}; ${shotBoth}`;
+        made.out += `; THEN “${offer}”: that network's window${signedThere ? " (Sign in pressed once there)" : ""} showed “${askedThere}”, Connect and its profile kept there = ${pushesThere.length} transaction(s) there; this page: “${both}”; ${shotThere}; ${shotBoth}`;
         const back = await flat(t("go-back"));
         if (back !== "Back to Token Bridge") throw new Error(`the way back reads: ${back}`);
         await t("go-back").click();
@@ -452,14 +451,7 @@ if (PHASE === "1") {
         if (seen.facts.address !== rootB) throw new Error(`“Address” reads: ${seen.facts.address}`);
         if (!/block producers/.test(seen.facts.secured)) throw new Error(`“Security” reads: ${seen.facts.secured}`);
         // ITS PROFILE IS KEPT HERE: its description and its icon, read on this network.
-        if (keptHere && (!seen.description || !seen.picture)) throw new Error(`the card shows description “${seen.description}” and ${seen.picture ? "its icon" : "NO icon"}`);
-        // (Not kept: the proven name, the neutral mark, and what showing its icon takes, on a press.)
-        let iconLine = "";
-        if (!keptHere) {
-            await t("show-icon", seen.card).click();
-            iconLine = await flat(t("show-icon-line", seen.card));
-            if (!iconLine.includes(`ipfs.${rootB}`)) throw new Error(`“Show this network's icon” says: ${iconLine}`);
-        }
+        if (!seen.description || !seen.picture) throw new Error(`the card shows description “${seen.description}” and ${seen.picture ? "its icon" : "NO icon"}`);
         await plainWords('[data-testid="relay"]');
         const shotCard = await shot("relay-card");
         await t("card-details", seen.card).click();
@@ -474,8 +466,8 @@ if (PHASE === "1") {
         await until("the visitor sees no card", async () => (await t("network-card", tab).count()) === 1, 60000, tab);
         const theirs = await cardOf(tab);
         await other.close();
-        if (theirs.name !== seen.name || theirs.badge !== seen.badge || theirs.description !== seen.description || theirs.picture !== keptHere) throw new Error(`a visitor's card reads ${theirs.name} · ${theirs.badge} · “${theirs.description}” · ${theirs.picture ? "icon" : "no icon"}`);
-        return `“${seen.name}” · “${seen.description}” · badge “${seen.badge}” · ${Object.entries(seen.facts).map(([k, v]) => `${k}: ${v}`).join(" · ")}${iconLine ? `; “Show this network's icon”: “${iconLine}”` : seen.picture ? "; with its icon" : ""}; ${shotCard}; ${shotPage}`;
+        if (theirs.name !== seen.name || theirs.badge !== seen.badge || theirs.description !== seen.description || !theirs.picture) throw new Error(`a visitor's card reads ${theirs.name} · ${theirs.badge} · “${theirs.description}” · ${theirs.picture ? "icon" : "no icon"}`);
+        return `“${seen.name}” · “${seen.description}” · badge “${seen.badge}” · ${Object.entries(seen.facts).map(([k, v]) => `${k}: ${v}`).join(" · ")}; with its icon; ${shotCard}; ${shotPage}`;
     });
 
     // (The same flow INSIDE THE DOCK stops at the dock's rule for a window asked for by a page it put on top: it waits
@@ -487,7 +479,7 @@ if (PHASE === "1") {
         await until("the card does not say who connected it", async () => (await cardOf(page)).facts.connected.includes(NAME), 30000).catch(() => {});
         const seen = await cardOf(page);
         if (!seen.usable || !seen.facts.connected.includes(`@${NAME}`)) throw new Error(`the card there reads ${seen.badge} · ${seen.facts.connected}`);
-        if (keptHere && (!seen.description || !seen.picture)) throw new Error(`the card there shows description “${seen.description}” and ${seen.picture ? "its icon" : "NO icon"}`);
+        if (!seen.description || !seen.picture) throw new Error(`the card there shows description “${seen.description}” and ${seen.picture ? "its icon" : "NO icon"}`);
         return `“${seen.name}” · “${seen.description}” · “${seen.badge}” · ${Object.entries(seen.facts).map(([k, v]) => `${k}: ${v}`).join(" · ")}; ${await shot("relay-card-there")}`;
     });
 }

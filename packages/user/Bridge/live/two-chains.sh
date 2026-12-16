@@ -175,11 +175,16 @@ walk(json.load(sys.stdin))' > "$dir/psi-token" || true
     local called; called=$([ "$name" = a ] && echo "${NAME_A-alpha-net}" || echo "${NAME_B-beta-net}")
     # AND WHAT IT SAYS OF ITSELF (DESC_A, DESC_B: one line, at most 80 characters): the `description` of the network's
     # profile, the one document branding keeps (Branding/PROFILE.md; branding.setProfileJson), with its name. Set first,
-    # in the same transaction, so that the name event the other chain proves names that document. It names no picture:
-    # the pages make the neutral mark from the name.
+    # in the same transaction, so that the name event the other chain proves names that document. It names no picture
+    # (the pages make the neutral mark from the name) unless ICON_A / ICON_B names an image file (PNG, JPEG or WebP,
+    # at most 32 KiB): that image is stored as the network's logo (branding.setLogo) in the same transaction, and
+    # the profile names it (`icon`: its content id), so the other network can show it once it keeps the profile.
     local says; says=$([ "$name" = a ] && echo "${DESC_A-A test network. Anyone can make an account here.}" || echo "${DESC_B-A second test network, to send tokens to and from.}")
+    local icon; icon=$([ "$name" = a ] && echo "${ICON_A-}" || echo "${ICON_B-}")
+    [ -z "$icon" ] || [ -f "$icon" ] || { echo "no image at $icon (ICON_A / ICON_B) for chain $name" >&2; exit 1; }
     if [ -n "$called" ]; then
-        python3 -c 'import json,sys; first=json.loads(sys.argv[1]); b=lambda m,d:{"sender":"branding","service":"branding","method":m,"data":d}; print(json.dumps([first]+([b("setProfileJson",{"text":json.dumps({"name":sys.argv[2],"description":sys.argv[3]})})] if sys.argv[3] else [])+[b("setNetworkName",{"name":sys.argv[2]})]))' "$first" "$called" "$says" |
+        # (The id of a file of one chunk is `01 55 12 20` + SHA-256 of its bytes, written in base32 after a "b".)
+        python3 -c 'import base64,hashlib,json,sys; first=json.loads(sys.argv[1]); b=lambda m,d:{"sender":"branding","service":"branding","method":m,"data":d}; image=open(sys.argv[4],"rb").read() if sys.argv[4] else b""; says={"name":sys.argv[2],"description":sys.argv[3]}; image and says.update(icon="b"+base64.b32encode(bytes([1,0x55,0x12,0x20])+hashlib.sha256(image).digest()).decode().lower().rstrip("=")); print(json.dumps([first]+([b("setLogo",{"content":image.hex()})] if image else [])+([b("setProfileJson",{"text":json.dumps(says)})] if sys.argv[3] or image else [])+[b("setNetworkName",{"name":sys.argv[2]})]))' "$first" "$called" "$says" "$icon" |
             P push $api - > "$dir/name.log" 2>&1 || echo "naming chain ${name} as ${called} failed; see $dir/name.log" >&2
     fi
     echo "chain $name: https://$host:$port  directory $dir  pid $pid"
