@@ -15,6 +15,7 @@
 //      ANSWERED by the supervisor's frame (a request it drops is given up by the dock after twenty seconds).
 // Prints PASS/FAIL lines; exit 1 if any FAIL.
 import { launch, newDevice, signUp, signIn, openApp, dockAccount, testName, originOf, sleep } from "./walk-lib.mjs";
+import { openSettingsAt, leaveSettings } from "../../Home/ui/e2e/settings-steps.mjs";
 
 let failed = 0;
 const say = (ok, what, detail = "") => {
@@ -46,9 +47,12 @@ const panel = async () => {
     await A.page.locator("#panel-me #me-who").waitFor({ timeout: 20000 });
     await sleep(5000);
     const has = {};
-    for (const id of ["me-key-rows", "me-key-rows-unread", "me-changed-keys", "me-changed-keys-unread"]) has[id] = await A.page.locator(`#panel-me #${id}`).count();
-    has.rows = await A.page.locator("#panel-me [data-key-row]").count();
-    await A.page.keyboard.press("Escape");
+    for (const id of ["me-changed-keys", "me-changed-keys-unread"]) has[id] = await A.page.locator(`#panel-me #${id}`).count();
+    // (The published keys are in the dock's Settings > Published keys.)
+    await openSettingsAt(A.page, "keys");
+    for (const id of ["me-key-rows", "me-key-rows-unread"]) has[id] = await A.page.locator(`#settings #${id}`).count();
+    has.rows = await A.page.locator("#settings [data-key-row]").count();
+    await leaveSettings(A.page);
     return has;
 };
 const none = (has) => Object.values(has).every((n) => n === 0);

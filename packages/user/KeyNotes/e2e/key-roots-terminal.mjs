@@ -38,6 +38,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { HOST, PORT, known, launch, newDevice, signIn, signUp, openApp, dockAccount, testName, until } from "./walk-lib.mjs";
+import { openSettingsAt, leaveSettings } from "../../Home/ui/e2e/settings-steps.mjs";
 
 let failed = 0;
 const say = (ok, what, detail = "") => {
@@ -401,9 +402,10 @@ try {
         // ordinary transaction in the browser then finds a pair that is not its vault's.
         const carol = testName("krca");
         const E = await newDevice(browser, { label: "E (carol: a new account whose published roots are another passkey's)" });
-        const otherRootsRow = (device) => device.page.locator('#panel-me [data-key-row=""][data-key-state="other-roots"]');
+        const otherRootsRow = (device) => device.page.locator('#settings [data-key-row=""][data-key-state="other-roots"]');
         const openMe = async (device) => {
-            if (!(await device.page.locator("#panel-me #me-who").isVisible().catch(() => false))) await device.page.locator("#me").click();
+            // (The published keys are in the dock's Settings > Published keys.)
+            await openSettingsAt(device.page, "keys");
             await until("the dock to hear of the account's keys", async () => ((await device.page.evaluate(() => window.__home.keyRows))?.rows ? "said" : undefined), 30000);
         };
         await step(`a NEW account ${carol} signs the terminal in before its first transaction, and a pair of key roots that is NOT its passkey's is published for it with the key the terminal holds`, async () => {
@@ -449,7 +451,7 @@ try {
             const says = (await row.innerText()).replace(/\s+/g, " ");
             if (!says.includes("Your account's key roots: not this device's") || !says.includes("were not made by the passkey on this device")) throw new Error(`the row says: ${says}`);
             if ((await row.evaluate((el) => el.tagName)) === "BUTTON" || (await row.locator("button").count())) throw new Error("the row can be pressed");
-            await E.page.keyboard.press("Escape");
+            await leaveSettings(E.page);
             return `"${says.slice(0, 110)}…"`;
         });
         await step(`and ${bob}'s panel, whose published roots ARE his passkey's, has no such row`, async () => {
@@ -457,7 +459,7 @@ try {
             await openMe(D);
             const rows = await D.page.evaluate(() => window.__home.keyRows);
             if (await otherRootsRow(D).count()) throw new Error(`the row is shown: ${JSON.stringify(rows).slice(0, 300)}`);
-            await D.page.keyboard.press("Escape");
+            await leaveSettings(D.page);
             return `${rows.rows.length} row(s), none of another passkey's roots`;
         });
     } finally {
