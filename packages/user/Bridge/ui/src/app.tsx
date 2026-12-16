@@ -12,6 +12,7 @@ import { type NeedsUser, dock, needsUser } from "@psibase/common-lib";
 
 import { backToSend, backToTake, handedOver as handedOverForm, keepDraft, keepTake, linkDoes, takeDraft, takeKeptTake } from "@/lib/ask";
 import * as P from "@/lib/portal-words";
+import { TO_WORDS, leaveField, quietProps } from "@/lib/quiet";
 import { HISTORY as HISTORY_PATH, SEND as SEND_PATH, leaving, leftFor } from "@/lib/routes";
 import { type Other, type Windows, browserWindows, dockWindows, otherWindow } from "@/lib/other";
 import { type BridgePlugin, type Network, OWN_BALANCE, fromPlugin, type PaidFrom, type Progress, STATE, type UsedProvider, type Waiting } from "@/lib/plugin";
@@ -614,6 +615,8 @@ export const App = ({
     /** Send, pressed: nothing is sent yet. What would be sent is read, and where it goes is shown. */
     const send = async (event: FormEvent) => {
         event.preventDefault();
+        // (What follows is drawn over the form: the field is left first, and a browser's own list goes with the focus.)
+        leaveField();
         setNoRelay(null);
         setReceipt(null);
         setGoing(null);
@@ -846,7 +849,7 @@ export const App = ({
                             {/* TO FIRST: who receives it, as name@network. */}
                                 <div className="space-y-1">
                                     <Label htmlFor="send-to">To</Label>
-                                    <Input id="send-to" data-testid="send-to" value={form.to} onChange={(event) => setForm({ ...form, to: event.target.value })} placeholder="name@network" autoComplete="off" />
+                                    <Input data-testid="send-to" value={form.to} onChange={(event) => setForm({ ...form, to: event.target.value })} {...quietProps(TO_WORDS)} />
                                     {/* Providers used before: chosen in place of typing one. */}
                                     {used.length > 0 && (
                                         <div className="flex flex-wrap gap-2">
