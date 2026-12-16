@@ -136,7 +136,12 @@ const OUTSIDE = process.env.OUTSIDE_PAGE ?? "http://127.0.0.1:9911/";
 //       In a window of its own (`window` in the table) the app's tab loads nothing; W in a route is that page visited
 //       in the tab itself, where the browser gave no window
 //   L   the sign-in page (or the switching page) loaded once more to post the session in place of itself (last-step.ts);
-//       not where the round comes back from G: that return is a fresh load and posts at once
+//       not where the round comes back from G: that return is a fresh load and posts at once. EXCEPT where G
+//       also signed the app's sign-in (as Safari, for an account whose key the sign-in page's frame of the vault
+//       does not keep: the account was made on the vault's own page): the sign-in page takes it from its frame of
+//       the vault and has the app's host given its session, which is requests a page cannot make before its load
+//       event, so the session is posted by one load more (S L). A browser that keeps the vault's storage together
+//       signs in the sign-in page's own frame and has no such load: those rows are one load longer as Safari
 //   R   the return: the session is posted to the app's host (its entering page, or /common/accept-session), which the node answers with a page
 //   A   the app
 //
@@ -180,13 +185,15 @@ const FLOWS = [
     // ---- signed in on this browser
     { id: "a4-open", start: "a", state: 4, choice: "none", end: "the wallet", max: 1, why: "A", passkey: 0, presses: 0, asked: 0 },
     { id: "b4-open", start: "b", state: 4, choice: "none", end: "the front page, with the account's mark; its host has no session", max: 1, why: "A", passkey: 0, presses: 0, asked: 0 },
-    { id: "a2-open", start: "a", state: 2, choice: "none: the wallet is entered as whoever is signed in", end: "the wallet, as the account", max: [5, 6], why: ["E S L R A", "E S G S R A: nobody pressed on the sign-in page, so the vault's page asks"], passkey: 0, presses: [0, 1], asked: [0, 1] },
+    { id: "a2-open", start: "a", state: 2, choice: "none: the wallet is entered as whoever is signed in", end: "the wallet, as the account", max: [5, 7], why: ["E S L R A", "E S G S L R A: nobody pressed on the sign-in page, so the vault's page asks. ONE LOAD MORE than a browser that keeps the vault's storage together would need by G (E S G S R A): the account was made on the vault's own page, the sign-in page's frame of the vault keeps no key of it, so G signs the app's sign-in too and the sign-in page takes it and exchanges it after its load event (see L); the passkey is not asked for"], passkey: 0, presses: [0, 1], asked: [0, 1] },
+    { id: "d2-continue-made-at-vault", start: "d", state: "4, as an account made from the front page (its key is the vault's own page's; the wallet was entered as it)", choice: "\"Continue as\" the account the app already has", end: "the wallet, as the same account, and the passkey was not asked for", max: [4, 6], why: ["S L R A, as d4-continue-same", "S G S L R A. ONE LOAD MORE than S G S R A, which a return from G costs where nothing is to be taken: the sign-in page's frame of the vault keeps no key of the account, so the vault's page signs the app's sign-in on the person's press and the sign-in page takes it and exchanges it after its load event (see L). Before this, the passkey was asked for here"], passkey: 0, presses: 1, asked: 0 },
+    { id: "s4-login-address-signs-nothing", start: "the address of the vault's page that gives an app's pages their keys, with `login=1`, reached by a bare navigation for an account whose vault is open in this browser: nobody chose the account for the app, and the page has no question to ask", state: 4, choice: "none", end: "no sign-in is left for the app, also with a way back that is not the sign-in page; and where the person did choose, the sign-in waits for the sign-in page's own round only: a visit to the sign-in page with `vg=1` takes nothing, and it is given out once", max: 8, why: "the vault's page and the sign-in page it goes back to, four times at most", passkey: 0, presses: 0, asked: 0 },
     { id: "g2-home-quiet", start: "g", state: 2, choice: "none", end: "the front page, with no question: it begins no round of signing in", max: 1, why: "A", passkey: 0, presses: 0, asked: 0 },
     { id: "a3-declined", start: "a", state: "3, and the browser has cleared what the vault's frame kept under the wallet's pages", only: "safari", choice: "\"Not now\" to the vault's question", end: "the accounts; nobody is signed in to the wallet", max: 5, why: "E S G S, and S once more for the accounts (the keys have to be fetched, and nobody pressed: the vault's page asks)", passkey: 0, presses: 1, asked: 1 },
     { id: "b2-signin-button", start: "b", state: 2, only: "safari", choice: "\"Sign in\" on the public home page", end: "Home, as the account", max: 5, why: "S G S R A, and the vault's page asks", passkey: 0, presses: 1, asked: 1 },
     // ---- from the app's menu
     { id: "d4-chooser-back", start: "d", state: 4, choice: "none: the browser's Back from the accounts", end: "the wallet, as before", max: 2, why: "S, and the wallet again", passkey: 0, presses: 0, asked: 0 },
-    { id: "d4-continue-same", start: "d", state: 4, choice: "\"Continue as\" the account the app already has", end: "the wallet, as the same account", max: 4, why: ["S L R A", "S L R A: the wallet's page asks the vault's frame for the request as the menu's item is pressed (common-lib `account`), so the round does not go by the entering page for it; the wallet's pages hold the account's keys, so the vault's page is not visited"], passkey: 0, presses: 1, asked: 0 },
+    { id: "d4-continue-same", start: "d", state: 4, choice: "\"Continue as\" the account the app already has", end: "the wallet, as the same account", max: [4, 6], why: ["S L R A", "S G S L R A: the wallet's page asks the vault's frame for the request as the menu's item is pressed (common-lib `account`), so the round does not go by the entering page for it. The account was made in the vault's window and no passkey has been used on the sign-in page since, so the sign-in page's frame of the vault keeps no key of it: the vault's page signs the app's sign-in on the press and the sign-in page takes it (see L), ONE LOAD MORE than S G S R A. (An account whose key that frame keeps, by a log-in with its passkey, goes S L R A here: a5-login and the rows after it.) Before the vault's page signed, this row was S L R A only because the passkey had been asked for when the wallet was first entered"], passkey: 0, presses: 1, asked: 0 },
     { id: "d4-new-provider", start: "d", state: 4, choice: "\"New account: Continue with <provider>\"", end: "Home, as the new account. THE WALLET, whose menu the round began at, IS STILL ENTERED AS THE FIRST ACCOUNT until the visitor chooses the new one there (wanted: t-new-account-from-app)", max: 9, why: "S E H P Y I [K E O (the development provider has no page: 8); E is the wallet's entering page, gone by between the accounts and the sign-up service, as measured (before #2532 this row was S H P N K E A)", passkey: 1, presses: 4, asked: 0 },
     { id: "d4-switch-listed", start: "d", state: 4, choice: "another account, from the menu's own list; the switching page opens in a window of its own and asks, the visitor ticks \"Don't ask again\" and presses \"Switch to\"", end: "the wallet's page, never loaded again, as that account; a transfer sent then is that account's", max: 0, window: 1, why: "no load of the wallet: the switching page is in a window of its own (was W A, and W L R A as Safari), and tells the frames under the wallet's page itself", passkey: 0, presses: 1, asked: 0 },
     { id: "d4-switch-fast", start: "d", state: 4, choice: "the other account from the menu's list, with \"Don't ask again\" set for the wallet", end: "the wallet's page, never loaded again, as that account, with no question: the window says \"Switching to ...\" and closes", max: 0, window: 1, why: "as d4-switch-listed, and the window goes on by itself", passkey: 0, presses: 0, asked: 0 },
@@ -942,6 +949,27 @@ const walletMember = async (key) => {
     if (at.who !== p.name) throw new Error(`to begin with, the wallet shows ${at.says} and not ${p.name}`);
     return p;
 };
+/**
+ * The sign-in page's own asks of its frame of the vault, made from a tab of the sign-in page that starts no round
+ * (its accounts-and-keys step): what the sign-in page itself can ask, and nothing more. The tab is not the visitor's.
+ */
+const askVaultFrame = async (p, request) => {
+    const tab = await p.context.newPage();
+    try {
+        await tab.goto(`${SIGN_IN}?${new URLSearchParams({ step: "manage", app: wallet, path: "/" })}`);
+        await tab.waitForFunction(() => typeof window.psibaseVaultRequest === "function", null, { timeout: T });
+        return await tab.evaluate((q) => window.psibaseVaultRequest("supervisor", "supervisor", q), request);
+    } finally {
+        await tab.close();
+    }
+};
+/** The sign-in of `account` to `app` that waits to be taken, TAKEN: `{ ok, login? }`. */
+const loginWaiting = async (p, app, account) => {
+    const said = await askVaultFrame(p, { op: "pk/login-for", app, account });
+    return { ok: said?.ok === true, login: said?.value?.login, said: said?.ok ? undefined : said };
+};
+/** The sign-in page's word to the vault that the person chose `account` for `app` (as a press of "Continue as" leaves it). */
+const tellChosen = (p, app, account) => askVaultFrame(p, { op: "pk/chosen", app, account });
 /** A visitor signed up from the front page's button, resting on the front page, which has their mark. */
 const homeMember = async (key) => {
     let p = V[key];
@@ -2233,6 +2261,82 @@ await flow("a2-open", async (r) => {
         end: { host: wallet, as: p.name },
         back: { names: [p.name] },
     });
+});
+
+// ---- An account made on the vault's own page, at "Continue as": as Safari the sign-in page's frame of the vault keeps
+// no key of it, and the vault's own page signs the app's sign-in (Vault enter/login.ts). No passkey.
+
+await flow("d2-continue-made-at-vault", async (r) => {
+    const p = await homeMember("three");
+    // (The wallet is entered as the account first, as a2-open does, with what the vault's page asks answered.)
+    await p.page.goto(`${WALLET}/`);
+    await arrived(p, wallet);
+    const at = await showsAccount(p, p.name);
+    if (at.who !== p.name) throw new Error(`to begin with, the wallet shows ${at.says} and not ${p.name}`);
+    await measure(r, p, {
+        act: async () => {
+            await toChooser(p);
+            await continueAs(p, p.name);
+            await arrived(p, wallet);
+        },
+        end: { host: wallet, as: p.name },
+        back: { names: [p.name] },
+    });
+    expect(r, !r.route.includes("switch.html"), `the route goes by the switching page: ${r.route}`);
+    // (What the vault's page signed was taken by the round: nothing is left waiting for the wallet.)
+    const left = await loginWaiting(p, wallet, p.name);
+    expect(r, left.ok && !left.login, `after the round the vault's frame answers ${JSON.stringify(left).slice(0, 120)} when asked for ${p.name}'s sign-in to the wallet: one was left waiting`);
+});
+
+await flow("s4-login-address-signs-nothing", async (r) => {
+    const p = await homeMember("three");
+    r.p = p;
+    await begin(p);
+    const before = await sessionAt(p, wallet);
+    // (The way back is the sign-in page's accounts-and-keys step, which starts no round by itself.)
+    const rest = `${SIGN_IN}?${new URLSearchParams({ step: "manage", app: wallet, path: "/" })}`;
+    const address = (back) => `${S}://vault.${root}/grant.html?${new URLSearchParams({ account: p.name, app: wallet, login: "1", return: back })}`;
+    const backAtSignIn = async () => {
+        await p.page.waitForURL((u) => u.host === `supervisor.${root}` && u.pathname === "/sign-in.html", { timeout: T }).catch(() => undefined);
+        await settle(p, 2500);
+    };
+    // (A word of an earlier choice that no round used up is used up first, by the same page asked for no sign-in:
+    // in a browser that keeps the vault's storage together a press of "Continue as" leaves one and no round goes
+    // by the vault's page to take it.)
+    await p.page.goto(address(rest).replace("login=1&", "")).catch(() => undefined);
+    await backAtSignIn();
+    // 1. NOBODY CHOSE: no note, and no question to press.
+    await p.page.goto(address(rest)).catch(() => undefined);
+    await backAtSignIn();
+    let waiting = await loginWaiting(p, wallet, p.name);
+    expect(r, waiting.ok && !waiting.login, `by the address alone a sign-in of ${p.name} to the wallet was left: the vault's frame answers ${JSON.stringify(waiting).slice(0, 120)} (the tab rests on ${label(p.page.url())})`);
+    // 2. A WAY BACK THAT IS NOT THE SIGN-IN PAGE: nothing, and the tab is not sent there.
+    await p.page.goto(address(`${WALLET}/`)).catch(() => undefined);
+    await settle(p, 3000);
+    expect(r, new URL(p.page.url()).host === `vault.${root}`, `with a way back to the wallet's own page the tab went to ${label(p.page.url())}`);
+    waiting = await loginWaiting(p, wallet, p.name);
+    expect(r, waiting.ok && !waiting.login, `with a way back that is not the sign-in page a sign-in was left: ${JSON.stringify(waiting).slice(0, 120)}`);
+    // 3. THE PERSON CHOSE (the sign-in page's own word to the vault, as a press of "Continue as" leaves it): the
+    // sign-in is signed and waits. The sign-in page the tab comes back to has no record of a round it began, and
+    // takes nothing; asked rightly, the vault's frame gives it out, once.
+    await tellChosen(p, wallet, p.name);
+    await p.page.goto(address(rest)).catch(() => undefined);
+    await backAtSignIn();
+    const first = await loginWaiting(p, wallet, p.name);
+    expect(r, first.ok && typeof first.login === "string" && first.login.length > 100, `after the person's choice, and a visit to the sign-in page with \`vg=1\` that began no round, the vault's frame answers ${JSON.stringify(first).slice(0, 120)}: the sign-in was not signed, or the visit took it`);
+    const second = await loginWaiting(p, wallet, p.name);
+    expect(r, second.ok && !second.login, `asked a second time the vault's frame answers ${JSON.stringify(second).slice(0, 120)}: the sign-in was given out twice`);
+    const after = await sessionAt(p, wallet);
+    expect(r, after === before, `the wallet's session was ${before} and is ${after}`);
+    r.loads = p.nav.filter((v) => !v.redirect).length;
+    r.route = routeOf(p.nav);
+    r.passkey = passkeyAsked(p);
+    r.presses = p.presses;
+    r.asked = p.grants.filter((g) => g.kind === "asked").length;
+    expect(r, r.loads <= mode(r.def.max), `${r.loads} loads, and the design needs ${mode(r.def.max)} (${mode(r.def.why)})`);
+    expect(r, r.passkey === 0, `the passkey was asked for ${r.passkey} time(s)`);
+    expect(r, r.asked === 0, `the vault's page asked ${r.asked} time(s)`);
+    r.end = r.fails.length ? "WRONG" : "ok";
 });
 
 await flow("a3-declined", async (r) => {
