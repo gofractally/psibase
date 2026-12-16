@@ -1,7 +1,7 @@
 // EXPLORER'S SEARCH TAKES AN ACCOUNT (among other things) AND IS NOBODY'S SIGN-IN. What such a field says to a
 // browser is the library's (common-lib `quiet-field.ts`), and the field is left as the search closes and as the
 // place changes.
-import { type FieldWords, leaveField, quietProps } from "../../../../CommonApi/common/packages/common-lib/src/quiet-field";
+import { type FieldWords, leaveField, quietProps } from "@psibase/common-lib";
 
 export { leaveField, quietProps };
 
