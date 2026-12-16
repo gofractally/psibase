@@ -11,8 +11,8 @@
 //   sign out       Home's own "Sign out": Home as nobody
 //   sign in        "Log in to another account", the name, "Other options" under "Log in", the SAME key on the
 //                  vault's page: Home as the account again
-//   a transaction  1 is sent from the wallet, signed by the key that sign-in put back: the network takes it only
-//                  if the key typed makes the account's key on the chain
+//   a transaction  1 is sent from the wallet after the sign-up and again after the sign-in, signed by the key the
+//                  typed secret made: the network takes it only if that is the account's key on the chain
 //   passkeys       asked for nowhere, by nobody: 0 requests a person would have been shown
 //
 //   PSIBASE_HOST=<name> PSIBASE_CA=<the chain's CA directory> node secret-signin.mjs <port>
@@ -49,6 +49,49 @@ const walk = async (view) => {
     const says = async () => (await p.page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ");
     const none = (when) => check(asked.prompts().length === 0, `${when}, a passkey was asked for: ${asked.prompts().map((a) => `${a.op} at ${a.at} under ${a.top}`).join("; ")}`);
 
+    /** The wallet in Home's dock, as `A`: its frame, with the row of the first token it lists. */
+    const wallet = async () => {
+        const end = Date.now() + 90000;
+        for (;;) {
+            const frame = p.page.frames().find((f) => f.parentFrame() === p.page.mainFrame() && f.url().startsWith(originOf("tokens")));
+            const row = frame?.locator('main [data-testid="token-row"]').first();
+            if (row && (await row.isVisible().catch(() => false))) return { frame, row };
+            // (Not one of a new account's apps on this network: the App Store's page, in Home, adds it.)
+            const add = p.page.frames().find((f) => f.parentFrame() === p.page.mainFrame() && f.url().startsWith(originOf("appstore")))?.locator('[data-testid="add-app"]');
+            if (add && (await add.isVisible().catch(() => false))) await press(add).catch(() => {});
+            // (On one token's own page, where a tap on its row leads: back to the wallet's first screen, by its own link.)
+            const back = frame?.locator('[data-testid="tabbar"]').getByRole("link", { name: "Wallet", exact: true });
+            if (frame && new URL(frame.url()).pathname !== "/" && (await back.isVisible().catch(() => false))) await press(back).catch(() => {});
+            check(Date.now() < end, `the wallet did not come up as ${A}: Home says "${(await says()).slice(0, 240)}"`);
+            await p.page.waitForTimeout(300);
+        }
+    };
+    const amountOf = async (row) => Number((await row.locator('[data-testid="token-amount"]').innerText()).replace(/,/g, ""));
+
+    /** 1 sent from the wallet. `when`: what put the signing key in this browser. */
+    const sendOne = (when) => step(p, `[${ENGINE} ${view}] ${when}, ${A} sends 1 from the wallet: a transaction the network took, and the balance is one less`, async () => {
+        // Who it is sent to: whoever invited them (an account the chain has, and not one of the walk's making).
+        const to = new URL(went.find((u) => u.startsWith(`${HOME}/?`) && u.includes("welcome=")) ?? `${HOME}/?welcome=`).searchParams.get("welcome") || process.env.SEND_TO;
+        check(to, "nobody to send to: the arrival did not name who invited, and SEND_TO is not set");
+        await p.page.goto(`${HOME}/@tokens/`);
+        const { frame, row } = await wallet();
+        const before = await amountOf(row);
+        check(Number.isFinite(before) && before >= 1, `the balance reads ${before}: the invitation's gift is not there`);
+        await press(frame.locator('[data-testid="tabbar"]').getByRole("link", { name: "Wallet", exact: true }));
+        await press(frame.locator('main [data-testid="actions"]').getByRole("link", { name: "Send", exact: true }));
+        await frame.fill("#send-to", to);
+        await frame.fill("#send-amount", "1");
+        await frame.fill("#send-memo", `secret key walk ${rand()}`);
+        await press(frame.locator("main").getByRole("button", { name: "Send", exact: true }));
+        await frame.locator("[data-sonner-toast]").filter({ hasText: "Sent" }).first().waitFor({ timeout: T });
+        for (const end = Date.now() + T; ; ) {
+            const now = await amountOf((await wallet()).row).catch(() => NaN);
+            if (now === before - 1) return `to @${to}: ${before} -> ${now}`;
+            check(Date.now() < end, `the wallet said Sent, and the balance is ${now} (it was ${before})`);
+            await p.page.waitForTimeout(400);
+        }
+    });
+
     await step(p, `[${ENGINE} ${view}] a new person with no passkey device signs up as ${A} with a secret key: "Other options" on the invitation, the key on the vault's page, and they are in Home as themselves`, async () => {
         await p.page.goto(`${HOME}/`);
         await p.page.waitForSelector('#welcome [data-do="sign-in"]', { timeout: T });
@@ -60,6 +103,8 @@ const walk = async (view) => {
         none("signing up");
         return `${came.did.join("; ")}; the screen said "${came.said.lede}"`;
     });
+
+    await sendOne("signed up with the key");
 
     await step(p, `[${ENGINE} ${view}] ${A} signs out in Home: Home as nobody`, async () => {
         await p.page.goto(`${HOME}/`);
@@ -89,47 +134,7 @@ const walk = async (view) => {
         return came.did.join("; ");
     });
 
-    /** The wallet in Home's dock, as `A`: its frame, with the row of the first token it lists. */
-    const wallet = async () => {
-        const end = Date.now() + 90000;
-        for (;;) {
-            const frame = p.page.frames().find((f) => f.parentFrame() === p.page.mainFrame() && f.url().startsWith(originOf("tokens")));
-            const row = frame?.locator('main [data-testid="token-row"]').first();
-            if (row && (await row.isVisible().catch(() => false))) return { frame, row };
-            // (Not one of a new account's apps on this network: the App Store's page, in Home, adds it.)
-            const add = p.page.frames().find((f) => f.parentFrame() === p.page.mainFrame() && f.url().startsWith(originOf("appstore")))?.locator('[data-testid="add-app"]');
-            if (add && (await add.isVisible().catch(() => false))) await press(add).catch(() => {});
-            // (On one token's own page, where a tap on its row leads: back to the wallet's first screen, by its own link.)
-            const back = frame?.locator('[data-testid="tabbar"]').getByRole("link", { name: "Wallet", exact: true });
-            if (frame && new URL(frame.url()).pathname !== "/" && (await back.isVisible().catch(() => false))) await press(back).catch(() => {});
-            check(Date.now() < end, `the wallet did not come up as ${A}: Home says "${(await says()).slice(0, 240)}"`);
-            await p.page.waitForTimeout(300);
-        }
-    };
-    const amountOf = async (row) => Number((await row.locator('[data-testid="token-amount"]').innerText()).replace(/,/g, ""));
-
-    await step(p, `[${ENGINE} ${view}] signed in by the key, ${A} sends 1 from the wallet: a transaction the network took, and the balance is one less`, async () => {
-        // Who it is sent to: whoever invited them (an account the chain has, and not one of the walk's making).
-        const to = new URL(went.find((u) => u.startsWith(`${HOME}/?`) && u.includes("welcome=")) ?? `${HOME}/?welcome=`).searchParams.get("welcome") || process.env.SEND_TO;
-        check(to, "nobody to send to: the arrival did not name who invited, and SEND_TO is not set");
-        await p.page.goto(`${HOME}/@tokens/`);
-        const { frame, row } = await wallet();
-        const before = await amountOf(row);
-        check(Number.isFinite(before) && before >= 1, `the balance reads ${before}: the invitation's gift is not there`);
-        await press(frame.locator('[data-testid="tabbar"]').getByRole("link", { name: "Wallet", exact: true }));
-        await press(frame.locator('main [data-testid="actions"]').getByRole("link", { name: "Send", exact: true }));
-        await frame.fill("#send-to", to);
-        await frame.fill("#send-amount", "1");
-        await frame.fill("#send-memo", `secret key walk ${rand()}`);
-        await press(frame.locator("main").getByRole("button", { name: "Send", exact: true }));
-        await frame.locator("[data-sonner-toast]").filter({ hasText: "Sent" }).first().waitFor({ timeout: T });
-        for (const end = Date.now() + T; ; ) {
-            const now = await amountOf((await wallet()).row).catch(() => NaN);
-            if (now === before - 1) return `to @${to}: ${before} -> ${now}`;
-            check(Date.now() < end, `the wallet said Sent, and the balance is ${now} (it was ${before})`);
-            await p.page.waitForTimeout(400);
-        }
-    });
+    await sendOne("signed in again with the key");
 
     await step(p, `[${ENGINE} ${view}] in the whole walk a passkey was asked for nowhere, by nobody`, async () => {
         none("in the whole walk");
