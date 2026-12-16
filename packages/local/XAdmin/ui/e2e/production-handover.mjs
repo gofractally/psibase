@@ -831,6 +831,14 @@ await step(p, `AS ${PRODUCER}, FROM THE WALLET IN HOME: 5 of the network's token
     return `the pot: ${before} -> ${after} units; pushes answered ${pushes.map((x) => x.status).join(", ")}`;
 });
 
+// ANOTHER WALK THAT GOES ON FROM HERE, in the producer's own browser, signed in to Home as the producer: a script
+// that set `globalThis.walkOnAsProducer` before it loaded this one (packages/user/Config/ui/e2e/install-package.mjs)
+// is called with this walk's tools. Its steps count with this walk's.
+if (typeof globalThis.walkOnAsProducer === "function") {
+    const lib = await import("./lib.mjs");
+    await globalThis.walkOnAsProducer({ p, page, W, one, lib, root, host, PRODUCER, handOff, stuck, shot, passkeys, build, chainDir });
+}
+
 // AFTER_HANDOVER=1: WHAT A PERSON CAN STILL DO FOR SIGN-UP ONCE THE PRODUCER'S ACCOUNT IS THEIRS (the order a person
 // took on a live network: the account first, the gift after). Each step SAYS WHAT IT FOUND; it fails only where
 // something a person is offered does not do what its page says.
