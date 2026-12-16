@@ -59,26 +59,7 @@ namespace psibase
          __builtin_unreachable();
       }
 
-      const ServiceSchema* getSchema(std::span<const PackagedService> packages,
-                                     AccountNumber                    service)
-      {
-         for (const auto& package : packages)
-         {
-            for (const auto& [account, _, info] : package.services)
-            {
-               if (service == account)
-               {
-                  if (info.schema)
-                     return &*info.schema;
-                  else
-                     return nullptr;
-               }
-            }
-         }
-         return nullptr;
-      }
-
-      std::vector<PrettyAction> readPostinstall(PackagedService& package)
+      std::vector<PrettyAction> readPostinstall(const PackagedService& package)
       {
          std::vector<PrettyAction> result;
          if (package.postinstallScript)
@@ -90,11 +71,6 @@ namespace psibase
                abortMessage("script/postinstall.json: " + std::string(status.error().what));
          }
          return result;
-      }
-
-      GetSchemaFn schemasOf(std::span<const PackagedService> packages)
-      {
-         return [packages](AccountNumber service) { return getSchema(packages, service); };
       }
 
       bool hasService(const PackagedService& package, AccountNumber account)
@@ -130,7 +106,7 @@ namespace psibase
             // Every action nested in the arguments of an action of the
             // script names accounts too: the arguments are packed, and the
             // handler reports each action it reads.
-            auto schemas  = schemasOf(packages);
+            auto schemas  = GetSchemaFn{PackageSchemas{packages}};
             auto handlers = action_types(schemas,
                                          [this](AccountNumber sender, AccountNumber service)
                                          {
@@ -363,7 +339,7 @@ namespace psibase
       return {path, guessMimeType(path)};
    }
 
-   void PackagedService::genesis(std::vector<GenesisService>& out)
+   void PackagedService::genesis(std::vector<GenesisService>& out) const
    {
       for (const auto& [account, index, info] : services)
       {
@@ -393,7 +369,7 @@ namespace psibase
       }
       return false;
    }
-   void PackagedService::installCode(std::vector<Action>& actions)
+   void PackagedService::installCode(std::vector<Action>& actions) const
    {
       for (const auto& [account, index, info] : services)
       {
@@ -412,7 +388,7 @@ namespace psibase
          }
       }
    }
-   void PackagedService::setSchema(std::vector<Action>& actions)
+   void PackagedService::setSchema(std::vector<Action>& actions) const
    {
       for (const auto& [account, index, info] : services)
       {
@@ -423,7 +399,7 @@ namespace psibase
          }
       }
    }
-   void PackagedService::storeData(std::vector<Action>& actions)
+   void PackagedService::storeData(std::vector<Action>& actions) const
    {
       for (const auto& [sender, index] : data)
       {
@@ -436,7 +412,7 @@ namespace psibase
    {
       return !site.empty();
    }
-   std::vector<site_files::SitePlan> PackagedService::sitePlans()
+   std::vector<site_files::SitePlan> PackagedService::sitePlans() const
    {
       // In the order of the archive, an account where its first file is
       std::vector<std::pair<AccountNumber, std::vector<std::pair<std::string, std::vector<char>>>>>
@@ -456,12 +432,12 @@ namespace psibase
          result.emplace_back(account, std::move(files));
       return result;
    }
-   void PackagedService::storeSite(std::vector<Action>& actions)
+   void PackagedService::storeSite(std::vector<Action>& actions) const
    {
       for (const auto& plan : sitePlans())
          plan.actions(actions);
    }
-   void PackagedService::regServer(std::vector<Action>& actions)
+   void PackagedService::regServer(std::vector<Action>& actions) const
    {
       for (const auto& [account, index, info] : services)
       {
@@ -476,7 +452,7 @@ namespace psibase
    {
       return meta.accounts;
    }
-   bool PackagedService::needsUI()
+   bool PackagedService::needsUI() const
    {
       for (const auto& action : readPostinstall(*this))
       {
@@ -488,9 +464,12 @@ namespace psibase
       return false;
    }
    void PackagedService::postinstall(std::vector<Action>&             actions,
-                                     std::span<const PackagedService> packages)
+                                     std::span<const PackagedService> packages) const
    {
-      auto schemas  = schemasOf(packages);
+      postinstall(actions, PackageSchemas{packages});
+   }
+   void PackagedService::postinstall(std::vector<Action>& actions, const GetSchemaFn& schemas) const
+   {
       auto handlers = action_types(schemas);
       for (auto&& action : readPostinstall(*this))
       {
@@ -522,7 +501,7 @@ namespace psibase
       return result;
    }
 
-   std::vector<char> PackagedService::manifest()
+   std::vector<char> PackagedService::manifest() const
    {
       // {"services":{<account>:ServiceInfo},"data":[{"account","filename"}],
       //  "files":null | [{"account","filename"}]}
@@ -594,10 +573,28 @@ namespace psibase
       return manifest;
    }
 
-   void PackagedService::commitInstall(std::vector<Action>& actions, AccountNumber sender)
+   void PackagedService::commitInstall(std::vector<Action>& actions, AccountNumber sender) const
    {
       actions.push_back(transactor<Packages>{sender, Packages::service}.postinstall(
           meta, gzip(std::move(manifest()))));
+   }
+
+   const ServiceSchema* PackageSchemas::operator()(AccountNumber service) const
+   {
+      for (const auto& package : packages)
+      {
+         for (const auto& [account, _, info] : package.services)
+         {
+            if (service == account)
+            {
+               if (info.schema)
+                  return &*info.schema;
+               else
+                  return nullptr;
+            }
+         }
+      }
+      return nullptr;
    }
 
    PackageInfo& get(std::vector<PackageInfo>& index, const PackageRef& ref)
