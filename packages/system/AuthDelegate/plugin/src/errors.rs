@@ -5,4 +5,6 @@ plugin_error! {
     NotYetImplemented(msg: &'a str) => "Not yet implemented: {msg}",
     InvalidAccountName => "Invalid account name",
     QueryError(msg: String) => "Graphql query error: {msg}",
+    Unauthorized(msg: &'a str) => "Unauthorized: {msg}",
+    NotThisService => "Not an action of auth-delg",
 }
