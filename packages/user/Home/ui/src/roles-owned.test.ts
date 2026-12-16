@@ -2,7 +2,7 @@
 // Each test names the fault it was written against.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { MAX_SHOWN_BYTES, MORE_WORDS, approvalOf, entered, enteredFrom, keysAfterApproval, mustApprove, relayAnswerAsked, relayOn, relayStart, roleRowLabel, roleRowWords, rowsListed, type Entered, type Relay, type WorkingState } from "./roles-core";
+import { MAX_SHOWN_BYTES, MORE_WORDS, approvalOf, entered, enteredFrom, keysAfterApproval, mustApprove, ranOrWaits, relayAnswerAsked, relayOn, relayStart, roleRowLabel, roleRowWords, rowsListed, type Entered, type Relay, type WorkingState } from "./roles-core";
 import { type Action, connectRoles, connectRolesSend, roles } from "./roles-hooks";
 
 const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
@@ -84,8 +84,13 @@ describe("2. sent or proposed, asked after the send", () => {
         // (Asked of the layer above the one that signed, about the first action IT was handed.)
         expect(heard).toEqual([["shop-2026", "profiles.setProfile"]]);
     });
-    it("a layer that keeps it waiting, in any word but none: “proposed”", async () => {
-        for (const state of ["deciding", "sent", "declined"] as const) expect(await relayAnswerAsked(unwound, says({ "shop-2026": state }).ask)).toBe("proposed");
+    it("each of the hook's four words is read as what it means: ran, waits, or neither", async () => {
+        expect((["none", "sent", "deciding", "declined", undefined] as const).map(ranOrWaits)).toEqual(["ran", "ran", "waits", undefined, undefined]);
+        // (A shared account whose proposal ran at once says `sent`: the app is told "sent".)
+        expect(await relayAnswerAsked(unwound, says({ "shop-2026": "sent" }).ask)).toBe("sent");
+        expect(await relayAnswerAsked(unwound, says({ "shop-2026": "deciding" }).ask)).toBe("proposed");
+        // (`declined` says nothing of this send: by position.)
+        expect(await relayAnswerAsked(unwound, says({ "shop-2026": "declined" }).ask)).toBe("proposed");
     });
     it("every layer above the signer is asked: one that waits under an owned account is still a proposal", async () => {
         const kiosk: Entered = { account: "kiosk-777", name: "kiosk-777", level: "approve", ownedBy: "acme" };
@@ -93,6 +98,9 @@ describe("2. sent or proposed, asked after the send", () => {
         const deep = relayOn(relayOn(relayStart("alice", [acme, kiosk], asked) as Relay, [act("auth-delg", "actAs")]) as Relay, [act("auth-multi", "propose")]) as Relay;
         expect(await relayAnswerAsked(deep, says({ "kiosk-777": "none", acme: "deciding" }).ask)).toBe("proposed");
         expect(await relayAnswerAsked(deep, says({ "kiosk-777": "none", acme: "none" }).ask)).toBe("sent");
+        expect(await relayAnswerAsked(deep, says({ "kiosk-777": "none", acme: "sent" }).ask)).toBe("sent");
+        // (One that waits is a proposal, whatever a layer that could not be asked would have said.)
+        expect(await relayAnswerAsked(deep, says({ acme: "deciding" }).ask)).toBe("proposed");
     });
     it("where it cannot be asked, or the asking fails: by position, as before", async () => {
         expect(await relayAnswerAsked(unwound, says({}).ask)).toBe("proposed");

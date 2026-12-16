@@ -179,16 +179,23 @@ export const relayAnswer = (relay: Relay): "sent" | "proposed" => (relay.at === 
 export type WorkingState = "none" | "deciding" | "sent" | "declined";
 /**
  * WHAT THE APP'S CALL IS ANSWERED, ASKED AFTER THE SEND. A layer above the one that signed may have RUN what it was
- * handed in that same transaction (an owned account: its owner's send is its own) or may keep it waiting (a shared
- * account's proposal). Each such layer's own auth service is asked about the first action it was handed: all say
- * `none`, nothing waits anywhere, and it was "sent"; any other word, "proposed". WHERE ONE COULD NOT BE ASKED
- * (undefined, or the asking failed), the answer is by position, as before (`relayAnswer`).
+ * handed in that same transaction (an owned account: its owner's send is its own; a shared account whose proposal
+ * needed no more approvals) or may keep it waiting (a proposal). Each such layer's own auth service is asked about
+ * the first action it was handed, and its word (the hook's `working-state`) is read as what it means:
+ *   `none`      it keeps nothing of it waiting: it ran there.
+ *   `sent`      it sent it: it ran.
+ *   `deciding`  its approvers are asked: IT WAITS.
+ *   `declined`  it decided not to send an action like this, or let one run out: of THIS send that says neither
+ *               (the service matches by the action, and an earlier one like it may be what it speaks of).
+ * ANY LAYER WAITS: "proposed". Else, where one's word says neither or it COULD NOT BE ASKED (undefined, or the
+ * asking failed): by position, as before (`relayAnswer`). Else every layer ran it: "sent".
  */
+export const ranOrWaits = (state: WorkingState | undefined): "ran" | "waits" | undefined => (state === "none" || state === "sent" ? "ran" : state === "deciding" ? "waits" : undefined);
 export const relayAnswerAsked = async (relay: Relay, workingOn: (account: string, action: Action) => Promise<WorkingState | undefined>): Promise<"sent" | "proposed"> => {
     if (relay.at === 0) return "sent";
-    const states = await Promise.all(relay.order.slice(0, relay.at).map((account, i) => (relay.handed[i]?.[0] ? workingOn(account, relay.handed[i][0]).catch(() => undefined) : Promise.resolve(undefined))));
-    if (states.some((state) => state === undefined)) return relayAnswer(relay);
-    return states.every((state) => state === "none") ? "sent" : "proposed";
+    const said = (await Promise.all(relay.order.slice(0, relay.at).map((account, i) => (relay.handed[i]?.[0] ? workingOn(account, relay.handed[i][0]).catch(() => undefined) : Promise.resolve(undefined))))).map(ranOrWaits);
+    if (said.includes("waits")) return "proposed";
+    return said.includes(undefined) ? relayAnswer(relay) : "sent";
 };
 
 /**
