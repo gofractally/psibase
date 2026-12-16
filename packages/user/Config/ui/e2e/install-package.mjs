@@ -128,22 +128,66 @@ globalThis.walkOnAsProducer = async (given) => {
                     await pause(1500);
                 }
             }
-            // (A QUESTION ANOTHER APP PUTS OVER THE APP'S PAGE on a first use, e.g. Profile's "May @teams show people's
-            // names and pictures?": the app's first screen waits for the answer. Answered as a person who agrees
-            // answers it, with the question's own button; what was asked and pressed is said.)
-            for (const frame of page.frames()) {
-                const yes = frame.locator('[data-testid="approve-yes"]');
-                if (!(await yes.isVisible().catch(() => false))) continue;
-                const label = (await yes.innerText().catch(() => "")).replace(/\s+/g, " ").trim();
-                const asks = (await frame.locator('[data-testid="approve-asks"]').innerText().catch(() => "")).replace(/\s+/g, " ").trim();
-                await yes.click().catch(() => {});
-                did.push(`${new URL(frame.url()).host.split(".")[0]}'s own page, over the app's, asked: "${asks}"; pressed "${label}"`);
-                await pause(1000);
-            }
+            // (A QUESTION ANOTHER APP PUTS OVER THE APP'S PAGE before its first screen is drawn: answered as a person
+            // who agrees answers it, and said. An app that should draw its first screen with nothing asked is held to
+            // that by its own step, from what is said here.)
+            const question = await questionOver();
+            if (question) did.push(await allowed(question));
             if (Date.now() > end) await stuck(`${account} did not come up (${shown ? `${shown.url().slice(0, 100)}: ${await words(shown, 300)}` : "no frame of the dock and not the tab itself"})`, [`went to ${HOME}/@${account}/`, ...did]);
             await pause(300);
         }
         return { shown, docked: shown === frameOf(page, account) };
+    };
+    /** Another app's question, which Home puts over the page shown (its own approve page, with its button to press): whose it is, its words, its frame. None: undefined. */
+    const questionOver = async () => {
+        for (const frame of page.frames()) {
+            const yes = frame.locator('[data-testid="approve-yes"]');
+            if (!(await yes.isVisible().catch(() => false))) continue;
+            const label = (await yes.innerText().catch(() => "")).replace(/\s+/g, " ").trim();
+            if (label === "") continue;
+            const says = (await frame.locator('[data-testid="approve-asks"]').innerText().catch(() => "")).replace(/\s+/g, " ").trim();
+            return { frame, yes, label, says, from: new URL(frame.url()).host.split(".")[0] };
+        }
+        return undefined;
+    };
+    /** The question's own "Allow" pressed until Home takes the question away (it gives the page on top no press for a moment). What was asked and pressed. */
+    const allowed = async (question) => {
+        for (const end = Date.now() + 30000; page.frames().includes(question.frame) && (await question.yes.isVisible().catch(() => false)); await pause(300)) {
+            await question.yes.click({ timeout: 2000 }).catch(() => {});
+            if (Date.now() > end) throw new Error(`the question of ${question.from} ("${question.says}") stayed after "${question.label}" was pressed for 30 s`);
+        }
+        return `${question.from}'s own page, over the app's, asked: "${question.says}"; pressed "${question.label}"`;
+    };
+    /**
+     * TEAMS, ON A FIRST USE (packages/user/Teams/e2e/tonight.mjs holds the same): its first screen is "Create a team"
+     * WITH NOTHING ASKED AND NOTHING OVER IT; the person makes a team, THE TEAM IS DRAWN, and only then does Profile
+     * ask "May @teams show people's names and pictures?", which is allowed with the team still drawn behind it.
+     * (The faults: a first screen that waits behind a question; a team that is not drawn until the person answers.)
+     */
+    const NAMES = "May @teams show people's names and pictures?";
+    const teamsFirstUse = async (teams, did, hold) => {
+        hold(!did.some((d) => d.includes("asked:")), `Teams' first screen came only after a question was answered: ${did.join(", ")}`);
+        const title = (await teams.locator(".card h2").first().innerText({ timeout: 10000 }).catch(() => "")).replace(/\s+/g, " ").trim();
+        hold(title === "Create a team", `Teams' first screen's card is titled "${title}"`);
+        const over = await questionOver();
+        hold(!over, `over Teams' first screen a question is on screen: ${over?.from}: ${over?.says}`);
+        const team = `Walk ${Date.now() % 100000}`;
+        await teams.locator('.card input[name="team"]').fill(team);
+        await teams.locator(".card .primary").click();
+        const others = [];
+        const drawn = async () => (await teams.locator(".side h1").innerText().catch(() => "")).replace(/\s+/g, " ").trim() === team;
+        for (const end = Date.now() + 120000; !(await drawn()); await pause(300)) {
+            // (Another app's question on the way, e.g. Files' room for Teams, is allowed; Profile's is LEFT UNANSWERED.)
+            const question = await questionOver();
+            if (question && question.from !== "profiles") others.push(await allowed(question));
+            if (Date.now() > end) return void hold(false, `the team "${team}" was not drawn in 120 s with Profile's question unanswered: Teams shows "${await words(teams, 200)}"${question ? `; on screen: ${question.from}: ${question.says}` : ""}`);
+        }
+        let question;
+        for (const end = Date.now() + 30000; (question = await questionOver())?.from !== "profiles" && Date.now() < end; ) await pause(300);
+        hold(question?.from === "profiles" && question.says === NAMES, `after the team was drawn, Profile's question about names: ${question ? `${question.from}: "${question.says}"` : "none in 30 s"}`);
+        hold(await drawn(), `with the question up, Teams shows "${await words(teams, 120)}"`);
+        if (question) did.push(`made the team "${team}", which was drawn${others.length ? ` (${others.join(", ")})` : ""}; then ${await allowed(question)}`);
+        hold(await drawn(), `after the answer, Teams shows "${await words(teams, 120)}"`);
     };
     /** Config, at one of its pages; `asked` gets what it took to get there, and where Config is shown when that changes. */
     let where = "";
@@ -281,6 +325,7 @@ globalThis.walkOnAsProducer = async (given) => {
             const did = [];
             const { shown: frame, docked: inDock } = await arrive(app.account, async (it) => (await words(it, 200)).length > 20, did).catch((e) => (faults.push(e.message.slice(0, 400)), {}));
             const docked = frame ? await words(frame, 200) : "";
+            if (frame && app.account === "teams" && carried) await teamsFirstUse(frame, did, hold).catch((e) => faults.push(`Teams' first use: ${e.message.slice(0, 300)}`));
             found.docked = inDock === true;
             const fetched = async (target) => (frame ? frame.evaluate(async (t) => { const r = await fetch(t, { credentials: "include" }); return { status: r.status, text: (await r.text()).slice(0, 4000), length: Number(r.headers.get("content-length") ?? 0) }; }, target).catch((e) => ({ status: 0, text: String(e.message) })) : { status: 0, text: "the dock has no frame of the app" });
             const asks = app.asks === undefined ? "/graphql" : app.asks;

@@ -229,10 +229,6 @@ if (handOff.walk.failed.length || !handOff.signup.open) {
 process.argv[2] = String(handOff.network.httpsPort);
 process.env.PSIBASE_HOST = handOff.network.host;
 process.env.PSIBASE_CA = path.dirname(handOff.network.caCert);
-// (WALK_BROWSER=webkit is part 1's: THE OPERATOR's browser, already open, is WebKit with a software passkey. Home's
-// walk library has since learned the same name for ITS browser, the visitor's here, whose `person` needs
-// Chromium's virtual passkey device: the visitor stays in Chromium, as it was before the library read the name.)
-if (process.env.WALK_BROWSER === "webkit") process.env.WALK_BROWSER = "webkit-operator-only";
 const { person, step, check, frameOf, root, HOME, T, shots, done } = await import("./lib.mjs");
 
 const PRODUCER = handOff.chain.producer;
@@ -246,7 +242,7 @@ W.page.on("framenavigated", (f) => p.navigations.push({ top: f === W.page.mainFr
 W.page.on("console", (m) => p.log.push(`[console.${m.type()}] ${m.text().slice(0, 400)}`));
 W.page.on("response", (r) => r.status() >= 400 && p.log.push(`[http ${r.status()}] ${r.request().method()} ${r.url().slice(0, 160)}`));
 const { page } = p;
-const v = await person();
+const v = await person(undefined, { engine: "chromium" });
 const shot = (name, of = page) => of.screenshot({ path: `${shots}/${name}.png`, fullPage: true }).catch(() => {});
 const hostOf = (of = page) => new URL(of.url()).host;
 const seen = (selector, of = page) => of.locator(selector).first().isVisible().catch(() => false);
@@ -939,7 +935,7 @@ if (process.env.AFTER_HANDOVER === "1") {
     });
 
     await step(p, "(c) A NEW PERSON SIGNS UP (the development sign-in stands for a provider) and their wallet shows the gift: 10,000", async () => {
-        const n = await person();
+        const n = await person(undefined, { engine: "chromium" });
         const name = `n${rand()}pw`;
         const made = found.afterFund.inviter.made_total;
         await signUpAtWww(n, name);
