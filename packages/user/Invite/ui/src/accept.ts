@@ -28,7 +28,7 @@
 // of the record: every word of it is set as text.
 // (This one module of the shared library, from its source: it imports nothing.)
 import { fetchHead } from "../../../CommonApi/common/packages/common-lib/src/tapos";
-import { arrivalPath, askNext } from "./arrival";
+import { arrivalPath, askNext, vaultWindow } from "./arrival";
 import { drawFailure } from "./failure";
 import { type Node, OUT_OF_FUEL, type Sent, failedReply, pushAnswer, refusalOf, sendFresh } from "./create";
 import { identiconElement } from "./identicon";
@@ -220,7 +220,12 @@ const start = async () => {
     alert.hidden = true;
     // WHAT IS SAID IS ABOVE THE FIELD (the rule, what is wrong, what failed): a list a browser draws under a field
     // covers the button for a moment, never words the person has to read.
-    form.append(label, says, alert, field, go, note);
+    // ANOTHER WAY THAN A PASSKEY: the account's secret key, typed on the vault's page (never here). Small text under
+    // the button, pressed for the same name the button is.
+    const other = el("button", "Other options", "other");
+    other.type = "button";
+    other.disabled = true;
+    form.append(label, says, alert, field, go, other, note);
     main.append(form);
 
     if (!window.PublicKeyCredential || !navigator.credentials) {
@@ -235,7 +240,7 @@ const start = async () => {
     let free = false;
     let turn = 0;
     let busy = false;
-    const draw = () => (go.disabled = busy || !free || checked !== input.value);
+    const draw = () => (other.disabled = go.disabled = busy || !free || checked !== input.value);
     const check = async () => {
         const name = input.value;
         const mine = ++turn;
@@ -278,19 +283,13 @@ const start = async () => {
         draw();
     };
 
-    form.addEventListener("submit", (event) => {
-        event.preventDefault();
+    /** `otherWay`: the press was of "Other options" (arrival.ts `vaultWindow`). */
+    const begin = (otherWay: boolean) => {
         if (go.disabled) return;
         const name = input.value;
         // THE VAULT'S WINDOW, opened in this press (a browser opens none later). It learns the name and where
         // the account goes afterwards: Home, with the welcome its inviter's invite starts.
-        const vault = `${hostOf("vault")}/passkey.html?${new URLSearchParams({
-            do: "invite",
-            account: name,
-            app: "home",
-            path: arrivalPath(record.inviter, record.id, next),
-            return: `${location.origin}${location.pathname}`,
-        })}`;
+        const vault = vaultWindow(hostOf("vault"), name, arrivalPath(record.inviter, record.id, next), `${location.origin}${location.pathname}`, otherWay);
         const opened = window.open(vault, "_blank");
         if (!opened) return fail("Your browser did not open the window where the passkey is made. Allow pop-ups for this page and press again.");
         busy = true;
@@ -301,7 +300,12 @@ const start = async () => {
         go.textContent = "Continue in the other window…";
         draw();
         void withVault(opened, name, key, fail);
+    };
+    form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        begin(false);
     });
+    other.addEventListener("click", () => begin(true));
     input.focus();
 };
 

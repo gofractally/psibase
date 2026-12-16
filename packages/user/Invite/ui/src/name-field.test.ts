@@ -55,7 +55,11 @@ describe("the page the field is on (accept.ts, read as it is written)", () => {
     const style = readFileSync(new URL("../public/accept.css", import.meta.url), "utf8");
 
     it("puts the rule and what went wrong ABOVE the field, and the button under it", () => {
-        expect(source).toMatch(/form\.append\(label, says, alert, field, go, note\);/);
+        // (Under the button, small: "Other options", which is no second button and no field. accept.css `.other`.)
+        expect(source).toMatch(/form\.append\(label, says, alert, field, go, other, note\);/);
+        expect(source).toMatch(/const other = el\("button", "Other options", "other"\);/);
+        expect(source.match(/el\("input"\)/g)).toHaveLength(1);
+        expect(style).toMatch(/\.other \{[^}]*min-height: 44px/);
         expect(source.match(/form\.append\(/g)).toHaveLength(1);
     });
 
