@@ -373,12 +373,33 @@ describe("a link", () => {
         expect(plugin.acts()).toHaveLength(1);
         expect(all("waiting-row")).toHaveLength(0);
     });
-    it("that opens the page, signed in, is kept, and the address is the page's own again", async () => {
+    // THE FAULT: a link that opened the page, signed in, was kept (`add_link`) on load, with no press.
+    it("that opens the page, signed in, is SHOWN and not kept: nothing is kept until “Keep this transfer” is pressed, and then the address is the page's own again", async () => {
         const plugin = new FakePlugin("bob");
         await show(plugin, `/receive?from=${THERE}&n=9&body=${SAID}`);
-        expect(plugin.acts()).toEqual([{ method: "add_link", args: { from_chain: THERE, seq: 9, body: SAID } }]);
+        expect(plugin.made("add_link")).toEqual([]);
+        expect(plugin.acts()).toEqual([{ method: "transfer", args: { from_chain: THERE, seq: 9, body: SAID } }]);
         expect(all("waiting-row").map((row) => row.dataset.seq)).toEqual(["9"]);
+        expect(words(all("waiting-row")[0])).toContain("10.00 CFE for bob");
+        expect(notes(section("waiting"))).toEqual([["A link brought you this transfer. It is not in your list yet.", false]]);
+        // Shown, not kept: it cannot be received yet, and the address is still the link's.
+        expect(one("receive", all("waiting-row")[0])).toBeNull();
+        expect(window.location.pathname).toBe("/receive");
+        expect(words(one("keep-link"))).toBe("Keep this transfer");
+        await press(one("keep-link"));
+        expect(plugin.made("add_link")).toEqual([{ from_chain: THERE, seq: 9, body: SAID }]);
+        expect(one("keep-link")).toBeNull();
+        expect(all("waiting-row").map((row) => row.dataset.seq)).toEqual(["9"]);
+        expect(notes(section("waiting"))).toEqual([]);
         expect(window.location.pathname + window.location.search).toBe("/send");
+    });
+    it("that opens the page, signed in, and is forgotten instead: nothing was ever kept", async () => {
+        const plugin = new FakePlugin("bob");
+        await show(plugin, `/receive?from=${THERE}&n=9&body=${SAID}`);
+        await press(one("forget", all("waiting-row")[0]));
+        expect(plugin.acts().map((call) => call.method)).toEqual(["transfer"]);
+        expect(all("waiting-row")).toHaveLength(0);
+        expect(one("keep-link")).toBeNull();
     });
     it("that opens the page, signed out, is shown and not kept", async () => {
         const plugin = new FakePlugin("");
@@ -741,6 +762,14 @@ describe("a link from another app", () => {
         expect(plugin.acts()).toEqual([]);
         expect(notes(section("send"))).toEqual([]);
         expect(one("where")).toBeNull();
+        // THE FAULT: a form filled by an address looked like one the person had typed.
+        expect(words(one("filled-by-link", section("send")))).toBe("The link you opened filled in this form. Check who receives it and how much before you send.");
+    });
+    it("a form the person filled themselves says nothing of a link", async () => {
+        const plugin = new FakePlugin("alice");
+        await show(plugin);
+        await type(one("send-to"), `bob@${PROVIDER}`);
+        expect(one("filled-by-link")).toBeNull();
     });
     it("is not read where the wallet returned the person, and fills nothing where it carries nothing", async () => {
         const plugin = new FakePlugin("alice");
@@ -1668,7 +1697,8 @@ describe("a send the wallet has to ask the person about", () => {
         // Nothing left by itself, the form is as typed, and it is kept for this account.
         expect(left).toEqual([]);
         expect(form()).toEqual(["cfe", "10", `bob@${PROVIDER}`, "3"]);
-        expect(JSON.parse(window.sessionStorage.getItem(DRAFT)!)).toEqual({ token: "cfe", amount: "10", chain: THERE, provider: PROVIDER, receiver: "bob", days: "3", from: OWN, label: "CFE", again: false });
+        // (With when it was kept: one kept long ago is not sent by itself.)
+        expect(JSON.parse(window.sessionStorage.getItem(DRAFT)!)).toEqual({ token: "cfe", amount: "10", chain: THERE, provider: PROVIDER, receiver: "bob", days: "3", from: OWN, label: "CFE", again: false, at: expect.any(Number) });
         expect(one("send-receipt")).toBeNull();
     });
 
@@ -1754,6 +1784,24 @@ describe("a send the wallet has to ask the person about", () => {
         expect(form()).toEqual(["cfe", "10", `bob@${PROVIDER}`, "3"]);
     });
 
+    // THE FAULT: a send kept long ago was sent by itself whenever the return address was opened.
+    it("back MORE THAN TEN MINUTES after the press: the form is filled as it was left, nothing is sent, and the person is told to press Send", async () => {
+        await asked();
+        await again();
+        const now = Date.now();
+        const later = vi.spyOn(Date, "now").mockReturnValue(now + 10 * 60 * 1000 + 5000);
+        try {
+            const plugin = new FakePlugin("alice");
+            await show(plugin, "/?back=send");
+            expect(plugin.acts()).toEqual([]);
+            expect(form()).toEqual(["cfe", "10", `bob@${PROVIDER}`, "3"]);
+            expect(notes(section("send"))).toEqual([["That was more than ten minutes ago. Check the form and press Send.", false]]);
+            expect(window.sessionStorage.getItem(DRAFT)).toBeNull();
+        } finally {
+            later.mockRestore();
+        }
+    });
+
     it("the return address with nothing kept (another tab, another account) sends nothing", async () => {
         window.sessionStorage.setItem("bridge:send-draft:bob", JSON.stringify({ token: "cfe", amount: "10", chain: THERE, receiver: "carol", days: "3" }));
         const plugin = new FakePlugin("alice");
@@ -1807,29 +1855,82 @@ describe("out of what the bridge holds into the balance: the wallet is asked", (
         // What is held stays listed.
         expect(words(one("deposit"))).toBe("2.00 CFE Take into balance");
     });
-    it("BACK FROM THE WALLET the take is asked again ONCE by itself, the address is the page's own, and a reload takes nothing", async () => {
+    const TAKE = "bridge:take:alice";
+    /** The person pressed Take and the wallet asks: what the page then keeps. */
+    const pressedTake = async () => {
+        const first = full("alice");
+        first.refuse.take = NEEDS;
+        await show(first);
+        await press(one("take"));
+        expect(first.made("take")).toEqual([{ token: 12 }]);
+        await again();
+    };
+    // THE FAULT: `/?back=take-<token>` called the plugin's `take` for the token the ADDRESS named, on load, with no press.
+    it("THE RETURN ADDRESS WITH NOTHING KEPT takes nothing: no take was pressed here, and the address is only cleaned", async () => {
         const plugin = full("alice");
         await show(plugin, "/?back=take-12&status=approved");
+        expect(plugin.made("take")).toEqual([]);
+        expect(plugin.acts()).toEqual([]);
+        expect(`${window.location.pathname}${window.location.search}`).toBe("/send");
+        expect(notes(section("received"))).toEqual([]);
+        expect(words(one("deposit"))).toBe("2.00 CFE Take into balance");
+    });
+    it("BACK FROM THE WALLET after the person's own press: the take THEY pressed is asked again ONCE by itself, whatever token the address names; the address is the page's own, and a second return takes nothing", async () => {
+        await pressedTake();
+        expect(window.sessionStorage.getItem(TAKE)).toBeTruthy();
+        const plugin = full("alice");
+        // (The address names another token: it is not read.)
+        await show(plugin, "/?back=take-999&status=approved");
         expect(`${window.location.pathname}${window.location.search}`).toBe("/send");
         expect(plugin.acts()).toEqual([{ method: "take", args: { token: 12 } }]);
         expect(notes(section("received"))).toEqual([["2.00 CFE is in your balance.", false]]);
+        expect(window.sessionStorage.getItem(TAKE)).toBeNull();
+        await again();
+        const second = full("alice");
+        await show(second, "/?back=take-12");
+        expect(second.acts()).toEqual([]);
         await again();
         const reloaded = full("alice");
         await show(reloaded, "/");
         expect(reloaded.acts()).toEqual([]);
-        // What is no such address takes nothing.
-        await again();
-        const other = full("alice");
-        await show(other, "/?back=take-x");
-        expect(other.acts()).toEqual([]);
     });
-    it("back, and the wallet asks the second thing (to bring it home, after holding it): its sentence and the button again", async () => {
+    it("a take kept for ANOTHER account is not started, and not removed", async () => {
+        await pressedTake();
+        const plugin = full("bob");
+        await show(plugin, "/?back=take-12");
+        expect(plugin.acts()).toEqual([]);
+        expect(window.sessionStorage.getItem(TAKE)).toBeTruthy();
+    });
+    it("back MORE THAN TEN MINUTES after the press: nothing is taken, the address is cleaned, and what is kept is gone", async () => {
+        await pressedTake();
+        const now = Date.now();
+        const later = vi.spyOn(Date, "now").mockReturnValue(now + 10 * 60 * 1000 + 5000);
+        try {
+            const plugin = full("alice");
+            await show(plugin, "/?back=take-12");
+            expect(plugin.acts()).toEqual([]);
+            expect(`${window.location.pathname}${window.location.search}`).toBe("/send");
+            expect(window.sessionStorage.getItem(TAKE)).toBeNull();
+            expect(words(one("deposit"))).toBe("2.00 CFE Take into balance");
+        } finally {
+            later.mockRestore();
+        }
+    });
+    it("back, and the wallet asks the second thing (to bring it home, after holding it): its sentence and the button again, and the take is kept again for that return", async () => {
+        await pressedTake();
         const plugin = full("alice");
         plugin.refuse.take = "needs-user: tokens H0me_0123456789ab: bridge asks to move 2.00 #12: that is yours to decide, in tokens";
         await show(plugin, "/?back=take-12");
         expect(plugin.made("take")).toHaveLength(1);
         expect(notes(section("received"))).toEqual([["bridge asks to move 2.00 #12: that is yours to decide, in tokens", false]]);
         expect(one("needs-you", section("received"))!.dataset).toMatchObject({ app: "tokens" });
+        expect(window.sessionStorage.getItem(TAKE)).toBeTruthy();
+    });
+    it("a take that went through, or was refused, keeps nothing", async () => {
+        const plugin = full("alice");
+        await show(plugin);
+        await press(one("take"));
+        expect(window.sessionStorage.getItem(TAKE)).toBeNull();
     });
     it("declined in the wallet, or refused: red, in its own words, and it stays listed", async () => {
         const plugin = full("alice");

@@ -1,0 +1,78 @@
+// What the page keeps across a visit to the wallet, and what an address may start: nothing.
+import { describe, expect, it } from "vitest";
+
+import { type Draft, KEPT_FOR_MS, backToTake, keepDraft, keepTake, linkDoes, takeDraft, takeKeptTake } from "./ask";
+
+const store = () => {
+    const held = new Map<string, string>();
+    return { held, getItem: (key: string) => held.get(key) ?? null, setItem: (key: string, value: string) => void held.set(key, value), removeItem: (key: string) => void held.delete(key) };
+};
+const T0 = 1_800_000_000_000;
+const DRAFT: Draft = { token: "cfe", amount: "10", chain: "bb", provider: "chain-b.example", receiver: "bob", days: "3", from: { trustee: "", kind: 0, tag: "" }, label: "CFE" };
+
+describe("a take the wallet asked about", () => {
+    // THE FAULT: the token of a take was read from the address (`/?back=take-<token>`), so an address alone named a take.
+    it("the return address says only that it is one: it names no token", () => {
+        expect(backToTake({ pathname: "/", search: "?back=take-7" })).toBe(true);
+        expect(backToTake({ pathname: "/send", search: "?back=take-7&status=approved" })).toBe(true);
+        expect(backToTake({ pathname: "/", search: "?back=send" })).toBe(false);
+        expect(backToTake({ pathname: "/", search: "?back=take-x" })).toBe(false);
+        expect(backToTake({ pathname: "/receive", search: "?back=take-7" })).toBe(false);
+    });
+    it("is kept for the account when the person pressed, and read ONCE", () => {
+        const kept = store();
+        keepTake("alice", 12, T0, kept);
+        expect(takeKeptTake("bob", T0 + 1000, kept)).toBeNull();
+        expect(takeKeptTake("alice", T0 + 1000, kept)).toBe(12);
+        // THE FAULT: a kept take that could be started a second time (a second visit of the return address).
+        expect(takeKeptTake("alice", T0 + 2000, kept)).toBeNull();
+        expect(kept.held.size).toBe(0);
+    });
+    it("is refused, and removed, when it is older than ten minutes", () => {
+        const kept = store();
+        keepTake("alice", 12, T0, kept);
+        // THE FAULT: a take kept long ago started by an address opened much later.
+        expect(takeKeptTake("alice", T0 + KEPT_FOR_MS + 1, kept)).toBeNull();
+        expect(kept.held.size).toBe(0);
+        keepTake("alice", 12, T0, kept);
+        expect(takeKeptTake("alice", T0 + KEPT_FOR_MS, kept)).toBe(12);
+    });
+    it("is nothing where what is kept is not a take's record", () => {
+        const kept = store();
+        for (const text of ["12", "{}", '{"token":"12","at":1}', `{"token":-1,"at":${T0}}`, `{"token":1.5,"at":${T0}}`, "not json"]) {
+            kept.setItem("bridge:take:alice", text);
+            expect(takeKeptTake("alice", T0, kept), text).toBeNull();
+        }
+    });
+});
+
+describe("the send's draft", () => {
+    it("is read once, and says it is fresh within ten minutes", () => {
+        const kept = store();
+        keepDraft("alice", DRAFT, T0, kept);
+        expect(takeDraft("alice", T0 + KEPT_FOR_MS, kept)).toEqual({ draft: { ...DRAFT, again: false }, fresh: true });
+        expect(takeDraft("alice", T0 + KEPT_FOR_MS, kept)).toBeNull();
+    });
+    // THE FAULT: a draft kept long ago sent by itself when the return address is opened much later.
+    it("older than ten minutes it is still given (the form is filled), and is NOT fresh", () => {
+        const kept = store();
+        keepDraft("alice", DRAFT, T0, kept);
+        expect(takeDraft("alice", T0 + KEPT_FOR_MS + 1, kept)).toEqual({ draft: { ...DRAFT, again: false }, fresh: false });
+        expect(kept.held.size).toBe(0);
+    });
+    it("one that does not say when it was kept is not fresh", () => {
+        const kept = store();
+        kept.setItem("bridge:send-draft:alice", JSON.stringify(DRAFT));
+        expect(takeDraft("alice", T0, kept)?.fresh).toBe(false);
+    });
+});
+
+describe("a transfer's link", () => {
+    // THE FAULT: a link that opened the page was kept in the person's list with no press.
+    it("that opened the page is only shown, signed in or not; one the person pasted and opened is kept for whoever is signed in", () => {
+        expect(linkDoes(true, "address")).toBe("show");
+        expect(linkDoes(false, "address")).toBe("show");
+        expect(linkDoes(true, "press")).toBe("keep");
+        expect(linkDoes(false, "press")).toBe("show");
+    });
+});

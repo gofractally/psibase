@@ -257,6 +257,17 @@ export type CustodyRequest = {
     refusedReturn?: string;
 };
 
+/** What the wallet's own press (a row's Deposit or Withdraw in its lists) puts in the router's state on its way to these pages. */
+export const FROM_WALLET = { fromWallet: true } as const;
+/**
+ * Whether a deposit's or a withdrawal's page was opened by its address (a
+ * custodian's link, a page another app opened, a typed address) and not by
+ * the wallet's own press. Asked of the ROUTER'S STATE, which only the
+ * wallet's own navigation sets: an address says nothing here.
+ */
+export const openedByLink = (state: unknown): boolean =>
+    !(typeof state === "object" && state !== null && !Array.isArray(state) && (state as { fromWallet?: unknown }).fromWallet === true);
+
 /** From here up a custodian gives the types of its holdings their meaning. */
 export const FIRST_CUSTODIAN_KIND = 16;
 

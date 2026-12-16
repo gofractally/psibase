@@ -42,6 +42,19 @@ export function failureText(error) {
 }
 /** The path the wallet brings the person back to (the plugin's `BACK`), and whether the address is it. */
 export const cameBackFromWallet = search => new URLSearchParams(search).get('funds') === 'back';
+/** How long what was kept for a visit to the wallet may be asked again by itself on the return. */
+export const KEPT_FOR_MS = 10 * 60 * 1000;
+/**
+ * BACK FROM THE WALLET (`back`: the address was the return path): what is done with the draft the page kept when the
+ * person pressed (`kept`, already taken out of the store: it is read once). `{ resume }`: asked again by itself, the
+ * same, for the account it was kept for and within `KEPT_FOR_MS` of the press. `{ stale: true }`: kept longer ago
+ * than that (or with no time): the form is as it was left and the person presses again. `null`: nothing to ask again.
+ */
+export function resumeAfterWallet({ back, kept, user, now }) {
+  if (!back || !kept || !kept.resume || kept.account !== user) return null;
+  const fresh = typeof kept.at === 'number' && kept.at <= now && now - kept.at <= KEPT_FOR_MS;
+  return fresh ? { resume: kept.resume } : { stale: true };
+}
 
 // ---- "your account at this app": the route every trustee app answers
 //   https://<trustee>.<root>/account[?token=<id>]

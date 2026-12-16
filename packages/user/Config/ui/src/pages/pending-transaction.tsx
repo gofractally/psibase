@@ -1,5 +1,5 @@
 import { Ban, Check, Trash } from "lucide-react";
-import { useParams } from "react-router-dom";
+import { useLocation, useParams } from "react-router-dom";
 
 import { LoadingBlock } from "@/components/loading-block";
 
@@ -9,6 +9,12 @@ import { useRejectStaged } from "@/hooks/use-reject-staged";
 import { useRemoveStaged } from "@/hooks/use-remove-staged";
 import { useStagedTransaction } from "@/hooks/use-staged-transaction";
 import { useTxHistory } from "@/hooks/use-tx-history";
+
+import {
+    ARRIVED_BY_LINK,
+    argumentsWords,
+    broughtByLink,
+} from "@/lib/staged-arguments";
 
 import { ErrorCard } from "@shared/components/error-card";
 import { PageContainer } from "@shared/components/page-container";
@@ -42,6 +48,8 @@ const MiniCard = ({ title, amount }: { title: string; amount: string }) => {
 export const PendingTransaction = () => {
     const { id } = useParams();
     const stagedId = Number(id);
+    // (By the list's own press, or by the address: the router's state says, never the address.)
+    const byLink = broughtByLink(useLocation().state);
     const { data: currentUser } = useCurrentUser();
 
     const { data, error, isLoading, isError } = useStagedTransaction(stagedId);
@@ -95,6 +103,16 @@ export const PendingTransaction = () => {
                             </div>
                         </div>
                     </div>
+
+                    {byLink && (
+                        <p
+                            role="status"
+                            className="bg-muted/50 mt-4 rounded-sm border p-3 text-sm"
+                            data-testid="arrived-by-link"
+                        >
+                            {ARRIVED_BY_LINK}
+                        </p>
+                    )}
 
                     <div className="flex justify-between pt-5">
                         <div>
@@ -254,6 +272,7 @@ export const PendingTransaction = () => {
                                     <TableHead>Sender</TableHead>
                                     <TableHead>Service</TableHead>
                                     <TableHead>Method</TableHead>
+                                    <TableHead>Arguments</TableHead>
                                 </TableRow>
                             </TableHeader>
                             <TableBody>
@@ -268,6 +287,9 @@ export const PendingTransaction = () => {
                                             </TableCell>
                                             <TableCell>
                                                 {action.method}
+                                            </TableCell>
+                                            <TableCell data-testid="action-arguments">
+                                                {argumentsWords(action.rawData)}
                                             </TableCell>
                                         </TableRow>
                                     ),

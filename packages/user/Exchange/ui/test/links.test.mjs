@@ -154,3 +154,28 @@ test('nothing repeats and nothing is read while the page is not shown: the dock 
   for (const [, name, body] of handlers) assert.match(body, /whenShown\(read\w+\)/, name);
   assert.match(app, /lib\.dock\.onVisibility\(visible => \{ if \(visible\) readMissed\(\); \}\)/);
 });
+// THE FAULT: what was kept for a visit to the wallet (a deposit, a withdrawal, the grant) was asked again by itself
+// whenever `?funds=back` was opened, however long ago it was kept.
+test('back from the wallet, what was kept is asked again by itself only for its account and within ten minutes; older, it only fills the form',async()=>{
+  const {resumeAfterWallet,KEPT_FOR_MS}=await import('../src/links.js');
+  assert.equal(KEPT_FOR_MS,10*60*1000);
+  const T0=1_800_000_000_000,funds={kind:'deposit',token:'1',amount:'5'};
+  const kept={account:'alice',resume:{funds},at:T0};
+  assert.deepEqual(resumeAfterWallet({back:true,kept,user:'alice',now:T0+KEPT_FOR_MS}),{resume:{funds}});
+  assert.deepEqual(resumeAfterWallet({back:true,kept,user:'alice',now:T0+KEPT_FOR_MS+1}),{stale:true});
+  // (Kept with no time, or one that is not a number or is ahead of the clock: not started.)
+  for(const at of [undefined,'1',null,T0+5000])assert.deepEqual(resumeAfterWallet({back:true,kept:{...kept,at},user:'alice',now:T0+1000}),{stale:true},String(at));
+  // Not at the return address; nothing kept; nothing to ask again; another account's.
+  assert.equal(resumeAfterWallet({back:false,kept,user:'alice',now:T0}),null);
+  assert.equal(resumeAfterWallet({back:true,kept:null,user:'alice',now:T0}),null);
+  assert.equal(resumeAfterWallet({back:true,kept:{account:'alice',resume:null,at:T0},user:'alice',now:T0}),null);
+  assert.equal(resumeAfterWallet({back:true,kept,user:'bob',now:T0}),null);
+  const {readFile}=await import('node:fs/promises');
+  const app=await readFile(new URL('../src/app.js',import.meta.url),'utf8');
+  // The page keeps the time with the draft, decides by that function, and has no other way to the two calls from a return.
+  assert.ok(app.includes("JSON.stringify({ ...viewDraft(), resume, at: Date.now() })"));
+  assert.ok(app.includes('resumeAfterWallet({ back: backFromWallet, kept, user: state.user, now: Date.now() })'));
+  assert.equal(app.match(/kept\??\.resume\??\.(funds|grant)/g),null);
+  // SINGLE USE: what is kept is removed as it is read, before anything is asked.
+  assert.ok(app.includes("const kept = storedDraft(); sessionStorage.removeItem('relay-draft');"));
+});

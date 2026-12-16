@@ -41,7 +41,7 @@ export const useBridge = (plugin: BridgePlugin) => {
      */
     const [tokens, setTokens] = useState<Sendable[] | null>(null);
     const [tokensNotGranted, setTokensNotGranted] = useState(false);
-    /** A transfer opened by its link with nobody signed in: shown, not kept. */
+    /** A transfer whose link opened the page, or that somebody not signed in opened: shown, not kept. (The page takes it away when it is kept or forgotten.) */
     const [shown, setShown] = useState<Waiting | null>(null);
     /** Chains the person named on this page (a provider entered for one not yet listed). */
     const [named, setNamed] = useState<string[]>([]);
@@ -94,7 +94,6 @@ export const useBridge = (plugin: BridgePlugin) => {
                     setSent(nodesOf(mine));
                     setWaiting(nodesOf(given));
                     setDeposits(held);
-                    setShown(null);
                     // The person's tokens, where the wallet lets the bridge see them.
                     try {
                         setTokens(await plugin.call("sendable", {}));

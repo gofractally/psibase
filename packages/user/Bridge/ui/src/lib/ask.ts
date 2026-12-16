@@ -18,14 +18,21 @@ export const backToSend = (where: { pathname: string; search: string }): boolean
     where.pathname === "/" && new URLSearchParams(where.search).get("back") === "send";
 
 /**
- * The token of a take the wallet returned the person from: the path the
- * bridge's plugin gave it (`back_to_take`: `/?back=take-<token>`). Null:
- * the page was not opened at such an address.
+ * Whether the page was opened where the wallet returns the person after a
+ * take's question (the path the bridge's plugin gave it: `/?back=take-…`).
+ * THE ADDRESS NAMES NOTHING: what it says after `take-` is not read. Which
+ * take is finished is what the page kept when the person pressed
+ * (`keepTake`), or nothing is.
  */
-export const backToTake = (where: { pathname: string; search: string }): number | null => {
-    const found = /^take-([0-9]{1,10})$/.exec(new URLSearchParams(where.search).get("back") ?? "");
-    return ownPath(where.pathname) && found ? Number(found[1]) : null;
-};
+export const backToTake = (where: { pathname: string; search: string }): boolean =>
+    ownPath(where.pathname) && /^take-[0-9]{1,10}$/.test(new URLSearchParams(where.search).get("back") ?? "");
+
+/**
+ * HOW LONG WHAT WAS KEPT FOR A VISIT TO THE WALLET MAY BE FINISHED BY
+ * ITSELF on the return. Older than this, a kept take is dropped, and a
+ * kept send only fills the form: the person presses again.
+ */
+export const KEPT_FOR_MS = 10 * 60 * 1000;
 
 /**
  * WHAT ANOTHER APP'S LINK HANDS THE FORM (the wallet's "send it with the
@@ -47,19 +54,26 @@ export const handedOver = (where: { pathname: string; search: string }): { to: s
 export type Draft = { token: string; amount: string; chain: string; provider: string; receiver: string; days: string; from: { trustee: string; kind: number; tag: string }; /** The token as it was shown ("PSI"), for what is said after the send. */ label: string; again?: boolean };
 
 const draftKey = (user: string) => `bridge:send-draft:${user}`;
+const takeKey = (user: string) => `bridge:take:${user}`;
 type Kept = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+/** Kept at `at`, read at `now`: not from the future, and not older than `KEPT_FOR_MS`. */
+const freshAt = (at: unknown, now: number): boolean => typeof at === "number" && at <= now && now - at <= KEPT_FOR_MS;
 
-/** Keeps the form for this account, in this tab. */
-export const keepDraft = (user: string, draft: Draft, kept: Kept = window.sessionStorage): void => {
+/** Keeps the form for this account, in this tab, with when. */
+export const keepDraft = (user: string, draft: Draft, now: number = Date.now(), kept: Kept = window.sessionStorage): void => {
     try {
-        kept.setItem(draftKey(user), JSON.stringify(draft));
+        kept.setItem(draftKey(user), JSON.stringify({ ...draft, at: now }));
     } catch {
         // (No storage: the person types it again.)
     }
 };
 
-/** The form kept for this account, once: it is removed as it is read. */
-export const takeDraft = (user: string, kept: Kept = window.sessionStorage): Draft | null => {
+/**
+ * The form kept for this account, ONCE: it is removed as it is read, before
+ * anything is done with it. `fresh`: it was kept within `KEPT_FOR_MS`, so
+ * the send may be asked again by itself; otherwise it only fills the form.
+ */
+export const takeDraft = (user: string, now: number = Date.now(), kept: Kept = window.sessionStorage): { draft: Draft; fresh: boolean } | null => {
     try {
         const text = kept.getItem(draftKey(user));
         kept.removeItem(draftKey(user));
@@ -69,8 +83,48 @@ export const takeDraft = (user: string, kept: Kept = window.sessionStorage): Dra
         // (Where it is paid from: what is not such a place is the person's own balance.)
         const place = (typeof read.from === "object" && read.from !== null ? read.from : {}) as Record<string, unknown>;
         const from = { trustee: typeof place.trustee === "string" ? place.trustee : "", kind: typeof place.kind === "number" ? place.kind : 0, tag: typeof place.tag === "string" ? place.tag : "" };
-        return { token: of("token"), amount: of("amount"), chain: of("chain"), provider: of("provider"), receiver: of("receiver"), days: of("days"), from, label: of("label"), again: read.again === true };
+        return { draft: { token: of("token"), amount: of("amount"), chain: of("chain"), provider: of("provider"), receiver: of("receiver"), days: of("days"), from, label: of("label"), again: read.again === true }, fresh: freshAt(read.at, now) };
     } catch {
         return null;
     }
 };
+
+// ---- the take: which one the person pressed, kept across the visit ----
+
+/** Keeps, for this account in this tab, the take the PERSON pressed and the wallet asked about, with when. */
+export const keepTake = (user: string, token: number, now: number = Date.now(), kept: Kept = window.sessionStorage): void => {
+    try {
+        kept.setItem(takeKey(user), JSON.stringify({ token, at: now }));
+    } catch {
+        // (No storage: the person presses Take again.)
+    }
+};
+
+/**
+ * The take kept for this account, ONCE: it is removed as it is read. Null:
+ * none was kept (no take was pressed here), or it is older than
+ * `KEPT_FOR_MS`, or what is there is no take's record.
+ */
+export const takeKeptTake = (user: string, now: number = Date.now(), kept: Kept = window.sessionStorage): number | null => {
+    try {
+        const text = kept.getItem(takeKey(user));
+        if (text === null) return null;
+        kept.removeItem(takeKey(user));
+        const read = JSON.parse(text) as { token?: unknown; at?: unknown } | null;
+        if (typeof read !== "object" || read === null) return null;
+        const { token, at } = read;
+        return typeof token === "number" && Number.isSafeInteger(token) && token >= 0 && freshAt(at, now) ? token : null;
+    } catch {
+        return null;
+    }
+};
+
+// ---- a transfer's link ----
+
+/**
+ * WHAT IS DONE WITH A TRANSFER'S LINK. One that OPENED THE PAGE (by its
+ * address) is only shown, to anybody: nothing is kept without a press.
+ * One the person pasted and opened themselves is kept for whoever is
+ * signed in, and shown to somebody who is not.
+ */
+export const linkDoes = (signedIn: boolean, by: "address" | "press"): "show" | "keep" => (by === "press" && signedIn ? "keep" : "show");

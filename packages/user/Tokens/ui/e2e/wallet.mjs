@@ -1649,6 +1649,8 @@ await step("3j.1", "the plugin's helpers: B's balances with what is needed to sh
         asCustodian("setOffer", { token_id: token, kind: HELD, terms: TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS | KEEP_ZERO });
         await page.goto(custodyPage("deposit", `kind=${HELD}&amount=2&memo=TEXTFROMTHEADDRESS&return=${encodeURIComponent(back)}`));
         await part(page, "custodian").getByText(custodian, { exact: true }).waitFor({ timeout: 60000 });
+        // Opened by its address: the page says that a link filled it.
+        await part(page, "by-link").getByText("The link you opened filled in this form. Check who will hold it and how much before you deposit.").waitFor({ timeout: T });
         // Who that is: the page says what to do about a name anybody could have made; it has no profile, so nothing is said of what it calls itself.
         await part(page, "caution").getByText("Read the name before you deposit").waitFor({ timeout: T });
         if ((await part(page, "caution").locator("b").innerText()) !== custodian) throw new Error("the caution does not name the account");
