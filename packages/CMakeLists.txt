@@ -111,6 +111,8 @@ if(DEFINED IS_WASM)
     # at a host. These ran by hand only.
     add_usr_cargo_psibase_test(Hosts)
     add_usr_cargo_psibase_test(Mailbox)
+    # Mail's notices on chain: one for a pair, who clears, who is told.
+    add_usr_cargo_psibase_test(Mail)
     # x-files, the node-local file service: its crate is under local/ and
     # is a member of the user workspace, so it builds into that target
     # directory and waits its turn there.

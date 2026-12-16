@@ -1,0 +1,34 @@
+[package]
+name = "mail-pkg"
+description = "Mail: letters between accounts, sealed to the receiver; the chain keeps one notice a pair and the sender's Files keep the sealed letters"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+package-name = "Mail"
+services = ["mail"]
+
+[package.metadata.psibase.dependencies]
+Accounts = "0.29.0"
+Host = "0.29.0"
+HttpServer = "0.29.0"
+# Files: the site is the folder `site` of the `mail` account's files, and a
+# sender's sealed letters are in the sender's own files (`apps/mail/`).
+Ipfs = "0.29.0"
+# The key directory: what a letter is sealed to.
+KeyRoots = "0.29.0"
+# The store: the package lists itself (the service's postinstall and postboot: `appstore.listIfReady`).
+AppStore = "0.29.0"
+Transact = "0.29.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+mail = { path = "service", version = "0.29.0" }
+r-mail = { path = "query-service", version = "0.29.0" }
+psibase-user-workspace-hack.workspace = true

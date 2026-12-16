@@ -1,0 +1,140 @@
+# Mail
+
+Letters between two accounts of a network: compose to one account, an
+inbox, reading, a reply, and the letters sent. Nothing else yet (no
+attachments, folders, search, drafts, several receivers, or threads beyond
+"this answers that").
+
+The account is `mail`; its site (the page, the client plugin, the terminal
+view, the store's listing) is kept in Files and served by `r-mail`. The
+package lists itself in the App Store (`appstore.listIfReady` in the
+service's postinstall and postboot). It is in no default package set:
+`psibase install Mail`.
+
+## What is where
+
+| What | Where | Who can read it |
+|---|---|---|
+| A letter (from, to, subject, text, time, what it answers) | never stored as it is | — |
+| The letter **sealed to the receiver** | the SENDER's own files, `apps/mail/to/<receiver>` | the receiver's vault only |
+| The same letter **sealed to the sender** (so that Sent works on every device) | the same file | the sender's vault only |
+| A notice "`from` has letters for `to`" | the chain, one row for the pair (service `mail`) | the two accounts by query; whoever runs a node |
+| Which letters were opened | the device only (the plugin's table `Read`) | nobody else |
+
+So a node operator can learn THAT one account wrote to another (the notice,
+and the file's name and size in the sender's files), not what, and not how
+often beyond the file growing. The letter itself, subject included, is
+sealed.
+
+## The schema (pssz; `client-plugin/api/src/lib.rs`)
+
+    Letter { id: bytes(16 random), from: String, to: String, subject: String,
+             body: String (plain text), time_ms: u64 (the sender's clock),
+             in_reply_to: Option<bytes(16)> }
+    Sealed { to_box: bytes, own_box: bytes }     // one letter, two boxes
+    Outbox { letters: Vec<Sealed> }              // the file apps/mail/to/<receiver>; the oldest first
+    ReadState { user, ids: Vec<bytes> }          // on the device only
+
+A box is `eph[33] || AES-256-GCM(pssz(Letter))` as `psibase_app_keys::seal_to`
+makes it, bound to the network, the account it is for, the app `mail` and a
+kind: `mail.letter/1` for the receiver's box, `mail.own-copy/1` for the
+sender's own.
+
+## Send: what one press does
+
+1. What was typed is checked (a name, not oneself, not empty, the bounds).
+2. The key directory's plugin is asked what to seal to for the receiver in
+   this app (`key-roots`' `key_of`). Mail publishes no key of its own, so
+   the answer is **the app's child of the receiver's published first-contact
+   key**: the receiver need never have opened Mail. No key, no such account,
+   or a key that changed since this device last used it: said to the person,
+   and nothing is sealed or sent.
+3. The letter is sealed twice: to that key, and to the sender's own key in
+   this app (`host::app_pub("enc")`).
+4. If the pair has no notice on the chain yet: `mail.notify(to)`, a
+   transaction of the sender's.
+5. The sender's file for that receiver is read, the two boxes are added,
+   and it is written back through Files' plugin (`app_write`: a second
+   transaction of the sender's, under the quota the person gave Mail in
+   Files; the first write asks for that, once, on Files' own page).
+
+**The first letter to an account is therefore two transactions; every later
+one to the same account is one.** (The very first write of all has one more
+before it: the person's Allow on Files' page is Files' own `grant`.) (The owner's rule is one. One would need
+Files' plugin and this one to build a transaction together, which Files'
+`app_write` does not offer.) The notice goes first so that a failure in
+between leaves a notice with nothing under it, which shows nothing, and
+never a letter stored twice.
+
+## Inbox
+
+`r-mail`'s `notices` says who left a notice at the account. For each, their
+file for this account is read from THEIR files (Files' `app_read_of`), and
+the account's vault gives the secret of every box in one ask
+(`host::app_decap` with the first-contact key; the plugin never has a key).
+A letter counts only if it says it is from the account in whose files it was
+found and to this account: only where a letter is stored says who wrote it.
+Nothing is signed and nothing is sent. What cannot be opened is counted, not
+shown.
+
+## Read, Reply, Sent
+
+Opening a letter writes its id to the device's table and nowhere else.
+A reply is a new letter to the writer whose `in_reply_to` is the id of the
+letter answered. Sent reads the account's own files and opens the sender's
+own boxes with the account's own key in this app.
+
+## Who may call the plugin
+
+Mail's own page and its terminal view. No other app's page or plugin is
+given an account's opened letters or may send one (`may_call`).
+
+## Not built, and what is not as the design says
+
+- **Fetching from the sender directly (peer to peer) is the designed first
+  step and is not built.** Tonight the receiver always reads the sender's
+  files on the network. A host of the sender's (`x-files`) is not used
+  either.
+- **The notice is Mail's own row, not the network's inbox (`mailbox`).**
+  The design is one entry for a pair in the receiver's inbox, kept by the
+  `mailbox` service and written by whoever coordinates the account (Home).
+  As built on head, `mailbox`'s plugin answers only Home's own page, Home
+  has no coordinator, and the supervisor signs another service's action for
+  an app's page only with that service's own word that the person allowed
+  it. None of that could be changed for one app in one night without
+  weakening a rule the others rely on, so `mail` keeps a row of the same
+  shape (to, from). Moving to `mailbox` is: drop the table, and replace
+  `notify`/`notices`/`noticed` by the coordinator's calls.
+- **The notice carries no content root.** The design's entry is (sender,
+  root); here the receiver reads a fixed path in the sender's files, and
+  the files' own service says what is there.
+- **A notice is never cleared** by the page (the service has `clear`).
+  Nothing asks the receiver to sign.
+- A file holds at most 1,000,000 bytes: past it the oldest letters to that
+  account go from the sender's side (the receiver's device keeps no copy).
+- No ask for the receiver's privately derived key (the key design's 6C):
+  every letter is sealed to the first-contact child.
+- New letters are found when the inbox is opened or checked again; nothing
+  is pushed.
+
+## Tests
+
+- `client-plugin/tests/letters.rs`: sealing and opening between people whose
+  vaults are played with the real key library; a third account opens
+  nothing; what is stored has no readable text; the outbox file.
+- `client-plugin/tests/flow.rs`: the plugin end to end over a played world:
+  one send is one notice and one file; the inbox; a reply; a forged letter;
+  an account that cannot be sealed to; who may call.
+- `cli-view/tests/screen.rs`, `ui/src/*.test.ts(x)`: what is shown and what
+  a press does.
+- `service/src/tests.rs`: the notices on a tester chain (`rs-test-Mail`).
+- `e2e/tonight.mjs`: the walk, two people (and a third who only reads) in
+  Home. Written and never run by its writer: no chain was there.
+
+## Where the page runs
+
+Inside Home, and nowhere else. The page has no sign-in of its own and
+frames no supervisor: it has an account only as a frame of Home. Opened at
+its own address it starts nothing (no plugin, no account, no key) and says
+"Mail opens in Home."; `ui/src/main.tsx` has the one place where
+common-lib's shared hand-over to Home is to be called.

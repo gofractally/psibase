@@ -1,0 +1,48 @@
+[package]
+name = "mail"
+description = "Mail on chain: one notice for a pair of accounts (\"this account has letters for you\"); no letter and nothing of one"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+server = "r-mail"
+# The site (the page, ../ui; the client plugin, `/client/client-plugin.wasm`,
+# and the terminal view, `/cli/cli.wasm`, which the build puts in
+# ../client-plugin/dist) is kept in Files: the folder `site` of this
+# account's files in `ipfs`, which the query service serves (`serve_site`).
+site-store = "files"
+data = [
+    { src = "../ui/dist", dst = "/" },
+    { src = "../client-plugin/dist", dst = "/" },
+    # The site's settings, which are files of the folder (Ipfs/SITES.md):
+    # `_spa` (one document for every address) and `_csp` (the default
+    # policy with `home.{{root}}` in `frame-ancestors`, so the dock may
+    # frame the pages).
+    { src = "../site-settings", dst = "/" },
+    # The store's listing (../listing: `profile.json` and `appstore/`) rides in the site.
+    { src = "../listing", dst = "/" },
+]
+# THE STORE: the package lists itself (packages/user/AppStore/STORE.md, "A package that lists itself") with the
+# store's `listIfReady`, the words of ../listing/profile.json, in BOTH scripts: `psibase install` names the site
+# before the postinstall and lists there; a boot stores every site after every postinstall and lists in the postboot.
+postinstall = [
+    { sender = "mail", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Mail", line = "Letters to people on this network, sealed so that only the two of you can read them.", category = "social" } },
+]
+postboot = [
+    { sender = "mail", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Mail", line = "Letters to people on this network, sealed so that only the two of you can read them.", category = "social" } },
+]
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_service.workspace = true
+psibase_macros.workspace = true
+async-graphql.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+psibase-user-workspace-hack.workspace = true
+
+[dev-dependencies]
+mail-pkg = { path = "..", version = "0.29.0" }

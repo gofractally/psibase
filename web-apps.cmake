@@ -122,6 +122,7 @@ set(UI_PROJECTS
     user/Profiles/ui:Profiles_js
     user/Forum/ui:Forum_js
     user/Chat/ui:Chat_js
+    user/Mail/ui:Mail_js
     user/Www/ui:Www_js
     user/Cli/ui:Cli_js
     user/Home/ui:Home_js

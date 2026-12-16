@@ -1,0 +1,11 @@
+[package]
+name = "mail-client-api"
+description = "The interface of Mail's client plugin: the inbox, the letters sent, sending and replying; and the letter's own types"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }

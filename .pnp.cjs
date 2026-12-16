@@ -107,6 +107,10 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:packages/user/Ipfs/ui"\
     },\
     {\
+      "name": "@psibase/mail-ui",\
+      "reference": "workspace:packages/user/Mail/ui"\
+    },\
+    {\
       "name": "@psibase/mining-ui",\
       "reference": "workspace:packages/user/Mining/ui"\
     },\
@@ -165,6 +169,7 @@ const RAW_RUNTIME_STATE =
     ["@psibase/identity-ui", ["workspace:packages/user/Identity/ui"]],\
     ["@psibase/invite-ui", ["workspace:packages/user/Invite/ui"]],\
     ["@psibase/ipfs-ui", ["workspace:packages/user/Ipfs/ui"]],\
+    ["@psibase/mail-ui", ["workspace:packages/user/Mail/ui"]],\
     ["@psibase/mining-ui", ["workspace:packages/user/Mining/ui"]],\
     ["@psibase/permissions-ui", ["workspace:packages/user/Permissions/ui"]],\
     ["@psibase/plugin-tester-ui", ["workspace:packages/user/CommonApi/common/packages/plugin-tester/ui"]],\
@@ -3413,6 +3418,25 @@ const RAW_RUNTIME_STATE =
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
           ["vitest", "virtual:5d7e2117d08aa19e102490544e00d58505e98f0ef2466e8a73fcdee2f5ee61ff0f058d7a2ae33ffa65c04a34df70b1dbe5f7d9e24674582058e2ba0898f8f0dc#npm:2.1.9"],\
           ["zod", "npm:3.25.76"]\
+        ],\
+        "linkType": "SOFT"\
+      }]\
+    ]],\
+    ["@psibase/mail-ui", [\
+      ["workspace:packages/user/Mail/ui", {\
+        "packageLocation": "./packages/user/Mail/ui/",\
+        "packageDependencies": [\
+          ["@psibase/mail-ui", "workspace:packages/user/Mail/ui"],\
+          ["@types/node", "npm:22.19.21"],\
+          ["@types/react", "npm:19.2.17"],\
+          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
+          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
+          ["happy-dom", "npm:21.0.4"],\
+          ["react", "npm:19.2.7"],\
+          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
+          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
+          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
+          ["vitest", "virtual:5d7e2117d08aa19e102490544e00d58505e98f0ef2466e8a73fcdee2f5ee61ff0f058d7a2ae33ffa65c04a34df70b1dbe5f7d9e24674582058e2ba0898f8f0dc#npm:2.1.9"]\
         ],\
         "linkType": "SOFT"\
       }]\
