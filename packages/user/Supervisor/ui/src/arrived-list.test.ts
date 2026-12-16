@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { keyless } from "./arrive";
 
-import { arrivedAt, forgetArrivals, keepArrival, noteArrival, recordArrival, settleArrivals } from "./arrived-list";
+import { arrivedAt, forgetArrival, forgetArrivals, keepArrival, noteArrival, recordArrival, settleArrivals } from "./arrived-list";
+import { leftIn } from "./host/sign-out";
 
 const DEVICE = "psibase.accounts.v1";
 const NETWORK = "psibase.network.v1";
@@ -159,5 +160,47 @@ describe("signing out of the browser while an arrival's note is still waiting", 
         forgetArrivals();
         expect(await settleArrivals("https://transact.example/guest-login", forget)).toEqual([]);
         expect(device()).toBeNull();
+    });
+});
+
+describe("signing out of the dock minutes after a sign-up, while the arrival's note is still waiting (a browser that keeps frames apart)", () => {
+    const signedOut = () => window.localStorage.setItem(DEVICE, leftIn(window.localStorage.getItem(DEVICE)!, "home", "bob")!);
+    it("THE NOTE OF THE ACCOUNT GOES WITH THE SIGN-OUT: the next sign-in page takes nothing up, the account stays listed as signed out and Home is entered as nobody", async () => {
+        node();
+        window.localStorage.setItem(NETWORK, THIS);
+        keepArrival({ app: "home", account: "bob", credentialId: "cred", proof: proof() }, true, true);
+        signedOut();
+        forgetArrival("home", "bob");
+        const settled = await settleArrivals("https://transact.example/guest-login", forget);
+        expect(settled).toEqual([]);
+        expect(arrivedAt(settled, "home", "bob")).toBe(false);
+        expect(device()!.apps.home).toBe("");
+        expect((device()!.accounts as { name: string; signedOut?: boolean }[]).find((a) => a.name === "bob")?.signedOut).toBe(true);
+    });
+    it("WITHOUT THAT the sign-in page would enter Home as the account again, with no sign-in: what the fix prevents", async () => {
+        node();
+        window.localStorage.setItem(NETWORK, THIS);
+        keepArrival({ app: "home", account: "bob", credentialId: "cred", proof: proof() }, true, true);
+        signedOut();
+        const settled = await settleArrivals("https://transact.example/guest-login", forget);
+        expect(arrivedAt(settled, "home", "bob")).toBe(true);
+        expect(device()!.apps.home).toBe("bob");
+    });
+    it("the account's note at ANOTHER app goes too, and another account's note at another app stays", async () => {
+        node();
+        window.localStorage.setItem(NETWORK, THIS);
+        noteArrival({ app: "chat", account: "bob", credentialId: "c1" });
+        noteArrival({ app: "chat", account: "carol", credentialId: "c2" });
+        noteArrival({ app: "home", account: "dave", credentialId: "c3" });
+        forgetArrival("home", "bob");
+        expect((await settleArrivals("https://transact.example/guest-login", forget)).map((a) => `${a.app}:${a.account}`)).toEqual(["chat:carol"]);
+    });
+    it("another app's own log out drops the notes of that app only", async () => {
+        node();
+        window.localStorage.setItem(NETWORK, THIS);
+        noteArrival({ app: "chat", account: "bob", credentialId: "c1" });
+        noteArrival({ app: "home", account: "bob", credentialId: "c1" });
+        forgetArrival("chat");
+        expect((await settleArrivals("https://transact.example/guest-login", forget)).map((a) => `${a.app}:${a.account}`)).toEqual(["home:bob"]);
     });
 });

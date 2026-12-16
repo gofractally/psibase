@@ -22,6 +22,7 @@ const doors = (record: string | null, said?: string) => {
             record: () => record,
             write: (r: string) => void done.written.push(r),
             note: (app: string, account?: string) => void done.noted.push([app, account]),
+            arrived: () => undefined,
         },
     };
 };
@@ -101,10 +102,10 @@ describe("the dock's sign-out", () => {
         expect(body.slice(out)).toMatch(/return was;/);
     });
 
-    it("both of the supervisor's frames pass the account to the vault and note it (main.ts, host-entry.ts)", () => {
+    it("both of the supervisor's frames pass the account to the vault, note it, and drop the note of its arrival (main.ts, host-entry.ts)", () => {
         for (const file of ["../main.ts", "../host-entry.ts"]) {
             const source = readFileSync(new URL(file, import.meta.url), "utf8");
-            expect(source, file).toMatch(/\(app, account\) => vaultLeft\(app, [^\n]*, account\), notes\(noteLeft, noteSignedOut\)\)/);
+            expect(source, file).toMatch(/\(app, account\) => vaultLeft\(app, [^\n]*, account\), notes\(noteLeft, noteSignedOut\), forgetArrival\)\)/);
         }
     });
 });

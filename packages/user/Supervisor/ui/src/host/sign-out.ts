@@ -19,7 +19,11 @@
 //   3. the sign-in pages' record that the visitor LEFT this app, so that
 //      the app is not entered again by itself: written directly where this
 //      frame sees that record, noted in a cookie of this host where it is
-//      kept apart from it (../left-list.ts).
+//      kept apart from it (../left-list.ts);
+//   4. no note is left of an arrival at this app, nor (the dock) of the
+//      account that signed out (../arrived-list.ts `forgetArrival`): the
+//      next sign-in page would take it up as an account that has just
+//      arrived, and enter the app as it with no sign-in.
 // True only when all were done. Anything else: false, and the page visits
 // the sign-in page, which asks the visitor and does it there.
 //
@@ -46,6 +50,8 @@ export type SignOutDoors = {
     write(record: string): void;
     /** Notes the app, and (the dock only) the account that signed out, where the sign-in pages will find them (left-list.ts). */
     note(app: string, account?: string): void;
+    /** Drops what is noted of an arrival at the app, and (the dock only) of the account that signed out (arrived-list.ts). */
+    arrived(app: string, account?: string): void;
 };
 
 const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
@@ -95,6 +101,7 @@ export const signOutOf = async (origin: string, doors: SignOutDoors, mine: strin
         // (Never a record made here where there is none: a frame that is kept apart tells that it is by having none.)
         if (left !== undefined) doors.write(left);
         else doors.note(app, account);
+        doors.arrived(app, account);
         return true;
     } catch (e) {
         console.warn("client host: the app was not logged out here:", e);
@@ -103,12 +110,13 @@ export const signOutOf = async (origin: string, doors: SignOutDoors, mine: strin
 };
 
 /** The doors of a document of the supervisor's origin. */
-export const browserDoors = (logout: (origin: string) => Promise<string | undefined | void>, left: (app: string, account?: string) => Promise<void>, note: (app: string, account?: string) => void): SignOutDoors => ({
+export const browserDoors = (logout: (origin: string) => Promise<string | undefined | void>, left: (app: string, account?: string) => Promise<void>, note: (app: string, account?: string) => void, arrived: (app: string, account?: string) => void): SignOutDoors => ({
     logout,
     left,
     record: () => window.localStorage.getItem(DEVICE_RECORD),
     write: (record) => window.localStorage.setItem(DEVICE_RECORD, record),
     note,
+    arrived,
 });
 
 /**

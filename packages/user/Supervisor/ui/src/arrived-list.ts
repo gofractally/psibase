@@ -181,6 +181,18 @@ export const keepArrival = (arrival: Arrival, apart: boolean, dock: boolean, gue
  */
 export const forgetArrivals = (): void => write([]);
 
+/**
+ * THE PERSON LEFT `app` WHERE THEY ARE (host/sign-out.ts), and, from the dock, signed out as `account`: no note of
+ * an arrival at that app is left, nor one of that account anywhere. A note outlives the sign-up by minutes; taken up
+ * after the sign-out, it would list the account as one that has just arrived and enter the app as it with no
+ * sign-in, as if nobody had signed out. Notes of other accounts at other apps stay.
+ */
+export const forgetArrival = (app: string, account?: string): void => {
+    const noted = read();
+    const kept = noted.filter((a) => a.app !== app && (account === undefined || a.account !== account));
+    if (kept.length !== noted.length) write(kept);
+};
+
 export const takeUpArrivals = (): void => {
     const arrived = read();
     const waiting = arrived.filter((a) => a.proof && a.proof.exp > Date.now() / 1000);

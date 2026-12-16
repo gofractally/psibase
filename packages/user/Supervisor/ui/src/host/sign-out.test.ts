@@ -8,7 +8,7 @@ const NET = "https://tokens.net.test";
 const MINE = "https://supervisor.net.test";
 
 const doors = (record: string | null, logout: (origin: string) => Promise<void> = async () => undefined, left: (app: string) => Promise<void> = async () => undefined) => {
-    const done = { logout: [] as string[], left: [] as string[], order: [] as string[], written: [] as string[], noted: [] as string[] };
+    const done = { logout: [] as string[], left: [] as string[], order: [] as string[], written: [] as string[], noted: [] as string[], arrived: [] as string[] };
     return {
         done,
         doors: {
@@ -25,11 +25,29 @@ const doors = (record: string | null, logout: (origin: string) => Promise<void> 
             record: () => record,
             write: (r: string) => void done.written.push(r),
             note: (app: string) => void done.noted.push(app),
+            arrived: (app: string, account?: string) => void done.arrived.push(`${app}:${account ?? ""}@${done.order.join(">")}`),
         },
     };
 };
 
 describe("the frame's sign-out", () => {
+    it("NO NOTE OF AN ARRIVAL AT THE APP IS LEFT, where the record is seen and where it is not: dropped after the key store's part and the vault's", async () => {
+        for (const record of [JSON.stringify({ accounts: [{ name: "alice" }], apps: { tokens: "alice" } }), null]) {
+            const { done, doors: d } = doors(record);
+            expect(await signOutOf(NET, d, MINE)).toBe(true);
+            expect(done.arrived).toEqual(["tokens:@logout>left"]);
+        }
+    });
+    it("FROM THE DOCK the account that signed out is named with it", async () => {
+        const { done, doors: d } = doors(JSON.stringify({ accounts: [{ name: "alice" }], apps: { home: "alice" } }));
+        expect(await signOutOf("https://home.net.test", d, MINE)).toBe(true);
+        expect(done.arrived).toEqual(["home:alice@logout>left"]);
+    });
+    it("nothing is dropped where the sign-out was not done", async () => {
+        const { done, doors: d } = doors(null, async () => Promise.reject(new Error("no")));
+        expect(await signOutOf(NET, d, MINE)).toBe(false);
+        expect(done.arrived).toEqual([]);
+    });
     it("is for the app of the origin that asked: the key store's part, then the sign-in pages' record that the app was left", async () => {
         const { done, doors: d } = doors(JSON.stringify({ current: "alice", accounts: [{ name: "alice" }], apps: { tokens: "alice", btcwallet: "alice" } }));
         expect(await signOutOf(NET, d, MINE)).toBe(true);
