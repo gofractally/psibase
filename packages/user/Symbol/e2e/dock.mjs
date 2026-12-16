@@ -6,17 +6,21 @@
 // transaction, no page navigated, nothing to press twice. Then, with
 // MARKET given, the Exchange from the dock: a deposit the same way.
 //
-// It uses the dock's own test library (packages/user/Home/ui/e2e/lib.mjs):
-// run from a directory that holds lib.mjs, this file and
-// node_modules/playwright-core.
+// It uses the dock's own test library (packages/user/Home/ui/e2e/lib.mjs),
+// which finds playwright-core beside itself: run from a directory that holds
+// copies of lib.mjs and this file, and node_modules/playwright-core.
 //
 //   PSIBASE_HOST=<the network's name> NODE_EXTRA_CA_CERTS=<ca.pem> \
 //   [MARKET=<an exchange market's number> PSIBASE=<psibase> CHAIN_DIR=<the chain's directory> PAYER=<an account that holds both its tokens and posts without a key>] \
 //   node dock.mjs <port>
 //
-// WHAT THE CHAIN MUST HAVE: the Home, Symbol and Tokens packages of this
-// tree (and Exchange, for the second part), sign-up open
+// WHAT THE CHAIN MUST HAVE: the Home, AppStore, Symbol and Tokens packages
+// of this tree (and Exchange, for the second part), sign-up open
 // (tools/page-load/boot-chain.sh leaves it so).
+//
+// SYMBOLS IS NOT AMONG A NEW ACCOUNT'S APPS: the person adds it from the
+// store's list on Home's front page ("Add"), and then opens it from the
+// bar (the network's button, which lists the account's apps).
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 
@@ -38,23 +42,27 @@ context.on("request", (request) => {
 const tops = () => p.navigations.filter((n) => n.top).map((n) => n.url);
 const atHome = (who) => async () => new URL(page.url()).host === `home.${root}` && (await page.evaluate(() => window.__home?.account)) === who;
 
-/** Opens `app` from the dock and brings its page up: the dock's own question, once, if the app was never opened as this account. */
+/**
+ * Opens `app` from the bar, as a person does: the network's button (the bar's first), and the app's row in what
+ * drops down, among the favourites or under "All apps". Nothing is asked first: an app of the account's dock opens
+ * as the account at once, and the dock puts no note over it.
+ */
 const open = async (app, up) => {
-    await page.click(`#dock [data-open="${app}"]`);
+    if (frameOf(page, app) && (await page.evaluate((a) => window.__home?.active === a, app)) && (await frameOf(page, app).evaluate(up).catch(() => false))) return "it was open";
+    await page.click("#net");
+    await page.waitForSelector("#panel-net.open", { timeout: T });
+    const row = page.locator(`#panel-net.open [data-open="${app}"]:visible`).first();
+    if (!(await row.isVisible().catch(() => false))) await page.locator('#panel-net.open [data-do="net-all"]:visible').first().click();
+    await row.click({ timeout: T });
     const end = Date.now() + T;
-    let asked = "nothing was asked";
     for (;;) {
         const f = frameOf(page, app);
-        if (f && new URL(page.url()).host === `home.${root}` && (await f.evaluate(up).catch(() => false))) return asked;
-        if (Date.now() > end) throw new Error(`${app} did not come up in its frame`);
-        const connect = page.locator('#note:not([hidden]) [data-do="connect"]');
-        if (new URL(page.url()).host === `home.${root}` && (await connect.isVisible().catch(() => false))) {
-            asked = `the dock said "${(await page.locator("#note").innerText()).replace(/\s+/g, " ").slice(0, 80)}"`;
-            await connect.click();
-            await carryOn(p, A, async () => new URL(page.url()).host === `home.${root}`, 60000);
-        }
+        if (f && new URL(page.url()).host === `home.${root}` && (await f.evaluate(up).catch(() => false))) break;
+        if (Date.now() > end) throw new Error(`${app} did not come up in its frame; the dock says: "${(await page.locator("#note:not([hidden])").innerText().catch(() => "")).replace(/\s+/g, " ")}"`);
         await page.waitForTimeout(150);
     }
+    check(!(await page.locator("#note:not([hidden])").isVisible().catch(() => false)), `the dock's note is over ${app}: ${(await page.locator("#note").innerText().catch(() => "")).replace(/\s+/g, " ")}`);
+    return "nothing was asked";
 };
 /** The wallet's approval page, as a frame of the dock on top of the asking app. */
 const approval = () => page.frames().find((f) => f.parentFrame() === page.mainFrame() && new URL(f.url() || "about:blank").host === `tokens.${root}` && new URL(f.url()).pathname === "/approve.html");
@@ -79,37 +87,41 @@ const approve = async () => {
     check(!approval(), "the wallet's approval page is still there");
 };
 
-await step(p, `${A} signs up, and the dock opens as ${A}; Symbols is among the apps`, async () => {
+await step(p, `${A} signs up, and the dock opens as ${A}; Symbols is in the store's list on the front page, and "Add" puts it among the account's apps by its name`, async () => {
     await signUpAtWww(p, A);
     await page.goto(`${HOME}/`);
-    const entered = atHome(A);
-    const quiet = await carryOn(p, A, entered, 20000).then(() => true, () => false);
-    if (!quiet) {
-        await page.waitForSelector('#welcome:not([hidden]) [data-do="sign-in"]', { timeout: T });
-        await page.click('#welcome:not([hidden]) [data-do="sign-in"]');
-        await carryOn(p, A, entered, 90000);
+    await carryOn(p, A, atHome(A), 60000);
+    await page.waitForFunction(() => window.__home.store.read === true, null, { timeout: T });
+    // (A new account's dock opens on its profile's welcome. The front page is the bar's Home: the network's button, then Home.)
+    if (!(await page.locator("#desktop").isVisible())) {
+        await page.click("#net");
+        await page.waitForSelector("#panel-net.open", { timeout: T });
+        await page.locator('#panel-net.open [data-do="desktop"]:visible').first().click({ timeout: T });
     }
-    await page.waitForSelector('#dock [data-open="tokens"]', { timeout: T });
-    const names = await page.locator("#dock .item .label").allInnerTexts();
-    check(names.includes("Symbols"), `the dock lists ${names.join(", ")}: Symbols is not among them (its package is not installed, or its pages do not allow the dock to frame them)`);
-    return `the dock: ${names.join(", ")}`;
+    await page.waitForSelector("#desktop:not([hidden])", { timeout: T });
+    await page.waitForSelector('#tiles [data-open="tokens"]', { timeout: T });
+    const before = await page.evaluate(() => [...document.querySelectorAll("#tiles [data-open]")].map((t) => t.getAttribute("data-open")));
+    if (!before.includes("symbol")) {
+        const add = page.locator('#desktop [data-add="symbol"]');
+        check(await add.count(), `Symbols is neither among the account's apps (${before.join(", ")}) nor in the store's list on the front page (its package is not installed, or has no listing)`);
+        const label = await add.getAttribute("aria-label");
+        check(label === "Add Symbols to your apps", `the store's button for it is labelled "${label}"`);
+        await add.click();
+    }
+    await page.waitForSelector('#tiles [data-open="symbol"]', { timeout: T });
+    const name = (await page.locator('#tiles [data-open="symbol"] b').innerText()).trim();
+    check(name === "Symbols", `among the account's apps it is called "${name}"`);
+    return `the account's apps: ${before.join(", ")}; then, added: ${name}`;
 });
 
-await step(p, "the welcome payment is accepted and claimed in the wallet (the wallet's own page, in the dock)", async () => {
+await step(p, "the invite's gift is the account's own from its sign-up: the wallet (its own page, in the dock) says 100.0000 of the network's token, and nothing waits to be claimed", async () => {
+    // (Every new account enters by an invite, and its sign-up accepts the network's token and takes the invite's
+    // gift: gofractally/psibase#2532. Before, the payment waited in the wallet and was accepted here.)
     await open("tokens", () => !!document.querySelector('[data-testid="token-row"], [data-testid="group"]'));
     const f = frameOf(page, "tokens");
-    // The wallet's plugin, from the wallet's own page: what waits is accepted and claimed.
     const page1 = { page: { first: 20, after: null, last: null, before: null } };
     const call = (method, args) => f.evaluate(async ([m, a]) => (await import("/common/common-lib.js")).clientPlugin().call(m, a), [method, args]);
     const end = Date.now() + T;
-    let mine;
-    for (;;) {
-        mine = (await call("waiting", page1)).edges.map((e) => e.node).find((n) => n.incoming && n.creditor === "genesis");
-        if (mine || Date.now() > end) break;
-        await page.waitForTimeout(500);
-    }
-    check(mine, "no welcome payment waits for the account");
-    await call("accept", { token: mine.token_id, creditor: "genesis", tag: mine.tag, memo: "" });
     let balance;
     for (;;) {
         balance = (await call("balances", page1)).edges.map((e) => e.node).find((n) => n.token?.id === 1)?.amount;
@@ -117,6 +129,8 @@ await step(p, "the welcome payment is accepted and claimed in the wallet (the wa
         await page.waitForTimeout(500);
     }
     check(balance === "100.0000", `the balance is ${balance}`);
+    const waits = (await call("waiting", page1)).edges.map((e) => e.node).filter((n) => n.incoming && n.token_id === 1);
+    check(waits.length === 0, `a payment of the network's token still waits: ${JSON.stringify(waits).slice(0, 200)}`);
     return "100.0000 PSI";
 });
 
