@@ -79,11 +79,7 @@ class TestPackage:
                     else:
                         file.write(contents)
 
-        hash = hashlib.sha256()
-        with open(package_filename, "rb") as file:
-            meta['sha256'] = hashlib.sha256(file.read()).hexdigest()
-        meta['file'] = filename
-        return meta
+        return testutil.index_entry(meta, package_filename, filename)
 
 def make_package_repository(directory, packages):
     index = []
@@ -171,7 +167,9 @@ def copy_with_one_changed(source, directory, name, member, contents):
     '''Copies the package directory `source` to `directory` with one
     package's file made again: `member` of its archive holds `contents`,
     every other entry is as it was, and the index states the new file's
-    hash at the version it had. Returns (version, old hash, new hash).'''
+    handle (and SHA-256) at the version it had. Returns (version, old
+    handle, new handle, the new file's path), the handles as the index
+    writes them.'''
     with open(os.path.join(source, 'index.json')) as file:
         index = json.load(file)
     result = None
@@ -192,10 +190,9 @@ def copy_with_one_changed(source, directory, name, member, contents):
                 new.writestr(info, data, compress_type=info.compress_type)
         if not replaced:
             raise RuntimeError('%s has no %s' % (entry['file'], member))
-        with open(dst, 'rb') as file:
-            sha256 = hashlib.sha256(file.read()).hexdigest()
-        result = (entry['version'], entry['sha256'], sha256)
-        entry['sha256'] = sha256
+        was = entry['ipfs']
+        entry.update(testutil.index_entry({}, dst, entry['file']))
+        result = (entry['version'], was, entry['ipfs'], dst)
     if result is None:
         raise RuntimeError('the index has no %s' % name)
     with open(os.path.join(directory, 'index.json'), 'w') as file:
@@ -290,14 +287,17 @@ class TestPsibase(unittest.TestCase):
         "nothing to do" for a package whose file changed
         (gofractally/psibase#2556); or it takes more than the one that
         changed; or it takes it again on every run, because what it
-        records is not the hash of the file it installed.'''
+        records is not the handle of the file it installed; or what it
+        records is not the file's IPFS handle (a plain SHA-256, say), so
+        that the record names nothing the Files app or an index names.'''
         a = cluster.complete(*testutil.generate_names(1))[0]
         a.boot(packages=['Minimal', 'Explorer', 'Sites'])
         a.wait(new_block())
 
         def recorded():
-            edges = a.graphql('packages', 'query { installed(first: 500) { edges { node { name version sha256 } } } }')['installed']['edges']
-            return {e['node']['name']: e['node']['sha256'].lower() for e in edges}
+            # (A query writes the handle's 36 bytes in hex.)
+            edges = a.graphql('packages', 'query { installed(first: 500) { edges { node { name version handle } } } }')['installed']['edges']
+            return {e['node']['name']: bytes.fromhex(e['node']['handle']) for e in edges}
         def psibase(command, source, *options):
             return a.run_psibase(command + list(options) + a.node_args() + ['--package-source', source], stdout=subprocess.PIPE, encoding='utf-8').stdout
         def upgrade(source):
@@ -309,9 +309,9 @@ class TestPsibase(unittest.TestCase):
 
         built = build_package_dir(a)
         with open(os.path.join(built, 'index.json')) as file:
-            stated = {e['name']: e['sha256'].lower() for e in json.load(file)}
+            stated = {e['name']: testutil.handle_bytes(e['ipfs']) for e in json.load(file)}
 
-        # The chain as it was booted records, for each package, the hash
+        # The chain as it was booted records, for each package, the handle
         # the directory it was booted from states: nothing has changed.
         before = recorded()
         self.assertIn('Explorer', before)
@@ -323,9 +323,18 @@ class TestPsibase(unittest.TestCase):
         with tempfile.TemporaryDirectory() as dir:
             # One package's file differs at the version installed (one
             # file of its site), beside the others as they were.
-            (version, old, new) = copy_with_one_changed(built, dir, 'Explorer', 'site/explorer/index.html.br', brotli_stored(page))
-            self.assertEqual(old.lower(), before['Explorer'])
+            (version, old, new, new_file) = copy_with_one_changed(built, dir, 'Explorer', 'site/explorer/index.html.br', brotli_stored(page))
+            (old, new) = (testutil.handle_bytes(old), testutil.handle_bytes(new))
+            self.assertEqual(old, before['Explorer'])
             self.assertNotEqual(new, before['Explorer'])
+            # The new file is one chunk (at most 1 MiB), and the handle of
+            # such a file is the content id of a raw leaf: 01 55 12 20 and
+            # the SHA-256 of its bytes. Checked here without the command
+            # line, which is what records it below.
+            with open(new_file, 'rb') as file:
+                new_bytes = file.read()
+            self.assertLessEqual(len(new_bytes), 1048576)
+            self.assertEqual(new, bytes([1, 0x55, 0x12, 0x20]) + hashlib.sha256(new_bytes).digest())
             served = site_page()
             self.assertEqual(served.status_code, 200)
             self.assertNotEqual(served.raw.read(decode_content=False), brotli_stored(page))
@@ -333,7 +342,7 @@ class TestPsibase(unittest.TestCase):
             # Exactly that package is listed, as changed
             self.assertEqual(psibase(['list'], dir, '--updates'), 'Explorer %s (changed)\n' % version)
 
-            # Exactly that package is replaced: its record is the hash
+            # Exactly that package is replaced: its record is the handle
             # of the new file, every other record is as it was, and its
             # site serves the file that changed.
             (first, changes) = upgrade(dir)
@@ -677,11 +686,8 @@ class TestPsibase(unittest.TestCase):
             shutil.copy(built_package(name), os.path.join(source, name))
             with zipfile.ZipFile(os.path.join(source, name)) as archive:
                 meta = json.loads(archive.read('meta.json'))
-            with open(os.path.join(source, name), 'rb') as f:
-                meta['sha256'] = hashlib.sha256(f.read()).hexdigest()
-            meta['file'] = name
             with open(os.path.join(source, 'index.json'), 'w') as f:
-                json.dump([meta], f)
+                json.dump([testutil.index_entry(meta, os.path.join(source, name), name)], f)
             a.run_psibase(['install', '-y'] + a.node_args() + ['VerifyP384', '--package-source', source])
         a.wait(new_block())
         a.run_psibase(['push', '--sign', key_file] + a.node_args(), input=new_account('fffff12345'), text=True)
