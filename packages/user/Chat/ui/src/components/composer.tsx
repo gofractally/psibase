@@ -5,12 +5,13 @@
 // Enter sends and Shift+Enter makes a line; on a phone Enter makes a line
 // and the button sends.
 import { CornerUpLeft, Paperclip, SendHorizontal, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { MessageField } from "@/components/fields";
 import { useChat, useEvent } from "@/hooks/use-chat";
 import { CAP_WORDS, OFFLINE_CAP, type Picked, TEXT_CAP, refusal } from "@/lib/attachments";
 import { sizeOf } from "@/lib/format";
+import { growToFit } from "@/lib/grow";
 import { type Hex, type MessageLine, toHex, why } from "@/plugin";
 
 /** How long after the last key the draft is given to the plugin. */
@@ -37,6 +38,10 @@ export const Composer = ({
     const [picked, setPicked] = useState<Picked[]>([]);
     const [error, setError] = useState("");
     const input = useRef<HTMLTextAreaElement>(null);
+    // (The field grows with its text where the browser does not do that by itself: lib/grow.ts.)
+    useLayoutEffect(() => {
+        if (input.current) growToFit(input.current, getComputedStyle(input.current));
+    }, [text]);
     /** What is in the composer now, for an answer that comes later. */
     const shown = useRef({ text, picked });
     shown.current = { text, picked };

@@ -68,21 +68,34 @@ fn a_text_arrives_is_acked_in_one_transaction_and_the_receipts_move_the_senders_
     assert_eq!(alice.line(&conv, &id).state, "delivered");
     assert_eq!(alice.applied()[before.0..], [vec!["send"], vec!["ack"]]);
 
-    // Bob reads: one transaction; no receipt answers a receipt.
+    // Bob reads: on his device only. No transaction, nothing owed that a page's `sync` would make one of.
+    let wanted = bob.heard("sync_wanted");
     bob.mark_read(&conv);
     assert_eq!(bob.conv(&conv).unwrap().unread, 0);
+    assert_eq!(bob.status().pending, 0);
+    world.settle(&[&alice, &bob]);
+    assert_eq!(bob.heard("sync_wanted"), wanted);
     assert_eq!(
         bob.applied()[before.1..],
-        [vec!["ack", "send"], vec!["send"]]
+        [vec!["ack", "send"]],
+        "reading made no transaction"
+    );
+    assert_eq!(alice.line(&conv, &id).state, "delivered");
+    assert_eq!(alice.applied().len() - before.0, 2);
+
+    // Bob answers: the receipt rides in his message's transaction; no receipt answers a receipt.
+    bob.send(&conv, "hello alice");
+    assert_eq!(
+        bob.applied()[before.1..],
+        [vec!["ack", "send"], vec!["send", "send"]]
     );
     world.settle(&[&alice, &bob]);
     assert_eq!(alice.line(&conv, &id).state, "read");
     assert_eq!(
         bob.applied().len() - before.1,
-        2,
-        "nothing answers alice's acknowledgement"
+        3,
+        "bob acknowledges alice's receipt for his message, and nothing else"
     );
-    assert_eq!(alice.applied().len() - before.0, 3);
     assert!(
         world.chain(|chain| chain.mails.is_empty() && chain.refused.is_empty()),
         "{:?}",
@@ -413,4 +426,70 @@ fn a_name_that_is_no_account_cannot_be_written_to() {
         .try_call::<_, String>("open_dm", ("Not A Name".to_string(),))
         .is_err());
     assert!(alice.convs().is_empty());
+}
+
+/// What bob's account sent to alice that was a read receipt naming `id`, as alice's device took it:
+/// her line's state is `read`.
+fn read_by_bob(alice: &Peer, conv: &str, id: &str) -> bool {
+    alice.line(conv, id).state == "read"
+}
+
+#[test]
+fn reading_sends_nothing_and_the_receipts_ride_once_in_the_next_message_of_that_conversation() {
+    let world = World::new();
+    let (alice, bob, carol) = (
+        world.member("alice"),
+        world.member("bob"),
+        world.member("carol"),
+    );
+    let conv = alice.open_dm("bob");
+    assert_eq!(bob.open_dm("alice"), conv);
+    let other = bob.open_dm("carol");
+    assert_eq!(carol.open_dm("bob"), other);
+    let all = [&alice, &bob, &carol];
+
+    let one = alice.send(&conv, "one");
+    let two = alice.send(&conv, "two");
+    world.settle(&all);
+    assert_eq!(alice.line(&conv, &two).state, "delivered");
+    let before = bob.transactions();
+
+    // OPENING THE CONVERSATION (what a page does for an address): read here, and nothing leaves the device,
+    // however often it is opened and however long a page answers `sync_wanted`.
+    bob.mark_read(&conv);
+    bob.mark_read(&conv);
+    assert_eq!(bob.conv(&conv).unwrap().unread, 0);
+    bob.wait(chat_client_plugin::engine::ACK_SETTLE_MS + chat_client_plugin::engine::DEBOUNCE_MS);
+    bob.done("sync", ());
+    world.settle(&all);
+    assert_eq!(bob.transactions(), before, "reading is no transaction");
+    assert_eq!(bob.status().pending, 0);
+    assert!(!read_by_bob(&alice, &conv, &one) && !read_by_bob(&alice, &conv, &two));
+
+    // A message in ANOTHER conversation does not carry them.
+    bob.send(&other, "hello carol");
+    assert_eq!(bob.applied()[before..], [vec!["send"]]);
+    world.settle(&all);
+    assert!(!read_by_bob(&alice, &conv, &two));
+    let before = bob.transactions();
+
+    // They are kept while the device is off.
+    let bob = world.restart(bob);
+    let all = [&alice, &bob, &carol];
+    assert_eq!(bob.status().pending, 0);
+
+    // HIS NEXT MESSAGE THERE carries them: one receipt for both, in the message's own transaction.
+    bob.send(&conv, "three");
+    assert_eq!(bob.applied()[before..], [vec!["send", "send"]]);
+    world.settle(&all);
+    assert!(read_by_bob(&alice, &conv, &one) && read_by_bob(&alice, &conv, &two));
+    let before = bob.transactions();
+
+    // ONCE: reading again and writing again sends the message alone.
+    bob.mark_read(&conv);
+    bob.send(&conv, "four");
+    assert_eq!(bob.applied()[before..], [vec!["send"]]);
+    let bob = world.restart(bob);
+    bob.send(&conv, "five");
+    assert_eq!(bob.applied()[before..], [vec!["send"], vec!["send"]]);
 }

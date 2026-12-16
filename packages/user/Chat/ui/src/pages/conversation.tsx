@@ -1,7 +1,10 @@
 // ONE CONVERSATION: who it is with, the thread, and the composer.
 //
 // Opening it marks it read (`mark_read`), and so does every change of it
-// while it is on the screen. A REQUEST (a first message from somebody who
+// while it is on the screen: ON THIS DEVICE ONLY. The page is here because
+// its address says so, which is no press, so nothing is signed and nothing
+// is sent for it; the plugin sends the read receipts with the next message
+// the person writes here. A REQUEST (a first message from somebody who
 // is neither a contact nor accepted) is not marked read and shows the text
 // only, with the two answers in place of the composer.
 import { ArrowDown, ArrowLeft, Info, Phone, ShieldAlert, Video } from "lucide-react";
@@ -98,7 +101,7 @@ const Conversation = ({ conv }: { conv: Hex }) => {
         }
     }, []);
 
-    // READ: when it is opened, and whenever something came while it is shown.
+    // READ: when it is opened, and whenever something came while it is shown. (On the device: no transaction.)
     const newest = thread.messages.at(-1)?.id;
     const known = !!info && !thread.loading;
     useEffect(() => {

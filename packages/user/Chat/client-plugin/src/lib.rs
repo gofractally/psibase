@@ -945,6 +945,8 @@ impl ApiHandler for Chat {
             };
             let bytes: Vec<Vec<u8>> = attachments.into_iter().map(|a| a.bytes).collect();
             engine::append_own(&identity, &conv, line, &bytes).await?;
+            // The user wrote here: what they read here is said with it.
+            engine::release_reads(&identity, &conv).await?;
             // What was being written is sent.
             if with(|core| core.flag(&state_key("draft", &conv))) {
                 engine::set_state(&identity, &state_key("draft", &conv), None).await?;
@@ -993,6 +995,8 @@ impl ApiHandler for Chat {
                 false,
             )
             .await?;
+            // (The user's own word here, as a message is.)
+            engine::release_reads(&identity, &conv).await?;
             if engine::react_mine(&identity, &conv, &target, &emoji, on).await? {
                 changed(&conv);
             }
@@ -1058,10 +1062,11 @@ impl ApiHandler for Chat {
             for id in &seen {
                 engine::set_state(&identity, &engine::seen_key(&conv, id), Some(&now)).await?;
             }
-            // Never for a conversation that is still a request.
+            // NOTHING IS SENT FOR IT: the receipts wait on the device for the user's next word in this
+            // conversation (`engine::release_reads`). Never for a conversation that is still a request.
             if !row.request {
                 for (to, ids) in read {
-                    engine::owe(&identity, &conv, to, &[], &ids).await?;
+                    engine::owe_read(&identity, &conv, to, &ids).await?;
                 }
             }
             with(|core| {
@@ -1073,9 +1078,7 @@ impl ApiHandler for Chat {
             engine::save_conv(&identity, &conv).await?;
             changed(&conv);
         }
-        // (A mail that came this moment: its acknowledgement and the receipts go in ONE transaction, a moment later.)
-        engine::settle().await;
-        engine::flush().await.map(|_| ())
+        Ok(())
     }
 
     async fn seen_at(&self, conv: String, id: String) -> Result<u64> {
@@ -1149,6 +1152,8 @@ impl ApiHandler for Chat {
             if held {
                 engine::release_held(&identity).await?;
             }
+            // (The user's press sends their word here again, and what they read here with it.)
+            engine::release_reads(&identity, &conv).await?;
             changed(&conv);
         }
         engine::flush().await.map(|_| ())

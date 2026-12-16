@@ -18,6 +18,8 @@ Host = "0.29.0"
 HttpServer = "0.29.0"
 # Files: the site is the folder `site` of the `chat` account's files.
 Ipfs = "0.29.0"
+# The store: the package lists itself (the service's postinstall and postboot: `appstore.listIfReady`).
+AppStore = "0.29.0"
 Transact = "0.29.0"
 
 [lib]

@@ -247,6 +247,7 @@ export type Methods = {
     retry: In<OnConv & { id: Hex }, null>;
     react: In<OnConv & { target: Hex; emoji: string; on: boolean }, null>;
     delete_for_me: In<OnConv & { id: Hex }, null>;
+    /** Read, on this device: nothing is signed or sent. The receipts go with the next message the person sends in that conversation. */
     mark_read: In<OnConv, null>;
     /** When that message was first read on any of my devices; 0: not read. */
     seen_at: In<OnConv & { id: Hex }, Ms>;

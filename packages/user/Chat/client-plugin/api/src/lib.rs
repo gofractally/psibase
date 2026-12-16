@@ -20,8 +20,16 @@
 //! acknowledgement that deletes the mail, the delivery receipts) is kept as
 //! pending work, the event `sync_wanted` says so, and a view answers it by
 //! calling [`Api::sync`]: one transaction for the whole batch. Every other
-//! command of a view (`send_text`, `mark_read`, ...) carries the pending
-//! work in its own transaction too.
+//! command of a view that sends something (`send_text`, `react`, ...)
+//! carries the pending work in its own transaction too.
+//!
+//! READING SENDS NOTHING. A page shows a conversation because its address
+//! says so, which is no press of the user's (and another app can open that
+//! address): `mark_read` changes the device only. The read receipts wait
+//! there, and go with the next thing the user sends IN THAT CONVERSATION
+//! (`send_text`, `react`, `retry`): over the channel to their account, or
+//! in that command's transaction. Never in a transaction of their own, and
+//! never in `sync`'s.
 
 use psibase_client_plugin::{interface, Connection, Page};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -363,7 +371,9 @@ interface! {
         fn send_text(conv: String, text: String, reply_to: Option<String>, attachments: Vec<OutAttachment>) -> String;
         fn react(conv: String, target: String, emoji: String, on: bool);
         fn delete_for_me(conv: String, id: String);
-        /// Everything in `conv` is read, now. WHEN each message was first
+        /// Everything in `conv` is read, now, ON THE DEVICE: no transaction
+        /// and nothing over any carrier (the receipts wait for the user's
+        /// next message in `conv`; the crate's head). WHEN each message was first
         /// read is kept for all of the account's devices (the state entry
         /// `seen/<conv>/<message>`), and THE EARLIEST TIME HOLDS: reading it
         /// again, here or on another device, changes nothing.

@@ -40,13 +40,30 @@ const storeOf = (reads: SeedRead[], save: (seed: string) => void = () => undefin
 };
 
 describe("bootstrap", () => {
-    it("makes a seed where there is none: saved, unlocked, published, in that order", async () => {
+    it("makes a seed where there is none, once the person pressed: saved, unlocked, published, in that order", async () => {
         const { plugin, state } = pluginOf(null);
         const { store, log } = storeOf([{ kind: "none" }]);
-        expect(await bootstrap(plugin, store, {}, random)).toEqual({ kind: "ready" });
+        const memo: Memo = { setup: true };
+        expect(await bootstrap(plugin, store, memo, random)).toEqual({ kind: "ready" });
         expect(log).toEqual(["read", `save ${SEED_A}`]);
         expect(state.calls).toEqual(["status", "make_seed_needed", "unlock", "publish_keys"]);
         expect(state.chain).toBe(SEED_A);
+        // The press was for that key: it is over.
+        expect(memo.setup).toBe(false);
+    });
+
+    it("makes, saves and publishes nothing before the press: it says that Chat is to be set up", async () => {
+        const { plugin, state } = pluginOf(null);
+        const { store, log } = storeOf([{ kind: "none" }]);
+        expect(await bootstrap(plugin, store, {}, random)).toEqual({ kind: "setup" });
+        expect(log).toEqual(["read"]);
+        expect(state.calls).toEqual(["status", "make_seed_needed"]);
+        expect(state.chain).toBeNull();
+        // A seed that is in the files already is opened (nothing is signed for that), and not published.
+        const kept = pluginOf(null);
+        expect(await bootstrap(kept.plugin, storeOf([{ kind: "seed", seed: SEED_B }]).store, {}, random)).toEqual({ kind: "setup" });
+        expect(kept.state.calls).toEqual(["status", "unlock"]);
+        expect(kept.state.chain).toBeNull();
     });
 
     it("uses the file's seed and publishes nothing when it is the chain's", async () => {
@@ -73,7 +90,7 @@ describe("bootstrap", () => {
         const { store } = storeOf([{ kind: "none" }], () => {
             throw new SeedNotSaved("locked", true);
         });
-        expect(await bootstrap(saving.plugin, store, {}, random)).toEqual({ kind: "locked" });
+        expect(await bootstrap(saving.plugin, store, { setup: true }, random)).toEqual({ kind: "locked" });
         expect(saving.state.calls).toEqual(["status", "make_seed_needed"]);
     });
 
@@ -90,7 +107,7 @@ describe("bootstrap", () => {
         const { store } = storeOf([{ kind: "none" }], () => {
             throw new SeedNotSaved("needs-user", false, { sentence: "Let Chat keep up to 64 KB in your files?", hop: "h1" });
         });
-        expect(await bootstrap(plugin, store, {}, random)).toEqual({ kind: "grant", grant: { sentence: "Let Chat keep up to 64 KB in your files?", hop: "h1" } });
+        expect(await bootstrap(plugin, store, { setup: true }, random)).toEqual({ kind: "grant", grant: { sentence: "Let Chat keep up to 64 KB in your files?", hop: "h1" } });
         expect(state.calls).toEqual(["status", "make_seed_needed"]);
     });
 
@@ -204,7 +221,7 @@ describe("the seed's file (openSettings over the vault and the plugin's file)", 
         await expect(store.save(SEED_B)).rejects.toMatchObject({ locked: false, grant: { sentence: "whether chat may keep files for you is yours to decide, in Files", hop: "" } });
         plugin.chainSeed = null;
         plugin.keyVersion = 0;
-        expect(await bootstrap(plugin, store, {}, () => new Uint8Array(32).fill(7))).toEqual({ kind: "grant", grant: { sentence: "whether chat may keep files for you is yours to decide, in Files", hop: "" } });
+        expect(await bootstrap(plugin, store, { setup: true }, () => new Uint8Array(32).fill(7))).toEqual({ kind: "grant", grant: { sentence: "whether chat may keep files for you is yours to decide, in Files", hop: "" } });
         // Any other failure of the write is still said as it is.
         plugin.call = ((method: string, args: never) => (method === "settings_write" ? Promise.reject(new Error("no fuel")) : call(method as "status", args))) as typeof plugin.call;
         await expect(vaultSeedStore(plugin, vault, "alice").save(SEED_B)).rejects.toMatchObject({ locked: false, grant: undefined });

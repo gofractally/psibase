@@ -146,6 +146,13 @@ export const App = ({ plugin, rtc, router, seeds, ownTab, onSignIn, onProceed }:
                 busy={busy}
                 onSignIn={onSignIn}
                 onRetry={askAgain}
+                onSetup={() => {
+                    // THE PRESS a first key waits for (./identity.ts `Memo.setup`): it is made, saved and published now.
+                    let memo = memos.current.get(user);
+                    if (!memo) memos.current.set(user, (memo = {}));
+                    memo.setup = true;
+                    askAgain();
+                }}
                 onProceed={onProceed}
                 onPublish={() => {
                     // (One thing at a time about the key: a check the plugin asks for meanwhile is made after this.)
