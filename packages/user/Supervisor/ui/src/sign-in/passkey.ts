@@ -348,6 +348,15 @@ export interface SealedGrant {
     sealed: string;
 }
 
+// THE VISITOR CHOSE "OTHER OPTIONS" ON THIS PAGE: the vault's page is told so with the address it is sent
+// (`other=1`), and asks there for the account's secret key in place of the passkey, at once, with no passkey
+// asked for first (Vault passkey/secret-key.ts). The key itself is typed on the vault's page and nowhere else;
+// this page has no field for it. The choice is this page load's: it is not kept.
+let otherWay = false;
+export const chooseOtherWay = (chosen = true): void => {
+    otherWay = chosen;
+};
+
 /**
  * Sends the visitor to the vault's page and never returns. What the page
  * was doing is kept for this tab, under a value the return must carry: a
@@ -363,7 +372,7 @@ const toVaultPage = async (params: Record<string, string>, resume: Resume, grant
     const back = topAddress();
     for (const name of ["pk", "pk_error", "pk_message"]) back.searchParams.delete(name);
     back.searchParams.set("pk_state", state);
-    params = { ...params, return: back.href };
+    params = { ...params, ...(otherWay ? { other: "1" } : {}), return: back.href };
     // (And the vault's own page is told, by its frame here, the very address the visitor is sent to, every parameter
     // of it: it makes or uses a passkey for that address and never on an address alone, nor for one that differs
     // from it in anything. Vault passkey/intent.ts. The frame adds `to` to what it notes, as it is added here.)

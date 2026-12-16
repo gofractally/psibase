@@ -101,6 +101,7 @@ import {
     fromB64Url,
     type SealedGrant,
     makePasskey,
+    chooseOtherWay,
     takeReturn,
     warmForLogIn,
     readPasskey,
@@ -1877,6 +1878,13 @@ const start = async () => {
 
     $("start-form").addEventListener("submit", (e) => {
         e.preventDefault();
+        chooseOtherWay(false);
+        void signIn();
+    });
+    // "Other options": the same log-in, for the same name, with the account's secret key in place of its passkey.
+    // The key is asked for on the vault's page (passkey.ts `chooseOtherWay`); nothing of it is typed here.
+    $("start-other").addEventListener("click", () => {
+        chooseOtherWay();
         void signIn();
     });
 

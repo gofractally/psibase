@@ -375,6 +375,14 @@
                 font-size: inherit;
             }
 
+            /* "Other options" under the first screen's button: small text, with room to press it. */
+            #signin .si-other .si-link {
+                display: inline-flex;
+                align-items: center;
+                min-height: 44px;
+                padding: 0 10px;
+            }
+
             #signin .si-steps {
                 list-style: none;
                 display: flex;
@@ -1354,6 +1362,9 @@
                     </button>
                         </div>
                     </form>
+                    <!-- Another way than a passkey: the account's secret key, which is typed on the vault's page and
+                         nowhere else (src/sign-in/passkey.ts `chooseOtherWay`). Small secondary text, not a button. -->
+                    <p class="si-below si-other"><button class="si-link" id="start-other" type="button">Other options</button></p>
                     <p class="si-below" id="below" hidden></p>
 
                     <!-- A first account starts with a sign-in provider, which says the
