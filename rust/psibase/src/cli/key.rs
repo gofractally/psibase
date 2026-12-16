@@ -3,21 +3,32 @@
 //!
 //! A secp256k1 private key is written as WIF, the one-line form that
 //! Bitcoin tools use (`psibase::wif`). `--pem` gives the PKCS #8 PEM form
-//! that OpenSSL reads instead.
+//! that OpenSSL reads instead. A P-384 key (`--type p384`) has the PEM form
+//! only.
 
 use crate::{
-    generate_k1_private_key, k1_private_key_pem, load_k1_private_key, public_key_pem, wif_encode,
-    AnyPrivateKey, WifKey,
+    generate_k1_private_key, generate_p384_private_key_pem, k1_private_key_pem,
+    load_k1_private_key, public_key_pem, wif_encode, AnyPrivateKey, WifKey,
 };
 use anyhow::{Context, Error};
-use clap::Subcommand;
+use clap::{Subcommand, ValueEnum};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+/// The kind of key `psibase key generate` makes
+#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GeneratedKeyType {
+    /// secp256k1, written as WIF (or PEM with --pem)
+    K1,
+    /// P-384 (secp384r1), written as PEM. Its signatures are checked by
+    /// the verify-384 service
+    P384,
+}
+
 #[derive(Subcommand, Debug)]
 pub enum KeyCommand {
-    /// Create a new secp256k1 private key
+    /// Create a new private key (secp256k1 unless --type says otherwise)
     ///
     /// The key is printed in WIF, the one-line base58 form that Bitcoin
     /// tools read (K... or L...). Everywhere a psibase command takes a
@@ -26,6 +37,11 @@ pub enum KeyCommand {
     /// (`-o FILE`); a key typed on a command line stays in the shell's
     /// history.
     Generate {
+        /// The kind of key. A P-384 key is always written as a PKCS #8
+        /// PEM document: WIF is a form of secp256k1 keys only
+        #[clap(long = "type", value_enum, default_value = "k1")]
+        key_type: GeneratedKeyType,
+
         /// Write the key as a PKCS #8 PEM document (the form OpenSSL
         /// reads) instead of WIF
         #[clap(long)]
@@ -85,8 +101,16 @@ fn write_private(path: &Path, text: &str) -> Result<(), Error> {
 
 pub fn handle_cli_key_cmd(command: &KeyCommand) -> Result<(), Error> {
     match command {
-        KeyCommand::Generate { pem, output } => {
-            let text = private_text(&generate_k1_private_key(), *pem)?;
+        KeyCommand::Generate {
+            key_type,
+            pem,
+            output,
+        } => {
+            let wif = *key_type == GeneratedKeyType::K1 && !*pem;
+            let text = match key_type {
+                GeneratedKeyType::K1 => private_text(&generate_k1_private_key(), *pem)?,
+                GeneratedKeyType::P384 => generate_p384_private_key_pem()?,
+            };
             match output {
                 Some(path) => {
                     write_private(path, &text)?;
@@ -94,7 +118,7 @@ pub fn handle_cli_key_cmd(command: &KeyCommand) -> Result<(), Error> {
                 }
                 None => print!("{}", text),
             }
-            if !*pem {
+            if wif {
                 eprintln!(
                     "The key is in WIF. For the PEM form: psibase key show --private --pem KEY"
                 );

@@ -771,6 +771,21 @@ set_tests_properties(rust-node-send-files PROPERTIES
     TIMEOUT 400
 )
 
+# A P-384 key made by the command line signs a transaction that the
+# verify-384 service accepts, on psinode-rs (gofractally/psibase#2554;
+# programs/psinode/tests/test_psibase.py). About 45 s.
+add_test(
+    NAME rust-node-sign-p384
+    COMMAND ${rust_node_python_test} --test test_psibase --time-limit 300
+            TestPsibase.test_sign_p384
+)
+set_tests_properties(rust-node-sign-p384 PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 400
+)
+
 # psinode-rs with file loggers: made to log, its files rotated by size, by
 # time and at its end (psinode/live/logging_live.py; psinode/LOGGING.md).
 # The node's files are kept in ${CMAKE_BINARY_DIR}/rust-node-live/logging

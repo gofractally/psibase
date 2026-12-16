@@ -211,6 +211,86 @@ impl Signer for EcdsaPrivateKey {
 }
 
 #[cfg(not(target_family = "wasm"))]
+const OID_SECP384R1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.132.0.34");
+
+/// A P-384 private key held in memory (gofractally/psibase#2554).
+#[cfg(not(target_family = "wasm"))]
+#[derive(Debug, Clone)]
+struct P384PrivateKey {
+    key: p384::ecdsa::SigningKey,
+    pubkey: Vec<u8>,
+}
+
+/// The DER SubjectPublicKeyInfo of a P-384 key with its point as given:
+/// 49 bytes (compressed) or 97 (uncompressed), the two forms verify-384
+/// takes. Fails for any other length, a hybrid point, or a point that is
+/// not on the curve, so that a key no verifier would take is refused where
+/// it is loaded.
+#[cfg(not(target_family = "wasm"))]
+fn p384_public_key_info(point: &[u8]) -> Result<Vec<u8>, anyhow::Error> {
+    let form_ok = match point.first() {
+        Some(0x02) | Some(0x03) => point.len() == 49,
+        Some(0x04) => point.len() == 97,
+        _ => false,
+    };
+    if !form_ok || p384::PublicKey::from_sec1_bytes(point).is_err() {
+        return Err(Error::InvalidKey.into());
+    }
+    Ok(Encode::to_der(&SubjectPublicKeyInfo {
+        algorithm: spki::AlgorithmIdentifier {
+            oid: OID_ECDSA,
+            parameters: Some(OID_SECP384R1),
+        },
+        subject_public_key: BitStringRef::from_bytes(point)?,
+    })?)
+}
+
+/// The key whose secret scalar is `secret`: exactly 48 bytes, big-endian,
+/// in [1, n-1]. (The library would take a shorter slice as a number.)
+#[cfg(not(target_family = "wasm"))]
+fn p384_signing_key(secret: &[u8]) -> Result<p384::ecdsa::SigningKey, Error> {
+    if secret.len() != 48 {
+        return Err(Error::InvalidKey);
+    }
+    p384::ecdsa::SigningKey::from_slice(secret).map_err(|_| Error::InvalidKey)
+}
+
+/// The point of `key`'s public key, compressed (49 bytes) or not (97).
+#[cfg(not(target_family = "wasm"))]
+fn p384_point(key: &p384::ecdsa::SigningKey, compressed: bool) -> Vec<u8> {
+    key.verifying_key()
+        .to_encoded_point(compressed)
+        .as_bytes()
+        .to_vec()
+}
+
+/// What a P-384 key signs and how (the rule of the verify-384 service): the
+/// message is the 32-byte transaction id, SHA-256 of the packed
+/// transaction; the signature is ECDSA with SHA-384 over that id, as
+/// r || s, 96 bytes, in the low-S form. Deterministic (RFC 6979).
+#[cfg(not(target_family = "wasm"))]
+fn p384_sign_id(key: &p384::ecdsa::SigningKey, id: &[u8; 32]) -> Vec<u8> {
+    use p384::ecdsa::signature::Signer as _;
+    let signature: p384::ecdsa::Signature = key.sign(id);
+    let signature = signature.normalize_s().unwrap_or(signature);
+    signature.to_bytes().to_vec()
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Signer for P384PrivateKey {
+    fn get_claim(&self) -> crate::Claim {
+        crate::Claim {
+            service: crate::VERIFY_384,
+            rawData: self.pubkey.clone().into(),
+        }
+    }
+    fn sign(&self, data: &[u8]) -> Vec<u8> {
+        let id: [u8; 32] = Sha256::digest(data).into();
+        p384_sign_id(&self.key, &id)
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
 #[derive(Debug, Clone)]
 struct PKCS11PrivateKey {
     session: Arc<Mutex<Session>>,
@@ -715,6 +795,26 @@ pub fn load_private_key(key: &str) -> Result<Arc<dyn Signer>, anyhow::Error> {
                 parameters: Some(oid),
             };
 
+            if oid == OID_SECP384R1 {
+                // A P-384 key claims the public key in the form the file
+                // has it, which must be the form the account stores; a file
+                // without one signs for the compressed key.
+                let ec_key = sec1::EcPrivateKey::from_der(pkcs8_key.private_key)?;
+                let key = p384_signing_key(ec_key.private_key)?;
+                let point = match ec_key.public_key {
+                    Some(point) => {
+                        if point != &p384_point(&key, point.len() == 49)[..] {
+                            return Err(Error::InvalidKey.into());
+                        }
+                        point.to_vec()
+                    }
+                    None => p384_point(&key, true),
+                };
+                return Ok(Arc::new(P384PrivateKey {
+                    pubkey: p384_public_key_info(&point)?,
+                    key,
+                }));
+            }
             let pubkey = sec1::EcPrivateKey::from_der(pkcs8_key.private_key)?.public_key;
             let pubkey_info = Encode::to_der(&SubjectPublicKeyInfo {
                 algorithm: algid,
@@ -1052,6 +1152,41 @@ pub fn k1_private_key_pem(key: &crate::WifKey) -> Result<String, anyhow::Error> 
         algorithm: spki::AlgorithmIdentifier {
             oid: OID_ECDSA,
             parameters: Some(AnyRef::from(&OID_SECP256K1)),
+        },
+        private_key: &ec_key,
+        public_key: None,
+    })?;
+    Ok(pem::encode_config(
+        &pem::Pem::new("PRIVATE KEY", der),
+        pem::EncodeConfig::new().set_line_ending(pem::LineEnding::LF),
+    ))
+}
+
+/// A new P-384 private key as a PKCS #8 PEM document, the form OpenSSL
+/// reads and the only text form such a key has (WIF is secp256k1's). The
+/// public key inside is compressed (49 bytes): signing with the file claims
+/// that key, and it is the smaller of the two forms an account can store.
+#[cfg(not(target_family = "wasm"))]
+pub fn generate_p384_private_key_pem() -> Result<String, anyhow::Error> {
+    let key = p384::ecdsa::SigningKey::random(&mut OsRng);
+    p384_private_key_pem(&key.to_bytes(), true)
+}
+
+/// The PKCS #8 PEM document of the P-384 private key `secret` (48 bytes,
+/// big-endian), with its public key in the form asked for.
+#[cfg(not(target_family = "wasm"))]
+pub fn p384_private_key_pem(secret: &[u8], compressed: bool) -> Result<String, anyhow::Error> {
+    let key = p384_signing_key(secret)?;
+    let point = p384_point(&key, compressed);
+    let ec_key = Encode::to_der(&sec1::EcPrivateKey {
+        private_key: secret,
+        parameters: None,
+        public_key: Some(&point),
+    })?;
+    let der = Encode::to_der(&pkcs8::PrivateKeyInfo {
+        algorithm: spki::AlgorithmIdentifier {
+            oid: OID_ECDSA,
+            parameters: Some(AnyRef::from(&OID_SECP384R1)),
         },
         private_key: &ec_key,
         public_key: None,

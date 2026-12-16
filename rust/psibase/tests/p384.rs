@@ -1,0 +1,136 @@
+//! P-384 keys as the command line makes and uses them
+//! (gofractally/psibase#2554): the key file, the claim, and the signature,
+//! held against the rule of the verify-384 service: ECDSA with SHA-384 over
+//! the 32-byte transaction id, r || s in 96 bytes, low-S, the key a DER
+//! SubjectPublicKeyInfo with a compressed or uncompressed point.
+#![cfg(not(target_family = "wasm"))]
+
+use p384::ecdsa::signature::Verifier;
+use p384::elliptic_curve::scalar::IsHigh;
+use psibase::*;
+use sha2::{Digest, Sha256};
+use std::str::FromStr;
+
+// AlgorithmIdentifier { id-ecPublicKey, secp384r1 }, as verify-384 has it
+const ALGORITHM: [u8; 18] = [
+    0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x05, 0x2b, 0x81, 0x04,
+    0x00, 0x22,
+];
+
+fn point_of(spki: &[u8]) -> &[u8] {
+    let header = 2 + ALGORITHM.len() + 3;
+    assert_eq!(spki[0], 0x30);
+    assert_eq!(spki[1] as usize, spki.len() - 2);
+    assert_eq!(spki[2..2 + ALGORITHM.len()], ALGORITHM);
+    assert_eq!(spki[header - 3], 0x03);
+    assert_eq!(spki[header - 2] as usize, spki.len() - header + 1);
+    assert_eq!(spki[header - 1], 0x00);
+    &spki[header..]
+}
+
+/// What the service does with a claim and a proof.
+fn verifies(spki: &[u8], id: &[u8; 32], proof: &[u8]) -> bool {
+    let Ok(key) = p384::ecdsa::VerifyingKey::from_sec1_bytes(point_of(spki)) else {
+        return false;
+    };
+    let Ok(signature) = p384::ecdsa::Signature::from_slice(proof) else {
+        return false;
+    };
+    proof.len() == 96 && !bool::from(signature.s().is_high()) && key.verify(id, &signature).is_ok()
+}
+
+fn signed(key: &AnyPrivateKey) -> (Claim, [u8; 32], Vec<u8>) {
+    let signed = sign_transaction(Transaction::default(), std::slice::from_ref(key)).unwrap();
+    let transaction = psio::to_pssz(&Transaction {
+        claims: vec![key.claim()],
+        ..Transaction::default()
+    });
+    assert_eq!(signed.transaction.bytes(), &transaction[..]);
+    let id: [u8; 32] = Sha256::digest(&transaction).into();
+    (key.claim(), id, signed.proofs[0].clone().into())
+}
+
+/// `psibase key generate --type p384`: a PKCS #8 PEM file that signs for
+/// its compressed public key, with a proof the service's rule accepts.
+#[test]
+fn a_generated_key_signs_what_verify_384_takes() {
+    let dir = tempfile::tempdir().unwrap();
+    let pem = generate_p384_private_key_pem().unwrap();
+    assert!(pem.starts_with("-----BEGIN PRIVATE KEY-----\n"));
+    let path = dir.path().join("key.pem");
+    std::fs::write(&path, &pem).unwrap();
+    let key = AnyPrivateKey::from_str(path.to_str().unwrap()).unwrap();
+
+    let (claim, id, proof) = signed(&key);
+    assert_eq!(claim.service, VERIFY_384);
+    assert_eq!(claim.service.to_string(), "verify-384");
+    assert_eq!(claim.rawData.len(), 72);
+    assert_eq!(point_of(&claim.rawData).len(), 49);
+    assert_eq!(proof.len(), 96);
+    assert!(verifies(&claim.rawData, &id, &proof));
+
+    // not over another id, and not with a bit of the proof changed
+    let mut other = id;
+    other[0] ^= 1;
+    assert!(!verifies(&claim.rawData, &other, &proof));
+    let mut changed = proof.clone();
+    changed[95] ^= 1;
+    assert!(!verifies(&claim.rawData, &id, &changed));
+
+    // the same key signs the same bytes again (RFC 6979)
+    assert_eq!(signed(&key).2, proof);
+
+    // Until the key type is in the verifier table no account key record
+    // takes such a key: as a public key (-k) it is refused.
+    let public = dir.path().join("key.pub");
+    std::fs::write(&public, public_key_pem(&claim.rawData)).unwrap();
+    assert!(AnyPublicKey::from_str(public.to_str().unwrap()).is_err());
+    assert_eq!(verifier_for(&claim.rawData), None);
+}
+
+/// One fixed key, both forms of its point: the file's form is the claim's
+/// form, the proof is the same and is low-S, and a file whose public key is
+/// not the private key's is refused.
+#[test]
+fn a_fixed_key_in_both_forms_of_its_point() {
+    let secret = [0x5au8; 48];
+    let dir = tempfile::tempdir().unwrap();
+    let mut proofs = vec![];
+    for (compressed, size) in [(true, 49), (false, 97)] {
+        let pem = p384_private_key_pem(&secret, compressed).unwrap();
+        let path = dir.path().join(format!("key-{compressed}.pem"));
+        std::fs::write(&path, &pem).unwrap();
+        let key = AnyPrivateKey::from_str(path.to_str().unwrap()).unwrap();
+        let (claim, id, proof) = signed(&key);
+        assert_eq!(point_of(&claim.rawData).len(), size);
+        assert!(verifies(&claim.rawData, &id, &proof));
+        proofs.push((claim.rawData.len(), proof));
+    }
+    assert_eq!(proofs[0].0, 72);
+    assert_eq!(proofs[1].0, 120);
+    // (the claim is part of what is signed, so the two proofs differ)
+    assert_ne!(proofs[0].1, proofs[1].1);
+
+    // many messages: every proof is low-S
+    let key_pem = p384_private_key_pem(&secret, true).unwrap();
+    let path = dir.path().join("many.pem");
+    std::fs::write(&path, key_pem).unwrap();
+    let key = AnyPrivateKey::from_str(path.to_str().unwrap()).unwrap();
+    for i in 0..64u32 {
+        let trx = Transaction {
+            tapos: Tapos {
+                refBlockIndex: i as u8,
+                ..Tapos::default()
+            },
+            ..Transaction::default()
+        };
+        let signed = sign_transaction(trx, std::slice::from_ref(&key)).unwrap();
+        let id: [u8; 32] = Sha256::digest(signed.transaction.bytes()).into();
+        let proof: Vec<u8> = signed.proofs[0].clone().into();
+        assert!(verifies(&key.claim().rawData, &id, &proof), "message {i}");
+    }
+
+    // 0 and a too-short secret are not keys
+    assert!(p384_private_key_pem(&[0u8; 48], true).is_err());
+    assert!(p384_private_key_pem(&[1u8; 32], true).is_err());
+}

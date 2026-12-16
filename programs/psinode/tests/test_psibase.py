@@ -5,6 +5,8 @@ from predicates import *
 from services import *
 import testutil
 import time
+import base64
+import shutil
 import json
 import zipfile
 import tempfile
@@ -89,6 +91,18 @@ def make_package_repository(directory, packages):
         index.append(package.write(directory))
     with open(os.path.join(directory, 'index.json'), 'w') as file:
         file.write(json.dumps(index))
+
+def built_package(filename):
+    '''A package file of the build the command line under test belongs to'''
+    for tool in ('psibase', testutil.args.psinode):
+        path = shutil.which(tool)
+        directory = os.path.dirname(os.path.realpath(path)) if path else None
+        while directory and directory != os.path.dirname(directory):
+            candidate = os.path.join(directory, 'share', 'psibase', 'packages', filename)
+            if os.path.exists(candidate):
+                return candidate
+            directory = os.path.dirname(directory)
+    raise FileNotFoundError(filename)
 
 def make_wasm(name=''):
     '''Returns a wasm module with a function called name. This is used to produce
@@ -490,6 +504,67 @@ class TestPsibase(unittest.TestCase):
         refused = a.run_psibase(['modify', 'alice', '-i', '--sign', mistyped] + a.node_args(), check=False, stderr=subprocess.PIPE, encoding='utf-8')
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn('check digits do not match', refused.stderr)
+
+    @testutil.psinode_test
+    def test_sign_p384(self, cluster):
+        '''A P-384 key made by the command line signs a transaction that the
+        verify-384 service accepts (gofractally/psibase#2554). The first
+        transaction on a chain to carry such a claim: the sender is an
+        auth-any account, so the claim is checked by Transact and its
+        verify service and by nothing else.'''
+        a = cluster.complete(*testutil.generate_names(1))[0]
+        a.boot(packages=['Minimal', 'Explorer'])
+        def psibase_output(args):
+            return a.run_psibase(args, stdout=subprocess.PIPE, encoding='utf-8').stdout
+        def new_account(name):
+            return json.dumps(
+                [{"sender":"root",
+                  "service":"accounts",
+                  "method":"newAccount",
+                  "data":{"name":name,"authService":"auth-any","mode":2}}])
+
+        key_file = os.path.join(a.dir, 'p384.pem')
+        a.run_psibase(['key', 'generate', '--type', 'p384', '-o', key_file])
+        self.assertEqual(os.stat(key_file).st_mode & 0o777, 0o600)
+        with open(key_file) as f:
+            self.assertTrue(f.read().startswith('-----BEGIN PRIVATE KEY-----\n'))
+        # Its public key: a DER SubjectPublicKeyInfo of 72 bytes (the
+        # compressed point), which is what the claim carries.
+        public = psibase_output(['key', 'show', key_file])
+        self.assertTrue(public.startswith('-----BEGIN PUBLIC KEY-----\n'))
+        der = base64.b64decode(''.join(public.strip().split('\n')[1:-1]))
+        self.assertEqual(len(der), 72)
+        self.assertEqual(der[:20].hex(), '3046301006072a8648ce3d020106052b81040022')
+        # a P-384 key has no WIF form
+        refused = a.run_psibase(['key', 'show', '--private', key_file], check=False, stderr=subprocess.PIPE, encoding='utf-8')
+        self.assertNotEqual(refused.returncode, 0)
+
+        # Without the service on the chain the claim cannot be checked,
+        # and the transaction is refused: the claim is not ignored.
+        refused = a.run_psibase(['push', '--sign', key_file] + a.node_args(), input=new_account('eeeee12345'), text=True, check=False, stderr=subprocess.PIPE)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn('verify-384::verifysys', refused.stderr)
+
+        # The package is built but not yet in the default index (nothing
+        # depends on it): install it from a source made of its file.
+        with tempfile.TemporaryDirectory() as source:
+            name = 'VerifyP384.psi'
+            shutil.copy(built_package(name), os.path.join(source, name))
+            with zipfile.ZipFile(os.path.join(source, name)) as archive:
+                meta = json.loads(archive.read('meta.json'))
+            with open(os.path.join(source, name), 'rb') as f:
+                meta['sha256'] = hashlib.sha256(f.read()).hexdigest()
+            meta['file'] = name
+            with open(os.path.join(source, 'index.json'), 'w') as f:
+                json.dump([meta], f)
+            a.run_psibase(['install', '-y'] + a.node_args() + ['VerifyP384', '--package-source', source])
+        a.wait(new_block())
+        a.run_psibase(['push', '--sign', key_file] + a.node_args(), input=new_account('fffff12345'), text=True)
+        a.wait(new_block())
+        res = a.graphql('accounts', 'query { getAccount(accountName: "fffff12345") { authService } }')
+        self.assertEqual(res['getAccount']['authService'], 'auth-any')
+        res = a.graphql('accounts', 'query { getAccount(accountName: "eeeee12345") { authService } }')
+        self.assertIsNone(res['getAccount'])
 
     @testutil.psinode_test
     def test_staged_install(self, cluster):

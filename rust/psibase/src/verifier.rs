@@ -33,6 +33,12 @@ pub const VERIFY_BR1: AccountNumber = AccountNumber::new(account_raw!("verify-br
 /// functions below, which go by a key's type, do not name it.
 pub const VERIFY_BLS: AccountNumber = AccountNumber::new(account_raw!("verify-bls"));
 
+/// Verifies secp384r1 (P-384) signatures: ECDSA with SHA-384 over the
+/// 32-byte transaction id (gofractally/psibase#2554). Not yet a key type of
+/// the table below: no account key record accepts such a key until it is.
+/// A signer that holds a P-384 key names this service in its claim.
+pub const VERIFY_384: AccountNumber = AccountNumber::new(account_raw!("verify-384"));
+
 // The verifiers allowed for each key type, the default first.
 const K1_VERIFIERS: [AccountNumber; 1] = [VERIFY_K1];
 const R1_VERIFIERS: [AccountNumber; 2] = [VERIFY_R1, VERIFY_BR1];
