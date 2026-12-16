@@ -1295,7 +1295,7 @@ export const partOne = async (options = {}) => {
             const card = document.querySelector('[data-testid="boot-installed"]').closest('[class*="rounded"]') ?? document.body;
             return { open: details?.open, namesShown: !!names && (names.checkVisibility ? names.checkVisibility() : details?.open === true), names: text("boot-installed-names"), held: text("boot-held"), take: text("producer-take"), later: text("boot-later"), next: document.querySelectorAll('[data-testid="boot-next"], [data-testid="boot-go-signup"]').length, buttons: [...document.querySelectorAll('[data-testid="boot-take-producer"] button, [data-testid="boot-later"]')].map((b) => b.textContent.trim()), homeLinks: [...card.querySelectorAll("a")].filter((a) => a.textContent.trim() === "Home").length, dashboards: [...card.querySelectorAll("button")].filter((b) => b.textContent.trim() === "Admin Dashboard").length };
         });
-        const names = end.names.replace(/\. More can be installed from the Packages page\.$/, "").split(", ");
+        const names = end.names.replace(/\. More apps can be installed in Home, under Config\.$/, "").split(", ");
         same(told, `${names.length} packages installed. None failed, none skipped.`, "the boot's end, its one line");
         expect(names.length > 20 && ["Accounts", "Tokens", "Packages"].every((name) => names.includes(name)), `the names behind Details: ${end.names.slice(0, 300)}`);
         same([end.open, end.namesShown], [false, false], "Details: open, and its names drawn, before anybody pressed it");

@@ -59,8 +59,8 @@ export const BootSuccess = ({ installed = [] }: { installed?: string[] }) => {
                                     className="mt-1 break-words text-xs"
                                     data-testid="boot-installed-names"
                                 >
-                                    {installed.join(", ")}. More can be
-                                    installed from the Packages page.
+                                    {installed.join(", ")}. More apps can
+                                    be installed in Home, under Config.
                                 </p>
                             </details>
                         </div>
