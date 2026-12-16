@@ -682,6 +682,38 @@ Not done: the start-up line still reports the configured bound and
 (`psitri_storage.rs` `usage()`: `disk_bound` false, `blocks_reserved`
 true), so the Rust node never prints the "does not reserve blocks" warning.
 
+### A flush that failed (Rust node; gofractally/psitri#64)
+
+A different stop, with a different exit status. When an `msync`, an `fsync`
+or the write protection of a sync fails, what the disk holds is unknown and a
+second try proves nothing. The C++ engine ends the process there with exit
+status 74. The Rust engine returns `Error::FlushFailed` from that commit,
+sync or close and from every later one, reports nothing more as durable and
+leaves the store marked open, so that its next read-write open recovers it.
+
+The node ends the process with the same status, 74
+(`psinode_storage::flush_failure`, `run.rs` `flush_failed`):
+
+* every engine error that crosses the storage boundary is looked at, and a
+  flush failure is remembered for the process;
+* the loop asks once a turn and stops in order, with one line at severity
+  `critical` that carries the engine's text (the operation, the file, the
+  system's error number);
+* `main` asks again after the store is closed, because the close is where a
+  failure of the compactor's own flush, or of the close's flush, is first
+  seen. The status is 74 whatever else the run ended with, and a restart
+  asked for through x-admin is not done.
+
+An operator's supervisor can tell the three apart: 0 a stop that was asked
+for, 1 an error (a full store among them), 74 a disk that did not take a
+flush. After 74 the disk is the thing to look at before the node is started
+again.
+
+Tested by unit tests only (the record, the conversion, the line, the exit
+status). No test makes a real flush fail under a running node: the engine
+has no public way to make one fail, and its own tests cover the engine's
+side.
+
 ## 4. Tests
 
 See `NOTES.md`, "Gap 12".

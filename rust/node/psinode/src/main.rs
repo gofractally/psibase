@@ -148,6 +148,10 @@ fn main() -> ExitCode {
             1
         }
     };
+    // The store is closed. If one of its flushes failed, in the run or at
+    // the close, the process ends with the engine's exit code for that
+    // (gofractally/psitri#64), and is not restarted in place.
+    let code = psinode::run::flush_failed_exit(code);
     // C++ `main`, the end of its loop: a restart asked for through x-admin
     // (`POST /shutdown` with `restart`). The node has stopped and closed
     // its database; the process is replaced by a new one on the same

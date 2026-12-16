@@ -60,6 +60,11 @@ impl Error {
     pub fn is_storage_full(&self) -> bool {
         matches!(self, Error::Engine(e) if psitri::is_storage_full(e))
     }
+    /// A flush of the store failed (`flush_failure.rs`): the one error
+    /// after which the process should end.
+    pub fn is_flush_failure(&self) -> bool {
+        matches!(self, Error::Engine(e) if e.is_flush_failure())
+    }
 }
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -74,6 +79,7 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 impl From<psitri::Error> for Error {
     fn from(e: psitri::Error) -> Error {
+        crate::flush_failure::note(&e);
         Error::Engine(e)
     }
 }
@@ -404,7 +410,15 @@ impl Drop for State {
         // longer: every root made from it is gone.
         self.reader = None;
         self.writer = None;
-        self.engine = None;
+        // The close is asked for by name, for its answer: a flush that
+        // failed when no commit came after it (the compactor's, the close's
+        // own) shows nowhere else (`flush_failure.rs`). A close that is
+        // refused leaves the handle to be dropped, as before.
+        if let Some(engine) = self.engine.take() {
+            if let Err(e) = engine.close() {
+                crate::flush_failure::note(&e);
+            }
+        }
         if self.temporary.load(Ordering::Relaxed) {
             let _ = std::fs::remove_dir_all(&self.path);
         }

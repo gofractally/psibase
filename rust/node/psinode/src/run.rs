@@ -91,6 +91,10 @@ pub enum Exit {
     /// The merge thread ended by itself: without it the node makes no
     /// delta set, commits to none and removes no file.
     MergeThreadStopped,
+    /// A flush of the store failed (`psinode_storage::flush_failure`,
+    /// gofractally/psitri#64): what the disk holds is unknown, so the node
+    /// stops and the process ends with the engine's exit code for it.
+    FlushFailed,
 }
 
 /// Something the node thread runs between two events.
@@ -700,12 +704,52 @@ pub fn store_failed_message(what: &str, why: &str) -> String {
 /// The node's last line after such a stop.
 pub const STORE_FAILED: &str = "Stopped because the store failed; see the error above";
 
+/// The line for a flush of the store that failed (gofractally/psitri#64).
+/// `why` is the engine's text: the operation, the file and the system's
+/// error.
+pub fn flush_failed_message(why: &str) -> String {
+    format!("A flush of the database failed ({why}). What the disk holds is not known; nothing after it is reported durable. Stopping with exit status {}; the database is recovered when it is next opened.", psinode_storage::flush_failure::EXIT_CODE)
+}
+
+/// Said once in a process, by whoever sees it first: the loop or the end.
+static FLUSH_FAILURE_SAID: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a flush of the store has failed, said once at severity
+/// `critical`. One atomic read per turn of the loop; the same question is
+/// asked a last time when the store has been closed ([`flush_failed_exit`]).
+fn flush_failed() -> bool {
+    let Some(why) = psinode_storage::flush_failure::seen() else {
+        return false;
+    };
+    if !FLUSH_FAILURE_SAID.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        crate::logging::critical("psinode", &flush_failed_message(why));
+    }
+    true
+}
+
+/// The exit status of a process whose store's flush failed, whatever the
+/// run ended with otherwise; `code` when none did. To be asked when the
+/// store is closed, because the close is where a failure of the
+/// compactor's flush, or of the close's own, is first seen.
+pub fn flush_failed_exit(code: i32) -> i32 {
+    if flush_failed() {
+        psinode_storage::flush_failure::EXIT_CODE
+    } else {
+        code
+    }
+}
+
 /// A block the fork database did not execute because the store failed
 /// under it stops the node, as one it had no room for does
 /// (`note_block_refused_for_space`): the loop is left at once, everything
 /// is stopped in order, the store is closed, and the exit status is 1.
 /// Says so once, at severity `critical`.
 fn store_failed(node: &Node, said: &mut bool) -> bool {
+    // A failed flush is said by `flush_failed`, with its own exit code.
+    if psinode_storage::flush_failure::seen().is_some() {
+        return false;
+    }
     let Some((what, why)) = node.chain.store_failed() else {
         return false;
     };
@@ -964,6 +1008,9 @@ async fn event_loop(
             log::error!(target: "psinode", "Stopping: the merge thread has stopped, and a node does not run without it: {e}");
             break Exit::MergeThreadStopped;
         }
+        if flush_failed() {
+            break Exit::FlushFailed;
+        }
         if store_failed(node, &mut store_failure_said) {
             break Exit::StoreFailed;
         }
@@ -1073,6 +1120,9 @@ async fn event_loop(
         }
         // (at the end of the turn in which the block was tried: nothing
         // else is handled first)
+        if flush_failed() {
+            break Exit::FlushFailed;
+        }
         if store_failed(node, &mut store_failure_said) {
             break Exit::StoreFailed;
         }
@@ -1736,6 +1786,8 @@ fn run_node(
             1
         }
         Exit::MergeThreadStopped => 1,
+        // (said by the loop; `main` asks again when the store is closed)
+        Exit::FlushFailed => psinode_storage::flush_failure::EXIT_CODE,
     };
     // C++ `reportModules`
     let stats = node.chain.system_context().wasm_cache.stats();
@@ -1838,5 +1890,24 @@ mod config_file_tests {
             config_with_listeners("listener = 1\n", &[]),
             "listener = 1\n"
         );
+    }
+}
+
+#[cfg(test)]
+mod flush_failure_tests {
+    use super::*;
+
+    /// The line names the engine's text and the exit status, and a process
+    /// in which no flush failed keeps the status it had.
+    #[test]
+    fn the_line_and_the_status_of_a_process_with_no_failure() {
+        assert_eq!(
+            flush_failed_message("sal: fsync of /db/data/segs failed: os error 5"),
+            "A flush of the database failed (sal: fsync of /db/data/segs failed: os error 5). What the disk holds is not known; nothing after it is reported durable. Stopping with exit status 74; the database is recovered when it is next opened."
+        );
+        assert_eq!(psinode_storage::flush_failure::seen(), None);
+        assert!(!flush_failed());
+        assert_eq!(flush_failed_exit(0), 0);
+        assert_eq!(flush_failed_exit(1), 1);
     }
 }
