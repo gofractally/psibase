@@ -21,10 +21,10 @@ use bindings::exports::auth_multi::plugin::api::{Guest as Api, Member, Rule};
 use bindings::exports::supervisor::roles::roles_hook_auth::Guest as HookAuth;
 use bindings::host::client::api as Client;
 use bindings::host::http::api as Server;
-use bindings::host::types::types::Error;
+use bindings::host::types::types::{Claim, Error};
 use bindings::supervisor::roles::host as RolesHost;
 use bindings::supervisor::roles::types::{
-    Action, AskPage, Claim, KeySet, Level, Rendered, Working, WorkingState, WrapAnswer,
+    Action, AskPage, KeySet, Level, Rendered, Working, WorkingState, WrapAnswer,
 };
 use bindings::transact::plugin::api as Transact;
 use errors::ErrorType;

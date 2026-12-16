@@ -27,12 +27,9 @@ interface types {
         raw-data: list<u8>,
     }
 
-    /// A key, as transact:plugin/types.claim: the verify service and the key as that service reads it
-    /// (auth-sig: verify-sig, DER SubjectPublicKeyInfo).
-    record claim {
-        verify-service: string,
-        raw-data: list<u8>,
-    }
+    // A key, as host:types/types.claim: the verify service and the key as that service reads it
+    // (auth-sig: verify-sig, DER SubjectPublicKeyInfo).
+    use host:types/types.{claim};
 
     /// "Sign these actions as they are, with at least `needed` of `keys`." A passkey account: its one key, needed 1.
     record key-set {

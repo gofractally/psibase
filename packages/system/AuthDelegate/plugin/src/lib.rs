@@ -8,8 +8,9 @@ mod logic;
 use errors::ErrorType::*;
 use exports::auth_delegate::plugin::api::{Error, Guest as Api};
 use exports::auth_delegate::plugin::queries::Guest as Queries;
-use exports::transact_hook_user_auth::{Claim, Guest as HookUserAuth, Proof};
+use exports::transact_hook_user_auth::{Guest as HookUserAuth, Proof};
 use host::http::api::post_graphql_get_json;
+use host::types::types::Claim;
 use transact::plugin::api::add_action_to_transaction;
 
 use crate::trust::*;

@@ -10,7 +10,7 @@ use bindings::exports::transact_hook_user_auth::{Guest as HookUserAuth, *};
 
 use bindings::host::crypto::keyvault as HostCrypto;
 use bindings::transact::plugin::api as Transact;
-use psibase_plugin::types as HostTypes;
+use psibase_plugin::types::{self as HostTypes, Claim};
 
 use psibase::services::auth_recover::Wrapper as MyService;
 use psibase_plugin::{
