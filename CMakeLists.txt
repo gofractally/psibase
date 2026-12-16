@@ -2486,7 +2486,10 @@ psibase_package(
 )
 
 function(write_package_index target dir reserve)
-    set(deps ${CMAKE_CURRENT_SOURCE_DIR}/make_package_index.sh)
+    # The index states each file's IPFS handle, which the command line
+    # computes (`psibase files id`): the one rule, not a second one here.
+    set(psibase-cli ${CMAKE_CURRENT_BINARY_DIR}/rust/release/psibase)
+    set(deps ${CMAKE_CURRENT_SOURCE_DIR}/make_package_index.sh rust ${psibase-cli})
     set(package-files)
     foreach(service IN LISTS ARGN)
         list(APPEND deps ${service} ${dir}/${service}.psi)
@@ -2503,7 +2506,7 @@ function(write_package_index target dir reserve)
         OUTPUT ${dir}/index.json
         DEPENDS ${deps}
         ${extra-commands}
-        COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/make_package_index.sh ${CMAKE_COMMAND} ${dir} ${ARGN} ${extra-packages} >${dir}/index.json
+        COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/make_package_index.sh ${CMAKE_COMMAND} ${psibase-cli} ${dir} ${ARGN} ${extra-packages} >${dir}/index.json
     )
     add_custom_target(${target} ALL DEPENDS ${dir}/index.json)
 endfunction()
