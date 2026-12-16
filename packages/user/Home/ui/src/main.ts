@@ -62,7 +62,7 @@ import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
 import { forgetFragment, keptPlaceOf, placeForRound as roundPlace, takeFragment } from "./kept-fragment";
 import { type Opened, OPENED_BACK, OPENED_CLOSE, backOf, openedAfter, openedStill, openedWords } from "./opened";
-import { type Desk, type HomeSettings, type Named, accountWays, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
+import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, accountWays, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
 import "./dock.css";
 import { sheetHeight } from "./ask-sheet";
 import "./roles.css";
@@ -131,6 +131,11 @@ let desk: Desk = { open: [], routes: {} };
 let rolePath: Entered[] = [];
 /** Said once, in the account's panel, after a role was left because the account's members changed. */
 let roleSaid = "";
+/**
+ * Whether it is known yet if a welcome applies to this arrival (desk.ts `WelcomeKnown`): while it is not, the dock's
+ * own page paints its plain ground and not the landing page (`draw`, desk.ts `ownPagePaints`).
+ */
+let welcomeKnown: WelcomeKnown = "decided";
 /** "<A> opened <B>": the dock's notice under the bar while an app another app's page brought forward is in front (opened.ts). */
 let openedBy: Opened | undefined;
 /**
@@ -856,7 +861,9 @@ const draw = () => {
     tellShown();
     // (An app waits for the store's answer on a visit after the first, `show`: the stage is the dock's plain ground for
     // that moment, not the landing page. If the store does not answer at the first asking, the landing page says so.)
-    $("desktop").hidden = !!active || !who || apart !== undefined || (!!pending && appsRead && !dockRead && dockTries === 0);
+    // (Nor while it is not known whether a welcome's step comes next, a new account's arrival: the plain ground, and
+    // then the right page, never the landing page for a moment first. desk.ts `ownPagePaints`.)
+    $("desktop").hidden = !!active || !who || apart !== undefined || (!!pending && appsRead && !dockRead && dockTries === 0) || ownPagePaints({ welcome: welcomeKnown, storeSilent: dockTries > 0 }) === "ground";
     $("tiles").hidden = !!stray;
     // (A visitor with an app in front: the app's place, not the welcome.)
     // (And only for somebody KNOWN to be a visitor: not while who is signed in is still being asked.)
@@ -1358,6 +1365,14 @@ const endWelcome = () => {
 
 /** The step the itinerary stands at, of the apps this network has. */
 const welcomeStep = () => (desk.welcome && !desk.welcome.later ? welcomeSteps(desk.welcome.inviter, apps.map((a) => a.app), desk.welcome.invite)[desk.welcome.at] : undefined);
+
+/** IT IS KNOWN WHETHER A WELCOME APPLIES (its step is in front by now, or there is none): the dock's own page may paint the landing page. */
+const welcomeDecided = () => {
+    if (welcomeKnown === "decided") return;
+    welcomeKnown = "decided";
+    drawDesktop();
+    draw();
+};
 
 /** Shows the step the itinerary stands at; after the last, the landing page. */
 const stepWelcome = () => {
@@ -4239,6 +4254,9 @@ const start = (account_: string | null) => {
     unpublished = undefined;
     drawUnpublished();
     desk = who ? deskOf(stored, who) : { open: [], routes: {} };
+    // (WHETHER A WELCOME APPLIES is known at once only where nothing asks for one: desk.ts `welcomeOnStart`. Decided
+    // below, once the store has answered and the invite's record was read: `welcomeDecided`.)
+    welcomeKnown = who ? welcomeOnStart(location.pathname, location.search, who, desk.welcome) : "decided";
     takeSettings();
     draw();
     drawDesktop();
@@ -4390,18 +4408,23 @@ const start = (account_: string | null) => {
             const made = (id: number) => (carry ? carry.ask(INVITE_APP, "made_me", { id }) : Promise.resolve(false)) as Promise<boolean>;
             void invitedBy(asked.inviter, asked.invite, account, made).then((invited) => {
                 // (Only if the account is still the one asked about and the person went nowhere meanwhile.)
-                if (next && invited && who === account && !desk.welcome) {
+                if (who !== account) return;
+                if (next && invited && !desk.welcome) {
                     desk.welcome = welcomeLater(welcomeBorneOut(asked, invited.fromHost));
-                    return save();
+                    save();
+                } else if (invited && !active && !desk.welcome && location.pathname === "/") {
+                    desk.welcome = welcomeBorneOut(asked, invited.fromHost);
+                    save();
+                    stepWelcome();
                 }
-                if (!invited || who !== account || active || desk.welcome || location.pathname !== "/") return;
-                desk.welcome = welcomeBorneOut(asked, invited.fromHost);
-                save();
-                stepWelcome();
+                // (THE RECORD HAS ANSWERED, whatever it said: the step is in front by now, or there is none.)
+                welcomeDecided();
             });
         }
         if (next) show(next.app, nextPath, true);
         else if (desk.welcome && !wanted && location.pathname === "/") stepWelcome();
+        // (Nothing more to wait for, unless the invite's record is being read: decided there, above.)
+        if (!asked?.inviter) welcomeDecided();
         void readFigures();
     };
     known();

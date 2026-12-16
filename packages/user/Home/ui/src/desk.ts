@@ -226,6 +226,31 @@ export const welcomeAsked = (pathname: string, search: string, who: string): Wel
     return { inviter: asked, at: 0, invite };
 };
 
+/**
+ * WHETHER A WELCOME APPLIES IS NOT KNOWN AT ONCE. An arrival that asks for one (`welcomeAsked`: a new account, sent
+ * here by the invitation that made it) is decided only after the store has said which apps are the account's and,
+ * where an inviter is named, after the invite's record was read: until then the dock does not know whether its own
+ * page or a step's page comes next. "undecided": that time. "decided": it is known (a step was shown, or there is
+ * none), and also: nothing asked for a welcome in the first place.
+ */
+export type WelcomeKnown = "undecided" | "decided";
+/**
+ * What is known the moment the account is: UNDECIDED only at the dock's own page, where the address asks for a
+ * welcome or one is kept for the account (`kept`: the itinerary it was in the middle of, or one that waited for the
+ * dock's own page). Any other arrival has nothing to decide.
+ */
+export const welcomeOnStart = (pathname: string, search: string, who: string, kept: Welcome | undefined): WelcomeKnown =>
+    pathname === "/" && (welcomeAsked(pathname, search, who) !== undefined || kept !== undefined) ? "undecided" : "decided";
+/**
+ * WHAT THE DOCK'S OWN PAGE MAY PAINT while somebody is signed in and no app is in front. THE FIRST THING PAINTED IS
+ * THE RIGHT ONE: while the welcome is undecided, the PLAIN GROUND (the bar, and an empty stage: no greeting, no
+ * sentence, no tiles), never the landing page for a moment and then a step's page. Once decided: the landing page
+ * (a step, where there is one, is an app in front and not this function's).
+ * NOT TIMED. And never plain for good: where the store did not answer its first asking (`storeSilent`), nothing is
+ * decided soon, and the landing page is shown, which says that it is waiting for the store.
+ */
+export const ownPagePaints = (known: { welcome: WelcomeKnown; storeSilent: boolean }): "ground" | "landing" => (known.welcome === "undecided" && !known.storeSilent ? "ground" : "landing");
+
 /** The desk of `account`, made if there was none. */
 export const deskOf = (stored: Stored, account: string): Desk => (stored.desks[account] ??= fresh());
 
