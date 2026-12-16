@@ -2283,6 +2283,129 @@ fn a_site_is_switched_in_one_write_and_a_reader_sees_the_old_tree_or_the_new_nev
     Ok(())
 }
 
+/// WHO MAY READ WHAT FROM ANOTHER ORIGIN at the GET door. A file asked
+/// BY ITS ID (`/ipfs/<id>`, `/ipfs/<a folder's id>/<path>`) is the same
+/// bytes for ever and is whoever-asks's: its answer says any origin may
+/// read it (`Access-Control-Allow-Origin: *`), so the page of another
+/// network can fetch a profile or an icon it was given the id of. It says
+/// so with `*` alone: never the asker's origin, never "with credentials",
+/// so a browser gives a page nothing it fetched with the visitor's cookies.
+/// And it stays what it was: sandboxed, its type as stated, never a page.
+/// NOTHING ELSE of this door says it: a file by its name (which changes),
+/// a listing, the chunk pages, a refusal. Another method is not answered
+/// with the file at all.
+#[psibase::test_case(packages("Ipfs"))]
+fn a_file_asked_by_its_id_may_be_read_from_another_origin_and_nothing_else_of_the_get_door_may(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, _) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    a.mkdir("/site".into()).get()?;
+    let page = put(&chain, alice, "/site/index.html", b"<p>hi</p>");
+    chain.finish_block();
+    let site = entry_at(&chain, alice, "/site").unwrap().cid;
+    const ALLOW: &str = "Access-Control-Allow-Origin";
+    let other = ("Origin", "https://relay.another-network.example");
+    let cookie = ("Cookie", "__Host-SESSION=somebody");
+    let ask = |method: &str, target: &str, headers: &[(&str, &str)]| {
+        chain
+            .http(&HttpRequest {
+                host: "ipfs.psibase.io".into(),
+                method: method.into(),
+                target: target.into(),
+                contentType: "".into(),
+                body: Vec::new().into(),
+                headers: headers
+                    .iter()
+                    .map(|(name, value)| HttpHeader::new(name, value))
+                    .collect(),
+            })
+            .unwrap()
+    };
+
+    // By its id: any origin, and only by `*`, with or without a cookie
+    // sent along; still sandboxed and of the stated type.
+    let by_id = format!("/ipfs/{page}");
+    let under_folder = format!("/ipfs/{site}/index.html");
+    for (method, target, headers, content_type) in [
+        ("GET", &by_id, &[other][..], "application/octet-stream"),
+        ("GET", &by_id, &[][..], "application/octet-stream"),
+        (
+            "GET",
+            &by_id,
+            &[other, cookie][..],
+            "application/octet-stream",
+        ),
+        ("HEAD", &by_id, &[other][..], "application/octet-stream"),
+        (
+            "GET",
+            &under_folder,
+            &[other][..],
+            "text/plain; charset=utf-8",
+        ),
+    ] {
+        let reply = ask(method, target, headers);
+        let said = format!("{method} {target} {headers:?}");
+        assert_eq!(reply.status, 200, "{said}");
+        assert_eq!(header(&reply, ALLOW), "*", "{said}");
+        assert_eq!(
+            header(&reply, "Access-Control-Allow-Credentials"),
+            "",
+            "{said}"
+        );
+        assert_eq!(
+            (
+                reply.contentType.as_str(),
+                header(&reply, "Content-Security-Policy").as_str(),
+                header(&reply, "X-Content-Type-Options").as_str()
+            ),
+            (content_type, "sandbox; default-src 'none'", "nosniff"),
+            "{said}"
+        );
+    }
+    // An id nothing is stored under: that, too, may be read (it says only
+    // that the bytes of that hash are not here).
+    let missing = ask(
+        "GET",
+        &format!("/ipfs/{}", Cid::of_chunk(b"never stored")),
+        &[other],
+    );
+    assert_eq!(
+        (missing.status, header(&missing, ALLOW).as_str()),
+        (404, "*")
+    );
+
+    // Nothing else of the door: by name, a folder's listing (by id and by
+    // name), the chunk pages, what is not an id.
+    for (target, status) in [
+        ("/@alice/site/index.html".to_string(), 200),
+        ("/@alice/site".to_string(), 200),
+        ("/@alice/site/nothing".to_string(), 404),
+        (format!("/ipfs/{site}"), 200),
+        (format!("/ipfs/{page}?chunks=0"), 200),
+        ("/ipfs/nonsense".to_string(), 400),
+    ] {
+        for headers in [&[other][..], &[other, cookie][..]] {
+            let reply = ask("GET", &target, headers);
+            assert_eq!(reply.status, status, "{target}");
+            assert_eq!(header(&reply, ALLOW), "", "{target} {headers:?}");
+        }
+    }
+    // Another method at a file's address is not this door: the file is not
+    // what is answered. (What is answered is the http service's own "not
+    // found", which that service lets any origin read, as all of its own.)
+    for method in ["POST", "PUT", "DELETE", "PATCH"] {
+        let reply = ask(method, &by_id, &[other, cookie]);
+        assert!(
+            reply.status == 404 && !body(&reply).contains("<p>hi</p>"),
+            "{method}: {} {}",
+            reply.status,
+            body(&reply)
+        );
+    }
+    Ok(())
+}
+
 #[psibase::test_case(packages("Ipfs"))]
 fn the_query_service_answers_by_id_by_name_and_says_what_is_missing(
     chain: psibase::Chain,

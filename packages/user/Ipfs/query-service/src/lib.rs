@@ -1053,6 +1053,29 @@ mod service {
         }
     }
 
+    /// A FILE ASKED BY ITS ID (`GET /ipfs/<id>`, `GET /ipfs/<a folder's
+    /// id>/<path>`) MAY BE READ BY A PAGE OF ANY ORIGIN: the page of another
+    /// network fetches a profile or an icon it was given the id of, and a
+    /// browser hands a page nothing of an answer that does not say so. What
+    /// is answered is the same for whoever asks and for ever (the id is the
+    /// hash of the bytes; nothing here reads who asks), and it is what the
+    /// chunk door (`POST /graphql`, `application/x-ipfs-chunk`) already
+    /// answers any origin.
+    ///
+    /// ONLY `Access-Control-Allow-Origin: *`: a GET with no header of the
+    /// page's own needs no more, and with `*` and no
+    /// `Access-Control-Allow-Credentials` a browser gives a page nothing it
+    /// fetched with the visitor's cookies. The answer stays sandboxed, of
+    /// its stated type and never a page (`file_reply`). NOT for a file by
+    /// its name (`/@<account>/<path>`, which changes), a listing, or the
+    /// chunk pages: those are not said to be anybody's here.
+    fn any_origin_may_read(mut reply: HttpReply) -> HttpReply {
+        reply
+            .headers
+            .push(HttpHeader::new("Access-Control-Allow-Origin", "*"));
+        reply
+    }
+
     /// The Files page itself (`../ui`, this app's site), for a page load
     /// of an address that names nothing: the page says so in its own
     /// words ("… has no folder …") and leads to the account's files. It is
@@ -1215,28 +1238,28 @@ mod service {
                     return Some(not_found());
                 };
                 if found.kind == ipfs::FILE {
-                    return Some(file_reply(
+                    return Some(any_origin_may_read(file_reply(
                         request,
                         &found.cid,
                         names.last().copied().unwrap_or(""),
                         true,
                         true,
                         found.encoding,
-                    ));
+                    )));
                 }
                 return Some(listing(&found.cid, query));
             }
             if !inner.is_empty() {
                 return Some(not_found());
             }
-            return Some(file_reply(
+            return Some(any_origin_may_read(file_reply(
                 request,
                 &cid,
                 "",
                 false,
                 true,
                 ipfs::core::PLAIN,
-            ));
+            )));
         }
         if let Some(rest) = path.strip_prefix("/@") {
             let rest = unescape(rest)?;
