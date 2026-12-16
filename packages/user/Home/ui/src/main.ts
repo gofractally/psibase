@@ -2620,7 +2620,7 @@ const mePanel = (): (Node | string)[] => {
                   : el("button", { class: "item dim", type: "button", id: "me-new-account", "data-open": INVITE_APP, "data-path": "/" }, row.label),
         ),
         el("div", { class: "rule" }),
-        // THE ROLES: the accounts this one may adopt (none listed: no section). And why a role was left, once.
+        // THE ROLES: the accounts this one may adopt (none, and "could not be read", are each said: `rolesSection`). And why a role was left, once.
         ...(roleSaid ? [el("p", { class: "said", id: "role-said" }, roleSaid)] : []),
         ...rolesSection(),
         ...(isListed(PROFILE_APP) ? [el("button", { class: "item", type: "button", "data-open": PROFILE_APP }, "Profile")] : []),
@@ -4515,6 +4515,14 @@ const onDevice = (user: string) => {
     },
     get routes() {
         return { ...desk.routes };
+    },
+    /** "<A> opened <B>", the dock's row under the bar (opened.ts): who asked, from where, and the app in front; null: not up. */
+    get opened() {
+        return openedBy ? { ...openedBy } : null;
+    },
+    /** Whether it is known yet if a welcome applies to this arrival (desk.ts `WelcomeKnown`). */
+    get welcomeKnown() {
+        return welcomeKnown;
     },
     /**
      * A message envelope packed by the dock's own records (peer-schema-codec.ts), as an array of bytes: for a walk,
