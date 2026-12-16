@@ -34,6 +34,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       can-publish: ${{ !! secrets.publish-package-login }}
+      # Playwright e2e runs only on this Ubuntu builder image (browsers preinstalled).
+      run-e2e: ${{ matrix.ubuntu-version == '2204' }}
     strategy:
       fail-fast: false
       matrix:
@@ -63,13 +65,13 @@ jobs:
             $ubuntu-${{ matrix.ubuntu-version }}-caches-
       - name: Build
         env:
-          BUILDER_IMAGE_2204: a6d8868fe80fb0935858f542f9f8f86124dae3e1
-          BUILDER_IMAGE_2404: a6d8868fe80fb0935858f542f9f8f86124dae3e1
-          BUILDER_IMAGE_2604: a6d8868fe80fb0935858f542f9f8f86124dae3e1
+          BUILDER_IMAGE_2204: 5771e6951c8c154542f227642c71c4f35c789b9b
+          BUILDER_IMAGE_2404: 5771e6951c8c154542f227642c71c4f35c789b9b
+          BUILDER_IMAGE_2604: 5771e6951c8c154542f227642c71c4f35c789b9b
         run: |
           BUILDER_IMAGE="ghcr.io/${{ github.repository_owner }}/psibase-builder-ubuntu-${{ matrix.ubuntu-version }}:$BUILDER_IMAGE_${{ matrix.ubuntu-version }}"
           echo $BUILDER_IMAGE
-          bash ${GITHUB_WORKSPACE}/.github/scripts/build.sh ${GITHUB_WORKSPACE} "$BUILDER_IMAGE" ${{ matrix.ubuntu-version }}
+          bash ${GITHUB_WORKSPACE}/.github/scripts/build.sh ${{ fromJSON(env.run-e2e) && '-e' || '' }} ${GITHUB_WORKSPACE} "$BUILDER_IMAGE" ${{ matrix.ubuntu-version }}
       - name: Publish packages
         if: fromJSON(env.can-publish) && matrix.ubuntu-version == '2404'
         env:
@@ -86,3 +88,11 @@ jobs:
         with:
           name: psidk-book
           path: psidk-book.tar.gz
+      - name: Upload Playwright artifacts
+        if: failure() && fromJSON(env.run-e2e)
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-artifacts
+          path: |
+            e2e/test-results/artifacts/
+            e2e/test-results/html-report/
