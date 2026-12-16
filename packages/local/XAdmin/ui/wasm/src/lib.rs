@@ -581,7 +581,10 @@ mod tests {
         readers[3].read(&mut buf).unwrap();
         assert!(told.borrow().is_empty());
         // The readers were made for f, e, d, c, b, a; the building's order is a..f.
-        let made: Vec<String> = ["f", "e", "d", "c", "b", "a"].iter().map(|s| s.to_string()).collect();
+        let made: Vec<String> = ["f", "e", "d", "c", "b", "a"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         prepared.begin(&made, ["a", "b", "c", "d", "e", "f"].into_iter());
         let reader_of = |place: usize| 5 - place;
         // Three rounds over the six, each read twice; then one more round than is known of.
