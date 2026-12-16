@@ -241,26 +241,56 @@ const signUp = async (p) => {
 
 // ------------------------------------------------------------------ in Home
 /**
- * Another app's question, which Home puts on top (Profiles: may Teams read names; Files: room for Teams in the
- * person's files): the person reads it and allows it. Answered while `done` is waited for; the words of each are
- * the answer.
+ * Another app's question, which Home puts on top (Profiles: may Teams show names; Files: room for Teams in the
+ * person's files), once the person can answer it: whose it is, its words, and its frame. None: undefined.
  */
-const allowing = async (p, what, done, ms = 120000) => {
+const questionOf = async (p) => {
+    const ask = p.page.frames().find((f) => f.parentFrame() === p.page.mainFrame() && hostOf(f).endsWith(`.${root}`) && new URL(f.url()).pathname === "/approve.html");
+    // (Home gives the page on top no press for a moment after it appears: `.hold`.)
+    if (!ask || !(await p.page.locator("#ask:not([hidden]):not(.hold)").isVisible().catch(() => false)) || !(await ask.locator("#allow").isVisible().catch(() => false)) || words(await ask.locator("#allow").innerText()) === "") return undefined;
+    const from = hostOf(ask).split(".")[0];
+    return { ask, from, says: `${from}: ${words(await ask.locator("#asks").innerText().catch(() => ""))}` };
+};
+/** The person reads the question and allows it. The answer: its words. */
+const allow = async (p, question) => {
+    await press(p, question.ask.locator("#allow"), `the question of ${question.from}`);
+    await until(p, "the question to be taken away", async () => !p.page.frames().includes(question.ask) || question.ask.isDetached(), 60000);
+    return question.says;
+};
+/**
+ * Questions are allowed while `done` is waited for; the words of each are the answer. `leave`: whose questions are
+ * LEFT UNANSWERED meanwhile ("*": everybody's), for a step that holds what is drawn before the person answers.
+ */
+const allowing = async (p, what, done, ms = 120000, leave = []) => {
     const asked = [];
     const end = Date.now() + ms;
     for (;;) {
         if (await done().catch(() => false)) return asked;
-        check(Date.now() < end, `${p.name} waited ${ms / 1000} s for ${what}${asked.length ? `; allowed meanwhile: ${asked.join(" / ")}` : ""}`);
-        const ask = p.page.frames().find((f) => f.parentFrame() === p.page.mainFrame() && hostOf(f).endsWith(`.${root}`) && new URL(f.url()).pathname === "/approve.html");
-        // (Home gives the page on top no press for a moment after it appears: `.hold`.)
-        if (ask && (await p.page.locator("#ask:not([hidden]):not(.hold)").isVisible().catch(() => false)) && (await ask.locator("#allow").isVisible().catch(() => false)) && words(await ask.locator("#allow").innerText()) !== "") {
-            const says = `${hostOf(ask).split(".")[0]}: ${words(await ask.locator("#asks").innerText().catch(() => ""))}`;
-            await press(p, ask.locator("#allow"), `the question of ${hostOf(ask).split(".")[0]}`);
-            asked.push(says);
-            await until(p, "the question to be taken away", async () => !p.page.frames().includes(ask) || ask.isDetached(), 60000);
-        }
+        const question = await questionOf(p);
+        check(Date.now() < end, `${p.name} waited ${ms / 1000} s for ${what}${asked.length ? `; allowed meanwhile: ${asked.join(" / ")}` : ""}${question ? `; on screen, unanswered: ${question.says}` : ""}`);
+        if (question && !leave.includes("*") && !leave.includes(question.from)) asked.push(await allow(p, question));
         await p.page.waitForTimeout(300);
     }
+};
+/** Profiles' question, asked once a team is on screen, in its own words. */
+const NAMES = "May @teams show people's names and pictures?";
+/**
+ * THE TEAM IS DRAWN BEFORE THE PERSON IS ASKED ABOUT NAMES: with the team `name` on screen (every other app's
+ * question on the way allowed, Profiles' left unanswered the whole time), the people in it are shown by their
+ * accounts; only then is Profiles' question waited for, read, and allowed. The answer: what was allowed.
+ */
+const teamThenNames = async (p, name) => {
+    const teams = teamsOf(p.page);
+    const asked = await allowing(p, `the team ${name}, drawn while nobody has answered Profiles`, async () => words(await teams.locator(".side h1").innerText()) === name && (await teams.locator(".card").count()) === 0, 180000, ["profiles"]).catch(async (e) => {
+        throw new Error(`${e.message}; the form says: "${words(await teams.locator(".card .problem").innerText().catch(() => ""))}" (${words((await teams.locator(".card .problem details p").allTextContents().catch(() => [])).join(" / "))})`);
+    });
+    let question;
+    await until(p, "Profiles' question about names, after the team was drawn", async () => (question = await questionOf(p))?.from === "profiles", T);
+    check(question.says === `profiles: ${NAMES}`, `the question says: ${question.says}`);
+    // (Still drawn behind the question, which nobody has answered.)
+    check(words(await teams.locator(".side h1").innerText()) === name, `with the question up, Teams shows "${words(await teams.locator(".side h1").innerText())}"`);
+    asked.push(await allow(p, question));
+    return asked;
 };
 /** Home's own way to the App Store, pressed; then the store's card of Teams, its Add, and its Open. */
 const addFromStore = async (p) => {
@@ -318,19 +348,30 @@ const addFromStore = async (p) => {
     await store.locator('[data-testid="in-dock"]').waitFor({ timeout: 120000 });
     return listed.slice(0, 120);
 };
-/** From the store's page of Teams, Open: Teams in Home, its page drawn. Another app's questions on the way are allowed. */
+/**
+ * From the store's page of Teams, Open: Teams in Home, ITS FIRST SCREEN DRAWN BEFORE ANY QUESTION IS ANSWERED. No
+ * question is answered here (a page that waited for one would never be drawn, and this stops); and with the first
+ * screen drawn none is on screen either: the first screen has its one thing to do and nothing over it.
+ */
 const openTeams = async (p) => {
     const store = frameIn(p.page, "appstore");
     if (store && (await store.locator('[data-testid="open-app"]').isVisible().catch(() => false))) await press(p, store.locator('[data-testid="open-app"]'), "the store's page of Teams, Open");
     else await press(p, p.page.locator(`[data-open="${APP}"]`), "Home, Teams");
-    const asked = await allowing(p, "Teams' page in Home", async () => !!teamsOf(p.page) && (await teamsOf(p.page).locator("#app:not([aria-busy])").count()) === 1);
+    await allowing(p, "Teams' first screen in Home, with no question answered", async () => !!teamsOf(p.page) && (await teamsOf(p.page).locator("#app:not([aria-busy])").count()) === 1, 120000, ["*"]);
     const teams = teamsOf(p.page);
     const cannot = words(await teams.locator("#cannot-start").innerText({ timeout: 500 }).catch(() => ""));
     check(cannot === "", `Teams could not start: "${cannot}" (${words((await teams.locator("#cannot-start details p").allTextContents().catch(() => [])).join(" / "))})`);
     check((await homeState(p.page)).account === p.name, `Home is ${JSON.stringify(await homeState(p.page))}`);
     // The app's page asks through Home's frame and makes no frame of its own (its policy allows none).
     check(teams.childFrames().length === 0, `Teams' page holds ${teams.childFrames().length} frame(s) of its own: ${teams.childFrames().map((f) => f.url().slice(0, 80)).join(", ")}`);
-    return asked;
+    // With no team yet: "Create a team", in view, and no question over it.
+    const card = teams.locator('.card input[name="team"]');
+    await card.waitFor({ timeout: T });
+    const title = words(await teams.locator(".card h2").first().innerText().catch(() => ""));
+    check(title === "Create a team", `the first screen's card is titled "${title}"`);
+    const over = await questionOf(p);
+    check(!over, `over Teams' first screen a question is on screen: ${over?.says}`);
+    return `"${title}", and no question on screen`;
 };
 
 // ------------------------------------------------------------------ in Teams
@@ -389,19 +430,16 @@ await step(`${A} finds Teams in the App Store, in Home, and adds it: the package
     await shot(a, "01-store-added");
     return listed;
 });
-await step(`${A} opens it: Teams is drawn in Home, as ${A}, with no frame of its own and no refusal; with no team yet it offers to make one`, async () => {
-    const asked = await openTeams(a);
-    await teamsOf(a.page).locator('.card input[name="team"]').waitFor({ timeout: T });
+await step(`${A} opens it: Teams draws its first screen in Home, as ${A}, BEFORE ANY QUESTION IS ANSWERED and with none on screen, with no frame of its own and no refusal; with no team yet it offers to make one`, async () => {
+    const first = await openTeams(a);
     await shot(a, "02-first-open");
-    return `allowed on the way: ${asked.join(" / ") || "nothing was asked"}`;
+    return first;
 });
-await step(`${A} makes the team Fractally: it opens in # general, and what ${A} writes there is read back from their own files`, async () => {
+await step(`${A} makes the team Fractally: THE TEAM IS DRAWN BEFORE ${A} IS ASKED ABOUT NAMES ("${NAMES}", then allowed); it opens in # general, and what ${A} writes there is read back from their own files`, async () => {
     const teams = teamsOf(a.page);
     await type(a, teams.locator('.card input[name="team"]'), "Fractally", "Create a team, the name");
     await press(a, teams.locator(".card .primary"), "Create a team");
-    const asked = await allowing(a, "the team", async () => words(await teams.locator(".side h1").innerText()) === "Fractally" && (await teams.locator(".card").count()) === 0, 180000).catch(async (e) => {
-        throw new Error(`${e.message}; the form says: "${words(await teams.locator(".card .problem").innerText().catch(() => ""))}" (${words((await teams.locator(".card .problem details p").allTextContents().catch(() => [])).join(" / "))})`);
-    });
+    const asked = await teamThenNames(a, "Fractally");
     await toConversation(a, "general", "# general");
     await say(a, `Welcome to the team, from ${A}.`);
     asked.push(...(await reads(a, `Welcome to the team, from ${A}.`)));
@@ -432,18 +470,15 @@ await step(`${A} invites ${B}: the field takes a name as it is typed, and Teams 
     return `"${said}"; allowed on the way: ${asked.join(" / ") || "nothing was asked"}`;
 });
 
-await step(`${B} opens Teams and joins from ${A}'s invitation: the team opens, and ${B} reads what ${A} wrote before they joined`, async () => {
-    const asked = await openTeams(b);
+await step(`${B} opens Teams (its first screen drawn before any question is answered) and joins from ${A}'s invitation: the team is drawn before ${B} is asked about names, and ${B} reads what ${A} wrote before they joined`, async () => {
+    const asked = [];
+    await openTeams(b);
     const teams = teamsOf(b.page);
     await press(b, teams.locator("#have-invitation"), "Create a team, Were you invited?");
     const field = teams.locator(".card input.person");
     await type(b, field, A, "Join a team, who invited you");
     await press(b, teams.locator(".card .primary"), "Join a team, Join");
-    asked.push(
-        ...(await allowing(b, "the team", async () => words(await teams.locator(".side h1").innerText()) === "Fractally" && (await teams.locator(".card").count()) === 0, 180000).catch(async (e) => {
-            throw new Error(`${e.message}; the form says: "${words(await teams.locator(".card .problem").innerText().catch(() => ""))}" (${words((await teams.locator(".card .problem details p").allTextContents().catch(() => [])).join(" / "))})`);
-        })),
-    );
+    asked.push(...(await teamThenNames(b, "Fractally")));
     await toConversation(b, "general", "# general");
     asked.push(...(await reads(b, `Welcome to the team, from ${A}.`)));
     await shot(b, "05-joined");

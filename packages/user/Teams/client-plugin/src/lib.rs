@@ -942,42 +942,9 @@ async fn add_entry(team: &Joined, conversation: &str, entry: Entry) -> Result<()
     }
 }
 
-async fn names(accounts: &[String]) -> BTreeMap<String, String> {
-    let lacking: Vec<String> = STATE.with(|s| {
-        accounts
-            .iter()
-            .filter(|a| !s.borrow().names.contains_key(*a))
-            .cloned()
-            .collect()
-    });
-    if !lacking.is_empty() {
-        // Whether this app may read profiles is the person's to say, in Profiles' own page. Until they have,
-        // and where they said no, a teammate is shown by their account.
-        if let Ok(found) = profiles()
-            .profiles(
-                lacking
-                    .iter()
-                    .take(profiles_client_api::MAX_PROFILES)
-                    .cloned()
-                    .collect(),
-            )
-            .await
-        {
-            STATE.with(|s| {
-                let mut state = s.borrow_mut();
-                for profile in found {
-                    state.names.insert(
-                        profile.account.clone(),
-                        if profile.display_name.is_empty() {
-                            profile.account
-                        } else {
-                            profile.display_name
-                        },
-                    );
-                }
-            });
-        }
-    }
+/// The names that are HELD of these accounts: an account whose name was not read is shown by its account.
+/// Nothing is asked of anybody here, so a list is never kept waiting for a name.
+fn held_names(accounts: &[String]) -> BTreeMap<String, String> {
     STATE.with(|s| {
         accounts
             .iter()
@@ -993,6 +960,46 @@ async fn names(accounts: &[String]) -> BTreeMap<String, String> {
             })
             .collect()
     })
+}
+
+/// Reads from Profiles the names of those of `accounts` that are not held yet. The answer: whether a name that
+/// is shown changed. Whether this app may read profiles is the person's to say, in Profiles' own question:
+/// this call waits for their answer, which is why no list waits for this call. Where they said no it fails, and
+/// teammates stay shown by their accounts.
+async fn read_names(accounts: &[String]) -> Result<bool> {
+    let lacking: Vec<String> = STATE.with(|s| {
+        accounts
+            .iter()
+            .filter(|a| !s.borrow().names.contains_key(*a))
+            .cloned()
+            .collect()
+    });
+    if lacking.is_empty() {
+        return Ok(false);
+    }
+    let found = profiles()
+        .profiles(
+            lacking
+                .iter()
+                .take(profiles_client_api::MAX_PROFILES)
+                .cloned()
+                .collect(),
+        )
+        .await?;
+    Ok(STATE.with(|s| {
+        let mut state = s.borrow_mut();
+        let mut changed = false;
+        for profile in found {
+            let name = if profile.display_name.is_empty() {
+                profile.account.clone()
+            } else {
+                profile.display_name
+            };
+            changed |= name != profile.account;
+            state.names.insert(profile.account, name);
+        }
+        changed
+    }))
 }
 
 fn checked_text(text: &str) -> Result<String> {
@@ -1016,11 +1023,20 @@ impl ApiHandler for Teams {
 
     async fn session(&self) -> Result<Session> {
         let account = me()?;
-        let name = names(&[account.clone()])
-            .await
+        // (The name that is held; Profiles is not asked here: the page's first picture waits for this answer.)
+        let name = held_names(&[account.clone()])
             .remove(&account)
             .unwrap_or_else(|| account.clone());
         Ok(Session { account, name })
+    }
+
+    async fn names(&self, team: String) -> Result<bool> {
+        me()?;
+        let Some(joined) = own().await?.teams.into_iter().find(|t| t.id == team) else {
+            return Ok(false);
+        };
+        ensure_read(&joined).await?;
+        read_names(&members_of(&joined)).await
     }
 
     async fn teams(&self) -> Result<Vec<TeamRef>> {
@@ -1043,7 +1059,7 @@ impl ApiHandler for Teams {
         };
         ensure_read(&joined).await?;
         let members = members_of(&joined);
-        let named = names(&members).await;
+        let named = held_names(&members);
         let (channels, unread_from): (Vec<Channel>, Vec<String>) = with_held(&team, |held| {
             let files: Vec<(&str, &Stored)> =
                 held.files.iter().map(|(a, f)| (a.as_str(), f)).collect();

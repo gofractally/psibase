@@ -32,7 +32,8 @@ pub const MAX_LINES: usize = 500;
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Session {
     pub account: String,
-    /// The person's name in Profiles; their account where they gave none.
+    /// The person's name in Profiles; their account where they gave none
+    /// or it was not read yet (`names`).
     pub name: String,
 }
 
@@ -198,6 +199,13 @@ interface! {
         fn teams() -> Vec<TeamRef>;
         /// A team's lists. None: the person is not in it.
         fn team(team: String) -> Option<Team>;
+        /// Reads the names of the team's members from Profiles. The answer:
+        /// whether a name that is shown changed. This is the one call that
+        /// may wait for the person (Profiles asks them once whether this app
+        /// may show names and pictures); `session` and `team` never do, and
+        /// show an account by its account until a name is held. Fails where
+        /// the person said no.
+        fn names(team: String) -> bool;
         /// Reads every member's file of the team again. The answer: whether
         /// anything changed.
         fn refresh(team: String) -> bool;

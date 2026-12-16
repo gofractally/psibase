@@ -345,6 +345,9 @@ async fn reload(again: bool) {
             if again {
                 plugin().refresh(id.clone()).await?;
             }
+            // (The terminal shows the lists once, after its reads: the names are read first. Where the person said
+            // no to Profiles, teammates are shown by their accounts.)
+            let _ = plugin().names(id.clone()).await;
             let team = plugin().team(id.clone()).await?;
             let mut lines = Vec::new();
             let mut conversation = 0;

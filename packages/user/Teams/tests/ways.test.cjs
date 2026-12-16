@@ -47,7 +47,7 @@ test("the kinds are the runtime's own list", () => {
 
 // ---- the data layer, on a library that records ----
 const layer = readFileSync(join(__dirname, "../site/js/data.js"), "utf8");
-const run = async ({ top, hello, answer }) => {
+const run = async ({ top, hello, answer, page }) => {
     const asked = { plugins: 0, calls: [], replaced: [], presented: 0, every: 0, frames: 0 };
     const plugin = {
         call: async (method, args) => (asked.calls.push(method), answer ? answer(method, args) : {}),
@@ -71,7 +71,9 @@ const run = async ({ top, hello, answer }) => {
         __library: library,
         location: { pathname: "/", search: "?open=dev", hash: "#x", replace: (to) => asked.replaced.push(to) },
         localStorage: { getItem: () => null, setItem() {}, removeItem() {}, length: 0, key: () => null },
-        document: { createElement: () => (asked.frames++, {}) },
+        // (`page`: the page's own element, `#app`, and the browser's frames, for a test that holds what waits for a picture.)
+        document: { createElement: () => (asked.frames++, {}), ...(page ? { getElementById: (id) => (id === "app" ? page.app : null) } : {}) },
+        ...(page ? { requestAnimationFrame: page.frame } : {}),
         URL,
         Blob,
     });
@@ -112,4 +114,57 @@ test("the vault's refusal, carried back by Home, is the plain sentence with the 
         answer: () => Promise.reject(new Error("vault-apart: this browser keeps your vault apart from this page: this app's keys cannot be used here")),
     });
     await assert.rejects(data.createTeam("Probe"), { message: "Teams cannot reach your keys in this browser yet.", detail: "this browser keeps your vault apart from this page: this app's keys cannot be used here" });
+});
+
+test("a team is answered without its names, which are asked for only after the page has drawn, and a name that comes tells the page to read again", async () => {
+    // The page as the layer sees it: `#app`, busy until its first picture; frames that a test lets pass one at a time.
+    const frames = [];
+    const page = { busy: true, app: { hasAttribute: (name) => name === "aria-busy" && page.busy }, frame: (f) => void frames.push(f) };
+    const pass = async (n) => {
+        for (let i = 0; i < n; i++) {
+            frames.splice(0).forEach((f) => f());
+            await new Promise((resolve) => setImmediate(resolve));
+        }
+    };
+    // Profiles' question is on screen and nobody has answered it: the names read does not come back.
+    let answerNames = null;
+    const team = { id: "t1", name: "Fractally", people: [{ account: "alice", name: "alice" }, { account: "bob", name: "bob" }], channels: [{ id: "general", name: "general", about: "" }], direct: ["bob"], unread_from: [] };
+    const answer = (method) => (method === "names" ? new Promise((resolve, reject) => (answerNames = { resolve, reject })) : method === "session" ? { account: "alice", name: "alice" } : method === "teams" ? [{ id: "t1", name: "Fractally" }] : method === "team" ? team : []);
+    const { asked, data } = await run({ top: false, hello: { account: "alice", supervisor: true }, answer, page });
+    const told = [];
+    data.on("changed", (detail) => told.push(detail.team));
+    const soon = (promise) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error("waited for the names")), 500))]);
+
+    assert.deepEqual(await soon(data.session()), { account: "alice", name: "alice" });
+    assert.deepEqual(await soon(data.teams()), [{ id: "t1", name: "Fractally" }]);
+    const drawn = await soon(data.team("t1"));
+    // People by their accounts, and nothing asked of Profiles while the page has no picture, however many frames pass.
+    assert.deepEqual(drawn.people.map((p) => p.name), ["alice", "bob"]);
+    await pass(5);
+    assert.ok(!asked.calls.includes("names"), `asked before the first picture: ${asked.calls}`);
+    // The first picture is drawn: the names are asked for once, and a second look at the team asks no second time.
+    page.busy = false;
+    await pass(5);
+    await soon(data.team("t1"));
+    await pass(5);
+    assert.equal(asked.calls.filter((method) => method === "names").length, 1);
+    assert.deepEqual(told, []);
+    // The person allows it, and a name came: the page is told to read the team again.
+    answerNames.resolve(true);
+    await pass(2);
+    assert.deepEqual(told, ["t1"]);
+    // A read that brings no new name tells nothing.
+    await soon(data.team("t1"));
+    await pass(5);
+    answerNames.resolve(false);
+    await pass(2);
+    assert.deepEqual([asked.calls.filter((method) => method === "names").length, told], [2, ["t1"]]);
+    // The person said no: nobody is asked again while the page is open, and the team is still answered.
+    await soon(data.team("t1"));
+    await pass(5);
+    answerNames.reject(new Error("declined: you said no"));
+    await pass(2);
+    assert.deepEqual((await soon(data.team("t1"))).people.map((p) => p.name), ["alice", "bob"]);
+    await pass(5);
+    assert.deepEqual([asked.calls.filter((method) => method === "names").length, told], [3, ["t1"]]);
 });

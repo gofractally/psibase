@@ -129,6 +129,39 @@ plugin.then((p) => {
     });
 });
 
+// NAMES ARE READ AFTER THE PICTURE, NEVER BEFORE IT. A team is drawn from what the plugin holds, with each person
+// shown by their account; their names are in Profiles, which asks the person once whether Teams may show names
+// and pictures, and the read waits for their answer. So it is asked for only once a team is on screen (the page's
+// first picture is drawn: `#app` is no longer busy), nothing waits for it, and when it brings a name the page is
+// told to read the team again. Where the person said no, nobody is asked again while the page is open and
+// teammates stay shown by their accounts.
+let naming = false;
+let namesRefused = false;
+const drawn = () =>
+    new Promise((resolve) => {
+        const app = typeof document.getElementById === "function" ? document.getElementById("app") : null;
+        if (!app) return resolve();
+        // (Two frames on from the one in which the page stopped being busy: that picture has been shown.)
+        const look = () => (app.hasAttribute("aria-busy") ? requestAnimationFrame(look) : requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        look();
+    });
+const readNames = (team) => {
+    if (naming || namesRefused) return;
+    naming = true;
+    void drawn()
+        .then(() => call("names", { team }))
+        .then(
+            (changed) => {
+                naming = false;
+                if (changed) tell("changed", { team });
+            },
+            () => {
+                naming = false;
+                namesRefused = true;
+            },
+        );
+};
+
 window.TeamsData = {
     sample: false,
     /** Where the page is (js/ways.js `where`): `{ ask: true }`, or a sentence to show in place of the app. Asked first. */
@@ -154,6 +187,8 @@ window.TeamsData = {
             teammates = others;
             void look();
         }
+        // (Not waited for: see `readNames`.)
+        readNames(team);
         const hereOf = (account) => (here.has(account) ? true : null);
         const unread = new Map(await Promise.all([...t.channels.map((c) => c.id), ...t.direct.map((account) => `@${account}`)].map(async (id) => [id, await unreadOf(team, id)])));
         const name = (account) => (t.people.find((p) => p.account === account) || { name: account }).name;

@@ -34,6 +34,9 @@ struct Played {
     /// (team, conversation) and its lines.
     lines: Vec<((String, String), Vec<Line>)>,
     asked: Vec<String>,
+    /// The teams whose names were asked for (`names`): until then the plugin answers a team's people by their
+    /// accounts, as the real one does.
+    named: Vec<String>,
     refuse: Option<String>,
     hint: String,
     quit: bool,
@@ -149,9 +152,20 @@ impl Played {
                 self.asked.push(format!("refresh {}", a.team));
                 psio::to_pssz(&false)
             }
+            "names" => {
+                let a: args::names = psio::from_pssz(&envelope.body).unwrap();
+                self.named.push(a.team);
+                psio::to_pssz(&true)
+            }
             "team" => {
                 let a: args::team = psio::from_pssz(&envelope.body).unwrap();
-                psio::to_pssz(&self.teams.iter().find(|t| t.id == a.team).cloned())
+                let mut team = self.teams.iter().find(|t| t.id == a.team).cloned();
+                if let Some(team) = team.as_mut().filter(|t| !self.named.contains(&t.id)) {
+                    for person in &mut team.people {
+                        person.name = person.account.clone();
+                    }
+                }
+                psio::to_pssz(&team)
             }
             "lines" => {
                 let a: args::lines = psio::from_pssz(&envelope.body).unwrap();
