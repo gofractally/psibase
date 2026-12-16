@@ -12,7 +12,8 @@
 //      address itself, as a preview robot does, and compares); the small line is the link's host; nothing was asked
 //      of any host but the network's own;
 //   5. Light and Dark: the card is drawn in the page's own colours either way;
-//   6. the picture does not load (the walk refuses its address): the card is the words alone, with no broken picture.
+//   6. the picture does not load (a second invite, whose picture's address the walk refuses): the card is the words
+//      alone, with no broken picture.
 //
 // One engine and ONE SIZE a run (VIEW); with no VIEW, both sizes one after the other. Presses are made where the
 // thing is drawn: one that is not in the window, or that something is drawn over, or (narrow) that is smaller than
@@ -238,6 +239,14 @@ await step('2. "Create a new account" in the account\'s menu, "Create invite", t
     await page.locator("#panel-me.open").waitFor({ state: "visible", timeout: T });
     const row = await press(page, "#panel-me #me-new-account", "the account's menu");
     frame = await until("the Invite app in Home", async () => inviteFrame());
+    link = await makeInvite();
+    const title = words(await frame.locator("#ready h1").innerText());
+    check(title === "Invite ready", `the screen is titled "${title}"`);
+    await shot("ready");
+    return `"${row}" → "${title}", ${link.replace(/#.*/, "#…")}`;
+});
+/** On the Invite app's first page: the sums typed, "Create invite", the wallet's question answered. The new invite's link, from "Invite ready". */
+async function makeInvite() {
     await frame.locator("#new:not([hidden]) #create-invite").waitFor({ state: "visible", timeout: T });
     await until("the list of invites read", () => frame.evaluate(() => !/Reading/.test(document.getElementById("list")?.innerText ?? "Reading")));
     for (const [id, amount] of [["#fuel", "10"], ["#gift", "1"]]) {
@@ -258,13 +267,10 @@ await step('2. "Create a new account" in the account\'s menu, "Create invite", t
     });
     if (asked !== "none") await press(page, asked.getByTestId("approve-yes"), "the wallet's question");
     await frame.locator("#ready:not([hidden]) #link").waitFor({ state: "visible", timeout: T });
-    const title = words(await frame.locator("#ready h1").innerText());
-    check(title === "Invite ready", `the screen is titled "${title}"`);
-    link = `https://${words(await frame.locator("#link").innerText())}`;
-    check(new URL(link).host === `invite.${root}` && /^\/i\/[0-9a-z]+$/.test(new URL(link).pathname) && new URL(link).hash.length > 8, `the link is ${link.replace(/#.*/, "#…")}`);
-    await shot("ready");
-    return `"${row}" → "${title}", ${link.replace(/#.*/, "#…")}`;
-});
+    const made = `https://${words(await frame.locator("#link").innerText())}`;
+    check(new URL(made).host === `invite.${root}` && /^\/i\/[0-9a-z]+$/.test(new URL(made).pathname) && new URL(made).hash.length > 8, `the link is ${made.replace(/#.*/, "#…")}`);
+    return made;
+}
 
 // ------------------------------------------------------------------ 3: what is pressed stays in the window
 const ACTIONS = [["#copy", "Copy"], ["#cancel", "Cancel invite"], ["#share", "Share…"], ["#open-here", "Use it on this device"], ["#back", "‹ All invites"]];
@@ -366,20 +372,18 @@ await step("5. Light and Dark: the card is drawn in the page's own colours eithe
 
 // ------------------------------------------------------------------ 6: no picture
 await step("6. the picture does not load: the card is the words alone, and what is pressed is still in the window", async () => {
-    await context.route((u) => u.host === `invite.${root}` && /^\/i\/[0-9a-z]+\.png$/.test(u.pathname), (route) => route.abort());
-    // (The screen again, as a person comes back to it: ‹ All invites, then the invite's own "Link".)
+    // (A SECOND invite, whose picture this browser has never had: the walk refuses that address. The first one's is
+    // kept by the browser, which then asks nobody for it.)
+    const refused = [];
+    await context.route((u) => u.host === `invite.${root}` && /^\/i\/[0-9a-z]+\.png$/.test(u.pathname), (route) => {
+        refused.push(route.request().url());
+        return route.abort();
+    });
     await frame.locator("#back").scrollIntoViewIfNeeded();
     await press(page, frame.locator("#ready #back"), "Invite ready");
-    await frame.locator("#new:not([hidden])").waitFor({ state: "visible", timeout: T });
-    const again = frame.locator('#list .invite[data-state="open"] [data-act="link"]').first();
-    // (The list is read again on the way back, and drawn again when the answer is there: the row is pressed where it then stays.)
-    await until("the invite's row, at rest in the list", async () => {
-        await again.scrollIntoViewIfNeeded({ timeout: 2000 });
-        const [one, two] = [await again.elementHandle(), await frame.waitForFunction(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))).then(() => again.elementHandle())];
-        return !!one && !!two && (await one.evaluate((a, b) => a === b && a.isConnected, two));
-    });
-    await press(page, again, "the list of invites");
-    await frame.locator("#ready:not([hidden]) #link").waitFor({ state: "visible", timeout: T });
+    const first = link;
+    link = await makeInvite();
+    check(link !== first, "the second invite has the first one's link");
     const c = await until("the card without its picture", async () => {
         const now = await card();
         return now.up && now.title && !now.picture.seen ? now : undefined;
@@ -388,6 +392,7 @@ await step("6. the picture does not load: the card is the words alone, and what 
     check(c.title === page_.title && c.description === page_.description, `without the picture the card says "${c.title}" / "${c.description}"`);
     const drawn = await frame.evaluate(() => [...document.querySelectorAll("#card img")].filter((i) => i.getClientRects().length > 0).length);
     check(drawn === 0, `${drawn} picture(s) are drawn in the card`);
+    check(refused.length > 0 && refused.every((u) => u.startsWith(link.replace(/#.*/, ""))), `the picture's address was not the one refused: ${refused.join(" ")}`);
     await frame.evaluate(() => document.scrollingElement.scrollTo(0, 0));
     await actionsInView();
     await frame.locator("#card").scrollIntoViewIfNeeded();
