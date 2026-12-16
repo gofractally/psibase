@@ -2048,6 +2048,7 @@ psibase_package(
         "Tokens(^${PSIBASE_VERSION})"
         "VirtualServer(^${PSIBASE_VERSION})"
         "ClientData(^${PSIBASE_VERSION})"
+        "AppStore(^${PSIBASE_VERSION})"
     SERVICE config
         # The site is kept in Files (the folder `site` of the account's files; packages/user/Ipfs/SITES.md).
         # Its settings are files of that folder, word for word what `sites` was told in postinstall.
@@ -2055,8 +2056,17 @@ psibase_package(
         SITE ${Plugins_OUTPUT_FILE_config} /plugin.wasm
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/site-settings/_csp /_csp
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/site-settings/_spa /_spa
+        # The store's listing rides in the site, and the package lists itself (packages/user/AppStore/STORE.md,
+        # "A package that lists itself"): `appstore.listIfReady` in BOTH scripts, the words of
+        # listing/profile.json. An install lists in the postinstall, a boot in the postboot. Listed, Config is an
+        # app Home's dock opens (home.<network>/@config/); `_csp` lets the dock frame it.
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/listing/profile.json /profile.json
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/listing/appstore /appstore
+        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/postinstall.json
+        POSTBOOT ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/postboot.json
     DEPENDS ${Config_js_DEP}
     DEPENDS ${Plugins_DEP}
+            ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/listing/appstore/listing.md ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/listing/appstore/img/icon.svg
 )
 
 # The test accounts: what a test boots when it needs accounts that act. A
