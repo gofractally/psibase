@@ -974,6 +974,10 @@ impl<R: Read + Seek> PackagedService<R> {
         }
     }
 
+    /// The record of the install, the last action of one: what the package
+    /// is and the hash of its file ([`PackagedService::hash`]: the SHA-256
+    /// of the bytes this was read from, which is what a package index
+    /// states as `sha256`).
     pub fn commit_install(
         &mut self,
         sender: AccountNumber,
@@ -982,10 +986,11 @@ impl<R: Read + Seek> PackagedService<R> {
         let manifest = self.manifest();
         let mut manifest_encoder = GzEncoder::new(Vec::new(), flate2::Compression::default());
         std::io::Write::write_all(&mut manifest_encoder, psio::to_ijson(&manifest).as_bytes())?;
-        actions.push(
-            packages::Wrapper::pack_from(sender)
-                .postinstall(self.meta.clone(), manifest_encoder.finish()?.into()),
-        );
+        actions.push(packages::Wrapper::pack_from(sender).postinstall(
+            self.meta.clone(),
+            self.hash,
+            manifest_encoder.finish()?.into(),
+        ));
         Ok(())
     }
 
@@ -2271,6 +2276,165 @@ mod order_tests {
         assert_eq!(site_move_refused("Demo", &moved, &moved), None);
     }
 
+    fn installed_row(name: &str, version: &str, hash: u8) -> InstalledPackageInfo {
+        InstalledPackageInfo {
+            name: name.to_string(),
+            version: version.to_string(),
+            sha256: [hash; 32].into(),
+            ..Default::default()
+        }
+    }
+
+    fn offered(name: &str, version: &str, hash: u8) -> PackageInfo {
+        PackageInfo {
+            name: name.to_string(),
+            version: version.to_string(),
+            scope: "network".to_string(),
+            sha256: [hash; 32].into(),
+            file: format!("{name}.psi"),
+            ..Default::default()
+        }
+    }
+
+    fn upgrade_names(
+        installed: &[InstalledPackageInfo],
+        index: &[PackageInfo],
+        asked: &[&str],
+    ) -> Vec<String> {
+        let mut list = PackageList::new();
+        for row in installed {
+            list.insert_installed(row.clone());
+        }
+        let asked: Vec<String> = asked.iter().map(|s| s.to_string()).collect();
+        list.upgrade_ops(index.to_vec(), &asked, PackagePreference::Compatible, false)
+            .unwrap()
+            .into_iter()
+            .map(|op| match op {
+                PackageOp::Install(new) => format!("install {} {}", new.name, new.version),
+                PackageOp::Replace(old, new) => format!(
+                    "replace {} {} by {} {}",
+                    old.name,
+                    old.version,
+                    new.version,
+                    psio::to_hex(&new.sha256[..1])
+                ),
+                PackageOp::Remove(old) => format!("remove {}", old.name),
+            })
+            .collect()
+    }
+
+    /// THE FAULT THIS HOLDS OFF: every build makes its packages at one
+    /// version, and an upgrade that compares versions only leaves a
+    /// package whose file changed as it is: "nothing to do" on a chain
+    /// that is behind.
+    #[test]
+    fn an_upgrade_takes_a_package_whose_file_changed_at_the_version_installed() {
+        let installed = [
+            installed_row("A", "1.0.0", 1),
+            installed_row("B", "1.0.0", 1),
+        ];
+        // The file installed: nothing to do.
+        assert_eq!(
+            upgrade_names(
+                &installed,
+                &[offered("A", "1.0.0", 1), offered("B", "1.0.0", 1)],
+                &[]
+            ),
+            Vec::<String>::new()
+        );
+        // Another file of that version: an update, of that package only.
+        assert_eq!(
+            upgrade_names(
+                &installed,
+                &[offered("A", "1.0.0", 2), offered("B", "1.0.0", 1)],
+                &[]
+            ),
+            ["replace A 1.0.0 by 1.0.0 02"]
+        );
+        // A LOWER version in another file is not an update.
+        assert_eq!(
+            upgrade_names(
+                &installed,
+                &[offered("A", "0.9.0", 2), offered("B", "1.0.0", 1)],
+                &[]
+            ),
+            Vec::<String>::new()
+        );
+        // A higher version is one update, by its number.
+        assert_eq!(
+            upgrade_names(
+                &installed,
+                &[
+                    offered("A", "1.0.0", 2),
+                    offered("A", "1.1.0", 3),
+                    offered("B", "1.0.0", 1)
+                ],
+                &[]
+            ),
+            ["replace A 1.0.0 by 1.1.0 03"]
+        );
+        // With packages named, only those are looked at.
+        assert_eq!(
+            upgrade_names(
+                &installed,
+                &[offered("A", "1.0.0", 2), offered("B", "1.0.0", 2)],
+                &["B"]
+            ),
+            ["replace B 1.0.0 by 1.0.0 02"]
+        );
+        // Two sources with that version: the file installed is one of them.
+        assert_eq!(
+            upgrade_names(
+                &installed[..1],
+                &[offered("A", "1.0.0", 2), offered("A", "1.0.0", 1)],
+                &[]
+            ),
+            Vec::<String>::new()
+        );
+    }
+
+    /// The same comparison for `psibase list --updates`.
+    #[test]
+    fn a_registry_list_says_whether_the_version_installed_is_another_file() {
+        let mut reg = PackageList::new();
+        reg.insert_info(offered("A", "1.0.0", 2));
+        reg.insert_info(offered("B", "0.9.0", 2));
+        assert!(reg.has_changed("A", "1.0.0", &[1; 32].into()));
+        assert!(!reg.has_changed("A", "1.0.0", &[2; 32].into()));
+        // (A lower version in the registry, and a package it has not.)
+        assert!(!reg.has_changed("B", "1.0.0", &[1; 32].into()));
+        assert!(!reg.has_changed("C", "1.0.0", &[1; 32].into()));
+        let mut installed = PackageList::new();
+        installed.insert_installed(installed_row("A", "1.0.0", 1));
+        assert_eq!(installed.recorded_hash("A"), Some(&[1; 32].into()));
+        assert_eq!(installed.recorded_hash("B"), None);
+    }
+
+    /// The record of an install carries the SHA-256 of the bytes the
+    /// package was read from (the fault: a record that does not say which
+    /// file was installed).
+    #[test]
+    fn the_record_of_an_install_carries_the_hash_of_the_package_file() {
+        use std::io::Write;
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        out.start_file("meta.json", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        out.write_all(br#"{"name":"A","version":"1.0.0","scope":"network","description":"","depends":[],"accounts":[],"services":[],"exports":[]}"#)
+            .unwrap();
+        let bytes = out.finish().unwrap().into_inner();
+        let expected: [u8; 32] = Sha256::digest(&bytes).into();
+        let mut package = PackagedService::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut actions = Vec::new();
+        package
+            .commit_install("alice".parse().unwrap(), &mut actions)
+            .unwrap();
+        assert_eq!(actions.len(), 1);
+        let args =
+            psio::from_pssz::<packages::action_structs::postinstall>(&actions[0].rawData).unwrap();
+        assert_eq!(args.package.name, "A");
+        assert_eq!(<[u8; 32]>::from(args.sha256), expected);
+    }
+
     #[test]
     fn a_policy_for_a_path_that_names_no_file_of_the_site_is_found() {
         let files = [
@@ -3042,6 +3206,66 @@ pub enum PackageOrigin {
 #[derive(Default)]
 pub struct PackageList {
     packages: HashMap<String, HashMap<String, (Meta, PackageOrigin)>>,
+    /// Of a list of installed packages: the hash of the file each was
+    /// installed from, by name.
+    recorded: HashMap<String, Checksum256>,
+}
+
+/// The entry of `index` that an installed package (`name`, `version`,
+/// installed from the file whose SHA-256 is `recorded`) is behind without
+/// its version saying so: the index has that version, and none of its
+/// files of that version is the one installed. Every build makes its
+/// packages at one version, so this is how a changed package is told.
+/// Another version in the index is not looked at here: a higher one is
+/// an update by its number, and a lower one is never offered.
+pub fn changed_at_same_version<'a>(
+    index: &'a [PackageInfo],
+    name: &str,
+    version: &str,
+    recorded: &Checksum256,
+) -> Option<&'a PackageInfo> {
+    let mut same = index
+        .iter()
+        .filter(|info| info.name == name && info.version == version);
+    let first = same.next()?;
+    if first.sha256 == *recorded || same.any(|info| info.sha256 == *recorded) {
+        None
+    } else {
+        Some(first)
+    }
+}
+
+/// Adds to `ops` (what the versions alone ask for) a replacement of each
+/// installed package that [`changed_at_same_version`] finds. `names`
+/// limits it to the packages asked for (as `make_refs` reads them); when
+/// it is empty every installed package is looked at.
+pub fn add_changed_packages(
+    ops: &mut Vec<PackageOp>,
+    index: &[PackageInfo],
+    installed: &[(Meta, Checksum256)],
+    names: &[String],
+) -> Result<(), anyhow::Error> {
+    fn name_of(op: &PackageOp) -> (u8, &str) {
+        match op {
+            PackageOp::Install(info) => (0, &info.name),
+            PackageOp::Replace(_, info) => (1, &info.name),
+            PackageOp::Remove(meta) => (2, &meta.name),
+        }
+    }
+    let asked: HashSet<String> = make_refs(names)?.into_iter().map(|r| r.name).collect();
+    for (meta, recorded) in installed {
+        if !asked.is_empty() && !asked.contains(&meta.name) {
+            continue;
+        }
+        if ops.iter().any(|op| name_of(op).1 == meta.name) {
+            continue;
+        }
+        if let Some(info) = changed_at_same_version(index, &meta.name, &meta.version, recorded) {
+            ops.push(PackageOp::Replace(meta.clone(), info.clone()));
+        }
+    }
+    ops.sort_by(|a, b| name_of(a).cmp(&name_of(b)));
+    Ok(())
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -3435,6 +3659,7 @@ impl PackageList {
     pub fn new() -> PackageList {
         PackageList {
             packages: HashMap::new(),
+            recorded: HashMap::new(),
         }
     }
     #[cfg(not(target_family = "wasm"))]
@@ -3446,7 +3671,7 @@ impl PackageList {
         let mut result = PackageList::new();
         loop {
             let data = crate::gql_query::<InstalledQuery>(base_url, client, packages::SERVICE,
-                                                          format!("query {{ installed(first: 100, after: {}) {{ pageInfo {{ hasNextPage endCursor }} edges {{ node {{ name version description depends {{ name version }}  accounts services exports {{ name service }} owner }} }} }} }}", serde_json::to_string(&end_cursor)?))
+                                                          format!("query {{ installed(first: 100, after: {}) {{ pageInfo {{ hasNextPage endCursor }} edges {{ node {{ name version description depends {{ name version }}  accounts services exports {{ name service }} owner sha256 }} }} }} }}", serde_json::to_string(&end_cursor)?))
                 .await.with_context(|| "Failed to list installed packages")?;
             for edge in data.installed.edges {
                 result.insert_installed(edge.node);
@@ -3504,9 +3729,27 @@ impl PackageList {
         );
     }
     pub fn insert_installed(&mut self, info: InstalledPackageInfo) {
+        self.recorded.insert(info.name.clone(), info.sha256);
         self.insert(info.meta(), PackageOrigin::Installed { owner: info.owner });
     }
+    /// Of a list of installed packages: the hash of the file `name` was
+    /// installed from.
+    pub fn recorded_hash(&self, name: &str) -> Option<&Checksum256> {
+        self.recorded.get(name)
+    }
+    fn with_recorded_hash(&self) -> Vec<(Meta, Checksum256)> {
+        let mut result = vec![];
+        for (name, versions) in &self.packages {
+            if let Some(hash) = self.recorded.get(name) {
+                for (meta, _) in versions.values() {
+                    result.push((meta.clone(), *hash));
+                }
+            }
+        }
+        result
+    }
     pub fn insert_local(&mut self, info: LocalPackageInfo) {
+        self.recorded.insert(info.name.clone(), info.sha256);
         self.insert(
             info.meta(),
             PackageOrigin::Local {
@@ -3515,6 +3758,7 @@ impl PackageList {
         )
     }
     pub fn remove_all_versions(&mut self, name: &str) {
+        self.recorded.remove(name);
         self.packages.remove(name);
     }
 
@@ -3563,9 +3807,18 @@ impl PackageList {
         pref: PackagePreference,
         local: bool,
     ) -> Result<Vec<PackageOp>, anyhow::Error> {
-        let index = reg.index()?;
-        let result = solve_dependencies(
-            index,
+        self.upgrade_ops(reg.index()?, packages, pref, local)
+    }
+    /// What an upgrade does, given the packages offered (`index`).
+    pub fn upgrade_ops(
+        &self,
+        index: Vec<PackageInfo>,
+        packages: &[String],
+        pref: PackagePreference,
+        local: bool,
+    ) -> Result<Vec<PackageOp>, anyhow::Error> {
+        let mut result = solve_dependencies(
+            index.clone(),
             make_refs(packages)?,
             self.as_upgradable(),
             false,
@@ -3576,6 +3829,9 @@ impl PackageList {
                 PackagePreference::Current
             },
         )?;
+        // A package at the version installed whose file is another one is
+        // an update too: every build makes its packages at one version.
+        add_changed_packages(&mut result, &index, &self.with_recorded_hash(), packages)?;
         check_destination(&result, local)?;
         Ok(result)
     }
@@ -3601,14 +3857,20 @@ impl PackageList {
         for op in ops {
             match op {
                 PackageOpFull::Install(package) => {
+                    self.recorded
+                        .insert(package.name().to_string(), *package.hash());
                     self.insert(package.meta().clone(), PackageOrigin::Installed { owner });
                 }
                 PackageOpFull::Replace(old, package) => {
                     self.packages.remove(&old.name);
+                    self.recorded.remove(&old.name);
+                    self.recorded
+                        .insert(package.name().to_string(), *package.hash());
                     self.insert(package.meta().clone(), PackageOrigin::Installed { owner });
                 }
                 PackageOpFull::Remove(meta) => {
                     self.packages.remove(&meta.name);
+                    self.recorded.remove(&meta.name);
                 }
             }
         }
@@ -3647,6 +3909,16 @@ impl PackageList {
         }
         result.sort_unstable();
         Ok(result)
+    }
+    /// Of a registry's list: whether it has `package` at `version` in a
+    /// file other than the one installed (`recorded`). The comparison of
+    /// [`changed_at_same_version`], for a list that keeps one file of a
+    /// version.
+    pub fn has_changed(&self, package: &str, version: &str, recorded: &Checksum256) -> bool {
+        match self.packages.get(package).and_then(|v| v.get(version)) {
+            Some((_, PackageOrigin::Repo { sha256, .. })) => sha256 != recorded,
+            _ => false,
+        }
     }
     pub fn get_update(&self, package: &str, version: &str) -> Result<Option<&str>, anyhow::Error> {
         Ok(if let Some(versions) = self.packages.get(package) {
