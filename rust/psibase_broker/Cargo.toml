@@ -19,4 +19,3 @@ crate-type = ["rlib", "cdylib"]
 anyhow.workspace = true
 psio.workspace = true
 psibase_client_plugin = { path = "../psibase_client_plugin" }
-psibase-rust-workspace-hack.workspace = true

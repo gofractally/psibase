@@ -15,7 +15,6 @@ aes-gcm = { version = "0.10", default-features = false, features = ["aes", "allo
 hkdf = "0.12"
 hmac = "0.12"
 sha2 = { version = "0.10", default-features = false }
-psibase-rust-workspace-hack.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

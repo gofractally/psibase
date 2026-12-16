@@ -30,3 +30,10 @@ platforms = [
 
 # Exclude tokio from workspace-hack - psibase handles platform-specific tokio features directly
 omitted-packages = ["tokio"]
+
+# Crates built for wasm32-unknown-unknown (the broker and what it links: `cargo build -p
+# psibase_broker --target wasm32-unknown-unknown`). They do not take the workspace-hack: it
+# would bring the host tools' dependencies (getrandom 0.3 through rand, which refuses that
+# target) into the broker's build.
+[final-excludes]
+workspace-members = ["psibase_broker", "psibase_vault", "psibase_app_keys", "psibase_client_plugin"]
