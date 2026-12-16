@@ -8,6 +8,7 @@
 #include <services/system/AuthDelegate.hpp>
 #include <services/system/Producers.hpp>
 #include <services/system/SetCode.hpp>
+#include "TestChainSchemas.hpp"
 
 #include <utility>
 #include <vector>
@@ -269,6 +270,59 @@ void TestChain::boot(const std::vector<std::string>& names, bool installUI)
    }
    setAutoBlockStart(true);
    startBlock();
+}
+
+void TestChain::install(const PackagedService& package, bool installUI)
+{
+   TestChainSchemas oldSchemas;
+   PackageSchemas   newSchemas{{&package, 1}};
+
+   AccountNumber root{"root"};
+
+   std::vector<Action> actions;
+
+   transactor<AuthDelegate> auth(root, AuthDelegate::service);
+
+   // A subaccount is preapproved by its base account, which must exist by then
+   for (bool subaccounts : {false, true})
+   {
+      for (auto account : package.accounts())
+      {
+         if ((account.subaccount() != 0) != subaccounts)
+            continue;
+         auto approver = subaccounts ? account.base() : Accounts::service;
+         actions.push_back(
+             transactor<Accounts>(approver, Accounts::service).preapproveAcc(account));
+         actions.push_back(auth.newAccount(account, root, NewAccountMode::matchExisting));
+      }
+   }
+
+   package.installCode(actions);
+   package.setSchema(actions);
+
+   package.regServer(actions);
+
+   if (installUI || package.needsUI())
+   {
+      package.storeData(actions);
+      package.storeSite(actions);
+   }
+
+   package.postinstall(actions,
+                       [&](AccountNumber service)
+                       {
+                          if (auto result = newSchemas(service))
+                             return result;
+                          return oldSchemas(service);
+                       });
+   package.commitInstall(actions, root);
+
+   for (const auto& trx : makeTransactions(*this, std::move(actions)))
+   {
+      auto trace = pushTransaction(trx);
+      if (auto error = psibase::show(false, trace); error != "")
+         abortMessage("Failed to install: " + error);
+   }
 }
 
 std::vector<std::string> DefaultTestChain::defaultPackages()
