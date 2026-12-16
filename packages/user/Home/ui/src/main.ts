@@ -62,6 +62,7 @@ import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
 import { forgetFragment, keptPlaceOf, placeForRound as roundPlace, takeFragment } from "./kept-fragment";
 import { type Desk, type HomeSettings, type Named, accountWays, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
+import { websiteRow } from "./website";
 import "./dock.css";
 import { sheetHeight } from "./ask-sheet";
 import "./roles.css";
@@ -1365,7 +1366,7 @@ const homeAsked = (app: string) => {
 // thin line under the name (under the picture on a phone).
 //
 // THE NETWORK'S PANEL: the account's favourite apps, then Home and "All
-// apps", then "About this network". THE ACCOUNT'S PANEL: who it is; its
+// apps", then the network's website (website.ts). THE ACCOUNT'S PANEL: who it is; its
 // fuel, as ONE link to the Resources app; its balance of the system token
 // and of no other; the other accounts of this device; "Log in to another
 // account" and, set apart, "＋ Create a new account"; Profile, Account & keys, Settings, Sign out.
@@ -1858,7 +1859,7 @@ const drawTop = () => {
 type Panel = "net" | "me" | "intro";
 /** What the bar has open, and which of its views. */
 let panel: Panel | undefined;
-let view: "main" | "all" | "about" | "settings" = "main";
+let view: "main" | "all" | "settings" = "main";
 let forgot = false;
 
 const openPanel = (which: Panel, of: typeof view = "main") => {
@@ -1916,12 +1917,7 @@ const netPanel = (): (Node | string)[] => {
             // (These are the account's own apps. More are in the store: its own page, like any app's.)
             ...([el("div", { class: "rule" }), el("button", { class: `item${active === STORE_APP ? " on" : ""}`, type: "button", id: "net-store", "data-do": "net-store", title: "Find apps and add them" }, el("span", { class: "mark plain", "aria-hidden": "true" }, "＋"), el("span", { class: "name" }, "Get more apps"))]),
         ];
-    if (view === "about")
-        return [
-            el("div", { class: "head" }, el("span", {}, "About this network"), el("button", { class: "link", type: "button", "data-do": "net-main" }, "Back")),
-            el("p", { class: "said" }, el("b", {}, net), el("br"), `${NETWORK} · ${apps.length} ${apps.length === 1 ? "app" : "apps"}`),
-            el("p", { class: "said" }, "Your apps open here, under this bar. You sign in once, for all of them. Each app runs on its own and cannot see the others."),
-        ];
+    const website = websiteRow(net, here);
     const favourites = favouritesOf(desk, installed)
         .map((name) => apps.find((a) => a.app === name))
         .filter((a): a is App => !!a);
@@ -1947,7 +1943,8 @@ const netPanel = (): (Node | string)[] => {
             ...favourites.map((app) => el("button", { class: `cell${app.app === active ? " on" : ""}`, type: "button", "data-open": app.app, title: app.about }, mark(app.app, app.name), el("span", {}, app.name))),
         ),
         el("div", { class: "rule" }),
-        el("button", { class: "item dim", type: "button", "data-do": "net-about" }, "About this network"),
+        // (A link, in this tab: the network's front page takes Home's place, and Back returns here.)
+        el("a", { class: "item dim", id: "net-website", href: website.href, target: "_top" }, website.label),
     ];
 };
 
@@ -2869,8 +2866,6 @@ document.addEventListener("click", (event) => {
             return closePanel();
         case "net-all":
             return openPanel("net", "all");
-        case "net-about":
-            return openPanel("net", "about");
         case "net-main":
             return openPanel("net");
         case "role-page": {
