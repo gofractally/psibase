@@ -825,7 +825,7 @@ fn rust_and_cpp_declare_the_same_services() {
     arguments!(setcode: init, setCode, authCode, stageCode, unstageCode, setCodeStaged, setFlags, verifySeq,
                defaultVmVersion, setDefaultVmVersion);
     arguments!(auth_delegate: checkAuthSys, canAuthUserSys, getDlgsSys, isAuthSys, isRejectSys,
-               setOwner, newAccount, getOwner, checkOwner);
+               setOwner, newAccount, getOwner, checkOwner, actAs, mayAct, ownedBy);
     // What a boot packs for services implemented in C++, calls of services
     // implemented in Rust, and the two callbacks with a capped argument list.
     use psibase::services::{
