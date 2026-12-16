@@ -5,6 +5,7 @@
 
 #include <catch2/catch_all.hpp>
 #include <psibase/DefaultTestChain.hpp>
+#include <psibase/package.hpp>
 
 using namespace psibase;
 using namespace UserService;
@@ -449,4 +450,68 @@ TEST_CASE("test deeply nested table rows")
                 .setSchema(nestedRowSchema(300))
                 .failed("type nesting too deep"));
    }
+}
+
+// THE FAULT THIS HOLDS OFF: the record of an installed package does not say
+// what was installed. Every build makes its packages at one version, so a
+// package whose file changed could not be told from the one on the chain.
+TEST_CASE("the record of an installed package holds the hash of the file that was installed")
+{
+   DefaultTestChain t;
+   auto             alice = t.from(t.addAccount("alice"_a));
+
+   PackageMeta meta{.name = "Pkg", .version = "1.0.0", .scope = "network", .description = "d"};
+   Checksum256 first, second;
+   first.fill(0x11);
+   second.fill(0x22);
+
+   auto recorded = [&]
+   {
+      auto reply = t.post(
+          Packages::service, "/graphql",
+          GraphQLBody{
+              R"( query { installed(first: 500) { edges { node { name version owner sha256 } } } } )"});
+      return std::string(reply.body.begin(), reply.body.end());
+   };
+   auto row = [&](const Checksum256& hash)
+   {
+      return R"({"node":{"name":"Pkg","version":"1.0.0","owner":"alice","sha256":)" +
+             psio::to_ijson(hash) + "}}";
+   };
+
+   REQUIRE(alice.to<Packages>().postinstall(meta, first, std::vector<char>{}).succeeded());
+   t.finishBlock();
+   CHECK_THAT(recorded(), Catch::Matchers::ContainsSubstring(row(first)));
+
+   // The same version installed again from another file: the record follows.
+   REQUIRE(alice.to<Packages>().postinstall(meta, second, std::vector<char>{}).succeeded());
+   t.finishBlock();
+   auto after = recorded();
+   CHECK_THAT(after, Catch::Matchers::ContainsSubstring(row(second)));
+   CHECK_THAT(after, !Catch::Matchers::ContainsSubstring(row(first)));
+}
+
+// The chain's own packages are recorded at its start with the hash of each
+// file, as the package index states it (the SHA-256 of the whole .psi file):
+// a chain just made compares equal to the directory it was made from.
+TEST_CASE("the packages of a chain's start are recorded with the hash of their files")
+{
+   DefaultTestChain t;
+   auto             reply = t.post(
+       Packages::service, "/graphql",
+       GraphQLBody{R"( query { installed(first: 500) { edges { node { name sha256 } } } } )"});
+   std::string said(reply.body.begin(), reply.body.end());
+
+   // What the directory's index.json says of the file.
+   bool found = false;
+   for (auto& info : DirectoryRegistry(TestChain::defaultPackageDir()).index())
+   {
+      if (info.name != "Packages")
+         continue;
+      found = true;
+      CHECK_THAT(said, Catch::Matchers::ContainsSubstring(
+                           R"({"node":{"name":"Packages","sha256":)" + psio::to_ijson(info.sha256) +
+                           "}}"));
+   }
+   CHECK(found);
 }

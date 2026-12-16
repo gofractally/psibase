@@ -71,7 +71,7 @@ namespace UserService
       }
    }  // namespace
 
-   void Packages::postinstall(PackageMeta package, std::vector<char> manifest)
+   void Packages::postinstall(PackageMeta package, Checksum256 sha256, std::vector<char> manifest)
    {
       auto sender = getSender();
       for (AccountNumber account : package.accounts)
@@ -104,7 +104,8 @@ namespace UserService
                  .accounts    = std::move(package.accounts),
                  .services    = std::move(package.services),
                  .exports     = std::move(package.exports),
-                 .owner       = sender});
+                 .owner       = sender,
+                 .sha256      = sha256});
    }
 
    void Packages::setSchema(ServiceSchema schema)

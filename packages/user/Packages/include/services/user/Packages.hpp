@@ -102,6 +102,9 @@ namespace UserService
       std::vector<psibase::AccountNumber> services;
       std::vector<PackageExport>          exports;
       psibase::AccountNumber              owner;
+      // The SHA-256 of the package file (.psi) that was installed, as a
+      // package index states it. Two builds of one version differ here.
+      psibase::Checksum256 sha256;
 
       using ByName = psibase::CompositeKey<&InstalledPackage::name, &InstalledPackage::owner>;
    };
@@ -113,7 +116,8 @@ namespace UserService
                 accounts,
                 services,
                 exports,
-                owner)
+                owner,
+                sha256)
 
    struct PackageDataFile
    {
@@ -174,8 +178,9 @@ namespace UserService
                                                              InstalledSchemaTable,
                                                              PublishedPackageTable,
                                                              PackageSourcesTable>;
-      // This should be the last action run when installing a package
-      void postinstall(PackageMeta package, std::vector<char> manifest);
+      // This should be the last action run when installing a package.
+      // `sha256` is the SHA-256 of the package file that was installed.
+      void postinstall(PackageMeta package, psibase::Checksum256 sha256, std::vector<char> manifest);
       void setSchema(psibase::ServiceSchema schema);
       auto getSchema(psibase::AccountNumber service) -> std::optional<psibase::ServiceSchema>;
 
@@ -192,7 +197,7 @@ namespace UserService
       void removeOrder(std::uint64_t id);
    };
    PSIO_REFLECT(Packages,
-                method(postinstall, package, manifest),
+                method(postinstall, package, sha256, manifest),
                 method(setSchema, schema),
                 method(getSchema, service),
                 method(publish, package, sha256, attr(file, utf8)),

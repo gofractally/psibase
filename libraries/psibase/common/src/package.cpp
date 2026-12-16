@@ -597,7 +597,7 @@ namespace psibase
    void PackagedService::commitInstall(std::vector<Action>& actions, AccountNumber sender)
    {
       actions.push_back(transactor<Packages>{sender, Packages::service}.postinstall(
-          meta, gzip(std::move(manifest()))));
+          meta, sha256, gzip(std::move(manifest()))));
    }
 
    PackageInfo& get(std::vector<PackageInfo>& index, const PackageRef& ref)
