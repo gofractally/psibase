@@ -9,6 +9,7 @@
 import { forgetAccountKey, keepAccountKey, keepsAccountKey, signAsAccount } from "../keystore";
 import { openWith } from "../session";
 import { noteChosen } from "../enter/chosen";
+import { takeLoginFor } from "../enter/login";
 import { presentEpoch, raiseEpoch } from "../enter/epoch";
 import { dropGrant } from "../enter/kept";
 import { digestOf, encodeStatement, statedBytes, transitOf } from "../enter/statement";
@@ -311,6 +312,12 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
         case "pk/chosen":
             await noteChosen(String(request.app), String(request.account));
             return {};
+        case "pk/login-for": {
+            // The account's sign-in to the app, which the vault's own page signed and left for the app
+            // (enter/login.ts), taken for the sign-in page: it is gone from the node with this, whoever it was for.
+            const login = await takeLoginFor(String(request.app), String(request.account));
+            return login ? { login } : {};
+        }
         case "pk/enter-as": {
             // Only where this frame keeps the account's signing key itself
             // (under the sign-in page, in a browser that keeps this

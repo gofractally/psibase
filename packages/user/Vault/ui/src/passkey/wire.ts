@@ -120,6 +120,12 @@ export type PasskeyOp =
      */
     | { op: "pk/enter-as"; app: string; account: string; request: string }
     /**
+     * The sign-in of `account` to `app` that the vault's own page signed and left with the node for the app on the
+     * way there (enter/login.ts), TAKEN: `{ login }`, the packed signed sign-in in base64url, or `{}` where none
+     * waited or what waited was another account's. What waited is gone with this either way.
+     */
+    | { op: "pk/login-for"; app: string; account: string }
+    /**
      * Before the visitor is sent to the vault's passkey page: where this
      * frame does not share that page's storage, a one-time request for what
      * the passkey unlocks to be carried back sealed to this frame

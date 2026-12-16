@@ -3,13 +3,8 @@
 // the window that opened the page, the invite's own, creates the account).
 //
 // This module is what the page does that is not on the screen: how the
-// answer about the account is read, when it asks once more, and the
-// sign-in it signs for the app.
-import { sha256 } from "@noble/hashes/sha256";
-
-import { toB64Url } from "../enter/transport";
-import { signDigest } from "./account-keys";
-
+// answer about the account is read, and when it asks once more. (The
+// sign-in it signs for the app is ../login-tx.ts.)
 export type FinaliseCode =
     | "name-taken"
     | "name-invalid"
@@ -58,57 +53,4 @@ export const createAccount = async (
     if (outcome.created || outcome.code !== "not-confirmed" || options.again === false) return outcome;
     options.onAgain?.();
     return settled(await create());
-};
-
-// --------------------------------------------------------- the sign-in
-
-const postForBytes = async (path: string, json: unknown): Promise<Uint8Array> => {
-    const reply = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(json), cache: "no-store" });
-    if (!reply.ok) throw new Error(`the network would not pack the sign-in (${reply.status})`);
-    return new Uint8Array(await reply.arrayBuffer());
-};
-
-const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-const u32le = (n: number) => Uint8Array.of(n & 0xff, (n >>> 8) & 0xff, (n >>> 16) & 0xff, (n >>> 24) & 0xff);
-
-/** `loginSys`'s one argument, the network's root host, as the chain packs it: a record of one string. */
-export const loginData = (rootHost: string): Uint8Array => {
-    const text = new TextEncoder().encode(rootHost);
-    const out = new Uint8Array(8 + text.length);
-    out.set(u32le(4), 0);
-    out.set(u32le(4), 4);
-    out.set(text, 8);
-    return out;
-};
-
-export const LOGIN_SECONDS = 300;
-const DO_NOT_BROADCAST = 1;
-
-/**
- * `account`'s sign-in to `app`, signed with its active key before the
- * account exists: one action (`loginSys`, as every sign-in is), never
- * broadcast, good for five minutes and, at the node, once. Returned packed,
- * in base64url, for the slot (transit.ts `login`). The node's own routes on
- * this host do the packing; the digest is signed here.
- */
-export const signedLogin = async (account: string, app: string, activePublicHex: string, activeSecret: Uint8Array): Promise<string> => {
-    // The network's root host as the node names it (no port): what a sign-in is checked against.
-    const named = await fetch("/common/rootdomain", { cache: "no-store" }).then((r) => (r.ok ? r.json() : undefined));
-    if (typeof named !== "string" || !named) throw new Error("the network did not say its name");
-    const rootHost = named;
-    const now = Date.now();
-    const transaction = {
-        tapos: {
-            refBlockIndex: 0,
-            // (The millisecond it is made in: no two sign-ins are the same bytes.)
-            refBlockSuffix: now % 0x1_0000_0000,
-            flags: DO_NOT_BROADCAST,
-            expiration: new Date(now + LOGIN_SECONDS * 1000).toISOString().replace(/\.\d+Z$/, "Z"),
-        },
-        actions: [{ sender: account, service: app, method: "loginSys", rawData: hex(loginData(rootHost)) }],
-        claims: [{ service: "verify-k1", rawData: activePublicHex }],
-    };
-    const packed = await postForBytes("/common/pack/Transaction", transaction);
-    const proof = signDigest(sha256(packed), activeSecret);
-    return toB64Url(await postForBytes("/common/pack/SignedTransaction", { transaction, proofs: [proof] }));
 };

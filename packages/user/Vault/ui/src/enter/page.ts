@@ -2,7 +2,7 @@
 // "keys in each app's partition": sections 2, 2a and 2c).
 //
 //   /grant.html?account=<name>&app=<app>&return=<the sign-in page>
-//              [&enter=<the entering frame's request>] [&pk=<handle>] [&owner=<seq>&active=<seq>]
+//              [&enter=<the entering frame's request>] [&pk=<handle>] [&owner=<seq>&active=<seq>] [&login=1]
 //
 // Supervisor's sign-in page sends the visitor here as its last step, in a
 // browser where the vault's frame under the sign-in page does not see the
@@ -26,6 +26,13 @@
 //    grant goes back to the sign-in page in the address fragment; the
 //    sealed one-time key is left with the node for the frame (transit.ts).
 //    This is the vault giving to itself: it takes no passkey.
+//
+// 3. THE SIGN-IN TO THE APP, when the address says `login=1` (the vault's
+//    frame under the sign-in page holds no key of the account, so that page
+//    cannot have it signed there): signed here with the account's signing
+//    key and left with the node for the app (enter/login.ts), only where
+//    the person chose this account for this app a moment ago or answered
+//    this page's own question.
 //
 // WHETHER IT ASKS. A grant is made without a question only when
 // - the app is of a group this browser's vault trusts (enter/groups.ts:
@@ -61,6 +68,7 @@ import { noteAnswered, takeAnswered } from "./answered";
 import { takeChosen } from "./chosen";
 import { epochs } from "./epoch";
 import { enteredByGroup } from "./groups";
+import { leaveLogin, maySignLogin, returnTo } from "./login";
 import { grantFor } from "./make-grant";
 import { decodeRequest } from "./transport";
 
@@ -73,14 +81,7 @@ const root = rootHost();
 const rootName = root.replace(/:\d+$/, "");
 
 /** Where to go back to: Supervisor's sign-in page, and nowhere else. */
-const back = ((): URL | undefined => {
-    try {
-        const url = new URL(query.get("return") ?? "");
-        return url.protocol === location.protocol && url.host === `supervisor.${root}` && url.pathname === "/sign-in.html" ? url : undefined;
-    } catch {
-        return undefined;
-    }
-})();
+const back = returnTo(query.get("return"), location.protocol, root);
 
 const screen = (title: string, lede: string, busy = false) => {
     $("title").textContent = title;
@@ -364,13 +365,22 @@ const start = async () => {
         }
         noteAnswered(window.sessionStorage, app, account);
     };
+    /** The account's sign-in to the app (enter/login.ts), where the address asks for it and the person said so. */
+    const signIn = async (pressed: boolean): Promise<void> => {
+        if (!maySignLogin({ asked: query.get("login") === "1", back: back !== undefined, noted: chosen, pressed })) return;
+        // (Not left: the sign-in page finds nothing waiting, and goes on as it does then.)
+        await leaveLogin(account, app).catch((e) => console.warn("The sign-in could not be left for the app:", e));
+    };
     const v = await ownCopy(beforePasskey);
     try {
         // No request, or the frame said it sees this page's storage: there
         // is nothing to hand over. (If that was not true, the frame finds
         // no key, says so, and the visitor comes round once more with a
         // request that does not say it.) Nor for an account with no vault.
-        if (!v || !request || !wanted) return leave();
+        if (!v || !request || !wanted) {
+            if (v) await signIn(approved);
+            return leave();
+        }
         const chainHex = bytesToHex(await chainId());
         first = !(await store.getRecord(`partition:${chainHex}:${account}:${app}`));
         if (chosen || approved || (await enteredByGroup(chainHex, app))) {
@@ -382,8 +392,10 @@ const start = async () => {
             // here by itself: `quiet`): nothing is asked, and nothing is handed over.
             if (query.get("quiet") === "1") return leave({ vg_error: "quiet" });
             if (!(await ask(`Let ${appHost} use ${account}`, "Not now"))) return leave({ vg_error: "declined" });
+            approved = true;
         }
         screen("One moment", `Preparing ${account}'s keys for ${appHost}.`, true);
+        await signIn(approved);
         let sealed: string | undefined;
         try {
             sealed = await grantFor(v, request, account, app);

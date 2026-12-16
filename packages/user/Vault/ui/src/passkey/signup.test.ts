@@ -2,7 +2,8 @@
 // (signup.ts; gofractally/psibase#2390, #2532).
 import { describe, expect, it, vi } from "vitest";
 
-import { type Outcome, createAccount, loginData } from "./signup";
+import { loginData } from "../login-tx";
+import { type Outcome, createAccount } from "./signup";
 
 describe("having the account made", () => {
     const made: Outcome = { created: true };

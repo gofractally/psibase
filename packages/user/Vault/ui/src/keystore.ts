@@ -36,6 +36,8 @@ import { believed } from "./enter/believed";
 import { dropPending, pendingRequest, requestForNoKey } from "./enter/request";
 import { isStatement } from "./enter/statement";
 import { type PrivateKey, idOfPrivate, idOfPublic, parsePkcs8, pemBody, signDigest } from "./keystore-codec";
+import { signedLoginBy } from "./login-tx";
+import { publicKeyHex } from "./passkey/account-keys";
 import { MAX_LABEL, childPublic, isLabel } from "./app-keys";
 import { KeyRootError, MAX_CONTEXT, appNumber, appPublic, decodeXpub } from "./key-roots";
 import { type AppKeyRef, MAX_APP_ITEMS, accountKeysOf, appDecap, appPubOf, keyAnswerOf, keyAnswerOpenedOf, keyAskOf, appSign, appXpubOf, chainId, openBytes, Portable, rootsOf, sealBytes, settingsKeyOf } from "./session";
@@ -207,6 +209,30 @@ export const signAsAccount = async (account: string, digest: Uint8Array): Promis
         const secret = await unseal(kept.key, kept);
         try {
             return signDigest(secret, digest);
+        } finally {
+            secret.secret.fill(0);
+        }
+    }
+    return undefined;
+};
+
+/**
+ * `account`'s sign-in to `app` (login-tx.ts: composed there, from the two names and nothing a caller wrote), signed
+ * by the signing key kept here for `account` on this chain: FOR THE VAULT'S OWN PAGE ON THE WAY INTO AN APP ONLY
+ * (enter/login.ts), where the person chose the account for the app or answered the page's own question. Nothing if
+ * no key is kept for the account, its vault here was locked by its holder, or the key is not of the curve a
+ * sign-in made here is checked under.
+ */
+export const signedLoginAs = async (account: string, app: string): Promise<string | undefined> => {
+    const chain = bytesToHex(await chainId());
+    for (const id of await store.idsWith("key:")) {
+        const kept = await store.getRecord<Kept>(id);
+        if (kept?.account !== account || kept.chain !== chain || !kept.key) continue;
+        if (!kept.apart && (await lockedByHolder(account, chain))) return undefined;
+        const secret = await unseal(kept.key, kept);
+        try {
+            if (secret.curve !== "k1") return undefined;
+            return await signedLoginBy(account, app, publicKeyHex(secret.secret), (digest) => bytesToHex(signDigest(secret, digest)));
         } finally {
             secret.secret.fill(0);
         }
