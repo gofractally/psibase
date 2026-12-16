@@ -179,6 +179,7 @@ fn pending_transfer(
     user: &str,
 ) -> api::PendingTransfer {
     api::PendingTransfer {
+        settling: state::is_settling(&w).then_some(true),
         token: label(tokens, w.token_id),
         token_id: w.token_id,
         incoming: w.debitor == user,
@@ -1383,6 +1384,47 @@ async fn settle(
     .await
 }
 
+/// WHAT `accept_all` WOULD TAKE NOW, from the tables alone: the waiting
+/// transfers the plugin holds, in the order `waiting` lists them, and of
+/// each token only whether the user's own balance row of it is held as
+/// accepted. NOTHING IS ASKED OF THE NODE: a token whose row or details
+/// the tables do not hold counts as not accepted, and its transfers stay
+/// rows of their own.
+async fn claimable_now(token: u32) -> Result<ticket::Claimable> {
+    let user = host::user();
+    let rows = Table::<Waiting>::new()
+        .range(Page::first(crate::MAX_IDS as u32))
+        .await?;
+    let mut accepted: BTreeMap<u32, Option<api::TokenInfo>> = BTreeMap::new();
+    for id in rows.nodes().map(|w| w.token_id) {
+        if accepted.contains_key(&id) {
+            continue;
+        }
+        let holds = Table::<Balance>::new()
+            .get(&id)
+            .await?
+            .is_some_and(|b| b.accepted);
+        let info = match holds {
+            true => Table::<Token>::new().get(&id).await?.map(|row| row.info),
+            false => None,
+        };
+        accepted.insert(id, info);
+    }
+    Ok(ticket::claimable(
+        rows.nodes().map(|w| ticket::Waits {
+            token: w.token_id,
+            creditor: &w.creditor,
+            debitor: &w.debitor,
+            tag: &w.tag,
+            amount: &w.amount,
+            frozen: w.frozen,
+        }),
+        &user,
+        token,
+        |id| accepted.get(&id).cloned().flatten(),
+    ))
+}
+
 /// The app whose plugin is calling, where the signed-in user has let it
 /// read their balances and accepted tokens (the read grant: a `Reader`
 /// row of this user and that app, allowed). Without it: the failure
@@ -1585,6 +1627,9 @@ async fn context(draft: &api::Draft) -> Result<ticket::Context> {
         return Ok(ctx);
     }
     let _ = state::ready().await;
+    if draft.kind == kind::ACCEPT_ALL {
+        ctx.claimable = Some(claimable_now(draft.token).await?);
+    }
     let shown = state::shown().unwrap_or_default();
     for balance in &shown.balances {
         if !show::is_zero(&balance.amount) {
@@ -2464,7 +2509,17 @@ impl ApiHandler for Tokens {
                     .unwrap_or_default(),
                 false => String::new(),
             };
+            // THE PLUGIN'S PENDING STATE of a payment that waits for the user.
+            let settling = address.kind == kind::PENDING
+                && state::is_settling(&Waiting {
+                    token_id: token,
+                    creditor: address.trustee.clone(),
+                    debitor: address.beneficiary.clone(),
+                    tag: address.tag.clone(),
+                    ..Default::default()
+                });
             group_lines.push(show::GroupLine {
+                settling,
                 address,
                 amount: line.amount,
                 terms: api::EscrowTerms {
@@ -2610,6 +2665,14 @@ impl ApiHandler for Tokens {
         Ok(ticket::form(&draft, &ctx))
     }
 
+    async fn accept_all_form(&self, token: u32) -> Result<api::Form> {
+        self.form(api::Draft {
+            token,
+            ..api::Draft::of(api::draft::ACCEPT_ALL)
+        })
+        .await
+    }
+
     async fn place(&self, draft: api::Draft) -> Result<Receipt> {
         use api::draft as kind;
         own_view_only()?;
@@ -2642,6 +2705,7 @@ impl ApiHandler for Tokens {
             kind::DEPOSIT_FOR => self.deposit_for(d.token, account, d.beneficiary.trim().to_string(), keeper_type()?, d.amount, d.memo).await,
             kind::WITHDRAW => self.withdraw(d.token, account, keeper_type()?, d.tag, d.amount).await,
             kind::ACCEPT => self.accept(d.token, account, d.tag, d.memo).await,
+            kind::ACCEPT_ALL => self.accept_all(d.token).await,
             kind::DECLINE => self.decline(d.token, account, d.tag, d.memo).await,
             kind::CANCEL => self.cancel(d.token, account, d.tag, d.memo).await,
             kind::TOKEN_STATE => self.set_token_state(d.token, d.option).await,
@@ -2910,6 +2974,69 @@ impl ApiHandler for Tokens {
             &memo_text,
         )
         .await
+    }
+
+    // EVERY TRANSFER THAT WAITS FOR THE USER AND CAN BE ACCEPTED AS IT IS,
+    // IN ONE TRANSACTION (gofractally/psibase#2549). The rows are the
+    // tables' own at this moment (`claimable_now`): one that left the
+    // picture since a view drew it (its sender took it back) is not among
+    // them, so it cannot fail the others. One the chain refuses all the
+    // same (taken back in the blocks the picture has not heard yet) fails
+    // the whole transaction: nothing is accepted, the marks are taken off,
+    // the list is as it was, and the refusal is the chain's own words.
+    async fn accept_all(&self, token: u32) -> Result<Receipt> {
+        own_view_only()?;
+        let me = signed_in()?;
+        state::ready().await?;
+        let taken = claimable_now(token).await?;
+        if taken.rows.is_empty() {
+            return Err(Error::new(
+                "Nothing that waits for you can be accepted here now.",
+            ));
+        }
+        let mut actions = Vec::with_capacity(taken.rows.len());
+        let mut marks = Vec::with_capacity(taken.rows.len());
+        let mut senders: Vec<&str> = Vec::new();
+        for (id, creditor, tag, amount) in &taken.rows {
+            // (Accepted tokens only: their details are in the tables.)
+            let info = Table::<Token>::new()
+                .get(id)
+                .await?
+                .ok_or_else(|| Error::new(ticket::NO_SUCH_TOKEN))?
+                .info;
+            actions.push(Service::pack().transfer(
+                *id,
+                Address {
+                    trustee: logic::account(creditor)?,
+                    beneficiary: me,
+                    kind: kind::PENDING,
+                    tag: logic::pending_tag(tag)?,
+                },
+                Address::own(me),
+                Quantity::new(units_of(amount, info.precision)?),
+                memo("")?,
+                vec![],
+                0,
+                0,
+            ));
+            marks.push((*id, creditor.clone(), me.to_string(), tag.clone()));
+            if !senders.contains(&creditor.as_str()) {
+                senders.push(creditor);
+            }
+        }
+        let words = ticket::claimable_words(&taken);
+        state::settling_begins(&marks);
+        let outcome = commands(
+            done(format!("Accepted {words}"), &senders),
+            format!("accept {words}"),
+            actions,
+        )
+        .await;
+        // Applied: the marks stay until the events take the rows away.
+        if outcome.is_err() {
+            state::settling_over(&marks);
+        }
+        outcome
     }
 
     async fn decline(

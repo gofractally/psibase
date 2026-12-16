@@ -209,16 +209,18 @@ describe("the dock's line over the store's page", () => {
     const at = { app: "evil", path: "/pay?to=mallory#now", name: "Wallet" };
     it("says the account first, whatever the listing calls itself, and the place as text", () => {
         const words = carriedWords(at);
-        expect(words.said).toBe('You were sent to @evil ("Wallet"), which is not one of your apps.');
+        expect(words.said).toBe('You were sent a link to @evil ("Wallet"). Add it to open the link.');
         expect(words.then).toContain("Nothing of it has been loaded.");
-        expect(words.where).toBe("/pay?to=mallory#now");
+        expect(words.where).toBe("/pay?to=mallory");
+        expect(words.hidden).toBe(" and a private part of the link");
+        expect(words.details).toBe("Details");
         expect(words.after).toBe(".");
         expect(words.no).toBe("Not now");
     });
     it("a listing that names itself as another account, with a mark that turns the line round, is named by its account alone", () => {
         // (Review 3: the line began "You were sent to Tokens (@tokens)" with the true account after it, reversed.)
-        expect(carriedWords({ ...at, name: "Tokens (@tokens)\u202e" }).said).toBe("You were sent to @evil, which is not one of your apps.");
-        expect(carriedWords({ ...at, name: "Tokens\u202e" }).said).toBe('You were sent to @evil ("Tokens"), which is not one of your apps.');
+        expect(carriedWords({ ...at, name: "Tokens (@tokens)\u202e" }).said).toBe("You were sent a link to @evil. Add it to open the link.");
+        expect(carriedWords({ ...at, name: "Tokens\u202e" }).said).toBe('You were sent a link to @evil ("Tokens"). Add it to open the link.');
     });
     it("names the app that asked BY ITS ACCOUNT, where one did", () => {
         expect(carriedWords({ ...at, asker: { app: "forum", name: "Forum" } }).said).toBe('@forum wants to open @evil ("Wallet"), which is not one of your apps.');
@@ -226,8 +228,8 @@ describe("the dock's line over the store's page", () => {
         expect(carriedWords({ ...at, asker: { app: "shop", name: "Corner Shop" } }).said).toBe('@shop ("Corner Shop") wants to open @evil ("Wallet"), which is not one of your apps.');
     });
     it("goes by the account alone where the listing has no name of its own", () => {
-        expect(carriedWords({ ...at, name: "" }).said).toBe("You were sent to @evil, which is not one of your apps.");
-        expect(carriedWords({ ...at, name: "evil" }).said).toBe("You were sent to @evil, which is not one of your apps.");
+        expect(carriedWords({ ...at, name: "" }).said).toBe("You were sent a link to @evil. Add it to open the link.");
+        expect(carriedWords({ ...at, name: "evil" }).said).toBe("You were sent a link to @evil. Add it to open the link.");
     });
 });
 
@@ -382,14 +384,13 @@ describe("the account's keys were not published with what the person did: what t
     });
 });
 
-describe("the dock's line for an address it frames nothing for (strayWords)", () => {
-    it("THE STORE ANSWERED 'not listed': it is not one of the apps here", async () => {
+describe("the dock's line and press for an address it frames nothing for (strayWords)", () => {
+    it("THE STORE ANSWERED 'not listed': the person is told where the link they were sent leads, and one press opens it", async () => {
         const { strayWords } = await import("./arrive");
-        expect(strayWords("exchange", false)).toBe('"exchange" is not one of the apps here. ');
+        expect(strayWords("genesis", "genesis.psibase.example", false)).toEqual({ line: "You were sent a link to genesis.psibase.example. ", press: "Open it" });
     });
-    it("THE STORE COULD NOT BE ASKED: the line says that, and does NOT say the app is not one of the apps here", async () => {
+    it("THE STORE COULD NOT BE ASKED: the line says that, and does NOT say a link was sent; the press names the host", async () => {
         const { strayWords } = await import("./arrive");
-        expect(strayWords("exchange", true)).toContain("could not be asked");
-        expect(strayWords("exchange", true)).not.toContain("not one of the apps");
+        expect(strayWords("exchange", "exchange.psibase.example", true)).toEqual({ line: 'The App Store could not be asked about "exchange" just now. ', press: "Open exchange.psibase.example in its own tab" });
     });
 });

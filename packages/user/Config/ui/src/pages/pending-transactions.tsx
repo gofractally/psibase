@@ -5,6 +5,8 @@ import { LoadingBlock } from "@/components/loading-block";
 
 import { useStagedTransactions } from "@/hooks/use-staged-transactions";
 
+import { FROM_LIST } from "@/lib/staged-arguments";
+
 import { EmptyBlock } from "@shared/components/empty-block";
 import { ErrorCard } from "@shared/components/error-card";
 import { PageContainer } from "@shared/components/page-container";
@@ -64,6 +66,7 @@ export const PendingTransactions = () => {
                                     onClick={() => {
                                         navigate(
                                             `/pending-transactions/${transaction.id}`,
+                                            { state: FROM_LIST },
                                         );
                                     }}
                                 >
@@ -87,6 +90,7 @@ export const PendingTransactions = () => {
                                 onClick={() => {
                                     navigate(
                                         `/pending-transactions/${transaction.id}`,
+                                        { state: FROM_LIST },
                                     );
                                 }}
                             >

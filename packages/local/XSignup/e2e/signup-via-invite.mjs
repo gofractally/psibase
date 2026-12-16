@@ -51,7 +51,6 @@ const host = process.env.PSIBASE_HOST ?? "psibase.localhost";
 const root = `${host}:${port}`;
 const S = "https";
 const INVITER = process.env.INVITER ?? "signupsvc";
-const GIFT = process.env.GIFT ?? "100";
 const shots = process.env.SHOTS ?? path.join(chainDir, "shots");
 fs.mkdirSync(shots, { recursive: true });
 const T = 45000;
@@ -158,6 +157,16 @@ const loginAs = (account) => {
     return token;
 };
 
+// WHAT THE NODE IS SET TO GIVE, read from the node and not written here: the gift is the operator's setting
+// (x-signup, GET /config, the admin's to read); the fuel and the token's name are what the sign-up service says an
+// invite made now carries (GET /status).
+const GIFT = String(admin("/config").gift);
+const { fuel: FUEL, unit: UNIT } = admin("/status");
+if (!/^\d+(\.\d+)?$/.test(GIFT) || !/^\d+(\.\d+)?$/.test(FUEL ?? "") || !UNIT) throw new Error(`the node does not say what an invite carries: gift ${JSON.stringify(GIFT)}, fuel ${JSON.stringify(FUEL)}, unit ${JSON.stringify(UNIT)}`);
+/** The invite page's one sentence for a HOST's invite (Invite/ui/src/rows.ts, `hostGives`), with the node's amounts. */
+const HOST_GIVES = Number(GIFT) > 0 ? `A welcome gift from ${host}: ${GIFT} ${UNIT}, and ${FUEL} ${UNIT} of fuel to get started.` : `From ${host}: ${FUEL} ${UNIT} of fuel to get started.`;
+const NO_GIFT = Number(GIFT) === 0;
+
 // ---------------------------------------------------------- the visitor
 
 const people = [];
@@ -231,9 +240,9 @@ const carrying = (p, secret) =>
  */
 const acceptInvite = async (p, name) => {
     const { page, context } = p;
-    await page.waitForSelector("#name", { timeout: T });
-    await page.fill("#name", name);
-    await page.waitForFunction((want) => document.getElementById("name-says")?.textContent?.includes(`${want} is free`), name, { timeout: T });
+    await page.waitForSelector("#handle", { timeout: T });
+    await page.fill("#handle", name);
+    await page.waitForFunction((want) => document.getElementById("handle-says")?.textContent?.includes(`${want} is free`), name, { timeout: T });
     const [vault] = await Promise.all([context.waitForEvent("page", { timeout: T }), page.click('button[type="submit"]')]);
     watch(vault, p.log);
     // (The vault's window is another page of the same device: its passkeys are there too.)
@@ -274,9 +283,9 @@ await step(a, "the sign-up service's first page says who invites and what the in
     await page.waitForSelector("#providers button", { timeout: T });
     const lede = (await page.locator("#lede").innerText()).trim();
     check(lede.includes(`@${INVITER} invites you`), `the page does not say who invites: "${lede}"`);
-    if (GIFT !== "0") check(lede.includes(`${GIFT} PSI as a welcome gift`), `the page does not say the gift the operator set (${GIFT} PSI): "${lede}"`);
+    if (!NO_GIFT) check(lede.includes(`${GIFT} ${UNIT} as a welcome gift`), `the page does not say the gift the operator set (${GIFT} ${UNIT}): "${lede}"`);
     else check(!lede.includes("welcome gift"), `the page speaks of a gift where the operator set none: "${lede}"`);
-    check(/PSI of fuel to get started/.test(lede), `the page does not say the fuel: "${lede}"`);
+    check(lede.includes(`${FUEL} ${UNIT} of fuel to get started`), `the page does not say the fuel the node gives (${FUEL} ${UNIT}): "${lede}"`);
     await snap(page, "first-page");
     return lede;
 });
@@ -288,12 +297,14 @@ await step(a, "the development provider vouches, and the visitor is at the invit
     check(/^\/i\/[0-9a-z]{1,7}$/.test(at.pathname), `not an invite's address: ${at.pathname}`);
     check(/^[A-Za-z0-9_-]{22}$/.test(at.hash.slice(1)), "the link's secret is not in the fragment");
     inviteA = parseInt(at.pathname.slice(3), 36);
-    await page.waitForSelector("#name", { timeout: T });
+    await page.waitForSelector("#handle", { timeout: T });
     const said = await bodyText(page);
-    check(said.includes(`@${INVITER} has invited you to ${host}`), `the invite's page does not say who invites: "${said.slice(0, 200)}"`);
-    if (GIFT !== "0") check(new RegExp(`Welcome gift\\s*${GIFT} PSI`).test(said), `the invite's page does not show the gift: "${said.slice(0, 300)}"`);
-    else check(!said.includes("Welcome gift"), "the invite's page shows a gift where none was set");
-    check(said.includes("Fuel to get started"), "the invite's page does not show the fuel");
+    // A HOST'S INVITE NAMES THE HOST AND WHAT IT GIVES, in one sentence with the node's own amounts, and names no
+    // account: not the one the host signs people up as (Invite/ui/src/rows.ts, `hostGives` and `headOf`).
+    check(said.includes(`Welcome to ${host}`), `the invite's page does not welcome the visitor to ${host}: "${said.slice(0, 200)}"`);
+    check(said.includes(HOST_GIVES), `the invite's page does not say "${HOST_GIVES}": "${said.slice(0, 300)}"`);
+    if (NO_GIFT) check(!/welcome gift/i.test(said), "the invite's page speaks of a gift where none was set");
+    check(!said.includes(`@${INVITER}`), `the invite's page names the account the host signs people up as: "${said.slice(0, 300)}"`);
     // The node made it, and never had its secret: no request to the sign-up service carried it.
     const secret = at.hash.slice(1);
     a.secret = secret;
@@ -302,6 +313,8 @@ await step(a, "the development provider vouches, and the visitor is at the invit
     check(!a.log.some((l) => l.includes(secret)), "the link's secret is in a console line");
     const record = await giftOf(inviteA);
     check(record?.inviter === INVITER && record.state === "open", `the invite's record: ${JSON.stringify(record)}`);
+    // The chain's record of the invite carries the node's amounts too.
+    check(record.label === UNIT && Number(record.fuel) === Number(FUEL) && Number(record.gift) === Number(GIFT), `the invite's record does not carry what the node is set to give (gift ${GIFT} ${UNIT}, fuel ${FUEL} ${UNIT}): ${JSON.stringify(record)}`);
     await snap(page, "invite-page");
     return `invite ${at.pathname.slice(3)} (#${inviteA}) by ${record.inviter}: fuel ${record.fuel}, gift ${record.gift} ${record.label}`;
 });
@@ -333,20 +346,43 @@ await step(a, `${A}'s recovery partner is the inviting account, and the invite i
     return `partner ${record.partner}; invites made by the node: ${after.made_total} (today ${after.made_today})`;
 });
 
-await step(a, GIFT === "0" ? "there is no gift to take" : `the gift (${GIFT} PSI) was taken in the sign-up, or waits to be taken`, async () => {
+/** The amount A's own wallet shows for the network's token, in Home as A (the balance is told to its holder alone). */
+const walletShows = async (home) => {
+    await home.goto(`${S}://home.${root}/@tokens/`);
+    const end = Date.now() + 90000;
+    for (;;) {
+        const frame = home.frames().find((f) => f.parentFrame() === home.mainFrame() && new URL(f.url() || "about:blank").host === `tokens.${root}`);
+        const row = frame?.locator('main [data-testid="token-row"]').filter({ hasText: UNIT }).first();
+        if (row && (await row.isVisible().catch(() => false))) return Number((await row.locator('[data-testid="token-amount"]').innerText()).replace(/,/g, ""));
+        if (Date.now() > end) throw new Error(`the wallet did not come up in Home: the window is at ${home.url().slice(0, 120)}`);
+        await home.waitForTimeout(300);
+    }
+};
+
+await step(a, NO_GIFT ? "there is no gift to take" : `the gift (${GIFT} ${UNIT}) is in ${A}'s wallet, or waits to be taken`, async () => {
     // What still waits for the account, held by the invite service: the query that gives the page its claim.
     for (let i = 0; i < 20; ++i) {
         const claim = (await text("invite", `{ claim(id: ${inviteA}, account: "${A}") { amount } }`)).data?.claim;
-        if (GIFT === "0") {
+        if (NO_GIFT) {
             check(!claim, `something waits where no gift was set: ${JSON.stringify(claim)}`);
             return "nothing waits";
         }
-        if (!claim) return `nothing waits for ${A} any more: the sign-up took the ${GIFT} PSI`;
+        if (!claim) {
+            // NOTHING WAITS: then the gift is IN THE ACCOUNT, as its own wallet shows it. (The fault: an invite marked
+            // used and nothing held, with a new account that was given nothing.)
+            let shown;
+            for (let j = 0; j < 20 && shown !== Number(GIFT); ++j) {
+                shown = await walletShows(a.home);
+                if (shown !== Number(GIFT)) await new Promise((r) => setTimeout(r, 500));
+            }
+            check(shown === Number(GIFT), `nothing waits for ${A}, and ${A}'s wallet shows ${shown} ${UNIT}, not the gift of ${GIFT}`);
+            return `nothing waits for ${A} any more, and ${A}'s wallet shows ${shown} ${UNIT}`;
+        }
         a.waits = claim;
         await new Promise((r) => setTimeout(r, 500));
     }
     check(Number(a.waits.amount) === Number(GIFT), `what waits is not the gift: ${JSON.stringify(a.waits)}`);
-    return `${a.waits.amount} PSI still wait for ${A} (the sign-up did not take them)`;
+    return `${a.waits.amount} ${UNIT} still wait for ${A} (the sign-up did not take them)`;
 });
 
 // ============================================================== PART 2
@@ -415,7 +451,7 @@ await step(a, "before it is used, its maker is told of nothing, and nobody else 
 const b = await person("B");
 await step(b, `a second visitor opens her link and becomes ${B}: an account whose recovery partner is ${CAROL}`, async (page) => {
     await page.goto(linkB);
-    await page.waitForSelector("#name", { timeout: T });
+    await page.waitForSelector("#handle", { timeout: T });
     const said = await bodyText(page);
     check(said.includes(`@${CAROL} has invited you to ${host}`), `the invite's page: "${said.slice(0, 200)}"`);
     const home = await acceptInvite(b, B);

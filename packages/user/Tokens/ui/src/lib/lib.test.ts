@@ -17,10 +17,12 @@ import {
 } from "./decimal";
 import { activityChanged, mergeHead, readUntilAt } from "./history-merge";
 import {
+    FROM_WALLET,
     buildRequestLink,
     custodyLink,
     daysText,
     invoiceReturn,
+    openedByLink,
     parseCustody,
     parseInvoice,
     parsePermissionRequest,
@@ -1410,5 +1412,13 @@ describe("how much a token is used, in plain words", () => {
         expect(useLines({ ...stats, custody_moves: "3", custody_volume: "12.5000" })[3].value).toBe("3 times, 12.5000");
         // An answer that lacks a figure is refused, not shown with a gap.
         expect(zTokenStats.safeParse({ transfers: "1" }).success).toBe(false);
+    });
+});
+
+describe("how a deposit's or a withdrawal's page was opened", () => {
+    // THE FAULT: a page an address filled (which holding, how much) looked the same as one the wallet's own press led to.
+    it("is by a link unless the wallet's own press said so in the router's state", () => {
+        expect(openedByLink(FROM_WALLET)).toBe(false);
+        for (const state of [null, undefined, {}, { fromWallet: false }, { fromWallet: "true" }, "fromWallet", []]) expect(openedByLink(state), JSON.stringify(state)).toBe(true);
     });
 });

@@ -188,14 +188,14 @@ export const toNameScreen = async (p, handle) => {
     await p.page.click(HOW);
     // (A provider with a page of its own, #login and #approve, is told the handle. The development provider has no
     // page, and every sign-up through it is an identity of its own.)
-    await p.page.waitForSelector(`#login, ${NAME_FORM} #name`, { timeout: T });
+    await p.page.waitForSelector(`#login, ${NAME_FORM} #handle`, { timeout: T });
     if (await visible(p.page, "#login")) {
         await p.page.fill("#login", handle);
         await p.page.click("#approve");
     }
-    await p.page.waitForSelector(`${NAME_FORM} #name:not([disabled])`, { timeout: T });
+    await p.page.waitForSelector(`${NAME_FORM} #handle:not([disabled])`, { timeout: T });
 };
-export const nameHint = async (page) => ((await page.locator("#name-says").innerText().catch(() => "")) ?? "").trim();
+export const nameHint = async (page) => ((await page.locator("#handle-says").innerText().catch(() => "")) ?? "").trim();
 export const acctNotice = async (page) => ((await page.locator("#notice").innerText().catch(() => "")) ?? "").trim();
 /** What a sign-up keeps for itself while it has no passkey (signup.ts): for this tab, on the supervisor's origin. */
 export const signUpKept = (p) => p.page.evaluate(() => sessionStorage.getItem("psibase.sign-up.v1"));

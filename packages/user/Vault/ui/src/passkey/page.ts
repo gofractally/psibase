@@ -125,6 +125,15 @@ const screen = (title: string, lede: string, busy = false) => {
     $("fb-ask").hidden = true;
     $("export").hidden = true;
     $("wait").hidden = true;
+    $("why").hidden = true;
+};
+
+/** Under the screen's words: what the chain said, behind "Details" (closed), as text. */
+const showWhy = (detail: string | undefined) => {
+    const why = $<HTMLDetailsElement>("why");
+    why.open = false;
+    $("why-text").textContent = detail ?? "";
+    why.hidden = !detail;
 };
 
 /** One button, and optionally a way out. Resolves when the button is pressed. */
@@ -209,7 +218,7 @@ onPasskeyWithoutSecret(async (evidence) => {
                     e.preventDefault();
                     key.type = "password";
                     submittedToPasswordManager(key);
-                    screen("One moment", "Making your keys on this device.", true);
+                    screen("One moment", "Making your keys.", true);
                     resolve();
                 };
                 form.hidden = false;
@@ -247,7 +256,7 @@ onPasskeyWithoutSecret(async (evidence) => {
                         return;
                     }
                     submittedToPasswordManager(input);
-                    screen("One moment", "Making your keys on this device.", true);
+                    screen("One moment", "Making your keys.", true);
                     resolve(text);
                 };
                 $("fb-cancel").onclick = () => reject(new Cancelled());
@@ -375,7 +384,7 @@ const create = async () => {
             userIdFor(account, chain, query.get("fresh") === "1"),
         ),
     );
-    screen("One moment", "Making your keys on this device.", true);
+    screen("One moment", "Making your keys.", true);
     const unlocked = await unlockWith(prf);
     let sealedGrant: string | undefined;
     if (isNew) {
@@ -466,7 +475,8 @@ const WORDS: Record<FinaliseCode, (name: string) => string> = {
     "not-confirmed": (name) => `The network did not confirm ${name} in time. Nothing was lost: try again, or choose another name.`,
     "other-browser": () => "This sign-up was started in another browser; start again here.",
     unreachable: () => "The sign-up service could not be reached. Check your connection and try again.",
-    refused: () => "The sign-up service refused the request. Start again.",
+    // (The invite's page says the same: pressing again there is what works. The same name, the same invitation.)
+    refused: () => "Go back and press Create passkey again.",
 };
 
 /** Back to the page that sent the visitor, saying why: the same sign-up goes on there, under its ticket. */
@@ -483,7 +493,7 @@ const backWith = (code: string) => {
  * says (`say` in the address, then each status line of its answer).
  */
 const waiting = (name: string, host: string, said: string) => {
-    screen(`Creating ${name}`, "Your keys were made on this device. The network is creating the account.", true);
+    screen(`Creating ${name}`, "Your keys are made. The network is creating the account.", true);
     $("said-by").textContent = `${host} says:`;
     $("said").textContent = said;
     $("said-box").hidden = !said;
@@ -548,7 +558,7 @@ const signUp = async (via: Channel) => {
         if (e instanceof Cancelled) return backWith("cancelled");
         throw e;
     }
-    screen("One moment", "Making your keys on this device.", true);
+    screen("One moment", "Making your keys.", true);
     const unlocked = await unlockWith(prf);
     let sealed: { message: string; key: string } | undefined;
     let login: string;
@@ -614,6 +624,7 @@ const signUp = async (via: Channel) => {
             await forgetAccountKey(account).catch(() => undefined);
             const removed = await dropPasskey(credentialId);
             screen("The account was not created", `${WORDS[code](account)} ${removed ? `Your password manager was told to remove the passkey made for ${account}.` : `The passkey made for ${account} opens nothing; you can delete it from your password manager.`}`);
+            showWhy(code === "refused" ? outcome.detail : undefined);
             await button(code === "name-taken" || code === "name-invalid" ? "Choose another name" : "Back");
             return backWith(code);
         }
@@ -685,7 +696,7 @@ const withExisting = async () => {
         () => readPasskey(credential ? fromB64Url(credential) : undefined),
         query.get("ask") === "1",
     );
-    screen("One moment", "Making your keys on this device.", true);
+    screen("One moment", "Making your keys.", true);
     const described = await holdAndDescribe(await unlockWith(prf), { passwordUsed });
     await leaveWith(described.handle);
 };

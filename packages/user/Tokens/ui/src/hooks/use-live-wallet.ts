@@ -54,6 +54,8 @@ const zWaiting = page(
         memo: z.string(),
         tag: z.string(),
         frozen: z.boolean(),
+        // (A trailing optional of the plugin's record: absent or null is no.)
+        settling: z.boolean().nullish(),
     }),
 );
 
@@ -211,6 +213,7 @@ export function useLiveWallet(user: string | null | undefined): LiveWallet {
                     memo: node.memo,
                     tag: node.tag,
                     frozen: node.frozen,
+                    settling: node.settling === true,
                 })),
                 heldForMe: held.edges.map(({ node }) => ({
                     custodian: node.custodian,

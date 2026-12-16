@@ -119,7 +119,7 @@ const beginSignup = async (page, next) => {
     await page.waitForSelector("#providers button", { timeout: T });
     await page.click("#providers button >> nth=0");
     await page.waitForURL((url) => url.host === `invite.${root}` && url.pathname.startsWith("/i/"), { timeout: T });
-    await page.waitForSelector("#name", { timeout: T });
+    await page.waitForSelector("#handle", { timeout: T });
     return new URL(page.url());
 };
 
@@ -136,9 +136,9 @@ const toldOnInvitePage = (page, id) =>
  */
 const acceptInvite = async (p, name) => {
     const { page, context } = p;
-    await page.waitForSelector("#name", { timeout: T });
-    await page.fill("#name", name);
-    await page.waitForFunction((want) => document.getElementById("name-says")?.textContent?.includes(`${want} is free`), name, { timeout: T });
+    await page.waitForSelector("#handle", { timeout: T });
+    await page.fill("#handle", name);
+    await page.waitForFunction((want) => document.getElementById("handle-says")?.textContent?.includes(`${want} is free`), name, { timeout: T });
     // (The page asks the sign-up service while the name is typed; a person takes longer over a name than this.)
     await page.waitForLoadState("networkidle", { timeout: T }).catch(() => {});
     const [vault] = await Promise.all([context.waitForEvent("page", { timeout: T }), page.click('button[type="submit"]')]);
@@ -241,7 +241,7 @@ await step(c, "`?next=` written into an invite's link by hand does nothing: a si
     const invite = await beginSignup(page, undefined);
     const edited = `${invite.origin}${invite.pathname}?next=tokens/forged&next=https://evil.example/${invite.hash}`;
     await page.goto(edited);
-    await page.waitForSelector("#name", { timeout: T });
+    await page.waitForSelector("#handle", { timeout: T });
     check(new URL(page.url()).searchParams.get("next") === "tokens/forged", "the edited link was not the one opened");
     const at = await acceptInvite(c, C);
     check(at.search === `?welcome=${INVITER}&invite=${idOf(invite)}`, `the arrival is ${at.pathname}${at.search}`);
@@ -270,7 +270,7 @@ await step(f, "the link of a sign-up that named a destination, opened in another
     check(mine.body?.next === "tokens/for-the-one-who-began", `the browser that began is told ${JSON.stringify(mine)}`);
     // The whole link, handed on, and made to say more.
     await page.goto(`${invite.origin}${invite.pathname}?next=tokens/for-the-one-who-began${invite.hash}`);
-    await page.waitForSelector("#name", { timeout: T });
+    await page.waitForSelector("#handle", { timeout: T });
     const theirs = await toldOnInvitePage(page, idOf(invite));
     check(theirs.status === 200 && theirs.body?.next == null, `another browser is told ${JSON.stringify(theirs)}`);
     const at = await acceptInvite(f, F);

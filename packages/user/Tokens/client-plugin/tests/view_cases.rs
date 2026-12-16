@@ -314,6 +314,7 @@ fn waiting() -> Vec<Value> {
         tag: "000000000000000000000000000000a7".into(),
         incoming,
         frozen: false,
+        settling: None,
     };
     let mut out = Vec::new();
     for (name, incoming, first, from_now_on) in [
@@ -1452,6 +1453,45 @@ fn forms() -> Vec<Value> {
         "accepting a transfer where the view asked for the offer",
         row(kind::ACCEPT, true),
         &a,
+    );
+    // Everything that waits and can be accepted as it is, in one transaction.
+    let taken = |rows: usize, eligible: u32| ticket::Claimable {
+        rows: (0..rows)
+            .map(|i| {
+                (
+                    1,
+                    "bob".to_string(),
+                    format!("{i:032x}"),
+                    "1.0000".to_string(),
+                )
+            })
+            .collect(),
+        eligible,
+        sums: vec![format!("{rows}.0000 PSI"), "3.00 CAT".to_string()],
+    };
+    add(
+        "accepting every transfer that waits",
+        Draft::of(kind::ACCEPT_ALL),
+        &Context {
+            claimable: Some(taken(5, 5)),
+            ..a.clone()
+        },
+    );
+    add(
+        "accepting the first of more transfers than one transaction takes",
+        Draft::of(kind::ACCEPT_ALL),
+        &Context {
+            claimable: Some(taken(16, 20)),
+            ..a.clone()
+        },
+    );
+    add(
+        "accepting every transfer where none can be accepted",
+        Draft::of(kind::ACCEPT_ALL),
+        &Context {
+            claimable: Some(taken(0, 0)),
+            ..a.clone()
+        },
     );
     add("declining a transfer", row(kind::DECLINE, false), &a);
     add("taking a transfer back", row(kind::CANCEL, false), &a);

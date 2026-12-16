@@ -61,3 +61,42 @@ export const takeLeft = (): string[] => {
     if (apps.length) write([]);
     return apps;
 };
+
+// ACCOUNTS THAT SIGNED OUT OF THE DOCK where the sign-in pages' record could not be written: the same, for the
+// account's own mark there (sign-in/device.ts `signedOut`: the account is listed, and its passkey is what gets back
+// in). Account names, which are nothing secret; taking them up only ever makes the sign-in pages ask for a passkey.
+const OUT = secure ? "__Host-OUT" : "OUT";
+
+const readOut = (): string[] => {
+    try {
+        return namesIn(
+            document.cookie
+                .split(/;\s*/)
+                .find((part) => part.startsWith(`${OUT}=`))
+                ?.slice(OUT.length + 1),
+        );
+    } catch {
+        return [];
+    }
+};
+
+const writeOut = (accounts: string[]) => {
+    try {
+        document.cookie = `${OUT}=${accounts.join(".")}; ${attributes}; Max-Age=${accounts.length ? KEPT_SECONDS : 0}`;
+    } catch {
+        // No cookies here: the sign-in pages do not hear of it.
+    }
+};
+
+/** For the frame under the dock's page: `account` signed out of the dock. */
+export const noteSignedOut = (account: string): void => {
+    // (`namesIn` keeps only names: anything else given here is not written.)
+    writeOut(namesIn([...readOut().filter((each) => each !== account), account].join(".")));
+};
+
+/** For a sign-in page, as it starts: the accounts that were noted, once. The cookie is removed. */
+export const takeSignedOut = (): string[] => {
+    const accounts = readOut();
+    if (accounts.length) writeOut([]);
+    return accounts;
+};

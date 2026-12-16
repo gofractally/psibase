@@ -45,7 +45,7 @@
 //
 // Nothing here reads `window`: the page gives its storage, its clock and
 // its random bytes (test/handover-return.test.mjs gives its own).
-import { type ReturnedBlock, parseReturnedBlock } from "./handover-block.ts";
+import { OneKeyTwice, type ReturnedBlock, parseReturnedBlock } from "./handover-block.ts";
 
 /** The sign-in page's parameters of the request. */
 export const REQUEST = { account: "handover", back: "return", state: "state" } as const;
@@ -69,6 +69,12 @@ export const REQUEST_LASTS_MS = 10 * 60 * 1000;
 
 /** What a link that this tab did not ask for is told. */
 export const NOT_ASKED_HERE = "This link did not come from a request made on this page.";
+
+/**
+ * What a return of THIS tab's own request is told when its two keys are one key: it did come from a request made
+ * here, and nothing was done with it.
+ */
+export const SAME_KEY_TWICE = "The passkey returned the same key twice, so nothing was handed over.";
 
 type Store = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 const KEY = "x-admin.handover-request";
@@ -170,7 +176,9 @@ export const takeReturn = (how: { store: Store; now: number; fragment: string })
         const block = parseReturnedBlock(keys, asked.account);
         how.store.setItem(BACK, JSON.stringify({ account: asked.account, state: asked.state, text: keys, expires: how.now + REQUEST_LASTS_MS } satisfies KeptBack));
         return { is: "keys", text: keys, block, state: asked.state };
-    } catch {
+    } catch (e) {
+        // (This tab's own request, answered with one key for both: said as what it is.)
+        if (e instanceof OneKeyTwice) return { is: "refused", words: SAME_KEY_TWICE };
         // (Not the block, or keys for another account than was asked for.)
         return refused;
     }

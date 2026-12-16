@@ -93,7 +93,7 @@ await step(a, `${K} is an account and this device has no passkey for it: the vau
 });
 
 await step(a, "a key that is not the account's is refused, and nothing is kept", async (page) => {
-    await page.fill("#import-name", K);
+    await page.fill("#import-for", K);
     await page.fill("#import-key", other);
     await page.click("#import-go");
     const said = await acctNotice(page);
@@ -105,7 +105,7 @@ await step(a, "a key that is not the account's is refused, and nothing is kept",
 await step(a, `the account's key, pasted as text, signs the browser in as ${K}: the vault keeps the key and signs the login with it, the account is as it was, and the key file still works`, async (page) => {
     await page.goto(importUrl);
     await page.waitForSelector("#import-key", { timeout: T });
-    await page.fill("#import-name", K);
+    await page.fill("#import-for", K);
     await page.fill("#import-key", toWif(key.pair));
     await snap(a, "import");
     await page.click("#import-go");

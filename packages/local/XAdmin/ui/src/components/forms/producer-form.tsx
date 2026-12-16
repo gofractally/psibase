@@ -24,6 +24,7 @@ export const ProducerForm = ({
                     <Label htmlFor="bp-name">Block producer name</Label>
                     <Input
                         id="bp-name"
+                        autoComplete="off"
                         {...producerForm.register("producer", {
                             required: true,
                             pattern: /[-a-z0-9]+/,

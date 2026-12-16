@@ -210,7 +210,21 @@ pub struct PendingTransfer {
     /// The token's issuer has frozen it: it is neither accepted nor sent
     /// back nor taken back until it is unfrozen.
     pub frozen: bool,
+    /// (Added later: a trailing optional.) THE PLUGIN'S PENDING STATE of
+    /// this row: `Some(true)` while it is in a transaction this plugin
+    /// sent (`accept_all`) and the row has not left the picture yet. A
+    /// view draws it as being accepted and offers nothing on it. It ends
+    /// when the transaction's events take the row away, or when the
+    /// transaction was not applied.
+    pub settling: Option<bool>,
 }
+
+/// THE MOST TRANSFERS `accept_all` ACCEPTS IN ONE TRANSACTION. A
+/// transaction has at most 64 actions (the broker's `MAX_ACTIONS`), one
+/// sent as a role at most 16 (the supervisor's roles wire), and the
+/// account's key publications may ride the same transaction: 16 fits every
+/// case, and its approval is still a sentence a person reads.
+pub const ACCEPT_ALL_MOST: u32 = 16;
 
 /// What another account holds for the user.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -1078,6 +1092,10 @@ pub mod draft {
     pub const ACCEPT: &str = "accept";
     pub const DECLINE: &str = "decline";
     pub const CANCEL: &str = "cancel";
+    /// EVERY TRANSFER THAT WAITS FOR THE USER AND CAN BE ACCEPTED AS IT
+    /// IS, in one transaction: `token` (0: of every token; else of that
+    /// token only). Nothing is asked. See `accept_all`.
+    pub const ACCEPT_ALL: &str = "accept-all";
     /// token; `option` is the state (`state::*`).
     pub const TOKEN_STATE: &str = "token-state";
     /// token; `option` is `on` or `off`. No transaction.
@@ -1861,6 +1879,22 @@ interface! {
         fn accept(token: u32, creditor: String, tag: String, memo: String) -> Receipt;
         fn decline(token: u32, creditor: String, tag: String, memo: String) -> Receipt;
         fn cancel(token: u32, debitor: String, tag: String, memo: String) -> Receipt;
+        /// ACCEPTS THE TRANSFERS THAT WAIT FOR THE USER, IN ONE TRANSACTION:
+        /// one transfer out of each waiting transfer's escrow into the
+        /// user's balance, all applied or none. `token`: 0 for every
+        /// token, else that token's only. Taken are the rows the plugin
+        /// HOLDS (nothing is asked of the node), in the order `waiting`
+        /// lists them, that are sent to the user, are not frozen and are of
+        /// a token the user has accepted (the first payment of a token is
+        /// accepted by itself, with the token's terms), at most
+        /// [`ACCEPT_ALL_MOST`]: the rest stay listed. Refused where none
+        /// is. Each taken row is `settling` until the events take it away.
+        fn accept_all(token: u32) -> Receipt;
+        /// THE APPROVAL of `accept_all(token)`: the form of the draft
+        /// `accept-all`, whose title names how many transfers and the
+        /// total of each token ("Accept 5 transfers: 12.5000 PSI, 3 FOO").
+        /// A view shows it before it gives `accept_all`.
+        fn accept_all_form(token: u32) -> Form;
         fn withdraw(token: u32, custodian: String, kind: u8, tag: String, amount: String) -> Receipt;
         fn deposit(token: u32, custodian: String, kind: u8, amount: String, memo: String) -> Receipt;
         /// A deposit that `beneficiary`, not the user, will own.

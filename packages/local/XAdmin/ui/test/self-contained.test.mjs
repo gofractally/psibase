@@ -33,8 +33,12 @@ const ownPath = (address) => typeof address === "string" && /^\/(?!\/)/.test(add
 /** Every address a document has the browser fetch. */
 const fetchedBy = (html) => [...html.matchAll(/<(?:script|link|img|iframe|source|video|audio|embed|object)\b[^>]*?\b(?:src|href|data)\s*=\s*["']([^"']*)["']/gi)].map((m) => m[1]);
 
-/** Hosts written in the bundle that nothing fetches: XML namespaces, links in error messages and licence texts. */
-const TEXT_ONLY = new Set(["www.w3.org", "react.dev", "fb.me", "tailwindcss.com", "www.dicebear.com", "creativecommons.org", "json-schema.org", "stuk.github.io", "github.com", "purl.org"]);
+/**
+ * Hosts written in the bundle that nothing fetches: XML namespaces, links in error messages and licence texts; and
+ * `x.invalid`, a name that can never be anybody's host, which the shared library reads a request's path against
+ * (common-lib, src/read-floor.ts: `new URL(url, "https://x.invalid/").pathname`).
+ */
+const TEXT_ONLY = new Set(["x.invalid", "www.w3.org", "react.dev", "fb.me", "tailwindcss.com", "www.dicebear.com", "creativecommons.org", "json-schema.org", "stuk.github.io", "github.com", "purl.org"]);
 
 test("the document fetches nothing from another host", () => {
     for (const file of[path.join(ui, "index.html"), ...(built ? [path.join(dist, "index.html")] : [])]) {

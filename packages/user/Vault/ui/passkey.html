@@ -31,6 +31,10 @@
             <div class="spinner" id="busy" aria-hidden="true" hidden></div>
             <p id="lede"></p>
             <p class="notice" id="notice" role="alert" hidden></p>
+            <details id="why" hidden>
+                <summary>Details</summary>
+                <p id="why-text"></p>
+            </details>
             <button class="primary" id="act" hidden></button>
             <button id="cancel" hidden>Cancel</button>
 
@@ -39,7 +43,7 @@
                  service says. That text is set as text, on one line, and is never a control. -->
             <div id="wait" hidden>
                 <ul class="safe">
-                    <li>Your keys were made on this device and never leave it. The network is given only your public keys.</li>
+                    <li>Your passkey is secured by your password manager or hardware key, so you never have to remember a password. The network is given only your public keys.</li>
                     <li>Your passkey is how you sign in. Keep it in a password manager that syncs, so that losing one device does not lose the account.</li>
                     <li>Once you are in, save a backup of your vault and choose a recovery partner. Either one gets you back in if the passkey is ever lost.</li>
                 </ul>

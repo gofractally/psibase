@@ -197,8 +197,20 @@ const safeEncode = (c: string) => {
  * it did and how long the address was (`cut`).
  */
 export const keptPlace = (path: string): { path: string; cut?: number } => {
+    // (THE PRIVATE PART OF A LINK, its fragment, is kept and NOT shown: `carriedWords` says only that there is one.
+    // What is held to the line's length is the part that is shown; the fragment has a bound of its own.)
+    const { shown, hidden } = partsOf(path);
     const length = plainPath(path).length;
-    return length > MAX_SHOWN_PATH ? { path: "/", cut: length } : { path };
+    return plainPath(shown).length > MAX_SHOWN_PATH || hidden.length > MAX_HIDDEN_PART ? { path: "/", cut: length } : { path };
+};
+
+/** The most of a link's private part (its fragment, with the `#`) that is kept with a place. */
+export const MAX_HIDDEN_PART = 512;
+
+/** A place in an app as the dock keeps it: the part the line shows (path and query), and the fragment (with its `#`; "" where there is none, and a bare `#` is none). */
+export const partsOf = (path: string): { shown: string; hidden: string } => {
+    const at = path.indexOf("#");
+    return at < 0 ? { shown: path, hidden: "" } : { shown: path.slice(0, at), hidden: path.length - at > 1 ? path.slice(at) : "" };
 };
 
 /**
@@ -274,8 +286,13 @@ export const unpublishedWords = (why: string): { said: string; hint: string; ok:
 /**
  * The dock's line over the store's page. `name`: the listing's name ("": not known); `asker`: the app whose page
  * asked, by its account and its listing's name. Every word is set as text.
+ *
+ * WHAT IS SAID PLAINLY (`said`) is who and what to do. WHERE THE APP WOULD OPEN is behind "Details" (`details`,
+ * then `then` `where` `hidden` `after`): the place whole, as text, as far as it is anybody's to read. A LINK'S
+ * PRIVATE PART (the fragment: an invitation's secret) IS NEVER WRITTEN: `where` is the place without it, and
+ * `hidden` says that there is one.
  */
-export const carriedWords = (at: { app: string; path: string; name: string; asker?: { app: string; name: string }; how?: Carried["how"]; cut?: number }): { said: string; then: string; where: string; after: string; no: string } => {
+export const carriedWords = (at: { app: string; path: string; name: string; asker?: { app: string; name: string }; how?: Carried["how"]; cut?: number }): { said: string; details: string; then: string; where: string; hidden: string; after: string; no: string } => {
     const name = namedApp(at.app, at.name);
     // WHO BROUGHT THE PERSON HERE, said as it was: another app's page; their own press on a row of the dock's (nobody
     // "sent" them); the app leaving their list while it was in front; else an address (a link, a redirect, Back).
@@ -285,11 +302,15 @@ export const carriedWords = (at: { app: string; path: string; name: string; aske
           ? `${name} is not one of your apps.`
           : at.how === "removed"
             ? `${name} is no longer one of your apps.`
-            : `You were sent to ${name}, which is not one of your apps.`;
+            : `You were sent a link to ${name}. Add it to open the link.`;
+    const { shown, hidden } = partsOf(at.path);
     return {
         said,
+        details: "Details",
         then: at.how === "removed" ? "Nothing of it is loaded any more. If you add it again here, it opens at" : "Nothing of it has been loaded. If you add it here, it opens at",
-        where: plainPath(at.path),
+        where: plainPath(shown),
+        // (A row of the dock's own, or an app that left the list: nobody sent a link.)
+        hidden: !hidden ? "" : at.asker || !at.how ? " and a private part of the link" : " and a part that is not shown",
         after: at.cut ? ` (its first page: the address asked for was too long to show, ${at.cut} characters, and was not kept).` : ".",
         no: "Not now",
     };
@@ -408,8 +429,10 @@ export const outsideWords = (at: { app: string; name: string; host: string }): {
 /** How often the store is asked about one app before the dock says it could not be asked (main.ts `show`). */
 export const STORE_ASKS = 3;
 /**
- * THE DOCK'S LINE FOR AN ADDRESS IT FRAMES NOTHING FOR. The store ANSWERED that it does not list the app: it is not
- * one of the apps here. The store COULD NOT BE ASKED (`unasked`): the dock says only that, and concludes nothing
- * about the app.
+ * THE DOCK'S LINE AND ITS ONE PRESS FOR AN ADDRESS IT FRAMES NOTHING FOR (a page of an account that is not an app:
+ * an issuer's terms, say). The store ANSWERED that it does not list the account: the person is told where the link
+ * they were sent leads, and one press opens it. The store COULD NOT BE ASKED (`unasked`): the dock says only that,
+ * and concludes nothing about the account. `host` is the account's own host, as the address bar would show it.
  */
-export const strayWords = (app: string, unasked: boolean): string => (unasked ? `The App Store could not be asked about "${app}" just now. ` : `"${app}" is not one of the apps here. `);
+export const strayWords = (app: string, host: string, unasked: boolean): { line: string; press: string } =>
+    unasked ? { line: `The App Store could not be asked about "${app}" just now. `, press: `Open ${host} in its own tab` } : { line: `You were sent a link to ${host}. `, press: "Open it" };

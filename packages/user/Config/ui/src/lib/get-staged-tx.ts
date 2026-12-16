@@ -16,6 +16,8 @@ const zStagedTx = z.object({
                 sender: zAccount,
                 method: z.string(),
                 service: zAccount,
+                // The action's arguments, packed, as hex.
+                rawData: z.string(),
             })
             .array(),
     }),
@@ -55,6 +57,7 @@ export const getStagedTx = async (id: number) => {
                                     sender
                                     method
                                     service
+                                    rawData
                                 }
                             }
                         }

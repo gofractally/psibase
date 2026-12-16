@@ -158,6 +158,30 @@ export const recordArrival = (arrival: Arrival, session?: OwnSession): void => {
  * places): what was noted WITH NO SIGN-IN STILL TO EXCHANGE is taken up.
  * An arrival whose sign-in may still be good is left for `settleArrivals`.
  */
+/**
+ * WHAT THE ARRIVING FRAME KEEPS OF AN ARRIVAL (arrive.ts), by where its storage is:
+ *   - NOT KEPT APART (its storage is the sign-in pages'): recorded at once, with the guest's session.
+ *   - KEPT APART under the app's page: NOTED in the cookie for the sign-in pages, the guest login unexchanged; and
+ *     nothing that says which accounts the browser has is kept there. BUT UNDER THE DOCK'S PAGE (`dock`) the account
+ *     is ALSO recorded in this frame's own storage, as the sign-in pages would record it (the same `record`, so the
+ *     same entry, and one row for an account however often it is written): the accounts screen the dock frames
+ *     ("Account & keys") reads its list there, and the dock is where the person is known. THE NOTE IS LEFT for a
+ *     sign-in page that is a page of its own to settle as before; where that page's storage turns out to be this
+ *     same one, it writes the same entry again.
+ */
+export const keepArrival = (arrival: Arrival, apart: boolean, dock: boolean, guest?: OwnSession): void => {
+    const { app, account, credentialId } = arrival;
+    if (!apart) return recordArrival({ app, account, credentialId }, guest);
+    noteArrival(arrival);
+    if (dock) recordArrival({ app, account, credentialId });
+};
+
+/**
+ * THE PERSON SIGNED OUT OF THE BROWSER: no note of an arrival is left. One left behind would be taken up by the
+ * next sign-in page as an account that has just arrived, and the account would be listed again.
+ */
+export const forgetArrivals = (): void => write([]);
+
 export const takeUpArrivals = (): void => {
     const arrived = read();
     const waiting = arrived.filter((a) => a.proof && a.proof.exp > Date.now() / 1000);

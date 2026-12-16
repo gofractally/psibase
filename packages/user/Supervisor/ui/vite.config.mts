@@ -157,7 +157,7 @@ export default defineConfig((config) => ({
         // What a signed-in visitor's browser may fetch ahead (/warm.json).
         // Not the translator (megabytes, fetched only when a plugin has to
         // be translated) nor the page for trying password managers.
-        warmList({ leaveOut: /js-component-bindgen|\/browser-|__vite-browser-external|password-field-test/ }),
+        warmList({ leaveOut: /js-component-bindgen|\/browser-|__vite-browser-external|password-field-test|name-field-test/ }),
         {
             // The host-only frame and the arriving frame draw nothing: they
             // do not load the one stylesheet the build attaches to every
@@ -209,6 +209,8 @@ export default defineConfig((config) => ({
                 "cli-login": path.resolve(appDirectory, "cli-login.html"),
                 // A standalone page for trying password managers; not part of sign-in.
                 "password-field-test": path.resolve(appDirectory, "password-field-test.html"),
+                // (Static: which fields that take a name Safari lays its list of saved accounts over.)
+                "name-field-test": path.resolve(appDirectory, "name-field-test.html"),
             },
             output: {
                 entryFileNames: "assets/[name].js",

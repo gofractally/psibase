@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { KEPT_FOR_MS, RETURNS_AFTER_MS, adminReturn, askedNow, forgetRequest, handoverWords, hasChosen, heldForKeys, isMaking, keepRequest, keptRequest, mentionsHandover, noteMaking, offersHandover, readHandoverRequest, returnAddress, returnNow, takeChosen, withoutHandover } from "./handover-request";
+import { KEPT_FOR_MS, adminReturn, askedNow, forgetRequest, handoverWords, hasChosen, heldForKeys, isMaking, keepRequest, keptRequest, mentionsHandover, noteMaking, offersHandover, readHandoverRequest, returnAddress, returnNow, takeChosen, withoutHandover } from "./handover-request";
 
 const ROOT = "net.example:8090";
 const STATE = "q7Vd0hJm2r_x-AbCdEfGhIjKlMnOpQrStUvWxYz01234"; // 43 characters, as the admin page makes it
@@ -210,7 +210,6 @@ describe("a request from the node's admin page for this passkey's keys for an ac
     it("the words: who asked, the two buttons by what they do, the retry, and the return", () => {
         const words = handoverWords("prod", ROOT);
         expect([words.title, words.detail, words.returns, words.make, words.use, words.again, words.returning, words.ready]).toEqual(["Take prod with your passkey", "Make a passkey for prod on this device. You then return to the admin page to finish.", `Returns to x-admin.${ROOT}`, "Make a passkey for prod", "Use a passkey I already have", "Try again", "Returning to the admin page…", "prod's passkey is ready"]);
-        expect(RETURNS_AFTER_MS).toBeGreaterThanOrEqual(1000);
     });
 
     // THE FAULTS: buttons offered for an account a key already controls (a passkey made for nothing, or the keys of

@@ -99,3 +99,14 @@ html {
     color: var(--link);
     text-decoration: underline;
 }
+
+/* (The buttons Safari draws inside a field it takes for a sign-in's or a contact's: a field that takes somebody's
+   name here is nobody's sign-in. The same rule as common-lib's QUIET_FIELD_CSS.) */
+input[data-form-type="other"]::-webkit-credentials-auto-fill-button,
+input[data-form-type="other"]::-webkit-contacts-auto-fill-button {
+    visibility: hidden;
+    display: none !important;
+    pointer-events: none;
+    position: absolute;
+    right: 0;
+}

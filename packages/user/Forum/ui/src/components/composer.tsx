@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Account } from "@/components/account";
 import { useForum } from "@/hooks/use-forum";
+import { MENTION_WORDS, quietProps } from "@/lib/quiet";
 import { ROLE, why } from "@/plugin";
 import { Button } from "@shared/shadcn/ui/button";
 import { Input } from "@shared/shadcn/ui/input";
@@ -125,8 +126,6 @@ export const MentionPicker = ({
         <div className="flex flex-wrap items-center gap-2">
             <Input
                 value={name}
-                placeholder="member to mention"
-                aria-label="Member to mention"
                 className="h-7 w-[170px] text-[12.5px]"
                 onChange={(e) => {
                     setName(e.target.value);
@@ -138,6 +137,7 @@ export const MentionPicker = ({
                         void pick();
                     }
                 }}
+                {...quietProps(MENTION_WORDS)}
             />
             <Button type="button" size="sm" variant="outline" disabled={asking || !name.trim()} onClick={() => void pick()}>
                 <AtSign />

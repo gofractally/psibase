@@ -146,7 +146,7 @@ const importKey = async (p, name, key) => {
     await page.click('#below button:has-text("Sign in with a key file")');
     // A passkey is made for the visitor on the vault's page; then the key is asked for.
     await page.waitForSelector("#import-key", { timeout: 60000 });
-    await page.fill("#import-name", name);
+    await page.fill("#import-for", name);
     await page.fill("#import-key", toWif(key.pair));
     await page.click("#import-go");
     await carryOn(p, name);

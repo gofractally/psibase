@@ -38,7 +38,8 @@ import os from "node:os";
 import path from "node:path";
 
 import { findCli } from "../../Tokens/ui/e2e/chain-cli.mjs";
-import { claimWelcome } from "../../Tokens/ui/e2e/welcome.mjs";
+import { carryOn } from "../../Supervisor/ui/e2e/signup-steps.mjs";
+import { giftIsOwn } from "../../Tokens/ui/e2e/welcome.mjs";
 
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
 const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
@@ -165,10 +166,12 @@ setInterval(() => {
     for (const sessionId of workers.values()) if (sessionId) void toWorker(sessionId, "Runtime.runIfWaitingForDebugger");
 }, 50).unref();
 
-const page = await context.newPage();
-const cdp = await context.newCDPSession(page);
+// (The person's page and device. A sign-up ends in the vault's window, which is the person's page from then on and
+// has the device: signUp sets the three anew.)
+let page = await context.newPage();
+let cdp = await context.newCDPSession(page);
 await cdp.send("WebAuthn.enable");
-const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", { options: authenticator });
+let { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", { options: authenticator });
 /** Another tab of the same person: it has the same passkeys. */
 const equip = async (other) => {
     const session = await context.newCDPSession(other);
@@ -307,28 +310,13 @@ const signUp = async (name) => {
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
     await page.waitForSelector("#start-providers button", { timeout: 60000 });
     await page.click("#start-providers button >> nth=0");
-    const end = Date.now() + 90000;
-    const did = new Set();
-    const once = async (what, run) => {
-        if (did.has(what)) return;
-        did.add(what);
-        await run();
-    };
-    while (new URL(page.url()).host !== `exchange.${root}`) {
-        if (Date.now() > end) throw new Error(`sign-up did not come back to the exchange; did: ${[...did].join(", ")}; at ${page.url()}`);
-        const host = new URL(page.url()).host;
-        if (await visible("#login")) await once("login", async () => { await page.fill("#login", name); await page.click("#approve"); });
-        else if (await visible("#acct-create:not([disabled])")) await once("create", () => page.click("#acct-create"));
-        else if (host.startsWith("x-signup.") && (await visible("#providers button"))) await once("provider", () => page.click("#providers button >> nth=0"));
-        else if (host.startsWith("x-signup.") && (await visible("#form:not([hidden]) #create")))
-            await once("name", async () => {
-                if ((await page.inputValue("#name")) !== name) await page.fill("#name", name);
-                await page.waitForSelector("#create:not([disabled])", { timeout: T });
-                await page.click("#create");
-            });
-        else if (await visible("#fb-keep:not([hidden]) #fb-kept")) await once("kept", () => page.click("#fb-kept"));
-        await page.waitForTimeout(250);
-    }
+    // The sign-up service's first page, its provider, the invite's own page, where the name is chosen, the vault's
+    // window, where the passkey is made, Home, and on to the exchange (signup-steps.mjs; gofractally/psibase#2532).
+    const visitor = { context, page, cdp, authenticatorId, log: [], visited: [], hasPrf: true, handle: name };
+    await carryOn(visitor, name, { host: `exchange.${root}` });
+    // THE PERSON'S PAGE IS THE VAULT'S WINDOW FROM HERE, and the passkey is on that window's device. (Every page
+    // of the context is listened to already: `watch`.)
+    ({ page, cdp, authenticatorId } = visitor);
 };
 /** Answers what the sign-in framework puts in the way on a page of another app (the wallet's), if anything. */
 const throughPrompts = async (of, ready, timeout = 60000) => {
@@ -358,14 +346,15 @@ const signed = await step("G1", "a new person signs up from the exchange's own a
     return `${A}; ${await snap("signed-up")}`;
 });
 if (!signed) await finish(1);
-// A SIGN-UP ACCEPTS NOTHING FOR THE ACCOUNT (gofractally/psibase#2404):
-// the person's 100.0000 PSI wait, held by genesis, and their own balance
-// is 0. A deposit is paid from the balance, so the person accepts PSI and
-// claims the welcome payment first, in the wallet, as a person does, and
-// chooses to take PSI in automatically (wallet.mjs asserts what the wallet
-// shows before). Only then does what the maker sends them land.
-const claimed = await step("G1.1", "the person opens the wallet, accepts PSI and claims the welcome payment there: 100.0000 of their own; then the maker's 23.4567 PSI lands", async () => {
-    const said = await claimWelcome(page, { root, psi: PSI });
+// THE SIGN-UP TAKES THE GIFT (gofractally/psibase#2532): the account's first transaction, signed in the vault's
+// window, accepts the network's token and takes the invite's 100.0000, so they are the person's own before they see
+// a page. (Before, the 100.0000 waited, held by genesis, and the person accepted PSI and claimed them here through
+// welcome.mjs's claimWelcome, which has nothing left to claim.) A deposit is paid from the balance: this says the
+// person has it, and, once they choose to take PSI in automatically, that what the maker sends them lands.
+const claimed = await step("G1.1", "the person opens the wallet: the invite's gift is their own, 100.0000 of PSI, accepted and taken by the sign-up, and nothing waits; they choose to take PSI in automatically; then the maker's 23.4567 PSI lands", async () => {
+    // (The sign-up does not choose that later payments land: the person does, in the wallet, as "Always accept PSI"
+    // did before.)
+    const said = await giftIsOwn(page, { root, psi: PSI, always: true });
     // A balance nothing else is: the welcome payment and 23.4567 more.
     cli.push([transfer(MAKER, PSI, own(MAKER), own(A), EXTRA, "for the walk")]);
     await page.locator('main [data-testid="token-balance"]').getByText("123.4567", { exact: true }).waitFor({ timeout: T });

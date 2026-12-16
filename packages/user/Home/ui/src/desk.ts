@@ -41,6 +41,22 @@ export const parse = (pathname: string, search = "", hash = ""): Place | undefin
     return isRoute(path) ? { app: m[1], path } : undefined;
 };
 
+/**
+ * THE PLACE AN ADDRESS OF THE DOCK ITSELF NAMES, as an app's page hands it over (a link in the page to
+ * `https://home.<network>/@forum/c/x/t/1/3`, which the dock hears as "the dock, at `/@forum/c/x/t/1/3`"): that app, at
+ * that place. Undefined for the dock's own page (`/`), for anything that is not an app's place, and for the dock
+ * named inside its own address.
+ */
+export const placeInDock = (path: unknown): Place | undefined => {
+    if (!isRoute(path)) return undefined;
+    const cut = path.search(/[?#]/);
+    const pathname = cut < 0 ? path : path.slice(0, cut);
+    const rest = cut < 0 ? "" : path.slice(cut);
+    const mark = rest.indexOf("#");
+    const place = parse(pathname, mark < 0 ? rest : rest.slice(0, mark), mark < 0 ? "" : rest.slice(mark));
+    return place && place.app !== DOCK ? place : undefined;
+};
+
 /** The dock's address for an app's route. */
 export const address = (app: string, path = "/") => `/@${app}${isRoute(path) ? path : "/"}`;
 
@@ -86,7 +102,7 @@ export const read = (text: string | null): Stored => {
             const welcome = kept.welcome as Partial<Welcome> | undefined;
             // (An inviter is kept only with the invite it was checked by: `welcomeAsked`.)
             if (welcome && typeof welcome === "object" && (welcome.inviter === "" || (isApp(welcome.inviter) && isInviteId(welcome.invite))) && Number.isInteger(welcome.at) && welcome.at! >= 0 && welcome.at! <= WELCOME_APPS.length)
-                desk.welcome = welcome.inviter ? { inviter: welcome.inviter, at: welcome.at!, invite: welcome.invite } : { inviter: "", at: welcome.at! };
+                desk.welcome = { ...(welcome.inviter ? { inviter: welcome.inviter, at: welcome.at!, invite: welcome.invite } : { inviter: "", at: welcome.at! }), ...(welcome.later === true ? { later: true as const } : {}) };
             stored.desks[account] = desk;
         }
     } catch {
@@ -113,7 +129,50 @@ export interface Welcome {
     at: number;
     /** The invite that made the account (its id as its link writes it), when `inviter` is named: what the claim is checked by. */
     invite?: string;
+    /**
+     * THE NEW ACCOUNT WAS ON ITS WAY SOMEWHERE (`nextAsked`): it was taken there, and the welcome waits. It is offered
+     * the next time the person is at the dock's own page, and until then nothing the person does ends it.
+     */
+    later?: true;
 }
+
+/** The welcome, kept for the next time the person is at the dock's own page. */
+export const welcomeLater = (welcome: Welcome): Welcome => ({ ...welcome, later: true });
+
+/** The app `home` names in a destination: the dock itself, whose own address says which app and where. */
+const DOCK = "home";
+/** The most of a destination that is read (the sign-up service keeps no more). */
+const MAX_NEXT = 1536;
+
+/**
+ * WHERE THE NEW ACCOUNT WAS GOING before it signed up: the arrival's `next=<app>/<page in the app>` (one value of the
+ * query; the node's sign-up service kept it with the sign-up, Invite `arrival.ts`). `home/@<app>/<page>` is an
+ * address of the dock's own: the app and the page it names. Anything else that is not an app and a route: nothing.
+ *
+ * An address is anybody's to write, and this one gets what any address of the dock's gets: `show`, which opens only
+ * an app the account has installed. NOTHING AFTER A `#` IS READ: a private part of a link is never in an address
+ * that is sent; `key` is the dock's own place (path and query) under which the tab may have kept one
+ * (kept-fragment.ts), where the destination was the dock's.
+ */
+export const nextAsked = (search: string): (Place & { key?: string }) | undefined => nextOf(new URLSearchParams(search).get("next"));
+
+/**
+ * The same for A PLACE OF THE DOCK'S OWN THAT THIS TAB KEPT when it sent the visitor away to sign in
+ * (kept-fragment.ts `keptPlaceOf`): where somebody new was going, when the invitation that made their account says
+ * nothing of it (a person's invitation: the sign-up service knows no destination for it).
+ */
+export const nextKept = (place: string | undefined): (Place & { key?: string }) | undefined => (place === undefined ? undefined : nextOf(`${DOCK}${place}`));
+
+const nextOf = (next: string | null): (Place & { key?: string }) | undefined => {
+    if (next === null || next.length > MAX_NEXT) return undefined;
+    const cut = next.indexOf("#");
+    const m = /^([^/]+)(\/.*)$/s.exec(cut < 0 ? next : next.slice(0, cut));
+    if (!m || !isApp(m[1])) return undefined;
+    if (m[1] !== DOCK) return isRoute(m[2]) ? { app: m[1], path: m[2] } : undefined;
+    const query = m[2].indexOf("?");
+    const place = query < 0 ? parse(m[2]) : parse(m[2].slice(0, query), m[2].slice(query));
+    return place ? { ...place, key: m[2] } : undefined;
+};
 
 /** An invite's id as its link writes it (`invite.<network>/i/<id>`): a 32-bit number in base 36. */
 export const isInviteId = (text: unknown): text is string => typeof text === "string" && /^[0-9a-z]{1,7}$/.test(text) && parseInt(text, 36) <= 0xffffffff;
@@ -520,3 +579,16 @@ export const makeFront = <Id>() => {
         },
     };
 };
+
+/**
+ * THE ACCOUNT'S PANEL, ITS TWO WAYS TO AN ACCOUNT THAT IS NOT IN THE LIST, in the order they are drawn. They are two
+ * different things and are worded and set apart so that neither is read as the other: LOGGING IN to an account that
+ * exists (the sign-in page, in its own words for it) ends the list of accounts to switch to; MAKING a new account
+ * (the Invite app's first page) stands under a rule of its own, and is the only one of the two with a "＋". A
+ * network without the Invite app has no way to make one here: no rule and no row.
+ */
+export type AccountWay = { way: "log-in"; label: string } | { way: "rule" } | { way: "create"; label: string };
+export const accountWays = (inviteListed: boolean): AccountWay[] => [
+    { way: "log-in", label: "Log in to another account" },
+    ...(inviteListed ? ([{ way: "rule" }, { way: "create", label: "＋ Create a new account" }] satisfies AccountWay[]) : []),
+];

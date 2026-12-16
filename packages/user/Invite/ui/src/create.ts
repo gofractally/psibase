@@ -32,7 +32,8 @@ import { readRefusal, refusalWords } from "../../../CommonApi/common/packages/co
 import { type HeadTapos, type Tapos, hashTapos } from "../../../CommonApi/common/packages/common-lib/src/tapos";
 
 export type Bytes = Uint8Array<ArrayBuffer>;
-export type Sent = { ok: true } | { ok: false; why: string };
+/** `detail`: the chain's own words for a refusal this page has no code for (`refusalDetail`), to be shown behind "Details". */
+export type Sent = { ok: true } | { ok: false; why: string; detail?: string };
 export type CreatingAction = { sender: string; service: string; method: string; rawData: string };
 
 /** The transaction as `/common/pack/Transaction` reads it. */
@@ -135,4 +136,64 @@ export const sendFresh = async (node: Node, action: CreatingAction, claim: { ser
             await pause(FUEL_PAUSE_MS);
         } else return sent;
     }
+};
+
+// ------------------------------------------------ a refusal with no code
+//
+// The creating push can be answered "received, tried, NOT applied" (HTTP 200 with an outcome that is not `ok`) for a
+// reason this page has no words for. The person is told plainly that the account was not made and to press again;
+// THE CHAIN'S OWN WORDS ARE KEPT, for whoever is asked to help: written to the console once, and shown behind
+// "Details" under the sentence, here and in the vault's window. As text, bounded, and with nothing of the
+// invitation's secret, of a private key or of an address's fragment in them.
+
+/** The most of the chain's words that is kept. */
+export const MAX_DETAIL = 500;
+
+/**
+ * The chain's words for a push that was not applied: its outcome and its error, as one line of plain text of at
+ * most `MAX_DETAIL` characters. Every one of `secrets` (the invitation's secret, in any spelling given), anything
+ * that is written as a private key, and the fragment of any address are taken out. Undefined: it said nothing.
+ */
+export const refusalDetail = (outcome: unknown, error: unknown, secrets: readonly string[] = []): string | undefined => {
+    const parts = [outcome, error].filter((part): part is string => typeof part === "string" && part.trim() !== "");
+    if (!parts.length) return undefined;
+    // eslint-disable-next-line no-control-regex
+    let text = parts.join(": ").replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]+/g, " ");
+    // (An address's fragment first, whole; then the secret wherever else it is written.)
+    text = text.replace(/(https?:\/\/[^\s#"']+)#[^\s"']*/g, "$1");
+    for (const secret of secrets) if (secret.length >= 4) text = text.split(secret).join("[not shown]");
+    text = text
+        .replace(/PVT_[A-Za-z0-9_]+/g, "[not shown]")
+        .replace(/\s+/g, " ")
+        .trim();
+    return text.length > MAX_DETAIL ? `${text.slice(0, MAX_DETAIL - 1)}…` : text;
+};
+
+/** What a 2xx answer to the creating push says: applied, or why not, with the chain's words kept. */
+export const pushAnswer = (said: { outcome?: unknown; error?: unknown } | null | undefined, secrets: readonly string[] = []): Sent => {
+    if (said?.outcome === "ok") return { ok: true };
+    const detail = refusalDetail(said?.outcome, said?.error, secrets);
+    return { ok: false, why: typeof said?.error === "string" && said.error ? said.error : "refused", ...(detail === undefined ? {} : { detail }) };
+};
+
+/** What the chain said, as one of the codes the vault's sign-up page has words for. */
+export const codeOf = (why: string): string => {
+    // (The chain twice refused the transaction's own time, not the invite: nothing was made; the person presses again.)
+    if (why === NOT_IN_TIME) return "not-confirmed";
+    if (why === OUT_OF_FUEL) return "refused";
+    if (/already exists|name.*taken|account.*exists/i.test(why)) return "name-taken";
+    if (/cannot be used to create more accounts|does not exist|credential|expired/i.test(why)) return "ticket-unknown";
+    if (why === "closed") return "closed";
+    if (why === "unreachable") return "not-confirmed";
+    if (/invalid account name|name/i.test(why)) return "name-invalid";
+    return "refused";
+};
+
+/**
+ * What the vault's window is told of a creation that failed: the code, and THE CHAIN'S WORDS ONLY FOR A REFUSAL
+ * THAT HAS NO CODE (one with a code has its own sentence, and the fuel's has its own too).
+ */
+export const failedReply = (sent: { why: string; detail?: string }): { created: false; code: string; detail?: string } => {
+    const code = codeOf(sent.why);
+    return { created: false, code, ...(code === "refused" && sent.why !== OUT_OF_FUEL && sent.detail ? { detail: sent.detail } : {}) };
 };

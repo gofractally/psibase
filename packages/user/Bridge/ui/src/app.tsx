@@ -10,7 +10,7 @@ import { ChainName } from "@/components/chain-name";
 import { type Bridge, useBridge } from "@/hooks/use-bridge";
 import { type NeedsUser, dock, needsUser } from "@psibase/common-lib";
 
-import { backToSend, backToTake, handedOver as handedOverForm, keepDraft, takeDraft } from "@/lib/ask";
+import { backToSend, backToTake, handedOver as handedOverForm, keepDraft, keepTake, linkDoes, takeDraft, takeKeptTake } from "@/lib/ask";
 import * as P from "@/lib/portal-words";
 import { HISTORY as HISTORY_PATH, SEND as SEND_PATH, leaving, leftFor } from "@/lib/routes";
 import { type Other, type Windows, browserWindows, dockWindows, otherWindow } from "@/lib/other";
@@ -46,7 +46,11 @@ import {
     NO_WRAPPED,
     OPEN_IT_THERE,
     PROVE_ITS_NAME,
+    FILLED_BY_LINK,
+    KEEP_TRANSFER,
+    LINK_BROUGHT,
     PRESS_SEND_AGAIN,
+    SEND_KEPT_TOO_LONG,
     PROVIDER_WHY,
     SEND_HINTS,
     SHOWN_NOT_KEPT,
@@ -365,40 +369,54 @@ export const App = ({
 
     const [pasted, setPasted] = useState("");
     const [linkChain, setLinkChain] = useState("");
+    /** The link of the transfer that is shown and not kept (it opened the page), for “Keep this transfer”. */
+    const [brought, setBrought] = useState<LinkParts | null>(null);
     const open = useCallback(
-        async (parts: LinkParts | null) => {
+        async (parts: LinkParts | null, by: "address" | "press") => {
             if (!parts) {
                 say("link", { text: NOT_A_LINK, bad: true });
                 return false;
             }
             const args = { from_chain: parts.from, seq: parts.seq, body: parts.body };
+            const signedIn = !!plugin.state().user;
             setLinkChain(parts.from.toLowerCase());
-            // Kept for the signed-in account; shown to anybody.
-            if (plugin.state().user) return press("link", parts.from, async () => ((await plugin.call("add_link", args)), ""));
+            // KEPT ONLY ON A PRESS (the person pasted it and pressed Open, or presses “Keep this transfer”).
+            if (linkDoes(signedIn, by) === "keep") {
+                const kept = await press("link", parts.from, async () => ((await plugin.call("add_link", args)), ""));
+                if (kept) {
+                    bridge.setShown(null);
+                    setBrought(null);
+                }
+                return kept;
+            }
+            // Shown to anybody. (Signed in: with the button that keeps it.)
             return press("link", parts.from, async () => {
                 bridge.setShown(await plugin.call("transfer", args));
-                return SHOWN_NOT_KEPT;
+                setBrought(parts);
+                return signedIn ? LINK_BROUGHT : SHOWN_NOT_KEPT;
             });
         },
         [plugin, press, say, bridge],
     );
 
-    // THE PAGE IS ALSO OPENED BY A LINK: /receive?from=…&n=…
+    // THE PAGE IS ALSO OPENED BY A LINK: /receive?from=…&n=…  It is SHOWN; nothing is kept by an address.
     const opened = useRef(false);
     useEffect(() => {
         if (user === undefined || opened.current) return;
         opened.current = true;
         const parts = openedBy(window.location);
-        if (!parts) return;
-        void open(parts).then((kept) => {
-            // Kept: the address is the page's own again (a reload does not ask twice).
-            if (kept && plugin.state().user) window.history.replaceState(null, "", home);
-        });
-    }, [user, open, plugin, home]);
+        if (parts) void open(parts, "address");
+    }, [user, open]);
+    /** “Keep this transfer”, pressed: kept, and the address is the page's own again (a reload does not show it twice). */
+    const keepBrought = async () => {
+        if (brought && (await open(brought, "press"))) window.history.replaceState(null, "", home);
+    };
 
     // ---- the send form ----
 
     const [form, setForm] = useState({ token: "", amount: "", to: "", days: String(DEFAULT_DAYS), from: OWN_BALANCE });
+    /** An address filled the form (another app's link): said over it until that send has gone. */
+    const [filledByLink, setFilledByLink] = useState(false);
     const [receipt, setReceipt] = useState<{ link: string; chain: string; said: string } | null>(null);
     const amountField = useRef<HTMLInputElement>(null);
     // THE TOKEN IS A CHOICE where the plugin lists the person's tokens; a
@@ -528,6 +546,15 @@ export const App = ({
         if (asked.current.send && user) keepDraft(user, { ...draft, again });
     };
 
+    /**
+     * TAKE, pressed (or asked again once, back from the wallet's question about that press). Where the wallet has to
+     * ask the person, WHICH take it was is kept for the return: the address they come back at names nothing.
+     */
+    const take = async (token: number) => {
+        await press("received", null, async () => (await plugin.call("take", { token })).text);
+        if (asked.current.received && user) keepTake(user, token);
+    };
+
     // BACK FROM THE WALLET (`/?back=send`, the path the wallet has on
     // record): the form is as it was left, the address is the page's own
     // again, and the send is ASKED AGAIN, the same, ONCE by itself. What
@@ -540,10 +567,12 @@ export const App = ({
         cameBack.current = true;
         // BACK FROM THE WALLET AFTER A TAKE'S QUESTION: the take is asked again, the same, once by itself.
         // (The wallet asks twice for a token not held yet: to hold it, then to bring it home.)
-        const taking = backToTake(window.location);
-        if (taking !== null) {
+        // THE ADDRESS NAMES NOTHING: the take is the one the person pressed here, kept then (`keepTake`), read once
+        // and not older than ten minutes. With nothing kept the address is only made the page's own.
+        if (backToTake(window.location)) {
             window.history.replaceState(null, "", home);
-            void press("received", null, async () => (await plugin.call("take", { token: taking })).text);
+            const taking = takeKeptTake(user);
+            if (taking !== null) void take(taking);
             return;
         }
         // ANOTHER APP'S LINK (the wallet's "send it with the bridge"): the form is filled, and nothing more.
@@ -551,6 +580,7 @@ export const App = ({
         if (handed) {
             window.history.replaceState(null, "", home);
             setForm((was) => ({ ...was, to: handed.to || was.to, token: handed.token || was.token, amount: handed.amount || was.amount }));
+            setFilledByLink(true);
             // (A network's card hands over "@<its address>": the cursor waits in front of it, for the account's name.)
             if (handed.to.startsWith("@")) {
                 window.setTimeout(() => {
@@ -563,9 +593,15 @@ export const App = ({
         }
         if (!backToSend(window.location)) return;
         window.history.replaceState(null, "", home);
-        const draft = takeDraft(user);
-        if (!draft) return;
+        const kept = takeDraft(user);
+        if (!kept) return;
+        const { draft, fresh } = kept;
         setForm({ token: draft.token, amount: draft.amount, to: `${draft.receiver}@${draft.provider}`, days: draft.days || String(DEFAULT_DAYS), from: draft.from });
+        // KEPT TOO LONG AGO: the form is filled, and sending is the person's press.
+        if (!fresh) {
+            say("send", { text: SEND_KEPT_TOO_LONG, bad: false });
+            return;
+        }
         if (draft.again) {
             say("send", { text: PRESS_SEND_AGAIN, bad: false });
             return;
@@ -679,6 +715,7 @@ export const App = ({
     /** The send itself: the provider is kept for its chain, then the one transaction. */
     const goOn = async (ready: Going) => {
         setGoing(null);
+        setFilledByLink(false);
         try {
             await plugin.call("use_provider", { provider: ready.provider, chain: ready.chain });
             await readUsed();
@@ -701,8 +738,9 @@ export const App = ({
     const rootOf = (chain: string) => roots[chain] ?? providers[chain] ?? "";
 
     const chainName = (chain: string) => <ChainName chain={chain} seen={seen[chain]} />;
-    const waitingRows: Waiting[] = [...waiting, ...(shown ? [shown] : [])];
+    // (One that is shown and is in the list already is the list's row.)
     const keyOf = (row: Waiting) => `waiting:${row.from_chain}:${row.seq}`;
+    const waitingRows: Waiting[] = [...waiting, ...(shown && !waiting.some((row) => keyOf(row) === keyOf(shown)) ? [shown] : [])];
     const sentKey = (row: Progress) => `sent:${row.to_chain}:${row.seq}`;
     const canReceive = (row: Waiting) =>
         row.state === STATE.ready || row.state === STATE.notReceived || row.state === STATE.waiting || row.state === STATE.unknown;
@@ -803,6 +841,7 @@ export const App = ({
                 {user && view === "send" && (
                     <Section id="send" title={TITLES.send} help={SEND_HINTS.join(" ")}>
                         <form className="space-y-3" onSubmit={send}>
+                            {filledByLink && <p role="status" className="bg-muted/50 rounded-md border p-3" data-testid="filled-by-link">{FILLED_BY_LINK}</p>}
                             <Note said={said.balances} decide={decide} />
                             {/* TO FIRST: who receives it, as name@network. */}
                                 <div className="space-y-1">
@@ -996,7 +1035,7 @@ export const App = ({
                                             testid="deposit"
                                             data={{ "data-token": String(deposit.token) }}
                                             buttons={
-                                                <Button size="sm" disabled={busy.received} data-testid="take" onClick={() => void press("received", null, async () => (await plugin.call("take", { token: deposit.token })).text)}>
+                                                <Button size="sm" disabled={busy.received} data-testid="take" onClick={() => void take(deposit.token)}>
                                                     Take into balance
                                                 </Button>
                                             }
@@ -1131,7 +1170,13 @@ export const App = ({
                                         data={{ "data-chain": row.from_chain, "data-seq": String(row.seq), "data-state": row.state }}
                                         buttons={
                                             <>
-                                                {canReceive(row) && (
+                                                {/* ONE THAT A LINK BROUGHT, signed in: shown, and kept on this press. */}
+                                                {row === shown && brought && user && (
+                                                    <Button size="sm" disabled={busy.link} data-testid="keep-link" onClick={() => void keepBrought()}>
+                                                        {KEEP_TRANSFER}
+                                                    </Button>
+                                                )}
+                                                {canReceive(row) && row !== shown && (
                                                     <Button size="sm" disabled={busy[key]} data-testid="receive" onClick={() =>
                                                         void press(key, row.from_chain, async () => (await plugin.call("receive", { from_chain: row.from_chain, seq, body: "" })).text, "link")
                                                     }>
@@ -1152,6 +1197,7 @@ export const App = ({
                                                         // One only shown (nobody signed in) was never kept: nothing to ask.
                                                         if (row === shown) {
                                                             bridge.setShown(null);
+                                                            setBrought(null);
                                                             say("link", null);
                                                             return;
                                                         }
@@ -1180,7 +1226,7 @@ export const App = ({
                         className="flex flex-wrap items-end gap-2 border-t pt-3"
                         onSubmit={(event) => {
                             event.preventDefault();
-                            void open(linkParts(pasted)).then((ok) => ok && setPasted(""));
+                            void open(linkParts(pasted), "press").then((ok) => ok && setPasted(""));
                         }}
                     >
                         <div className="min-w-0 flex-1 basis-64 space-y-1">

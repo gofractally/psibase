@@ -375,8 +375,8 @@ await step(d, "a name too short for a username is said to be, on the invite's ow
     await toNameScreen(d, short);
     check(new URL(page.url()).host === `invite.${root}`, `the name is asked for at ${page.url()}`);
     check((await nameHint(page)).includes("8 to 10"), `before a name is typed the page says: "${await nameHint(page)}"`);
-    await page.fill(`${NAME_FORM} #name`, short);
-    await page.waitForFunction(() => document.getElementById("name-says")?.classList.contains("bad"), null, { timeout: T });
+    await page.fill(`${NAME_FORM} #handle`, short);
+    await page.waitForFunction(() => document.getElementById("handle-says")?.classList.contains("bad"), null, { timeout: T });
     const rule = await nameHint(page);
     check(rule.length > 0 && !rule.includes("is free"), `of a name of ${short.length} characters the page says: "${rule}"`);
     check(await page.locator(`${NAME_FORM} button[type="submit"]`).isDisabled(), "a name that is too short can be created");
@@ -397,9 +397,9 @@ await step(d, `a name typed with capitals is written as an account's is: ${D2} i
     d.log.length = 0;
     await toNameScreen(d, `9${rand().toUpperCase()}Zq`);
     // (The invite's page proposes no name: the provider's handle is not carried to it.)
-    await page.locator(`${NAME_FORM} #name`).pressSequentially(D2.toUpperCase());
-    check((await page.inputValue(`${NAME_FORM} #name`)) === D2, `"${D2.toUpperCase()}" typed is "${await page.inputValue(`${NAME_FORM} #name`)}" in the field`);
-    await page.waitForFunction((want) => document.getElementById("name-says")?.textContent?.includes(`${want} is free`), D2, { timeout: T });
+    await page.locator(`${NAME_FORM} #handle`).pressSequentially(D2.toUpperCase());
+    check((await page.inputValue(`${NAME_FORM} #handle`)) === D2, `"${D2.toUpperCase()}" typed is "${await page.inputValue(`${NAME_FORM} #handle`)}" in the field`);
+    await page.waitForFunction((want) => document.getElementById("handle-says")?.textContent?.includes(`${want} is free`), D2, { timeout: T });
     await snap(d, "name-screen");
     const did = await carryOn(d, D2);
     page = d.page;
@@ -450,8 +450,8 @@ f.handle = `person-${rand()}`;
 await step(f, `${F} is taken while its owner is choosing it: "Create passkey" opens the vault's window, which asks first, makes no passkey and goes; the invite's page says so, and another name gets the one passkey`, async (page) => {
     await toFirstScreen(page);
     await toNameScreen(f, f.handle);
-    await page.fill(`${NAME_FORM} #name`, F);
-    await page.waitForFunction((want) => document.getElementById("name-says")?.textContent?.includes(`${want} is free`), F, { timeout: T });
+    await page.fill(`${NAME_FORM} #handle`, F);
+    await page.waitForFunction((want) => document.getElementById("handle-says")?.textContent?.includes(`${want} is free`), F, { timeout: T });
     // Meanwhile somebody else, already signed in, makes an account of
     // that name (through the provider, as every account is made).
     await anotherThroughProvider(d, F);
@@ -465,7 +465,7 @@ await step(f, `${F} is taken while its owner is choosing it: "Create passkey" op
     await page.waitForSelector(`${NAME_FORM} [role="alert"]:not([hidden])`, { timeout: T });
     const said = await inviteAlert(page);
     check(said.includes("taken"), `the invite's page said: "${said}"`);
-    check(await visible(page, `${NAME_FORM} #name:not([disabled])`), "the name is not asked for again where it can be changed");
+    check(await visible(page, `${NAME_FORM} #handle:not([disabled])`), "the name is not asked for again where it can be changed");
     check(prompts(f).create === 0 && prompts(f).get === 0, `a passkey was asked for: ${JSON.stringify(prompts(f))}`);
     check((await passkeys(f)).length === 0, `the device has a passkey for a name that was never ${F}'s: ${(await passkeys(f)).map((k) => k.says)}`);
     // Another name, on the same page, with the same invite: the same person need not be
@@ -520,8 +520,8 @@ g.handle = `person-${rand()}`;
 await step(g, `${G} is created on the chain but neither window hears so: coming back, the app asks who this is, the name and the passkey that was made sign ${G} in, and no second passkey is made`, async (page) => {
     await toFirstScreen(page);
     await toNameScreen(g, g.handle);
-    await page.fill(`${NAME_FORM} #name`, G);
-    await page.waitForFunction((want) => document.getElementById("name-says")?.textContent?.includes(`${want} is free`), G, { timeout: T });
+    await page.fill(`${NAME_FORM} #handle`, G);
+    await page.waitForFunction((want) => document.getElementById("handle-says")?.textContent?.includes(`${want} is free`), G, { timeout: T });
     // The invite's page sends the creating transaction, and the node's answer never reaches it: so the vault's
     // window, which waits for the invite's page, never hears either.
     await page.route(CREATION, async (route) => {
@@ -587,8 +587,8 @@ await step(h, `a passkey made for ${H}, which went to somebody else: in a browse
     await page.evaluate(() => localStorage.setItem("test.no-signal", "1"));
     await toFirstScreen(page);
     await toNameScreen(h, h.handle);
-    await page.fill(`${NAME_FORM} #name`, H);
-    await page.waitForFunction((want) => document.getElementById("name-says")?.textContent?.includes(`${want} is free`), H, { timeout: T });
+    await page.fill(`${NAME_FORM} #handle`, H);
+    await page.waitForFunction((want) => document.getElementById("handle-says")?.textContent?.includes(`${want} is free`), H, { timeout: T });
     // The passkey is made for a name that is free, in the vault's window. Somebody else takes the name in the
     // instant between that and the account being created: here, while the creating transaction, which the invite's
     // page sends when the vault's window has told it the keys, is held.
@@ -630,7 +630,7 @@ await step(h, `a passkey made for ${H}, which went to somebody else: in a browse
     await page.waitForSelector(`${NAME_FORM} [role="alert"]:not([hidden])`, { timeout: T });
     const second = await inviteAlert(page);
     check(second.includes("taken"), `the invite's page said: "${second}"`);
-    check(await visible(page, `${NAME_FORM} #name:not([disabled])`), "the name is not asked for again where it can be changed");
+    check(await visible(page, `${NAME_FORM} #handle:not([disabled])`), "the name is not asked for again where it can be changed");
     await page.close();
     h.page = page = vault;
     await toFirstScreenOrStep(page);

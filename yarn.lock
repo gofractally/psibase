@@ -2144,6 +2144,7 @@ __metadata:
     "@types/react-dom": "npm:^19.1.0"
     "@types/react-router-dom": "npm:^5.3.3"
     eslint: "npm:^9.15.0"
+    happy-dom: "npm:^21.0.4"
     humanize-duration: "npm:^3.32.2"
     lucide-react: "npm:^0.475.0"
     react: "npm:^19.1.0"
@@ -2151,6 +2152,7 @@ __metadata:
     react-router-dom: "npm:^6.26.1"
     typescript: "npm:^5.7.3"
     vite: "npm:^5.4.1"
+    vitest: "npm:2.1.9"
     zod: "npm:^3.24.2"
   languageName: unknown
   linkType: soft

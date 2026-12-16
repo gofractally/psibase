@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import page from "../index.html?raw";
 
-import { HOME_SETTINGS, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, favouritesOf, fuelPercent, isFavourite, toggleFavourite, type Desk, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList } from "./desk";
+import { HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, favouritesOf, fuelPercent, isFavourite, toggleFavourite, type Desk, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -478,5 +478,17 @@ describe("an app that leaves the account's list", () => {
         const desk = { open: ["forum"], routes: { forum: "/" } };
         expect(leftTheList(desk, ["forum", "appstore"], installed(["forum"]))).toEqual([]);
         expect(desk).toEqual({ open: ["forum"], routes: { forum: "/" } });
+    });
+});
+
+describe("the account panel's two ways to an account that is not listed", () => {
+    // THE FAULTS: the old label back ("＋ Another account", which a person looking to MAKE an account pressed and
+    // was sent to the sign-in page's chooser); the two rows the other way round; the making not set apart by a rule;
+    // a "＋" on the row that makes nothing; a row to make an account on a network that has no Invite app.
+    it("logging in comes first, in the sign-in page's own words and with no ＋; making one stands under a rule of its own", () => {
+        expect(accountWays(true)).toEqual([{ way: "log-in", label: "Log in to another account" }, { way: "rule" }, { way: "create", label: "＋ Create a new account" }]);
+    });
+    it("a network without the Invite app: logging in, and nothing else", () => {
+        expect(accountWays(false)).toEqual([{ way: "log-in", label: "Log in to another account" }]);
     });
 });

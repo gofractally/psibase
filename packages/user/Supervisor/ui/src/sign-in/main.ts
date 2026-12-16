@@ -13,9 +13,9 @@
 // account's active key, for the supervisor's key store.
 import { type SignupProvider, type StatusAnswer, answerOf, newHereOf } from "./new-here";
 import { noteRelogin, noteTakeover, takeRelogin, takeTakeover } from "./switch-sent";
-import { type Arrival, arrivedAt, settleArrivals } from "../arrived-list";
+import { type Arrival, arrivedAt, forgetArrivals, settleArrivals } from "../arrived-list";
 import { dropHostSession } from "../host/sign-out";
-import { takeLeft } from "../left-list";
+import { takeLeft, takeSignedOut } from "../left-list";
 import { type HandOver, keepForVaultReturn, leaveBy, submitting } from "./last-step";
 import {
     type GuestSession,
@@ -31,7 +31,9 @@ import {
     SAY_ONCE_KEY,
     type View,
 } from "./context";
-import { clearHostState } from "../host/storage-keys";
+import { clearHostState, eraseHostKept, forgetHostSession } from "../host/storage-keys";
+import { wireErase } from "./erase-kept";
+import { settleNetwork } from "./network-record";
 import {
     type HandoverRequest,
     type KeyRecord,
@@ -71,11 +73,11 @@ import {
     forgetAccount,
     heldAccounts,
     logoutFor,
+    markSignedOut,
     rememberChoice,
     setCurrent,
     loadDevice,
     loginFor,
-    tokenFor,
 } from "./device";
 import {
     Cancelled,
@@ -99,7 +101,6 @@ import {
     makePasskey,
     takeReturn,
     warmForLogIn,
-    warmSupervisor,
     readPasskey,
     tellVaultChosen,
     vaultHoldsRequestFor,
@@ -602,9 +603,15 @@ const signOutEverywhere = async () => {
     forgetPasskeyHint();
     clearDevice();
     clearGuestSession();
-    // Nor what the host of client plugins kept on this device: its rows
-    // are filed under the account's name (host/storage-keys.ts).
-    await clearHostState();
+    // Nor a note of an account that arrived a moment ago and no sign-in page has taken up yet (arrived-list.ts): the
+    // next sign-in page would list it again.
+    forgetArrivals();
+    // The host of client plugins forgets its own records of who was here.
+    // WHAT THE APPS SAVED ON THIS DEVICE STAYS (contacts, approvals: the
+    // plugins' tables, filed under the account's name): signing out removes
+    // keys, and erasing is the person's own act, "Erase what this browser
+    // kept" on the accounts screen (host/storage-keys.ts).
+    await forgetHostSession();
 };
 
 /**
@@ -976,6 +983,30 @@ const toAccountStep = async (session: GuestSession) => {
     await runAccountStep(pageContext(session));
 };
 
+/**
+ * The account step FOR ONE ACCOUNT (`intent`, `name`), WHERE THE PAGE STANDS, as `toAccountStep`: the address becomes
+ * the step's own and the step is run in this document. For the admin page's request (handover-request.ts), back from
+ * the vault's page with the passkey: going there by its address loaded this page a second time in a row, between the
+ * vault's page and the admin page, to show nothing new. The page is signed in by now and says so, as a load would.
+ */
+const toTakeoverStep = async (session: GuestSession, intent: "recover" | "import", name: string) => {
+    const params = new URLSearchParams({
+        step: "account",
+        ...(destination.explicit ? { app: destination.app, path: destination.path, ...enterParams() } : {}),
+        intent,
+        account: name,
+    });
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}?${params}`);
+    step = "account";
+    accountStep = true;
+    const device = loadDevice();
+    const who = device.current ?? "No account yet";
+    $("foot-id").textContent = device.displayName ? `${device.displayName} · ${who}` : who;
+    $("btn-forget").hidden = false;
+    const { runAccountStep } = await import("./account");
+    await runAccountStep(pageContext(session));
+};
+
 /** The accounts that arrived at an app without passing these pages, taken up on this load (arrived-list.ts). */
 let arrivedNow: Arrival[] = [];
 
@@ -1268,6 +1299,8 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
             // for something else (the manage step, or recovering or
             // importing an account) goes on to that.
             setCurrent(name);
+            // (Logged in to again, with its passkey: the account is no longer one that was signed out here.)
+            markSignedOut(name, false);
             const intent = query.get("intent");
             if (step === "manage" || (accountStep && intent && intent !== "login")) {
                 const kept = new URLSearchParams(window.location.search);
@@ -1493,6 +1526,8 @@ const takeOverWith = async (
         // second time. account.ts `showHandedKeys`. The vault keeps it ten minutes at most.)
         if (handing) unlocked.kept = true;
         unlocked.wipe();
+        // (THE ADMIN PAGE'S REQUEST goes on WHERE THE PAGE STANDS: `toTakeoverStep`. Any other goes by the step's address.)
+        if (handing) return void toTakeoverStep(session, intent, name).catch((e) => console.error(e));
         go("account", { intent, account: name });
     } catch (e) {
         unlocked?.wipe();
@@ -1572,6 +1607,11 @@ const pageContext = (session: GuestSession): PageContext => ({
         await enterApp(session, account, signedIn);
     },
     isCancelled: (e) => e instanceof Cancelled,
+    logIn: async (account) => {
+        renderWelcome();
+        $<HTMLInputElement>("start-name").value = account;
+        await signIn();
+    },
     go,
 });
 
@@ -1590,11 +1630,9 @@ const forgetOtherNetwork = async () => {
     } catch {
         return; // The node is unreachable; nothing to compare.
     }
-    const known = window.localStorage.getItem(NETWORK_KEY);
-    // A browser that has data but no record of its network is one that
-    // last signed in before this check existed; it starts clean too.
-    networkChanged = known !== null && known !== id;
-    if (known !== id) {
+    // A DIFFERENT chain recorded, and only then (network-record.ts: no record is not another network; it is
+    // recorded and nothing is forgotten).
+    networkChanged = await settleNetwork(window.localStorage, NETWORK_KEY, id, async () => {
         // Everything this browser remembered about accounts is about
         // another chain and goes. The passkey is not about any chain: it
         // still works and derives new keys here. So when the chain was
@@ -1604,7 +1642,7 @@ const forgetOtherNetwork = async () => {
         // it only if it is free on this chain).
         const before = loadDevice();
         const went = before.current ?? before.pendingName;
-        const carry = networkChanged && !!window.localStorage.getItem(HAS_PASSKEY_KEY);
+        const carry = !!window.localStorage.getItem(HAS_PASSKEY_KEY);
         clearDevice();
         if (carry) carryPasskey(went && NAME_RULE.test(went) && !went.endsWith("-") ? went : undefined);
         clearGuestSession();
@@ -1612,8 +1650,7 @@ const forgetOtherNetwork = async () => {
         window.localStorage.removeItem(APPS_KEY);
         // What client plugins kept on this device is about that chain too.
         await clearHostState();
-        window.localStorage.setItem(NETWORK_KEY, id);
-    }
+    });
 };
 
 /**
@@ -1681,6 +1718,8 @@ const start = async () => {
     // (The key store's part of each follows below, once the plugins can be called: `leftElsewhere`.)
     const leftElsewhere = window.top === window ? takeLeft() : [];
     for (const app of leftElsewhere) rememberChoice(app, undefined);
+    // (And the accounts that signed out of the dock there: each stays listed, and its passkey is what gets back in.)
+    if (window.top === window) for (const account of takeSignedOut()) markSignedOut(account, true);
     // (Noted now: the round may leave this page before anything asks. See `isQuiet`.)
     isQuiet();
     $("network").textContent = rootName;
@@ -1917,6 +1956,13 @@ const start = async () => {
         back.unlocked?.wipe();
         window.sessionStorage.setItem(SAY_ONCE_KEY, "That sign-up took too long. Start again below.");
     }
+
+    // "Erase what this browser kept", on the accounts screen: asked first, done on the second press.
+    wireErase({ ask: $("btn-erase"), confirm: $("erase-confirm"), yes: $("btn-erase-yes"), no: $("btn-erase-no"), said: $("erase-said") }, eraseHostKept);
+    // OFFERED ONLY IN HOME'S FRAME ("Account & keys"): what the apps saved is kept by the documents under Home's
+    // page, and a browser may give a page of its own other storage than theirs (measured: WebKit keeps IndexedDB
+    // apart per top-level page). Erasing here is erasing what the person's apps read; "Erased" is never said of a copy.
+    $("mg-kept").hidden = !inDock;
 
     const forget = $("btn-forget");
     forget.addEventListener("click", async () => {

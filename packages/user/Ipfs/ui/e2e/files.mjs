@@ -26,6 +26,8 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 
+import { carryOn } from "../../../Supervisor/ui/e2e/signup-steps.mjs";
+
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
 const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
 
@@ -50,6 +52,14 @@ const browser = await chromium.launch({ executablePath: exe, headless: true });
 const T = 60000;
 
 const log = [];
+/** This script's ears on a page (the one a context starts with, and the vault's window a sign-up goes on in). */
+const listen = (page) => {
+    page.on("console", (m) => log.push(`[console.${m.type()}] ${m.text().slice(0, 300)}`));
+    page.on("pageerror", (e) => log.push(`[pageerror] ${e.message.slice(0, 300)}`));
+    page.on("response", (r) => {
+        if (r.status() >= 400) log.push(`[http ${r.status()}] ${r.request().method()} ${r.url().slice(0, 150)}`);
+    });
+};
 const enter = async () => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, acceptDownloads: true });
     await context.grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => {});
@@ -58,20 +68,17 @@ const enter = async () => {
         document.addEventListener("securitypolicyviolation", (e) => window.__refused.push(`${e.violatedDirective} ${e.blockedURI}`));
     });
     const page = await context.newPage();
-    page.on("console", (m) => log.push(`[console.${m.type()}] ${m.text().slice(0, 300)}`));
-    page.on("pageerror", (e) => log.push(`[pageerror] ${e.message.slice(0, 300)}`));
-    page.on("response", (r) => {
-        if (r.status() >= 400) log.push(`[http ${r.status()}] ${r.request().method()} ${r.url().slice(0, 150)}`);
-    });
+    listen(page);
     const cdp = await context.newCDPSession(page);
     await cdp.send("WebAuthn.enable");
-    await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
         options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, hasLargeBlob: true, automaticPresenceSimulation: true },
     });
-    return { context, page };
+    return { context, page, device: { cdp, authenticatorId } };
 };
 
-let { context, page } = await enter();
+// (`device`: the passkeys of `page`.)
+let { context, page, device } = await enter();
 let passed = 0;
 const step = async (label, fn) => {
     log.length = 0;
@@ -115,34 +122,14 @@ const signUp = async (name, to) => {
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
     await page.waitForSelector("#start-providers button", { timeout: T });
     await page.click("#start-providers button >> nth=0");
-    const onApp = () => new URL(page.url()).host === `ipfs.${root}`;
-    const visible = (sel) => page.locator(sel).isVisible().catch(() => false);
-    const end = Date.now() + 90000;
-    let approved = false, created = false, how = false, named = false, kept = false;
-    while (!onApp()) {
-        if (Date.now() > end) throw new Error("sign-up did not reach the Files page");
-        const signup = new URL(page.url()).host.startsWith("x-signup.");
-        if (!approved && (await visible("#login"))) {
-            await page.fill("#login", name);
-            await page.click("#approve");
-            approved = true;
-        } else if (!created && (await visible("#acct-create:not([disabled])"))) {
-            await page.click("#acct-create");
-            created = true;
-        } else if (!how && signup && (await visible("#providers button"))) {
-            await page.click("#providers button >> nth=0");
-            how = true;
-        } else if (!named && signup && (await visible("#form:not([hidden]) #create"))) {
-            if ((await page.inputValue("#name")) !== name) await page.fill("#name", name);
-            await page.waitForSelector("#create:not([disabled])", { timeout: T });
-            await page.click("#create");
-            named = true;
-        } else if (!kept && (await visible("#fb-keep:not([hidden]) #fb-kept"))) {
-            await page.click("#fb-kept");
-            kept = true;
-        }
-        await page.waitForTimeout(250);
-    }
+    // The sign-up service's first page, its provider, the invite's own page, where the name is chosen, the vault's
+    // window, where the passkey is made, Home, and on to the Files app (signup-steps.mjs; gofractally/psibase#2532).
+    const visitor = { context, page, ...device, log: [], visited: [], hasPrf: true, handle: name };
+    await carryOn(visitor, name, { host: `ipfs.${root}` });
+    // THE ACCOUNT'S PAGE IS THE VAULT'S WINDOW FROM HERE, and the passkey is on that window's device.
+    page = visitor.page;
+    device = { cdp: visitor.cdp, authenticatorId: visitor.authenticatorId };
+    listen(page);
     await page.waitForFunction((who) => document.querySelector('[data-testid="whoami"]')?.textContent === who, name, { timeout: T });
 };
 /** Dialog 2: waits for the estimate, says what it shows, presses Upload. */
@@ -451,7 +438,7 @@ await step("a reload shows the same files (they are the chain's, not the page's)
 });
 
 // ---- a second account ----
-({ context, page } = await enter());
+({ context, page, device } = await enter());
 
 await step("a second account sees the first one's files, read-only", async () => {
     await signUp(B, `${FILES}/`);

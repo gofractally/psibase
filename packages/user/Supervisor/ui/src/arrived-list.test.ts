@@ -3,7 +3,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { keyless } from "./arrive";
-import { arrivedAt, noteArrival, recordArrival, settleArrivals } from "./arrived-list";
+
+import { arrivedAt, forgetArrivals, keepArrival, noteArrival, recordArrival, settleArrivals } from "./arrived-list";
 
 const DEVICE = "psibase.accounts.v1";
 const NETWORK = "psibase.network.v1";
@@ -108,5 +109,55 @@ describe("an account that arrived where the app's pages have no keys of it (arri
         expect(keyless({ partition: false, accounts: [] }, "bob")).toBe(false);
         expect(keyless({ accounts: [] }, "bob")).toBe(false);
         expect(keyless(undefined, "bob")).toBe(false);
+    });
+});
+
+describe("what the arriving frame keeps of an arrival (keepArrival)", () => {
+    const noted = () => document.cookie.includes("ARRIVED=") && !/ARRIVED=(;|$)/.test(document.cookie);
+    const rows = () => (JSON.parse(window.localStorage.getItem(DEVICE) ?? "null") as { accounts: Record<string, unknown>[] } | null)?.accounts ?? null;
+    const ENTRY = { name: "bob", ownerSeq: "0", activeSeq: "0", held: true, credentialId: "cred" };
+
+    it("UNDER THE DOCK'S PAGE, storage kept apart: the account is in this frame's list (the accounts screen the dock frames reads it), AND THE NOTE IS STILL THERE for a sign-in page of its own", () => {
+        keepArrival({ app: "home", account: "bob", credentialId: "cred", proof: proof() }, true, true);
+        expect(rows()).toEqual([ENTRY]);
+        expect(device()).toMatchObject({ apps: { home: "bob" }, current: "bob" });
+        expect(noted()).toBe(true);
+        // (No session of the guest's is put there by this: the frame keeps its own, and the note's login is unexchanged.)
+        expect(window.localStorage.getItem(SESSION)).toBeNull();
+    });
+    it("THE SIGN-IN PAGE THAT THEN SETTLES THE NOTE, where its storage is this same one, writes THE SAME ENTRY: one row for the account, not two", async () => {
+        node();
+        window.localStorage.setItem(NETWORK, THIS);
+        keepArrival({ app: "home", account: "bob", credentialId: "cred", proof: proof() }, true, true);
+        keepArrival({ app: "home", account: "bob", credentialId: "cred", proof: proof() }, true, true);
+        const before = rows();
+        expect(await settleArrivals("https://transact.example/guest-login", forget)).toHaveLength(1);
+        expect(rows()).toEqual(before);
+        expect(rows()).toEqual([ENTRY]);
+        expect(noted()).toBe(false);
+    });
+    it("under ANOTHER APP'S page, kept apart: noted, and nothing there says which accounts the browser has", () => {
+        keepArrival({ app: "tokens", account: "bob", credentialId: "cred", proof: proof() }, true, false);
+        expect(rows()).toBeNull();
+        expect(noted()).toBe(true);
+    });
+    it("NOT kept apart: recorded at once with the guest's session, and no note", () => {
+        keepArrival({ app: "home", account: "bob", credentialId: "cred" }, false, true, { token: "t", guest: "g", exp: later(), publicKey: "3036" });
+        expect(rows()).toEqual([ENTRY]);
+        expect(noted()).toBe(false);
+        expect(JSON.parse(window.localStorage.getItem(SESSION) ?? "{}")).toMatchObject({ token: "t" });
+    });
+});
+
+describe("signing out of the browser while an arrival's note is still waiting", () => {
+    it("THE NOTE GOES: the next sign-in page takes nothing up, and the account is not listed again", async () => {
+        node();
+        window.localStorage.setItem(NETWORK, THIS);
+        keepArrival({ app: "home", account: "bob", credentialId: "cred", proof: proof() }, true, true);
+        // ("Sign out of this browser": the list goes, and the note with it.)
+        window.localStorage.removeItem(DEVICE);
+        forgetArrivals();
+        expect(await settleArrivals("https://transact.example/guest-login", forget)).toEqual([]);
+        expect(device()).toBeNull();
     });
 });

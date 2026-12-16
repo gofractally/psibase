@@ -1785,6 +1785,10 @@ pub struct GroupLine {
     /// For a sub-account whose tag is not a name: the name this device
     /// was told for it; empty: none.
     pub told_name: String,
+    /// For a payment that waits: it is in a transaction this plugin sent
+    /// (`accept_all`) and has not left the picture yet. Nothing is
+    /// offered on it meanwhile.
+    pub settling: bool,
 }
 
 /// What a token's groups are said from.
@@ -1819,6 +1823,9 @@ pub const MORE_THAN_READ: &str = "There are more than were read: the totals are 
 pub const NOT_ANSWERED: &str = "not answered";
 pub const FROZEN_ROW: &str =
     "Frozen by the token's issuer: nothing goes in or out until it is unfrozen.";
+/// A waiting payment that is being accepted: the plugin's pending state, in a row's own words.
+pub const SETTLING_ROW: &str =
+    "Being accepted: it is in your balance as soon as its transaction is in a block.";
 pub const FROZEN_WAITING: &str = "Frozen by the token's issuer: it can be neither claimed nor sent back nor taken back until it is unfrozen.";
 pub const CANCELLED_ROW: &str = "The token is cancelled: nothing of it moves again.";
 
@@ -2264,6 +2271,8 @@ pub fn groups(f: GroupFacts) -> api::Groups {
                 row.note = CANCELLED_ROW.to_string();
             } else if line.frozen {
                 row.note = FROZEN_WAITING.to_string();
+            } else if line.settling {
+                row.note = SETTLING_ROW.to_string();
             } else if has && for_me {
                 if f.accepted {
                     row.actions.push(action(

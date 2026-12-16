@@ -262,6 +262,8 @@ const ADMIN = `https://x-admin.${root}`;
 const SIGN_IN = `https://supervisor.${root}/sign-in.html`;
 const NOT_FROM_ADMIN = "This request did not come from this node's admin page.";
 const NOT_ASKED_HERE = "This link did not come from a request made on this page.";
+/** This tab's own request answered with one key for both: said as what it is (src/lib/handover-return.ts). */
+const SAME_KEY_TWICE = "The passkey returned the same key twice, so nothing was handed over.";
 /** What the sign-in page says in its notice. */
 const noticeOf = (of) => textNow(of, "#acct-notice:not([hidden]), #mg-notice:not([hidden]), #notice:not([hidden])");
 /** An entry link as the admin page writes one. */
@@ -389,7 +391,7 @@ if (BRANCHES) {
         return `${standing.said}; one button: "${buttons[0]}"`;
     });
 
-    await step(p, `A RETURN THAT IS NOT THE ANSWER TO THIS TAB'S OWN REQUEST, WHOLE AND EXACT, DOES NOTHING: it comes to a page that says "${NOT_ASKED_HERE}" and the account stays the node's: keys of another kind, keys for another account, a value nobody registered, no value; and this tab's own value in a browser with no admin session`, async () => {
+    await step(p, `A RETURN THAT IS NOT THE ANSWER TO THIS TAB'S OWN REQUEST, WHOLE AND EXACT, DOES NOTHING: it comes to a page that says "${NOT_ASKED_HERE}" (one key given for both: "${SAME_KEY_TWICE}") and the account stays the node's: keys of another kind, keys for another account, a value nobody registered, no value; and this tab's own value in a browser with no admin session`, async () => {
         // (Nobody compares short ids before the keys are set: the page finishes by itself. So everything but the one
         // return is refused. The faults: keys a link carries set on the account; a request used by another browser.)
         // (The tab is still kept from the sign-in page here, as in part 1: a press of Take registers a request, takes
@@ -398,13 +400,13 @@ if (BRANCHES) {
         const chain = await chainId();
         /** A return's link for this tab's value: true keys with true proofs, but for what `change` makes of the block. */
         const linkOf = (state, change = (b) => b, account = PRODUCER) => `${ADMIN}/#keys=${encodeURIComponent(JSON.stringify(change(JSON.parse(provenBlock(chain, account, state, heldKey(), heldKey())))))}&state=${state}`;
-        const refused = async (link, how, of = page) => {
+        const refused = async (link, how, of = page, words = NOT_ASKED_HERE) => {
             await of.goto("about:blank");
             await of.goto(link);
             await of.waitForSelector(HANDOVER, { timeout: T });
             await of.waitForTimeout(1500);
             const at = await handoverPage(of);
-            check(at.phase === "refused" && at.title === "Nothing was done" && at.refused === NOT_ASKED_HERE && at.owner === "" && at.active === "", `${how}: the page is "${at.phase}" and says "${at.title}": "${at.refused}" ${at.owner}`);
+            check(at.phase === "refused" && at.title === "Nothing was done" && at.refused === words && at.owner === "" && at.active === "", `${how}: the page is "${at.phase}" and says "${at.title}": "${at.refused}" ${at.owner}`);
             check(of.url() === `${ADMIN}/#/handover`, `${how}: the address bar: ${of.url().slice(0, 160)}`);
             const record = await keyRecord();
             check(record === null, `${how}: a key now controls ${PRODUCER}: ${JSON.stringify(record).slice(0, 160)}`);
@@ -413,7 +415,8 @@ if (BRANCHES) {
         await refused(linkOf(await ask(), (b) => ({ ...b, owner: { key: madeKey("secp384r1"), seq: "0" } })), "this tab's value, with a key of a curve the chain does not verify");
         await refused(linkOf(await ask(), (b) => ({ ...b, owner: { key: madeKey(), seq: "0" } })), "this tab's value, with a key of the chain's other curve");
         did.push("a key of another kind");
-        await refused(linkOf(await ask(), (b) => ({ ...b, active: b.owner, proof: { owner: b.proof.owner, active: b.proof.owner } })), "this tab's value, with one key given twice");
+        await refused(linkOf(await ask(), (b) => ({ ...b, active: b.owner, proof: { owner: b.proof.owner, active: b.proof.owner } })), "this tab's value, with one key given twice", page, SAME_KEY_TWICE);
+        // (The fault: that return told "This link did not come from a request made on this page", which is not true of it.)
         did.push("one key twice");
         await refused(linkOf(await ask(), (b) => ({ account: b.account, owner: b.owner, active: b.active })), "this tab's value, with keys and no proof");
         await refused(linkOf(await ask(), (b) => ({ ...b, proof: { ...b.proof, owner: b.proof.owner.slice(2) } })), "this tab's value, with a proof one byte short");
@@ -706,6 +709,11 @@ await step(p, `A PERSON WHO IS NOT TOLD THE STEPS, FROM THE SCREEN "Boot" LEADS 
             console.log(`       after "${t.press}" (${t.on}; ${t.tookMs} ms to the next press or the end):`);
             for (const r of t.rows) console.log(`         ${String(r.n).padStart(2)}. ${r.what.padEnd(14)} ${r.at.padEnd(64)} ${r.by.padEnd(34)} +${r.ms} ms`);
         }
+        // HELD: after "Make a passkey" the tab loads THREE whole documents and no more: the Vault's page, the sign-in
+        // page ONCE, the admin page. (The fault: the sign-in page going to its own step by an address, a second load
+        // of it in a row that shows nothing new.)
+        const made = (table.find((t) => t.press === `Make a passkey for ${PRODUCER}`)?.rows ?? []).filter((r) => r.what === "FULL document").map((r) => r.at.replace(/[?#].*$/, ""));
+        check(JSON.stringify(made) === JSON.stringify([`vault.${root}/passkey.html`, `supervisor.${root}/sign-in.html`, `x-admin.${root}/`]), `after "Make a passkey for ${PRODUCER}" the tab loaded ${made.length} whole documents: ${made.join(" | ")}`);
     }
     await shot("D-home-as-producer");
     return `presses: ${walked.presses.map((x) => `${x.on}: "${x.label}"`).join("; ")}; typed: ${walked.typed.length ? `the name, ${walked.typed.length} time(s) (${walked.typed.join(", ")})` : "nothing"}; the hand-over's page: ${phases.join(" > ")}, "${done.title}" ${done.owner}; ${done.active}; passkey prompts: ${per.map((x) => `"${x.after}": made ${x.create}, used ${x.get}`).join("; ")}; the keys are ${block.owner.key.includes("2b8104000a") ? "secp256k1" : block.owner.key.includes("2a8648ce3d030107") ? "P-256" : "of another curve"}; from the boot's end`;
@@ -822,6 +830,123 @@ await step(p, `AS ${PRODUCER}, FROM THE WALLET IN HOME: 5 of the network's token
     await shot("handover-4-sent");
     return `the pot: ${before} -> ${after} units; pushes answered ${pushes.map((x) => x.status).join(", ")}`;
 });
+
+// AFTER_HANDOVER=1: WHAT A PERSON CAN STILL DO FOR SIGN-UP ONCE THE PRODUCER'S ACCOUNT IS THEIRS (the order a person
+// took on a live network: the account first, the gift after). Each step SAYS WHAT IT FOUND; it fails only where
+// something a person is offered does not do what its page says.
+if (process.env.AFTER_HANDOVER === "1") {
+    const { signUpAtWww, rand } = await import("./lib.mjs");
+    const inviterSays = async () => JSON.parse((await one.pageAskNode("x-signup", "/inviter")).text);
+    const statusSays = async () => JSON.parse((await one.ask(`x-signup.${host}`, "/status", { headers: { Accept: "application/json" } })).text);
+    const fundsLine = async () => {
+        await page.goto(`${ADMIN}/#/configuration`);
+        await page.getByRole("tab", { name: "Sign-up", exact: true }).click({ timeout: T });
+        return (await page.locator('[data-testid="signup-funds"]').innerText({ timeout: T })).replace(/\s+/g, " ").trim();
+    };
+    const found = {};
+
+    await step(p, `(a) AFTER THE HAND-OVER, at the admin page, Setup, Sign-up: "Gift to each new account" set to 10000 and "Save sign-up settings" pressed: saved with the admin's session alone (no passkey, nothing signed as ${PRODUCER}); the sign-up service's status after`, async () => {
+        found.before = { line: await fundsLine(), inviter: await inviterSays(), status: await statusSays() };
+        const touchesBefore = { ...W.touched };
+        const pushes = [];
+        const pushed = (r) => r.method() === "POST" && new URL(r.url()).pathname.endsWith("/push_transaction") && pushes.push(r.url());
+        page.on("request", pushed);
+        await page.fill('[data-testid="signup-gift"]', "10000");
+        await page.click('[data-testid="signup-save"]');
+        const said = (await page.locator('[data-testid="signup-said"]').innerText({ timeout: T })).trim();
+        await page.waitForTimeout(1500);
+        page.off("request", pushed);
+        found.saved = { said, touches: { create: W.touched.create - touchesBefore.create, get: W.touched.get - touchesBefore.get }, pushes: pushes.length };
+        check(said === "Saved.", `the page said: "${said}"`);
+        check(found.saved.touches.get === 0 && found.saved.touches.create === 0 && pushes.length === 0, `saving asked for the passkey ${found.saved.touches.get} time(s) and sent ${pushes.length} transaction(s)`);
+        const config = JSON.parse((await one.pageAskNode("x-signup", "/config")).text);
+        check(Number(config.gift) === 10000, `the node's setting after the save: gift ${config.gift}`);
+        found.afterGift = { line: await fundsLine(), inviter: await inviterSays(), status: await statusSays() };
+        return `"${said}", no passkey, no transaction; the node's gift is ${config.gift}; GET x-signup/status: ${JSON.stringify(found.afterGift.status).slice(0, 500)}; the tab's line was "${found.before.line}" and is "${found.afterGift.line}"; one invitation now takes ${found.afterGift.inviter.invite_cost} (was ${found.before.inviter.invite_cost})`;
+    });
+
+    await step(p, `(b) FUNDING IT, as ${PRODUCER} in Home's Wallet: "Send" 30000 to the sign-up account; what the sign-up account then holds, as the node reads it, and what the Sign-up tab's line says`, async () => {
+        const account = found.afterGift.inviter.account;
+        await page.goto(`${HOME}/@tokens/`);
+        let wallet;
+        for (const end = Date.now() + 90000; ; ) {
+            wallet = frameOf(page, "tokens");
+            if (wallet && (await wallet.locator('main [data-testid="token-row"]').first().isVisible().catch(() => false))) break;
+            if (Date.now() > end) await stuck(`${PRODUCER}'s wallet did not come up in Home`, []);
+            await page.waitForTimeout(300);
+        }
+        check((await page.evaluate(() => window.__home?.account)) === PRODUCER, `the dock is not ${PRODUCER}'s`);
+        const holds = (await wallet.locator('main [data-testid="token-row"]').first().innerText()).replace(/\s+/g, " ").trim();
+        const pushes = [];
+        p.context.on("response", async (response) => {
+            if (response.request().method() !== "POST" || !new URL(response.url()).pathname.endsWith("/push_transaction")) return;
+            const entry = { status: response.status(), text: "" };
+            pushes.push(entry);
+            entry.text = await response.text().catch(() => "");
+        });
+        await wallet.locator('[data-testid="tabbar"]').getByRole("link", { name: "Wallet", exact: true }).click();
+        await wallet.locator('main [data-testid="actions"]').getByRole("link", { name: "Send", exact: true }).click();
+        await wallet.fill("#send-to", account);
+        await wallet.fill("#send-amount", "30000");
+        await wallet.fill("#send-memo", "for sign-up to give");
+        await wallet.locator("main").getByRole("button", { name: "Send", exact: true }).click();
+        // (The Wallet's last word on it: "Sent", or "Could not send" and why.)
+        const last = wallet.locator("[data-sonner-toast]").filter({ hasText: /Sent|Could not send/ }).first();
+        await last.waitFor({ timeout: T });
+        const toast = (await last.innerText()).replace(/\s+/g, " ").trim();
+        const pushed = pushes.map((x) => `${x.status} ${x.text.replace(/\s+/g, " ").slice(0, 160)}`);
+        // (The node's own services are asked from the admin page, which is where their token is good.)
+        await page.goto(`${ADMIN}/#/dashboard`);
+        await page.waitForSelector('[data-sidebar="sidebar"], [data-slot="sidebar"]', { timeout: T });
+        const was = found.afterGift.inviter;
+        const landed = async (ms) => {
+            let now = await inviterSays();
+            for (const end = Date.now() + ms; Date.now() < end && now.balance === was.balance; ) {
+                await page.waitForTimeout(500);
+                now = await inviterSays();
+            }
+            return now;
+        };
+        let now = await landed(20000);
+        const byItself = Number(now.balance) - Number(was.balance) === 30000;
+        let accepted = "";
+        if (!byItself) {
+            // NOT IN ITS BALANCE BY ITSELF: the Sign-up tab's own button for it, "Accept the network's token" (the
+            // sign-up account's own act, which this node signs with the account's key: no passkey).
+            const touchesBefore = { ...W.touched };
+            await fundsLine();
+            await page.click('[data-testid="signup-accept"]');
+            accepted = (await page.locator('[data-testid="signup-said"]').innerText({ timeout: T })).trim();
+            now = await landed(30000);
+            accepted += ` (passkey asked ${W.touched.get - touchesBefore.get} time(s))`;
+        }
+        found.afterFund = { inviter: now, line: await fundsLine(), toast, producerHeld: holds, byItself, accepted, pushed };
+        check(toast.startsWith("Sent"), `the Wallet said "${toast}"; its pushes: ${pushed.join(" | ")}`);
+        check(Number(now.balance) - Number(was.balance) === 30000, `the Wallet said "${toast}"; the sign-up account's balance was ${was.balance} and is ${now.balance} ${accepted ? `after "Accept the network's token" ("${accepted}")` : ""}: not 30000 more (deposit ${was.deposit} -> ${now.deposit}, fuel ${was.fuel} -> ${now.fuel}); the Wallet's pushes: ${pushed.join(" | ")}`);
+        return `${PRODUCER}'s wallet (${holds}): Wallet, Send, to ${account}, 30000, "Send": "${toast}"; ${byItself ? "it was in the sign-up account's balance by itself" : `it was NOT in the balance by itself; at Setup, Sign-up, "Accept the network's token": "${accepted}", and then it was`}; the sign-up account: balance ${was.balance} -> ${now.balance}, deposit ${was.deposit} -> ${now.deposit}, fuel ${was.fuel} -> ${now.fuel}, one invitation takes ${now.invite_cost}, covers ${was.covers} -> ${now.covers}; the tab's line: "${found.afterFund.line}"`;
+    });
+
+    await step(p, "(c) A NEW PERSON SIGNS UP (the development sign-in stands for a provider) and their wallet shows the gift: 10,000", async () => {
+        const n = await person();
+        const name = `n${rand()}pw`;
+        const made = found.afterFund.inviter.made_total;
+        await signUpAtWww(n, name);
+        await n.page.goto(`${HOME}/@tokens/`);
+        let amount = "";
+        for (const end = Date.now() + 90000; Date.now() < end; ) {
+            const frame = frameOf(n.page, "tokens");
+            amount = frame ? (await frame.locator('main [data-testid="token-row"] [data-testid="token-amount"]').first().innerText().catch(() => "")).trim() : "";
+            if (amount === "10,000.0000") break;
+            await n.page.waitForTimeout(500);
+        }
+        const after = await inviterSays();
+        found.afterSignup = { name, amount, inviter: after };
+        check(amount === "10,000.0000", `${name}'s wallet shows "${amount}": the gift was to be 10,000.0000`);
+        check(after.made_total === made + 1, `the sign-up service made ${after.made_total - made} invitations for it`);
+        return `${name} signed up and holds ${amount}; the sign-up account: balance ${found.afterFund.inviter.balance} -> ${after.balance}, fuel ${found.afterFund.inviter.fuel} -> ${after.fuel}, covers ${found.afterFund.inviter.covers} -> ${after.covers}; the tab's line: "${await fundsLine()}"`;
+    });
+    console.log(`     AFTER THE HAND-OVER, what was found:\n${JSON.stringify(found, null, 2).split("\n").map((l) => `       ${l}`).join("\n")}`);
+}
 
 await step(p, "nothing of this run was a stand-in: no key file was written, and the admin page offers no bootstrap act any more", async () => {
     // (The faults: a walk that passes because it signed with a key of its own; a button the chain would refuse.)

@@ -29,8 +29,10 @@
 // (This one module of the shared library, from its source: it imports nothing.)
 import { fetchHead } from "../../../CommonApi/common/packages/common-lib/src/tapos";
 import { arrivalPath, askNext } from "./arrival";
-import { NOT_IN_TIME, type Node, OUT_OF_FUEL, refusalOf, sendFresh } from "./create";
+import { drawFailure } from "./failure";
+import { type Node, OUT_OF_FUEL, type Sent, failedReply, pushAnswer, refusalOf, sendFresh } from "./create";
 import { identiconElement } from "./identicon";
+import { LABEL, RULE, WORDS, asTyped, leaveField, nameField } from "./name-field";
 import { fromB64url, open, sign, toHex } from "./link";
 import { giveRows, headOf, hostGives, hostNameOf, outOfFuel } from "./rows";
 
@@ -83,7 +85,7 @@ const packed = async (path: string, json: unknown): Promise<Uint8Array<ArrayBuff
 };
 
 /** Sends a packed signed transaction and waits for the block it is in. What the chain said, if it refused. */
-const send = async (transaction: Uint8Array<ArrayBuffer>): Promise<{ ok: true } | { ok: false; why: string }> => {
+const send = async (transaction: Uint8Array<ArrayBuffer>): Promise<Sent> => {
     let reply: Response;
     try {
         reply = await fetch("/proxy/transact/push_transaction?wait_for=block", {
@@ -97,8 +99,17 @@ const send = async (transaction: Uint8Array<ArrayBuffer>): Promise<{ ok: true } 
     }
     if (!reply.ok) return { ok: false, why: refusalOf(reply.status, await reply.text().catch(() => "")) };
     const said = (await reply.json().catch(() => ({}))) as { outcome?: string; error?: string | null };
-    return said.outcome === "ok" ? { ok: true } : { ok: false, why: said.error || "refused" };
+    const answer = pushAnswer(said, notShown);
+    // (Tried and not applied: what the chain said is kept for whoever helps, once. Its words alone: create.ts `refusalDetail`.)
+    if (!answer.ok && !warned) {
+        warned = true;
+        console.warn("The chain did not apply the transaction:", answer.detail ?? "(it said nothing)");
+    }
+    return answer;
 };
+/** What is never written out with the chain's words: the invitation's secret, as the link has it. */
+let notShown: string[] = [];
+let warned = false;
 
 /** The node at this host and the invite's key, as the creating transaction needs them (create.ts). */
 const node = (key: CryptoKey): Node => ({
@@ -121,6 +132,8 @@ let kindKnown = false;
 const HOST = hostNameOf(location.host);
 
 const head = (title: string) => {
+    // (The view changes: a field the person was in is left before it goes out of the page.)
+    leaveField();
     main.replaceChildren();
     const { account, words } = headOf(fromHost || !kindKnown, record.inviter, record.state, title, record.network);
     if (account) main.append(identiconElement(account, 72));
@@ -174,6 +187,7 @@ const start = async () => {
 
     // The link's secret: all of it, and the one that opens this invite's key.
     const secret = location.hash.slice(1);
+    notShown = [secret, encodeURIComponent(secret)];
     if (!secret) return over("invited you", "This link is incomplete: the part after # is missing. Open the whole link you were sent, or ask for it again.");
     const key = fromB64url(secret)?.length === 16 ? await open(record.secret, secret) : undefined;
     if (!key) return over("invited you", "This link is damaged: the part after # is not the one this invitation was made with. Open the whole link you were sent, or ask for it again.");
@@ -188,30 +202,25 @@ const start = async () => {
 
     const form = el("form");
     form.noValidate = true;
-    const label = el("label", "Choose your name");
-    label.htmlFor = "name";
+    const label = el("label", LABEL);
+    label.htmlFor = WORDS.id!;
     const field = el("div", undefined, "field");
-    const input = el("input");
-    input.id = "name";
-    input.name = "username";
-    input.autocomplete = "username";
-    input.autocapitalize = "none";
-    input.spellcheck = false;
-    input.maxLength = 24;
-    input.inputMode = "text";
-    input.setAttribute("aria-describedby", "name-says");
+    const input = nameField(el("input"));
+    input.setAttribute("aria-describedby", "handle-says");
     field.append(el("span", "@"), input);
-    const says = el("p", "8 to 24 lowercase letters, digits or hyphens.", "says");
-    says.id = "name-says";
+    const says = el("p", RULE, "says");
+    says.id = "handle-says";
     says.setAttribute("role", "status");
     const go = el("button", "Create passkey", "button primary");
     go.type = "submit";
     go.disabled = true;
-    const note = el("p", `Your passkey is made on this device and never leaves it. This invitation can be used once, until ${day(record.expires)}.`, "note");
+    const note = el("p", `Your passkey is secured by your password manager or hardware key, so you never have to remember a password. This invitation can be used once, until ${day(record.expires)}.`, "note");
     const alert = el("p", "", "alert");
     alert.setAttribute("role", "alert");
     alert.hidden = true;
-    form.append(label, field, says, alert, go, note);
+    // WHAT IS SAID IS ABOVE THE FIELD (the rule, what is wrong, what failed): a list a browser draws under a field
+    // covers the button for a moment, never words the person has to read.
+    form.append(label, says, alert, field, go, note);
     main.append(form);
 
     if (!window.PublicKeyCredential || !navigator.credentials) {
@@ -234,7 +243,7 @@ const start = async () => {
         checked = "";
         draw();
         says.className = "says";
-        if (!name) return void (says.textContent = "8 to 24 lowercase letters, digits or hyphens.");
+        if (!name) return void (says.textContent = RULE);
         await new Promise((r) => setTimeout(r, 180));
         if (mine !== turn) return;
         try {
@@ -252,16 +261,17 @@ const start = async () => {
         draw();
     };
     input.addEventListener("input", () => {
-        // (What an account's name is written in: typing a capital gives its small letter.)
-        const lower = input.value.toLowerCase().replace(/\s/g, "");
-        if (lower !== input.value) input.value = lower;
+        // (What an account's name is written in: typing a capital gives its small letter, and what no name has is not taken.)
+        const typed = asTyped(input.value);
+        if (typed !== input.value) input.value = typed;
         alert.hidden = true;
         void check();
     });
 
-    const fail = (text: string) => {
+    const fail = (text: string, detail?: string) => {
         busy = false;
-        alert.textContent = text;
+        // (The chain's own words for a refusal that has no sentence of its own: behind "Details", as text.)
+        drawFailure<HTMLElement>(alert, text, detail, (tag) => document.createElement(tag), (into, ...parts) => into.append(...parts));
         alert.hidden = false;
         go.textContent = "Create passkey";
         input.disabled = false;
@@ -285,25 +295,14 @@ const start = async () => {
         if (!opened) return fail("Your browser did not open the window where the passkey is made. Allow pop-ups for this page and press again.");
         busy = true;
         alert.hidden = true;
+        // (The person goes on in the other window: the field is left, and a list a browser drew over it goes with the focus.)
+        leaveField();
         input.disabled = true;
         go.textContent = "Continue in the other window…";
         draw();
         void withVault(opened, name, key, fail);
     });
     input.focus();
-};
-
-/** What the chain said, as one of the codes the vault's sign-up page has words for. */
-const codeOf = (why: string): string => {
-    // (The chain twice refused the transaction's own time, not the invite: nothing was made; the person presses again.)
-    if (why === NOT_IN_TIME) return "not-confirmed";
-    if (why === OUT_OF_FUEL) return "refused";
-    if (/already exists|name.*taken|account.*exists/i.test(why)) return "name-taken";
-    if (/cannot be used to create more accounts|does not exist|credential|expired/i.test(why)) return "ticket-unknown";
-    if (why === "closed") return "closed";
-    if (why === "unreachable") return "not-confirmed";
-    if (/invalid account name|name/i.test(why)) return "name-invalid";
-    return "refused";
 };
 
 const FAILED: { [code: string]: string } = {
@@ -320,13 +319,15 @@ const FAILED: { [code: string]: string } = {
     failed: "The account was not created. Press again.",
 };
 
-const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; publicKey: Uint8Array<ArrayBuffer> }, fail: (text: string) => void) => {
+const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; publicKey: Uint8Array<ArrayBuffer> }, fail: (text: string, detail?: string) => void) => {
     const origin = hostOf("vault");
     let created = false;
     let finished = false;
     // The chain refused twice for the invitation's prepaid fuel. (The vault's window knows the codes of any
     // sign-up and tells this one back as `refused`: this page keeps what it was.)
     let fuelShort = false;
+    // The chain's words for the last creation it refused with no code (create.ts `failedReply`): shown with the sentence.
+    let detail: string | undefined;
 
     const create = async (said: { owner?: { key?: unknown; seq?: unknown }; active?: { key?: unknown; seq?: unknown } }) => {
         const part = (spec?: { key?: unknown; seq?: unknown }) => (typeof spec?.key === "string" && /^[0-9a-f]+$/i.test(spec.key) && /^\d+$/.test(String(spec.seq)) ? { key: spec.key.toLowerCase(), seq: String(spec.seq) } : undefined);
@@ -354,7 +355,9 @@ const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; pu
             return { created: true };
         }
         fuelShort = sent.why === OUT_OF_FUEL;
-        return { created: false, code: codeOf(sent.why) };
+        const reply = failedReply(sent);
+        detail = reply.detail;
+        return reply;
     };
 
     const answer = async (said: { ask?: unknown; n?: unknown; [more: string]: unknown }): Promise<object | undefined> => {
@@ -380,7 +383,7 @@ const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; pu
             case "failed":
                 finished = true;
                 if (created) return void arrived(name, false);
-                fail(fuelShort ? outOfFuel(fromHost, record.inviter) : (FAILED[String(said.code)] ?? FAILED.failed));
+                fail(fuelShort ? outOfFuel(fromHost, record.inviter) : (FAILED[String(said.code)] ?? FAILED.failed), said.code === "refused" && !fuelShort ? detail : undefined);
                 return undefined;
             case "done":
                 finished = true;
@@ -413,6 +416,7 @@ const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; pu
 
 /** The account exists. The vault's window has gone on to Home as the account (`there`), or was closed before it did. */
 const arrived = (name: string, there: boolean) => {
+    leaveField();
     main.replaceChildren(identiconElement(name, 72));
     const line = el("h1");
     line.append("Welcome, ", el("b", `@${name}`));

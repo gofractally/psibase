@@ -25,6 +25,7 @@ import {
 } from "@/lib/decimal";
 import { bridgeSendLink, elsewhere, isHere } from "@/lib/host";
 import { balancesKeptByIssuer } from "@/lib/issuer";
+import { TO_HINT, TO_WORDS, quietProps } from "@/lib/quiet";
 import { parseRequest } from "@/lib/request-link";
 import {
     ACCOUNT_PATTERN,
@@ -243,15 +244,17 @@ export const Send = () => {
                             </div>
                             <div className="space-y-1.5">
                                 <Label htmlFor="send-to">To</Label>
-                                <Input
-                                    id="send-to"
-                                    value={to}
-                                    onChange={(e) => setTo(e.target.value)}
-                                    placeholder="Account name, or name@network"
-                                    autoComplete="off"
-                                    autoCapitalize="none"
-                                    spellCheck={false}
-                                />
+                                {/* WHAT IS SAID OF "TO" IS ABOVE ITS FIELD: a list a
+                                    browser draws under the field covers none
+                                    of it. */}
+                                {!toError && !away && (
+                                    <p
+                                        id="send-to-says"
+                                        className="text-muted-foreground text-sm"
+                                    >
+                                        {TO_HINT}
+                                    </p>
+                                )}
                                 {toError && (
                                     <p className="text-destructive text-sm">
                                         {toError}
@@ -279,6 +282,16 @@ export const Send = () => {
                                         </Info>
                                     </p>
                                 )}
+                                <Input
+                                    value={to}
+                                    onChange={(e) => setTo(e.target.value)}
+                                    aria-describedby={
+                                        !toError && !away
+                                            ? "send-to-says"
+                                            : undefined
+                                    }
+                                    {...quietProps(TO_WORDS)}
+                                />
                             </div>
                             <div className="space-y-1.5">
                                 <div className="flex items-baseline justify-between">

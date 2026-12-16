@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <!-- No icon of its own: without this a browser asks for /favicon.ico, which is not there. -->
+        <link rel="icon" href="data:," />
+        <title>Name field test</title>
+        <style>
+            body { font: 15px/1.5 system-ui, sans-serif; margin: 0; padding: 20px; background: #0c1022; color: #e8ebf7; }
+            h1 { font-size: 21px; margin: 0 0 6px; }
+            p { color: #a6adc8; max-width: 760px; margin: 6px 0; }
+            code { color: #9cdcfe; }
+            section { border: 1px solid #2a3157; border-radius: 12px; padding: 14px; background: #121733; margin-top: 14px; max-width: 520px; }
+            section b { display: block; }
+            section p { font-size: 13px; margin: 2px 0 8px; }
+            label { display: block; font-size: 13px; color: #a6adc8; margin-bottom: 4px; }
+            input { display: block; width: 100%; box-sizing: border-box; padding: 11px 10px; border-radius: 8px; border: 1px solid #39407a; background: #171d3f; color: inherit; font: inherit; font-size: 16px; }
+            button { font: inherit; margin-top: 8px; padding: 9px 14px; border-radius: 9px; border: 0; background: #7fb0ff; color: #0b1020; font-weight: 600; }
+            .gap { height: 60vh; }
+            /* (Only the two boxes that say so: the rule the pages now carry.) */
+            input[data-form-type="other"]::-webkit-credentials-auto-fill-button,
+            input[data-form-type="other"]::-webkit-contacts-auto-fill-button { visibility: hidden; display: none !important; pointer-events: none; position: absolute; right: 0; }
+        </style>
+    </head>
+    <body>
+        <h1>Over which of these fields does Safari draw its list of saved accounts?</h1>
+        <p>
+            This page is only a test. None of these fields is a sign-in, and nothing typed here goes anywhere. Tap
+            into each field in turn and note the letters where the list of saved accounts (or a key or a
+            person button inside the field) appears. Each box says in one line what differs.
+        </p>
+
+        <section>
+            <b>A</b>
+            <p>The Wallet's "To" as it was: placeholder "Account name, or name@network", autocomplete off.</p>
+            <form>
+                <label for="send-to">To</label>
+                <input id="send-to" placeholder="Account name, or name@network" autocomplete="off" autocapitalize="none" spellcheck="false" />
+                <button type="button">Send</button>
+            </form>
+        </section>
+
+        <section>
+            <b>B</b>
+            <p>An example as the placeholder, a neutral id, autocomplete off. The label still says "name".</p>
+            <form>
+                <label for="pick-b">Choose your name</label>
+                <input id="pick-b" placeholder="alice123" autocomplete="off" autocapitalize="none" spellcheck="false" />
+                <button type="button">Continue</button>
+            </form>
+        </section>
+
+        <section>
+            <b>C</b>
+            <p>As B, and the label does not say "name".</p>
+            <form>
+                <label for="pick-c">Choose your handle</label>
+                <input id="pick-c" placeholder="alice123" autocomplete="off" autocapitalize="none" spellcheck="false" />
+                <button type="button">Continue</button>
+            </form>
+        </section>
+
+        <section>
+            <b>D</b>
+            <p>As B, and the field is a search field (type="search").</p>
+            <form>
+                <label for="pick-d">Choose your name</label>
+                <input id="pick-d" type="search" placeholder="alice123" autocomplete="off" autocapitalize="none" spellcheck="false" />
+                <button type="button">Continue</button>
+            </form>
+        </section>
+
+        <section>
+            <b>E</b>
+            <p>As B, with inputmode="text" and enterkeyhint="go" added, and nothing else.</p>
+            <form>
+                <label for="pick-e">Choose your name</label>
+                <input id="pick-e" placeholder="alice123" autocomplete="off" autocapitalize="none" spellcheck="false" inputmode="text" enterkeyhint="go" />
+                <button type="button">Continue</button>
+            </form>
+        </section>
+
+        <section>
+            <b>F</b>
+            <p>A search field with enterkeyhint="search": no label, no form, an example as the placeholder.</p>
+            <input id="pick-f" type="search" enterkeyhint="search" placeholder="alice123" />
+        </section>
+
+        <section>
+            <b>G</b>
+            <p>A plain text field with autocapitalize="none" and spellcheck="false", and nothing else at all.</p>
+            <input id="pick-g" type="text" autocapitalize="none" spellcheck="false" />
+        </section>
+
+        <section>
+            <b>H</b>
+            <p>Only the placeholder "account name": a neutral id, no label, no form, nothing else.</p>
+            <input id="pick-h" type="text" placeholder="account name" />
+        </section>
+
+        <section>
+            <b>I</b>
+            <p>The Wallet's "To" as it is now: an example as the placeholder, every opt-out, what is said above the field.</p>
+            <form>
+                <label for="pick-i">To</label>
+                <p>Who gets it. For someone on another network, add @ and the network.</p>
+                <input id="pick-i" type="text" placeholder="alice or alice@network" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" />
+                <button type="button">Send</button>
+            </form>
+        </section>
+
+        <section>
+            <b>J</b>
+            <p>An invitation's new name as it was: id "name", name and autocomplete "username".</p>
+            <form>
+                <label for="name">Choose your name</label>
+                <input id="name" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="18" inputmode="text" />
+                <p>8 to 10 lowercase letters, digits or hyphens.</p>
+                <button type="button">Create passkey</button>
+            </form>
+        </section>
+
+        <section>
+            <b>K</b>
+            <p>An invitation's new name as it is now: no name, an example, every opt-out, the rule above the field.</p>
+            <form>
+                <label for="handle">Choose your handle</label>
+                <p>8 or more lowercase letters, digits or hyphens, starting with a letter.</p>
+                <input id="handle" type="text" placeholder="alice123" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" maxlength="18" inputmode="text" enterkeyhint="go" />
+                <button type="button">Create passkey</button>
+            </form>
+        </section>
+
+        <div class="gap"></div>
+    </body>
+</html>

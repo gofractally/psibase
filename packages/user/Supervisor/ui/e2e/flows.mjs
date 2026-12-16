@@ -562,7 +562,7 @@ const where = async (p) => {
     if (u.host === `invite.${root}` && u.pathname.startsWith("/i/")) {
         // The invite's own page: the name is asked for; or the account is made; or the invite can not be used.
         const title = (await p.page.locator("main h1").first().innerText().catch(() => "")).replace(/\s+/g, " ").trim();
-        if (await visible(p, `${NAME_FORM} #name`)) return { ...at, kind: "invite-name", says: "the invite's page: a name is asked for", notice: (await p.page.locator(`${NAME_FORM} [role="alert"]:not([hidden])`).innerText({ timeout: 1000 }).catch(() => "")).trim() };
+        if (await visible(p, `${NAME_FORM} #handle`)) return { ...at, kind: "invite-name", says: "the invite's page: a name is asked for", notice: (await p.page.locator(`${NAME_FORM} [role="alert"]:not([hidden])`).innerText({ timeout: 1000 }).catch(() => "")).trim() };
         if (/^Welcome, @/.test(title)) return { ...at, kind: "invite-made", who: title.slice(10), says: `the invite's page: "${title}"` };
         return { ...at, kind: "invite-over", says: `the invite's page: "${title}": "${await textOf(p, 100)}"` };
     }
@@ -652,7 +652,7 @@ const signUpFrom = async (p, name, host = homeApp) => {
  * the invite's page with its name field ready, unless `to` says another. (As signin-lib.mjs `toNameScreen` from its
  * first page on, with the presses counted.)
  */
-const byProviderAs = async (p, handle, to = `${NAME_FORM} #name:not([disabled])`) => {
+const byProviderAs = async (p, handle, to = `${NAME_FORM} #handle:not([disabled])`) => {
     await p.page.waitForSelector(HOW, { timeout: T });
     await press(p, HOW);
     // (A provider with a page of its own asks who; the development one answers at once.)
@@ -663,13 +663,13 @@ const byProviderAs = async (p, handle, to = `${NAME_FORM} #name:not([disabled])`
     }
     await p.page.waitForSelector(to, { timeout: T });
 };
-/** On the invite's page: the name typed, and what the page says of it once it has asked (`#name-says`). */
+/** On the invite's page: the name typed, and what the page says of it once it has asked (`#handle-says`). */
 const typeName = async (p, name) => {
-    await p.page.fill(`${NAME_FORM} #name`, name);
-    await p.page.waitForFunction((typed) => { const says = document.getElementById("name-says"); return /\bsays (ok|bad)\b/.test(says?.className ?? "") && document.getElementById("name")?.value === typed; }, name, { timeout: T });
+    await p.page.fill(`${NAME_FORM} #handle`, name);
+    await p.page.waitForFunction((typed) => { const says = document.getElementById("handle-says"); return /\bsays (ok|bad)\b/.test(says?.className ?? "") && document.getElementById("handle")?.value === typed; }, name, { timeout: T });
     // (The answer shown is the one for what is typed now: the page asks a moment after the last key.)
     await p.page.waitForTimeout(600);
-    return (await p.page.locator("#name-says").innerText()).trim();
+    return (await p.page.locator("#handle-says").innerText()).trim();
 };
 /**
  * On the invite's page, a free name typed: "Create passkey" (a press), which opens the vault's window (signin-lib.mjs
@@ -1254,7 +1254,7 @@ const WATCH_SIGNUP = () => {
                     title,
                     saidMarkup: document.getElementById("said")?.children.length ?? -1,
                     own: own.length,
-                    keys: /never leave/.test(own[0] ?? ""),
+                    keys: /only your public keys/.test(own[0] ?? ""),
                     backup: /backup/.test(own[2] ?? ""),
                 });
                 if (now !== told.wait) console.log(`SIGNUP_WAIT ${(told.wait = now)}`);
@@ -2530,7 +2530,7 @@ await flow("a1-passkey-cancelled", async (r) => {
             await p.page.waitForSelector(`${NAME_FORM} [role="alert"]:not([hidden])`, { timeout: T });
             const at = await where(p);
             expect(r, at.kind === "invite-name" && /^The passkey was not made\. Press again/.test(at.notice ?? ""), `after the prompt was closed the tab rests on ${at.says}, which says "${at.notice}"`);
-            expect(r, (await p.page.inputValue("#name")) === p.name, `after the prompt was closed the name field holds "${await p.page.inputValue("#name")}"`);
+            expect(r, (await p.page.inputValue("#handle")) === p.name, `after the prompt was closed the name field holds "${await p.page.inputValue("#handle")}"`);
             expect(r, !(await sessionAt(p, homeApp)) && (await p.cdp.send("WebAuthn.getCredentials", { authenticatorId: p.authenticatorId })).credentials.length === 0, "after the prompt was closed somebody is signed in, or the device has a passkey");
             r.midway = `${at.says}: "${at.notice}"`;
             // And again: the same press, a new window.
@@ -3277,7 +3277,7 @@ await flow("a1-other-browser", async (r) => {
             // The browser that began it can still finish: its invite, the name, the vault's window, Home.
             await p.page.fill("#login", p.name);
             await press(p, "#approve");
-            await p.page.waitForSelector(`${NAME_FORM} #name:not([disabled])`, { timeout: T });
+            await p.page.waitForSelector(`${NAME_FORM} #handle:not([disabled])`, { timeout: T });
             await typeName(p, p.name);
             await createPasskey(p);
             await toHome(p);

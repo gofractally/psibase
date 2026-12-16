@@ -37,6 +37,98 @@ pub struct Context {
     /// is made of them: the command goes to the chain, whose refusal is
     /// the truth. (A keeper's terms carry their own: `CustodyTerms::block`.)
     pub basis: Option<u32>,
+    /// What `accept-all` would accept now ([`claimable`]); `None` for
+    /// every other form.
+    pub claimable: Option<Claimable>,
+}
+
+/// WHAT `accept-all` TAKES, of the transfers the plugin holds: `rows`
+/// (token, sender, tag, amount), in the order they are listed, at most
+/// [`api::ACCEPT_ALL_MOST`]; `eligible`: how many could be taken were
+/// there no bound; `sums`: the total of the taken rows of each token, as
+/// it is shown ("12.5000 PSI"), in the order the tokens first appear.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Claimable {
+    pub rows: Vec<(u32, String, String, String)>,
+    pub eligible: u32,
+    pub sums: Vec<String>,
+}
+
+/// A transfer that waits, as [`claimable`] reads it.
+pub struct Waits<'a> {
+    pub token: u32,
+    pub creditor: &'a str,
+    pub debitor: &'a str,
+    pub tag: &'a str,
+    pub amount: &'a str,
+    pub frozen: bool,
+}
+
+/// THE ROWS `accept-all` TAKES. Of `waiting` (in the order the wallet
+/// lists it): those sent TO `user`, not frozen, of `token` (0: any), and
+/// of a token the user has accepted (`accepted`: the token's details where
+/// the user holds its own balance row, `None` otherwise). A first payment
+/// of a token is never among them: taking it is agreeing to the issuer's
+/// terms, which is done on that token's own screen. A row whose amount
+/// cannot be read is left out too.
+pub fn claimable<'a>(
+    waiting: impl IntoIterator<Item = Waits<'a>>,
+    user: &str,
+    token: u32,
+    accepted: impl Fn(u32) -> Option<api::TokenInfo>,
+) -> Claimable {
+    let mut out = Claimable::default();
+    let mut totals: Vec<(api::TokenInfo, u64)> = Vec::new();
+    for w in waiting {
+        if w.debitor != user || w.frozen || (token != 0 && w.token != token) {
+            continue;
+        }
+        let Some(info) = accepted(w.token) else {
+            continue;
+        };
+        let Some(units) = show::to_units(w.amount, info.precision) else {
+            continue;
+        };
+        out.eligible += 1;
+        if out.rows.len() >= api::ACCEPT_ALL_MOST as usize {
+            continue;
+        }
+        out.rows.push((
+            w.token,
+            w.creditor.to_string(),
+            w.tag.to_string(),
+            w.amount.to_string(),
+        ));
+        match totals.iter_mut().find(|(t, _)| t.id == w.token) {
+            Some((_, sum)) => *sum = sum.saturating_add(units),
+            None => totals.push((info, units)),
+        }
+    }
+    out.sums = totals
+        .iter()
+        .map(|(info, units)| {
+            show::amount_text(
+                &show::from_units(*units, info.precision),
+                &show::name_of(info),
+            )
+        })
+        .collect();
+    out
+}
+
+/// "5 transfers: 12.5000 PSI, 3 FOO"; with more waiting than are taken,
+/// "the first 16 of 20 transfers: ...". What the approval, the receipt
+/// and the request all say of an `accept-all`.
+pub fn claimable_words(c: &Claimable) -> String {
+    let taken = c.rows.len();
+    let count = if c.eligible as usize > taken {
+        format!("the first {taken} of {} transfers", c.eligible)
+    } else if taken == 1 {
+        "1 transfer".to_string()
+    } else {
+        format!("{taken} transfers")
+    };
+    format!("{count}: {}", c.sums.join(", "))
 }
 
 pub const SIGN_IN: &str = "Sign in to use your wallet: this is done as your account.";
@@ -87,6 +179,13 @@ fn words(kind_: &str) -> [&'static str; 5] {
             "Accept",
             "Accepting",
             "Accepted",
+            "Could not accept",
+        ],
+        kind::ACCEPT_ALL => [
+            "Accept all",
+            "Accept all",
+            "Accepting",
+            "They are in your balance",
             "Could not accept",
         ],
         kind::DECLINE => [
@@ -274,13 +373,14 @@ pub fn issuers_address(draft: &api::Draft) -> api::Address {
 }
 
 /// The kinds a form exists for.
-pub const KINDS: [&str; 33] = [
+pub const KINDS: [&str; 34] = [
     kind::SEND,
     kind::BURN,
     kind::DEPOSIT,
     kind::DEPOSIT_FOR,
     kind::WITHDRAW,
     kind::ACCEPT,
+    kind::ACCEPT_ALL,
     kind::DECLINE,
     kind::CANCEL,
     kind::TOKEN_STATE,
@@ -971,6 +1071,28 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
                         ..Draft::of(kind::TOKEN_STATE)
                     },
                 });
+            }
+        }
+        kind::ACCEPT_ALL => {
+            // Nothing is asked: the form IS the approval, and says what
+            // goes into the balance. (`token` 0: of every token.)
+            needs_token = draft.token != 0;
+            match ctx.claimable.as_ref().filter(|c| !c.rows.is_empty()) {
+                None => {
+                    form.problem =
+                        "Nothing that waits for you can be accepted here now.".to_string();
+                }
+                Some(c) => {
+                    form.title = format!("Accept {}", claimable_words(c));
+                    form.note = "Each goes into your balance, in one transaction: all of them or none. A payment of a token you have not accepted yet is not among them: it is accepted with the token's terms, on that token's own screen.".to_string();
+                    if c.eligible as usize > c.rows.len() {
+                        form.caution = format!(
+                            "{} more stay listed: one transaction takes {} at most. Accept again for the next.",
+                            c.eligible as usize - c.rows.len(),
+                            api::ACCEPT_ALL_MOST
+                        );
+                    }
+                }
             }
         }
         kind::TOKEN_STATE => {

@@ -21,16 +21,16 @@
 //   CHROME  the browser to run (default: Chrome for Testing 1255)
 //
 // The steps:
-//   T1  a visitor who is not signed in is sent through the normal sign-in
-//       and comes back to the same address
+//   T1  a visitor who is not signed in is sent through the normal sign-in;
+//       the sign-up ends at Home, which does not open an issuer's page
+//       (not an app) and links to it for a tab of its own
 //   T2  the page shows the token's terms in words (the six rights, the
 //       supply, the issuer's own text), the same by symbol and by number
 //   T3  where the account stands: not known until the user lets the page
-//       ask the wallet; then "has NOT accepted" (a sign-up accepts nothing
-//       for the account: its own PSI is 0 and 100 waits from genesis, as
-//       the wallet shows); the user presses Accept here, the page says
-//       "has accepted", and the wallet then gives the welcome payment with
-//       a plain Accept; after that the standing is read as the page loads
+//       ask the wallet; then "has accepted" (the sign-up accepted the
+//       network's token and took the gift: 100 of its own, as the wallet
+//       shows, and nothing waits); after that the standing is read as the
+//       page loads
 //   T4  Reject (an account that has accepted): nobody can send it the
 //       token; the wallet says the same; Accept takes it again
 //   T5  a return address is shown as a link and never followed; one that
@@ -46,9 +46,10 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
+import { carryOn } from "../../../Supervisor/ui/e2e/signup-steps.mjs";
 import { findCli } from "./chain-cli.mjs";
 import { act, heldFor, rowFigureIs } from "./groups.mjs";
-import { WAITING_LINE, WELCOME, welcomeWaits } from "./welcome.mjs";
+import { WELCOME } from "./welcome.mjs";
 
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
 const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
@@ -81,21 +82,26 @@ const browser = await chromium.launch({ executablePath: exe, headless: true });
 const problems = [];
 const policy = [];
 const context = await browser.newContext({ viewport: { width: 1280, height: 1000 }, colorScheme: "dark" });
-const page = await context.newPage();
+// (The person's page and device. A sign-up ends in the vault's window, which is the person's page from then on and
+// has the device: signUpToHome sets them anew.)
+let page = await context.newPage();
 const log = [];
-page.on("console", (m) => {
-    const text = m.text();
-    log.push(`console.${m.type()} ${text.slice(0, 300)}`);
-    if (/Content Security Policy|Content-Security-Policy/i.test(text)) policy.push(text.slice(0, 300));
-    if (m.type() === "error") problems.push(`console.error ${text.slice(0, 300)}`);
-});
-page.on("pageerror", (e) => problems.push(`pageerror ${e.message.slice(0, 300)}`));
-page.on("response", (r) => {
-    if (r.status() >= 400) problems.push(`http ${r.status()} ${r.request().method()} ${r.url().slice(0, 160)}`);
-});
+const listen = (page) => {
+    page.on("console", (m) => {
+        const text = m.text();
+        log.push(`console.${m.type()} ${text.slice(0, 300)}`);
+        if (/Content Security Policy|Content-Security-Policy/i.test(text)) policy.push(text.slice(0, 300));
+        if (m.type() === "error") problems.push(`console.error ${text.slice(0, 300)}`);
+    });
+    page.on("pageerror", (e) => problems.push(`pageerror ${e.message.slice(0, 300)}`));
+    page.on("response", (r) => {
+        if (r.status() >= 400) problems.push(`http ${r.status()} ${r.request().method()} ${r.url().slice(0, 160)}`);
+    });
+};
+listen(page);
 const cdp = await context.newCDPSession(page);
 await cdp.send("WebAuthn.enable");
-await cdp.send("WebAuthn.addVirtualAuthenticator", {
+let device = { cdp, ...(await cdp.send("WebAuthn.addVirtualAuthenticator", {
     options: {
         protocol: "ctap2",
         ctap2Version: "ctap2_1",
@@ -107,7 +113,7 @@ await cdp.send("WebAuthn.addVirtualAuthenticator", {
         hasLargeBlob: true,
         automaticPresenceSimulation: true,
     },
-});
+})) };
 
 // ---------------------------------------------------------------------
 // Steps
@@ -157,44 +163,23 @@ const must = (ok, why) => {
 };
 
 /**
- * Signs up through whatever the sign-in framework shows, until the
- * browser is back at `url`. (As wallet.mjs's sign-up, for any app.)
+ * Signs up through whatever the sign-in framework shows: the sign-up service's first page, its provider, the
+ * invite's own page, where the name is chosen, the vault's window, where the passkey is made, and Home, where a
+ * sign-up lands (signup-steps.mjs; gofractally/psibase#2532). NOTHING IS DONE AFTER HOME IS REACHED: where the new
+ * person ends is the product's own doing, and the step says what it is.
  */
-const signUpBackTo = async (url, name) => {
+const signUpToHome = async (name) => {
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
     await page.waitForSelector("#start-providers button", { timeout: 60000 });
     await page.click("#start-providers button >> nth=0");
-    const visible = (sel) => page.locator(sel).isVisible().catch(() => false);
-    const end = Date.now() + 90000;
-    let approved = false;
-    let created = false;
-    let how = false;
-    let named = false;
-    let kept = false;
-    while (!at(url)) {
-        if (Date.now() > end) throw new Error("sign-up did not come back to " + url + "; at " + page.url());
-        const host = new URL(page.url()).host;
-        if (!approved && (await visible("#login"))) {
-            await page.fill("#login", name);
-            await page.click("#approve");
-            approved = true;
-        } else if (!created && (await visible("#acct-create:not([disabled])"))) {
-            await page.click("#acct-create");
-            created = true;
-        } else if (!how && host.startsWith("x-signup.") && (await visible("#providers button"))) {
-            await page.click("#providers button >> nth=0");
-            how = true;
-        } else if (!named && host.startsWith("x-signup.") && (await visible("#form:not([hidden]) #create"))) {
-            if ((await page.inputValue("#name")) !== name) await page.fill("#name", name);
-            await page.waitForSelector("#create:not([disabled])", { timeout: T });
-            await page.click("#create");
-            named = true;
-        } else if (!kept && (await visible("#fb-keep:not([hidden]) #fb-kept"))) {
-            await page.click("#fb-kept");
-            kept = true;
-        }
-        await page.waitForTimeout(250);
-    }
+    const visitor = { context, page, ...device, log: [], visited: [], hasPrf: true, handle: name };
+    await carryOn(visitor, name, { host: `home.${root}` });
+    // THE PERSON'S PAGE IS THE VAULT'S WINDOW FROM HERE, and the passkey is on that window's device.
+    page = visitor.page;
+    device = { cdp: visitor.cdp, authenticatorId: visitor.authenticatorId };
+    listen(page);
+    // (The invite's page, which says the account is made: the helper closes it only when it goes on to an app.)
+    await visitor.invitePage?.close().catch(() => {});
 };
 
 /**
@@ -295,14 +280,53 @@ const rights = async () => {
 const PSI = termsOf(GENESIS, "psi");
 let psiId = 0;
 
-await step("T1", `a visitor who is not signed in opens ${PSI}: they are sent through the normal sign-in, sign up as ${A}, and come back to the same address`, async () => {
+// A NEW PERSON ARRIVING WITH A LINK ENDS WHERE THE LINK LED (0fc035a0ef) WHERE THE LINK LED TO AN APP: Home is told
+// the place on arrival (`next=genesis/token/psi/terms`) and opens it in the dock, or over the App Store's page. AN
+// ISSUER'S TERMS PAGE IS ON THE ISSUER'S OWN HOST, AND AN ISSUER IS NOT AN APP: `genesis` is not listed by the App
+// Store, so the dock opens nothing. What the product does today, and all this step can hold it to: the tab stays at
+// Home's own page, which says "You were sent a link to genesis.<the network>." and gives ONE link, "Open it", to
+// the address the person was sent, the terms page itself, in a tab of its own (Home/ui/src/arrive.ts, `strayWords`).
+// The person presses it, and the terms open.
+// (Before the dock, the tab itself came back to the terms address after the sign-up.)
+await step("T1", `a visitor who is not signed in opens ${PSI}: they are sent through the normal sign-in and sign up as ${A}; the sign-up ends at Home, which does NOT open the terms (an issuer is not an app) and says they were sent a link to the issuer's host, with ONE link, "Open it", to that very address for a tab of its own; pressed, the terms open there`, async () => {
     await page.goto(PSI);
     // Nothing of the page is given to nobody: the node sends the visit to sign in.
     must(!at(PSI) || !(await part("title").count()), "the page was shown to a visitor who is not signed in");
-    await signUpBackTo(PSI, A);
+    await signUpToHome(A);
+    const link = page.locator("#stray-open");
+    await link.waitFor({ timeout: T });
+    must(page.url() === `${site("home")}/`, "the tab is at " + page.url());
+    const said = (await page.locator("body").innerText()).replace(/\s+/g, " ");
+    must(said.includes(`You were sent a link to ${GENESIS}.${root.split(":")[0]}.`), said.slice(0, 300));
+    must((await link.innerText()).trim() === "Open it", await link.innerText());
+    must((await link.getAttribute("href")) === PSI, "the link leads to " + (await link.getAttribute("href")));
+    must((await page.locator(`a[href^="${site(GENESIS)}"]`).count()) === 1, "more than one link to the issuer's host");
+    // No frame of the dock's page is on the issuer's host: nothing of it was loaded.
+    must(!page.frames().some((f) => new URL(f.url() || "about:blank").host === new URL(PSI).host), "a frame of Home's page is on the issuer's host");
+    const home = await snap("home-not-an-app");
+    // PRESSED: a tab of its own, which ends at the terms address, as the account (the sign-in page may ask which
+    // account the issuer's site is to see: answered).
+    const [tab] = await Promise.all([context.waitForEvent("page", { timeout: T }), link.click()]);
+    const end = Date.now() + 60000;
+    for (;;) {
+        const u = new URL(tab.url() || "about:blank");
+        if (u.host === new URL(PSI).host && u.pathname === "/token/psi/terms" && (await tab.locator('[data-testid="terms-title"]').isVisible().catch(() => false))) break;
+        must(Date.now() < end, "the tab the link opened is at " + tab.url());
+        for (const frame of tab.frames()) {
+            const button = frame.getByRole("button", { name: /^Continue as / }).first();
+            if (await button.isVisible().catch(() => false)) {
+                await button.click().catch(() => {});
+                break;
+            }
+        }
+        await tab.waitForTimeout(300);
+    }
+    await tab.close();
+    // (The walk goes on in the person's own window, which has the passkey's device: the same address, there.)
+    await page.goto(PSI);
     await part("title").waitFor({ timeout: T });
-    must(new URL(page.url()).pathname === "/token/psi/terms", "came back to " + page.url());
-    return snap("psi-terms");
+    must(new URL(page.url()).pathname === "/token/psi/terms", "at " + page.url());
+    return `${home}; ${await snap("psi-terms")}`;
 });
 
 await step("T2", "the page shows PSI's terms in words: issued by genesis, every right of the issuer given up, all of it minted, and the issuer's own text; the same page by the token's number", async () => {
@@ -330,45 +354,30 @@ await step("T2", "the page shows PSI's terms in words: issued by genesis, every 
     return `token #${psiId}; ${bySymbol.length} characters`;
 });
 
-await step("T3", `where ${A} stands is not known until ${A} lets the page ask the wallet; then the page says ${A} has NOT accepted PSI (a sign-up accepts nothing for the account) and offers both choices; the wallet shows 0.0000 of ${A}'s own and 100.0000 waiting from genesis; ${A} presses Accept on the terms page, which then says ${A} has accepted PSI; the wallet gives the welcome payment with a plain Accept: 100.0000; loaded again, the terms page says so by itself`, async () => {
+// THE SIGN-UP ACCEPTS THE NETWORK'S TOKEN AND TAKES THE GIFT (gofractally/psibase#2532): the account's first
+// transaction, signed in the vault's window. So a new account HAS accepted PSI when it first sees this page, and its
+// 100.0000 are its own. (Before, a sign-up accepted nothing, gofractally/psibase#2404, and this step walked "has NOT
+// accepted", Accept pressed here, and the welcome payment claimed in the wallet with a plain Claim: there is no
+// account in that state after a sign-up now. Accept on this page is still walked: after Reject in T4, and for a
+// token nobody accepted for the account in T7, where TestIssuers is installed.)
+await step("T3", `where ${A} stands is not known until ${A} lets the page ask the wallet; then the page says ${A} HAS accepted PSI (the sign-up accepted it) and offers Reject only; the wallet shows 100.0000 of ${A}'s own and nothing waiting; after that the standing is read as the page loads`, async () => {
     await standing("unknown");
     must((await text("standing")).includes(`Signed in as ${A}`) && (await text("standing")).includes("has not asked your wallet"), await text("standing"));
     must((await shown("accept")) && (await shown("reject")) && (await shown("check")), "Accept, Reject and Show where I stand are not all offered");
-    // NOBODY ACCEPTED PSI FOR THIS ACCOUNT (gofractally/psibase#2404).
-    let asked = await press(PSI, "check", () => standing("none", 45000));
-    must((await text("standing")) === `${A} has not accepted PSI.`, await text("standing"));
-    must((await shown("accept")) && (await shown("reject")), "an account that has not accepted is not offered both choices");
-    must(!(await part("check").isVisible()), "the page still offers to ask");
-    const before = await snap("psi-not-accepted");
-    // The wallet says the same, and where the welcome payment is: 0.0000
-    // of the account's own, 100.0000 waiting from genesis, the accept step.
-    const said = await welcomeWaits(page, { root, psi: psiId });
-    must(said === WAITING_LINE, said);
-    await snap("psi-wallet-before");
-    // ACCEPT, on the issuer's own page: the account's act.
-    await page.goto(PSI);
-    await standing("none");
-    asked = asked.concat(await press(PSI, "accept", () => standing("accepted", 45000)));
-    must((await text("note")) === "You accepted PSI.", await text("note"));
+    const asked = await press(PSI, "check", () => standing("accepted", 45000));
     must((await text("standing")) === `${A} has accepted PSI.`, await text("standing"));
     must(!(await part("accept").isVisible()), "Accept is offered to an account that has accepted");
     must(await shown("reject"), "the other choice, Reject, is not offered");
-    // Accepting moved nothing: the payment still waits, and the wallet now
-    // gives it with a plain Claim (the token is accepted; its terms were
-    // agreed to on the page above).
+    must(!(await part("check").isVisible()), "the page still offers to ask");
+    const before = await snap("psi-accepted-by-sign-up");
+    // The wallet says the same: the gift is the account's own, and nothing waits or is asked.
     await page.goto(`${site("tokens")}/token/${psiId}`);
     const main = page.locator("main");
-    await main.locator('[data-testid="token-balance"]').getByText("0.0000", { exact: true }).waitFor({ timeout: 60000 });
-    must((await page.locator(`[data-testid="accept-token"][data-token="${psiId}"]`).count()) === 0, "the wallet still asks the user to accept PSI");
-    must((await main.locator('[data-testid="waiting-to-claim"]').count()) === 0, "the wallet still says PSI's terms must be accepted to claim");
-    // (The welcome's row under HELD FOR YOU, held by genesis: groups.mjs.)
-    const waiting = heldFor(main, "genesis", { what: "waiting" });
-    await rowFigureIs(waiting, WELCOME);
-    must((await waiting.getByRole("button", { name: /terms to claim/ }).count()) === 0, "the payment's button still accepts the token's terms");
-    await act(page, waiting, "Claim", { submit: "Claim" });
     await main.locator('[data-testid="token-balance"]').getByText(WELCOME, { exact: true }).waitFor({ timeout: 60000 });
-    await waiting.waitFor({ state: "detached", timeout: T });
-    const after = await snap("psi-wallet-claimed");
+    must((await page.locator(`[data-testid="accept-token"][data-token="${psiId}"]`).count()) === 0, "the wallet asks the user to accept PSI");
+    must((await main.locator('[data-testid="waiting-to-claim"]').count()) === 0, "the wallet says PSI's terms must be accepted to claim");
+    must((await heldFor(main, "genesis", { what: "waiting" }).count()) === 0, "a payment from genesis waits");
+    const after = await snap("psi-wallet");
     await page.goto(PSI);
     await standing("accepted");
     await page.reload();

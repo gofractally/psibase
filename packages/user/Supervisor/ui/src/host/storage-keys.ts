@@ -1,8 +1,9 @@
 // Everything the host of client plugins keeps AT REST in this browser, by
 // name, and the one function that removes all of it. This file imports
-// nothing, so that the sign-in pages can call `clearHostState()` from
-// "sign out of this browser" and from a change of the network's chain id
-// without loading the host. (Logging ONE app out does not call it: see the
+// nothing, so that the sign-in pages can call `forgetHostSession()` from
+// "sign out of this browser", `eraseHostKept()` from "Erase what this
+// browser kept", and `clearHostState()` from a change of the network's
+// chain id, without loading the host. (Logging ONE app out does not call it: see the
 // condition at `clearHostState`.)
 //
 // WHAT IS KEPT (on the supervisor's origin):
@@ -147,7 +148,8 @@ const removeVouches = (idb: IDBFactory, app?: string) =>
 
 /**
  * With no argument: removes everything the host keeps for this browser
- * (sign-out of the browser; a change of the network's chain id). First the
+ * (a change of the network's chain id; signing out of the browser does NOT:
+ * `forgetHostSession`). First the
  * rows, in one transaction, so that nothing readable remains whatever else
  * happens; then the database itself. Every host closes its connection when
  * it is told of the deletion (tables.ts), so the deletion completes at
@@ -247,35 +249,33 @@ const removeOutside = (idb: IDBFactory, app?: string) =>
         }
     });
 
-export const clearHostState = async (app?: string): Promise<void> => {
+/** The localStorage item an earlier form of the host wrote. */
+const removeIdentity = () => {
     try {
         globalThis.localStorage?.removeItem(HOST_IDENTITY_KEY);
     } catch (e) {
         console.error("client host: an old record could not be removed:", e);
     }
-    // The floor records (floor-record.ts), of every user and network: they are no app's, so they
-    // go only when everything goes. (One left behind is ignored ten seconds after it was written.)
-    if (app === undefined)
-        try {
-            const storage = globalThis.localStorage;
-            const names: string[] = [];
-            for (let i = 0; storage && i < storage.length; ++i) {
-                const name = storage.key(i);
-                if (name?.startsWith(HOST_FLOOR_PREFIX)) names.push(name);
-            }
-            for (const name of names) storage.removeItem(name);
-        } catch (e) {
-            console.error("client host: the record of the last transaction's block could not be removed:", e);
+};
+
+/** The floor records (floor-record.ts), of every user and network: they are no app's. (One left behind is ignored ten seconds after it was written.) */
+const removeFloors = () => {
+    try {
+        const storage = globalThis.localStorage;
+        const names: string[] = [];
+        for (let i = 0; storage && i < storage.length; ++i) {
+            const name = storage.key(i);
+            if (name?.startsWith(HOST_FLOOR_PREFIX)) names.push(name);
         }
-    const idb = globalThis.indexedDB;
-    if (!idb) return;
-    await removeRows(idb, app);
-    // The host's record of standing permissions goes with the rows that hold their terms.
-    await removeVouches(idb, app);
-    await removeHabits(idb, app);
-    await removeOutside(idb, app);
-    if (app !== undefined) return;
-    await new Promise<void>((resolve) => {
+        for (const name of names) storage.removeItem(name);
+    } catch (e) {
+        console.error("client host: the record of the last transaction's block could not be removed:", e);
+    }
+};
+
+/** The tables' database itself, after its rows are gone: waited for, for at most two seconds. Never rejects. */
+const dropTables = (idb: IDBFactory) =>
+    new Promise<void>((resolve) => {
         const timer = setTimeout(() => {
             console.warn("client host: the plugins' tables were emptied; the database itself is still held open elsewhere");
             resolve();
@@ -298,4 +298,70 @@ export const clearHostState = async (app?: string): Promise<void> => {
             done();
         }
     });
+
+/**
+ * EACH THING THE HOST KEEPS, and how all of it is removed (for every app, user and network). Two groups:
+ *   WHAT GOES WHEN THE PERSON SIGNS OUT OF THE BROWSER (`forgetHostSession`): `identity`, `floors`, `habits`:
+ *     records of the host's own running and of who was here.
+ *   WHAT THE PERSON AND THEIR APPS SAVED ON THE DEVICE (`eraseHostKept`): `rows` (the plugins' tables), `vouches`
+ *     (the host's side of the standing permissions whose terms those rows hold), `outside` (the person's list of
+ *     outside hosts: their own setting, not a key), `tables` (the tables' database itself). SIGNING OUT
+ *     LEAVES THESE: signing out removes keys, and erasing what is kept on the device is the person's own, explicit
+ *     act (the sign-in page's "Erase what this browser kept").
+ */
+export type HostKept = {
+    identity(): void;
+    floors(): void;
+    habits(): Promise<void>;
+    outside(): Promise<void>;
+    rows(): Promise<void>;
+    vouches(): Promise<void>;
+    tables(): Promise<void>;
+};
+
+/** This browser's. Where there is no IndexedDB, those parts are nothing. */
+const browserKept = (): HostKept => {
+    const idb = globalThis.indexedDB;
+    const each = (remove: (idb: IDBFactory) => Promise<void>) => () => (idb ? remove(idb) : Promise.resolve());
+    return { identity: removeIdentity, floors: removeFloors, habits: each(removeHabits), outside: each(removeOutside), rows: each(removeRows), vouches: each(removeVouches), tables: each(dropTables) };
+};
+
+/**
+ * "SIGN OUT OF THIS BROWSER", the host's part: its records of its own running and of who was here go. WHAT THE APPS
+ * SAVED ON THE DEVICE STAYS (the plugins' tables and the host's record of standing permissions): it is filed under
+ * the account's name and is there when the account logs in again. Never rejects.
+ */
+export const forgetHostSession = async (kept: HostKept = browserKept()): Promise<void> => {
+    kept.identity();
+    kept.floors();
+    await kept.habits();
+};
+
+/**
+ * "ERASE WHAT THIS BROWSER KEPT": what the apps saved on this device, of every account. First the rows, in one
+ * transaction, so that nothing readable remains whatever else happens; the host's record of standing permissions,
+ * which goes with the rows that hold their terms; then the database itself. Never rejects.
+ */
+export const eraseHostKept = async (kept: HostKept = browserKept()): Promise<void> => {
+    await kept.rows();
+    await kept.vouches();
+    await kept.outside();
+    await kept.tables();
+};
+
+export const clearHostState = async (app?: string, kept: HostKept = browserKept()): Promise<void> => {
+    if (app === undefined) {
+        // EVERYTHING (the network at this address is another chain now): both groups.
+        await forgetHostSession(kept);
+        await eraseHostKept(kept);
+        return;
+    }
+    removeIdentity();
+    const idb = globalThis.indexedDB;
+    if (!idb) return;
+    await removeRows(idb, app);
+    // The host's record of standing permissions goes with the rows that hold their terms.
+    await removeVouches(idb, app);
+    await removeHabits(idb, app);
+    await removeOutside(idb, app);
 };

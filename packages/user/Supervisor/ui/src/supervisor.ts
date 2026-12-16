@@ -1276,7 +1276,7 @@ export class Supervisor implements AppInterface {
         const before = await read();
         const app = before?.app;
         if (!before || !app) return;
-        // (Where the sign-in pages' record is seen: only if it names an account for the app and the plugins here say nobody. signed-mark.ts `asksVault`.)
+        // (Where the sign-in pages' record is seen: only if it names an account for the app and the plugins here do not say that account. signed-mark.ts `asksVault`.)
         if (!asksVault(apart, apart ? undefined : (await import("./sign-in/device")).accountFor(app) || undefined, before.user)) return;
         const answer = await vaultRequest("host", "host", { op: "ks/held", app });
         const held = answer.ok ? (answer.value as { partition?: boolean; accounts?: unknown; at?: unknown }) : undefined;
@@ -1392,8 +1392,9 @@ export class Supervisor implements AppInterface {
     // session cookie, the record of who the app is entered as is removed).
     // The app is the calling page's own, by its origin: this takes no name.
     // It takes its turn as `hostIdentity` does.
-    hostSignOut(callerOrigin: string): Promise<void> {
-        const run = async () => {
+    /** Logs the app of `callerOrigin` out. Answers the account it was entered as, where the key store knew one. */
+    hostSignOut(callerOrigin: string): Promise<string | undefined> {
+        const run = async (): Promise<string | undefined> => {
             // (Where this frame is kept apart, what it knows of the app's sign-in is taken up first: there is
             // nothing to retire otherwise.)
             await this.seedFromVault(callerOrigin).catch(() => undefined);
@@ -1401,7 +1402,16 @@ export class Supervisor implements AppInterface {
                 await networkNamePromise;
                 this.setParentOrigination(callerOrigin);
                 await this.preload([pluginId("host", "auth"), pluginId("host", "accounts")]);
+                // (Asked before the record of it goes: who is leaving. sign-out.ts tells the vault, for the dock.)
+                let was: string | undefined;
+                try {
+                    const user = this.supervisorCall(getCallArgs("host", "accounts", "api", "get-current-user", []));
+                    was = typeof user === "string" && user ? user : undefined;
+                } catch {
+                    was = undefined;
+                }
                 this.supervisorCall(getCallArgs("host", "accounts", "active-app", "logout", []));
+                return was;
             } finally {
                 this.plugins.disposeAll();
                 this.cleanupSessionState();

@@ -7,6 +7,7 @@ import { useNavigate } from "react-router-dom";
 import { commands, give } from "@/lib/commands";
 import { zReceipt } from "@/lib/groups";
 import QueryKey from "@/lib/query-keys";
+import { FROM_WALLET } from "@/lib/request-link";
 
 import { toast } from "@shared/shadcn/ui/sonner";
 
@@ -95,7 +96,10 @@ export const useRowActions = (
             setBusy(true);
             try {
                 if (action.form && HAS_A_PAGE.has(action.draft.kind)) {
-                    navigate(await linkTo(user, action.draft));
+                    // (The wallet's own press: the page does not say a link filled it.)
+                    navigate(await linkTo(user, action.draft), {
+                        state: FROM_WALLET,
+                    });
                     setBusy(false);
                     return;
                 }

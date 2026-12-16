@@ -36,11 +36,11 @@ import { CLIENT_HOST_ANSWERS, CLIENT_HOST_PROTOCOL, CLIENT_HOST_READY, isClientP
 import { answerEntered, enteredMessage, handToVault } from "./entered-message";
 import { createClientPluginHost } from "./host/frame";
 import { isDockOutsideRequest } from "./host/outside-dock";
-import { browserDoors, endSession, signOutOf, vaultLeft } from "./host/sign-out";
-import { noteLeft } from "./left-list";
+import { browserDoors, endSession, notes, signOutOf, vaultLeft } from "./host/sign-out";
+import { noteLeft, noteSignedOut } from "./left-list";
 import { DOCK_APP, ofThisNetwork, serviceFromOrigin, underDock } from "./host/origin";
 import { browserEnv, readIdentity } from "./host/token-reader";
-import { signedButApart } from "./signed-mark";
+import { signedButApart, takesUp } from "./signed-mark";
 
 /** The network's chain id, as `/common/chainid` answers (host.html asks for it with the script). */
 const chainId: Promise<string> = fetch("/common/chainid", { credentials: "same-origin" }).then((r) => {
@@ -204,9 +204,10 @@ const host = createClientPluginHost(
         rolesAuthOf: async (origin, account) => (await legacySupervisor()).rolesAuthOf(origin, account),
         rolesLevel: async (origin, account, person, atLeast) => (await legacySupervisor()).rolesLevel(origin, account, person, atLeast),
         // Only where this frame is kept apart from the sign-in pages while the browser is signed in
-        // (signed-mark.ts): elsewhere the legacy path is not loaded for it.
-        seed: async (origin, again) => {
-            if (signedButApart()) await (await legacySupervisor()).seedFor(origin, again);
+        // (signed-mark.ts), or where the key store's record of who the app is entered as is behind the sign-in
+        // pages' (host/entered-as.ts `behind`): elsewhere the legacy path is not loaded for it.
+        seed: async (origin, again, behind) => {
+            if (takesUp(signedButApart(), behind)) await (await legacySupervisor()).seedFor(origin, again);
         },
         held,
         seal,
@@ -215,7 +216,7 @@ const host = createClientPluginHost(
         learn,
         keyRows,
         // The app's own "Log out" (host/sign-out.ts): the key store's part by the legacy path, loaded for it.
-        signOut: (origin) => signOutOf(origin, browserDoors(async (of) => endSession(of, await legacySupervisor()), (app) => vaultLeft(app, async (request) => (await import("./vault-client")).vaultRequest("host", "host", request)), noteLeft)),
+        signOut: (origin) => signOutOf(origin, browserDoors(async (of) => endSession(of, await legacySupervisor()), (app, account) => vaultLeft(app, async (request) => (await import("./vault-client")).vaultRequest("host", "host", request), account), notes(noteLeft, noteSignedOut))),
     },
     chainId,
 );

@@ -5,6 +5,7 @@
 // signs one transaction with it and wipes it (gofractally/psibase#2275,
 // sections 4 and 5).
 import { noteRelogin } from "./switch-sent";
+import { PARTNER_WORDS, quietField } from "./name-fields";
 import { enterParams } from "./enter";
 import { type KeySpec, publicKeyPem } from "./key-format";
 import { keysView } from "./keys-view";
@@ -426,11 +427,9 @@ export const runManageStep = async (ctx: PageContext) => {
                 ),
             );
             const form = el("form", { class: "si-inline" });
-            const input = el("input", { class: "si-input" });
-            input.placeholder = "new partner's account";
+            // (Somebody else's name, and nobody's sign-in: what the field says to a browser is `PARTNER_WORDS`.)
+            const input = quietField(el("input", { class: "si-input" }), PARTNER_WORDS);
             input.maxLength = 24;
-            input.autocapitalize = "none";
-            input.spellcheck = false;
             const submit = el("button", {
                 class: "si-btn si-ghost",
                 text: "Change recovery partner",

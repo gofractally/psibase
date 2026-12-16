@@ -273,6 +273,83 @@ describe("WHEN IT GOES: the dock's grant, and P with it", () => {
         await expect(answer("notes", "bob", { op: "ks/left", app: "home" } as never, { bob: 3 })).rejects.toMatchObject({ code: "invalid-input" });
         await expect(asked({ op: "ks/left", app: "Not An App" })).rejects.toMatchObject({ code: "invalid-input" });
     });
+    describe("THE PERSON SIGNED OUT OF THE DOCK as an account (`ks/left` with `account`)", () => {
+        const DIGEST = "11".repeat(32);
+        const sign = async (key: PrivateKey, epochs: Record<string, number>) => asked({ op: "ks/sign", digest: DIGEST, publicKey: hex((await import("./keystore-codec")).publicSpki(key)) }, epochs);
+        it("in the vault's own storage: that account's kept signing key goes, and signs nothing; ANOTHER ACCOUNT'S STAYS and signs", async () => {
+            browser().use();
+            await load(true);
+            const keystore = await import("./keystore");
+            const [bob, carol] = [signing(), signing()];
+            await keystore.keepAccountKey("bob", bob, 3);
+            await keystore.keepAccountKey("carol", carol, 3);
+            expect(await sign(bob, { bob: 3, carol: 3 })).toHaveProperty("signature");
+            expect(await asked({ op: "ks/left", app: "home", account: "bob" })).toEqual({ dropped: 0, forgot: "bob" });
+            expect(await keystore.keepsAccountKey("bob")).toBe(false);
+            await expect(sign(bob, { bob: 4, carol: 3 })).rejects.toMatchObject({ code: "no-key" });
+            expect(await keystore.keepsAccountKey("carol")).toBe(true);
+            expect(await sign(carol, { bob: 4, carol: 3 })).toHaveProperty("signature");
+        });
+        it("ANOTHER APP'S Log out forgets nothing, whoever it names; nor does the dock's that names nobody", async () => {
+            browser().use();
+            await load(true);
+            const keystore = await import("./keystore");
+            await keystore.keepAccountKey("bob", signing(), 3);
+            expect(await asked({ op: "ks/left", app: "notes", account: "bob" })).toEqual({ dropped: 0 });
+            expect(await asked({ op: "ks/left", app: "home" })).toEqual({ dropped: 0 });
+            expect(await keystore.keepsAccountKey("bob")).toBe(true);
+            await expect(asked({ op: "ks/left", app: "home", account: "Not A Name" })).rejects.toMatchObject({ code: "invalid-input" });
+            expect(await keystore.keepsAccountKey("bob")).toBe(true);
+        });
+        it("under the dock's pages, in storage kept apart: the account's grant goes whether or not it carries P; another account's stays", async () => {
+            const k = passkey(0x2a, "bob");
+            at(T0 + 60);
+            const plain = await placed(k, "home", false);
+            expect(await asked({ op: "ks/left", app: "home", account: "bob" })).toEqual({ dropped: 0, forgot: "bob" });
+            expect(grantRow(plain.place)).toBeUndefined();
+            const other = await placed(passkey(0x2b, "carol"), "home", true, "carol");
+            expect(await asked({ op: "ks/left", app: "home", account: "bob" }, { bob: 4, carol: 3 })).toEqual({ dropped: 1, forgot: "bob" });
+            // (The dock's Log out takes every grant with a vault secret, as before; one without it is another account's to keep.)
+            expect(grantRow(other.place, "carol")).toBeUndefined();
+            const kept = await placed(passkey(0x2b, "carol"), "home", false, "carol");
+            expect(await asked({ op: "ks/left", app: "home", account: "bob" }, { bob: 4, carol: 3 })).toEqual({ dropped: 0, forgot: "bob" });
+            expect(grantRow(kept.place, "carol")).toBeDefined();
+        });
+        it("A COPY OF THE SIGNING KEY KEPT APART (under the sign-in page, where the page that signed out could not reach) signs nothing once the account's epoch has moved, or cannot be read: it is deleted; another account's, and a key kept without an epoch, sign as before", async () => {
+            browser().use();
+            await load(false);
+            const keystore = await import("./keystore");
+            const [bob, carol, old] = [signing(), signing(), signing()];
+            await keystore.keepAccountKey("bob", bob, 3, true);
+            await keystore.keepAccountKey("carol", carol, 3, true);
+            await keystore.keepAccountKey("dave", old, undefined, true);
+            expect(await sign(bob, { bob: 3, carol: 3 })).toHaveProperty("signature");
+            await expect(sign(bob, { bob: 4, carol: 3 })).rejects.toMatchObject({ code: "no-key" });
+            expect(await keystore.keepsAccountKey("bob")).toBe(false);
+            // (Deleted, not skipped: the old number does not bring it back.)
+            await expect(sign(bob, { bob: 3, carol: 3 })).rejects.toMatchObject({ code: "no-key" });
+            expect(await sign(carol, { bob: 4, carol: 3 })).toHaveProperty("signature");
+            await expect(sign(carol, { bob: 4 })).rejects.toMatchObject({ code: "no-key" });
+            expect(await sign(old, {})).toHaveProperty("signature");
+        });
+        it("the frame's page raises that account's epoch before its worker is told, and only for the dock's Log out that names an account (frame.ts, enter/dock.ts)", async () => {
+            const { leftDockAs } = await import("./enter/dock");
+            expect(leftDockAs({ op: "ks/left", app: "home", account: "bob" })).toBe(true);
+            expect(leftDockAs({ op: "ks/left", app: "home" })).toBe(false);
+            expect(leftDockAs({ op: "ks/left", app: "notes", account: "bob" })).toBe(false);
+            expect(leftDockAs({ op: "ks/held", app: "home", account: "bob" })).toBe(false);
+            expect(leftDockAs({ op: "ks/left", app: "home", account: "Bob!" })).toBe(false);
+            expect(leftDockAs(undefined)).toBe(false);
+            const { readFileSync } = await import("node:fs");
+            const source = readFileSync(new URL("./frame.ts", import.meta.url), "utf8");
+            const gate = source.indexOf('message: "not the app this frame is under"');
+            const raise = source.indexOf("if (leftDockAs(message.request)) raiseEpoch(String(message.request.account));");
+            const told = source.indexOf("core.postMessage({\n        id: message.id");
+            expect(gate).toBeGreaterThan(0);
+            expect(raise).toBeGreaterThan(gate);
+            expect(told).toBeGreaterThan(raise);
+        });
+    });
     it("the vault's frame takes `ks/left` only for the app whose page is at the top, as it takes who the app is entered as (frame.ts)", async () => {
         const { readFileSync } = await import("node:fs");
         expect(readFileSync(new URL("./frame.ts", import.meta.url), "utf8")).toMatch(/op === "ks\/entered" \|\| message\.request\?\.op === "ks\/arrived" \|\| message\.request\?\.op === "ks\/left"\) \{\s+const above = location\.ancestorOrigins;/);

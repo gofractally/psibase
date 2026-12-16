@@ -125,6 +125,12 @@ const zPendingTransfer = z.object({
     tag: z.string(),
     /** The token's issuer has frozen it: nobody moves it until unfrozen. */
     frozen: z.boolean(),
+    /**
+     * THE PLUGIN'S PENDING STATE: it is in a transaction the wallet sent
+     * ("Accept all") and has not left the plugin's picture yet. Nothing
+     * is offered on it meanwhile. (Not said: no.)
+     */
+    settling: z.boolean().default(false),
 });
 
 /** Tokens `custodian` holds for `account`. */

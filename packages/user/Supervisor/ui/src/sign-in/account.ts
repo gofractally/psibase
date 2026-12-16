@@ -13,13 +13,15 @@
 //
 // A new account's active key then goes into the supervisor's key store.
 import { noteRelogin, noteTakeover } from "./switch-sent";
+import { chooserRow } from "./chooser-row";
 import { enterParams } from "./enter";
+import { IMPORT_WORDS, quietField } from "./name-fields";
 import { takeSent } from "./switch-sent";
 import { handoverKeys, lastHandle, tellVaultChosen, unlockedByHandle } from "./passkey";
 import { clearGuestSession, rootHost } from "../guest-session";
 import { signupFailed } from "./failed";
 import { RECOVER, SHOW_KEYS, carriedPress, carryOf, handedWords, idLine, keysBlock, provenBlock, standingOf } from "./handed-keys";
-import { type HandoverRequest, RETURNS_AFTER_MS, askedNow, forgetRequest, handoverWords, heldForKeys, keptRequest, returnNow, takeChosen } from "./handover-request";
+import { type HandoverRequest, askedNow, forgetRequest, handoverWords, heldForKeys, keptRequest, returnNow, takeChosen } from "./handover-request";
 import { publicKeyPem, sha256Hex } from "./key-format";
 import {
     ANY_NAME_RULE,
@@ -179,8 +181,11 @@ export const runAccountStep = async (ctx: PageContext) => {
             const button = document.createElement("button");
             button.type = "button";
             button.className = i === 0 ? "si-btn si-primary" : "si-btn si-provider";
-            button.textContent = `Continue as ${account.name}`;
-            button.addEventListener("click", () => void enter(account.name, true));
+            // (An account the person signed out of the dock as: "Log in as <name>", and the press is its passkey.)
+            const row = chooserRow(account);
+            button.textContent = row.label;
+            button.dataset.how = row.how;
+            button.addEventListener("click", () => void (row.how === "log-in" ? ctx.logIn(account.name) : enter(account.name, true)));
             list.append(button);
         });
         // An account that exists and is not listed here (it was made on
@@ -643,11 +648,12 @@ export const runAccountStep = async (ctx: PageContext) => {
             const keys = proven ?? (await accountKeys(unlocked, name, 0n, 0n));
             const block = proven ? provenBlock(name, proven.owner, proven.active, proven.proof) : keysBlock(name, keys.owner, keys.active);
             if (asked) {
-                // BACK TO THE ADMIN PAGE THAT ASKED, BY ITSELF, after the two short ids were shown long enough to
-                // read. Only here: `asked` is a pair the node confirmed, on this load, that its admin page has out
-                // for this exact account and value (`askedFor`), and the address is the one fixed address of that
-                // admin page, with the keys' block and the admin page's own value in its fragment. The keys are
-                // public keys; nothing changes on the chain until the admin presses Hand over there.
+                // BACK TO THE ADMIN PAGE THAT ASKED, BY ITSELF AND AT ONCE: the admin page shows the two short ids
+                // (it is where the person reads them and where the hand-over is finished), so nothing is held up
+                // here to show them first. Only here: `asked` is a pair the node confirmed, on this load, that its
+                // admin page has out for this exact account and value (`askedFor`), and the address is the one fixed
+                // address of that admin page, with the keys' block and the admin page's own value in its fragment.
+                // The keys are public keys; nothing changes on the chain until the admin page finishes there.
                 const told = handoverWords(name, rootHost());
                 frame(told.returning, told.ready);
                 // (Nothing else is offered on the way back: not who is signed in here, nor signing out.)
@@ -655,20 +661,9 @@ export const runAccountStep = async (ctx: PageContext) => {
                 $("btn-forget").hidden = true;
                 const list = $("acct-list");
                 list.textContent = "";
-                const ids = document.createElement("ul");
-                ids.className = "si-keys";
-                ids.dataset.handed = "returning";
-                for (const which of ["owner", "active"] as const) {
-                    const line = document.createElement("li");
-                    line.dataset.handed = which;
-                    line.textContent = idLine(which, keys[which]);
-                    ids.append(line);
-                }
-                list.append(ids);
-                list.hidden = false;
+                list.hidden = true;
                 links();
-                const to = returnNow(window.sessionStorage, asked, block);
-                window.setTimeout(() => window.location.assign(to), RETURNS_AFTER_MS);
+                window.location.assign(returnNow(window.sessionStorage, asked, block));
                 return;
             }
             const words = handedWords(name);
@@ -750,13 +745,10 @@ export const runAccountStep = async (ctx: PageContext) => {
         );
         const list = $("acct-list");
         list.textContent = "";
-        const name = document.createElement("input");
+        // (Whose key it is: a name, and no sign-in of a password manager's. What the field says to a browser is `IMPORT_WORDS`.)
+        const name = quietField(document.createElement("input"), IMPORT_WORDS);
         name.className = "si-input";
-        name.id = "import-name";
-        name.placeholder = "account name";
         name.maxLength = 24;
-        name.autocapitalize = "none";
-        name.spellcheck = false;
         name.value = subject;
         const key = document.createElement("textarea");
         key.className = "si-input si-textarea";
@@ -778,7 +770,8 @@ export const runAccountStep = async (ctx: PageContext) => {
         hint.className = "si-hint";
         hint.textContent =
             "Owner or signing key, secp256k1 or P-256. Only paste a key on a device you trust: this page can read it.";
-        list.append(name, key, go, hint);
+        // (What is said is above the fields: a list a browser draws under one covers none of it.)
+        list.append(hint, name, key, go);
         list.hidden = false;
         links(loadDevice().accounts.length ? backLink : guestLink);
     };

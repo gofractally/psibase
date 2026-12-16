@@ -66,6 +66,17 @@ export interface ReturnedBlock extends HandoverBlock {
 const PROOF = /^[0-9a-f]{128}$/;
 
 /**
+ * The block is whole, and its owner key and its active key are ONE key: an account needs two (the node refuses the
+ * same, x-admin: "The owner key and the active key are one key: an account needs two."). Told apart from a block
+ * that is not one, because what the person is then told is another thing (lib/handover-return.ts, `SAME_KEY_TWICE`).
+ */
+export class OneKeyTwice extends Error {
+    constructor() {
+        super("one key twice");
+    }
+}
+
+/**
  * THE BLOCK AS A RETURN FROM THE SIGN-IN PAGE CARRIES IT (lib/handover-return.ts), read STRICTLY: nobody compares
  * short ids before these keys are set, so nothing but the one shape is taken. Exactly
  * `{account, owner, active, proof}`, each key exactly `{key, seq}` with `seq` "0", the proof exactly
@@ -90,7 +101,7 @@ export const parseReturnedBlock = (text: string, account: string): ReturnedBlock
         throw new Error("not a proof");
     if ((said as { account: unknown }).account !== account) throw new Error("keys for another account");
     const block: HandoverBlock = { account, owner: keyOf("owner", owner), active: keyOf("active", active) };
-    if (block.owner.key.every((b, i) => b === block.active.key[i])) throw new Error("one key twice");
+    if (block.owner.key.every((b, i) => b === block.active.key[i])) throw new OneKeyTwice();
     return { ...block, proof: { owner: signed.owner, active: signed.active } };
 };
 

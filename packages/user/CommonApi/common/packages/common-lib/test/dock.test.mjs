@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-const { DOCK_APP, DOCK_RETURN, HELD_TURNS, dock, dockOrigin, everyWhileVisible, framedByDock, makeVisibility, networkHost, ownsTab, returnToDock, withDockReturn } = await import("../src/dock.ts");
+const { DOCK_APP, DOCK_RETURN, appAddressInDock, HELD_TURNS, dock, dockOrigin, everyWhileVisible, framedByDock, makeVisibility, networkHost, ownsTab, returnToDock, withDockReturn } = await import("../src/dock.ts");
 
 const DOCK = `https://${DOCK_APP}.net.example:8443`;
 const page = (ancestors, framed = true) => {
@@ -56,6 +56,15 @@ test("a top-level page with the mark goes to the dock, at this app and path less
     const { w, went } = at(`?to=bob&${DOCK_RETURN}=1`, true, "/send", "#memo");
     assert.equal(returnToDock(w), true);
     assert.deepEqual(went, [`${DOCK}/@tokens/send?to=bob#memo`]);
+});
+
+test("what a person is handed is the app's address in the dock, with what follows # kept; never the app's own origin", () => {
+    const forum = { protocol: "https:", host: "forum.net.example:8443" };
+    assert.equal(appAddressInDock("/c/cats/join", "s3cret", forum), `${DOCK}/@forum/c/cats/join#s3cret`);
+    assert.equal(appAddressInDock("/c/cats/join", "#s3cret", forum), `${DOCK}/@forum/c/cats/join#s3cret`);
+    assert.equal(appAddressInDock("/c/cats/t/4/2", "", forum), `${DOCK}/@forum/c/cats/t/4/2`);
+    assert.equal(appAddressInDock("c/cats?x=1", "", forum), `${DOCK}/@forum/c/cats?x=1`);
+    assert.ok(!appAddressInDock("/c/cats/join", "s3cret", forum).startsWith("https://forum."));
 });
 
 test("without the mark nothing happens, and nothing in a frame", () => {

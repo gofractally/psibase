@@ -159,7 +159,7 @@ const signIn = async (app) => {
     await page.waitForSelector('#below button:has-text("Sign in with a key file")', { timeout: T });
     await page.click('#below button:has-text("Sign in with a key file")');
     await page.waitForSelector("#import-key", { timeout: 90000 });
-    if (!(await page.inputValue("#import-name"))) await page.fill("#import-name", USER);
+    if (!(await page.inputValue("#import-for"))) await page.fill("#import-for", USER);
     await page.fill("#import-key", fs.readFileSync(SEED.keyFile, "utf8"));
     await page.click("#import-go");
     await page.waitForURL((u) => u.host === host(app), { timeout: 120000 });

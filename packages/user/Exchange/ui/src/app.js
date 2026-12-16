@@ -20,7 +20,7 @@
 import * as lib from '/common/common-lib.js';
 import { accessHtml, issuersHtml, empty, estimateParts, fieldValues, formDraft, formHtml, historyHtml, livenessLine, loansHtml, marketRowHtml, ordersHtml, positionHtml, sentHtml, shareHtml, typed, typedValues, u64, safeText as esc } from './draw.js';
 import { bars, chartWindow, depthBounds, CANDLE_INTERVALS, CANDLE_ZOOMS } from './charts.js';
-import { account, accountRoute, accountText, cameBackFromWallet, failureText, initialMarket, marketUrl, thisApp, viewUrl, walletAccount, walletPage } from './links.js';
+import { account, accountRoute, accountText, cameBackFromWallet, resumeAfterWallet, failureText, initialMarket, marketUrl, thisApp, viewUrl, walletAccount, walletPage } from './links.js';
 
 // ---- THE HOST: the one place this page touches common-lib
 // (packages/user/Supervisor/DOCK-APPS.md). The same page runs in a frame of
@@ -846,7 +846,7 @@ function viewDraft() {
   return { account: state.user, market: key(state.market || ''), ticket: state.ticket, type: state.type, side: state.side, fundsToken: state.fundsToken, fields, accountTab: state.accountTab, positionKind: $('#position-kind').value, positionMarket: $('#position-market').value, accountOpen: $('#account-dialog').open, chart: state.chart, interval: state.interval };
 }
 // `resume`: what the page asks again by itself when the person is back from another app's page.
-function rememberDraft(resume = null) { try { sessionStorage.setItem('relay-draft', JSON.stringify({ ...viewDraft(), resume })); } catch {} }
+function rememberDraft(resume = null) { try { sessionStorage.setItem('relay-draft', JSON.stringify({ ...viewDraft(), resume, at: Date.now() })); } catch {} }
 function storedDraft() { try { return JSON.parse(sessionStorage.getItem('relay-draft') || 'null'); } catch { return null; } }
 async function restoreDraft() {
   const kept = storedDraft(); sessionStorage.removeItem('relay-draft');
@@ -901,10 +901,13 @@ async function readEverything() {
   const kept = await restoreDraft();
   // Back from the wallet's page: what was asked is asked again, once, the
   // same. The outcome is the plugin's answer now; the address proves nothing.
-  if (backFromWallet && kept?.resume && kept.account === state.user) {
-    backFromWallet = false;
-    if (kept.resume.funds) moveFundsNow(kept.resume.funds); else if (kept.resume.grant) grantAccess();
-  }
+  // (Only what was kept within ten minutes, for this account: links.js. Kept longer ago, the form is as it was left
+  // and the person presses again.)
+  const after = resumeAfterWallet({ back: backFromWallet, kept, user: state.user, now: Date.now() });
+  if (after) backFromWallet = false;
+  if (after?.resume?.funds) moveFundsNow(after.resume.funds);
+  else if (after?.resume?.grant) grantAccess();
+  else if (after?.stale) toast('That was more than ten minutes ago. Check the form and press again.');
   Object.assign(state.history, { rows: [], more: null, read: false, scope: null });
   if (accountRoute(location.pathname, location.search)) setView('account', { address: false });
   readLiveness();
