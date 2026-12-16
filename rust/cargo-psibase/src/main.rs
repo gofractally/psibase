@@ -10,7 +10,7 @@ use futures::{
     stream::FuturesUnordered,
     Future, StreamExt,
 };
-use psibase::{AccountNumber, PackageInfo};
+use psibase::{AccountNumber, PackageIndexEntry};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{read, write, File};
@@ -1605,7 +1605,11 @@ impl<'a> PackageSet<'a> {
         }
         Ok(())
     }
-    async fn build(&self, jobs: &AsyncJobServer, args: &Args) -> Result<Vec<PackageInfo>, Error> {
+    async fn build(
+        &self,
+        jobs: &AsyncJobServer,
+        args: &Args,
+    ) -> Result<Vec<PackageIndexEntry>, Error> {
         pretty(
             "Packages",
             &self

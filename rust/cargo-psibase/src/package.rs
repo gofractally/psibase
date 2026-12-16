@@ -2,8 +2,8 @@ use crate::{build, build_plugins, Args, AsyncJobServer, PackageArtifact};
 use anyhow::anyhow;
 use cargo_metadata::{Metadata, Node, Package, PackageId};
 use psibase::{
-    AccountNumber, Meta, PackageExport, PackageInfo, PackageRef, PackagedService, PrettyAction,
-    ServiceInfo, ServiceSchema,
+    AccountNumber, Meta, PackageExport, PackageIndexEntry, PackageRef, PackagedService,
+    PrettyAction, ServiceInfo, ServiceSchema,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -520,7 +520,7 @@ impl<'a> PackageBuilder<'a> {
         args: &Args,
         metadata: &MetadataIndex<'_>,
         root: &PackageId,
-    ) -> Result<PackageInfo, anyhow::Error> {
+    ) -> Result<PackageIndexEntry, anyhow::Error> {
         let PackageBuilder {
             service_crates,
             plugin_crates: _,
@@ -720,9 +720,13 @@ impl<'a> PackageBuilder<'a> {
         } else {
             File::open(out_path)?
         };
-        // The handle of the package file: what names it
-        let handle = psibase::package_handle_of(&mut file)?.to_bytes();
-        Ok(meta.info(handle, package_name.clone() + ".psi"))
+        // The entry of a package index for the file: its IPFS handle (what
+        // names it) and its SHA-256 (the check of a download).
+        Ok(PackageIndexEntry::of_file(
+            &meta,
+            package_name.clone() + ".psi",
+            &mut file,
+        )?)
     }
 }
 
@@ -819,7 +823,7 @@ pub async fn build_packages(
     args: &Args,
     metadata: &MetadataIndex<'_>,
     roots: &[&PackageId],
-) -> Result<Vec<PackageInfo>, anyhow::Error> {
+) -> Result<Vec<PackageIndexEntry>, anyhow::Error> {
     let mut result = Vec::new();
     for root in roots {
         result.extend(
@@ -836,7 +840,7 @@ async fn build_packages_together(
     args: &Args,
     metadata: &MetadataIndex<'_>,
     roots: &[&PackageId],
-) -> Result<Vec<PackageInfo>, anyhow::Error> {
+) -> Result<Vec<PackageIndexEntry>, anyhow::Error> {
     let mut builders = Vec::new();
     let mut all_crates = HashSet::new();
 

@@ -214,6 +214,30 @@ pub struct PackageIndexEntry {
 }
 
 impl PackageIndexEntry {
+    /// The entry of a package file: `meta` is its meta.json, `file` the
+    /// name the index gives it, and `reader` its bytes, read to their end.
+    pub fn of_file(
+        meta: &Meta,
+        file: String,
+        reader: &mut impl Read,
+    ) -> Result<Self, std::io::Error> {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes)?;
+        Ok(PackageIndexEntry {
+            name: meta.name.clone(),
+            version: meta.version.clone(),
+            scope: meta.scope.clone(),
+            description: meta.description.clone(),
+            depends: meta.depends.clone(),
+            accounts: meta.accounts.clone(),
+            services: meta.services.clone(),
+            exports: meta.exports.clone(),
+            file,
+            sha256: crate::sha256(&bytes),
+            ipfs: crate::package_handle(&bytes).to_string(),
+        })
+    }
+
     /// The package as a source offers it. The index is refused when what
     /// it states as a handle is not one.
     pub fn info(self) -> Result<PackageInfo, anyhow::Error> {
