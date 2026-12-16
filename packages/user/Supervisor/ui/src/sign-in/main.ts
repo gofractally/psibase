@@ -58,7 +58,6 @@ import { nobodyInFront } from "./front";
 import { DOCK_ORIGIN, fromDock, inDock, keysOpened, leave } from "./in-dock";
 import { takeKeyMissing, takeVaultLocked } from "../vault-locked";
 import { QUIET_KEY, isQuietRound } from "./quiet";
-import { signsInHere } from "./signs-here";
 import type { GuestSigner } from "./signup";
 import {
     NETWORK_KEY,
@@ -918,13 +917,6 @@ const showRefused = (account: string) => {
     show("refused");
 };
 
-/** Whether this page's own frame of the vault is asked to sign `account` in (signs-here.ts). */
-const signsHere = async (account: string): Promise<boolean> => {
-    const top = window.top === window;
-    const shared = !top || (await vaultSharesStorage());
-    return signsInHere({ top, shared, kept: shared ? true : await vaultKeepsKey(account) });
-};
-
 /**
  * Leaves for the destination as `account`. Nobody enters an app without an
  * account: a visitor who has only a passkey stays on this page until they
@@ -942,9 +934,7 @@ const enterApp = async (
         return;
     }
     window.sessionStorage.setItem(BOUNCE_KEY, String(Date.now()));
-    // (Not where this page's frame of the vault is kept apart and holds no key of the account: the vault's own
-    // page, which the last step goes by there, has it. signs-here.ts.)
-    if (!signedIn && (await signsHere(account))) await loginFor(destination.app, account);
+    if (!signedIn) await loginFor(destination.app, account);
     // This app, and no other: different apps may be different accounts,
     // and each keeps its own until it is switched there
     // (gofractally/psibase#2328).
