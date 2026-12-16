@@ -1388,7 +1388,7 @@ namespace psibase::http
          {
             if (req.method() != bhttp::verb::get)
             {
-               send(builder.methodNotAllowed(req.target(), req.method_string(), "GET"));
+               return send(builder.methodNotAllowed(req.target(), req.method_string(), "GET"));
             }
             runNativeHandlerGeneric(server.http_config->get_pkcs11_tokens, "application/json");
          }
@@ -1396,7 +1396,7 @@ namespace psibase::http
          {
             if (req.method() != bhttp::verb::post)
             {
-               send(builder.methodNotAllowed(req.target(), req.method_string(), "POST"));
+               return send(builder.methodNotAllowed(req.target(), req.method_string(), "POST"));
             }
             if (req[bhttp::field::content_type] != "application/json")
             {
@@ -1409,7 +1409,7 @@ namespace psibase::http
          {
             if (req.method() != bhttp::verb::post)
             {
-               send(builder.methodNotAllowed(req.target(), req.method_string(), "POST"));
+               return send(builder.methodNotAllowed(req.target(), req.method_string(), "POST"));
             }
             if (req[bhttp::field::content_type] != "application/json")
             {
