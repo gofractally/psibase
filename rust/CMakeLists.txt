@@ -795,6 +795,21 @@ set_tests_properties(rust-node-sign-p384 PROPERTIES
     TIMEOUT 400
 )
 
+# The command line against the node: a package whose file changed at the
+# version installed is listed as changed, replaced once by `psibase upgrade`,
+# and recorded with the new file's hash (gofractally/psibase#2556;
+# programs/psinode/tests/test_psibase.py).
+add_test(
+    NAME rust-node-psibase-upgrade
+    COMMAND ${rust_node_python_test} --test test_psibase --time-limit 300 TestPsibase.test_upgrade_changed_file
+)
+set_tests_properties(rust-node-psibase-upgrade PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 400
+)
+
 # psinode-rs with file loggers: made to log, its files rotated by size, by
 # time and at its end (psinode/live/logging_live.py; psinode/LOGGING.md).
 # The node's files are kept in ${CMAKE_BINARY_DIR}/rust-node-live/logging
