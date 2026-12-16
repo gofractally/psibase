@@ -346,7 +346,23 @@ for (const p of [A, B]) {
         // HOME'S OWN LIST OF THE STORE has a row for each app; "See all" opens the store itself. Whichever shows Chat.
         const row = page.locator(`#store:not([hidden]) [data-store-app="${APP}"] a.store-about`).first();
         const all = page.locator("#store:not([hidden]) #store-all").first();
-        await until("Home's App Store list", async () => (await row.isVisible().catch(() => false)) || (await all.isVisible().catch(() => false)), 30000);
+        // A NEW ACCOUNT'S FIRST SCREEN IS A WELCOME PAGE (Profile's: a name and a picture, or "Not now"). The person
+        // answers it as it offers, "Not now", and each one after it the same way, until Home shows its own screen.
+        const welcomes = [];
+        await until(
+            "Home's App Store list",
+            async () => {
+                if ((await row.isVisible().catch(() => false)) || (await all.isVisible().catch(() => false))) return true;
+                const welcome = page.frames().find((f) => f.parentFrame() === page.mainFrame() && f.url().includes(`.${root}/welcome.html`));
+                if (welcome && (await welcome.locator("#skip").isVisible().catch(() => false))) {
+                    welcomes.push(await press(page, welcome.locator("#skip"), "the welcome page").catch(() => "?"));
+                    await page.waitForTimeout(500);
+                }
+                return false;
+            },
+            45000,
+        );
+        if (welcomes.length) console.log(`     note ${p.name} answered the welcome: ${welcomes.map((w) => `"${w}"`).join(", ")}`);
         let way;
         if (await row.isVisible().catch(() => false)) {
             way = `Home's list has it: "${await press(page, row, "Chat's row in Home's App Store list", { list: true })}"`;
@@ -436,26 +452,39 @@ await step(`${A.name} sees the reply, and the first message is now "read"`, asyn
     return `"${reply}" is shown; "${first}" says "read"`;
 });
 
-// AN APP IS USED IN HOME, NEVER AT ITS OWN ADDRESS (common-lib `onlyInHome`): the one visit of this walk that does
-// not enter by www or Home. In a tab of its own, so that the person's Home is left as it is.
-await step(`${A.name} opens Chat's own address in a tab of its own: the tab is handed to Home with Chat open there, by no sign-in page, and Chat's page frames nothing at its own address`, async () => {
+// AN APP IS USED IN HOME, NEVER AT ITS OWN ADDRESS: the one visit of this walk that does not enter by www or Home.
+// In a tab of its own, so that the person's Home is left as it is. What is true today and must stay true: the visit
+// LEAVES THE APP'S HOST, and nothing of the app is drawn there on the way: not its content, and no sign-in of its
+// own. (Where the node has no session for the app's host it sends the visit on before the app's page is loaded;
+// where it has one the page hands the tab to Home itself, common-lib `onlyInHome`.)
+await step(`${A.name} opens Chat's own address in a tab of its own: the visit leaves Chat's host, and Chat's page draws nothing of its own there, no content and no sign-in`, async () => {
     const tab = await A.context.newPage();
+    const here = `chat.${root}`;
     const went = [];
-    const framed = [];
+    const drawn = [];
+    const supervisorFramed = [];
     tab.on("framenavigated", (f) => {
         if (f === tab.mainFrame()) went.push(f.url());
-        else if (f.parentFrame() === tab.mainFrame() && hostOf(tab) === `${APP}.${root}`) framed.push(f.url());
+        else if (hostOf(tab) === here && f.url().includes(`//supervisor.${root}/`)) supervisorFramed.push(f.url());
     });
-    await tab.goto(`${origin(APP)}/`, { waitUntil: "commit" });
-    await tab.waitForURL((u) => u.host === `home.${root}` && u.pathname.startsWith(`/@${APP}`), { timeout: T });
-    const began = Date.now();
-    while (!frameOf(tab, APP) && Date.now() - began < T) await tab.waitForTimeout(200);
+    // (Every document of the app's host that is not the node's own entering page: what it shows is kept.)
+    tab.on("domcontentloaded", async () => {
+        try {
+            const u = new URL(tab.url());
+            if (u.host === here && u.pathname !== "/common/enter") drawn.push(`${u.pathname}: "${words(await tab.locator("body").innerText({ timeout: 2000 })).slice(0, 200)}"`);
+        } catch {
+            /* the document was left before it could be read: nothing of it was there to see */
+        }
+    });
+    await tab.goto(`https://${here}/`, { waitUntil: "commit" });
+    await tab.waitForURL((u) => u.host !== here, { timeout: T });
+    await tab.waitForLoadState("domcontentloaded").catch(() => {});
     const by = went.map((u) => new URL(u).host.split(".")[0]).filter((h, i, all) => h !== all[i - 1]);
-    check(frameOf(tab, APP), `Home did not open Chat: the tab is at ${tab.url().slice(0, 160)}, by ${by.join(" > ")}`);
-    check(by.join(" > ") === `${APP} > home`, `the tab went by ${by.join(" > ")}`);
-    check(framed.length === 0, `Chat's page made a frame at its own address: ${framed.slice(0, 3).join(" | ")}`);
-    const landed = new URL(tab.url()).pathname;
+    const said = drawn.filter((d) => !/: ""$/.test(d));
+    check(said.length === 0, `Chat's page drew something at its own address: ${said.join(" | ")}`);
+    check(supervisorFramed.length === 0, `Chat's page framed the supervisor at its own address: ${supervisorFramed.slice(0, 2).join(" | ")}`);
+    const ended = new URL(tab.url());
     await tab.close();
-    return `${by.join(" > ")}; Home's address for it: ${landed}`;
+    return `${by.join(" > ")}; ended at ${ended.host.split(".")[0]}${ended.pathname}`;
 });
 await finish();

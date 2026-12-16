@@ -160,7 +160,8 @@ await context.addInitScript(() => {
         if (last && last.key === key) return void (last.looks += 1);
         seen.push({ at: Math.round(performance.now() - started), looks: 1, key, ...now });
     };
-    new MutationObserver(look).observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+    // (The document itself: at this script's first line it has no root element yet, and observing nothing throws.)
+    new MutationObserver(look).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
     const frame = () => {
         look();
         requestAnimationFrame(frame);

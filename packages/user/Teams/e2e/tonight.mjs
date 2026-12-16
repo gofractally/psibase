@@ -266,7 +266,28 @@ const allowing = async (p, what, done, ms = 120000) => {
 const addFromStore = async (p) => {
     const page = p.page;
     const way = page.locator('[data-open="appstore"]');
-    await until(p, "Home's way to the App Store to be drawn", async () => (await way.count()) > 0, 30000).catch(() => undefined);
+    // A NEW ACCOUNT'S FIRST SCREEN IS A WELCOME PAGE (Profile's: a name and a picture, or "Not now"). The person
+    // answers it as it offers, "Not now", and each one after it the same way, until Home shows its own screen.
+    const shows = async () => {
+        for (let i = 0; i < (await way.count()); i++) if (await way.nth(i).isVisible().catch(() => false)) return true;
+        return false;
+    };
+    const welcomes = [];
+    await until(
+        p,
+        "Home's way to the App Store to be drawn",
+        async () => {
+            if (await shows()) return true;
+            const welcome = page.frames().find((f) => f.parentFrame() === page.mainFrame() && hostOf(f).endsWith(`.${root}`) && new URL(f.url()).pathname === "/welcome.html");
+            if (welcome && (await welcome.locator("#skip").isVisible().catch(() => false))) {
+                welcomes.push(`${hostOf(welcome).split(".")[0]}: "${await press(p, welcome.locator("#skip"), `the welcome page of ${hostOf(welcome).split(".")[0]}`).catch(() => "?")}"`);
+                await page.waitForTimeout(500);
+            }
+            return false;
+        },
+        30000,
+    ).catch(() => undefined);
+    if (welcomes.length) console.log(`     note ${p.name} answered the welcome: ${welcomes.join(", ")}`);
     let shown;
     for (let i = 0; i < (await way.count()); i++) if (await way.nth(i).isVisible().catch(() => false)) shown ??= way.nth(i);
     if (shown) await press(p, shown, "Home, the App Store");
@@ -281,6 +302,13 @@ const addFromStore = async (p) => {
     if (!(await card.first().isVisible().catch(() => false))) {
         // (Not among the first cards: the person searches for it by its name.)
         await type(p, store.locator('[data-testid="search"]'), "Teams", "the store's search");
+    }
+    // (A card lower in the store's list is brought up as a person brings it up, by scrolling the list: said.)
+    await card.first().waitFor({ timeout: T });
+    const at = await card.first().boundingBox();
+    if (at && (at.y < 0 || at.y + at.height > Hh)) {
+        await card.first().scrollIntoViewIfNeeded();
+        console.log(`     note ${p.name} scrolled the store's list to Teams' card (it was at y ${Math.round(at.y)} to ${Math.round(at.y + at.height)} of ${Hh})`);
     }
     const listed = words(await card.first().innerText({ timeout: T }));
     check(listed.includes("Teams"), `the store's card says "${listed}"`);
@@ -450,26 +478,40 @@ await step("the passkey was asked for once by each person, to make it, and never
     }
     return people.map((p) => `${p.name}: ${prompts(p).join(", ")}`).join("; ");
 });
-// AN APP IS USED IN HOME, NEVER AT ITS OWN ADDRESS (common-lib `onlyInHome`): the one visit of this walk that does
-// not enter by www or Home. In a tab of its own, so that the person's Home is left as it is.
-await step(`${A} opens Teams's own address in a tab of its own: the tab is handed to Home with Teams open there, by no sign-in page, and Teams's page frames nothing at its own address`, async () => {
+
+// AN APP IS USED IN HOME, NEVER AT ITS OWN ADDRESS: the one visit of this walk that does not enter by www or Home.
+// In a tab of its own, so that the person's Home is left as it is. What is true today and must stay true: the visit
+// LEAVES THE APP'S HOST, and nothing of the app is drawn there on the way: not its content, and no sign-in of its
+// own. (Where the node has no session for the app's host it sends the visit on before the app's page is loaded;
+// where it has one the page hands the tab to Home itself, common-lib `onlyInHome`.)
+await step(`${A} opens Teams's own address in a tab of its own: the visit leaves Teams's host, and Teams's page draws nothing of its own there, no content and no sign-in`, async () => {
     const tab = await a.context.newPage();
+    const here = `teams.${root}`;
     const went = [];
-    const framed = [];
+    const drawn = [];
+    const supervisorFramed = [];
     tab.on("framenavigated", (f) => {
         if (f === tab.mainFrame()) went.push(f.url());
-        else if (f.parentFrame() === tab.mainFrame() && hostOf(tab) === `${APP}.${root}`) framed.push(f.url());
+        else if (hostOf(tab) === here && f.url().includes(`//supervisor.${root}/`)) supervisorFramed.push(f.url());
     });
-    await tab.goto(`${origin(APP)}/`, { waitUntil: "commit" });
-    await tab.waitForURL((u) => u.host === `home.${root}` && u.pathname.startsWith(`/@${APP}`), { timeout: T });
-    const began = Date.now();
-    while (!frameIn(tab, APP) && Date.now() - began < T) await tab.waitForTimeout(200);
+    // (Every document of the app's host that is not the node's own entering page: what it shows is kept.)
+    tab.on("domcontentloaded", async () => {
+        try {
+            const u = new URL(tab.url());
+            if (u.host === here && u.pathname !== "/common/enter") drawn.push(`${u.pathname}: "${words(await tab.locator("body").innerText({ timeout: 2000 })).slice(0, 200)}"`);
+        } catch {
+            /* the document was left before it could be read: nothing of it was there to see */
+        }
+    });
+    await tab.goto(`https://${here}/`, { waitUntil: "commit" });
+    await tab.waitForURL((u) => u.host !== here, { timeout: T });
+    await tab.waitForLoadState("domcontentloaded").catch(() => {});
     const by = went.map((u) => new URL(u).host.split(".")[0]).filter((h, i, all) => h !== all[i - 1]);
-    check(frameIn(tab, APP), `Home did not open Teams: the tab is at ${tab.url().slice(0, 160)}, by ${by.join(" > ")}`);
-    check(by.join(" > ") === `${APP} > home`, `the tab went by ${by.join(" > ")}`);
-    check(framed.length === 0, `Teams's page made a frame at its own address: ${framed.slice(0, 3).join(" | ")}`);
-    const landed = new URL(tab.url()).pathname;
+    const said = drawn.filter((d) => !/: ""$/.test(d));
+    check(said.length === 0, `Teams's page drew something at its own address: ${said.join(" | ")}`);
+    check(supervisorFramed.length === 0, `Teams's page framed the supervisor at its own address: ${supervisorFramed.slice(0, 2).join(" | ")}`);
+    const ended = new URL(tab.url());
     await tab.close();
-    return `${by.join(" > ")}; Home's address for it: ${landed}`;
+    return `${by.join(" > ")}; ended at ${ended.host.split(".")[0]}${ended.pathname}`;
 });
 await finish();

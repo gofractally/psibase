@@ -105,6 +105,12 @@ const step = async (label, fn) => {
                 for (const f of page.frames()) if (f.parentFrame() === page.mainFrame()) console.log(`       frame ${f.url().slice(0, 120)}: "${words(await f.locator("body").innerText({ timeout: 2000 }).catch(() => "")).slice(0, 300)}"`);
                 console.log(`       said: ${p.said.slice(-8).join(" || ")}`);
             }
+        // (What Mail keeps under its Details, closed or open: the machinery's own words.)
+        for (const p of people)
+            for (const page of p.context.pages())
+                for (const f of page.frames())
+                    if (f.url().startsWith(originOf("mail"))) console.log(`     ${p.label}'s Mail, under Details: "${words((await f.locator("details").evaluateAll((all) => all.map((d) => d.textContent).join(" | ")).catch(() => "")).slice(0, 1500))}"`);
+        for (const p of people) for (const line of (p.refused ?? []).slice(-12)) console.log(`     ${p.label} was refused: ${line}`);
         // (Every step stands on the one before: the walk ends at the first that fails.)
         await finish();
     }
@@ -125,7 +131,7 @@ const person = async (label, name) => {
     const context = await browser.newContext({ viewport: { width: W, height: H }, ignoreHTTPSErrors: ENGINE === "webkit" });
     await firstContact(context, ENGINE);
     const soft = await softPasskeys(context, { prf: true });
-    const p = { label, name, context, soft, page: undefined, opened: undefined, token: undefined, said: [], pushed: [], questions: [], wire: [], fileAsks: [], invited: false };
+    const p = { label, name, context, soft, page: undefined, opened: undefined, token: undefined, said: [], pushed: [], questions: [], wire: [], fileAsks: [], refused: [], invited: false };
     context.on("request", async (r) => {
         let u;
         try {
@@ -156,6 +162,9 @@ const person = async (label, name) => {
             return;
         }
         if (!u.host.endsWith(root)) return;
+        // (What the node refused, for a failure's report: the status, the address and how the answer begins.)
+        if (r.status() >= 400 && r.status() !== 404)
+            p.refused.push(`${r.status()} ${r.request().method()} ${u.host.split(".")[0]}${u.pathname}${u.search.slice(0, 80)}: ${words((await r.text().catch(() => "")).slice(0, 300))}`);
         const type = r.headers()["content-type"] ?? "";
         // (A page's own code and pictures are not what is stored: everything else that comes from the node is kept.)
         if (/javascript|css|html|wasm|image|font/.test(type)) return;
@@ -447,5 +456,41 @@ await step("C, a third account, asks the file store for what B's browser asked f
         }
     check(looked > 20, `only ${looked} pieces of what the browsers sent and received were kept: the walk's ears are not on`);
     return `as C: ${answered} answered (${bytes} bytes), ${refused} refused, none with a word of the letters; ${looked} requests and answers of A, B and C looked through, none with a word of the letters`;
+});
+
+// AN APP IS USED IN HOME, NEVER AT ITS OWN ADDRESS: the one visit of this walk that does not enter by www or Home.
+// In a tab of its own, so that the person's Home is left as it is. What is true today and must stay true: the visit
+// LEAVES THE APP'S HOST, and nothing of the app is drawn there on the way: not its content, and no sign-in of its
+// own. (Where the node has no session for the app's host it sends the visit on before the app's page is loaded;
+// where it has one the page hands the tab to Home itself, common-lib `onlyInHome`.)
+await step(`${A.name} opens Mail's own address in a tab of its own: the visit leaves Mail's host, and Mail's page draws nothing of its own there, no content and no sign-in`, async () => {
+    const tab = await A.context.newPage();
+    const here = `mail.${root}`;
+    const went = [];
+    const drawn = [];
+    const supervisorFramed = [];
+    tab.on("framenavigated", (f) => {
+        if (f === tab.mainFrame()) went.push(f.url());
+        else if (hostOf(tab) === here && f.url().includes(`//supervisor.${root}/`)) supervisorFramed.push(f.url());
+    });
+    // (Every document of the app's host that is not the node's own entering page: what it shows is kept.)
+    tab.on("domcontentloaded", async () => {
+        try {
+            const u = new URL(tab.url());
+            if (u.host === here && u.pathname !== "/common/enter") drawn.push(`${u.pathname}: "${words(await tab.locator("body").innerText({ timeout: 2000 })).slice(0, 200)}"`);
+        } catch {
+            /* the document was left before it could be read: nothing of it was there to see */
+        }
+    });
+    await tab.goto(`https://${here}/`, { waitUntil: "commit" });
+    await tab.waitForURL((u) => u.host !== here, { timeout: T });
+    await tab.waitForLoadState("domcontentloaded").catch(() => {});
+    const by = went.map((u) => new URL(u).host.split(".")[0]).filter((h, i, all) => h !== all[i - 1]);
+    const said = drawn.filter((d) => !/: ""$/.test(d));
+    check(said.length === 0, `Mail's page drew something at its own address: ${said.join(" | ")}`);
+    check(supervisorFramed.length === 0, `Mail's page framed the supervisor at its own address: ${supervisorFramed.slice(0, 2).join(" | ")}`);
+    const ended = new URL(tab.url());
+    await tab.close();
+    return `${by.join(" > ")}; ended at ${ended.host.split(".")[0]}${ended.pathname}`;
 });
 await finish();
