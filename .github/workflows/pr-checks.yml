@@ -28,5 +28,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Require every check to pass or be skipped
-        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
-        run: exit 1
+        run: |
+          for result in ${{ join(needs.*.result, ' ') }}; do
+            case "$result" in
+              success|skipped) ;;
+              *) exit 1 ;;
+            esac
+          done
