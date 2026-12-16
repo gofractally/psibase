@@ -1,6 +1,10 @@
 package host:http;
 
 /// Common calls related to interactions with the server
+///
+/// Requests are authenticated as the current user. If that user's session has
+/// expired, calls fail with a session-expired error rather than going out
+/// unauthenticated.
 interface api {
     use host:types/types.{error, post-request, body-types};
 

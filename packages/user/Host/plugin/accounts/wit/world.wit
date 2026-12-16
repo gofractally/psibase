@@ -30,23 +30,17 @@ interface admin {
     /// Clears the user logged in to `app`, and returns who it was, if anyone.
     clear-current-user: func(app: string) -> option<string>;
 
-    /// If `user` is logged in to `app`, clears that login and returns true.
-    revoke-login: func(user: string, app: string) -> bool;
-
-    /// Connects the account to the specified app
+    /// Connects the account to the specified app, and (unless the app is host
+    /// itself) adds the app to the account's connected apps
     connect: func(account: string, app: string);
 
-    /// Disconnects the account from the specified app. Who is logged in to it is unchanged.
+    /// Disconnects the account from the specified app, removes the app from the
+    /// account's connected apps, and clears the account's login to the app if it
+    /// is logged in to it
     disconnect: func(account: string, app: string);
 
     /// Gets the accounts connected to the specified app
     get-connected-accounts: func(app: string) -> list<string>;
-
-    /// Adds the specified app to the user's connected apps
-    add-connected-app: func(user: string, app: string);
-
-    /// Removes the specified app from the user's connected apps
-    remove-connected-app: func(user: string, app: string);
 
     /// Gets the names of all apps to which the user has connected
     get-connected-apps: func(user: string) -> list<string>;
