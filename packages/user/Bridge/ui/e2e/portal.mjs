@@ -14,10 +14,26 @@
 // the Token Bridge's front page as a visitor sees it (who can be sent to,
 // the tokens as tiles), the relay app's cards, and every address given out
 // before.
+//
+// THE PAIR: packages/user/Bridge/live/two-chains.sh (REGISTER=0 for PHASE=1), then tools/signup/open-signup.sh on
+// each chain (two-chains.sh does not open sign-up). A sign-up ends in the vault's window (every new account
+// enters by an invite, gofractally/psibase#2532): the person's page changes once, at their sign-up; their account
+// on the other network is made in a tab of its own.
+//
+// WHERE IT STOPS (2026-12-15), and why the steps are left as they are: R3 at “Keep <network>'s profile here”. With
+// the other network's content host on the person's list, the relay app answers “that network's profile cannot be
+// had now: it has none, or no address is known for it”, though that network has a profile and its address is
+// known: `GET https://ipfs.<other>/ipfs/<id>` answers 200 with the document and WITHOUT letting another origin
+// read it (no Access-Control-Allow-Origin), so a browser cannot keep a profile from another network. R3 accepts
+// only the words that say so (“could not be reached, or does not let this network read its answer”). R6 fails
+// with it (the step ends before “Connect this network on … too”), and in PHASE=2 Q1 (the network's icon in the
+// line) and Q2 (the card's description and icon) need the profile that was not kept.
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+
+import { carryOn } from "../../../Supervisor/ui/e2e/signup-steps.mjs";
 
 const [portA, portB] = [process.argv[2], process.argv[3]];
 const need = (name) => process.env[name] ?? (console.error(`set ${name}`), process.exit(2));
@@ -58,13 +74,21 @@ const another = async (who) => {
     await cdp.send("WebAuthn.enable");
     ({ authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", { options: AUTHENTICATOR }));
 };
-/** Another tab of the same browser: it has the person's passkeys too. */
+/** The window the person's account on the other network was made in (`signUpThere`): its passkey is that window's. */
+let there = null;
+/**
+ * Another tab of the same browser: it has the person's passkeys too (those of the window they are on, and those of
+ * the window their account on the other network was made in). The tab's device.
+ */
 const equip = async (tab) => {
     const session = await context.newCDPSession(tab);
     await session.send("WebAuthn.enable");
     const added = await session.send("WebAuthn.addVirtualAuthenticator", { options: AUTHENTICATOR });
-    const { credentials } = await cdp.send("WebAuthn.getCredentials", { authenticatorId });
-    for (const credential of credentials) await session.send("WebAuthn.addCredential", { authenticatorId: added.authenticatorId, credential }).catch(() => {});
+    for (const from of [{ cdp, authenticatorId }, there].filter(Boolean)) {
+        const { credentials } = await from.cdp.send("WebAuthn.getCredentials", { authenticatorId: from.authenticatorId }).catch(() => ({ credentials: [] }));
+        for (const credential of credentials) await session.send("WebAuthn.addCredential", { authenticatorId: added.authenticatorId, credential }).catch(() => {});
+    }
+    return { cdp: session, authenticatorId: added.authenticatorId };
 };
 
 const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ").trim();
@@ -118,39 +142,63 @@ const plainWords = async (root, within = page) => {
     if (found) throw new Error(`the page says “${found[0]}”: ${text.slice(Math.max(0, found.index - 60), found.index + 60)}`);
 };
 
-/** Signs a new account up from the Token Bridge on `root` (its Sign in), until the page is back with the address. */
+/**
+ * Signs a new account up from the Token Bridge on `root` (its Sign in), until the page is back with the address:
+ * the network's sign-in page, "Create an account" there, the sign-up service, its provider, the invite's own page,
+ * where the name is chosen, the vault's window, where the passkey is made, Home, and back to the Token Bridge
+ * (Supervisor/ui/e2e/signup-steps.mjs; every new account enters by an invite, gofractally/psibase#2532).
+ * THE PERSON GOES ON IN THE VAULT'S WINDOW: `page`, and the device (`cdp`, `authenticatorId`), are that window's
+ * from then on.
+ */
 const signUp = async (root, name) => {
+    const who = `${name}@${root}`;
     await t("sign-in").click();
-    const visible = (sel) => page.locator(sel).isVisible().catch(() => false);
-    const end = Date.now() + 200000;
-    let started = false, approved = false, created = false, how = false, named = false, kept = false, pressedCreate = 0, namedAt = 0;
-    while (!(hostOf(page.url()) === `bridge.${root}` && (await t("address").isVisible().catch(() => false)))) {
-        if (Date.now() > end) throw new Error(`sign-up did not come back to the Token Bridge with an address; at ${page.url()}`);
-        const host = hostOf(page.url());
-        if (!started && (await visible("#start-providers button"))) { await page.click("#start-providers button >> nth=0"); started = true; }
-        else if (!approved && (await visible("#login"))) { await page.fill("#login", name); await page.click("#approve"); approved = true; }
-        else if (!created && (await visible("#acct-create:not([disabled])"))) { await page.click("#acct-create"); created = true; }
-        else if (!how && host.startsWith("x-signup.") && (await visible("#providers button"))) { await page.click("#providers button >> nth=0"); how = true; }
-        else if ((!named || Date.now() - namedAt > 15000) && host.startsWith("x-signup.") && (await visible("#form:not([hidden]) #create"))) {
-            // (Again, where the passkey's page sent the person back here.)
-            if ((await page.inputValue("#handle")) !== name) await page.fill("#handle", name);
-            await page.waitForSelector("#create:not([disabled])", { timeout: T });
-            await page.click("#create");
-            named = true;
-            namedAt = Date.now();
-        } else if (!kept && (await visible("#fb-keep:not([hidden]) #fb-kept"))) { await page.click("#fb-kept"); kept = true; }
-        else if (host.startsWith("vault.") && Date.now() - pressedCreate > 6000 && (await page.getByRole("button", { name: "Create the passkey" }).isVisible().catch(() => false))) {
-            // (The vault asks for the passkey by itself; where it waits for a press, it is pressed.)
-            pressedCreate = Date.now();
-            await page.waitForTimeout(1500);
-            await page.getByRole("button", { name: "Create the passkey" }).click().catch(() => {});
-        } else if (named || approved) {
-            for (const frame of page.frames()) {
-                const go = frame.getByRole("button", { name: /^Continue as / }).first();
-                if (await go.isVisible().catch(() => false)) await go.click().catch(() => {});
+    await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
+    await page.waitForSelector("#start-providers button", { timeout: 60000 });
+    await page.click("#start-providers button >> nth=0");
+    const visitor = { context, page, cdp, authenticatorId, log: [], visited: [], hasPrf: true, handle: name };
+    await carryOn(visitor, name, { host: `bridge.${root}` });
+    if (visitor.page !== page) {
+        page = visitor.page;
+        cdp = visitor.cdp;
+        authenticatorId = visitor.authenticatorId;
+        watch(page, who);
+    }
+    // (On a network that lets a visitor see an app's page, the Token Bridge comes back as a visitor's: its own
+    // "Sign in" is pressed, once, and the sign-in page's "Continue as …" is answered by `until`.)
+    let pressed = false;
+    await until(
+        "sign-up did not come back to the Token Bridge with an address",
+        async () => {
+            if (hostOf(page.url()) !== `bridge.${root}`) return false;
+            if (await t("address").isVisible()) return true;
+            if (!pressed && (await t("sign-in").first().isVisible())) {
+                pressed = true;
+                await t("sign-in").first().click();
             }
-        }
-        await page.waitForTimeout(250);
+            return false;
+        },
+        90000,
+    );
+};
+/**
+ * The person's account ON THE OTHER NETWORK, made from its Token Bridge in a tab of its own: a sign-up ends in the
+ * vault's window and closes the page it began in, and the person's own page (with the passkey of their account
+ * here) is to stay. That window stays open, signed in there (`there`). The address it shows.
+ */
+const signUpThere = async (root, name) => {
+    const here = { page, cdp, authenticatorId };
+    page = await context.newPage();
+    watch(page, `${name}@${root}`);
+    ({ cdp, authenticatorId } = await equip(page));
+    try {
+        await page.goto(`https://bridge.${root}/`);
+        await bridgeDrawn();
+        await signUp(root, name);
+        there = { page, cdp, authenticatorId };
+        return await flat(t("address"));
+    } finally {
+        ({ page, cdp, authenticatorId } = here);
     }
 };
 /** The Send form of the Token Bridge in `within`, filled and pressed. */
@@ -279,10 +327,7 @@ if (PHASE === "1") {
     });
 
     await step("R2b", `the same person has an account on the other network too: signed up as ${NAME} on ${rootB}, from its Token Bridge`, async () => {
-        await page.goto(`https://bridge.${rootB}/`);
-        await bridgeDrawn();
-        await signUp(rootB, NAME);
-        const address = await flat(t("address"));
+        const address = await signUpThere(rootB, NAME);
         if (address !== `${NAME}@${rootB}`) throw new Error(`the address there is ${address}`);
         await page.goto(`${APP}/`);
         await bridgeDrawn();

@@ -13,12 +13,17 @@
 //   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> \
 //   PSIBASE_HOST=<the network's host; default psibase.localhost> PSIBASE_CA=<its developer CA's directory; default ~/.psibase-dev-ca> \
 //   node page.mjs <port> [name]
-// Run from a directory that holds this file, the dock test library (packages/user/Home/ui/e2e/lib.mjs) and
-// node_modules/playwright-core.
+// Run in place (it takes the sign-up's steps from ../../Supervisor/ui/e2e/signup-steps.mjs).
+//
+// THE PERSON'S PAGE CHANGES ONCE: every new account enters by an invite (gofractally/psibase#2532), whose page
+// opens the vault's window for the passkey; the person goes on in that window (it ends in Home, signed in, and
+// then comes here) and the invite's page is closed. `page` below is the page the person is on NOW.
 import { appendFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+
+import { carryOn } from "../../Supervisor/ui/e2e/signup-steps.mjs";
 
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
 const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
@@ -40,7 +45,7 @@ const exe =
     path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
 const browser = await chromium.launch({ executablePath: exe, headless: true, args: ["--disable-features=LocalNetworkAccessChecks"] });
 const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-const page = await context.newPage();
+let page = await context.newPage();
 const log = [];
 const refusals = [];
 const errors = [];
@@ -48,19 +53,25 @@ const heard = (line) => {
     log.push(line);
     if (process.env.CONSOLE) appendFileSync(process.env.CONSOLE, `${new Date().toISOString().slice(11, 23)} ${line}\n`);
 };
-page.on("console", (m) => heard(`[${m.type()}] ${m.text().slice(0, process.env.CONSOLE ? 4000 : 300)}`));
-page.on("pageerror", (e) => {
-    heard(`[pageerror] ${e.message.slice(0, 300)}`);
-    if (page.url().startsWith(home)) errors.push(e.message.slice(0, 200));
-});
-page.on("response", (r) => {
-    if (r.status() === 401 && page.url().startsWith(home)) refusals.push(r.url());
-});
+/** This walk's ears on a page of the person (the page they start in, and the vault's window they go on in after the sign-up). */
+const listen = (on) => {
+    on.on("console", (m) => heard(`[${m.type()}] ${m.text().slice(0, process.env.CONSOLE ? 4000 : 300)}`));
+    on.on("pageerror", (e) => {
+        heard(`[pageerror] ${e.message.slice(0, 300)}`);
+        if (on.url().startsWith(home)) errors.push(e.message.slice(0, 200));
+    });
+    on.on("response", (r) => {
+        if (r.status() === 401 && on.url().startsWith(home)) refusals.push(r.url());
+    });
+};
+listen(page);
 const cdp = await context.newCDPSession(page);
 await cdp.send("WebAuthn.enable");
-await cdp.send("WebAuthn.addVirtualAuthenticator", {
+const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
     options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, hasLargeBlob: true, automaticPresenceSimulation: true },
 });
+/** The person as signup-steps.mjs knows a visitor: their page, and the device (the passkeys are one page's; the vault's window is given its own). */
+const visitor = { context, page, cdp, authenticatorId, log: [], visited: [], hasPrf: true, handle: A };
 
 let failed = 0;
 let passed = 0;
@@ -90,12 +101,21 @@ const until = (selector, wanted, timeout = 45000) =>
 const plugin = (method, args) => page.evaluate(async ([m, a]) => (await import("/common/common-lib.js")).clientPlugin().call(m, a), [method, args ?? {}]);
 
 /**
- * Answers whatever the network's sign-in pages ask until the browser is on `host`: the dock's test library's
- * `carryOn` (packages/user/Home/ui/e2e/lib.mjs, beside this file or named by DOCK_LIB), which follows the
- * sign-in pages as they are. One place knows those pages.
+ * Answers whatever the network's sign-up and sign-in pages ask until the person is on `host`: `carryOn` of
+ * Supervisor/ui/e2e/signup-steps.mjs, which follows those pages as they are. One place knows them. The person
+ * goes on in the vault's window after a sign-up: `page` follows them there.
  */
-const { carryOn } = await import(process.env.DOCK_LIB ?? new URL("./lib.mjs", import.meta.url).href);
-const answerSignIn = (name, host) => carryOn({ page }, name, async () => new URL(page.url()).host === host, 120000);
+const answerSignIn = async (name, host) => {
+    visitor.page = page;
+    try {
+        return await carryOn(visitor, name, { host });
+    } finally {
+        if (visitor.page !== page) {
+            page = visitor.page;
+            listen(page);
+        }
+    }
+};
 const ready = async () => {
     await page.waitForFunction((h) => location.href.startsWith(h), home, { timeout: 45000 });
     await until("#who", "@" + A);
@@ -166,7 +186,13 @@ await step("SIGN IN: the symbol app's page, entered with an account made in the 
     // The page loads for a visitor and offers to sign in, or the node's gate sends a visitor with no session to the sign-in page.
     await page.waitForFunction(() => location.pathname === "/sign-in.html" || document.querySelector("#sign-in:not([hidden])"), null, { timeout: 60000 });
     if (new URL(page.url()).pathname !== "/sign-in.html") await page.click("#sign-in");
-    await answerSignIn(A, `symbol.${root}`);
+    // The sign-in page's "Create an account": the sign-up service's first page, its provider, the invite's own page,
+    // where the name is chosen, the vault's window, where the passkey is made, Home, and on to this app.
+    await page.waitForSelector("#view-welcome:not([hidden])", { timeout: 45000 });
+    await page.waitForSelector("#start-providers button", { timeout: 60000 });
+    await page.click("#start-providers button >> nth=0");
+    const did = await answerSignIn(A, `symbol.${root}`);
+    expect(did.includes("name") && visitor.invitePage, `the sign-up did not go through an invite's page; it did: ${did.join(", ")}`);
     await ready();
     const lead = await text(".lead");
     expect(lead.startsWith("A symbol is a short name for a token"), `the page begins: ${lead}`);
@@ -201,15 +227,24 @@ await step("THE PRICE: a name that is free is said to be available, for an amoun
     return `"ab": ${no.says} "go1d": ${digits.says} "psi": ${taken.says} "${FIRST}": ${free.says}`;
 });
 
-await step("FUNDS: the welcome payment waits in the wallet until the person accepts the token there (the wallet's own screen); nothing of that is this app's", async () => {
+await step("FUNDS: the invite's gift is the account's own from its sign-up (the wallet's own screen says so; nothing waits to be claimed); nothing of that is this app's", async () => {
+    // (Every new account enters by an invite, and its sign-up accepts the network's token and takes the invite's
+    // gift: gofractally/psibase#2532. Before, the payment waited in the wallet and was claimed here.)
     await page.goto(`https://tokens.${root}/token/1`);
     await answerSignIn(A, `tokens.${root}`);
-    const waitingRow = page.locator('main [data-testid="group"][data-group="held-for-you"] [data-testid="address-row"][data-what="waiting"]').first();
-    await waitingRow.getByRole("button", { name: /^(Claim|Accept .+'s terms to claim)$/ }).click({ timeout: 60000 });
-    const claim = page.getByRole("dialog").locator('[data-testid="form-submit"]');
-    await claim.waitFor({ timeout: 30000 });
-    await claim.click();
-    await page.locator("[data-sonner-toast]").filter({ hasText: "It is in your balance" }).first().waitFor({ timeout: 60000 });
+    const first = { page: { first: 20, after: null, last: null, before: null } };
+    const end = Date.now() + 60000;
+    let balance;
+    let waiting;
+    for (;;) {
+        balance = (await plugin("balances", first).catch(() => null))?.edges.map((e) => e.node).find((n) => n.token?.id === 1)?.amount;
+        if (balance !== undefined || Date.now() > end) break;
+        await page.waitForTimeout(500);
+    }
+    expect(balance !== undefined && Number(balance) >= 20, `the wallet says @${A} has ${balance} of the network's token: not enough to buy a symbol with`);
+    waiting = (await plugin("waiting", first)).edges.map((e) => e.node).filter((n) => n.incoming && n.token_id === 1);
+    expect(waiting.length === 0, `a payment of the network's token still waits to be claimed: ${JSON.stringify(waiting).slice(0, 200)}`);
+    return `${balance} PSI`;
 });
 
 await step("A TOKEN of the person's own, made in the wallet (the wallet's plugin, from the wallet's page): the token a symbol will go on", async () => {
@@ -336,6 +371,36 @@ await step("DECLINED in the wallet: back here the page says so, nothing was boug
     const still = await check(SECOND);
     expect(still.state === "for-sale" && !(await page.locator(`#yours li[data-symbol="${SECOND}"]`).count()), `after a decline "${SECOND}" reads ${JSON.stringify(still)}`);
     return `"${went.result}"; ${SECOND.toUpperCase()} is still for sale`;
+});
+
+await step("BACK FROM THE WALLET AFTER MORE THAN TEN MINUTES (`?resume=1` with a choice kept that long ago): the page buys nothing by itself; it fills the form with what was chosen and says to check it and press Buy", async () => {
+    await check(SECOND);
+    await page.check('input[name="where"][value="later"]');
+    await page.click('[data-act="buy"]');
+    await page.waitForSelector('#purchase .need [data-act="proceed"]', { timeout: 60000 });
+    // (The walk does not wait ten minutes: it makes the choice the page kept for this visit eleven minutes old, in
+    // the page's own store, and changes nothing else of it.)
+    const aged = await page.evaluate(() => {
+        const kept = JSON.parse(sessionStorage.getItem("symbol-draft") ?? "null");
+        if (!kept || typeof kept.at !== "number") return null;
+        kept.at -= 11 * 60 * 1000;
+        sessionStorage.setItem("symbol-draft", JSON.stringify(kept));
+        return kept.name;
+    });
+    expect(aged === SECOND, `the page kept ${JSON.stringify(aged)} for the visit to the wallet`);
+    await page.click('#purchase .need [data-act="proceed"]');
+    await decideInWallet(true);
+    await ready();
+    await page.waitForFunction(() => /\S/.test(document.querySelector("#result")?.textContent ?? ""), null, { timeout: 60000 });
+    const said = await text("#result");
+    expect(said === "That was more than ten minutes ago. Check it and press Buy.", `back after more than ten minutes the page says "${said}"`);
+    expect(!new URL(page.url()).search, `the address still says ${page.url()}`);
+    // The form holds what was chosen, the name is still for sale, and the purchase is the person's press.
+    const form = await page.evaluate(() => ({ name: document.querySelector("#symbol").value, where: document.querySelector('input[name="where"]:checked')?.value, offer: document.querySelector("#offer [data-offer]")?.dataset.offer, buy: document.querySelector('[data-act="buy"]')?.textContent.trim() ?? "" }));
+    expect(form.name === SECOND.toUpperCase() && form.where === "later" && form.offer === "for-sale" && form.buy.startsWith(`Buy ${SECOND.toUpperCase()} for `), `the form holds ${JSON.stringify(form)}`);
+    expect(!(await page.locator(`#yours li[data-symbol="${SECOND}"]`).count()) && (await plugin("offer", { name: SECOND })).state === "for-sale", `${SECOND.toUpperCase()} was bought without a press`);
+    expect(await page.evaluate(() => sessionStorage.getItem("symbol-draft") === null), "the kept choice is still in the page's store: it could be used again");
+    return `"${said}"; the form: ${form.name}, [${form.buy}]; nothing bought`;
 });
 
 await step("TAKEN OFF (the plugin's command, which the terminal and the wallet use): the symbol is back under Your symbols, and goes on again with one press", async () => {

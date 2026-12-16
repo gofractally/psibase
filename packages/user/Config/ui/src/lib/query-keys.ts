@@ -21,6 +21,8 @@ const QueryKey = {
     billingToken: () => ["virtualServer", "billingToken"] as const,
     accountsByPrefix: (prefix: string) => ["accountsByPrefix", prefix] as const,
     frozenAccounts: () => ["frozenAccounts"] as const,
+    publishedSchema: (service: string) =>
+        ["publishedSchema", service] as const,
 } as const satisfies Record<string, QueryKeyGenerator>;
 
 export type QueryKeysType = typeof QueryKey;
