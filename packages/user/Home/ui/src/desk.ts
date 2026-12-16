@@ -330,7 +330,7 @@ export const said = (title: unknown): string =>
  * - "refused": anything else. Why is not known here: the app's own policy may not let the dock frame it, or its
  *   host refused for a reason of its own. (The browser is not blamed for what may be the app's.)
  *
- * Either way the app opens in a tab of its own. THERE IS NO "not opened as you yet" (until 2026-12-10 the third
+ * Either way the dock links to no tab of the app's own (arrive.ts `mutedWords`). THERE IS NO "not opened as you yet" (until 2026-12-10 the third
  * answer, with a round through the sign-in page): the dock's session serves every app in it (README, decision 2).
  */
 export const whyNotShown = (signs: { saidWhoAsked: boolean | undefined }): "no-referer" | "refused" => (signs.saidWhoAsked === false ? "no-referer" : "refused");

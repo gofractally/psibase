@@ -598,15 +598,15 @@ await step(p, `the apps this walk opens are put on the chain's pre-added list ($
     return `before: ${had.join(", ")}; now: ${s.tiles.join(", ")}`;
 });
 
-await step(p, `an address that names an account that is NOT one of the dock's apps (home/@${A}/, the person's own account's site): a plain line saying where the link leads and one press, "Open it", to a tab of its own; no frame, nothing told, nothing kept`, async () => {
+await step(p, `an address that names an account that is NOT one of the dock's apps (home/@${A}/, the person's own account's site): a plain line saying it is not an app on this network, with NO link to its host and no press; no frame, nothing told, nothing kept`, async () => {
     await page.goto(`${HOME}/@${A}/some/page?x=1`);
     await carryOn(p, A, atHome(A), 60000);
     await page.waitForSelector("#stray", { timeout: T });
     const words = (await page.locator("#lead").innerText()).replace(/\s+/g, " ");
-    check(words.includes(`You were sent a link to ${new URL(originOf(A)).hostname}.`), `the dock says: ${words}`);
-    const link = page.locator("#stray-open");
-    check((await link.innerText()).trim() === "Open it", `the press says: ${await link.innerText()}`);
-    check((await link.getAttribute("href")) === `${originOf(A)}/some/page?x=1` && (await link.getAttribute("target")) === "_blank", `the link: ${await link.getAttribute("href")}`);
+    check(words === `You were sent a link to ${new URL(originOf(A)).hostname}, which is not an app on this network.`, `the dock says: ${words}`);
+    // NO LINK TO THE ACCOUNT'S OWN HOST anywhere in Home's page (a tab there is sent back into Home), and no press in the line.
+    check((await page.locator(`a[href^="${originOf(A)}"]`).count()) === 0, `Home links to the account's own host: ${await page.locator(`a[href^="${originOf(A)}"]`).first().evaluate((a) => a.outerHTML).catch(() => "")}`);
+    check((await page.locator("#lead a, #lead button").count()) === 0, `the line has a press: ${await page.locator("#lead").evaluate((n) => n.innerHTML)}`);
     // Looked at for longer than a frame would take to come: none was made, for any host.
     await page.waitForTimeout(1500);
     check((await page.locator("#stage iframe").count()) === 0, "a frame was made for an account that is not in the list");
@@ -1866,7 +1866,7 @@ await step(p, "ON AN APP'S OWN HOST (not in the dock): the same request is refus
     }
 });
 
-await step(p, "a browser that does not say where a request comes from: the app's host refuses the dock, and the dock says so in plain words with a link that opens the app in its own tab (no button that leads back to the same thing); once what refused it is gone, pressing the app again brings it up", async () => {
+await step(p, "a browser that does not say where a request comes from: the app's host refuses the dock, and the dock says so in plain words with NO link to the app's own host (a tab there is sent back into Home), what it knows of the cause behind 'Details', and one press, 'Try again'; once what refused it is gone, that press brings the app up", async () => {
     // WHAT THE NODE DOES with a frame's document asked for by a page of this network that does not say which page:
     // asked here directly, with the browser's own labels for such a request and no Referer; and with the dock's
     // Referer, for comparison.
@@ -1896,17 +1896,24 @@ await step(p, "a browser that does not say where a request comes from: the app's
     // on the way: it says the app cannot open here, and does not blame the browser. The browser's own sentence is
     // for one that says nothing anywhere: desk.test.ts.)
     check(words.includes("Files cannot open inside this page."), `the dock says: ${words}`);
-    const link = note.locator("a");
-    check((await link.innerText()) === "Open Files in its own tab" && (await link.getAttribute("href"))?.startsWith(`${files}/`) && (await link.getAttribute("target")) === "_blank", `the link: ${await link.evaluate((a) => a.outerHTML)}`);
-    check((await note.locator("button").count()) === 0, "the note still has a button that leads back to the same thing");
+    // NO LINK AT ALL, to the app's own host or anywhere: a tab at an app's host is sent back into Home.
+    check((await note.locator("a").count()) === 0 && (await page.locator(`a[href^="${files}"]`).count()) === 0, `the note links somewhere: ${await note.evaluate((n) => n.innerHTML)}`);
+    // THE MAIN LINE HAS NO PLUMBING: what the dock knows of the cause is behind "Details", closed until pressed.
+    const details = note.locator("details");
+    check(!(await details.evaluate((d) => d.open)) && !/frame|announce/.test(words), `the cause is on the main line: ${words}`);
+    await details.locator("summary").click();
+    const cause = (await details.innerText()).replace(/\s+/g, " ");
+    check(/The frame finished loading, and the page in it did not announce itself to Home within [\d.]+ seconds\. Home cannot see into another site's frame/.test(cause), `Details says: ${cause}`);
+    const tryAgain = note.locator("button", { hasText: "Try again" });
+    check((await note.locator("button").count()) === 1 && (await tryAgain.isVisible()), "the note's one press is not \"Try again\"");
     check(stripped > 0, "the frame's document was never asked for");
     const refused = await frameOf(page, "ipfs")?.evaluate(() => document.body?.innerText ?? "").catch(() => "");
     await context.unroute(`${files}/**`);
     await shot("7-no-referer");
-    // A PRESS ON THE APP AGAIN IS THE SECOND TRY. What refused it is gone (it was this walk's own doing): the dock
-    // makes the frame anew, Files comes up in it, and the note is gone. The dock's page was not loaded again.
+    // "TRY AGAIN" IS THE SECOND TRY. What refused it is gone (it was this walk's own doing): the dock makes the
+    // frame anew, Files comes up in it, and the note is gone. The dock's page was not loaded again.
     const loadsBefore = tops().length;
-    await pressApp(page, "ipfs");
+    await tryAgain.click();
     let again = "";
     for (const end = Date.now() + T; !/Your files/.test(again); ) {
         if (Date.now() > end) throw new Error(`pressed again, Files did not come up: the dock says "${(await note.innerText().catch(() => "")).replace(/\s+/g, " ")}"; its frame holds "${again.slice(0, 120)}"`);
@@ -1915,7 +1922,7 @@ await step(p, "a browser that does not say where a request comes from: the app's
     }
     check(!(await note.isVisible()) && !(await page.evaluate(() => window.__home.silent.includes("ipfs"))), "Files is up and the dock's note is still over it");
     check(tops().slice(loadsBefore).every((url) => new URL(url).host === `home.${root}`), "the tab left the dock for the second try");
-    return `the node: 403 with no Referer, ${said.status()} with the dock's; the dock: "${words}"; the frame held the node's refusal: ${String(refused).slice(0, 90)}; pressed again, Files came up`;
+    return `the node: 403 with no Referer, ${said.status()} with the dock's; the dock: "${words}"; the frame held the node's refusal: ${String(refused).slice(0, 90)}; 'Try again' pressed, Files came up`;
 });
 
 // EVERY APP OF THE DOCK'S LIST, one by one, as a person opens it: after its one round its page is in its frame,

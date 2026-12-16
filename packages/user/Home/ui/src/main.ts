@@ -48,7 +48,7 @@
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
-import { type Carried, accountControl, knownWho, welcomeShown, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore, STORE_ASKS, strayWords } from "./arrive";
+import { type Carried, accountControl, knownWho, welcomeShown, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, mutedWords, namedApp, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore, STORE_ASKS, strayWords } from "./arrive";
 import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
 import { type Action, type Role, REGISTRY_APP, connectRoles, connectRolesSend, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
@@ -201,7 +201,7 @@ const readSessionAuth = (): Promise<boolean> => {
  */
 let carried: (Carried & { who: string }) | undefined;
 /** An address that names an account that is not one of the dock's apps: said in a line, with no frame. */
-let stray: { app: string; path: string; unasked?: true } | undefined;
+let stray: { app: string; path: string; unasked?: true; again?: true } | undefined;
 /** What the address asked for before the network's apps were known. */
 let pending: { app: string; path: string | undefined; push: boolean; asker?: string; how?: Carried["how"] } | undefined;
 /** How long the approval page that was just put on top takes no press: a press already on its way is not its answer. */
@@ -710,8 +710,8 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
             if (!push) history.replaceState(null, "", address(STORE_APP, storePage(app)));
             return show(STORE_APP, storePage(app), push);
         }
-        // NOT IN THE STORE AT ALL: any other account's site named by an address gets a line saying so and a link
-        // to a tab of its own: no frame, nothing told, nothing kept.
+        // NOT IN THE STORE AT ALL: any other account's site named by an address gets a line saying so: no frame, no
+        // link to its host, nothing told, nothing kept.
         carried = undefined;
         stray = { app, path: route };
         active = undefined;
@@ -920,9 +920,13 @@ const draw = () => {
     if (mute && active) {
         const name = known?.name ?? active;
         const why = whyNotShown({ saidWhoAsked: $<HTMLIFrameElement>("opener").contentWindow?.saidWhoAsked });
+        // (No link to the app's own host: a tab that goes there is sent back into Home. What the dock knows of the
+        // cause is behind "Details", and the one press makes the frame anew: arrive.ts `mutedWords`.)
+        const words = mutedWords(name, why, HELLO_WAIT_MS);
         note.replaceChildren(
-            el("p", {}, why === "no-referer" ? `Your browser is set not to tell sites where a request comes from, so ${name} cannot open here.` : `${name} cannot open inside this page.`),
-            el("a", { class: "press", href: `${originOf(active, here)}${desk.routes[active] ?? "/"}`, target: "_blank", rel: "noopener" }, `Open ${name} in its own tab`),
+            el("p", {}, words.said),
+            ...(words.details ? [el("details", { id: "note-details" }, el("summary", {}, words.details.summary), el("span", {}, words.details.text))] : []),
+            ...(words.press ? [el("div", { class: "row" }, el("button", { class: "press", type: "button", "data-do": "slot-again" }, words.press))] : []),
         );
     }
 };
@@ -1269,14 +1273,14 @@ const drawDesktop = () => {
     $("hello").textContent = who ? `Welcome to ${networkLabel()}` : "";
     $("lead").textContent = !who ? "" : apps.length ? "Pick somewhere to start." : dockRead ? "You have no apps yet. Add one from the App Store below." : dockTries ? "Waiting for the App Store to say which apps are yours…" : "";
     $("find-row").hidden = !who || !!stray;
-    // AN ADDRESS THAT NAMES AN ACCOUNT THAT IS NOT ONE OF THE APPS HERE: the person is told where the link leads, and
-    // one press opens that exact address in a tab of its own, on the press. Its site is not shown in this page and
-    // is told nothing.
+    // AN ADDRESS THAT NAMES AN ACCOUNT THAT IS NOT ONE OF THE APPS HERE: the person is told so, in a plain line. Its
+    // site is not shown in this page, is told nothing, and IS NOT LINKED TO (a tab at an account's own host is sent
+    // back into Home). Where the store could not be asked, the one press asks it again (arrive.ts `strayWords`).
     if (who && stray) {
-        const words = strayWords(stray.app, `${stray.app}.${NETWORK}`, stray.unasked === true);
+        const words = strayWords(stray.app, `${stray.app}.${NETWORK}`, stray.unasked === true, stray.again === true);
         $("lead").replaceChildren(
             el("span", { id: "stray" }, words.line),
-            el("a", { id: "stray-open", class: "press", href: `${originOf(stray.app, here)}${stray.path}`, target: "_blank", rel: "noopener noreferrer" }, words.press),
+            ...(words.press ? [el("button", { id: "stray-again", class: "press", type: "button", "data-do": "stray-again", ...(words.busy ? { disabled: "" } : {}) }, words.press)] : []),
         );
     }
     drawApps();
@@ -3049,6 +3053,22 @@ document.addEventListener("click", (event) => {
             // (The role the person was in is left with them: the next log-in in this tab starts as the person.)
             forgetKeptRole();
             return void account.signOut();
+        case "stray-again": {
+            // (The store could not be asked about the account an address named: asked again, on the person's press.
+            // The line says so meanwhile; the answer is acted on as the first would have been: `show`.)
+            if (!stray?.unasked || stray.again) return;
+            const { app, path } = stray;
+            stray = { ...stray, again: true };
+            drawDesktop();
+            return show(app, path, false);
+        }
+        case "slot-again": {
+            // (The person's own press on the dock's note: the frame of the app that did not come up is made anew.)
+            if (!active || !silent.has(active)) return;
+            const app = active;
+            tryAgain(app);
+            return show(app, desk.routes[app], false, undefined, "pressed");
+        }
         case "slot-reload": {
             // (The person's own press on the dock's cover: the frame is made anew, at the place the dock has.)
             if (!active || !left.has(active)) return;

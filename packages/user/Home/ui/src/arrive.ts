@@ -429,10 +429,35 @@ export const outsideWords = (at: { app: string; name: string; host: string }): {
 /** How often the store is asked about one app before the dock says it could not be asked (main.ts `show`). */
 export const STORE_ASKS = 3;
 /**
- * THE DOCK'S LINE AND ITS ONE PRESS FOR AN ADDRESS IT FRAMES NOTHING FOR (a page of an account that is not an app:
- * an issuer's terms, say). The store ANSWERED that it does not list the account: the person is told where the link
- * they were sent leads, and one press opens it. The store COULD NOT BE ASKED (`unasked`): the dock says only that,
- * and concludes nothing about the account. `host` is the account's own host, as the address bar would show it.
+ * THE DOCK'S LINE FOR AN ADDRESS IT FRAMES NOTHING FOR (a page of an account that is not an app: an issuer's terms,
+ * say). HOME NEVER LINKS TO AN ACCOUNT'S OWN HOST: the node sends a tab that goes there back into Home, so such a link
+ * would only lead here again. The store ANSWERED that it does not list the account: the person is told so, in a plain
+ * line with no press. The store COULD NOT BE ASKED (`unasked`): the dock says only that, concludes nothing about the
+ * account, and its one press asks the store again (`again`: that question is on its way, and the press takes no
+ * second one). `host` is the account's own host, as text.
  */
-export const strayWords = (app: string, host: string, unasked: boolean): { line: string; press: string } =>
-    unasked ? { line: `The App Store could not be asked about "${app}" just now. `, press: `Open ${host} in its own tab` } : { line: `You were sent a link to ${host}. `, press: "Open it" };
+export const strayWords = (app: string, host: string, unasked: boolean, again = false): { line: string; press?: string; busy?: true } =>
+    !unasked
+        ? { line: `You were sent a link to ${host}, which is not an app on this network.` }
+        : again
+          ? { line: `Asking the App Store about "${app}" again… `, press: "Try again", busy: true }
+          : { line: `The App Store could not be asked about "${app}" just now. `, press: "Try again" };
+
+/**
+ * AN APP'S PAGE DID NOT COME UP IN ITS FRAME (main.ts `silent`; `why`: desk.ts `whyNotShown`). WHAT IS SAID PLAINLY is
+ * that it cannot open, and why where the person can change it (their browser's setting). No link to the app's own
+ * host (see `strayWords`). WHAT THE DOCK KNOWS OF THE CAUSE is behind "Details", and it is only this: the frame
+ * finished loading and the page in it never announced itself (`waited`: for how long, in milliseconds). The dock
+ * cannot see into another site's frame, and the details say that rather than guess. The press makes the frame anew.
+ */
+export const mutedWords = (name: string, why: "no-referer" | "refused", waited: number): { said: string; press?: string; details?: { summary: string; text: string } } =>
+    why === "no-referer"
+        ? { said: `Your browser is set not to tell sites where a request comes from, so ${name} cannot open here.` }
+        : {
+              said: `${name} cannot open inside this page.`,
+              press: "Try again",
+              details: {
+                  summary: "Details",
+                  text: `The frame finished loading, and the page in it did not announce itself to Home within ${waited / 1000} seconds. Home cannot see into another site's frame, so it cannot tell a page that failed to start from a host that refused it.`,
+              },
+          };

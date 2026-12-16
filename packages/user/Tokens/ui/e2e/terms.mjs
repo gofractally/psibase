@@ -284,44 +284,24 @@ let psiId = 0;
 // the place on arrival (`next=genesis/token/psi/terms`) and opens it in the dock, or over the App Store's page. AN
 // ISSUER'S TERMS PAGE IS ON THE ISSUER'S OWN HOST, AND AN ISSUER IS NOT AN APP: `genesis` is not listed by the App
 // Store, so the dock opens nothing. What the product does today, and all this step can hold it to: the tab stays at
-// Home's own page, which says "You were sent a link to genesis.<the network>." and gives ONE link, "Open it", to
-// the address the person was sent, the terms page itself, in a tab of its own (Home/ui/src/arrive.ts, `strayWords`).
-// The person presses it, and the terms open.
+// Home's own page, which says "You were sent a link to genesis.<the network>, which is not an app on this network."
+// with NO link to the issuer's host and no press (Home/ui/src/arrive.ts, `strayWords`: Home never links to an
+// account's own host). HOME GIVES THE PERSON NO WAY ON TO THE TERMS: that is the product today, and is said here.
 // (Before the dock, the tab itself came back to the terms address after the sign-up.)
-await step("T1", `a visitor who is not signed in opens ${PSI}: they are sent through the normal sign-in and sign up as ${A}; the sign-up ends at Home, which does NOT open the terms (an issuer is not an app) and says they were sent a link to the issuer's host, with ONE link, "Open it", to that very address for a tab of its own; pressed, the terms open there`, async () => {
+await step("T1", `a visitor who is not signed in opens ${PSI}: they are sent through the normal sign-in and sign up as ${A}; the sign-up ends at Home, which does NOT open the terms (an issuer is not an app) and says the link they were sent is not an app on this network, with no link to the issuer's host`, async () => {
     await page.goto(PSI);
     // Nothing of the page is given to nobody: the node sends the visit to sign in.
     must(!at(PSI) || !(await part("title").count()), "the page was shown to a visitor who is not signed in");
     await signUpToHome(A);
-    const link = page.locator("#stray-open");
-    await link.waitFor({ timeout: T });
+    const line = page.locator("#stray");
+    await line.waitFor({ timeout: T });
     must(page.url() === `${site("home")}/`, "the tab is at " + page.url());
-    const said = (await page.locator("body").innerText()).replace(/\s+/g, " ");
-    must(said.includes(`You were sent a link to ${GENESIS}.${root.split(":")[0]}.`), said.slice(0, 300));
-    must((await link.innerText()).trim() === "Open it", await link.innerText());
-    must((await link.getAttribute("href")) === PSI, "the link leads to " + (await link.getAttribute("href")));
-    must((await page.locator(`a[href^="${site(GENESIS)}"]`).count()) === 1, "more than one link to the issuer's host");
+    const said = (await line.innerText()).replace(/\s+/g, " ").trim();
+    must(said === `You were sent a link to ${GENESIS}.${root.split(":")[0]}, which is not an app on this network.`, said.slice(0, 300));
+    must((await page.locator(`a[href^="${site(GENESIS)}"]`).count()) === 0 && (await page.locator("#lead a, #lead button").count()) === 0, "Home links to the issuer's host, or the line has a press");
     // No frame of the dock's page is on the issuer's host: nothing of it was loaded.
     must(!page.frames().some((f) => new URL(f.url() || "about:blank").host === new URL(PSI).host), "a frame of Home's page is on the issuer's host");
     const home = await snap("home-not-an-app");
-    // PRESSED: a tab of its own, which ends at the terms address, as the account (the sign-in page may ask which
-    // account the issuer's site is to see: answered).
-    const [tab] = await Promise.all([context.waitForEvent("page", { timeout: T }), link.click()]);
-    const end = Date.now() + 60000;
-    for (;;) {
-        const u = new URL(tab.url() || "about:blank");
-        if (u.host === new URL(PSI).host && u.pathname === "/token/psi/terms" && (await tab.locator('[data-testid="terms-title"]').isVisible().catch(() => false))) break;
-        must(Date.now() < end, "the tab the link opened is at " + tab.url());
-        for (const frame of tab.frames()) {
-            const button = frame.getByRole("button", { name: /^Continue as / }).first();
-            if (await button.isVisible().catch(() => false)) {
-                await button.click().catch(() => {});
-                break;
-            }
-        }
-        await tab.waitForTimeout(300);
-    }
-    await tab.close();
     // (The walk goes on in the person's own window, which has the passkey's device: the same address, there.)
     await page.goto(PSI);
     await part("title").waitFor({ timeout: T });

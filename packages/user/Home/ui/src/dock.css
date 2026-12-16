@@ -262,6 +262,12 @@ body[data-width="narrow"] .hint { font-size: 14px; }
 #note p { margin: 0; font-weight: 600; }
 #note p.hint { font-weight: 400; }
 #note .row { margin-top: 0; }
+/* (What the dock knows of why, behind "Details": never on the main line.) */
+#note details { color: var(--soft); font-size: 13.5px; }
+#note summary { display: inline; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; list-style: none; }
+#note summary::-webkit-details-marker { display: none; }
+#note details[open] summary { display: block; margin-bottom: 2px; }
+#stray-again[disabled] { opacity: 0.6; cursor: default; }
 
 /* ---- a small (i): a plain sentence on hover or focus ---- */
 .info { position: relative; flex: none; width: 20px; height: 20px; padding: 0; border-radius: 50%; border: 1px solid var(--line); background: none; color: var(--soft); font-size: 12px; line-height: 18px; text-align: center; }

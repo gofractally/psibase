@@ -384,13 +384,38 @@ describe("the account's keys were not published with what the person did: what t
     });
 });
 
-describe("the dock's line and press for an address it frames nothing for (strayWords)", () => {
-    it("THE STORE ANSWERED 'not listed': the person is told where the link they were sent leads, and one press opens it", async () => {
+describe("the dock's line for an address it frames nothing for (strayWords): never a link to the account's own host", () => {
+    it("THE STORE ANSWERED 'not listed': a plain line saying it is not an app on this network, and NO press", async () => {
         const { strayWords } = await import("./arrive");
-        expect(strayWords("genesis", "genesis.psibase.example", false)).toEqual({ line: "You were sent a link to genesis.psibase.example. ", press: "Open it" });
+        expect(strayWords("genesis", "genesis.psibase.example", false)).toEqual({ line: "You were sent a link to genesis.psibase.example, which is not an app on this network." });
+        // (Whatever is said of asking again: there is nothing to ask again about.)
+        expect(strayWords("genesis", "genesis.psibase.example", false, true).press).toBeUndefined();
     });
-    it("THE STORE COULD NOT BE ASKED: the line says that, and does NOT say a link was sent; the press names the host", async () => {
+    it("THE STORE COULD NOT BE ASKED: the line says that and concludes nothing about the account; the one press asks again and names no host", async () => {
         const { strayWords } = await import("./arrive");
-        expect(strayWords("exchange", "exchange.psibase.example", true)).toEqual({ line: 'The App Store could not be asked about "exchange" just now. ', press: "Open exchange.psibase.example in its own tab" });
+        expect(strayWords("exchange", "exchange.psibase.example", true)).toEqual({ line: 'The App Store could not be asked about "exchange" just now. ', press: "Try again" });
+    });
+    it("THE QUESTION IS ON ITS WAY AGAIN: the line says so and the press takes no second one", async () => {
+        const { strayWords } = await import("./arrive");
+        expect(strayWords("exchange", "exchange.psibase.example", true, true)).toEqual({ line: 'Asking the App Store about "exchange" again… ', press: "Try again", busy: true });
+    });
+});
+
+describe("an app's page did not come up in its frame (mutedWords): plain words up front, what the dock knows behind Details, no link to the app's host", () => {
+    it("THE BROWSER DOES NOT SAY WHO ASKS: said on the main line (the person can change it); no press that leads back to the same thing, no details", async () => {
+        const { mutedWords } = await import("./arrive");
+        expect(mutedWords("Files", "no-referer", 2500)).toEqual({ said: "Your browser is set not to tell sites where a request comes from, so Files cannot open here." });
+    });
+    it("ANYTHING ELSE: the main line has no plumbing in it; Details says what the dock saw (loaded, never announced itself, for how long) and that it cannot see why", async () => {
+        const { mutedWords } = await import("./arrive");
+        const words = mutedWords("Teams", "refused", 2500);
+        expect(words.said).toBe("Teams cannot open inside this page.");
+        expect(words.press).toBe("Try again");
+        expect(words.details).toEqual({
+            summary: "Details",
+            text: "The frame finished loading, and the page in it did not announce itself to Home within 2.5 seconds. Home cannot see into another site's frame, so it cannot tell a page that failed to start from a host that refused it.",
+        });
+        expect(mutedWords("Teams", "refused", 4000).details?.text).toContain("within 4 seconds");
+        for (const text of [words.said, words.press, words.details?.text]) expect(text).not.toMatch(/own tab|https?:/);
     });
 });
