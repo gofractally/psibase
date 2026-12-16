@@ -646,6 +646,25 @@ const walk = async (view) => {
             return await send(`safari walk again ${rand()}`);
         });
 
+        // A LINK TO SOMETHING THAT IS NOT AN APP (the person's own account's site, which the App Store does not list).
+        await step(`a link to @${A}, which is not an app: Home says so in a plain line, with no press and NO link to that account's own host, and frames nothing of it`, async () => {
+            const host = `${A}.${root}`;
+            await page.goto(`${HOME}/@${A}/some/page?x=1`);
+            const line = page.locator("#stray");
+            await line.waitFor({ state: "visible", timeout: 60000 });
+            const words = (await page.locator("#lead").innerText()).replace(/\s+/g, " ").trim();
+            check(words === `You were sent a link to ${host.replace(/:\d+$/, "")}, which is not an app on this network.`, `Home says: "${words}"`);
+            const drawn = await page.evaluate((host) => ({
+                links: [...document.querySelectorAll("a[href]")].filter((a) => { try { return new URL(a.href).host === host; } catch { return false; } }).map((a) => a.outerHTML.slice(0, 160)),
+                presses: [...document.querySelectorAll("#lead a, #lead button")].map((b) => b.outerHTML.slice(0, 160)),
+            }), host);
+            check(drawn.links.length === 0, `Home draws a link to ${host}: ${drawn.links.join(" ")}`);
+            check(drawn.presses.length === 0, `the line has a press: ${drawn.presses.join(" ")}`);
+            check(page.frames().every((f) => f === page.mainFrame() || !f.url().startsWith(`https://${host}`)), `a frame of Home's page is at ${host}`);
+            check((await account(page)) === A && hostOf(page) === `home.${root}`, `the tab is at ${page.url().slice(0, 120)}`);
+            return `"${words}"`;
+        });
+
         // A PERSON'S INVITE, taken by a second new person (their own browser profile and their own passkey device).
         /** The walk's first person makes an invite in the Invite app (Home's dock; the wallet asks them for what it gives). Its link. */
         const makeInvite = async () => {
