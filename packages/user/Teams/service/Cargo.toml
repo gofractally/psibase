@@ -1,0 +1,47 @@
+[package]
+name = "teams"
+description = "The Teams app's account: it serves the app's site and nothing else. Teams, channels and messages are not here: they are sealed files of each member's own"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+# The site: the pages (../site: plain HTML, CSS and JavaScript, no bundler),
+# and the client plugin (`/client/client-plugin.wasm`) and the terminal view
+# (`/cli/cli.wasm`), which the build puts in ../client-plugin/dist.
+data = [
+    { src = "../site", dst = "/" },
+    { src = "../client-plugin/dist", dst = "/" },
+    # The site's settings, which are files of the folder: `_csp` (the dock,
+    # `home.{{root}}`, may frame the pages; the pages frame nothing) and
+    # `message-schema` (the app's live notes, as the dock reads them).
+    { src = "../site-settings", dst = "/" },
+    # The store's listing (../listing: `profile.json` and `appstore/`) rides in the site.
+    { src = "../listing", dst = "/" },
+]
+# The site is kept in Files: the folder `site` of this account's files in
+# `ipfs`, which the server serves (`serve_site`). Sites is not used.
+site-store = "files"
+server = "teams"
+# THE STORE: the package lists itself (packages/user/AppStore/STORE.md, "A package that lists itself") with the
+# store's `listIfReady`, the words of ../listing/profile.json, in BOTH scripts: `psibase install` names the site
+# before the postinstall and lists there; a boot stores every site after every postinstall and lists in the postboot.
+postinstall = [
+    { sender = "teams", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Teams", line = "Channels, direct messages and threads for a team, kept in your own files.", category = "social" } },
+]
+postboot = [
+    { sender = "teams", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Teams", line = "Channels, direct messages and threads for a team, kept in your own files.", category = "social" } },
+]
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_service.workspace = true
+psibase_macros.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+psibase-user-workspace-hack.workspace = true
+
+[dev-dependencies]
+teams-pkg = { path = "..", version = "0.29.0" }

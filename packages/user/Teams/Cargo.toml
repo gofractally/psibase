@@ -1,0 +1,32 @@
+[package]
+name = "teams-pkg"
+description = "Teams: channels, direct messages and threads for a team, kept sealed in each member's own files"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+package-name = "Teams"
+services = ["teams"]
+
+[package.metadata.psibase.dependencies]
+Accounts = "0.29.0"
+HttpServer = "0.29.0"
+# Files: the site is the folder `site` of the `teams` account's files, and
+# what each person writes is in their own files.
+Ipfs = "0.29.0"
+# The store: the package lists itself (the service's postinstall and postboot: `appstore.listIfReady`).
+AppStore = "0.29.0"
+# The keys a person's teammates seal to, and teammates' names.
+KeyRoots = "0.29.0"
+Profiles = "0.29.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+teams = { path = "service", version = "0.29.0" }
+psibase-user-workspace-hack.workspace = true
