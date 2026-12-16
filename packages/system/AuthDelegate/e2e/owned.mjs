@@ -145,7 +145,18 @@ try {
         .waitForFunction(() => document.getElementById("ask-role")?.dataset.outcome === "refused" || /Saved|Not saved|Proposed/.test(document.body.innerText) || [...document.querySelectorAll("iframe")].length > 0, null, { timeout: 5000 })
         .then(() => true, () => false);
     void outcome;
-    const status = await f.locator("#save-status", { hasText: /Saved|Not saved|Proposed/ }).waitFor({ timeout: 90000 }).then(() => f.locator("#save-status").innerText(), () => "(no status in 90 s)");
+    // (THE DOCK'S OWN APPROVAL SHEET, where Home has one for a send in a role no layer's page asked about: its
+    // "Approve" is pressed once, where it is drawn. Home roles-core.ts `mustApprove`.)
+    let approved = 0;
+    const done = f.locator("#save-status", { hasText: /Saved|Not saved|Proposed/ });
+    for (const until = Date.now() + 90000; Date.now() < until && !(await done.count()); await page.waitForTimeout(250)) {
+        const approve = page.locator("#ask-role-approve");
+        if (approved || !(await approve.isVisible().catch(() => false))) continue;
+        await shot("d-sheet");
+        await approve.click({ timeout: 5000 });
+        approved++;
+    }
+    const status = await done.waitFor({ timeout: 5000 }).then(() => f.locator("#save-status").innerText(), () => "(no status in 90 s)");
     const window_ = await page.evaluate(() => ({ strip: [...document.querySelectorAll("#ask-strip li")].map((li) => `${li.textContent}:${li.dataset.state}`).join(" > "), refused: document.getElementById("ask-role")?.dataset.outcome ?? null, words: document.getElementById("ask-app")?.textContent ?? null, note: document.querySelector("#role-note span")?.textContent ?? null }));
     await page.waitForTimeout(4000);
     await shot("d-saved");
@@ -158,8 +169,9 @@ try {
         canSave && mine.length === 1 && mine[0].sender === name && mine[0].actions.length === 1 && mine[0].actions[0].toLowerCase() === "auth-delg::actas" && applied >= 1 && onChain.includes("Shop " + shop) && !personsOwn.includes("Shop " + shop),
         `d. ONE SAVE AS THE OWNED ACCOUNT IS ONE TRANSACTION, auth-delg::actAs, SENT AND SIGNED BY THE PERSON, AND THE PROFILE CHANGED IS THE OWNED ACCOUNT'S: published ${JSON.stringify(sent)}; applied ${applied}; the chain's profile of ${shop}: ${onChain}; of the person: ${personsOwn}`,
     );
-    // (NOT HELD, SAID: what Home tells the person and the app of that send. Home's part; see the builder's report.)
-    console.log(`note d. after that send the page says "${status}" and the dock ${JSON.stringify(window_)}`);
+    // d2. WHAT THE PERSON READS OF A SEND THAT RAN: that it was saved. Never "Proposed for <name> — waiting for
+    // approval": nothing waits, the owner's one transaction did it (Home asks the auth plugin's `working-on`).
+    say(/Saved/.test(status) && !/Proposed|waiting for approval/.test(status) && !/Proposed|waiting for approval/.test(window_.note ?? ""), `d2. THE PERSON IS TOLD IT WAS SENT, not that it waits for approval: the page says "${status}"; the dock's sheet approved ${approved} time(s); the dock ${JSON.stringify(window_)}`);
 
     // e. THE WALLET IS TOLD THE OWNED ACCOUNT.
     const wallet = await loadAt("tokens");
