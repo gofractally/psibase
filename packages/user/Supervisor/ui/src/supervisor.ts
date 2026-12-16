@@ -604,6 +604,37 @@ export class Supervisor implements AppInterface {
         }
     }
 
+    /**
+     * WHETHER `account` KEEPS AN ACTION WAITING, in the word of its own auth service's plugin (`working-on` of
+     * roles-hook-auth), for the dock after a send in a role: `none`, the action is not waiting there (it ran, or was
+     * never the account's); else it is being decided, was sent later, or was declined. Which plugin is read from the
+     * chain HERE. Undefined: IT COULD NOT BE ASKED (no such account, a plugin without the hook, a word that is none
+     * of the four, a failure): the dock then concludes nothing from it.
+     */
+    async rolesWorking(callerOrigin: string, account: string, action: WireAction): Promise<{ service: string; state: string; headline: string; link: string | null } | undefined> {
+        if (serviceFromOrigin(callerOrigin) !== DOCK_APP) throw new Error("roles: only the dock unwinds a send");
+        try {
+            const service = await this.rolesAuthService(callerOrigin, account);
+            if (!service) return undefined;
+            const plugin = await toHomeAlias({ service, plugin: "plugin" });
+            // (Asked only of a plugin that exports the hook, in the one queue of entries: as `rolesRender`.)
+            const look = async () => {
+                this.setParentOrigination(callerOrigin);
+                await this.preload([plugin]);
+                return this.plugins.getPlugin(plugin).plugin.exports(ROLES_HOOK, "working-on");
+            };
+            const looked = this.entryQueue.then(look, look);
+            this.entryQueue = looked.catch(() => undefined);
+            if (!(await looked)) return undefined;
+            const said = await this.ownCall(callerOrigin, getCallArgs(service, "plugin", ROLES_HOOK, "working-on", [account, { sender: action.sender, service: action.service, method: action.method, rawData: fromHex(action.data) }]));
+            const state: unknown = said?.state;
+            if (state !== "none" && state !== "deciding" && state !== "sent" && state !== "declined") return undefined;
+            return { service, state, headline: rolesHeadline(said?.headline), link: rolesSitePath(said?.link) ?? null };
+        } catch {
+            return undefined;
+        }
+    }
+
     /** THE LEVEL `person` has in `account`, as the plugin of that account's own auth service says NOW (`level` of roles-hook-auth); undefined: no such account. */
     async rolesLevel(callerOrigin: string, account: string, person: string, atLeast?: number): Promise<{ service: string; level: string | undefined } | undefined> {
         if (serviceFromOrigin(callerOrigin) !== DOCK_APP) throw new Error("roles: only the dock says which role is in use");

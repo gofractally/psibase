@@ -7,6 +7,9 @@
 //   roles-send { account, actions }  what the layer at the bottom is to sign, sent as the signed-in person. Only
 //       actions of `account`'s own auth service (the layer that answered them) are sent this way.
 //
+//   roles-working { account, actions: [one] }  after a send: the auth plugin of `account` is asked its `working-on`
+//       for that action (does it keep it waiting). Null: it could not be asked.
+//
 // Bytes cross as lowercase hex. Only the dock's own channel may ask either.
 
 export interface WireAction {

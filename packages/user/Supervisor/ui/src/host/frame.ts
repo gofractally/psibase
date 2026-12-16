@@ -133,6 +133,8 @@ export type Legacy = {
     rolesSend?(origin: string, person: string, account: string, actions: WireAction[]): Promise<void>;
     /** What an action says, by the plugin of the service that owns it; undefined: it has no line for it. */
     rolesRender?(origin: string, action: WireAction): Promise<{ headline: string; detail: string | null } | undefined>;
+    /** Whether `account` keeps an action waiting, by its own auth plugin's `working-on`; undefined: it could not be asked. */
+    rolesWorking?(origin: string, account: string, action: WireAction): Promise<{ service: string; state: string; headline: string; link: string | null } | undefined>;
     /** The level `person` has in `account`, by that account's own auth plugin, asked now (./acting.ts `mayBeTold`). */
     rolesLevel?(origin: string, account: string, person: string, atLeast?: number): Promise<{ service: string; level: string | undefined } | undefined>;
     /** The auth service of an account, as the chain says it now. */
@@ -682,7 +684,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             // (Said back: the services that are a rung's own, so that the dock answers the same for a legacy page.)
             return post({ kind: "roles", id: request.id, ok: true, value: acting ? { account: acting.account, stack: [...acting.stack], auth: [...acting.auth] } : null });
         }
-        if (request.action === "roles-wrap" || request.action === "roles-send" || request.action === "roles-render") {
+        if (request.action === "roles-wrap" || request.action === "roles-send" || request.action === "roles-render" || request.action === "roles-working") {
             // A SEND IN A ROLE, UNWOUND BY THE DOCK (./roles-wire.ts): the `wrap` of an account's own auth plugin, and
             // the sending of what the bottom layer signs. TO THE DOCK'S OWN CHANNEL AND NO OTHER, for the account it
             // is signed in as.
@@ -694,12 +696,15 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             if (!isAccount(request.account) || !actions) return fail("not a send the host can read");
             const account = request.account;
             // (`roles-render`: one action, described by the plugin of the service that owns it, for a layer's ask page.)
-            if (request.action === "roles-render" && actions.length !== 1) return fail("one action is described at a time");
+            // (`roles-working`: one action, asked of the auth plugin of `account`, after a send: does it keep it waiting.)
+            if ((request.action === "roles-render" || request.action === "roles-working") && actions.length !== 1) return fail("one action is described at a time");
             const doing =
                 request.action === "roles-wrap"
                     ? legacy.rolesWrap?.(page.origin, account, isAccount(request.parent) ? request.parent : undefined, actions, saidOf(request.said))
                     : request.action === "roles-render"
                       ? legacy.rolesRender?.(page.origin, actions[0]).then((said) => said ?? null)
+                      : request.action === "roles-working"
+                        ? legacy.rolesWorking?.(page.origin, account, actions[0]).then((said) => said ?? null)
                       : legacy.rolesSend?.(page.origin, user, account, actions).then(() => true);
             if (!doing) return fail("this frame does not unwind sends");
             const said = await doing.then(
