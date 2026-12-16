@@ -94,8 +94,16 @@ const launched = async () => {
     const args = await pinned();
     if (ENGINE !== "webkit") return chromium.launch({ executablePath: exe, headless: true, args: ["--disable-features=LocalNetworkAccessChecks", ...args] });
     const wk = await webkit.launch({ headless: true });
+    // (Nor does WebKit under Playwright extend that acceptance to a shared worker's first request of a host: the
+    // host of client plugins is one. Supervisor's e2e/first-contact.mjs has a document ask the host first; it is
+    // beside this file where a walk is run from a flat copy.)
+    const { firstContact } = await import("../../../Supervisor/ui/e2e/first-contact.mjs").catch(() => import("./first-contact.mjs"));
     const newContext = wk.newContext.bind(wk);
-    wk.newContext = (options = {}) => newContext({ ignoreHTTPSErrors: true, ...options });
+    wk.newContext = async (options = {}) => {
+        const context = await newContext({ ignoreHTTPSErrors: true, ...options });
+        await firstContact(context, ENGINE);
+        return context;
+    };
     return wk;
 };
 export const browser = await launched();
