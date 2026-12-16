@@ -22,6 +22,15 @@
 //                              command for every chain package that changed
 //     REINSTALL_ALSO=<names>   (with it) a second `psibase install --reinstall Packages Config <names>`, timed; what
 //                              the sites of SAME_VERSION serve before and after it
+//     PAGE_UPDATES=<names>     (with it, or with CHANGED_PACKAGES) packages the chain has at the version the node now
+//                              offers, installed from other files: the Packages page must say "Update" for each
+//                              (button on) and, under the list, "Some installed packages have changed since they
+//                              were installed."; the page's own update brings them forward (their sites serve
+//                              other files), with no command line
+//   CHANGED_PACKAGES=<dir>     on a chain made with this build's Packages and Config and OLDER files of other
+//                              packages at the same version: nothing is exported and no command is run; with
+//                              NODE_PACKAGES=1 the node's directory is given the files of <dir>, and PAGE_UPDATES
+//                              names what the page must then offer and bring forward
 //   CONFIG_OUTSIDE=1           for a chain made before Config listed itself in the App Store: Home then shows
 //                              "You were sent a link to config.<network>." / "Open it" (a tab of its own) and the
 //                              sign-in page's "Continue as <producer>"; the walk takes that path and says so
@@ -270,7 +279,8 @@ globalThis.walkOnAsProducer = async (given) => {
     // (a key file ON DISK from there to the end of the upgrade); the command line, signing with it, installs
     // Packages and Config from <dir> (which holds them and index.json); the key file is deleted. The apps are then
     // installed in the browser as on any chain.
-    const NEWER = process.env.UPGRADE_WITH_CLI;
+    const WITH_CLI = Boolean(process.env.UPGRADE_WITH_CLI);
+    const NEWER = process.env.UPGRADE_WITH_CLI ?? process.env.CHANGED_PACKAGES;
     if (NEWER && !given.held) {
         const fs = await import("node:fs");
         const { execFile } = await import("node:child_process");
@@ -280,9 +290,9 @@ globalThis.walkOnAsProducer = async (given) => {
         const P = (args) => new Promise((resolve) => execFile(handOff.tools.psibase, args, { encoding: "utf8", timeout: 600000, maxBuffer: 64 << 20 }, (error, out, err) => resolve({ code: error ? (error.code ?? 1) : 0, out: String(out), said: `${out}${err}` })));
         const lastWords = (said) => said.split("\n").map((l) => l.trim()).filter(Boolean).slice(-4).join(" | ").slice(0, 700);
         const seen = (selector) => page.locator(selector).first().isVisible().catch(() => false);
-        outsideOk = true;
+        if (WITH_CLI) outsideOk = true;
 
-        await step(p, `ON A CHAIN WITH THE CONFIG OF BEFORE: Config (outside the dock), Packages, ${wanted[0]}'s "Install", the install button: the page says "Failed installing" and nothing is installed`, async () => {
+        if (WITH_CLI) await step(p, `ON A CHAIN WITH THE CONFIG OF BEFORE: Config (outside the dock), Packages, ${wanted[0]}'s "Install", the install button: the page says "Failed installing" and nothing is installed`, async () => {
             const config = await configAt("Packages");
             const did = asked.splice(0);
             let row;
@@ -306,7 +316,7 @@ globalThis.walkOnAsProducer = async (given) => {
             return `${did.join(", ")}; the page said: "${ended}"`;
         }, false);
 
-        await step(p, `AS ${PRODUCER}, AT THE KEYS SCREEN: "Export signing key", the passkey touched at the Vault's page, and the key file the page gives is SAVED (a key is on disk from here to the end of the upgrade)`, async () => {
+        if (WITH_CLI) await step(p, `AS ${PRODUCER}, AT THE KEYS SCREEN: "Export signing key", the passkey touched at the Vault's page, and the key file the page gives is SAVED (a key is on disk from here to the end of the upgrade)`, async () => {
             // (As production-handover.mjs walks it with EXPORT_UPGRADE.)
             const before = { ...W.touched };
             await page.goto(`https://supervisor.${root}/sign-in.html?step=manage&app=home&path=%2F`);
@@ -343,6 +353,7 @@ globalThis.walkOnAsProducer = async (given) => {
         const named = (v) => (process.env[v] ?? "").split(",").map((n) => n.trim()).filter(Boolean);
         const SAME = named("SAME_VERSION");
         const ALSO = named("REINSTALL_ALSO");
+        const UPDATES = named("PAGE_UPDATES");
         const { createHash } = await import("node:crypto");
         const https = await import("node:https");
         const zlib = await import("node:zlib");
@@ -391,7 +402,8 @@ globalThis.walkOnAsProducer = async (given) => {
             }
             return `${hash.digest("hex").slice(0, 12)} (${1 + linked.length} files)`;
         };
-        const servedAll = async () => Object.fromEntries(await Promise.all(SAME.map(async (n) => [n, await served(n)])));
+        const servedOf = async (names) => Object.fromEntries(await Promise.all(names.map(async (n) => [n, await served(n)])));
+        const servedAll = () => servedOf(SAME);
         const rowsSaid = async (config) => {
             const out = [];
             for (const n of SAME) {
@@ -406,7 +418,7 @@ globalThis.walkOnAsProducer = async (given) => {
         // (UPGRADE_NAMES: the one command an operator runs for every chain package that changed, from the chain as it was.)
         const FIRST_NAMES = named("UPGRADE_NAMES").length ? named("UPGRADE_NAMES") : ["Packages", "Config"];
         const firstMoves = SAME.filter((n) => FIRST_NAMES.includes(n) && SITES[n]);
-        await step(p, `THE COMMAND LINE, signing with that file: \`psibase login\`, then \`psibase install --reinstall ${FIRST_NAMES.join(" ")}\` from the newer packages: taken by the chain${firstMoves.length ? `; the sites of ${firstMoves.join(", ")} then serve other files than before` : ""}`, async () => {
+        if (WITH_CLI) await step(p, `THE COMMAND LINE, signing with that file: \`psibase login\`, then \`psibase install --reinstall ${FIRST_NAMES.join(" ")}\` from the newer packages: taken by the chain${firstMoves.length ? `; the sites of ${firstMoves.join(", ")} then serve other files than before` : ""}`, async () => {
             // (The faults: a key file the tool does not take; the exported key not an authority for the network's packages.)
             const login = await P(["login", ...node, "--sign", exported, PRODUCER]);
             check(login.code === 0, `psibase login was refused: ${lastWords(login.said)}`);
@@ -440,6 +452,15 @@ globalThis.walkOnAsProducer = async (given) => {
                 const beforeRows = [];
                 for (const n of missing) beforeRows.push(`${n}: ${(await rowOf(config, n)) ? "a row" : "no row"}`);
                 check(missing.every((_, i) => beforeRows[i].endsWith("no row")), `the page already offers what the node's directory does not hold: ${beforeRows.join(", ")}`);
+                // A CHAIN COMPARES EQUAL TO THE DIRECTORY IT WAS MADE FROM: before the newer files are there, nothing is
+                // offered as an update. (The fault: a boot that records no hash, or another one than the index states.)
+                let equal = "";
+                if (!WITH_CLI && UPDATES.length) {
+                    const rows = [];
+                    for (const n of UPDATES) rows.push(`${n} "${(await rowOf(config, n))?.button ?? "no row"}"`);
+                    check(rows.every((r) => r.endsWith('"Up to date"')), `on the chain as it was made, from the directory it was made from, the Packages page says ${rows.join(", ")}`);
+                    equal = `; with the directory the chain was made from the page said ${rows.join(", ")}`;
+                }
                 const files = fs.readdirSync(NEWER).filter((f) => f.endsWith(".psi"));
                 for (const f of files) fs.copyFileSync(path.join(NEWER, f), path.join(handOff.tools.packages, f));
                 // (The list last, and whole at once: a reader sees the old list or the new one.)
@@ -458,11 +479,13 @@ globalThis.walkOnAsProducer = async (given) => {
                 let alive = true;
                 try { process.kill(pid, 0); } catch { alive = false; }
                 check(alive, `the node (pid ${pid}) is not running any more`);
-                return `${did.join(", ")}; before: ${beforeRows.join(", ") || "nothing was missing"}; ${files.length} .psi files and index.json copied into ${handOff.tools.packages}; the rows came ${how}; the node is the same process (pid ${pid})`;
+                return `${did.join(", ")}; before: ${beforeRows.join(", ") || "nothing was missing"}${equal}; ${files.length} .psi files and index.json copied into ${handOff.tools.packages}; the rows came ${how}; the node is the same process (pid ${pid})`;
             }, false);
 
         if (SAME.length)
-            await step(p, `PACKAGES THE CHAIN HAS AT THE SAME VERSION AS THE NEWER BUILD, WITH OTHER CONTENTS (${SAME.join(", ")}): what Config's Packages page says for each (RECORDED: nothing is held), and what their sites serve now`, async () => {
+            await step(p, `PACKAGES THE CHAIN HAS AT THE SAME VERSION AS THE NEWER BUILD, WITH OTHER CONTENTS (${SAME.join(", ")}): what Config's Packages page, loaded again, says for each (RECORDED: nothing is held), and what their sites serve now`, async () => {
+                // (Loaded again: the page reads what the node offers once, as it loads.)
+                await page.goto(`${HOME}/`);
                 const config = await configAt("Packages");
                 asked.length = 0;
                 const rows = await rowsSaid(config);
@@ -470,7 +493,90 @@ globalThis.walkOnAsProducer = async (given) => {
                 return `the Packages page: ${rows}; served now: ${SAME.map((n) => `${n} ${given.servedBefore[n]}`).join(", ")}`;
             }, false);
 
-        if (ALSO.length)
+        const NOTE = "Some installed packages have changed since they were installed.";
+        if (UPDATES.length)
+            await step(p, `THE PACKAGES PAGE BRINGS FORWARD WHAT CHANGED AT THE SAME VERSION (${UPDATES.join(", ")}), WITH NO COMMAND LINE: each row says "Update" with its button on, and under the list the page says "${NOTE}"; "Update" on each row, the page's install button, and whatever is asked after; their sites then serve other files than before, their rows say "Up to date", the line is gone, and the person is still in Home as ${PRODUCER}`, async () => {
+                // (The fault: every build makes its packages at one version, and a page that compares versions only says
+                // "Up to date", button off, for a package whose file changed: only the command line could bring it forward.)
+                const started = Date.now();
+                const before = { ...W.touched };
+                const pushedBefore = pushes.length;
+                await page.goto(`${HOME}/`);
+                let config = await configAt("Packages");
+                const did = asked.splice(0);
+                const buttonOf = (row) => row.row.locator("button.rounded-sm.border");
+                const said = async (frame) => {
+                    const rows = {};
+                    for (const n of UPDATES) {
+                        let row;
+                        for (const end = Date.now() + 60000; !(row = await rowOf(frame, n)) && Date.now() < end; ) await pause(300);
+                        rows[n] = row ? `"${row.button}"${(await buttonOf(row).isDisabled().catch(() => true)) ? " (the button is off)" : ""}` : "no row";
+                    }
+                    return rows;
+                };
+                // (The list of what the node offers is read a moment after the rows of what is installed.)
+                let rows = await said(config);
+                for (const end = Date.now() + 30000; UPDATES.some((n) => rows[n] !== '"Update"') && Date.now() < end; await pause(500)) rows = await said(config);
+                const wrong = UPDATES.filter((n) => rows[n] !== '"Update"');
+                check(wrong.length === 0, `the Packages page does not offer an update of ${wrong.join(", ")}: it says ${UPDATES.map((n) => `${n} ${rows[n]}`).join(", ")}`);
+                check(await config.getByText(NOTE).first().isVisible().catch(() => false), `the page does not say "${NOTE}"`);
+                const servedBefore = await servedOf(UPDATES);
+                const install = config.getByRole("button", { name: /^Install \d+ packages$/ });
+                for (const n of UPDATES) {
+                    const row = await rowOf(config, n);
+                    // (A row another one's press already took in is left as it is: a second press would take it out.)
+                    if ((await row.row.locator('[role="checkbox"][aria-checked="true"]').count()) === 0) await buttonOf(row).click();
+                    for (const end = Date.now() + 60000; ; await pause(300)) {
+                        const now = await rowOf(config, n);
+                        if (now && now.button !== "Processing" && (await now.row.locator('[role="checkbox"][aria-checked="true"]').count()) > 0 && !(await install.isDisabled().catch(() => true))) break;
+                        if (Date.now() > end) throw new Error(`"Update" on ${n}'s row was not taken: ${now ? `"${now.button}"` : "no row"}; the page: ${await words(config, 300)}`);
+                    }
+                    did.push(`${n}'s row: "Update"`);
+                }
+                const label = (await install.innerText()).replace(/\s+/g, " ").trim();
+                check(Number(label.match(/\d+/)?.[0]) >= UPDATES.length, `the install button says "${label}" for ${UPDATES.length} updates`);
+                await install.click();
+                did.push(`"${label}"`);
+                const screens = [];
+                let last = "";
+                let ended;
+                for (const end = Date.now() + 600000; !ended; await pause(250)) {
+                    const now = [...(await toastsOf(config)), ...(await toastsOf(page))];
+                    const key = now.join(" | ");
+                    if (key !== last) screens.push(`${Math.round((Date.now() - started) / 1000)}s: ${key}`), (last = key);
+                    ended = now.find((t) => /Installed package|Proposed package installation|Failed installing/.test(t));
+                    if (Date.now() > end) throw new Error(`the update said nothing final in 600 s; the page said: ${screens.join(" ; ")}; Config: ${await words(config, 300)}`);
+                }
+                await shot("page-updates-said");
+                check(/Installed package/.test(ended), `Config said: "${ended}" after ${Math.round((Date.now() - started) / 1000)} s; the page said: ${screens.join(" ; ")}; the supervisor said: ${p.log.filter((l) => /Supervisor:|failed/.test(l)).slice(-8).join(" | ")}; pushes: ${pushes.slice(pushedBefore).map((x) => `${x.status} (${x.bytes} bytes) ${x.text.slice(0, 160)}`).join(" | ")}`);
+                const seconds = Math.round((Date.now() - started) / 1000);
+                let servedAfter = await servedOf(UPDATES);
+                const moves = (n) => !SITES[n] || servedAfter[n] !== servedBefore[n];
+                for (const end = Date.now() + 60000; !UPDATES.every(moves) && Date.now() < end; await pause(1000)) servedAfter = await servedOf(UPDATES);
+                const unread = UPDATES.filter((n) => SITES[n] && (servedBefore[n].startsWith("status") || servedAfter[n].startsWith("status")));
+                check(unread.length === 0, `what ${unread.join(", ")} serves could not be read: ${unread.map((n) => `${n} ${servedBefore[n]} -> ${servedAfter[n]}`).join(", ")}`);
+                const stayed = UPDATES.filter((n) => !moves(n));
+                check(stayed.length === 0, `the page's update left the site of ${stayed.join(", ")} as it was: ${stayed.map((n) => `${n} ${servedBefore[n]}`).join(", ")}`);
+                // THE PERSON, WHO WAS SIGNED IN ALL ALONG: the tab they have open, loaded again (Home and the sign-in page were replaced under it).
+                await page.goto(`${HOME}/`);
+                let bar = "";
+                for (const end = Date.now() + 60000; Date.now() < end; await pause(500)) {
+                    bar = await words(page, 200);
+                    if (bar.includes(`@${PRODUCER}`)) break;
+                }
+                check(bar.includes(`@${PRODUCER}`) && new URL(page.url()).host === new URL(HOME).host, `after the update Home does not show ${PRODUCER}: the tab is at ${page.url()} and says "${bar}"`);
+                config = await configAt("Packages");
+                asked.length = 0;
+                rows = await said(config);
+                for (const end = Date.now() + 60000; UPDATES.some((n) => !rows[n].startsWith('"Up to date"')) && Date.now() < end; await pause(500)) rows = await said(config);
+                const behind = UPDATES.filter((n) => !rows[n].startsWith('"Up to date"'));
+                check(behind.length === 0, `after the update the Packages page says ${UPDATES.map((n) => `${n} ${rows[n]}`).join(", ")}`);
+                check(!(await config.getByText(NOTE).first().isVisible().catch(() => false)), `the page still says "${NOTE}"`);
+                given.servedBefore = undefined;
+                return `${did.join(", ")}; passkey prompts: made ${W.touched.create - before.create}, used ${W.touched.get - before.get}; ${seconds} s to the page's last word; the page said: ${screens.join(" ; ")}; transactions pushed: ${pushes.slice(pushedBefore).map((x) => `${x.status} (${x.bytes} bytes)`).join(", ")}; served before -> after: ${UPDATES.map((n) => `${n} ${servedBefore[n]} -> ${servedAfter[n]}`).join(", ")}; the rows then: ${UPDATES.map((n) => `${n} ${rows[n]}`).join(", ")}; Home loaded again says "${bar.slice(0, 80)}"`;
+            });
+
+        if (WITH_CLI && ALSO.length)
             await step(p, `THE COMMAND LINE AGAIN, ONE COMMAND FOR EVERY CHAIN PACKAGE THAT CHANGED: \`psibase install --reinstall Packages Config ${ALSO.join(" ")}\`: taken by the chain; the sites of ${SAME.filter((n) => ALSO.includes(n)).join(", ") || "(none named)"} then serve other files than before; and the person signed in to Home is still in Home as ${PRODUCER}`, async () => {
                 // (The faults: --reinstall leaving a package of the same version as it was; a postinstall that cannot run twice;
                 // a person signed out, or left on a page that no longer works, when Home and the sign-in page are replaced.)
@@ -499,7 +605,7 @@ globalThis.walkOnAsProducer = async (given) => {
                 return `psibase install -a … --ca … --token <token> --package-source <dir> --reinstall -y --sign ${PRODUCER}.active.pem Packages Config ${ALSO.join(" ")}: status 0 in ${seconds} s; it said: ${replaced.join(" | ").slice(0, 900) || lastWords(r.said)}; served before -> after: ${SAME.map((n) => `${n} ${before[n]} -> ${after[n]}`).join(", ")}; changed: ${moved.join(", ") || "none"}; Home loaded again says "${bar.slice(0, 80)}"`;
             }, false);
 
-        await step(p, "the exported key file is deleted", async () => {
+        if (WITH_CLI) await step(p, "the exported key file is deleted", async () => {
             fs.rmSync(exported);
             check(!fs.existsSync(exported), "the key file is still there");
             return `${exported} is gone`;
