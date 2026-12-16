@@ -349,7 +349,14 @@ await step(`3. ${B} joins and answers post 1 with its own "Reply": post 2, marke
     const join = f.locator('div:has(> span:text-is("Join this community to reply.")) button:has-text("Join community")');
     await until(b, `${B}: neither Join nor the reply's box`, async () => (await join.isVisible().catch(() => false)) || (await area(f).isVisible().catch(() => false)), () => allowProfiles(b));
     if (!(await area(f).isVisible().catch(() => false))) await press(b, join, "Forum, the topic's foot: Join community");
-    f = await inForum(b, 'textarea[aria-label="Your reply"]', `${B}: no reply box after Join`);
+    // (What Forum says meanwhile in its notes is kept, to say it if the reply's box does not come.)
+    const notes = new Set();
+    const noting = setInterval(() => void forumFrame(b)?.locator("[data-sonner-toast]").allInnerTexts().then((all) => all.forEach((t) => notes.add(words(t)))).catch(() => {}), 150);
+    try {
+        f = await inForum(b, 'textarea[aria-label="Your reply"]', () => `${B}: no reply box after Join; Forum's notes meanwhile: ${JSON.stringify([...notes])}`);
+    } finally {
+        clearInterval(noting);
+    }
     await press(b, f.locator("#p1").getByRole("button", { name: "Reply", exact: true }), "Forum, post 1: Reply");
     await composer(f).filter({ hasText: "Replying to post 1" }).waitFor({ state: "visible", timeout: T });
     await press(b, area(f), "Forum, the reply's text");
