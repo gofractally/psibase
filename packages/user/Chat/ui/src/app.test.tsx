@@ -99,7 +99,8 @@ const settle = async (rounds = 20) => {
 const wait = (ms: number) => act(async () => { await new Promise((done) => setTimeout(done, ms)); });
 
 type Shown = { vault: FakeVault; pressed: string[]; setMedia: (call: Hex, patch: Partial<CallMedia>) => void; routed: (account: string, route: "direct" | "relayed") => void; signIn: ReturnType<typeof vi.fn> };
-const show = async (plugin: FakePlugin, path = "/", more: { vault?: FakeVault; ownTab?: boolean } = {}): Promise<Shown> => {
+/** `setup: false`: the first screen of an account that has no chat key is left as it is (its one button is not pressed). */
+const show = async (plugin: FakePlugin, path = "/", more: { vault?: FakeVault; ownTab?: boolean; setup?: boolean } = {}): Promise<Shown> => {
     const host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
@@ -111,6 +112,7 @@ const show = async (plugin: FakePlugin, path = "/", more: { vault?: FakeVault; o
     const seeds = (user: string) => stores.get(user) ?? stores.set(user, vaultSeedStore(plugin, vault, user)).get(user)!;
     await act(async () => root.render(<App plugin={plugin} rtc={rtc} router={router} seeds={seeds} ownTab={more.ownTab ?? false} onSignIn={signIn} onProceed={() => undefined} />));
     await settle();
+    if (more.setup !== false && find("gate-setup")) await press(button("Set up Chat"));
     return { vault, pressed, setMedia: set, routed, signIn };
 };
 
@@ -1258,6 +1260,27 @@ describe("the layout", () => {
 // ---------------------------------------------------------- the chat key
 
 describe("the account's chat key", () => {
+    it("is not made, saved or published by opening the page, at whatever address: that takes the one press", async () => {
+        const plugin = new FakePlugin("alice").contact("bob");
+        const { vault } = await show(plugin, `/c/${hex16(1)}`, { setup: false });
+        expect(text(find("gate-setup"))).toContain("Set up Chat");
+        expect(Array.from(find("gate-setup")!.querySelectorAll("button")).map((b) => text(b))).toEqual(["Set up Chat"]);
+        // However long the page is open and whatever the plugin says meanwhile.
+        await act(async () => plugin.emit("status", {}));
+        await settle();
+        const acted = ["settings_write", "unlock", "publish_keys", "sync", "mark_read"];
+        expect(plugin.calls.map((c) => c.method).filter((m) => acted.includes(m))).toEqual([]);
+        expect(vault.sealed).toBe(0);
+        expect(plugin.file).toBeNull();
+        expect(plugin.chainSeed).toBeNull();
+        // The press: made, saved, handed over, published.
+        await press(button("Set up Chat"));
+        expect(plugin.calls.map((c) => c.method).filter((m) => ["settings_write", "unlock", "publish_keys"].includes(m))).toEqual(["settings_write", "unlock", "publish_keys"]);
+        expect(plugin.chainSeed).toBe(plugin.made("unlock")[0].seed);
+        expect(find("gate-setup")).toBeNull();
+        expect(find("list")).toBeTruthy();
+    });
+
     it("is made, saved sealed to the account's file, handed to the plugin and published, the first time", async () => {
         const plugin = new FakePlugin("alice").contact("bob");
         const { vault } = await show(plugin);
@@ -1272,7 +1295,8 @@ describe("the account's chat key", () => {
         const document_ = JSON.parse(new TextDecoder().decode(Uint8Array.from(plugin.file!.slice(2).match(/../g)!, (h) => parseInt(h, 16))));
         expect(document_.values).toEqual({ seed });
         const order = plugin.calls.map((c) => c.method).filter((m) => ["settings_read", "make_seed_needed", "settings_write", "unlock", "publish_keys"].includes(m));
-        expect(order).toEqual(["settings_read", "make_seed_needed", "settings_write", "unlock", "publish_keys"]);
+        // (Looked for twice: when the page opened, which made nothing, and at the press of "Set up Chat".)
+        expect(order).toEqual(["settings_read", "make_seed_needed", "settings_read", "make_seed_needed", "settings_write", "unlock", "publish_keys"]);
         expect(plugin.chainSeed).toBe(seed);
         expect(find("list")).toBeTruthy();
         // Nothing of it is kept in the browser's own stores.

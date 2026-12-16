@@ -63,6 +63,11 @@ export interface SeedStore {
 export type Identity =
     | { kind: "ready" }
     | { kind: "signed-out" }
+    /**
+     * The account has no chat key yet, and making one takes the person's press: it is saved to their files and
+     * published in transactions they sign. Opening the page (at whatever address, from whatever link) starts none.
+     */
+    | { kind: "setup" }
     /** The vault is locked in this browser: the seed cannot be opened (or sealed). */
     | { kind: "locked" }
     /**
@@ -83,7 +88,12 @@ const status = (plugin: Calls) => plugin.call("status", {});
  * for which seed and key version it already read the file again. (The plugin says its status changed when it is
  * unlocked, and the page then asks again: without this each run would read the file and unlock once more.)
  */
-export type Memo = { handed?: Hex; reread?: string };
+export type Memo = {
+    handed?: Hex;
+    reread?: string;
+    /** THE PERSON PRESSED "Set up Chat": a first key may be made, saved and published. Over once it is published. */
+    setup?: boolean;
+};
 
 type Random = () => Uint8Array;
 const fresh: Random = () => crypto.getRandomValues(new Uint8Array(32));
@@ -115,6 +125,10 @@ const unlock = async (plugin: Calls, memo: Memo, seed: Hex): Promise<Status> => 
  *      (`make_seed_needed`), 32 random bytes, SAVED FIRST, then `unlock(seed)`; if the chain HAS keys, the seed
  *      is on another device or lost, and the page says so (`mismatch`, `lost`) and makes nothing.
  *   3. Published: ready. The chain has NO keys for the account: `publish_keys()`.
+ *
+ * NOTHING IS WRITTEN OR SIGNED WITHOUT A PRESS: saving a first seed (step 2) and publishing a first key (step 3)
+ * are transactions, so each waits for the one press of the first screen (`setup`, `memo.setup`). Reading the file
+ * and handing its seed to the plugin sign nothing.
  *      The chain has OTHER keys (`mismatch`: another device made a seed at the same moment and its `setKeys`
  *      landed; or the file was replaced): the file is read again ONCE and its seed tried; if the keys still
  *      differ the page says so. Nothing is ever published over other keys without the one press
@@ -132,6 +146,7 @@ export const bootstrap = async (plugin: Calls, store: SeedStore, memo: Memo = {}
             if (file.kind === "seed") seed = file.seed;
             else {
                 if (!(await plugin.call("make_seed_needed", {}))) return { kind: "mismatch", lost: true };
+                if (!memo.setup) return { kind: "setup" };
                 const saved = await made(store, random);
                 if (!("seed" in saved)) return saved;
                 seed = saved.seed;
@@ -141,9 +156,13 @@ export const bootstrap = async (plugin: Calls, store: SeedStore, memo: Memo = {}
         }
         if (now.published) return { kind: "ready" };
         if (!now.mismatch) {
+            if (!memo.setup) return { kind: "setup" };
             // (Refused where another device set the row in this very moment: said, and the next try finds the mismatch.)
             now = await plugin.call("publish_keys", {});
-            if (now.published) return { kind: "ready" };
+            if (now.published) {
+                memo.setup = false;
+                return { kind: "ready" };
+            }
             if (!now.mismatch) return { kind: "error", text: "Your chat key was not published. Try again." };
         }
         // OTHER KEYS ON THE CHAIN. The file is read again, once for this seed and these keys: the seed that won is there.

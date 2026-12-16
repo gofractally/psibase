@@ -1,5 +1,5 @@
 // WHAT STANDS BETWEEN THE PAGE AND THE MESSAGES (../identity.ts): nobody is
-// signed in; the vault is locked; Files asks once; the chain has other
+// signed in; Chat was never set up for the account; the vault is locked; Files asks once; the chain has other
 // keys than this device's. Each is said on a screen of its own, with the
 // one thing to do. Nothing here decides anything: `bootstrap` did.
 import { KeyRound, Lock, LogIn, MessageCircle, RefreshCw } from "lucide-react";
@@ -31,6 +31,7 @@ export const Gate = ({
     busy,
     onSignIn,
     onRetry,
+    onSetup,
     onPublish,
     onProceed,
 }: {
@@ -41,6 +42,8 @@ export const Gate = ({
     busy: boolean;
     onSignIn: () => void;
     onRetry: () => void;
+    /** The one press that makes the account's first chat key. */
+    onSetup: () => void;
     onPublish: () => void;
     onProceed: (hop: string) => void;
 }) => {
@@ -55,6 +58,17 @@ export const Gate = ({
                             <LogIn aria-hidden /> Sign in
                         </button>
                     )}
+                </Screen>
+            );
+        case "setup":
+            return (
+                <Screen id="setup" icon={<MessageCircle />} title="Set up Chat">
+                    <p>
+                        Private messages and calls with the people you know. Only you and the people you write to can read what you send.
+                    </p>
+                    <button type="button" className="btn primary" disabled={busy} onClick={onSetup}>
+                        Set up Chat
+                    </button>
                 </Screen>
             );
         case "locked":
