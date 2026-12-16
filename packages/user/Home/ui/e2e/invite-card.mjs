@@ -3,8 +3,9 @@
 // description THE LINK'S OWN PAGE serves to whoever previews it (its `og:` words; Invite query-service page.rs).
 //
 //   1. the person signs up by the host's invitation and is in Home;
-//   2. "＋ Create a new account" in the account's menu opens the Invite app; "Create invite" (the wallet asks; they
-//      approve) ends on "Invite ready";
+//   2. "＋ Create a new account" in the account's menu opens the dock's own page "New account" (on the stage, its
+//      title and its way out in the window; left by that way out); the Invite app is opened from the network's menu;
+//      "Create invite" (the wallet asks; they approve) ends on "Invite ready";
 //   3. what is pressed on that screen is ALL IN THE WINDOW WITHOUT SCROLLING: Copy, Cancel invite, Share…, Use it on
 //      this device, ‹ All invites;
 //   4. the card is under them, reached by scrolling: its caption, its picture LOADED and of the shape it is served in,
@@ -234,16 +235,34 @@ context.on("request", (r) => {
     }
 });
 let frame, link;
-await step('2. "Create a new account" in the account\'s menu, "Create invite", the wallet\'s question: "Invite ready"', async () => {
+await step('2. "Create a new account" in the account\'s menu is the dock\'s own page; the Invite app, "Create invite", the wallet\'s question: "Invite ready"', async () => {
     if (!(await page.locator("#panel-me.open").isVisible().catch(() => false))) await press(page, "#me", "the bar's account button", "end");
     await page.locator("#panel-me.open").waitFor({ state: "visible", timeout: T });
     const row = await press(page, "#panel-me #me-new-account", "the account's menu");
+    // THE DOCK'S OWN PAGE "New account" (new-account.ts): on the stage, not in the drop-down; its title and its way
+    // out are in the window as it comes up. (Whether an account can be made is the chain's: not walked here.)
+    const made = page.locator("#new-account");
+    await until("the dock's New account page", async () => (await made.isVisible()) && words(await made.locator("#na-title").innerText()));
+    check(!(await page.locator("#panel-me.open").isVisible().catch(() => false)), "the account's menu is still open over the New account page");
+    check(!inviteFrame(), "the row opened the Invite app");
+    const naTitle = words(await made.locator("#na-title").innerText());
+    const vp = page.viewportSize();
+    if (!inWindow(await made.locator("#na-title").boundingBox(), vp)) red(`NOT IN THE WINDOW without scrolling: the New account page's title "${naTitle}"`);
+    await shot("new-account");
+    const out = await press(page, made.locator("#na-cancel:visible, #na-done:visible").first(), "the New account page");
+    await until("the New account page taken down", async () => !(await made.isVisible()));
+    // THE INVITE APP, as a person opens any app: the network's button, and its row in what drops down.
+    await press(page, "#net", "the bar's network button");
+    await page.locator("#panel-net.open").waitFor({ state: "visible", timeout: T });
+    const entry = page.locator('#panel-net.open [data-open="invite"]:visible').first();
+    if (!(await entry.isVisible().catch(() => false))) await press(page, page.locator('#panel-net.open [data-do="net-all"]:visible').first(), "the network's menu");
+    await press(page, entry, "the network's menu");
     frame = await until("the Invite app in Home", async () => inviteFrame());
     link = await makeInvite();
     const title = words(await frame.locator("#ready h1").innerText());
     check(title === "Invite ready", `the screen is titled "${title}"`);
     await shot("ready");
-    return `"${row}" → "${title}", ${link.replace(/#.*/, "#…")}`;
+    return `"${row}" → the dock's page "${naTitle}", left by "${out}"; the Invite app from the network's menu → "${title}", ${link.replace(/#.*/, "#…")}`;
 });
 /** On the Invite app's first page: the sums typed, "Create invite", the wallet's question answered. The new invite's link, from "Invite ready". */
 async function makeInvite() {
