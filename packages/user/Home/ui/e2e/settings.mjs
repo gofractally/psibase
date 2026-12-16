@@ -79,6 +79,13 @@ const finish = async () => {
     await browser?.close().catch(() => {});
     process.exit(failed || reds.length ? 1 : 0);
 };
+let shotN = 0;
+/** A picture of the page as it is, for somebody to look at (SHOTS). */
+const shot = async (name) => {
+    // (Once the menu that was pressed has slid away.)
+    await page.locator("#panel-me").waitFor({ state: "hidden", timeout: 3000 }).catch(() => {});
+    if (shots) await page.screenshot({ path: `${shots}/settings-${ENGINE}-${VIEW}-${String(++shotN).padStart(2, "0")}-${name}.png` }).catch(() => {});
+};
 /** A step: a FAIL ends the walk (what follows stands on it). */
 const step = async (label, fn) => {
     try {
@@ -123,7 +130,15 @@ const press = async (p, selector, what, at) => {
     await loc.waitFor({ state: "visible", timeout: T });
     const label = words(await loc.innerText().catch(() => "")) || "(no words)";
     const vp = p.viewportSize();
+    // (A menu slides in: the thing is looked at where it comes to rest, as a person waits for it.)
     let box = await loc.boundingBox();
+    for (const end = Date.now() + 3000; Date.now() < end; ) {
+        await p.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
+        const next = await loc.boundingBox();
+        const still = !!box && !!next && box.x === next.x && box.y === next.y && box.width === next.width && box.height === next.height;
+        box = next;
+        if (still) break;
+    }
     if (!inWindow(box, vp)) {
         red(`NOT IN THE WINDOW without scrolling: ${what}: "${label}" — ${VIEW}: at y ${Math.round(box?.y ?? -1)} to ${Math.round((box?.y ?? 0) + (box?.height ?? 0))} of ${vp.height}`);
         await loc.scrollIntoViewIfNeeded().catch(() => {});
@@ -273,6 +288,7 @@ await step(`2. "Settings" in the account's menu opens the frame at its own addre
     check(inMenu.settings === 0, `the menu still holds ${inMenu.settings} setting(s) of its own`);
     await menuSettings();
     const s = await shown();
+    await shot("opened");
     check(s.hash === "/#settings", `the address is ${s.hash}, not /#settings`);
     check(!s.desktop, "Home's own page is drawn under Settings");
     check(s.tab === "Settings", `the tab is titled "${s.tab}"`);
@@ -296,6 +312,7 @@ await step("3. each section by the list's own row: General, Apps, Published keys
     };
     const g = NARROW ? await toSection("general") : await shown();
     check(g.title === "General", `General is titled "${g.title}"`);
+    await shot("general");
     const general = await page.evaluate(() => {
         const r = document.querySelector('#settings .st-pane[data-section="general"]');
         const text = (sel) => (r?.querySelector(sel)?.textContent ?? "").replace(/\s+/g, " ").trim();
@@ -310,6 +327,7 @@ await step("3. each section by the list's own row: General, Apps, Published keys
     await backToList();
     const a = await toSection("apps");
     check(a.title === "Apps", `Apps is titled "${a.title}"`);
+    await shot("apps");
     const apps = await page.evaluate(() => {
         const r = document.querySelector('#settings .st-pane[data-section="apps"]');
         return { groups: [...(r?.querySelectorAll(".st-group") ?? [])].map((h) => h.textContent.trim()), rows: r?.querySelectorAll(".st-card .item, .st-card .choice").length ?? 0, none: (r?.querySelector("#settings-apps-none")?.textContent ?? "").trim() };
@@ -328,6 +346,7 @@ await step("3. each section by the list's own row: General, Apps, Published keys
             return rows || none ? { rows, none } : undefined;
         }),
     );
+    await shot("keys");
     out.push(keys.rows ? `Published keys: ${keys.rows} row(s)` : `Published keys: "${keys.none}"`);
     return out.join("; ");
 });
@@ -443,6 +462,7 @@ await step(`7. as a member of ${TEAM}: "Settings" is that role's own page, the p
     check((await page.locator("#settings #role-copy").count()) === 1, 'the role\'s page has no "Copy settings from" row');
     await press(page, '#settings [data-do="look-light"]', "the role's settings, Appearance");
     await until("Light chosen in the role", async () => (await shown()).look === "look-light");
+    await shot("role");
     const own = `home.settings.v1.${NAME}`, roles = `${own}/roles/${TEAM}`;
     const kept = await until("the role's choice kept under the role's own name", async () => {
         const all = await stored();
