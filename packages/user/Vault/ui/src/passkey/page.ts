@@ -45,12 +45,17 @@
 //        page or an app that found it locked. `fresh`: the passkey is used
 //        anew for one action on the vault's page.
 //
+//   `other=1` on any of them: whoever sent the visitor says they chose "Other options" there. The account's secret
+//        key is asked for at once, in place of the passkey, and no passkey is asked for unless they go back to it
+//        (`obtain`, secret-key.ts). The same link is on this page wherever it waits for a passkey.
+//
 // For `create` and `get` the visitor is sent back to Supervisor's sign-in
 // page with `pk=<handle>`: the name under which what the passkey unlocked
 // is kept here (held.ts). It means nothing to anyone but this origin, and
 // only Supervisor's own page can ask anything with it. A failure goes back
 // as `pk_error`.
 import { rootHost } from "../session";
+import { here } from "../place";
 import * as store from "../store";
 import { idOf } from "../session";
 import { bytesToHex, signText } from "./account-keys";
@@ -84,7 +89,9 @@ import {
     onPasskeyWithoutSecret,
     readPasskey,
     unlockWith,
+    unlockWithSecretKey,
 } from "./passkey";
+import { WORDS as KEY_WORDS, passkeyOrKey, secretKeyForm } from "./secret-key";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const query = new URLSearchParams(location.search);
@@ -123,6 +130,9 @@ const screen = (title: string, lede: string, busy = false) => {
     $("fb-keep").hidden = true;
     $("fb-ask").hidden = true;
     $("export").hidden = true;
+    $("other").hidden = true;
+    $("sk").hidden = true;
+    $("sk").replaceChildren();
     $("wait").hidden = true;
     $("why").hidden = true;
 };
@@ -358,6 +368,81 @@ const withGesture = async <T>(label: string, request: () => Promise<T>, askFirst
     }
 };
 
+// ------------------------------------------ another way than a passkey
+//
+// THE ACCOUNT'S SECRET KEY, TYPED (secret-key.ts): behind a small "Other options" link wherever this page waits for
+// a passkey, and asked for at once where whoever sent the visitor says they chose it there (`other=1`). What is
+// typed takes the place of the passkey's secret and everything after is the same. A visitor who never presses the
+// link is asked for their passkey exactly as before.
+
+/** A secret key was typed in place of a passkey in this visit: no passkey was made, and none is spoken of. */
+let keyUsed = false;
+
+/** What a passkey, or the key typed in its place, gave: unlocked once, by the way that belongs to it. */
+type Obtained = { unlock(): Promise<Unlocked> };
+
+/** The link, under whatever the screen shows. Only on the vault's own page (never in a frame). */
+const offerOther = (onPress: () => void) => {
+    if (!here().own) return;
+    const link = $<HTMLButtonElement>("other-way");
+    link.textContent = KEY_WORDS.link;
+    link.onclick = () => {
+        link.onclick = null;
+        onPress();
+    };
+    $("other").hidden = false;
+};
+
+/** The screen that asks for the key. The 32 bytes, or nothing where the visitor goes back to the passkey. */
+const askSecretKey = () =>
+    new Promise<Uint8Array | undefined>((resolve, reject) => {
+        screen(KEY_WORDS.title, KEY_WORDS.lede(location.hostname));
+        const form = secretKeyForm(
+            here(),
+            document,
+            (secret) => {
+                screen("One moment", "Making your keys.", true);
+                resolve(secret);
+            },
+            () => resolve(undefined),
+        );
+        if (!form) return reject(new Error("A secret key is asked for on the vault's own page only."));
+        $("sk").append(form);
+        $("sk").hidden = false;
+        form.querySelector("input")?.focus();
+    });
+
+/**
+ * A PASSKEY, OR THE KEY TYPED IN ITS PLACE (secret-key.ts `passkeyOrKey`). `draw` puts up the screen that says a
+ * passkey is asked for; `request` asks for it. `userId`: the label a passkey made here would carry.
+ */
+const obtain = async (label: string, draw: () => void, request: (signal: AbortSignal) => Promise<PrfResult>, askFirst = false, userId?: Uint8Array): Promise<Obtained> => {
+    const got = await passkeyOrKey({
+        passkey: (signal, ask) => {
+            draw();
+            // (A request ended because the visitor left it is not a refusal of theirs, whatever the browser calls it:
+            // `withGesture` would otherwise offer its button for it.)
+            return withGesture(
+                label,
+                () =>
+                    request(signal).catch((e) => {
+                        throw signal.aborted ? new Error("left for another way") : e;
+                    }),
+                ask,
+            );
+        },
+        offer: offerOther,
+        withdraw: () => ($("other").hidden = true),
+        key: askSecretKey,
+        keyFirst: query.get("other") === "1" && here().own,
+        askFirst,
+        userId,
+    });
+    if (got.by === "passkey") return { unlock: () => unlockWith(got.prf) };
+    keyUsed = true;
+    return { unlock: () => unlockWithSecretKey(got.prf) };
+};
+
 // ----------------------------------------------------------------- flows
 
 /** "This browser already holds <account>": no passkey is made for a name whose vault or signing key is here and is an account's. */
@@ -370,21 +455,22 @@ const heldHere = async (): Promise<boolean> => {
 const create = async () => {
     // (Only on the sign-in page's word for this very address: `start`.)
     const isNew = query.get("new") === "1";
-    screen("Creating your passkey", "Follow the prompt from your device.", true);
+    const creating = () => screen("Creating your passkey", "Follow the prompt from your device.", true);
+    creating();
     $("who").textContent = `For ${account} on ${rootName}`;
     const chain = bytesToHex(await fetchChainId());
-    const prf = await withGesture("Create the passkey", () =>
-        createPasskey(
-            rootName,
-            { name: account, displayName: account },
-            () => screen("One more touch", "Confirm once more to finish setting up.", true),
-            // The passkey says which account it is for. One made to take an
-            // account over never replaces a passkey that may still open it.
-            userIdFor(account, chain, query.get("fresh") === "1"),
-        ),
+    // The passkey says which account it is for. One made to take an
+    // account over never replaces a passkey that may still open it.
+    const userId = userIdFor(account, chain, query.get("fresh") === "1");
+    const got = await obtain(
+        "Create the passkey",
+        creating,
+        (signal) => createPasskey(rootName, { name: account, displayName: account }, () => screen("One more touch", "Confirm once more to finish setting up.", true), userId, signal),
+        false,
+        userId,
     );
     screen("One moment", "Making your keys.", true);
-    const unlocked = await unlockWith(prf);
+    const unlocked = await got.unlock();
     let sealedGrant: string | undefined;
     if (isNew) {
         // A new account's vault is made with its passkey, before the account
@@ -496,6 +582,8 @@ const waiting = (name: string, host: string, said: string) => {
     $("said-by").textContent = `${host} says:`;
     $("said").textContent = said;
     $("said-box").hidden = !said;
+    // (What is said there is said of a passkey.)
+    $("wait-passkey").hidden = keyUsed;
     $("wait").hidden = false;
 };
 
@@ -541,24 +629,25 @@ const signUp = async (via: Channel) => {
     const waited = await waitingOtk(app);
     const request = decodeRequest(waited.request ?? query.get("enter"));
 
-    screen("Creating your passkey", "Follow the prompt from your device.", true);
+    const creating = () => screen("Creating your passkey", "Follow the prompt from your device.", true);
+    creating();
     const chain = bytesToHex(await fetchChainId());
-    let prf: PrfResult;
+    const userId = userIdFor(account, chain, false);
+    let got: Obtained;
     try {
-        prf = await withGesture("Create the passkey", () =>
-            createPasskey(
-                rootName,
-                { name: account, displayName: account },
-                () => screen("One more touch", "Confirm once more to finish setting up.", true),
-                userIdFor(account, chain, false),
-            ),
+        got = await obtain(
+            "Create the passkey",
+            creating,
+            (signal) => createPasskey(rootName, { name: account, displayName: account }, () => screen("One more touch", "Confirm once more to finish setting up.", true), userId, signal),
+            false,
+            userId,
         );
     } catch (e) {
         if (e instanceof Cancelled) return backWith("cancelled");
         throw e;
     }
     screen("One moment", "Making your keys.", true);
-    const unlocked = await unlockWith(prf);
+    const unlocked = await got.unlock();
     let sealed: { message: string; key: string } | undefined;
     let login: string;
     const credentialId = unlocked.credentialId;
@@ -621,8 +710,9 @@ const signUp = async (via: Channel) => {
             // The passkey and the vault made for this name open nothing and never will: the password manager is
             // told to drop the passkey where the browser can tell it, and the visitor is told to where it cannot.
             await forgetAccountKey(account).catch(() => undefined);
-            const removed = await dropPasskey(credentialId);
-            screen("The account was not created", `${WORDS[code](account)} ${removed ? `Your password manager was told to remove the passkey made for ${account}.` : `The passkey made for ${account} opens nothing; you can delete it from your password manager.`}`);
+            // (Where a secret key was typed there is no passkey to drop, and nothing is said of one.)
+            const removed = !keyUsed && (await dropPasskey(credentialId));
+            screen("The account was not created", keyUsed ? WORDS[code](account) : `${WORDS[code](account)} ${removed ? `Your password manager was told to remove the passkey made for ${account}.` : `The passkey made for ${account} opens nothing; you can delete it from your password manager.`}`);
             showWhy(code === "refused" ? outcome.detail : undefined);
             await button(code === "name-taken" || code === "name-invalid" ? "Choose another name" : "Back");
             return backWith(code);
@@ -637,7 +727,7 @@ const signUp = async (via: Channel) => {
         if (chosen === "back") {
             firstKey?.fill(0);
             await forgetAccountKey(account).catch(() => undefined);
-            await dropPasskey(credentialId);
+            if (!keyUsed) await dropPasskey(credentialId);
             return backWith(code);
         }
         outcome = await make();
@@ -688,15 +778,15 @@ const signUp = async (via: Channel) => {
 };
 
 const withExisting = async () => {
-    screen("Checking your passkey", "Follow the prompt from your device.", true);
     const credential = query.get("credential");
-    const prf: PrfResult = await withGesture(
+    const got = await obtain(
         "Use your passkey",
-        () => readPasskey(credential ? fromB64Url(credential) : undefined),
+        () => screen("Checking your passkey", "Follow the prompt from your device.", true),
+        (signal) => readPasskey(credential ? fromB64Url(credential) : undefined, false, undefined, signal),
         query.get("ask") === "1",
     );
     screen("One moment", "Making your keys.", true);
-    const described = await holdAndDescribe(await unlockWith(prf), { passwordUsed });
+    const described = await holdAndDescribe(await got.unlock(), { passwordUsed });
     await leaveWith(described.handle);
 };
 
@@ -716,10 +806,11 @@ const exportActive = async () => {
     const ownerSeq = seq("owner");
     const activeSeq = seq("active");
     $("who").textContent = `${account} on ${rootName}`;
-    screen("Confirm with your passkey", `Showing the signing key of ${account}.`, true);
+    const confirming = () => screen("Confirm with your passkey", `Showing the signing key of ${account}.`, true);
+    confirming();
     const record = await store.load(await idOf(account));
     const known = record?.wrappers.length === 1 ? record.wrappers[0].credentialId : undefined;
-    const unlocked = await unlockWith(await withGesture("Use your passkey", () => readPasskey(known)));
+    const unlocked = await (await obtain("Use your passkey", confirming, (signal) => readPasskey(known, false, undefined, signal))).unlock();
     let wif: string;
     let pem: string;
     try {
@@ -781,7 +872,8 @@ const openVault = async () => {
     const attempt = async (): Promise<void> => {
         let unlocked: Unlocked | undefined;
         try {
-            screen("Opening your vault", `Confirm with the passkey for ${account}.`, true);
+            const opening = () => screen("Opening your vault", `Confirm with the passkey for ${account}.`, true);
+            opening();
             const record = await store.load(await idOf(account));
             // The passkeys this vault is wrapped for, where there is one.
             const known = record?.wrappers.length === 1 ? record.wrappers[0].credentialId : undefined;
@@ -789,14 +881,14 @@ const openVault = async () => {
             // device (the account's passkey was replaced since), the
             // visitor picks from what the device has, and is told below
             // what that passkey can and cannot do here.
-            unlocked = await unlockWith(
-                await withGesture("Use your passkey", () =>
-                    readPasskey(known).catch((e) => {
+            unlocked = await (
+                await obtain("Use your passkey", opening, (signal) =>
+                    readPasskey(known, false, undefined, signal).catch((e) => {
                         if (!known || !(e instanceof Cancelled)) throw e;
-                        return readPasskey();
+                        return readPasskey(undefined, false, undefined, signal);
                     }),
-                ),
-            );
+                )
+            ).unlock();
             if (!record) {
                 // No vault here yet (a new browser, or one being restored
                 // from its file): it is made for the account's passkey.

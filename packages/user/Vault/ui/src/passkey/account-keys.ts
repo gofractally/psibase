@@ -74,6 +74,17 @@ const scalar = (chainId: Uint8Array, purpose: number, ...fields: Uint8Array[]) =
 
 export const rootFrom = (chainId: Uint8Array, prfOutput: Uint8Array) =>
     H(chainId, PURPOSE.root, need(prfOutput, 32, "passkey secret"));
+
+/**
+ * THE ROOT OF A SECRET KEY TYPED IN PLACE OF A PASSKEY (secret-key.ts; the vault's passkey page, "Other options").
+ * The 32 bytes typed STAND WHERE THE PASSKEY'S SECRET STANDS: they are the input of `rootFrom`, so one secret key,
+ * like one passkey, gives a root of its own on every network, and there is one derivation, not two.
+ *
+ * THIS ONE LINE IS THE WHOLE CHOICE. Were the bytes typed to be the root itself (what `rootFrom` gives, which is
+ * one network's), it would read `(_chainId, typed) => need(typed, 32, "secret key").slice()`, and nothing else
+ * would change.
+ */
+export const rootFromSecretKey: typeof rootFrom = rootFrom;
 export const guestSecret = (chainId: Uint8Array, root: Uint8Array) =>
     scalar(chainId, PURPOSE.guest, need(root, 32, "root"));
 export const ownerSecret = (

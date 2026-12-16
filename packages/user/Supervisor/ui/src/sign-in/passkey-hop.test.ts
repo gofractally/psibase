@@ -43,6 +43,28 @@ describe("the visit to the vault's passkey page", () => {
         expect(to.searchParams.get("to")).toBe("SEALED");
         expect(window.sessionStorage.getItem(HOP_KEY)).not.toBeNull();
     });
+    it("says nothing of another way unless the visitor chose it; then the address says it, and it is the address the vault's page was told", async () => {
+        const { readPasskey, chooseOtherWay } = await import("./passkey");
+        const told: Record<string, string>[] = [];
+        answer = (request) => {
+            told.push((request as unknown as { intent: { params: Record<string, string> } }).intent.params);
+            return { ok: true, value: {} };
+        };
+        expect(await sent(readPasskey(undefined, resume, false, "alice"))).toBe("sent");
+        expect(new URL(left[0]).searchParams.has("other")).toBe(false);
+        expect("other" in told[0]).toBe(false);
+        chooseOtherWay();
+        try {
+            expect(await sent(readPasskey(undefined, resume, false, "alice"))).toBe("sent");
+        } finally {
+            chooseOtherWay(false);
+        }
+        const to = new URL(left[1]);
+        expect(to.searchParams.get("other")).toBe("1");
+        expect(to.searchParams.get("do")).toBe("get");
+        // (The vault's page goes on only for the very address its frame was told: every parameter of it.)
+        expect(told[1]).toEqual(Object.fromEntries(to.searchParams));
+    });
     it("the frame did not answer (it could not be loaded, or the wait ran out): NOT sent, and the page says the vault did not answer", async () => {
         const { readPasskey, VaultSilent, VAULT_SILENT_WORDS, HOP_BEGIN_MS } = await import("./passkey");
         answer = () => ({ ok: false, code: "unavailable", message: "the vault did not answer" });

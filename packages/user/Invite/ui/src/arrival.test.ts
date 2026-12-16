@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { arrivalPath, askNext, writtenNext } from "./arrival";
+import { arrivalPath, askNext, vaultWindow, writtenNext } from "./arrival";
 
 describe("the arrival's address", () => {
     it("is the welcome and the invite, and the destination only when the sign-up service gave one", () => {
@@ -54,5 +54,19 @@ describe("the arrival's address", () => {
         const before = asked.length;
         expect(await askNext("https://x-signup.example", "8f3k2a&x=1", answer(() => Response.json({ next: "chat/room" })))).toBeUndefined();
         expect(asked.length).toBe(before);
+    });
+});
+
+describe("the vault's window a sign-up opens", () => {
+    const VAULT = "https://vault.net.test:8443";
+    const BACK = "https://invite.net.test:8443/i/8f3k2a";
+    it("is the address it always was for a passkey: the name, Home, the arrival, the way back, and nothing more", () => {
+        const to = new URL(vaultWindow(VAULT, "alice1", arrivalPath("bob", "8f3k2a"), BACK));
+        expect(to.origin + to.pathname).toBe(`${VAULT}/passkey.html`);
+        expect(Object.fromEntries(to.searchParams)).toEqual({ do: "invite", account: "alice1", app: "home", path: "/?welcome=bob&invite=8f3k2a", return: BACK });
+    });
+    it("says the person chose another way only when they pressed for it", () => {
+        const to = new URL(vaultWindow(VAULT, "alice1", "/", BACK, true));
+        expect(Object.fromEntries(to.searchParams)).toEqual({ do: "invite", account: "alice1", app: "home", path: "/", return: BACK, other: "1" });
     });
 });

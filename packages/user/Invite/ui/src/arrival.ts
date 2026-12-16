@@ -28,6 +28,15 @@ export const writtenNext = (said: unknown): string | undefined => {
 export const arrivalPath = (inviter: string, id: string, next?: string): string =>
     `/?${new URLSearchParams({ welcome: inviter, invite: id })}${next === undefined ? "" : `&next=${next}`}`;
 
+/**
+ * THE VAULT'S WINDOW for this sign-up: the address the person's press opens, where the account's keys are made.
+ * `otherWay`: they pressed "Other options", and the vault's page asks for the account's secret key in place of a
+ * passkey, at once (`other=1`; Vault passkey/secret-key.ts). The key is typed there and nowhere else: this page
+ * has no field for it. Without that press the address is what it always was.
+ */
+export const vaultWindow = (vault: string, name: string, path: string, back: string, otherWay = false): string =>
+    `${vault}/passkey.html?${new URLSearchParams({ do: "invite", account: name, app: "home", path, return: back, ...(otherWay ? { other: "1" } : {}) })}`;
+
 /** Asks the sign-up service at `origin` what the arrival of invite `id` carries. Nothing, whatever goes wrong. */
 export const askNext = async (origin: string, id: string, ask: typeof fetch = fetch): Promise<string | undefined> => {
     if (!/^[0-9a-z]{1,7}$/.test(id)) return undefined;

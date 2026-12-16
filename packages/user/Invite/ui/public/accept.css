@@ -83,6 +83,10 @@ label { font-size: 0.85rem; color: var(--muted); margin: 0 0 0.2rem 0.15rem; }
 .button:focus-visible, .field input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* (The buttons Safari draws inside a field it takes for a sign-in's: this field is nobody's sign-in.) */
 .field input::-webkit-credentials-auto-fill-button, .field input::-webkit-contacts-auto-fill-button { visibility: hidden; display: none !important; pointer-events: none; position: absolute; right: 0; }
+/* "Other options" under the button: small text, with room to press it; never a second button. */
+.other { align-self: center; min-height: 44px; margin-top: 0.3rem; padding: 0 0.8rem; border: 0; background: none; color: var(--muted); font: inherit; font-size: 0.85rem; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.other:disabled { opacity: 0.45; cursor: default; }
+.other:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .note { margin: 0.9rem 0.15rem 0; font-size: 0.8rem; color: var(--muted); }
 [hidden] { display: none !important; }
 
