@@ -1,18 +1,13 @@
 <!doctype html>
 <!--
-    The network's front page, served at www.<root>: the landing page for a
-    visitor who is not signed in, and the home page of an account
-    (gofractally/psibase#2329). Which of the two shows is decided by the
-    inline script in <head> before the first paint and confirmed by main.ts.
+    The network's front page, served at www.<root>: the SAME landing page for
+    everyone (gofractally/psibase#2329, #2422). Someone signed in gets the
+    same page with their own mark and "Open Home" where a visitor has "Log in"
+    and "Sign up" (src/account-part.ts); nothing else differs.
 
-    Everything needed for the first paint is in this file: both views, their
-    styles and that script; nothing else is waited for. Everything the page
-    goes on to need is named in this file too, so that it is all asked for
-    at once (gofractally/psibase#2315): the scripts of both views and the
-    supervisor's library as module preloads (written by vite.config.mts),
-    and whose session this is, asked by the inline script. Until the
-    supervisor answers the home page stays on its placeholders and says
-    "Connecting".
+    Everything needed for the first picture is in this file. Whose session
+    this is, is asked by the inline script in <head>, so that the answer is
+    on its way while the scripts are (gofractally/psibase#2315).
 -->
 <html lang="en">
     <head>
@@ -21,50 +16,25 @@
         <meta name="referrer" content="no-referrer" />
         <meta name="color-scheme" content="light dark" />
         <!--
-            Runs before the first paint, and before any other file has been
+            Runs before the first picture, and before any other file has been
             asked for. It is inline so that neither waits for it; the page's
-            content policy names it by its hash (../service/Cargo.toml), and
+            content policy names it by its hash (../site-settings/_csp), and
             the build fails if the two differ (vite.config.mts).
 
-            It shows the view this browser last had, so someone who is
-            signed in does not see the landing page flash by on every visit.
-            What is kept is one word, "home" or "landing"; it says nothing of
-            who was here. The chosen theme is applied here for the same
-            reason. It asks the node whose session this is (a page cannot
-            read its session cookie), for main.ts to hear: the answer is on
-            its way while the scripts are. And where the last view was the
-            home page it starts the supervisor's frame, which the home page
-            uses once the node has said someone is signed in; main.ts
-            removes it if nobody is.
+            It asks the node whose session this is (a page cannot read its
+            session cookie), for main.ts to hear: the answer is on its way
+            while the scripts are. And it says that scripts run here: the
+            part of the page that depends on the answer is then held back
+            until the answer has come, so that neither "Sign up" nor "Open
+            Home" is shown to the wrong person first.
         -->
         <script>
             (function () {
-                var root = document.documentElement;
-                root.classList.add("js");
+                document.documentElement.classList.add("js");
                 try {
                     window.__whoami = fetch("/common/whoami", { cache: "no-store" });
                 } catch (e) {
                     // main.ts asks.
-                }
-                try {
-                    // The theme chosen in the account menu (home.ts), under the
-                    // key the other apps' theme switch uses on their own origins.
-                    var theme = localStorage.getItem("vite-ui-theme");
-                    if (theme === "light" || theme === "dark") root.dataset.theme = theme;
-                    if (localStorage.getItem("www.view") !== "home") return;
-                    root.dataset.view = "home";
-                    // The supervisor's frame, which the home page uses: started
-                    // now, so that it loads beside this page's scripts. The
-                    // shared library takes it over when the home page first
-                    // calls it. Nothing is asked of it here.
-                    var frame = document.createElement("iframe");
-                    frame.id = "iframe-supervisor";
-                    frame.style.display = "none";
-                    frame.src =
-                        location.protocol + "//supervisor." + location.host.slice(location.host.indexOf(".") + 1);
-                    root.appendChild(frame);
-                } catch (e) {
-                    // No storage: the landing page, until the node says otherwise.
                 }
             })();
         </script>
@@ -85,55 +55,6 @@
         <meta name="description" content="Publish the whole app on Psinet. Participating nodes can serve the same experience, while users help cover the cost of the apps they love." />
         <title>Psinet — The whole app. On every node.</title>
         <style>
-            :root {
-                --bg: #f5f6f8;
-                --panel: #ffffff;
-                --ink: #151922;
-                --muted: #5b6474;
-                --line: #e2e5eb;
-                --accent: #3b5bdb;
-                --accent-ink: #ffffff;
-                --ok: #1c9a55;
-                --warn: #c27803;
-                --bad: #c5302c;
-                --skel: #e8ebf0;
-                --shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 2px 6px rgba(16, 24, 40, 0.04);
-            }
-            @media (prefers-color-scheme: dark) {
-                :root:not([data-theme="light"]) {
-                    --bg: #0d1015;
-                    --panel: #151920;
-                    --ink: #e7eaf0;
-                    --muted: #97a1b2;
-                    --line: #252b35;
-                    --accent: #8098ff;
-                    --accent-ink: #0b1020;
-                    --ok: #4cc38a;
-                    --warn: #f0b34a;
-                    --bad: #ff8078;
-                    --skel: #212732;
-                    --shadow: none;
-                }
-            }
-            /* The theme chosen in the account menu, over the system's. */
-            :root[data-theme="dark"] {
-                color-scheme: dark;
-                --bg: #0d1015;
-                --panel: #151920;
-                --ink: #e7eaf0;
-                --muted: #97a1b2;
-                --line: #252b35;
-                --accent: #8098ff;
-                --accent-ink: #0b1020;
-                --ok: #4cc38a;
-                --warn: #f0b34a;
-                --bad: #ff8078;
-                --skel: #212732;
-                --shadow: none;
-            }
-            :root[data-theme="light"] {
-                color-scheme: light;
-            }
             * {
                 box-sizing: border-box;
             }
@@ -142,714 +63,38 @@
             }
             body {
                 margin: 0;
-                background: var(--bg);
-                color: var(--ink);
-                font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
-            }
-            h1, h2, h3, p, ol, ul, dl, dd {
-                margin: 0;
-                padding: 0;
-            }
-            ol, ul {
-                list-style: none;
-            }
-            a {
-                color: inherit;
-                text-decoration: none;
             }
             [hidden] {
                 display: none !important;
             }
-            :focus-visible {
-                outline: 2px solid var(--accent);
-                outline-offset: 2px;
-                border-radius: 6px;
-            }
-            .wrap {
-                max-width: 1080px;
-                margin: 0 auto;
-                padding: 0 20px;
-            }
-            .grow {
-                flex: 1;
-                min-width: 0;
-            }
-            .muted {
-                color: var(--muted);
-            }
 
-            /* header */
-            .top {
-                display: flex;
-                align-items: center;
-                gap: 12px;
-                padding-top: 18px;
-                padding-bottom: 14px;
-            }
-            .brand {
-                display: flex;
-                align-items: center;
-                gap: 10px;
-                font-weight: 650;
-                font-size: 17px;
-                letter-spacing: -0.01em;
-                min-width: 0;
-            }
-            .brand span:last-child {
-                overflow: hidden;
-                text-overflow: ellipsis;
-                white-space: nowrap;
-            }
-            .logo {
-                width: 28px;
-                height: 28px;
-                flex: none;
-                border-radius: 9px;
-                background: var(--accent);
-                display: grid;
-                place-items: center;
-            }
-            .logo::after {
-                content: "";
-                width: 10px;
-                height: 10px;
-                border-radius: 50%;
-                background: var(--accent-ink);
-            }
-            .account {
-                margin-left: auto;
-                display: flex;
-                align-items: center;
-                gap: 10px;
-                font-size: 13.5px;
-                color: var(--muted);
-                white-space: nowrap;
-            }
-
-            /* buttons */
-            .btn {
-                display: inline-flex;
-                align-items: center;
-                justify-content: center;
-                gap: 6px;
-                height: 34px;
-                padding: 0 14px;
-                border: 1px solid var(--line);
-                border-radius: 9px;
-                background: var(--panel);
-                color: var(--ink);
-                font: inherit;
-                font-size: 13.5px;
-                font-weight: 600;
-                cursor: pointer;
-                white-space: nowrap;
-            }
-            .btn:hover:not(:disabled) {
-                border-color: var(--muted);
-            }
-            .btn.primary {
-                background: var(--accent);
-                border-color: var(--accent);
-                color: var(--accent-ink);
-            }
-            .btn.primary:hover:not(:disabled) {
-                filter: brightness(1.08);
-                border-color: var(--accent);
-            }
-            .btn.quiet {
-                border-color: transparent;
-                background: transparent;
-                color: var(--muted);
-            }
-            .btn.quiet:hover:not(:disabled) {
-                color: var(--ink);
-                border-color: var(--line);
-            }
-            .btn:disabled {
-                cursor: default;
-                opacity: 0.6;
-            }
-            .btn.done:disabled {
-                opacity: 1;
-                color: var(--ok);
-                background: transparent;
-            }
-
-            /* status strip */
-            .status {
-                display: flex;
-                flex-wrap: wrap;
-                align-items: center;
-                gap: 6px 10px;
-                min-height: 42px;
-                padding: 8px 14px;
-                border: 1px solid var(--line);
-                border-radius: 12px;
-                background: var(--panel);
-                font-size: 13.5px;
-                color: var(--muted);
-            }
-            .status strong {
-                color: var(--ink);
-                font-weight: 600;
-            }
-            .status .block {
-                margin-left: auto;
-                font-variant-numeric: tabular-nums;
-            }
-            .dot {
-                width: 8px;
-                height: 8px;
-                flex: none;
-                border-radius: 50%;
-                background: var(--warn);
-                animation: pulse 1.4s ease-in-out infinite;
-            }
-            [data-connection="live"] .dot {
-                background: var(--ok);
-                animation: none;
-            }
-            [data-connection="not-live"] .dot {
-                animation: none;
-            }
-            [data-connection="lost"] .dot,
-            [data-connection="error"] .dot,
-            [data-connection="refused"] .dot {
-                background: var(--bad);
-                animation: none;
-            }
-            [data-connection="signed-out"] .dot {
-                background: var(--muted);
-                animation: none;
-            }
-            #status-doing:not(:empty)::before {
-                content: "·";
-                margin: 0 8px 0 6px;
-            }
-            .flash {
-                margin-top: 10px;
-                padding: 9px 14px;
-                border: 1px solid var(--bad);
-                border-radius: 12px;
-                color: var(--bad);
-                font-size: 13.5px;
-            }
-
-            /* layout */
-            main.wrap {
-                display: grid;
-                grid-template-columns: minmax(0, 1fr);
-                gap: 30px;
-                padding-top: 26px;
-                padding-bottom: 30px;
-            }
-            .col {
-                display: grid;
-                gap: 30px;
-                align-content: start;
-                min-width: 0;
-            }
-            @media (min-width: 900px) {
-                main.wrap {
-                    grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr);
-                    gap: 34px;
-                }
-            }
-            h2 {
-                font-size: 12.5px;
-                font-weight: 650;
-                letter-spacing: 0.06em;
-                text-transform: uppercase;
-                color: var(--muted);
-                margin-bottom: 12px;
-            }
-            .grid {
-                display: grid;
-                grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
-                gap: 14px;
-            }
-            .panel,
-            .card {
-                background: var(--panel);
-                border: 1px solid var(--line);
-                border-radius: 14px;
-                box-shadow: var(--shadow);
-            }
-
-            /* app cards */
-            .card {
-                position: relative;
-                overflow: hidden;
-                display: flex;
-                flex-direction: column;
-                gap: 14px;
-                padding: 16px;
-                min-height: 168px;
-            }
-            .card-head {
-                display: flex;
-                align-items: center;
-                gap: 12px;
-            }
-            h3 {
-                font-size: 15px;
-                font-weight: 650;
-                overflow: hidden;
-                text-overflow: ellipsis;
-                white-space: nowrap;
-            }
-            .sub {
-                font-size: 12.5px;
-                color: var(--muted);
-                overflow: hidden;
-                text-overflow: ellipsis;
-                white-space: nowrap;
-            }
-            .mark {
-                --h: 226;
-                width: 38px;
-                height: 38px;
-                flex: none;
-                border-radius: 11px;
-                display: grid;
-                place-items: center;
-                color: #fff;
-                font-weight: 700;
-                font-size: 16px;
-                background: linear-gradient(135deg, hsl(var(--h) 62% 54%), hsl(calc(var(--h) + 28) 66% 42%));
-            }
-            .chip {
-                flex: none;
-                padding: 2px 9px;
-                border-radius: 999px;
-                border: 1px solid var(--line);
-                font-size: 12px;
-                color: var(--muted);
-            }
-            .chip.bad {
-                color: var(--bad);
-                border-color: currentColor;
-            }
-            .lines {
-                display: grid;
-                gap: 7px;
-                flex: 1;
-                align-content: start;
-            }
-            .line {
-                display: flex;
-                justify-content: space-between;
-                gap: 12px;
-                font-size: 14px;
-            }
-            .line dt {
-                color: var(--muted);
-                overflow: hidden;
-                text-overflow: ellipsis;
-                white-space: nowrap;
-            }
-            .line dd {
-                font-weight: 600;
-                font-variant-numeric: tabular-nums;
-                white-space: nowrap;
-            }
-            .problem {
-                flex: 1;
-                font-size: 13.5px;
-                color: var(--muted);
-            }
-            .card > .muted {
-                flex: 1;
-                font-size: 13.5px;
-            }
-            /* the network's apps: a tile is a card that is one link (APPS-MOCK.md) */
-            a.tile {
-                color: inherit;
-                text-decoration: none;
-                min-height: 0;
-                gap: 12px;
-            }
-            a.tile:hover {
-                border-color: var(--accent);
-            }
-            a.tile:focus-visible {
-                outline: 2px solid var(--accent);
-                outline-offset: 2px;
-            }
-            .tile .about {
-                flex: 1;
-                font-size: 13.5px;
-                color: var(--muted);
-            }
-            .tile-open {
-                align-self: flex-end;
-                font-size: 13.5px;
-                font-weight: 600;
-                color: var(--accent);
-            }
-            .card-foot {
-                display: flex;
-                gap: 8px;
-                margin-top: auto;
-            }
-            .card-foot .push {
-                margin-left: auto;
-            }
-            .bar {
-                position: absolute;
-                inset: 0 0 auto 0;
-                height: 2px;
-                background: linear-gradient(90deg, transparent, var(--accent), transparent) 0 0 / 40% 100% no-repeat;
-                animation: sweep 1.3s linear infinite;
-            }
-            .empty {
-                grid-column: 1 / -1;
-                display: flex;
-                flex-wrap: wrap;
-                align-items: center;
-                gap: 12px;
-                padding: 18px;
-                border: 1px dashed var(--line);
-                border-radius: 14px;
-                color: var(--muted);
-            }
-
-            /* featured */
-            .feat {
-                display: flex;
-                align-items: center;
-                gap: 12px;
-                padding: 12px 16px;
-            }
-            .feat + .feat {
-                border-top: 1px solid var(--line);
-            }
-            .feat p {
-                font-size: 13.5px;
-                color: var(--muted);
-            }
-            .feat-act {
-                display: flex;
-                gap: 8px;
-                flex: none;
-            }
-            @media (max-width: 520px) {
-                .feat {
-                    flex-wrap: wrap;
-                }
-                .feat-act {
-                    width: 100%;
-                    padding-left: 50px;
-                }
-            }
-
-            /* activity */
-            .notice a,
-            .notice.skeleton {
-                display: flex;
-                gap: 12px;
-                padding: 12px 16px;
-            }
-            .notice + .notice {
-                border-top: 1px solid var(--line);
-            }
-            .notice a:hover {
-                background: color-mix(in srgb, var(--accent) 7%, transparent);
-            }
-            .notice .mark {
-                width: 30px;
-                height: 30px;
-                border-radius: 9px;
-                font-size: 13px;
-            }
-            .notice strong {
-                display: block;
-                font-size: 14px;
-                font-weight: 600;
-                overflow-wrap: anywhere;
-            }
-            .notice .memo {
-                display: block;
-                font-size: 13.5px;
-                overflow-wrap: anywhere;
-            }
-            .notice .meta {
-                display: block;
-                margin-top: 2px;
-                font-size: 12.5px;
-                color: var(--muted);
-            }
-            .notice.new {
-                animation: arrive 0.35s ease-out;
-            }
-            .quiet-note {
-                padding: 18px 16px;
-                font-size: 13.5px;
-                color: var(--muted);
-            }
-
-            /* how this page loaded */
-            footer.wrap {
-                padding-bottom: 40px;
-                font-size: 13px;
-                color: var(--muted);
-            }
-            summary {
-                cursor: pointer;
-                width: fit-content;
-                padding: 4px 2px;
-            }
-            .stats {
-                display: grid;
-                grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
-                gap: 6px 28px;
-                margin-top: 10px;
-            }
-            .stats div {
-                display: flex;
-                justify-content: space-between;
-                gap: 12px;
-                padding: 4px 0;
-                border-bottom: 1px solid var(--line);
-            }
-            .stats dd {
-                color: var(--ink);
-                font-variant-numeric: tabular-nums;
-                text-align: right;
-            }
-
-            /* placeholders */
-            .skel {
-                display: block;
-                height: 12px;
-                border-radius: 6px;
-                background: var(--skel);
-                animation: pulse 1.4s ease-in-out infinite;
-            }
-            .mark.skel {
-                height: 38px;
-                border-radius: 11px;
-            }
-            .notice .mark.skel {
-                height: 30px;
-            }
-            .skel + .skel {
-                margin-top: 8px;
-            }
-            .lines .skel + .skel {
-                margin-top: 3px;
-            }
-            .pill {
-                width: 92px;
-                height: 34px;
-                border-radius: 9px;
-            }
-            .w25 { width: 25%; }
-            .w40 { width: 40%; }
-            .w60 { width: 60%; }
-            .w80 { width: 80%; }
-
-            @keyframes pulse {
-                50% { opacity: 0.45; }
-            }
-
-            /* The account menu: the same menu every app has at the right
-               end of its top bar (shared-ui account-menu), without the
-               framework. */
-            .acct {
-                position: relative;
-            }
-            .avatar {
-                display: grid;
-                place-items: center;
-                flex: none;
-                width: 32px;
-                height: 32px;
-                border-radius: 50%;
-                background: hsl(var(--h, 226) 62% 52%);
-                color: #fff;
-                font-size: 14px;
-                font-weight: 650;
-                line-height: 1;
-            }
-            .avatar.big {
-                width: 36px;
-                height: 36px;
-                font-size: 15px;
-            }
-            .acct-btn {
-                display: block;
-                padding: 0;
-                border: 1px solid var(--line);
-                border-radius: 50%;
-                background: none;
-                cursor: pointer;
-                transition: box-shadow 0.15s;
-            }
-            .acct-btn:focus-visible,
-            .acct-btn[aria-expanded="true"] {
-                outline: none;
-                box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 40%, transparent);
-            }
-            .menu {
-                position: absolute;
-                right: 0;
-                top: calc(100% + 8px);
-                z-index: 20;
-                width: 240px;
-                padding: 4px;
-                border: 1px solid var(--line);
-                border-radius: 10px;
-                background: var(--panel);
-                color: var(--ink);
-                box-shadow: 0 10px 30px -8px rgba(16, 24, 40, 0.28), 0 2px 6px rgba(16, 24, 40, 0.08);
-                font-size: 14px;
-                white-space: normal;
-                animation: menu-in 0.12s ease-out;
-            }
-            .menu-who {
-                display: flex;
-                align-items: center;
-                gap: 10px;
-                padding: 8px;
-                min-width: 0;
-            }
-            .menu-who div {
-                display: grid;
-                min-width: 0;
-                line-height: 1.25;
-            }
-            .menu-who strong,
-            .menu-who span {
-                overflow: hidden;
-                text-overflow: ellipsis;
-                white-space: nowrap;
-            }
-            .menu-who strong {
-                font-size: 14px;
-                font-weight: 600;
-            }
-            .menu-who div span {
-                color: var(--muted);
-                font: 11px ui-monospace, SFMono-Regular, Menlo, monospace;
-            }
-            .menu hr {
-                height: 1px;
-                margin: 4px -4px;
-                border: 0;
-                background: var(--line);
-            }
-            .menu-item {
-                display: flex;
-                align-items: center;
-                gap: 8px;
-                width: 100%;
-                padding: 7px 8px;
-                border: 0;
-                border-radius: 6px;
-                background: none;
-                color: inherit;
-                font: inherit;
-                text-align: left;
-                cursor: pointer;
-            }
-            .menu-item:hover,
-            .menu-item:focus-visible {
-                outline: none;
-                background: color-mix(in srgb, var(--muted) 14%, transparent);
-            }
-            .menu svg {
-                flex: none;
-                width: 16px;
-                height: 16px;
-                fill: none;
-                stroke: var(--muted);
-                stroke-width: 2;
-                stroke-linecap: round;
-                stroke-linejoin: round;
-            }
-            .menu-theme {
-                display: flex;
-                align-items: center;
-                gap: 8px;
-                padding: 5px 8px;
-            }
-            .menu-theme > span {
-                flex: 1;
-            }
-            .seg {
-                display: flex;
-                padding: 2px;
-                border-radius: 8px;
-                background: color-mix(in srgb, var(--muted) 14%, transparent);
-            }
-            .seg button {
-                display: grid;
-                place-items: center;
-                width: 30px;
-                height: 26px;
-                border: 0;
-                border-radius: 6px;
-                background: none;
-                cursor: pointer;
-            }
-            .seg button[aria-checked="true"] {
-                background: var(--panel);
-                box-shadow: var(--shadow), 0 0 0 1px var(--line);
-            }
-            .seg button[aria-checked="true"] svg {
-                stroke: var(--ink);
-            }
-            .seg button:focus-visible {
-                outline: 2px solid var(--accent);
-            }
-            @keyframes menu-in {
-                from { opacity: 0; transform: translateY(-4px); }
-            }
-            @keyframes sweep {
-                from { background-position: -70% 0; }
-                to { background-position: 170% 0; }
-            }
-            @keyframes arrive {
-                from { opacity: 0; transform: translateY(-10px); }
-            }
             @media (prefers-reduced-motion: reduce) {
                 * {
                     animation: none !important;
                 }
             }
 
-            /* ---------------------------------------------------------
-               Two views in one file: the landing page for a visitor, the
-               home page for an account (main.ts, the script in <head>). */
-            html[data-view="home"] #landing,
-            html:not([data-view="home"]) #home {
-                display: none;
-            }
-
             /* The landing page (gofractally/psibase#2422). Its style is the
                design's own sheet with every rule put under #landing, and its
-               animations' names under lp-, so that neither view's rules
-               reach the other; what the sheet gives the page (:root, body)
+               animations' names under lp-, as it was given; what the sheet gives the page (:root, body)
                is given to #landing, but for the background and the sideways
                clip, which stay the body's: the backdrop is painted behind
                #landing, and the bar at the top sticks to the window.
                Always dark.
 
-               Nothing of the home page's style above applies in here
-               (drawings are left out: reverting would also drop what
-               their own attributes say, and no rule above reaches one). */
+               Nothing of the few rules above applies in here (drawings are
+               left out: reverting would also drop what their own attributes
+               say, and no rule above reaches one). */
             #landing,
             #landing :where(:not(svg, svg *)),
             #landing *::before,
             #landing *::after {
                 all: revert;
             }
-            html:not([data-view="home"]),
-            html[data-theme]:not([data-view="home"]) {
+            html {
                 color-scheme: dark;
             }
-            html:not([data-view="home"]) body {
+            body {
                 min-width: 320px;
                 background: #070a12;
                 overflow-x: hidden;
@@ -883,7 +128,7 @@
               font-family: "Avenir Next", "Segoe UI", Inter, system-ui, -apple-system, sans-serif;
             }
             #landing * { box-sizing: border-box; }
-            html:not([data-view="home"]) { scroll-behavior: smooth; }
+            html { scroll-behavior: smooth; }
             #landing { color: var(--ink); }
             #landing::before { content: ""; position: fixed; inset: 0; pointer-events: none; z-index: -1; opacity: .38; background: radial-gradient(60vw 50vw at 94% 0%, #26346955, transparent 75%), radial-gradient(40vw 34vw at 0% 50%, #11564e40, transparent 75%); }
             #landing button, #landing a { -webkit-tap-highlight-color: transparent; }
@@ -1439,7 +684,7 @@
             }
             @media (max-width: 760px) {
               #landing { --page: min(100vw - 32px, 600px); }
-              #landing .nav { height: 64px; }#landing .nav-links { display: none; }#landing .nav-cta { margin-left: auto; }
+              #landing .nav { height: 64px; }#landing .nav-links { display: none; }
               #landing .hero { padding: 64px 0 61px; }#landing .hero h2 { font-size: clamp(54px,12vw,82px); }#landing .hero-lede { font-size: 18px; }
               #landing .story-intro { padding: 14px 0 48px; }
               #landing .hero-art { height: 410px; transform: scale(.85); transform-origin: center top; margin-bottom: -65px; }
@@ -1466,7 +711,7 @@
               #landing .closing { padding: 80px 0; }#landing .closing h2 { font-size: clamp(48px,10vw,66px); }
             }
             @media (max-width: 440px) {
-              #landing .nav-cta { padding: 0 12px; font-size: 12px; }#landing .brand { font-size: 19px; }
+              #landing .nav-cta { padding: 0 14px; }#landing .brand { font-size: 19px; }
               #landing .hero { overflow: hidden; }
               #landing .hero-art { margin-left: -8%; width: 116%; transform: scale(.72); margin-bottom: -105px; }
               #landing .story-intro { padding: 10px 0 38px; }
@@ -1561,8 +806,18 @@
                needs: the way in (the links main.ts points at the account
                module) and the apps that run here. In the design's own
                shapes: the bar's button, its buttons, its cards. */
-            #landing .nav-signin { display: inline-flex; align-items: center; justify-content: center; min-height: 39px; margin-left: -16px; padding: 0 17px; border: 1px solid var(--line); border-radius: 11px; background: #ffffff0b; color: var(--ink); font-size: 14px; font-weight: 750; white-space: nowrap; transition: transform .2s, background .2s; }
-            #landing .nav-signin:hover { transform: translateY(-2px); background: #ffffff16; }
+            #landing .nav-account { display: flex; align-items: center; gap: 12px; }
+            #landing .nav-account .nav-cta { min-height: 44px; }
+            #landing .nav-login { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 14px; border-radius: 11px; color: var(--ink); font-size: 14px; font-weight: 750; white-space: nowrap; }
+            #landing .nav-login:hover { background: #ffffff16; }
+            #landing .nav-avatar { width: 36px; height: 36px; display: grid; place-items: center; flex: none; border: 1px solid var(--line); border-radius: 50%; background: linear-gradient(140deg,#8d9bff55,#4ce0cb44); color: var(--ink); font-size: 15px; font-weight: 750; text-transform: uppercase; user-select: none; }
+            /* THE SAME PAGE FOR EVERYONE, but for these: what is marked "out" is for a visitor, what is marked "in" for
+               someone signed in (account-part.ts says which, when the node has answered). Until then, where scripts
+               run, neither is shown and their room is kept: nobody sees the other's buttons first. Without scripts:
+               the visitor's. */
+            html[data-account="in"] #landing [data-when="out"],
+            html:not([data-account="in"]) #landing [data-when="in"] { display: none; }
+            html.js:not([data-account]) #landing [data-when] { visibility: hidden; }
             #landing .account-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 12px; }
             #landing .closing .account-actions { justify-content: center; }
             #landing .button.account { border-color: transparent; background: #f1f3ff; color: #111727; }
@@ -1572,10 +827,11 @@
             #landing .cap-icon svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
             #landing .app-link small { display: block; margin-top: 16px; color: var(--dim); font: 12px ui-monospace,SFMono-Regular,monospace; overflow-wrap: anywhere; }
             @media (max-width: 760px) {
-              #landing .nav-signin { margin-left: -18px; }
+              #landing .nav-account { margin-left: auto; }
             }
             @media (max-width: 440px) {
-              #landing .nav-signin { padding: 0 12px; font-size: 12px; }
+              #landing .nav-account { gap: 6px; }
+              #landing .nav-login { padding: 0 10px; }
               #landing .account-actions .button { flex: 1 1 auto; }
             }
         </style>
@@ -1583,12 +839,14 @@
     </head>
     <body>
         <!--
-            The landing page: what a visitor who is not signed in sees
+            The landing page: what everyone sees, signed in or not
             (gofractally/psibase#2329, its content gofractally/psibase#2422).
             Static: its links are filled in by main.ts, its moving parts
             (the stories, the permission example) are landing.ts, and it
             makes no request but the one that asks whether anyone is signed
-            in. The links marked data-sign-in and the section #featured-apps are this
+            in. The parts marked data-when ("out": a visitor's "Log in" and
+            "Sign up"; "in": the account's mark and "Open Home"), the links
+            marked data-sign-in and the section #featured-apps are this
             page's own, and the names lp-nav and lp-hero are what the tests
             find the bar and the hero by; the rest is the design as it was
             given.
@@ -1616,9 +874,9 @@
             <nav class="nav lp-nav" aria-label="Main navigation">
               <div class="wrap nav-inner">
                 <a class="brand" href="#top" aria-label="Psinet home"><span class="brand-mark" aria-hidden="true"></span>psinet</a>
-                <div class="nav-links"><a href="#story">Why Psinet</a><a href="#signing-solution">Signing</a><a href="#comparison">Competitors</a></div>
-                <a class="nav-cta" href="#platform">How it works</a>
-                <a class="nav-signin" data-sign-in href="/">Sign in</a>
+                <div class="nav-links"><a href="#story">Why Psinet</a><a href="#signing-solution">Signing</a><a href="#comparison">Competitors</a><a href="#platform">How it works</a></div>
+                <div class="nav-account" data-when="out"><a class="nav-login" data-sign-in href="/">Log in</a><a class="nav-cta" data-sign-in href="/">Sign up</a></div>
+                <div class="nav-account" data-when="in"><span class="nav-avatar" data-avatar role="img"></span><a class="nav-cta" data-open-home href="/" target="_top">Open Home</a></div>
               </div>
             </nav>
 
@@ -1673,7 +931,7 @@
                     <h2>The whole app.<br><span class="grad">On every node.</span></h2>
                     <p class="hero-lede">Publish what people see, what your app does, and the data it shares together. Participating nodes can serve the same app from their own domains, with one shared user base.</p>
                     <div class="hero-actions"><a class="button primary" href="#signing-solution">See how accounts stay safe</a><a class="button" href="#platform">Explore the platform</a></div>
-                    <div class="hero-actions account-actions"><a class="button account" data-sign-in href="/">Create your account</a><a class="button" data-sign-in href="/">Sign in</a></div>
+                    <div class="hero-actions account-actions"><a class="button account" data-when="out" data-sign-in href="/">Create your account</a><a class="button" data-when="out" data-sign-in href="/">Sign in</a><a class="button account" data-when="in" data-open-home href="/" target="_top">Open Home</a></div>
                     <div class="hero-proof"><span><i></i>One app, many providers</span><span><i></i>One shared experience</span><span><i></i>Built with WebAssembly</span></div>
                   </div>
                   <div class="hero-art" aria-label="One complete app served by multiple participating nodes" role="img">
@@ -1827,155 +1085,9 @@
                 </div>
               </section>
 
-              <section class="closing"><div class="wrap reveal"><h2>Apps that belong to the people who use them.</h2><p>Publish a complete app. Let users find it, use it, and help keep it alive.</p><a class="button primary" href="https://github.com/gofractally/psibase" target="_blank" rel="noopener noreferrer">Explore Psibase code</a><div class="account-actions"><a class="button account" data-sign-in href="/">Create your account</a><a class="button" data-sign-in href="/">Sign in</a></div></div></section>
+              <section class="closing"><div class="wrap reveal"><h2>Apps that belong to the people who use them.</h2><p>Publish a complete app. Let users find it, use it, and help keep it alive.</p><a class="button primary" href="https://github.com/gofractally/psibase" target="_blank" rel="noopener noreferrer">Explore Psibase code</a><div class="account-actions"><a class="button account" data-when="out" data-sign-in href="/">Create your account</a><a class="button" data-when="out" data-sign-in href="/">Sign in</a><a class="button account" data-when="in" data-open-home href="/" target="_top">Open Home</a></div></div></section>
             </main>
             <footer class="wrap"><span>Psinet · A complete app on the network</span><span>Independent concept preview based on the Psibase www homepage.</span></footer>
-        </div>
-
-        <div id="home">
-        <header class="wrap top">
-            <a class="brand" href="/">
-                <span class="logo" aria-hidden="true"></span>
-                <span id="network">Home</span>
-            </a>
-            <!-- The dock (gofractally/psibase#2444, an experiment): shown by home.ts on a network that has it. -->
-            <a class="btn quiet" id="desktop-link" style="margin-left: auto; margin-right: 12px" hidden>Open your desktop</a>
-            <div class="account" id="account">
-                <span class="skel pill" aria-hidden="true"></span>
-            </div>
-        </header>
-
-        <div class="wrap">
-            <div class="status" id="status" data-connection="connecting">
-                <span class="dot" aria-hidden="true"></span>
-                <span id="status-say" role="status" aria-live="polite"><strong id="status-conn">Connecting…</strong><span id="status-doing"></span></span>
-                <button class="btn quiet" id="status-retry" data-act="resubscribe" hidden>Try again</button>
-                <span class="block" id="status-block"></span>
-            </div>
-            <p class="flash" id="flash" role="alert" hidden></p>
-        </div>
-
-        <main class="wrap">
-            <div class="col">
-                <!--
-                    The apps of this network, for someone signed in
-                    (gofractally/psibase#2438, APPS-MOCK.md). Which tiles
-                    there are is what the page's client plugin answers
-                    (src/apps.ts): none is written here, and until it has
-                    answered with at least one there is no section.
-                -->
-                <section aria-labelledby="h-network-apps" id="network-apps" hidden>
-                    <h2 id="h-network-apps">Apps on this network</h2>
-                    <div class="grid" data-network-apps></div>
-                </section>
-
-                <section aria-labelledby="h-apps">
-                    <h2 id="h-apps">Your apps</h2>
-                    <div class="grid" id="apps" aria-busy="true">
-                        <div class="card" aria-hidden="true">
-                            <div class="card-head">
-                                <span class="mark skel"></span>
-                                <div class="grow"><span class="skel w40"></span><span class="skel w60"></span></div>
-                            </div>
-                            <div class="lines"><span class="skel w80"></span><span class="skel w60"></span></div>
-                        </div>
-                        <div class="card" aria-hidden="true">
-                            <div class="card-head">
-                                <span class="mark skel"></span>
-                                <div class="grow"><span class="skel w40"></span><span class="skel w60"></span></div>
-                            </div>
-                            <div class="lines"><span class="skel w80"></span><span class="skel w60"></span></div>
-                        </div>
-                    </div>
-                </section>
-
-                <section aria-labelledby="h-featured">
-                    <h2 id="h-featured">Featured apps</h2>
-                    <!--
-                        A small catalogue shipped with the page: the registry
-                        service that will list a network's apps comes later.
-                        `data-home` marks an app whose plugin provides the home
-                        view (host:home/view) and so can be installed here; the
-                        others can only be opened.
-                    -->
-                    <ul class="panel" id="featured">
-                        <li class="feat" data-app="tokens" data-home>
-                            <span class="mark" style="--h: 226" aria-hidden="true">T</span>
-                            <div class="grow">
-                                <h3>Tokens</h3>
-                                <p>Hold, send and receive tokens, and create your own.</p>
-                            </div>
-                            <div class="feat-act">
-                                <a class="btn quiet" data-open href="#">Open</a>
-                                <button class="btn primary" data-act="install" disabled>Install</button>
-                            </div>
-                        </li>
-                        <li class="feat" data-app="explorer">
-                            <span class="mark" style="--h: 168" aria-hidden="true">E</span>
-                            <div class="grow">
-                                <h3>Explorer</h3>
-                                <p>Look through the network's blocks and transactions.</p>
-                            </div>
-                            <div class="feat-act"><a class="btn" data-open href="#">Open</a></div>
-                        </li>
-                        <li class="feat" data-app="fractals">
-                            <span class="mark" style="--h: 286" aria-hidden="true">F</span>
-                            <div class="grow">
-                                <h3>Fractals</h3>
-                                <p>Communities that meet, rank contributions and govern themselves.</p>
-                            </div>
-                            <div class="feat-act"><a class="btn" data-open href="#">Open</a></div>
-                        </li>
-                        <li class="feat" data-app="bitcoin">
-                            <span class="mark" style="--h: 32" aria-hidden="true">B</span>
-                            <div class="grow">
-                                <h3>Bitcoin</h3>
-                                <p>Hold, send and receive bitcoin with keys in your vault, and move it onto this network and back.</p>
-                            </div>
-                            <div class="feat-act"><a class="btn" data-open href="#">Open</a></div>
-                        </li>
-                        <li class="feat" data-app="workshop">
-                            <span class="mark" style="--h: 24" aria-hidden="true">W</span>
-                            <div class="grow">
-                                <h3>Workshop</h3>
-                                <p>Build an app of your own and publish it to the network.</p>
-                            </div>
-                            <div class="feat-act"><a class="btn" data-open href="#">Open</a></div>
-                        </li>
-                    </ul>
-                </section>
-            </div>
-
-            <div class="col">
-                <section aria-labelledby="h-activity">
-                    <h2 id="h-activity">Activity</h2>
-                    <div class="panel">
-                        <ol id="activity" aria-live="polite" aria-relevant="additions">
-                            <li class="notice skeleton" aria-hidden="true">
-                                <span class="mark skel"></span>
-                                <div class="grow"><span class="skel w80"></span><span class="skel w40"></span></div>
-                            </li>
-                            <li class="notice skeleton" aria-hidden="true">
-                                <span class="mark skel"></span>
-                                <div class="grow"><span class="skel w60"></span><span class="skel w25"></span></div>
-                            </li>
-                            <li class="notice skeleton" aria-hidden="true">
-                                <span class="mark skel"></span>
-                                <div class="grow"><span class="skel w80"></span><span class="skel w40"></span></div>
-                            </li>
-                        </ol>
-                        <p class="quiet-note" id="activity-empty" hidden></p>
-                    </div>
-                </section>
-            </div>
-        </main>
-
-        <footer class="wrap">
-            <details id="stats">
-                <summary>How this page loaded</summary>
-                <dl class="stats" id="stats-list"></dl>
-            </details>
-        </footer>
         </div>
     </body>
 </html>

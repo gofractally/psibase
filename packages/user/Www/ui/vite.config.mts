@@ -15,24 +15,22 @@ verifyViteCache(appDirectory);
 
 // What index.html says before any script has run (gofractally/psibase#2315).
 //
-// Every script either view goes on to load is named in the page as a module
-// preload, so that the browser asks for all of them with the page's first
-// script and not one after another as each is found: the chunks of this
-// build (the home page is a dynamic import of the landing page's script)
-// and the supervisor's library, which is the node's own file and not part
-// of the build. Vite's own preloading is off (below): it names only the
-// entry's static imports in the page, and reaches the rest through a
-// helper that runs after the entry has loaded, which is one round trip
-// later.
+// Every script the page goes on to load is named in it as a module preload,
+// so that the browser asks for all of them with the page's first script and
+// not one after another as each is found: the chunks of this build, if it
+// has any, and the network's account module, which is the node's own file
+// and not part of the build. Vite's own preloading is off (below): it names
+// only the entry's static imports in the page.
 //
 // The page has one inline script, and its content policy allows scripts
 // from its own host and that one script by its hash (../site-settings/_csp).
 // A change to the script that is not carried to the policy would be
 // refused by the browser, silently, on a deployed page: the build stops
 // instead and says what the policy must name.
-const COMMON_LIB = "/common/common-lib.js";
+//
 // The account module, which the first script imports: who is signed in and
-// the rounds of signing in. The node's own file too, and a small one.
+// the rounds of signing in. A small file; the page loads nothing else of
+// the node's (no supervisor, no plugin).
 const ACCOUNT_LIB = "/common/account.js";
 
 const declaredUpFront = (appDirectory: string): Plugin => ({
@@ -62,7 +60,7 @@ const declaredUpFront = (appDirectory: string): Plugin => ({
             const chunks = Object.values(bundle ?? {})
                 .filter((file) => file.type === "chunk" && !file.isEntry)
                 .map((file) => `/${file.fileName}`);
-            return [...chunks, ACCOUNT_LIB, COMMON_LIB].map((href) => ({
+            return [...chunks, ACCOUNT_LIB].map((href) => ({
                 tag: "link",
                 attrs: { rel: "modulepreload", crossorigin: true, href },
                 injectTo: "head" as const,
@@ -82,8 +80,8 @@ export default defineConfig((config) => ({
         // script are fitted to that. gofractally/psibase#2315)
         createPsibaseConfig(config, { appDirectory, bundleCommonLib: false }),
         declaredUpFront(appDirectory),
-        // What a signed-in visitor's browser may fetch ahead (/warm.json):
-        // the home page's files, not the case files' script.
+        // What a signed-in person's browser may fetch ahead (/warm.json):
+        // this page's files, not the case files' script.
         warmList({ leaveOut: /^assets\/signing-/ }),
     ],
     build: {

@@ -1,5 +1,11 @@
 # Www: the network's landing page
 
+ONE page, the same for everyone. Someone signed in gets it with their own
+mark and "Open Home" in place of a visitor's "Log in" and "Sign up"
+(`ui/src/account-part.ts`); their apps are in Home, not here. The page is
+static: it asks its own host who the session is for (`/common/whoami`, a
+name) and nothing else of the network.
+
 `www` is an account with a public site, as any app is: the page (`ui/`) is
 kept in Files (`site-store = "files"`, the folder `site` of the account's
 files in `ipfs`), with its policy as the file `site-settings/_csp`, and the
