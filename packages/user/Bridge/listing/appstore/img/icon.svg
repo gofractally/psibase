@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="Token Bridge">
+<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#38bdf8"/><stop offset="1" stop-color="#0369a1"/></linearGradient></defs>
+<rect width="120" height="120" fill="url(#g)"/>
+<g fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"><path d="M24 78h72"/><path d="M30 78V46"/><path d="M90 78V46"/><path d="M30 50q30 30 60 0"/><path d="M48 78V64"/><path d="M60 78V66"/><path d="M72 78V64"/></g>
+</svg>
