@@ -11,8 +11,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Packages } from "./packages";
 
-const hash = (byte: number) => new Uint8Array(32).fill(byte);
-const hex = (byte: number) => byte.toString(16).padStart(2, "0").repeat(32);
+/** The handle of a package file: a content id (of a raw leaf) whose digest is 32 of `byte`. */
+const handle = (byte: number) => Uint8Array.from([1, 0x55, 0x12, 32, ...new Uint8Array(32).fill(byte)]);
 const pack = (name: string, version: string) => ({ name, version, scope: "network", description: `${name}'s words`, depends: [], accounts: [], services: [], exports: [] });
 
 let installed: unknown[] = [];
@@ -54,15 +54,15 @@ const NOTE = "Some installed packages have changed since they were installed.";
 
 describe("Config's Packages page, for a package installed at the version the node offers", () => {
     it('says "Up to date" (button off) when the file installed is the file offered, and no note', async () => {
-        installed = [{ ...pack("Home", "0.29.0"), sha256: hash(0xaa) }];
-        offered = [{ ...pack("Home", "0.29.0"), file: "Home.psi", sha256: hex(0xaa) }];
+        installed = [{ ...pack("Home", "0.29.0"), handle: handle(0xaa) }];
+        offered = [{ ...pack("Home", "0.29.0"), file: "Home.psi", handle: handle(0xaa) }];
         const host = await show();
         expect(row(host, "Home")).toMatchObject({ says: "Up to date", off: true });
         expect(host.textContent).not.toContain(NOTE);
     });
     it('says "Update" (button on) when the file offered is another one, with the note; a press asks for that package', async () => {
-        installed = [{ ...pack("Home", "0.29.0"), sha256: hash(0xaa) }, { ...pack("Vault", "0.29.0"), sha256: hash(0xcc) }];
-        offered = [{ ...pack("Home", "0.29.0"), file: "Home.psi", sha256: hex(0xbb) }, { ...pack("Vault", "0.29.0"), file: "Vault.psi", sha256: hex(0xcc) }];
+        installed = [{ ...pack("Home", "0.29.0"), handle: handle(0xaa) }, { ...pack("Vault", "0.29.0"), handle: handle(0xcc) }];
+        offered = [{ ...pack("Home", "0.29.0"), file: "Home.psi", handle: handle(0xbb) }, { ...pack("Vault", "0.29.0"), file: "Vault.psi", handle: handle(0xcc) }];
         const host = await show();
         const home = row(host, "Home");
         expect(home).toMatchObject({ says: "Update", off: false });
@@ -71,17 +71,9 @@ describe("Config's Packages page, for a package installed at the version the nod
         await act(async () => home.button!.click());
         expect(asked).toEqual([["Home"]]);
     });
-    it('says "Update" when the record has no hash, or one that is not 32 bytes', async () => {
-        installed = [{ ...pack("Home", "0.29.0") }, { ...pack("Vault", "0.29.0"), sha256: new Uint8Array(3) }];
-        offered = [{ ...pack("Home", "0.29.0"), file: "Home.psi", sha256: hex(0xbb) }, { ...pack("Vault", "0.29.0"), file: "Vault.psi", sha256: hex(0) }];
-        const host = await show();
-        expect(row(host, "Home")).toMatchObject({ says: "Update", off: false });
-        expect(row(host, "Vault")).toMatchObject({ says: "Update", off: false });
-        expect(host.textContent).toContain(NOTE);
-    });
     it("a higher version offered is an update by its number, without the note; a lower one in another file is not an update", async () => {
-        installed = [{ ...pack("Home", "0.29.0"), sha256: hash(0xaa) }, { ...pack("Vault", "0.29.0"), sha256: hash(0xcc) }];
-        offered = [{ ...pack("Home", "0.30.0"), file: "Home.psi", sha256: hex(0xbb) }, { ...pack("Vault", "0.28.0"), file: "Vault.psi", sha256: hex(0xdd) }];
+        installed = [{ ...pack("Home", "0.29.0"), handle: handle(0xaa) }, { ...pack("Vault", "0.29.0"), handle: handle(0xcc) }];
+        offered = [{ ...pack("Home", "0.30.0"), file: "Home.psi", handle: handle(0xbb) }, { ...pack("Vault", "0.28.0"), file: "Vault.psi", handle: handle(0xdd) }];
         const host = await show();
         expect(row(host, "Home")).toMatchObject({ says: "Update", off: false });
         expect(row(host, "Vault").says).toBe("Rollback");

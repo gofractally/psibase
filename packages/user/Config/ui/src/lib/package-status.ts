@@ -7,29 +7,24 @@ import { PackageSchema, ProcessedPackage } from "./zod/common-package";
 type Package = z.infer<typeof PackageSchema>;
 
 /**
- * An installed package as the chain records it, with the SHA-256 (32 bytes) of the package file it was installed
- * from. `sha256` is absent when the record could not be read as one.
+ * An installed package as the chain records it, with the IPFS handle (36 bytes) of the package file it was
+ * installed from.
  */
-export type InstalledPackage = Package & { sha256?: Uint8Array };
+export type InstalledPackage = Package & { handle: Uint8Array };
 
-/** A package a source offers; `sha256` is its file's SHA-256 as the source's index writes it (hex). */
-export type OfferedPackage = Package & { sha256?: string };
-
-/** The bytes a package index writes as hex; undefined when it is not the hex of 32 bytes. */
-export function hashFromIndex(hex: string | undefined): Uint8Array | undefined {
-    if (!hex || !/^[0-9a-fA-F]{64}$/.test(hex)) return undefined;
-    return Uint8Array.from(hex.match(/../g)!, (pair) => parseInt(pair, 16));
-}
+/** A package a source offers; `handle` is the IPFS handle (36 bytes) of its file, which the source states. */
+export type OfferedPackage = Package & { handle: Uint8Array };
 
 /**
- * Whether the file a package was installed from is the file offered. Every build makes its packages at one
- * version, so at equal versions this is the only thing that tells a package that changed. A record without a
- * hash, or either hash unreadable, is not the same file.
+ * Whether the file a package was installed from is the file offered: the two handles are the same bytes. Every
+ * build makes its packages at one version, so at equal versions this is the only thing that tells a package that
+ * changed.
  */
-export function sameFile(recorded: Uint8Array | undefined, offeredHex: string | undefined): boolean {
-    const offered = hashFromIndex(offeredHex);
-    if (!recorded || !offered || recorded.length !== 32) return false;
-    return recorded.every((byte, i) => byte === offered[i]);
+export function sameFile(recorded: Uint8Array, offered: Uint8Array): boolean {
+    return (
+        recorded.length === offered.length &&
+        recorded.every((byte, i) => byte === offered[i])
+    );
 }
 
 /** What the Packages page lists: each package installed or offered, with what can be done about it. */
@@ -58,7 +53,7 @@ export function processPackages(
             if (compared == 0) {
                 // The version installed, offered in another file: an update like any other, installed over
                 // what is there.
-                if (!sameFile(current.sha256, latestAvailable.sha256)) {
+                if (!sameFile(current.handle, latestAvailable.handle)) {
                     return {
                         id: current.name,
                         status: "UpdateAvailable",

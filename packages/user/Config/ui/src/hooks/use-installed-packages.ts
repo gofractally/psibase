@@ -14,16 +14,11 @@ export const useInstalledPackages = () =>
                 config.packaging.getInstalledPackages,
                 [],
             );
-            // (The hash is 32 bytes. One that did not arrive as bytes is left out, and the package then reads as
-            // changed: lib/package-status.ts.)
-            return result.map((row): InstalledPackage => {
-                const bytes =
-                    row.sha256 instanceof Uint8Array
-                        ? row.sha256
-                        : Array.isArray(row.sha256)
-                          ? Uint8Array.from(row.sha256 as number[])
-                          : undefined;
-                return { ...PackageSchema.parse(row.meta), sha256: bytes };
-            });
+            return result.map(
+                (row): InstalledPackage => ({
+                    ...PackageSchema.parse(row.meta),
+                    handle: row.handle,
+                }),
+            );
         },
     });
