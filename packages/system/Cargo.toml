@@ -31,6 +31,15 @@ members = [
     "Roles",
     "Roles/service",
     "Roles/query-service",
+    "VerifyP384",
+    "VerifyP384/core",
+    "VerifyP384/service",
+    "VerifyFalcon",
+    "VerifyFalcon/core",
+    "VerifyFalcon/service",
+    "VerifyMlDsa",
+    "VerifyMlDsa/core",
+    "VerifyMlDsa/service",
 ]
 
 exclude = [

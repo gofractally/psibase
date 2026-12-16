@@ -81,6 +81,12 @@ if(DEFINED IS_WASM)
     # door, its queries) and the registry of roles.
     add_sys_cargo_psibase_test(MultiAuth)
     add_sys_cargo_psibase_test(Roles)
+    # More signature key types (gofractally/psibase#2554): each built verify
+    # service run in verify mode. (The published vectors run natively:
+    # `cargo test -p verify-p384-core --target <host>` in packages/system.)
+    add_sys_cargo_psibase_test(VerifyP384)
+    add_sys_cargo_psibase_test(VerifyFalcon)
+    add_sys_cargo_psibase_test(VerifyMlDsa)
 
     add_usr_cargo_psibase_test(Branding)
     add_usr_cargo_psibase_test(BrotliSvc)

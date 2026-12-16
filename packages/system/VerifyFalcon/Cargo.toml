@@ -1,0 +1,23 @@
+# The `verify-fn5` service (gofractally/psibase#2554): a signature key type
+# that nothing uses yet. The package is in no default set and no package
+# names it as a dependency.
+[package]
+name = "verify-falcon-pkg"
+description = "Verifies signatures made with FN-DSA-512 (Falcon-512) keys. It follows a library's pre-standard reading of FN-DSA: keys and signatures may stop verifying when the standard is published."
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+package-name = "VerifyFalcon"
+services = ["verify-falcon"]
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+verify-falcon = { path = "service", version = "0.29.0" }
+psibase-system-workspace-hack.workspace = true

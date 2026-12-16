@@ -1,0 +1,24 @@
+# What the `verify-384` service decides, as a function of bytes: no psibase
+# crate is used here, so the published test vectors run against it natively
+# (`cargo test --target <host>` in this directory).
+[package]
+name = "verify-p384-core"
+description = "ECDSA verification over secp384r1 (P-384) with SHA-384, for the verify-384 service"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[dependencies]
+# ECDSA, pure Rust: the 0.13 line, the family of the `p256 =0.13.2` that
+# verify-r1 is written on.
+p384 = { version = "=0.13.1", default-features = false, features = ["ecdsa", "sha384"] }
+# SHA-384 of the message (the version p384 itself uses)
+sha2 = { version = "0.10", default-features = false }
+
+[dev-dependencies]
+serde_json.workspace = true
+# The vector files are stored compressed (tests/data/SOURCES.md).
+flate2 = "1.1"
