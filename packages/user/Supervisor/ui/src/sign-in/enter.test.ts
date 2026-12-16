@@ -58,6 +58,12 @@ describe("the address of the vault's own page", () => {
         expect(address.searchParams.has("pk")).toBe(false);
         expect(address.searchParams.has("owner")).toBe(false);
     });
+
+    it("asks for the app's sign-in too only where it is told to", () => {
+        expect(new URL(vaultPageAddress(VAULT, q({ app: "tokens" }), to)).searchParams.has("login")).toBe(false);
+        expect(new URL(vaultPageAddress(VAULT, q({ app: "tokens" }), { ...to, login: false })).searchParams.has("login")).toBe(false);
+        expect(new URL(vaultPageAddress(VAULT, q({ app: "tokens" }), { ...to, login: true })).searchParams.get("login")).toBe("1");
+    });
 });
 
 describe("what is taken from an address", () => {

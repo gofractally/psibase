@@ -163,6 +163,17 @@ export const vaultEnterAs = (app: string, account: string, request: string): Pro
         () => undefined,
     );
 
+/**
+ * `account`'s sign-in to `app`, which the vault's own page signed and left with the node on the way into the app
+ * (vault-login.ts), TAKEN through this page's frame of the vault: it is gone from the node with this. Nothing where
+ * none waited, it was another account's, or the vault could not be asked.
+ */
+export const vaultLoginFor = (app: string, account: string): Promise<string | undefined> =>
+    ask<{ login?: unknown }>({ op: "pk/login-for", app, account }).then(
+        (answer) => (typeof answer.login === "string" && answer.login ? answer.login : undefined),
+        () => undefined,
+    );
+
 export class Unsupported extends Error {}
 export class Cancelled extends Error {}
 /** What was kept for the passkey is gone (ten minutes, or released): it is asked for again. */

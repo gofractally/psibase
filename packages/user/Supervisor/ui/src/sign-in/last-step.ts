@@ -51,7 +51,10 @@ const submit = (kept: Kept) => {
 // loading once more to post. Only when the address is the very one the
 // vault's page was asked to come back to, the vault's page reports no
 // refusal, and the record is the one kept a moment ago; anything else is
-// left to main.ts (`resumeHandOver`), as before. The sealed grant, when the
+// left to main.ts (`resumeHandOver`), as before. So is a return on which the
+// app's sign-in is still to be taken (`login`, vault-login.ts): taking it is
+// requests this page cannot make before its load event, so that round has
+// one load more. The sealed grant, when the
 // vault's page returned one, is in this address's fragment and goes on in
 // the fragment of the app's entering page, and nowhere else.
 const RETURN_KEY = "psibase.sign-in.hand-over.v1";
@@ -70,6 +73,12 @@ export interface HandOver {
     again?: boolean;
     /** The address the vault's page was asked to come back to. */
     back?: string;
+    /**
+     * The vault's page was asked for `account`'s sign-in to the app too (vault-login.ts): it is taken and exchanged
+     * on the way back, which is main.ts's to do (`resumeHandOver`), before the last step.
+     */
+    login?: boolean;
+    account?: string;
 }
 
 export const keepForVaultReturn = (kept: HandOver) => window.sessionStorage.setItem(RETURN_KEY, JSON.stringify(kept));
@@ -81,6 +90,8 @@ const fromVaultPage = (): boolean => {
     const kept = raw ? (JSON.parse(raw) as HandOver) : undefined;
     if (!kept || typeof kept.action !== "string" || typeof kept.back !== "string" || typeof kept.token !== "string") return false;
     if (!(Date.now() - kept.at < 10 * 60 * 1000)) return false;
+    // (A sign-in waits to be taken first: not from here, which only posts. The record stays for main.ts.)
+    if (kept.login) return false;
     const sealed = grantText(new URLSearchParams(here.hash.slice(1)).get("vg"));
     here.searchParams.delete("vg");
     here.hash = "";

@@ -107,7 +107,10 @@ import {
     tellVaultChosen,
     vaultHoldsRequestFor,
     vaultEnterAs,
+    vaultLoginFor,
 } from "./passkey";
+import { loginLeg, signInFromVault, signsAtVault } from "./vault-login";
+import { exchangeLogin } from "../login-exchange";
 
 // ---------------------------------------------------------------- helpers
 
@@ -630,7 +633,7 @@ const signOutEverywhere = async () => {
  * network-wide identity that usage is counted under is set, and the app's
  * own session is left as it is.
  */
-const submitSession = async (session: GuestSession, visitorOnly = false, account?: string, grant?: SealedGrant) => {
+const submitSession = async (session: GuestSession, visitorOnly = false, account?: string, grant?: SealedGrant, atVault = false) => {
     // THROUGH THE VAULT'S OWN PAGE FIRST, in a browser where the vault's
     // frame in this page does not see the vault's own storage (it keeps a
     // framed origin's storage apart per site: gofractally/psibase#2376).
@@ -678,7 +681,7 @@ const submitSession = async (session: GuestSession, visitorOnly = false, account
         // grant is made anew. (If the sealed one-time key is no longer with
         // the node when the frame asks, the entering page sends the visitor
         // round once more, and that round goes by the vault's page too.)
-        if (grant && grant.account === account && grant.app === destination.app && fromEnteringPage()) {
+        if (!atVault && grant && grant.account === account && grant.app === destination.app && fromEnteringPage()) {
             await postSession(session, visitorOnly, grant.sealed);
             return;
         }
@@ -720,6 +723,8 @@ const submitSession = async (session: GuestSession, visitorOnly = false, account
             entering: fromEnteringPage(),
             again: last.again,
             back: back.href,
+            // (The app's sign-in is the vault's page's to sign this round, and is taken on the way back: vault-login.ts.)
+            ...(atVault ? { login: true, account } : {}),
         });
         const handle = lastHandle();
         // (In place of this page: Back from the app is not to land in the middle of the round.)
@@ -733,6 +738,7 @@ const submitSession = async (session: GuestSession, visitorOnly = false, account
                 active: record ? String(record.active.seq) : undefined,
                 keyFile: loadDevice().accounts.find((a) => a.name === account)?.source === "imported",
                 quiet: isQuiet(),
+                login: atVault,
             }),
         );
         return new Promise<void>(() => undefined);
@@ -783,6 +789,8 @@ const resumeHandOver = async (): Promise<boolean> => {
     // words in an address, which any page of any site can write, and what follows them takes the app's sign-in
     // back. Without the record the marks are out of the address and the visit goes on as any other.
     if (!kept || kept.app !== destination.app || kept.path !== destination.path || !(Date.now() - kept.at < 10 * 60 * 1000)) return false;
+    // (Whose sign-in to the app the vault's page was asked for on this round, if it was: vault-login.ts `loginLeg`.)
+    const toSignIn = loginLeg(kept, { app: destination.app, path: destination.path, address: here.href, now: Date.now() });
     if (error === "quiet") {
         // The app sent the visitor here by itself and the vault's page would have had to ask:
         // nothing was asked or given, and the visitor goes back to the page they opened.
@@ -800,6 +808,30 @@ const resumeHandOver = async (): Promise<boolean> => {
         await undoLogin();
         go("account");
         return true;
+    }
+    if (kept.login) {
+        // THE APP'S SIGN-IN, which the vault's page signed and left for it: taken and given to the app's host now.
+        // Where none waits, the account's key is asked for as it was before the vault's page signed any: this
+        // page's frame of the vault is asked, has none, and the account's passkey puts that right (`keyAgain`).
+        const appOrigin = await resolveAppOrigin(destination.app);
+        const signedIn =
+            !!toSignIn &&
+            (await signInFromVault(
+                { take: vaultLoginFor, exchange: (origin, login) => exchangeLogin(`${siblingOrigin("transact")}/login`, origin, login) },
+                destination.app,
+                toSignIn,
+                appOrigin,
+            ));
+        if (!signedIn) {
+            const account = typeof kept.account === "string" ? kept.account : "";
+            try {
+                await loginFor(destination.app, account);
+            } catch (e) {
+                console.warn(e);
+                if (!(await keyAgain(e, account))) go("account");
+                return true;
+            }
+        }
     }
     await postSession({ token: kept.token, exp: kept.exp }, kept.visitorOnly, sealed ?? undefined);
     return true;
@@ -935,12 +967,20 @@ const enterApp = async (
         return;
     }
     window.sessionStorage.setItem(BOUNCE_KEY, String(Date.now()));
-    if (!signedIn) await loginFor(destination.app, account);
+    // WHO SIGNS THE APP'S SIGN-IN: this page's frame of the vault, as ever; the vault's own page, where that frame is
+    // kept apart from it and holds no key of the account (vault-login.ts). Never for a round nobody asked for.
+    const atVault =
+        !signedIn &&
+        !isQuiet() &&
+        window.top === window &&
+        !(await vaultSharesStorage()) &&
+        signsAtVault({ top: true, shared: false, kept: await vaultKeepsKey(account) });
+    if (!signedIn && !atVault) await loginFor(destination.app, account);
     // This app, and no other: different apps may be different accounts,
     // and each keeps its own until it is switched there
     // (gofractally/psibase#2328).
     rememberChoice(destination.app, account);
-    await submitSession(session, true, account, grant);
+    await submitSession(session, true, account, grant, atVault);
 };
 
 /**

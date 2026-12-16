@@ -36,16 +36,12 @@ import { siblingUrl } from "@psibase/common-lib";
 
 import { DOCK_APP, ofThisNetwork, serviceFromOrigin } from "./host/origin";
 import { type GuestProof, keepArrival, redeem } from "./arrived-list";
+import { exchangeLogin } from "./login-exchange";
 import { markSigned } from "./signed-mark";
 import { vaultRequest } from "./vault-client";
 
 const APP = /^[a-z][a-z0-9-]{0,17}$/;
 const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
-
-const fromB64Url = (value: string): Uint8Array => {
-    const b64 = value.replace(/-/g, "+").replace(/_/g, "/");
-    return Uint8Array.from(atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4)), (c) => c.charCodeAt(0));
-};
 
 /**
  * THE ACCOUNT'S KEYS ARE NOT UNDER THIS APP'S PAGES: the vault's frame here keeps its storage apart (`ks/held` says
@@ -65,24 +61,8 @@ const finish = async (appOrigin: string, app: string): Promise<"done" | "nothing
     const account = arrived?.account;
     if (typeof account !== "string" || !ACCOUNT.test(account) || typeof arrived?.login !== "string") return "nothing";
 
-    // The sign-in, for the session. It is good once: whatever comes of it, it is not kept.
-    const reply = await fetch(siblingUrl(null, "transact", "/login"), {
-        method: "POST",
-        headers: { "Content-Type": "application/octet-stream", Accept: "application/json" },
-        body: new Blob([fromB64Url(arrived.login).buffer as ArrayBuffer]),
-    });
-    if (!reply.ok) return "nothing";
-    const session = (await reply.json()) as { access_token?: unknown };
-    if (typeof session.access_token !== "string" || !session.access_token) return "nothing";
-
-    // THE APP HOST'S SESSION, set by the node on this origin's request and no other's.
-    const set = await fetch(`${appOrigin}/common/set-host-cookie`, {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: "SESSION", value: session.access_token, maxAge: 30 * 24 * 3600, httpOnly: true }),
-    });
-    if (!set.ok) return "nothing";
+    // The sign-in, exchanged for the session, which the node sets as the app host's (login-exchange.ts).
+    if (!(await exchangeLogin(siblingUrl(null, "transact", "/login"), appOrigin, arrived.login))) return "nothing";
 
     // THE GUEST: the passkey's guest login, which the vault's page signed for the supervisor, exchanged here for a
     // session that names no account. The network-wide visitor identity is set from IT and never from an account's

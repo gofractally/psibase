@@ -72,7 +72,7 @@ export const lastStep = (appOrigin: string, from: URLSearchParams, sealedGrant?:
 export const vaultPageAddress = (
     vaultOrigin: string,
     from: URLSearchParams,
-    to: { account: string; app: string; back: string; handle?: string; owner?: string; active?: string; keyFile?: boolean; quiet?: boolean },
+    to: { account: string; app: string; back: string; handle?: string; owner?: string; active?: string; keyFile?: boolean; quiet?: boolean; login?: boolean },
 ): string => {
     const enter = from.get("enter");
     return `${vaultOrigin}/grant.html?${new URLSearchParams({
@@ -85,6 +85,8 @@ export const vaultPageAddress = (
         ...(to.keyFile ? { keyfile: "1" } : {}),
         // The app sent the visitor here by itself: the vault's page asks nothing (it hands nothing over if it would have to).
         ...(to.quiet ? { quiet: "1" } : {}),
+        // This page's frame of the vault holds no key of the account: the vault's page is asked for the app's sign-in too (vault-login.ts).
+        ...(to.login ? { login: "1" } : {}),
         return: to.back,
     })}`;
 };
