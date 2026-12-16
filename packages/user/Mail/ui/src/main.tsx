@@ -5,11 +5,11 @@
 // its own and frames no supervisor of its own: it has an account only as a
 // frame of Home, which signs and uses keys for it when the person presses.
 // Opened at its own address (the top of a tab) it starts NOTHING: no plugin,
-// no account, no key.
+// no account, no key. The tab goes to Home, with Mail open there.
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
-import { account, clientPlugin, dock, ownsTab } from "@psibase/common-lib";
+import { account, clientPlugin, dock, onlyInHome } from "@psibase/common-lib";
 
 import { App } from "@/app";
 import type { Events, Methods } from "@/plugin";
@@ -32,10 +32,6 @@ const start = () => {
     );
 };
 
-if (ownsTab()) {
-    // OPENED AT ITS OWN ADDRESS. THE ONE PLACE for common-lib's shared hand-over to Home (the lead builder's helper,
-    // not written here): call it on this line. Until then the page says where Mail is, and touches nothing.
-    document.getElementById("root")!.textContent = "Mail opens in Home.";
-} else {
-    start();
-}
+// OPENED AT ITS OWN ADDRESS the tab is handed to Home with Mail open at the same place (common-lib `onlyInHome`, the
+// one hand-over every app makes), and this page touches nothing.
+if (!onlyInHome()) start();
