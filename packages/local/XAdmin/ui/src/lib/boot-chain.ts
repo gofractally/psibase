@@ -1,5 +1,3 @@
-import { boot } from "wasm-transpiled";
-
 import { PackageInfo } from "@/types";
 
 import { queryClient } from "@shared/lib/query-client";
@@ -7,6 +5,8 @@ import { queryClient } from "@shared/lib/query-client";
 import { type Choices, SIGNUP_ACCOUNT, canBeMade, openingFor, settingForBoot } from "./boot-opening";
 import { signupAccountOfBoot, signupAccountRefusal } from "./chain-packages";
 import { type BootPlan, type BootSender } from "./boot-run";
+import { type PrepProgress } from "./boot-setup";
+import { type BuildReply, type BuildRequest } from "./boot-worker";
 import { within } from "./boot-state";
 import { producerNameRefusal, refuseNodeServices } from "./chain-packages";
 import { chain } from "./chain-endpoints";
@@ -22,7 +22,43 @@ type BootChainParams = {
     compression: number;
     /** The sign-up choices of Create's summary (src/lib/boot-opening.ts); left out, the amounts the page has always given. */
     choices?: Choices;
+    /** Told as the preparation goes: each package read, and then each package prepared as the transactions are built (src/lib/boot-setup.ts). */
+    onProgress?: (progress: PrepProgress) => void;
 };
+
+/**
+ * The boot's transactions, built by the page's wasm IN A WORKER (src/lib/boot-worker.ts: one call that returns only
+ * when it is done; on the page's own thread the screen would stand still for as long as it runs). `onPrepared`: how
+ * many of the packages are prepared, as the worker says it while it builds.
+ */
+const buildInWorker = (request: BuildRequest, onPrepared: (done: number, of: number) => void): Promise<Extract<BuildReply, { ok: true }>> => {
+    // (Bounded as every wait before the first push is: a worker that never says it is ready, or never answers. A
+    // worker that is given up on is stopped.)
+    let stop = () => undefined as void;
+    return within(BUILDING, "building the boot's transactions", buildNow(request, onPrepared, (end) => (stop = end))).finally(() => stop());
+};
+const buildNow = (request: BuildRequest, onPrepared: (done: number, of: number) => void, started: (end: () => void) => void): Promise<Extract<BuildReply, { ok: true }>> =>
+    new Promise((resolve, reject) => {
+        const worker = new Worker(new URL("./boot-worker.ts", import.meta.url), { type: "module" });
+        const end = () => worker.terminate();
+        started(end);
+        worker.onmessage = (event: MessageEvent<BuildReply>) => {
+            // (The worker has loaded the wasm and listens: now the request. The packages are handed over, not copied.)
+            if ("ready" in event.data) return void worker.postMessage(request, request.packages.map((bytes) => bytes.buffer as ArrayBuffer));
+            if ("prepared" in event.data) return onPrepared(event.data.prepared, event.data.of);
+            end();
+            if (event.data.ok) resolve(event.data);
+            else reject(new Error(event.data.words));
+        };
+        worker.onerror = (event) => {
+            end();
+            reject(new Error(event.message || "the part of this page that builds them could not be started"));
+        };
+        worker.onmessageerror = () => {
+            end();
+            reject(new Error("what was built could not be handed to the page"));
+        };
+    });
 
 const words = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -33,6 +69,8 @@ const words = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export const ANSWER = 30_000;
 /** The packages, sent to the page: megabytes, over what may be a slow connection. */
 const PACKAGES = 10 * 60_000;
+/** The boot's transactions, built in this page: seconds here, minutes on a slow device with every package. */
+const BUILDING = 15 * 60_000;
 
 /**
  * Everything before the first push: the producer's name set on the node,
@@ -48,6 +86,7 @@ export const prepareBoot = async ({
     txSigningPubKeyPem,
     compression,
     choices,
+    onProgress,
 }: BootChainParams): Promise<BootPlan> => {
     // Before anything is set, fetched or built (src/lib/chain-packages.ts).
     refuseNodeServices(packages);
@@ -79,10 +118,12 @@ export const prepareBoot = async ({
 
     let packageBuffers: Uint8Array[];
     try {
+        let read = 0;
+        onProgress?.({ phase: "reading", done: 0, of: packages.length });
         const fetchedPackages: ArrayBuffer[] = await within(
             PACKAGES,
             "sending the packages to this page",
-            chain.getPackages(packages.map((pack) => pack.file)),
+            chain.getPackages(packages.map((pack) => pack.file), () => onProgress?.({ phase: "reading", done: (read += 1), of: packages.length })),
         );
         packageBuffers = fetchedPackages.map((buf) => new Uint8Array(buf));
     } catch (e) {
@@ -122,20 +163,20 @@ export const prepareBoot = async ({
     const { opening, why } = openingFor(packages.map((pack) => pack.name), inviter, choices);
     if (!opening) console.warn(`The boot does not open sign-up by itself: ${why}.`);
 
+    onProgress?.({ phase: "preparing", done: 0, of: packages.length });
     try {
-        const [boot_transaction, transactions, labels] = boot.bootTransactions(
-            producerName,
-            packageBuffers,
-            blockSigningPubKeyPem,
-            txSigningPubKeyPem,
-            compression,
-            opening,
+        const built = await buildInWorker(
+            {
+                producer: producerName,
+                packages: packageBuffers,
+                blockSigningKeyPem: blockSigningPubKeyPem,
+                accountKeyPem: txSigningPubKeyPem,
+                compression,
+                opening,
+            },
+            (done, of) => onProgress?.({ phase: "preparing", done, of }),
         );
-        return {
-            boot: boot_transaction,
-            transactions: transactions.map(([bytes, completed, started]) => ({ bytes, completed, started })),
-            labels,
-        };
+        return { boot: built.boot, transactions: built.transactions, labels: built.labels };
     } catch (e) {
         throw new Error(`The boot's transactions could not be built: ${words(e)}`);
     }

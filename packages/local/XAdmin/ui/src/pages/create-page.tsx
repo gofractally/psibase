@@ -17,12 +17,13 @@ import {
     chainTypeSchema,
 } from "@/components/forms/chain-mode-form";
 import { InstallationSummary } from "@/components/installation-summary";
-import { MultiStepLoader } from "@/components/multi-step-loader";
+import { SetupProgress } from "@/components/setup-progress";
 import { PrevNextButtons } from "@/components/prev-next-buttons";
 import { Steps } from "@/components/steps";
 
 import { ANSWER, bootSender, prepareBoot } from "@/lib/boot-chain";
-import { type BootRun, type BootView, CANNOT_FINISH, CANNOT_FINISH_AGAIN, bootRun } from "@/lib/boot-run";
+import { type BootView, CANNOT_FINISH, CANNOT_FINISH_AGAIN, bootRun } from "@/lib/boot-run";
+import { type PrepProgress, type SetupRun, type SetupView, setupRun, setupView } from "@/lib/boot-setup";
 import { within } from "@/lib/boot-state";
 import {
     bootPackageList,
@@ -71,7 +72,8 @@ interface DependencyState {
 
 let prom: (value: boolean) => void;
 
-const initialLoadingStates = [{ text: "Preparing transactions" }];
+/** What the set-up's screen shows before its first view (the node's configuration is still being read). */
+const NOT_STARTED = setupView({ startedAt: 0, now: 0, applied: 0, finished: false });
 
 export const CreatePage = () => {
     const navigate = useNavigate();
@@ -249,7 +251,9 @@ export const CreatePage = () => {
     const [prepError, setPrepError] = useState("");
     const [attempt, setAttempt] = useState(0);
     const [bootedPackages, setBootedPackages] = useState<string[]>([]);
-    const run = useRef<BootRun>(undefined);
+    /** The set-up from the press on: its one view, and the run inside it (src/lib/boot-setup.ts). */
+    const setup = useRef<SetupRun>(undefined);
+    const [progress, setProgress] = useState<SetupView>();
     const installRan = useRef(false);
     const wentOn = useRef(false);
     /** From the first step of the boot to the wizard's end the page is not reloaded for a new build of itself: the boot's transactions are only here. */
@@ -258,7 +262,11 @@ export const CreatePage = () => {
 
     useEffect(() => {
         const setKeysAndBoot = async () => {
-            try {
+            // ONE SET-UP, shown from this moment on (src/lib/boot-setup.ts): what is read, built, sent and applied,
+            // with the time since the press. Whatever fails before the first push is its `prepError`.
+            setup.current?.stop();
+            setProgress(undefined);
+            const prepare = async (onProgress: (progress: PrepProgress) => void) => {
                 // The producer signs with the key in the node's vault, on
                 // every template: a chain is never left with a producer
                 // that has no key.
@@ -292,22 +300,44 @@ export const CreatePage = () => {
                     txSigningPubKeyPem: accountKeyPem,
                     compression: isDev ? 4 : 7,
                     choices: choicesRef.current.choices,
+                    onProgress,
                 });
                 setBootedPackages(requiredPackages.map((pack) => pack.name));
                 // (Kept by the tab until its person has been shown the boot's end, whatever becomes of this page.)
                 tabBootMark().set(requiredPackages.map((pack) => pack.name));
-                run.current = bootRun(plan, bootSender, setView);
-                await run.current.start();
-            } catch (e) {
-                console.error(e);
-                setPrepError(e instanceof Error ? e.message : String(e));
-            }
+                return plan;
+            };
+            setup.current = setupRun({
+                prepare,
+                run: (plan, onBoot) => bootRun(plan, bootSender, onBoot),
+                state: bootSender.state,
+                // THE PAGE'S OWN LAST THING, the last step on the screen: the boot made and paid the sign-up account,
+                // and the node's own switch is set, with no prompt (lib/boot-opening.ts). It waits for the node to
+                // see the account, which is seconds; where it cannot be done the set-up ends all the same (Setup,
+                // Sign-up then says so).
+                finish: () =>
+                    within(ANSWER, "switching sign-up on", switchSignupOn(signupAdmin() as never, isDev)).then(
+                        () => undefined,
+                        (e) => console.warn("Sign-up was not switched on after the boot:", e),
+                    ),
+                onView: (now) => {
+                    setProgress(now);
+                    if (now.boot) setView(now.boot);
+                    if (now.prepError !== undefined) {
+                        console.error(now.prepError);
+                        setPrepError(now.prepError);
+                    }
+                },
+                // (For whoever measures a run: the walk prints them, e2e/production-walk.mjs.)
+                onMark: (mark) => void performance.mark(`create:${mark}`),
+            });
+            await setup.current.start();
         };
 
         if (currentStep === Step.Boot && !installRan.current && config) {
             installRan.current = true;
             release.current ??= holdReload();
-            setKeysAndBoot();
+            void setKeysAndBoot();
         } else if (currentStep === Step.PreBootConfirmation) {
             // This case allows the user to retry after a failed step 4.
             if (installRan.current) {
@@ -324,17 +354,17 @@ export const CreatePage = () => {
         blockProducerForm,
         attempt,
     ]);
+    useEffect(() => () => setup.current?.stop(), []);
 
-    // Every transaction of the boot is in a block: on to the next step, once.
-    const booted = view?.phase === "done";
+    // Every transaction of the boot is in a block and the page's last thing is done (the set-up's `finish`, above):
+    // on to the next step, once.
+    const booted = progress?.done === true;
     useEffect(() => {
         if (!booted || wentOn.current) return;
         wentOn.current = true;
         toast({ title: "Success", description: "Successfully booted chain." });
-        // (The boot made and paid the sign-up account: the node's own switch is set, with no prompt. lib/boot-opening.ts)
-        void switchSignupOn(signupAdmin() as never, isDev).catch((e) => console.warn("Sign-up was not switched on after the boot:", e));
         next();
-    }, [booted, toast, next, isDev]);
+    }, [booted, toast, next]);
 
     if (currentStep === Step.BootComplete) {
         release.current?.();
@@ -378,7 +408,7 @@ export const CreatePage = () => {
                             : "The chain is part-way through its boot and takes nothing else until every step below is done: a step cannot be skipped, and the boot cannot stop here. Try again sends this step again exactly as it was; a step is never applied twice. Keep this tab open: the boot's transactions exist only in it."
                     }
                     cannotFinish={view.failure.cannotFinish}
-                    onTryAgain={() => void run.current?.tryAgain()}
+                    onTryAgain={() => void setup.current?.tryAgain()}
                 />
             </SetupWrapper>
         );
@@ -394,23 +424,11 @@ export const CreatePage = () => {
                     words={view.late.words}
                     note={view.late.cannotFinish ? CANNOT_FINISH : undefined}
                     steps={view.steps}
-                    onTryAgain={() => void run.current?.tryAgain()}
+                    onTryAgain={() => void setup.current?.tryAgain()}
                 />
             </SetupWrapper>
         );
     }
-
-    const loadingStates = [
-        ...initialLoadingStates,
-        ...(view?.steps ?? []).map(({ label }) => ({ text: label })),
-    ];
-    const completed = view
-        ? initialLoadingStates.length +
-          view.steps.filter((s) => s.status === "done").length
-        : 0;
-    const started = view
-        ? completed + view.steps.filter((s) => s.status === "running").length
-        : 1;
 
     return (
         <SetupWrapper>
@@ -426,14 +444,6 @@ export const CreatePage = () => {
                     prom(confirmed);
                 }}
             />
-            {currentStep === Step.Boot && (
-                <MultiStepLoader
-                    loadingStates={loadingStates}
-                    loading
-                    completed={completed}
-                    started={started}
-                />
-            )}
             <div className="relative flex min-h-0 flex-1 flex-col">
                 <div className="min-h-0 flex-1 overflow-y-auto px-4 sm:px-8">
                     <div
@@ -515,6 +525,13 @@ export const CreatePage = () => {
                                           }
                                         : undefined
                                 }
+                            />
+                        )}
+                        {/* THE SET-UP, from the press on: one screen, nothing to press (components/setup-progress.tsx). */}
+                        {currentStep === Step.Boot && (
+                            <SetupProgress
+                                view={progress ?? NOT_STARTED}
+                                network={window.location.hostname.replace(/^x-admin\./, "")}
                             />
                         )}
                         {/* Directly under the step's form, and scrolled with it: not pinned to the window's bottom. */}

@@ -37,6 +37,19 @@ export default defineConfig((config) => ({
         wasm(),
         topLevelAwait(),
     ],
+    // (The boot's transactions are built in a worker, src/lib/boot-worker.ts, which loads the page's wasm as the page does.)
+    worker: {
+        format: "es" as const,
+        plugins: () => [wasm(), topLevelAwait()],
+        // (Beside the page's own scripts, under the same names: its wasm is then the page's one file, not a second copy.)
+        rollupOptions: {
+            output: {
+                entryFileNames: "assets/[name]-[hash].js",
+                chunkFileNames: "assets/[name]-[hash].js",
+                assetFileNames: "assets/[name]-[hash][extname]",
+            },
+        },
+    },
     build: {
         minify: true,
         sourcemap: false,

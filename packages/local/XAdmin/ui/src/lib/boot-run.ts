@@ -87,6 +87,12 @@ export interface BootView {
     phase: "waiting" | "running" | "failed" | "done";
     steps: { label: string; status: StepStatus }[];
     /**
+     * How many of the boot's pushes have been sent to the node (the first block is one of them; the one that is out
+     * and not yet answered is counted), of how many there are: what the set-up's screen counts as sent
+     * (src/lib/boot-setup.ts). What the node APPLIED is the node's to say, not this count.
+     */
+    progress?: { sent: number; of: number };
+    /**
      * A push has not been answered for a while, and the node does not have
      * the transaction (or could not be asked): what is waited for, in
      * words, and what can be pressed. The run is still waiting.
@@ -179,6 +185,8 @@ export const bootRun = (
     let late: BootView["late"];
     /** The transaction at `at` was refused as one that cannot pass, and is being sent again. */
     let refusedForGood = false;
+    /** How many of the pushes have been sent at least once (the first block is the first). */
+    let out = 0;
     /** Ends the wait for the push that is out: "Try again" while it is late. */
     let sendAgain: (() => void) | undefined;
 
@@ -198,6 +206,8 @@ export const bootRun = (
                 label,
                 status: phase === "done" || i < done ? "done" : i < started && phase !== "waiting" ? (phase === "failed" ? "failed" : "running") : "waiting",
             })),
+            // (Never fewer than the node is known to have taken: the run may go on from where the node is.)
+            progress: { sent: Math.min(Math.max(out, at + 1), plan.transactions.length + 1), of: plan.transactions.length + 1 },
             late,
             failure,
         };
@@ -235,6 +245,10 @@ export const bootRun = (
      */
     const pushed = async (): Promise<Settled> => {
         const here = at;
+        if (here + 2 > out) {
+            out = here + 2;
+            show();
+        }
         const attempt: Promise<Settled> = (here < 0 ? sender.pushBoot(plan.boot) : sender.push(plan.transactions[here].bytes)).then(
             (trace) => ({ trace }),
             (lost) => ({ lost }),
