@@ -10,6 +10,7 @@ import {
     prfInput,
     publicKeyHex,
     rootFrom,
+    rootFromSecretKey,
 } from "./account-keys";
 
 import { chainId } from "../session";
@@ -143,6 +144,8 @@ export const readPasskey = async (
     credentialId?: Uint8Array,
     immediate = false,
     write?: PasskeyNotes,
+    /** Ends the request where the page stops waiting for it (the visitor chose another way: page.ts `obtain`). */
+    signal?: AbortSignal,
 ): Promise<PrfResult> => {
     const writing = !!write && !!credentialId;
     const credential = (await credentialRequest(() =>
@@ -151,6 +154,7 @@ export const readPasskey = async (
             // "immediate": show the chooser only if this device already has
             // a passkey for this site; otherwise fail at once, with no dialog.
             ...(immediate ? { uiMode: "immediate" } : {}),
+            ...(signal ? { signal } : {}),
             publicKey: {
                 challenge: randomBytes(32),
                 userVerification: "required",
@@ -222,10 +226,13 @@ export const createPasskey = async (
     onSecondTouch: () => void,
     /** `userIdFor` the account; random where the account is not known. */
     userId: Uint8Array = randomBytes(16),
+    /** As `readPasskey`'s. */
+    signal?: AbortSignal,
 ): Promise<PrfResult> => {
     const credential = (await credentialRequest(() =>
         navigator.credentials
         .create({
+            ...(signal ? { signal } : {}),
             publicKey: {
                 rp: { name: rootName },
                 user: {
@@ -285,7 +292,7 @@ export const createPasskey = async (
     // Some devices only release the secret when the passkey is used, not when
     // it is created. That takes one more confirmation.
     onSecondTouch();
-    return { ...(await readPasskey(credentialId)), userId };
+    return { ...(await readPasskey(credentialId, false, undefined, signal)), userId };
 };
 
 // ------------------------------------------------- the password manager
@@ -377,9 +384,9 @@ export interface Unlocked {
     wipe(): void;
 }
 
-export const unlockWith = async (prf: PrfResult): Promise<Unlocked> => {
+const unlockVia = async (prf: PrfResult, rootOf: typeof rootFrom): Promise<Unlocked> => {
     const chainId = await fetchChainId();
-    const root = rootFrom(chainId, prf.secret);
+    const root = rootOf(chainId, prf.secret);
     prf.secret.fill(0);
     const secret = guestSecret(chainId, root);
     return {
@@ -396,3 +403,13 @@ export const unlockWith = async (prf: PrfResult): Promise<Unlocked> => {
         },
     };
 };
+
+/** What a use of a passkey unlocks. */
+export const unlockWith = (prf: PrfResult): Promise<Unlocked> => unlockVia(prf, rootFrom);
+
+/**
+ * What a secret key typed in place of a passkey unlocks (secret-key.ts `inPlaceOfPasskey` makes `prf` of it): the
+ * same, by the same steps, from the root `rootFromSecretKey` gives. The bytes typed are wiped here as a passkey's
+ * secret is.
+ */
+export const unlockWithSecretKey = (prf: PrfResult): Promise<Unlocked> => unlockVia(prf, rootFromSecretKey);

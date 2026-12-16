@@ -151,3 +151,10 @@ pre.key { margin: 6px 0 0; padding: 10px 12px; border: 1px solid var(--line); bo
 ul.safe li {
     margin-bottom: 0.4rem;
 }
+
+/* Another way than a passkey (passkey.html, src/passkey/secret-key.ts): the small link, with room to press it, and
+   the field a key is typed in, in which a browser draws no button of its own (common-lib quiet-field.ts). */
+.other { margin: 10px 0 0; text-align: center; font-size: 13.5px; }
+.other button.link { display: inline-flex; align-items: center; min-height: 44px; padding: 0 10px; color: var(--dim); }
+#sk-field { font: 13.5px ui-monospace, SFMono-Regular, Menlo, monospace; }
+input[data-form-type="other"]::-webkit-credentials-auto-fill-button, input[data-form-type="other"]::-webkit-contacts-auto-fill-button { visibility: hidden; display: none !important; pointer-events: none; position: absolute; right: 0; }
