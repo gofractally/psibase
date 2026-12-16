@@ -264,9 +264,12 @@ Also `ui/src/lib/*.test.ts` and `ui/src/approve/ask.test.ts` (4 files, vitest).
   three groups (yours, held for you, held by you for others) and the addresses page
   leads to it, so the steps of `wallet.mjs`, `addresses.mjs`, `terms.mjs` and
   `welcome.mjs` that read what waits, what is held, fuel or the addresses page read
-  the groups now, through `ui/e2e/groups.mjs` (so do one step each of
-  `Exchange/e2e/page.mjs` and `Www/ui/e2e/home.mjs`, and the balance steps of
-  `rust/clpsi/tests/wallet_test.py`). The figures above are of the layout before.
+  the groups now, through `ui/e2e/groups.mjs` (so does one step of
+  `Exchange/e2e/page.mjs`, and so do the balance steps of
+  `rust/clpsi/tests/wallet_test.py`; `Www/ui/e2e/home.mjs`, which had one such
+  step and once the standing-permission steps s1 to s4, is removed, and those
+  steps have no walk at present: a standing permission is covered by the native
+  tests of `client-plugin/tests/payment.rs` and `plugin/src/standing.rs` only). The figures above are of the layout before.
   What was run for the layout: the client plugin's tests (`tests/groups.rs`, the
   shared `groups` and `figures` cases), the terminal view's screen tests and the
   page's `src/components/balance-groups.test.tsx`, each drawing every shared case.

@@ -183,8 +183,8 @@ const go = async (at, p = page) => {
 };
 
 // Signing up at the landing page: whatever the sign-in pages and the
-// provider show is answered until www is reached again (as
-// Www/ui/e2e/apps.mjs does it).
+// provider show is answered until www is reached again (the steps are
+// signup-steps.mjs's; Www/ui/e2e/landing.mjs signs up the same way).
 const signUp = async (name) => {
     await page.goto(`${WWW}/`);
     await page.locator("[data-sign-in]").first().click();
