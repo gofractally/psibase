@@ -93,7 +93,8 @@ body[data-width="narrow"] #top .r { justify-content: flex-end; }
 /* (Nobody signed in: the call to sign in is whole, at the right end; the app's name between takes what is left.) */
 body[data-width="narrow"][data-signed="out"] #top { grid-template-columns: auto minmax(0, 1fr) auto; }
 #me[data-call] { flex: none; }
-#me[data-call] b { overflow: visible; }
+/* (The words fill the button's height, so that the whole of what is pressed is the words' own box: 44px on a phone.) */
+#me[data-call] b { overflow: visible; display: flex; align-items: center; align-self: stretch; }
 body[data-width="narrow"] .slash, body[data-width="narrow"] #top > .grow { display: none; }
 body[data-width="narrow"] .caret { font-size: 16px; }
 body[data-width="narrow"] .btn { height: 44px; min-width: 44px; justify-content: center; padding: 0 6px; }
