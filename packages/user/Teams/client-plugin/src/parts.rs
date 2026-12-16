@@ -46,7 +46,9 @@ pub trait Store {
 pub async fn read<S: Store>(store: &S, held: &[Part<S::What>]) -> Result<Vec<Part<S::What>>> {
     let mut parts: Vec<Part<S::What>> = held.iter().take_while(|part| part.full).cloned().collect();
     while parts.len() < MOST {
-        let Some((what, full)) = store.get(parts.len()).await? else { break };
+        let Some((what, full)) = store.get(parts.len()).await? else {
+            break;
+        };
         parts.push(Part { what, full });
         if !full {
             break;
@@ -58,13 +60,20 @@ pub async fn read<S: Store>(store: &S, held: &[Part<S::What>]) -> Result<Vec<Par
 /// Changes the file whose parts (just read) are `parts`: `change` is given
 /// the last part, or `fresh` when there is none or the last one is full,
 /// and that one part is stored.
-pub async fn write<S: Store>(store: &S, mut parts: Vec<Part<S::What>>, fresh: S::What, change: impl FnOnce(&mut S::What) -> Result<()>) -> Result<Vec<Part<S::What>>> {
+pub async fn write<S: Store>(
+    store: &S,
+    mut parts: Vec<Part<S::What>>,
+    fresh: S::What,
+    change: impl FnOnce(&mut S::What) -> Result<()>,
+) -> Result<Vec<Part<S::What>>> {
     let (n, mut what) = match parts.last() {
         Some(last) if !last.full => (parts.len() - 1, last.what.clone()),
         _ => (parts.len(), fresh),
     };
     if n >= MOST {
-        return Err(Error::new("there is no room left here for more: older messages cannot be put away yet"));
+        return Err(Error::new(
+            "there is no room left here for more: older messages cannot be put away yet",
+        ));
     }
     change(&mut what)?;
     let full = store.put(n, &what).await?;
@@ -103,7 +112,11 @@ mod tests {
         type What = Vec<String>;
         async fn get(&self, n: usize) -> Result<Option<(Vec<String>, bool)>> {
             self.read.set(self.read.get() + 1);
-            Ok(self.parts.borrow().get(n).map(|words| (words.clone(), size(words) >= FULL)))
+            Ok(self
+                .parts
+                .borrow()
+                .get(n)
+                .map(|words| (words.clone(), size(words) >= FULL)))
         }
         async fn put(&self, n: usize, what: &Vec<String>) -> Result<bool> {
             let mut parts = self.parts.borrow_mut();
@@ -123,7 +136,10 @@ mod tests {
     }
     fn say(memory: &Memory, held: &[Part<Vec<String>>], i: usize) -> Vec<Part<Vec<String>>> {
         let parts = now(read(memory, held)).unwrap();
-        now(write(memory, parts, Vec::new(), |part| Ok(part.push(word(i))))).unwrap()
+        now(write(memory, parts, Vec::new(), |part| {
+            Ok(part.push(word(i)))
+        }))
+        .unwrap()
     }
     fn all(parts: &[Part<Vec<String>>]) -> Vec<String> {
         parts.iter().flat_map(|part| part.what.clone()).collect()
@@ -139,13 +155,19 @@ mod tests {
         // Whatever was said before, one storing holds less than a full part and the thing said.
         let stored = memory.stored.borrow();
         assert_eq!(stored.len(), 1000);
-        assert!(stored.iter().all(|bytes| *bytes < FULL + WORDS), "the biggest storing was {} bytes", stored.iter().max().unwrap());
+        assert!(
+            stored.iter().all(|bytes| *bytes < FULL + WORDS),
+            "the biggest storing was {} bytes",
+            stored.iter().max().unwrap()
+        );
         // And everything said is there, in the order it was said, for somebody who reads from nothing.
         let read_new = now(read(&memory, &[])).unwrap();
         assert_eq!(all(&read_new), (0..1000).map(word).collect::<Vec<_>>());
         assert_eq!(read_new, held);
         // (Every part but the last is full, and no full part was stored again: each storing is a part's last.)
-        assert!(read_new[..read_new.len() - 1].iter().all(|part| part.full && size(&part.what) < FULL + WORDS));
+        assert!(read_new[..read_new.len() - 1]
+            .iter()
+            .all(|part| part.full && size(&part.what) < FULL + WORDS));
     }
 
     #[test]
@@ -161,7 +183,11 @@ mod tests {
         memory.read.set(0);
         let again = now(read(&memory, &held)).unwrap();
         assert_eq!(all(&again), (0..=500).map(word).collect::<Vec<_>>());
-        assert!(memory.read.get() <= 2, "{} parts were read for one thing more", memory.read.get());
+        assert!(
+            memory.read.get() <= 2,
+            "{} parts were read for one thing more",
+            memory.read.get()
+        );
         assert_eq!(again, written);
     }
 
@@ -171,7 +197,10 @@ mod tests {
         let mut written = Vec::new();
         let mut i = 0;
         // Until the last part is exactly full: the next thing said starts a part the reader has never seen.
-        while written.last().is_none_or(|part: &Part<Vec<String>>| !part.full) {
+        while written
+            .last()
+            .is_none_or(|part: &Part<Vec<String>>| !part.full)
+        {
             written = say(&memory, &written, i);
             i += 1;
         }
@@ -187,7 +216,9 @@ mod tests {
     fn a_change_that_is_refused_stores_nothing() {
         let memory = Memory::default();
         let held = say(&memory, &[], 0);
-        let refused = now(write(&memory, held.clone(), Vec::new(), |_| Err(Error::new("no"))));
+        let refused = now(write(&memory, held.clone(), Vec::new(), |_| {
+            Err(Error::new("no"))
+        }));
         assert!(refused.is_err());
         assert_eq!(memory.stored.borrow().len(), 1);
         assert_eq!(now(read(&memory, &[])).unwrap(), held);

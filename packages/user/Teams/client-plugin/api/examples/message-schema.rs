@@ -4,5 +4,7 @@ use psibase_client_plugin::message::Messages;
 use std::io::Write;
 
 fn main() {
-    std::io::stdout().write_all(&teams_client_api::TeamsWire::published()).unwrap();
+    std::io::stdout()
+        .write_all(&teams_client_api::TeamsWire::published())
+        .unwrap();
 }

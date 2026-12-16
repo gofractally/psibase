@@ -77,7 +77,10 @@ pub struct Stored {
 
 /// A member's file as one, from its parts in their order (`parts`).
 pub fn whole<'a>(parts: impl Iterator<Item = &'a Stored>) -> Stored {
-    let mut all = Stored { v: 1, ..Stored::default() };
+    let mut all = Stored {
+        v: 1,
+        ..Stored::default()
+    };
     for part in parts {
         all.channels.extend(part.channels.iter().cloned());
         all.members.extend(part.members.iter().cloned());
@@ -138,7 +141,10 @@ pub fn makers(files: &[(&str, &Stored)]) -> BTreeMap<String, String> {
             }
         }
     }
-    by_id.into_iter().map(|(id, (_, owner))| (id.to_string(), owner.to_string())).collect()
+    by_id
+        .into_iter()
+        .map(|(id, (_, owner))| (id.to_string(), owner.to_string()))
+        .collect()
 }
 
 // ---- how long a conversation keeps its messages ----
@@ -181,7 +187,12 @@ pub fn kept(files: &Files, conv: &str, may: &dyn Fn(&str) -> bool) -> Vec<Kept> 
     for (author, entries) in files.iter().filter(|(author, _)| may(author)) {
         for e in entries.iter().filter(|e| e.kind == KEEP && e.conv == conv) {
             if let Some(days) = keep_days(e) {
-                all.push(Kept { id: e.id.clone(), at_ms: e.at_ms, by: author.to_string(), days });
+                all.push(Kept {
+                    id: e.id.clone(),
+                    at_ms: e.at_ms,
+                    by: author.to_string(),
+                    days,
+                });
             }
         }
     }
@@ -221,21 +232,40 @@ pub fn past(entry: &Entry, cutoff: u64) -> bool {
 /// what stays, in its order, and what goes. Nothing goes: the part need
 /// not be stored again.
 pub fn sweep(entries: &[Entry], line_of: &dyn Fn(&str) -> u64) -> (Vec<Entry>, Vec<Entry>) {
-    entries.iter().cloned().partition(|e| !past(e, line_of(&e.conv)))
+    entries
+        .iter()
+        .cloned()
+        .partition(|e| !past(e, line_of(&e.conv)))
 }
 
 /// Every message of `conv` as it is drawn, oldest first, answers in threads
 /// included (a caller takes what it shows: [`shown`], [`thread`]).
 /// Nothing older than `cutoff` is in it, and no answer to a message that is
 /// (see [`cutoff`]). `changes`: the changes of the limit, each drawn as a line.
-pub fn fold(files: &Files, conv: &str, saved: &BTreeSet<String>, changes: &[Kept], cutoff: u64) -> Vec<Line> {
+pub fn fold(
+    files: &Files,
+    conv: &str,
+    saved: &BTreeSet<String>,
+    changes: &[Kept],
+    cutoff: u64,
+) -> Vec<Line> {
     // The first messages of threads that are past the limit: their answers go with them.
-    let gone: BTreeSet<&str> = files.iter().flat_map(|(_, entries)| entries.iter()).filter(|e| e.kind == TEXT && e.conv == conv && e.at_ms < cutoff).map(|e| e.id.as_str()).collect();
+    let gone: BTreeSet<&str> = files
+        .iter()
+        .flat_map(|(_, entries)| entries.iter())
+        .filter(|e| e.kind == TEXT && e.conv == conv && e.at_ms < cutoff)
+        .map(|e| e.id.as_str())
+        .collect();
     // The messages. Of two with one id the earlier stands (an id is 16
     // random bytes: a second one is somebody's copy).
     let mut lines: BTreeMap<&str, Line> = BTreeMap::new();
     for (author, entries) in files {
-        for e in entries.iter().filter(|e| e.kind == TEXT && e.conv == conv && e.at_ms >= cutoff && !gone.contains(e.parent.as_str())) {
+        for e in entries.iter().filter(|e| {
+            e.kind == TEXT
+                && e.conv == conv
+                && e.at_ms >= cutoff
+                && !gone.contains(e.parent.as_str())
+        }) {
             let line = Line {
                 id: e.id.clone(),
                 author: author.to_string(),
@@ -275,8 +305,14 @@ pub fn fold(files: &Files, conv: &str, saved: &BTreeSet<String>, changes: &[Kept
         for e in entries.iter().filter(|e| e.conv == conv) {
             match e.kind {
                 EDIT => {
-                    let Some(line) = lines.get_mut(e.target.as_str()) else { continue };
-                    if line.author != *author || edited.get(e.target.as_str()).is_some_and(|at| *at >= e.at_ms) {
+                    let Some(line) = lines.get_mut(e.target.as_str()) else {
+                        continue;
+                    };
+                    if line.author != *author
+                        || edited
+                            .get(e.target.as_str())
+                            .is_some_and(|at| *at >= e.at_ms)
+                    {
                         continue;
                     }
                     edited.insert(&e.target, e.at_ms);
@@ -295,7 +331,9 @@ pub fn fold(files: &Files, conv: &str, saved: &BTreeSet<String>, changes: &[Kept
         }
     }
     for ((target, emoji, account), (_, on)) in reacted {
-        let Some(line) = lines.get_mut(target) else { continue };
+        let Some(line) = lines.get_mut(target) else {
+            continue;
+        };
         if !on {
             continue;
         }
@@ -308,7 +346,18 @@ pub fn fold(files: &Files, conv: &str, saved: &BTreeSet<String>, changes: &[Kept
         }
     }
     let mut all: Vec<Line> = lines.into_values().collect();
-    all.extend(changes.iter().filter(|change| change.at_ms >= cutoff).map(|change| Line { id: change.id.clone(), author: change.by.clone(), at_ms: change.at_ms, history_days: Some(change.days), ..Line::default() }));
+    all.extend(
+        changes
+            .iter()
+            .filter(|change| change.at_ms >= cutoff)
+            .map(|change| Line {
+                id: change.id.clone(),
+                author: change.by.clone(),
+                at_ms: change.at_ms,
+                history_days: Some(change.days),
+                ..Line::default()
+            }),
+    );
     all.sort_by(|a, b| (a.at_ms, &a.id).cmp(&(b.at_ms, &b.id)));
     // What each thread holds, said on its first message.
     let answers: Vec<(String, u64, String)> = all
@@ -331,7 +380,10 @@ pub fn fold(files: &Files, conv: &str, saved: &BTreeSet<String>, changes: &[Kept
 /// What the conversation itself shows of [`fold`]'s answer: every message
 /// that is no answer in a thread, and the answers also sent to it. The newest.
 pub fn shown(all: Vec<Line>) -> Vec<Line> {
-    let mut lines: Vec<Line> = all.into_iter().filter(|l| l.parent.is_empty() || l.also).collect();
+    let mut lines: Vec<Line> = all
+        .into_iter()
+        .filter(|l| l.parent.is_empty() || l.also)
+        .collect();
     if lines.len() > MAX_LINES {
         lines.drain(..lines.len() - MAX_LINES);
     }
@@ -351,7 +403,9 @@ pub fn threads_of(conversation: &str, all: &[Line], me: &str) -> Vec<Found> {
         .filter(|l| l.thread_count > 0)
         .filter_map(|root| {
             let replies: Vec<&Line> = all.iter().filter(|l| l.parent == root.id).collect();
-            let mine = root.author == me || root.mentions.iter().any(|m| m == me) || replies.iter().any(|r| r.author == me);
+            let mine = root.author == me
+                || root.mentions.iter().any(|m| m == me)
+                || replies.iter().any(|r| r.author == me);
             mine.then(|| Found {
                 conversation: conversation.to_string(),
                 line: root.clone(),
@@ -366,7 +420,14 @@ mod tests {
     use super::*;
 
     fn text(id: &str, at: u64, words: &str) -> Entry {
-        Entry { id: id.into(), conv: "dev".into(), at_ms: at, kind: TEXT, text: words.into(), ..Entry::default() }
+        Entry {
+            id: id.into(),
+            conv: "dev".into(),
+            at_ms: at,
+            kind: TEXT,
+            text: words.into(),
+            ..Entry::default()
+        }
     }
     fn none() -> BTreeSet<String> {
         BTreeSet::new()
@@ -379,57 +440,124 @@ mod tests {
         let one = fold(&[("alice", &a), ("bob", &b)], "dev", &none(), &[], 0);
         let other = fold(&[("bob", &b), ("alice", &a)], "dev", &none(), &[], 0);
         assert_eq!(one, other);
-        assert_eq!(one.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["first", "second", "third"]);
+        assert_eq!(
+            one.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),
+            ["first", "second", "third"]
+        );
         assert_eq!(one[1].author, "bob");
     }
 
     #[test]
     fn only_the_author_s_own_file_changes_a_message_s_words() {
         let a = [text("a1", 10, "as written")];
-        let forged = Entry { id: "x".into(), conv: "dev".into(), at_ms: 20, kind: EDIT, target: "a1".into(), text: "not what alice said".into(), ..Entry::default() };
-        let lines = fold(&[("alice", &a), ("mallory", &[forged.clone()])], "dev", &none(), &[], 0);
-        assert_eq!((lines[0].text.as_str(), lines[0].edited), ("as written", false));
+        let forged = Entry {
+            id: "x".into(),
+            conv: "dev".into(),
+            at_ms: 20,
+            kind: EDIT,
+            target: "a1".into(),
+            text: "not what alice said".into(),
+            ..Entry::default()
+        };
+        let lines = fold(
+            &[("alice", &a), ("mallory", &[forged.clone()])],
+            "dev",
+            &none(),
+            &[],
+            0,
+        );
+        assert_eq!(
+            (lines[0].text.as_str(), lines[0].edited),
+            ("as written", false)
+        );
         // The same entry in alice's own file is her edit.
         let own = [a[0].clone(), forged];
         let lines = fold(&[("alice", &own)], "dev", &none(), &[], 0);
-        assert_eq!((lines[0].text.as_str(), lines[0].edited), ("not what alice said", true));
+        assert_eq!(
+            (lines[0].text.as_str(), lines[0].edited),
+            ("not what alice said", true)
+        );
     }
 
     #[test]
     fn a_reaction_is_what_its_account_said_last() {
         let a = [text("a1", 10, "ship it")];
-        let react = |at, on| Entry { id: format!("r{at}"), conv: "dev".into(), at_ms: at, kind: REACT, target: "a1".into(), emoji: "👍".into(), on, ..Entry::default() };
+        let react = |at, on| Entry {
+            id: format!("r{at}"),
+            conv: "dev".into(),
+            at_ms: at,
+            kind: REACT,
+            target: "a1".into(),
+            emoji: "👍".into(),
+            on,
+            ..Entry::default()
+        };
         let bob = [react(20, true), react(40, false), react(30, true)];
         let carol = [react(25, true)];
-        let lines = fold(&[("alice", &a), ("bob", &bob), ("carol", &carol)], "dev", &none(), &[], 0);
-        assert_eq!(lines[0].reactions, vec![Reaction { emoji: "👍".into(), by: vec!["carol".into()] }]);
+        let lines = fold(
+            &[("alice", &a), ("bob", &bob), ("carol", &carol)],
+            "dev",
+            &none(),
+            &[],
+            0,
+        );
+        assert_eq!(
+            lines[0].reactions,
+            vec![Reaction {
+                emoji: "👍".into(),
+                by: vec!["carol".into()]
+            }]
+        );
     }
 
     #[test]
     fn an_answer_is_in_its_thread_and_in_the_channel_only_if_also_sent_there() {
         let a = [text("a1", 10, "question")];
         let b = [
-            Entry { parent: "a1".into(), ..text("b1", 20, "quiet answer") },
-            Entry { parent: "a1".into(), also: true, ..text("b2", 30, "loud answer") },
+            Entry {
+                parent: "a1".into(),
+                ..text("b1", 20, "quiet answer")
+            },
+            Entry {
+                parent: "a1".into(),
+                also: true,
+                ..text("b2", 30, "loud answer")
+            },
         ];
         let all = fold(&[("alice", &a), ("bob", &b)], "dev", &none(), &[], 0);
         let channel: Vec<String> = shown(all.clone()).into_iter().map(|l| l.text).collect();
         assert_eq!(channel, ["question", "loud answer"]);
         let t = thread(&all, "a1").unwrap();
-        assert_eq!((t.root.thread_count, t.root.thread_last_ms, t.replies.len()), (2, 30, 2));
+        assert_eq!(
+            (t.root.thread_count, t.root.thread_last_ms, t.replies.len()),
+            (2, 30, 2)
+        );
         assert_eq!(threads_of("dev", &all, "bob").len(), 1);
         assert_eq!(threads_of("dev", &all, "carol").len(), 0);
     }
 
     #[test]
     fn another_conversation_s_entries_are_not_in_this_one() {
-        let a = [text("a1", 10, "here"), Entry { conv: "random".into(), ..text("a2", 20, "elsewhere") }];
+        let a = [
+            text("a1", 10, "here"),
+            Entry {
+                conv: "random".into(),
+                ..text("a2", 20, "elsewhere")
+            },
+        ];
         assert_eq!(fold(&[("alice", &a)], "dev", &none(), &[], 0).len(), 1);
     }
 
     const D: u64 = DAY_MS;
     fn keep(id: &str, at: u64, days: &str) -> Entry {
-        Entry { id: id.into(), conv: "dev".into(), at_ms: at, kind: KEEP, text: days.into(), ..Entry::default() }
+        Entry {
+            id: id.into(),
+            conv: "dev".into(),
+            at_ms: at,
+            kind: KEEP,
+            text: days.into(),
+            ..Entry::default()
+        }
     }
     fn anybody(_: &str) -> bool {
         true
@@ -437,20 +565,37 @@ mod tests {
     /// What `dev` shows at `now`, as the words of its lines.
     fn seen(files: &Files, may: &dyn Fn(&str) -> bool, now: u64) -> Vec<String> {
         let changes = kept(files, "dev", may);
-        fold(files, "dev", &none(), &changes, cutoff(&changes, now)).into_iter().filter(|l| l.history_days.is_none()).map(|l| l.text).collect()
+        fold(files, "dev", &none(), &changes, cutoff(&changes, now))
+            .into_iter()
+            .filter(|l| l.history_days.is_none())
+            .map(|l| l.text)
+            .collect()
     }
 
     #[test]
     fn what_is_older_than_the_limit_is_left_out_whoever_wrote_it() {
         // alice set 7 days on day 100; it is day 110: what was said before day 103 is gone, bob's too.
-        let a = [text("a1", 101 * D, "alice, old"), keep("k1", 100 * D, "7"), text("a2", 105 * D, "alice, new")];
-        let b = [text("b1", 102 * D, "bob, old"), text("b2", 104 * D, "bob, new")];
+        let a = [
+            text("a1", 101 * D, "alice, old"),
+            keep("k1", 100 * D, "7"),
+            text("a2", 105 * D, "alice, new"),
+        ];
+        let b = [
+            text("b1", 102 * D, "bob, old"),
+            text("b2", 104 * D, "bob, new"),
+        ];
         let files: [(&str, &[Entry]); 2] = [("alice", &a), ("bob", &b)];
         assert_eq!(seen(&files, &anybody, 110 * D), ["bob, new", "alice, new"]);
         // A day earlier bob's old line was still inside the limit, and at the limit exactly a line stays.
-        assert_eq!(seen(&files, &anybody, 109 * D), ["bob, old", "bob, new", "alice, new"]);
+        assert_eq!(
+            seen(&files, &anybody, 109 * D),
+            ["bob, old", "bob, new", "alice, new"]
+        );
         // With no limit said, everything is kept.
-        assert_eq!(seen(&[("alice", &a[..1]), ("bob", &b)], &anybody, 110 * D).len(), 3);
+        assert_eq!(
+            seen(&[("alice", &a[..1]), ("bob", &b)], &anybody, 110 * D).len(),
+            3
+        );
     }
 
     #[test]
@@ -464,14 +609,21 @@ mod tests {
 
     #[test]
     fn the_last_change_holds_and_a_longer_limit_brings_nothing_back() {
-        let lines = [text("a1", 80 * D, "eighty"), text("a2", 95 * D, "ninety-five"), text("a3", 99 * D, "ninety-nine")];
+        let lines = [
+            text("a1", 80 * D, "eighty"),
+            text("a2", 95 * D, "ninety-five"),
+            text("a3", 99 * D, "ninety-nine"),
+        ];
         // 7 days from day 100 until day 102, then 30 days. On day 102 the line stood at day 95.
         let mut a = lines.to_vec();
         a.extend([keep("k1", 100 * D, "7"), keep("k2", 102 * D, "30")]);
         let changes = kept(&[("alice", &a)], "dev", &anybody);
         assert_eq!(days_now(&changes), 30);
         assert_eq!(cutoff(&changes, 103 * D), 95 * D);
-        assert_eq!(seen(&[("alice", &a)], &anybody, 103 * D), ["ninety-five", "ninety-nine"]);
+        assert_eq!(
+            seen(&[("alice", &a)], &anybody, 103 * D),
+            ["ninety-five", "ninety-nine"]
+        );
         // Later the 30 days draw the line themselves.
         assert_eq!(cutoff(&changes, 130 * D), 100 * D);
         // Made forever again: what the 7 days removed is still gone, and nothing more goes.
@@ -479,19 +631,51 @@ mod tests {
         let changes = kept(&[("alice", &a)], "dev", &anybody);
         assert_eq!((days_now(&changes), cutoff(&changes, 500 * D)), (0, 95 * D));
         // A change dated after the reader's now has not happened yet.
-        assert_eq!(cutoff(&[Kept { id: "k".into(), at_ms: 200 * D, by: "alice".into(), days: 1 }], 150 * D), 0);
+        assert_eq!(
+            cutoff(
+                &[Kept {
+                    id: "k".into(),
+                    at_ms: 200 * D,
+                    by: "alice".into(),
+                    days: 1
+                }],
+                150 * D
+            ),
+            0
+        );
     }
 
     #[test]
     fn a_thread_goes_with_its_first_message() {
-        let a = [text("root-old", 100 * D, "old question"), text("root-new", 108 * D, "new question"), keep("k1", 109 * D, "7")];
+        let a = [
+            text("root-old", 100 * D, "old question"),
+            text("root-new", 108 * D, "new question"),
+            keep("k1", 109 * D, "7"),
+        ];
         let b = [
-            Entry { parent: "root-old".into(), also: true, ..text("b1", 109 * D, "new answer to the old question") },
-            Entry { parent: "root-new".into(), ..text("b2", 108 * D + 1, "answer that will be old first") },
-            Entry { parent: "root-new".into(), ..text("b3", 112 * D, "later answer") },
+            Entry {
+                parent: "root-old".into(),
+                also: true,
+                ..text("b1", 109 * D, "new answer to the old question")
+            },
+            Entry {
+                parent: "root-new".into(),
+                ..text("b2", 108 * D + 1, "answer that will be old first")
+            },
+            Entry {
+                parent: "root-new".into(),
+                ..text("b3", 112 * D, "later answer")
+            },
         ];
         let files: [(&str, &[Entry]); 2] = [("alice", &a), ("bob", &b)];
-        assert_eq!(seen(&files, &anybody, 110 * D), ["new question", "answer that will be old first", "later answer"]);
+        assert_eq!(
+            seen(&files, &anybody, 110 * D),
+            [
+                "new question",
+                "answer that will be old first",
+                "later answer"
+            ]
+        );
         // Day 115 and a bit: the line is past the root: the thread is gone whole.
         assert_eq!(seen(&files, &anybody, 115 * D + 2), Vec::<String>::new());
     }
@@ -501,46 +685,116 @@ mod tests {
         let a = [keep("k1", 100 * D, "30"), text("a1", 101 * D, "hello")];
         let changes = kept(&[("alice", &a)], "dev", &anybody);
         let all = fold(&[("alice", &a)], "dev", &none(), &changes, 0);
-        assert_eq!((all[0].history_days, all[0].author.as_str(), all[1].history_days), (Some(30), "alice", None));
+        assert_eq!(
+            (
+                all[0].history_days,
+                all[0].author.as_str(),
+                all[1].history_days
+            ),
+            (Some(30), "alice", None)
+        );
         assert!(!past(&a[0], 1000 * D) && past(&a[1], 102 * D) && !past(&a[1], 101 * D));
         // Something unreadable where the days are is no change at all.
         assert!(kept(&[("alice", &[keep("k", 1, "soon")])], "dev", &anybody).is_empty());
     }
 
     #[test]
-    fn a_member_s_parts_lose_what_is_past_each_channel_s_own_line_and_only_those_parts_are_stored_again() {
+    fn a_member_s_parts_lose_what_is_past_each_channel_s_own_line_and_only_those_parts_are_stored_again(
+    ) {
         // alice's file in three parts. dev keeps 7 days (said in part 0), random keeps forever.
-        let elsewhere = |id: &str, at| Entry { conv: "random".into(), ..text(id, at, "in random") };
+        let elsewhere = |id: &str, at| Entry {
+            conv: "random".into(),
+            ..text(id, at, "in random")
+        };
         let parts = [
-            vec![keep("k1", 100 * D, "7"), text("a1", 100 * D, "day 100"), elsewhere("r1", 100 * D)],
-            vec![text("a2", 104 * D, "day 104"), Entry { id: "e1".into(), conv: "dev".into(), at_ms: 104 * D + 1, kind: EDIT, target: "a2".into(), text: "day 104, edited".into(), ..Entry::default() }],
+            vec![
+                keep("k1", 100 * D, "7"),
+                text("a1", 100 * D, "day 100"),
+                elsewhere("r1", 100 * D),
+            ],
+            vec![
+                text("a2", 104 * D, "day 104"),
+                Entry {
+                    id: "e1".into(),
+                    conv: "dev".into(),
+                    at_ms: 104 * D + 1,
+                    kind: EDIT,
+                    target: "a2".into(),
+                    text: "day 104, edited".into(),
+                    ..Entry::default()
+                },
+            ],
             vec![text("a3", 110 * D, "day 110"), elsewhere("r2", 110 * D)],
         ];
         let at = |now: u64| {
             let all: Vec<Entry> = parts.concat();
             let changes = kept(&[("alice", &all)], "dev", &anybody);
             let line = cutoff(&changes, now);
-            parts.iter().map(|part| sweep(part, &|conv| if conv == "dev" { line } else { 0 })).map(|(stay, gone)| (stay.iter().map(|e| e.id.clone()).collect::<Vec<_>>(), gone.len())).collect::<Vec<_>>()
+            parts
+                .iter()
+                .map(|part| sweep(part, &|conv| if conv == "dev" { line } else { 0 }))
+                .map(|(stay, gone)| {
+                    (
+                        stay.iter().map(|e| e.id.clone()).collect::<Vec<_>>(),
+                        gone.len(),
+                    )
+                })
+                .collect::<Vec<_>>()
         };
         let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
         // Day 106: nothing is 7 days old yet. No part has anything to lose.
         assert!(at(106 * D).iter().all(|(_, gone)| *gone == 0));
         // Day 108: day 100's message is past the line. The change of the limit and random's line stay in part 0.
-        assert_eq!(at(108 * D), [(ids(&["k1", "r1"]), 1), (ids(&["a2", "e1"]), 0), (ids(&["a3", "r2"]), 0)]);
+        assert_eq!(
+            at(108 * D),
+            [
+                (ids(&["k1", "r1"]), 1),
+                (ids(&["a2", "e1"]), 0),
+                (ids(&["a3", "r2"]), 0)
+            ]
+        );
         // Day 112: day 104's message and its edit too. Part 2 is never touched.
-        assert_eq!(at(112 * D), [(ids(&["k1", "r1"]), 1), (ids(&[]), 2), (ids(&["a3", "r2"]), 0)]);
+        assert_eq!(
+            at(112 * D),
+            [
+                (ids(&["k1", "r1"]), 1),
+                (ids(&[]), 2),
+                (ids(&["a3", "r2"]), 0)
+            ]
+        );
     }
 
     #[test]
     fn a_channel_s_maker_is_whose_file_has_its_earliest_record() {
-        let file = |at| Stored { channels: vec![StoredChannel { id: "design".into(), name: "design".into(), about: String::new(), at_ms: at }], ..Stored::default() };
+        let file = |at| Stored {
+            channels: vec![StoredChannel {
+                id: "design".into(),
+                name: "design".into(),
+                about: String::new(),
+                at_ms: at,
+            }],
+            ..Stored::default()
+        };
         let (a, b) = (file(20), file(10));
-        assert_eq!(makers(&[("alice", &a), ("bob", &b)]).get("design").map(String::as_str), Some("bob"));
+        assert_eq!(
+            makers(&[("alice", &a), ("bob", &b)])
+                .get("design")
+                .map(String::as_str),
+            Some("bob")
+        );
     }
 
     #[test]
     fn a_channel_made_twice_is_one_channel_the_earlier() {
-        let file = |at, about: &str| Stored { channels: vec![StoredChannel { id: "design".into(), name: "design".into(), about: about.into(), at_ms: at }], ..Stored::default() };
+        let file = |at, about: &str| Stored {
+            channels: vec![StoredChannel {
+                id: "design".into(),
+                name: "design".into(),
+                about: about.into(),
+                at_ms: at,
+            }],
+            ..Stored::default()
+        };
         let (a, b) = (file(20, "later"), file(10, "earlier"));
         let got = channels(&[("alice", &a), ("bob", &b)]);
         assert_eq!(got.len(), 1);

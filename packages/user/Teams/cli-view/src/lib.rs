@@ -18,7 +18,9 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line as Row, Span};
 use ratatui::widgets::Paragraph;
 use std::cell::RefCell;
-use teams_client_api::{self as api, events::ApiHandler as EventsHandler, Line, NewMessage, Team, TeamRef};
+use teams_client_api::{
+    self as api, events::ApiHandler as EventsHandler, Line, NewMessage, Team, TeamRef,
+};
 
 /// What the line being typed is for.
 #[derive(Clone, Copy, PartialEq)]
@@ -58,7 +60,8 @@ fn plugin() -> api::api::Proxy<Remote> {
     api::api::Proxy(Remote::to(host::service()))
 }
 
-const HINT: &str = "Enter write   ↑↓ conversation   t next team   n new team   J join   r read again   Esc leave";
+const HINT: &str =
+    "Enter write   ↑↓ conversation   t next team   n new team   J join   r read again   Esc leave";
 const NO_TEAM_HINT: &str = "n new team   J join a team   Esc leave";
 const TYPING_HINT: &str = "Enter done   Esc cancel";
 
@@ -67,8 +70,17 @@ const SIDE: u16 = 22;
 
 /// The conversations of a team as (what the plugin calls it, what is drawn).
 fn conversations(team: &Team) -> Vec<(String, String)> {
-    let name = |account: &String| team.people.iter().find(|p| &p.account == account).map_or(account.clone(), |p| p.name.clone());
-    team.channels.iter().map(|c| (c.id.clone(), format!("# {}", c.name))).chain(team.direct.iter().map(|a| (format!("@{a}"), name(a)))).collect()
+    let name = |account: &String| {
+        team.people
+            .iter()
+            .find(|p| &p.account == account)
+            .map_or(account.clone(), |p| p.name.clone())
+    };
+    team.channels
+        .iter()
+        .map(|c| (c.id.clone(), format!("# {}", c.name)))
+        .chain(team.direct.iter().map(|a| (format!("@{a}"), name(a))))
+        .collect()
 }
 
 fn hint() -> &'static str {
@@ -83,7 +95,11 @@ fn hint() -> &'static str {
 fn rows_of(line: &Line, team: &Team, width: usize) -> Vec<Row<'static>> {
     let bold = Style::new().add_modifier(Modifier::BOLD);
     let dim = Style::new().fg(Color::DarkGray);
-    let name = team.people.iter().find(|p| p.account == line.author).map_or(line.author.clone(), |p| p.name.clone());
+    let name = team
+        .people
+        .iter()
+        .find(|p| p.account == line.author)
+        .map_or(line.author.clone(), |p| p.name.clone());
     // No message: somebody set how long this conversation keeps its messages.
     if let Some(days) = line.history_days {
         let kept = match days {
@@ -92,7 +108,10 @@ fn rows_of(line: &Line, team: &Team, width: usize) -> Vec<Row<'static>> {
             365 => "1 year".to_string(),
             days => format!("{days} days"),
         };
-        return vec![Row::from(Span::styled(format!("— {name} set history to {kept} —"), dim))];
+        return vec![Row::from(Span::styled(
+            format!("— {name} set history to {kept} —"),
+            dim,
+        ))];
     }
     let mut head = vec![Span::styled(name, bold)];
     if !line.parent.is_empty() {
@@ -124,7 +143,11 @@ fn rows_of(line: &Line, team: &Team, width: usize) -> Vec<Row<'static>> {
         foot.push(format!("{} {}", reaction.emoji, reaction.by.len()));
     }
     if line.thread_count > 0 {
-        foot.push(if line.thread_count == 1 { "1 reply".to_string() } else { format!("{} replies", line.thread_count) });
+        foot.push(if line.thread_count == 1 {
+            "1 reply".to_string()
+        } else {
+            format!("{} replies", line.thread_count)
+        });
     }
     if !foot.is_empty() {
         rows.push(Row::styled(format!("  {}", foot.join("   ")), dim));
@@ -153,26 +176,61 @@ fn redraw() {
                         Typing::Join => "Who invited you (their account): ",
                     };
                     if area.height > 0 {
-                        frame.set_cursor_position((area.x + (label.chars().count() + text.chars().count()) as u16, area.y + area.height - 1));
+                        frame.set_cursor_position((
+                            area.x + (label.chars().count() + text.chars().count()) as u16,
+                            area.y + area.height - 1,
+                        ));
                     }
                     Row::from(format!("{label}{text}"))
                 }
-                None => Row::styled(shown.message.clone(), Style::new().fg(if shown.failed { Color::LightRed } else { Color::Green })),
+                None => Row::styled(
+                    shown.message.clone(),
+                    Style::new().fg(if shown.failed {
+                        Color::LightRed
+                    } else {
+                        Color::Green
+                    }),
+                ),
             };
-            frame.render_widget(Paragraph::new(foot), Rect::new(area.x, area.y + area.height.saturating_sub(1), area.width, area.height.min(1)));
+            frame.render_widget(
+                Paragraph::new(foot),
+                Rect::new(
+                    area.x,
+                    area.y + area.height.saturating_sub(1),
+                    area.width,
+                    area.height.min(1),
+                ),
+            );
 
             let (Some(teams), team) = (&shown.teams, &shown.team) else {
-                frame.render_widget(Paragraph::new(vec![Row::styled("Teams", head), Row::from(""), Row::styled("  …", dim)]), Rect::new(area.x, area.y, area.width, below));
+                frame.render_widget(
+                    Paragraph::new(vec![
+                        Row::styled("Teams", head),
+                        Row::from(""),
+                        Row::styled("  …", dim),
+                    ]),
+                    Rect::new(area.x, area.y, area.width, below),
+                );
                 return;
             };
             let Some(team) = team else {
                 let rows = vec![
                     Row::styled("Teams", head),
                     Row::from(""),
-                    Row::from(if teams.is_empty() { "  You are in no team yet." } else { "  That team could not be read." }),
-                    Row::styled("  Press n to make one, or J to join one you were invited to.", dim),
+                    Row::from(if teams.is_empty() {
+                        "  You are in no team yet."
+                    } else {
+                        "  That team could not be read."
+                    }),
+                    Row::styled(
+                        "  Press n to make one, or J to join one you were invited to.",
+                        dim,
+                    ),
                 ];
-                frame.render_widget(Paragraph::new(rows), Rect::new(area.x, area.y, area.width, below));
+                frame.render_widget(
+                    Paragraph::new(rows),
+                    Rect::new(area.x, area.y, area.width, below),
+                );
                 return;
             };
 
@@ -181,7 +239,14 @@ fn redraw() {
             let list = conversations(team);
             let mut left = vec![Row::styled(team.name.clone(), head)];
             if teams.len() > 1 {
-                left.push(Row::styled(format!("team {} of {}", shown.team_at.min(teams.len() - 1) + 1, teams.len()), dim));
+                left.push(Row::styled(
+                    format!(
+                        "team {} of {}",
+                        shown.team_at.min(teams.len() - 1) + 1,
+                        teams.len()
+                    ),
+                    dim,
+                ));
             }
             left.push(Row::from(""));
             for (row, (_, label)) in list.iter().enumerate() {
@@ -189,9 +254,16 @@ fn redraw() {
                     left.push(Row::from(""));
                 }
                 if (left.len() as u16) < below {
-                    term::hit(Rect::new(area.x, area.y + left.len() as u16, side, 1), format!("row:{row}"));
+                    term::hit(
+                        Rect::new(area.x, area.y + left.len() as u16, side, 1),
+                        format!("row:{row}"),
+                    );
                 }
-                left.push(if row == shown.at { Row::styled(format!("▸ {label}"), bold) } else { Row::from(format!("  {label}")) });
+                left.push(if row == shown.at {
+                    Row::styled(format!("▸ {label}"), bold)
+                } else {
+                    Row::from(format!("  {label}"))
+                });
             }
             frame.render_widget(Paragraph::new(left), Rect::new(area.x, area.y, side, below));
 
@@ -200,13 +272,18 @@ fn redraw() {
             if right.width < 4 || right.height < 2 {
                 return;
             }
-            let title = list.get(shown.at).map_or(String::new(), |(_, label)| label.clone());
+            let title = list
+                .get(shown.at)
+                .map_or(String::new(), |(_, label)| label.clone());
             let mut rows: Vec<Row> = Vec::new();
             for line in &shown.lines {
                 rows.extend(rows_of(line, team, right.width as usize - 2));
             }
             if rows.is_empty() {
-                rows.push(Row::styled("  Nothing here yet. Press Enter to write.", dim));
+                rows.push(Row::styled(
+                    "  Nothing here yet. Press Enter to write.",
+                    dim,
+                ));
             }
             let room = right.height as usize - 1;
             let skip = rows.len().saturating_sub(room);
@@ -215,8 +292,19 @@ fn redraw() {
             frame.render_widget(Paragraph::new(all), right);
             if !team.unread_from.is_empty() && shown.typing.is_none() && shown.message.is_empty() {
                 frame.render_widget(
-                    Paragraph::new(Row::styled(format!("What {} wrote could not be read just now.", team.unread_from.join(", ")), dim)),
-                    Rect::new(area.x, area.y + area.height.saturating_sub(1), area.width, area.height.min(1)),
+                    Paragraph::new(Row::styled(
+                        format!(
+                            "What {} wrote could not be read just now.",
+                            team.unread_from.join(", ")
+                        ),
+                        dim,
+                    )),
+                    Rect::new(
+                        area.x,
+                        area.y + area.height.saturating_sub(1),
+                        area.width,
+                        area.height.min(1),
+                    ),
                 );
             }
         });
@@ -288,7 +376,10 @@ async fn reload(again: bool) {
 fn open() -> Option<(String, String)> {
     with(|shown| {
         let team = shown.team.as_ref()?;
-        Some((team.id.clone(), conversations(team).get(shown.at)?.0.clone()))
+        Some((
+            team.id.clone(),
+            conversations(team).get(shown.at)?.0.clone(),
+        ))
     })
 }
 
@@ -300,13 +391,37 @@ async fn entered(kind: Typing, text: String) {
     }
     match kind {
         Typing::Message => {
-            let Some((team, conversation)) = open() else { return };
+            let Some((team, conversation)) = open() else {
+                return;
+            };
             say(Ok("Sending…".to_string()));
             let mentions = with(|shown| {
-                let people = shown.team.as_ref().map(|t| t.people.clone()).unwrap_or_default();
-                people.into_iter().map(|p| p.account).filter(|a| text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '@')).any(|w| w.strip_prefix('@') == Some(a.as_str()))).collect()
+                let people = shown
+                    .team
+                    .as_ref()
+                    .map(|t| t.people.clone())
+                    .unwrap_or_default();
+                people
+                    .into_iter()
+                    .map(|p| p.account)
+                    .filter(|a| {
+                        text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '@'))
+                            .any(|w| w.strip_prefix('@') == Some(a.as_str()))
+                    })
+                    .collect()
             });
-            say(plugin().send(team, conversation, NewMessage { text, mentions, ..Default::default() }).await.map(|_| String::new()));
+            say(plugin()
+                .send(
+                    team,
+                    conversation,
+                    NewMessage {
+                        text,
+                        mentions,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map(|_| String::new()));
         }
         Typing::NewTeam => {
             say(Ok("Making the team…".to_string()));
@@ -368,7 +483,9 @@ impl ViewHandler for View {
             match code {
                 "Esc" => with(|shown| shown.typing = None),
                 "Enter" => {
-                    let text = with(|shown| shown.typing.take()).map(|(_, text)| text).unwrap_or_default();
+                    let text = with(|shown| shown.typing.take())
+                        .map(|(_, text)| text)
+                        .unwrap_or_default();
                     term::client().hint(hint().to_string());
                     entered(kind, text).await;
                     return Ok(());
@@ -400,7 +517,12 @@ impl ViewHandler for View {
                 shown.message.clear();
             })
         };
-        let count = with(|shown| shown.team.as_ref().map_or(0, |team| conversations(team).len()));
+        let count = with(|shown| {
+            shown
+                .team
+                .as_ref()
+                .map_or(0, |team| conversations(team).len())
+        });
         match code {
             // Esc at the top level leaves the view: the way back is never taken away.
             "Esc" | "q" => term::client().quit(),

@@ -41,12 +41,15 @@ pub mod parts;
 
 pub use teams_client_api as api;
 
-use api::{events, ApiHandler, Channel, Found, History, Line, NewMessage, Person, Session, Team, TeamRef, Thread};
+use api::{
+    events, ApiHandler, Channel, Found, History, Line, NewMessage, Person, Session, Team, TeamRef,
+    Thread,
+};
 use fold::{Entry, Stored, StoredChannel, StoredDirect, StoredPicture};
 use ipfs_client_api::apps as files;
 use key_roots_client_api as keys;
-use psibase_client_plugin::{envelope, host, kind, Error, Notify, Remote, Result};
 use parts::Part;
+use psibase_client_plugin::{envelope, host, kind, Error, Notify, Remote, Result};
 use psio::{PsszPack, PsszUnpack, ToPsszSchema};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -156,7 +159,10 @@ fn profiles() -> profiles_client_api::api::Proxy<Remote> {
 /// Asks an open page to say "read my files again" to those of `to` who are there now.
 fn tell(to: Vec<String>) {
     use psibase_client_plugin::message::Messages;
-    if let (false, Ok(bytes)) = (to.is_empty(), teams_client_api::TeamsWire::Wrote(teams_client_api::Wrote { v: 1 }).pack()) {
+    if let (false, Ok(bytes)) = (
+        to.is_empty(),
+        teams_client_api::TeamsWire::Wrote(teams_client_api::Wrote { v: 1 }).pack(),
+    ) {
         emit().tell(to, bytes);
     }
 }
@@ -207,21 +213,28 @@ fn new_id() -> Result<String> {
     Ok(hex(&random::<16>()?))
 }
 fn is_id(text: &str) -> bool {
-    text.len() == 32 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    text.len() == 32
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 fn is_account(text: &str) -> bool {
     let bytes = text.as_bytes();
     !bytes.is_empty()
         && bytes.len() <= 18
         && bytes[0].is_ascii_lowercase()
-        && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
 }
 fn is_channel_name(text: &str) -> bool {
     let bytes = text.as_bytes();
     !bytes.is_empty()
         && bytes.len() <= api::MAX_CHANNEL_NAME
         && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
-        && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
 }
 
 // ---- sealing with a secret the members share ----
@@ -239,8 +252,14 @@ fn one_time(secret: &[u8; 32], salt: &[u8; 32]) -> [u8; 32] {
     input.extend_from_slice(salt);
     psibase_app_keys::sha256(&input)
 }
-pub fn seal_with(secret: &[u8; 32], salt: &[u8; 32], context: &str, plain: &[u8]) -> Result<Vec<u8>> {
-    let sealed = psibase_app_keys::box_seal(&one_time(secret, salt), context.as_bytes(), plain).map_err(|_| Error::new("that could not be sealed"))?;
+pub fn seal_with(
+    secret: &[u8; 32],
+    salt: &[u8; 32],
+    context: &str,
+    plain: &[u8],
+) -> Result<Vec<u8>> {
+    let sealed = psibase_app_keys::box_seal(&one_time(secret, salt), context.as_bytes(), plain)
+        .map_err(|_| Error::new("that could not be sealed"))?;
     let mut out = salt.to_vec();
     out.extend_from_slice(&sealed);
     Ok(out)
@@ -264,7 +283,9 @@ fn picture_context(team: &str, account: &str, file: &str) -> String {
     format!("teams/1/picture/{team}/{account}/{file}")
 }
 fn secret_of(joined: &Joined) -> Result<[u8; 32]> {
-    joined.secret[..].try_into().map_err(|_| Error::new("this team's record on your device is damaged"))
+    joined.secret[..]
+        .try_into()
+        .map_err(|_| Error::new("this team's record on your device is damaged"))
 }
 
 // ---- the person's own record ----
@@ -291,19 +312,29 @@ async fn room() -> Result<()> {
     if files().app_usage(files::tier::FILES).await?.granted {
         return Ok(());
     }
-    files().app_request(files::tier::FILES, QUOTA).await.map(|_| ())
+    files()
+        .app_request(files::tier::FILES, QUOTA)
+        .await
+        .map(|_| ())
 }
 
 async fn own_store(own: Own) -> Result<()> {
     room().await?;
     let boxed = box_for_me(OWN_CONTEXT, &psio::to_pssz(&own)).await?;
-    files().app_write(OWN_FILE.to_string(), psio::to_pssz(&boxed)).await?;
+    files()
+        .app_write(OWN_FILE.to_string(), psio::to_pssz(&boxed))
+        .await?;
     STATE.with(|s| s.borrow_mut().own = Some(own));
     Ok(())
 }
 
 async fn joined(team: &str) -> Result<Joined> {
-    own().await?.teams.into_iter().find(|t| t.id == team).ok_or_else(|| Error::new("you are not in that team"))
+    own()
+        .await?
+        .teams
+        .into_iter()
+        .find(|t| t.id == team)
+        .ok_or_else(|| Error::new("you are not in that team"))
 }
 
 // ---- reading a team ----
@@ -317,23 +348,51 @@ impl parts::Store for TeamFile<'_> {
     type What = Stored;
     async fn get(&self, n: usize) -> Result<Option<(Stored, bool)>> {
         let path = format!("t/{}/{n}", self.team.id);
-        let sealed = if self.account == host::user() { files().app_read(path).await? } else { files().app_read_of(self.account.to_string(), path).await? };
-        let Some(sealed) = sealed else { return Ok(None) };
+        let sealed = if self.account == host::user() {
+            files().app_read(path).await?
+        } else {
+            files().app_read_of(self.account.to_string(), path).await?
+        };
+        let Some(sealed) = sealed else {
+            return Ok(None);
+        };
         // A part that does not open under the team's secret is not a member's word: the file ends before it.
-        let plain = open_with(&secret_of(self.team)?, &file_context(&self.team.id, self.account, n), &sealed);
-        Ok(plain.and_then(|plain| psio::from_pssz::<Stored>(&plain).ok().map(|stored| (plain.len() >= parts::FULL || stored.v == fold::CLOSED, stored))).map(|(full, stored)| (stored, full)))
+        let plain = open_with(
+            &secret_of(self.team)?,
+            &file_context(&self.team.id, self.account, n),
+            &sealed,
+        );
+        Ok(plain
+            .and_then(|plain| {
+                psio::from_pssz::<Stored>(&plain).ok().map(|stored| {
+                    (
+                        plain.len() >= parts::FULL || stored.v == fold::CLOSED,
+                        stored,
+                    )
+                })
+            })
+            .map(|(full, stored)| (stored, full)))
     }
     async fn put(&self, n: usize, what: &Stored) -> Result<bool> {
         let plain = psio::to_pssz(what);
-        let sealed = seal_with(&secret_of(self.team)?, &random()?, &file_context(&self.team.id, self.account, n), &plain)?;
-        files().app_write(format!("t/{}/{n}", self.team.id), sealed).await?;
+        let sealed = seal_with(
+            &secret_of(self.team)?,
+            &random()?,
+            &file_context(&self.team.id, self.account, n),
+            &plain,
+        )?;
+        files()
+            .app_write(format!("t/{}/{n}", self.team.id), sealed)
+            .await?;
         Ok(plain.len() >= parts::FULL || what.v == fold::CLOSED)
     }
 }
 
 /// `account`'s file of the team as it is now: the full parts already held are kept, the rest is read.
 async fn read_file(team: &Joined, account: &str) -> Result<Vec<Part<Stored>>> {
-    let held = with_held(&team.id, |held| held.parts.get(account).cloned().unwrap_or_default());
+    let held = with_held(&team.id, |held| {
+        held.parts.get(account).cloned().unwrap_or_default()
+    });
     parts::read(&TeamFile { team, account }, &held).await
 }
 fn whole(parts: &[Part<Stored>]) -> Stored {
@@ -349,14 +408,24 @@ async fn read_team(team: &Joined) -> Result<bool> {
     let mut read: BTreeMap<String, Vec<Part<Stored>>> = BTreeMap::new();
     let mut failed = Vec::new();
     loop {
-        let next: Vec<String> = known.iter().filter(|a| !read.contains_key(*a) && !failed.contains(*a)).take(api::MAX_MEMBERS).cloned().collect();
+        let next: Vec<String> = known
+            .iter()
+            .filter(|a| !read.contains_key(*a) && !failed.contains(*a))
+            .take(api::MAX_MEMBERS)
+            .cloned()
+            .collect();
         if next.is_empty() || read.len() >= api::MAX_MEMBERS {
             break;
         }
         for account in next {
             match read_file(team, &account).await {
                 Ok(file) => {
-                    known.extend(file.iter().flat_map(|part| &part.what.members).filter(|m| is_account(m)).cloned());
+                    known.extend(
+                        file.iter()
+                            .flat_map(|part| &part.what.members)
+                            .filter(|m| is_account(m))
+                            .cloned(),
+                    );
                     read.insert(account, file);
                 }
                 Err(_) => failed.push(account),
@@ -373,7 +442,10 @@ async fn read_team(team: &Joined) -> Result<bool> {
             }
         }
         let changed = held.parts != read || !held.read;
-        held.files = read.iter().map(|(account, parts)| (account.clone(), whole(parts))).collect();
+        held.files = read
+            .iter()
+            .map(|(account, parts)| (account.clone(), whole(parts)))
+            .collect();
         held.parts = read;
         held.unread_from = failed;
         held.read = true;
@@ -409,15 +481,24 @@ async fn change(team: &Joined, f: impl FnOnce(&mut Stored) -> Result<()>) -> Res
     room().await?;
     let mine = read_file(team, &user).await?;
     let lines = lines_of(team);
-    let mine = parts::write(&TeamFile { team, account: &user }, mine, Stored::default(), |part| {
-        // What is past its channel's limit is left out of the part that is stored anyway: no transaction of
-        // its own. (A message with pictures waits for the person's press, `free_space`, which takes the
-        // pictures out too.)
-        part.entries.retain(|e| !(e.pictures.is_empty() && is_past(&lines, e)));
-        f(part)?;
-        part.v = 1;
-        Ok(())
-    })
+    let mine = parts::write(
+        &TeamFile {
+            team,
+            account: &user,
+        },
+        mine,
+        Stored::default(),
+        |part| {
+            // What is past its channel's limit is left out of the part that is stored anyway: no transaction of
+            // its own. (A message with pictures waits for the person's press, `free_space`, which takes the
+            // pictures out too.)
+            part.entries
+                .retain(|e| !(e.pictures.is_empty() && is_past(&lines, e)));
+            f(part)?;
+            part.v = 1;
+            Ok(())
+        },
+    )
     .await?;
     STATE.with(|s| {
         let mut state = s.borrow_mut();
@@ -426,7 +507,12 @@ async fn change(team: &Joined, f: impl FnOnce(&mut Stored) -> Result<()>) -> Res
         held.parts.insert(user.clone(), mine);
     });
     emit().changed(team.id.clone());
-    tell(members_of(team).into_iter().filter(|m| *m != user).collect());
+    tell(
+        members_of(team)
+            .into_iter()
+            .filter(|m| *m != user)
+            .collect(),
+    );
     Ok(())
 }
 
@@ -434,41 +520,66 @@ async fn change(team: &Joined, f: impl FnOnce(&mut Stored) -> Result<()>) -> Res
 
 /// Opens a box for the signed-in person: the vault gives the box's secret.
 async fn unbox(boxed: &Boxed, context: &[u8]) -> Result<Option<Vec<u8>>> {
-    let Ok((eph, rest)) = psibase_app_keys::split_sealed(&boxed.sealed) else { return Ok(None) };
+    let Ok((eph, rest)) = psibase_app_keys::split_sealed(&boxed.sealed) else {
+        return Ok(None);
+    };
     let key = match boxed.kind {
         keys::key_kind::FIRST_CONTACT => host::AppKey::first_contact(),
         keys::key_kind::PLAIN => host::AppKey::plain("enc"),
         _ => return Ok(None),
     };
-    let secrets = host::app_decap(key, boxed.key.clone(), vec![host::DecapItem { eph: eph.to_vec(), context: context.to_vec() }]).await?;
-    Ok(secrets.first().and_then(|secret| keys::open_box(secret, context, rest)))
+    let secrets = host::app_decap(
+        key,
+        boxed.key.clone(),
+        vec![host::DecapItem {
+            eph: eph.to_vec(),
+            context: context.to_vec(),
+        }],
+    )
+    .await?;
+    Ok(secrets
+        .first()
+        .and_then(|secret| keys::open_box(secret, context, rest)))
 }
 
 /// A box that only `account`'s vault opens, for its key in this app.
 async fn box_for(account: &str, context: &[u8], plain: &[u8]) -> Result<Boxed> {
     let app = host::service();
     let key = directory().key_of(account.to_string(), app).await?;
-    let chain = keys::chain_id(&host::chain()).ok_or_else(|| Error::new("the network did not say which it is"))?;
+    let chain = keys::chain_id(&host::chain())
+        .ok_or_else(|| Error::new("the network did not say which it is"))?;
     let sealed = key.seal(&chain, context, plain, &random()?).map_err(|_| match key.state {
         keys::key_state::NO_ACCOUNT => Error::new(format!("there is no account named {account}")),
         keys::key_state::CHANGED => Error::new(format!("{account}'s key changed: look at it in your account's panel before writing to them")),
         _ => Error::new(format!("{account} has not signed in with a passkey yet, so nothing can be locked for them")),
     })?;
-    Ok(Boxed { kind: key.kind, key: key.key, sealed })
+    Ok(Boxed {
+        kind: key.kind,
+        key: key.key,
+        sealed,
+    })
 }
 
 /// A box that only the signed-in person's own vault opens: sealed to their key in this app, which the vault
 /// makes from their passkey (so it opens on every device of theirs).
 async fn box_for_me(context: &[u8], plain: &[u8]) -> Result<Boxed> {
     let key = host::app_pub("enc").await?;
-    let point: [u8; 33] = key[..].try_into().map_err(|_| Error::new("your vault gave no key for this app"))?;
+    let point: [u8; 33] = key[..]
+        .try_into()
+        .map_err(|_| Error::new("your vault gave no key for this app"))?;
     let scope = psibase_app_keys::Scope {
-        chain_id: keys::chain_id(&host::chain()).ok_or_else(|| Error::new("the network did not say which it is"))?,
+        chain_id: keys::chain_id(&host::chain())
+            .ok_or_else(|| Error::new("the network did not say which it is"))?,
         account: keys::number_of(&host::user()).ok_or_else(|| Error::new("sign in first"))?,
         app: keys::number_of(&host::service()).ok_or_else(|| Error::new("this app has no name"))?,
     };
-    let sealed = psibase_app_keys::seal_to(&point, &scope, context, plain, &random()?).map_err(|_| Error::new("that could not be sealed"))?;
-    Ok(Boxed { kind: keys::key_kind::PLAIN, key, sealed })
+    let sealed = psibase_app_keys::seal_to(&point, &scope, context, plain, &random()?)
+        .map_err(|_| Error::new("that could not be sealed"))?;
+    Ok(Boxed {
+        kind: keys::key_kind::PLAIN,
+        key,
+        sealed,
+    })
 }
 
 /// The parts of the file `from` keeps for `to`, where they are kept. The signed-in person is one of the two.
@@ -483,35 +594,88 @@ impl parts::Store for DirectFileOf<'_> {
         let (team, from, to) = (self.team, self.from, self.to);
         let user = host::user();
         let path = format!("d/{}/{to}/{n}", team.id);
-        let bytes = if from == user { files().app_read(path).await? } else { files().app_read_of(from.to_string(), path).await? };
+        let bytes = if from == user {
+            files().app_read(path).await?
+        } else {
+            files().app_read_of(from.to_string(), path).await?
+        };
         let Some(bytes) = bytes else { return Ok(None) };
         // A part that is there and does not open is said, never passed over: the person would otherwise
         // see a conversation with lines missing and no word of it.
-        let whose = if from == user { format!("your messages to {to}") } else { format!("{from}'s messages to you") };
+        let whose = if from == user {
+            format!("your messages to {to}")
+        } else {
+            format!("{from}'s messages to you")
+        };
         let unreadable = |why: &str| Error::new(format!("{whose} could not be opened ({why})"));
-        let file = psio::from_pssz::<DirectFile>(&bytes).map_err(|_| unreadable("the file is not in a form this version reads"))?;
-        let secret = unbox(if from == user { &file.for_me } else { &file.for_peer }, DIRECT_CONTEXT).await?;
-        let secret = secret.and_then(|s| <[u8; 32]>::try_from(&s[..]).ok()).ok_or_else(|| unreadable("your key does not open it"))?;
+        let file = psio::from_pssz::<DirectFile>(&bytes)
+            .map_err(|_| unreadable("the file is not in a form this version reads"))?;
+        let secret = unbox(
+            if from == user {
+                &file.for_me
+            } else {
+                &file.for_peer
+            },
+            DIRECT_CONTEXT,
+        )
+        .await?;
+        let secret = secret
+            .and_then(|s| <[u8; 32]>::try_from(&s[..]).ok())
+            .ok_or_else(|| unreadable("your key does not open it"))?;
         let plain = open_with(&secret, &direct_context(&team.id, from, to, n), &file.body);
-        let (stored, size) = plain.and_then(|p| Some((psio::from_pssz::<StoredDirect>(&p).ok()?, p.len()))).ok_or_else(|| unreadable("it was changed after it was locked"))?;
-        Ok(Some((DirectPart { for_peer: file.for_peer, for_me: file.for_me, secret, v: stored.v, entries: stored.entries }, size >= parts::FULL || stored.v == fold::CLOSED)))
+        let (stored, size) = plain
+            .and_then(|p| Some((psio::from_pssz::<StoredDirect>(&p).ok()?, p.len())))
+            .ok_or_else(|| unreadable("it was changed after it was locked"))?;
+        Ok(Some((
+            DirectPart {
+                for_peer: file.for_peer,
+                for_me: file.for_me,
+                secret,
+                v: stored.v,
+                entries: stored.entries,
+            },
+            size >= parts::FULL || stored.v == fold::CLOSED,
+        )))
     }
     async fn put(&self, n: usize, what: &DirectPart) -> Result<bool> {
-        let plain = psio::to_pssz(&StoredDirect { v: what.v, entries: what.entries.clone() });
-        let body = seal_with(&what.secret, &random()?, &direct_context(&self.team.id, self.from, self.to, n), &plain)?;
-        let file = psio::to_pssz(&DirectFile { v: 1, for_peer: what.for_peer.clone(), for_me: what.for_me.clone(), body });
-        files().app_write(format!("d/{}/{}/{n}", self.team.id, self.to), file).await?;
+        let plain = psio::to_pssz(&StoredDirect {
+            v: what.v,
+            entries: what.entries.clone(),
+        });
+        let body = seal_with(
+            &what.secret,
+            &random()?,
+            &direct_context(&self.team.id, self.from, self.to, n),
+            &plain,
+        )?;
+        let file = psio::to_pssz(&DirectFile {
+            v: 1,
+            for_peer: what.for_peer.clone(),
+            for_me: what.for_me.clone(),
+            body,
+        });
+        files()
+            .app_write(format!("d/{}/{}/{n}", self.team.id, self.to), file)
+            .await?;
         Ok(plain.len() >= parts::FULL || what.v == fold::CLOSED)
     }
 }
 
 /// The file `from` keeps for `to` as it is now: the full parts already held are kept, the rest is read.
 async fn read_direct(team: &Joined, from: &str, to: &str) -> Result<Vec<Part<DirectPart>>> {
-    let held = with_held(&team.id, |held| held.direct_parts.get(&(from.to_string(), to.to_string())).cloned().unwrap_or_default());
+    let held = with_held(&team.id, |held| {
+        held.direct_parts
+            .get(&(from.to_string(), to.to_string()))
+            .cloned()
+            .unwrap_or_default()
+    });
     parts::read(&DirectFileOf { team, from, to }, &held).await
 }
 fn said(parts: &[Part<DirectPart>]) -> Vec<Entry> {
-    parts.iter().flat_map(|part| part.what.entries.iter().cloned()).collect()
+    parts
+        .iter()
+        .flat_map(|part| part.what.entries.iter().cloned())
+        .collect()
 }
 
 /// Reads both files of the conversation with `peer`. The answer: whether what is held of it changed.
@@ -525,13 +689,21 @@ async fn read_conversation_direct(team: &Joined, peer: &str) -> Result<bool> {
         let mut changed = false;
         if !mine.is_empty() {
             let entries = said(&mine);
-            changed |= held.direct.insert((user.clone(), peer.to_string()), entries.clone()) != Some(entries);
-            held.direct_parts.insert((user.clone(), peer.to_string()), mine);
+            changed |= held
+                .direct
+                .insert((user.clone(), peer.to_string()), entries.clone())
+                != Some(entries);
+            held.direct_parts
+                .insert((user.clone(), peer.to_string()), mine);
         }
         // (Held even when they have written nothing yet: it is how the conversation is known to be open.)
         let entries = said(&theirs);
-        changed |= held.direct.insert((peer.to_string(), user.clone()), entries.clone()).is_some_and(|before| before != entries);
-        held.direct_parts.insert((peer.to_string(), user.clone()), theirs);
+        changed |= held
+            .direct
+            .insert((peer.to_string(), user.clone()), entries.clone())
+            .is_some_and(|before| before != entries);
+        held.direct_parts
+            .insert((peer.to_string(), user.clone()), theirs);
         changed
     }))
 }
@@ -549,31 +721,67 @@ async fn read_again(team: &Joined) -> Result<bool> {
 /// The teammates whose direct conversation this page has opened.
 fn opened_direct(team: &Joined) -> BTreeSet<String> {
     let user = host::user();
-    with_held(&team.id, |held| held.direct.keys().map(|(from, to)| if *from == user { to.clone() } else { from.clone() }).collect())
+    with_held(&team.id, |held| {
+        held.direct
+            .keys()
+            .map(|(from, to)| {
+                if *from == user {
+                    to.clone()
+                } else {
+                    from.clone()
+                }
+            })
+            .collect()
+    })
 }
 
-async fn change_direct(team: &Joined, peer: &str, f: impl FnOnce(&mut Vec<Entry>) -> Result<()>) -> Result<()> {
+async fn change_direct(
+    team: &Joined,
+    peer: &str,
+    f: impl FnOnce(&mut Vec<Entry>) -> Result<()>,
+) -> Result<()> {
     let user = host::user();
     room().await?;
     let mine = read_direct(team, &user, peer).await?;
     // A new part carries the file's one secret in the same two boxes; the first part makes them.
     let fresh = match mine.last() {
-        Some(last) => DirectPart { entries: Vec::new(), v: 1, ..last.what.clone() },
+        Some(last) => DirectPart {
+            entries: Vec::new(),
+            v: 1,
+            ..last.what.clone()
+        },
         None => {
             let secret: [u8; 32] = random()?;
-            DirectPart { for_peer: box_for(peer, DIRECT_CONTEXT, &secret).await?, for_me: box_for_me(DIRECT_CONTEXT, &secret).await?, secret, v: 1, entries: Vec::new() }
+            DirectPart {
+                for_peer: box_for(peer, DIRECT_CONTEXT, &secret).await?,
+                for_me: box_for_me(DIRECT_CONTEXT, &secret).await?,
+                secret,
+                v: 1,
+                entries: Vec::new(),
+            }
         }
     };
     let line = with_held(&team.id, |held| line_of(held, &user, &format!("@{peer}")));
-    let mine = parts::write(&DirectFileOf { team, from: &user, to: peer }, mine, fresh, |part| {
-        part.entries.retain(|e| !(e.pictures.is_empty() && fold::past(e, line)));
-        f(&mut part.entries)
-    })
+    let mine = parts::write(
+        &DirectFileOf {
+            team,
+            from: &user,
+            to: peer,
+        },
+        mine,
+        fresh,
+        |part| {
+            part.entries
+                .retain(|e| !(e.pictures.is_empty() && fold::past(e, line)));
+            f(&mut part.entries)
+        },
+    )
     .await?;
     STATE.with(|s| {
         let mut state = s.borrow_mut();
         let held = state.held.entry(team.id.clone()).or_default();
-        held.direct.insert((user.clone(), peer.to_string()), said(&mine));
+        held.direct
+            .insert((user.clone(), peer.to_string()), said(&mine));
         held.direct_parts.insert((user, peer.to_string()), mine);
     });
     emit().changed(team.id.clone());
@@ -588,36 +796,69 @@ async fn change_direct(team: &Joined, peer: &str, f: impl FnOnce(&mut Vec<Entry>
 fn limit_of(held: &Held, user: &str, conversation: &str) -> (Vec<String>, Vec<fold::Kept>) {
     if let Some(peer) = conversation.strip_prefix('@') {
         let none = Vec::new();
-        let mine = held.direct.get(&(user.to_string(), peer.to_string())).unwrap_or(&none);
-        let theirs = held.direct.get(&(peer.to_string(), user.to_string())).unwrap_or(&none);
-        return (vec![user.to_string(), peer.to_string()], fold::kept(&[(user, mine.as_slice()), (peer, theirs.as_slice())], "", &|_| true));
+        let mine = held
+            .direct
+            .get(&(user.to_string(), peer.to_string()))
+            .unwrap_or(&none);
+        let theirs = held
+            .direct
+            .get(&(peer.to_string(), user.to_string()))
+            .unwrap_or(&none);
+        return (
+            vec![user.to_string(), peer.to_string()],
+            fold::kept(
+                &[(user, mine.as_slice()), (peer, theirs.as_slice())],
+                "",
+                &|_| true,
+            ),
+        );
     }
     let stored: Vec<(&str, &Stored)> = held.files.iter().map(|(a, f)| (a.as_str(), f)).collect();
     let makers = fold::makers(&stored);
-    let mut managers: Vec<String> = [conversation, GENERAL].iter().filter_map(|c| makers.get(*c).cloned()).collect();
+    let mut managers: Vec<String> = [conversation, GENERAL]
+        .iter()
+        .filter_map(|c| makers.get(*c).cloned())
+        .collect();
     managers.dedup();
-    let files: Vec<(&str, &[Entry])> = held.files.iter().map(|(a, f)| (a.as_str(), f.entries.as_slice())).collect();
-    let changes = fold::kept(&files, conversation, &|who| managers.iter().any(|m| m == who));
+    let files: Vec<(&str, &[Entry])> = held
+        .files
+        .iter()
+        .map(|(a, f)| (a.as_str(), f.entries.as_slice()))
+        .collect();
+    let changes = fold::kept(&files, conversation, &|who| {
+        managers.iter().any(|m| m == who)
+    });
     (managers, changes)
 }
 
 /// The time below which nothing of the conversation is shown or kept, now.
 fn line_of(held: &Held, user: &str, conversation: &str) -> u64 {
-    fold::cutoff(&limit_of(held, user, conversation).1, psibase_client_plugin::rt::now_ms())
+    fold::cutoff(
+        &limit_of(held, user, conversation).1,
+        psibase_client_plugin::rt::now_ms(),
+    )
 }
 
 /// That line for each of the team's channels that has one.
 fn lines_of(team: &Joined) -> BTreeMap<String, u64> {
     let user = host::user();
     with_held(&team.id, |held| {
-        let stored: Vec<(&str, &Stored)> = held.files.iter().map(|(a, f)| (a.as_str(), f)).collect();
-        fold::channels(&stored).into_iter().map(|c| (line_of(held, &user, &c.id), c.id)).filter(|(line, _)| *line > 0).map(|(line, id)| (id, line)).collect()
+        let stored: Vec<(&str, &Stored)> =
+            held.files.iter().map(|(a, f)| (a.as_str(), f)).collect();
+        fold::channels(&stored)
+            .into_iter()
+            .map(|c| (line_of(held, &user, &c.id), c.id))
+            .filter(|(line, _)| *line > 0)
+            .map(|(line, id)| (id, line))
+            .collect()
     })
 }
 
 /// Whether an entry of the person's own team file is past its channel's line.
 fn is_past(lines: &BTreeMap<String, u64>, entry: &Entry) -> bool {
-    lines.get(&entry.conv).is_some_and(|line| fold::past(entry, *line))
+    lines
+        .get(&entry.conv)
+        .is_some_and(|line| fold::past(entry, *line))
 }
 
 fn kilobytes(bytes: usize) -> String {
@@ -643,18 +884,34 @@ async fn folded(team: &Joined, conversation: &str) -> Result<Vec<Line>> {
         }
         return Ok(with_held(&team.id, |held| {
             let none = Vec::new();
-            let mine = held.direct.get(&(user.clone(), peer.to_string())).unwrap_or(&none);
-            let theirs = held.direct.get(&(peer.to_string(), user.clone())).unwrap_or(&none);
+            let mine = held
+                .direct
+                .get(&(user.clone(), peer.to_string()))
+                .unwrap_or(&none);
+            let theirs = held
+                .direct
+                .get(&(peer.to_string(), user.clone()))
+                .unwrap_or(&none);
             // (An entry of a direct file names no conversation: the two files ARE it, and each of the two
             // calls it by the other's name.)
             let (_, changes) = limit_of(held, &user, conversation);
             let line = fold::cutoff(&changes, psibase_client_plugin::rt::now_ms());
-            fold::fold(&[(user.as_str(), mine.as_slice()), (peer, theirs.as_slice())], "", &saved, &changes, line)
+            fold::fold(
+                &[(user.as_str(), mine.as_slice()), (peer, theirs.as_slice())],
+                "",
+                &saved,
+                &changes,
+                line,
+            )
         }));
     }
     ensure_read(team).await?;
     Ok(with_held(&team.id, |held| {
-        let files: Vec<(&str, &[Entry])> = held.files.iter().map(|(a, f)| (a.as_str(), f.entries.as_slice())).collect();
+        let files: Vec<(&str, &[Entry])> = held
+            .files
+            .iter()
+            .map(|(a, f)| (a.as_str(), f.entries.as_slice()))
+            .collect();
         let (_, changes) = limit_of(held, &user, conversation);
         let line = fold::cutoff(&changes, psibase_client_plugin::rt::now_ms());
         fold::fold(&files, conversation, &saved, &changes, line)
@@ -673,7 +930,8 @@ async fn add_entry(team: &Joined, conversation: &str, entry: Entry) -> Result<()
         }
         None => {
             let known = with_held(&team.id, |held| {
-                let files: Vec<(&str, &Stored)> = held.files.iter().map(|(a, f)| (a.as_str(), f)).collect();
+                let files: Vec<(&str, &Stored)> =
+                    held.files.iter().map(|(a, f)| (a.as_str(), f)).collect();
                 fold::channels(&files).iter().any(|c| c.id == conversation)
             });
             if !known {
@@ -685,26 +943,65 @@ async fn add_entry(team: &Joined, conversation: &str, entry: Entry) -> Result<()
 }
 
 async fn names(accounts: &[String]) -> BTreeMap<String, String> {
-    let lacking: Vec<String> = STATE.with(|s| accounts.iter().filter(|a| !s.borrow().names.contains_key(*a)).cloned().collect());
+    let lacking: Vec<String> = STATE.with(|s| {
+        accounts
+            .iter()
+            .filter(|a| !s.borrow().names.contains_key(*a))
+            .cloned()
+            .collect()
+    });
     if !lacking.is_empty() {
         // Whether this app may read profiles is the person's to say, in Profiles' own page. Until they have,
         // and where they said no, a teammate is shown by their account.
-        if let Ok(found) = profiles().profiles(lacking.iter().take(profiles_client_api::MAX_PROFILES).cloned().collect()).await {
+        if let Ok(found) = profiles()
+            .profiles(
+                lacking
+                    .iter()
+                    .take(profiles_client_api::MAX_PROFILES)
+                    .cloned()
+                    .collect(),
+            )
+            .await
+        {
             STATE.with(|s| {
                 let mut state = s.borrow_mut();
                 for profile in found {
-                    state.names.insert(profile.account.clone(), if profile.display_name.is_empty() { profile.account } else { profile.display_name });
+                    state.names.insert(
+                        profile.account.clone(),
+                        if profile.display_name.is_empty() {
+                            profile.account
+                        } else {
+                            profile.display_name
+                        },
+                    );
                 }
             });
         }
     }
-    STATE.with(|s| accounts.iter().map(|a| (a.clone(), s.borrow().names.get(a).cloned().unwrap_or_else(|| a.clone()))).collect())
+    STATE.with(|s| {
+        accounts
+            .iter()
+            .map(|a| {
+                (
+                    a.clone(),
+                    s.borrow()
+                        .names
+                        .get(a)
+                        .cloned()
+                        .unwrap_or_else(|| a.clone()),
+                )
+            })
+            .collect()
+    })
 }
 
 fn checked_text(text: &str) -> Result<String> {
     let text = text.trim();
     if text.chars().count() > api::MAX_TEXT {
-        return Err(Error::new(format!("a message is at most {} characters", api::MAX_TEXT)));
+        return Err(Error::new(format!(
+            "a message is at most {} characters",
+            api::MAX_TEXT
+        )));
     }
     Ok(text.to_string())
 }
@@ -719,23 +1016,37 @@ impl ApiHandler for Teams {
 
     async fn session(&self) -> Result<Session> {
         let account = me()?;
-        let name = names(&[account.clone()]).await.remove(&account).unwrap_or_else(|| account.clone());
+        let name = names(&[account.clone()])
+            .await
+            .remove(&account)
+            .unwrap_or_else(|| account.clone());
         Ok(Session { account, name })
     }
 
     async fn teams(&self) -> Result<Vec<TeamRef>> {
         me()?;
-        Ok(own().await?.teams.into_iter().map(|t| TeamRef { id: t.id, name: t.name }).collect())
+        Ok(own()
+            .await?
+            .teams
+            .into_iter()
+            .map(|t| TeamRef {
+                id: t.id,
+                name: t.name,
+            })
+            .collect())
     }
 
     async fn team(&self, team: String) -> Result<Option<Team>> {
         let user = me()?;
-        let Some(joined) = own().await?.teams.into_iter().find(|t| t.id == team) else { return Ok(None) };
+        let Some(joined) = own().await?.teams.into_iter().find(|t| t.id == team) else {
+            return Ok(None);
+        };
         ensure_read(&joined).await?;
         let members = members_of(&joined);
         let named = names(&members).await;
         let (channels, unread_from): (Vec<Channel>, Vec<String>) = with_held(&team, |held| {
-            let files: Vec<(&str, &Stored)> = held.files.iter().map(|(a, f)| (a.as_str(), f)).collect();
+            let files: Vec<(&str, &Stored)> =
+                held.files.iter().map(|(a, f)| (a.as_str(), f)).collect();
             (fold::channels(&files), held.unread_from.clone())
         });
         // Whoever the person has a direct file for, and whoever could have one for them: every other member.
@@ -743,7 +1054,13 @@ impl ApiHandler for Teams {
         Ok(Some(Team {
             id: joined.id,
             name: joined.name,
-            people: members.iter().map(|a| Person { account: a.clone(), name: named.get(a).cloned().unwrap_or_else(|| a.clone()) }).collect(),
+            people: members
+                .iter()
+                .map(|a| Person {
+                    account: a.clone(),
+                    name: named.get(a).cloned().unwrap_or_else(|| a.clone()),
+                })
+                .collect(),
             channels,
             direct,
             unread_from,
@@ -783,12 +1100,22 @@ impl ApiHandler for Teams {
 
     async fn lines(&self, team: String, conversation: String) -> Result<Vec<Line>> {
         me()?;
-        Ok(fold::shown(folded(&joined(&team).await?, &conversation).await?))
+        Ok(fold::shown(
+            folded(&joined(&team).await?, &conversation).await?,
+        ))
     }
 
-    async fn thread(&self, team: String, conversation: String, root: String) -> Result<Option<Thread>> {
+    async fn thread(
+        &self,
+        team: String,
+        conversation: String,
+        root: String,
+    ) -> Result<Option<Thread>> {
         me()?;
-        Ok(fold::thread(&folded(&joined(&team).await?, &conversation).await?, &root))
+        Ok(fold::thread(
+            &folded(&joined(&team).await?, &conversation).await?,
+            &root,
+        ))
     }
 
     async fn threads(&self, team: String) -> Result<Vec<Found>> {
@@ -796,12 +1123,17 @@ impl ApiHandler for Teams {
         let joined = joined(&team).await?;
         ensure_read(&joined).await?;
         let channels = with_held(&team, |held| {
-            let files: Vec<(&str, &Stored)> = held.files.iter().map(|(a, f)| (a.as_str(), f)).collect();
+            let files: Vec<(&str, &Stored)> =
+                held.files.iter().map(|(a, f)| (a.as_str(), f)).collect();
             fold::channels(&files)
         });
         let mut found = Vec::new();
         for channel in channels {
-            found.extend(fold::threads_of(&channel.id, &folded(&joined, &channel.id).await?, &user));
+            found.extend(fold::threads_of(
+                &channel.id,
+                &folded(&joined, &channel.id).await?,
+                &user,
+            ));
         }
         Ok(found)
     }
@@ -811,12 +1143,23 @@ impl ApiHandler for Teams {
         let joined = joined(&team).await?;
         ensure_read(&joined).await?;
         let channels = with_held(&team, |held| {
-            let files: Vec<(&str, &Stored)> = held.files.iter().map(|(a, f)| (a.as_str(), f)).collect();
+            let files: Vec<(&str, &Stored)> =
+                held.files.iter().map(|(a, f)| (a.as_str(), f)).collect();
             fold::channels(&files)
         });
         let mut found = Vec::new();
         for channel in channels {
-            found.extend(folded(&joined, &channel.id).await?.into_iter().filter(|l| l.saved).map(|line| Found { conversation: channel.id.clone(), line, last: None }));
+            found.extend(
+                folded(&joined, &channel.id)
+                    .await?
+                    .into_iter()
+                    .filter(|l| l.saved)
+                    .map(|line| Found {
+                        conversation: channel.id.clone(),
+                        line,
+                        last: None,
+                    }),
+            );
         }
         Ok(found)
     }
@@ -828,8 +1171,18 @@ impl ApiHandler for Teams {
             return Err(Error::new("that is not a picture of this team"));
         }
         let path = format!("f/{team}/{file}");
-        let sealed = if author == user { files().app_read(path).await? } else { files().app_read_of(author.clone(), path).await? };
-        Ok(sealed.and_then(|sealed| open_with(&secret_of(&joined).ok()?, &picture_context(&team, &author, &file), &sealed)))
+        let sealed = if author == user {
+            files().app_read(path).await?
+        } else {
+            files().app_read_of(author.clone(), path).await?
+        };
+        Ok(sealed.and_then(|sealed| {
+            open_with(
+                &secret_of(&joined).ok()?,
+                &picture_context(&team, &author, &file),
+                &sealed,
+            )
+        }))
     }
 
     async fn history(&self, team: String, conversation: String) -> Result<History> {
@@ -842,8 +1195,19 @@ impl ApiHandler for Teams {
             let line = fold::cutoff(&changes, psibase_client_plugin::rt::now_ms());
             let none = Vec::new();
             let mine: Vec<&Entry> = match conversation.strip_prefix('@') {
-                Some(peer) => held.direct.get(&(user.clone(), peer.to_string())).unwrap_or(&none).iter().collect(),
-                None => held.files.get(&user).map_or(&none, |f| &f.entries).iter().filter(|e| e.conv == conversation).collect(),
+                Some(peer) => held
+                    .direct
+                    .get(&(user.clone(), peer.to_string()))
+                    .unwrap_or(&none)
+                    .iter()
+                    .collect(),
+                None => held
+                    .files
+                    .get(&user)
+                    .map_or(&none, |f| &f.entries)
+                    .iter()
+                    .filter(|e| e.conv == conversation)
+                    .collect(),
             };
             History {
                 days: fold::days_now(&changes),
@@ -859,19 +1223,47 @@ impl ApiHandler for Teams {
         let user = me()?;
         let joined = joined(&team).await?;
         if !api::KEEP_DAYS.contains(&days) {
-            return Err(Error::new("messages are kept forever, or for 365, 90, 30, 7 or 1 days"));
+            return Err(Error::new(
+                "messages are kept forever, or for 365, 90, 30, 7 or 1 days",
+            ));
         }
         folded(&joined, &conversation).await?;
         let (managers, changes) = with_held(&team, |held| limit_of(held, &user, &conversation));
         if !managers.contains(&user) {
-            return Err(Error::new(format!("only {} can change how long messages are kept here", managers.join(" and "))));
+            return Err(Error::new(format!(
+                "only {} can change how long messages are kept here",
+                managers.join(" and ")
+            )));
         }
         if fold::days_now(&changes) == days {
             return Ok("Nothing changed".to_string());
         }
-        let text = if days == 0 { String::new() } else { days.to_string() };
-        add_entry(&joined, &conversation, Entry { id: new_id()?, conv: conversation.clone(), at_ms: psibase_client_plugin::rt::now_ms(), kind: fold::KEEP, text, ..Entry::default() }).await?;
-        Ok(if days == 0 { "Messages are kept forever from now on".to_string() } else { format!("Messages older than {days} {} are removed", if days == 1 { "day" } else { "days" }) })
+        let text = if days == 0 {
+            String::new()
+        } else {
+            days.to_string()
+        };
+        add_entry(
+            &joined,
+            &conversation,
+            Entry {
+                id: new_id()?,
+                conv: conversation.clone(),
+                at_ms: psibase_client_plugin::rt::now_ms(),
+                kind: fold::KEEP,
+                text,
+                ..Entry::default()
+            },
+        )
+        .await?;
+        Ok(if days == 0 {
+            "Messages are kept forever from now on".to_string()
+        } else {
+            format!(
+                "Messages older than {days} {} are removed",
+                if days == 1 { "day" } else { "days" }
+            )
+        })
     }
 
     async fn free_space(&self, team: String, conversation: String) -> Result<String> {
@@ -884,7 +1276,11 @@ impl ApiHandler for Teams {
         match conversation.strip_prefix('@') {
             Some(peer) => {
                 let line = with_held(&team, |held| line_of(held, &user, &conversation));
-                let store = DirectFileOf { team: &joined, from: &user, to: peer };
+                let store = DirectFileOf {
+                    team: &joined,
+                    from: &user,
+                    to: peer,
+                };
                 let mut mine = read_direct(&joined, &user, peer).await?;
                 for n in 0..mine.len() {
                     let (stay, gone) = fold::sweep(&mine[n].what.entries, &|_| line);
@@ -903,18 +1299,25 @@ impl ApiHandler for Teams {
                 STATE.with(|s| {
                     let mut state = s.borrow_mut();
                     let held = state.held.entry(team.clone()).or_default();
-                    held.direct.insert((user.clone(), peer.to_string()), said(&mine));
-                    held.direct_parts.insert((user.clone(), peer.to_string()), mine);
+                    held.direct
+                        .insert((user.clone(), peer.to_string()), said(&mine));
+                    held.direct_parts
+                        .insert((user.clone(), peer.to_string()), mine);
                 });
             }
             None => {
                 let lines = lines_of(&joined);
-                let store = TeamFile { team: &joined, account: &user };
+                let store = TeamFile {
+                    team: &joined,
+                    account: &user,
+                };
                 let mut mine = read_file(&joined, &user).await?;
                 for n in 0..mine.len() {
                     // The parts that hold something of THIS conversation past its limit; what they hold of
                     // other channels past theirs goes in the same storing.
-                    let (stay, gone) = fold::sweep(&mine[n].what.entries, &|conv| lines.get(conv).copied().unwrap_or(0));
+                    let (stay, gone) = fold::sweep(&mine[n].what.entries, &|conv| {
+                        lines.get(conv).copied().unwrap_or(0)
+                    });
                     if !gone.iter().any(|e| e.conv == conversation) {
                         continue;
                     }
@@ -945,12 +1348,23 @@ impl ApiHandler for Teams {
         Ok(match (freed, count) {
             (0, _) => "Nothing of yours here is past the limit".to_string(),
             (_, 0) => format!("Freed about {} of your storage", kilobytes(freed)),
-            (_, 1) => format!("Freed about {} of your storage and one picture", kilobytes(freed)),
-            _ => format!("Freed about {} of your storage and {count} pictures", kilobytes(freed)),
+            (_, 1) => format!(
+                "Freed about {} of your storage and one picture",
+                kilobytes(freed)
+            ),
+            _ => format!(
+                "Freed about {} of your storage and {count} pictures",
+                kilobytes(freed)
+            ),
         })
     }
 
-    async fn send(&self, team: String, conversation: String, message: NewMessage) -> Result<String> {
+    async fn send(
+        &self,
+        team: String,
+        conversation: String,
+        message: NewMessage,
+    ) -> Result<String> {
         let user = me()?;
         let joined = joined(&team).await?;
         ensure_read(&joined).await?;
@@ -959,7 +1373,10 @@ impl ApiHandler for Teams {
             return Err(Error::new("there is nothing to send"));
         }
         if message.pictures.len() > api::MAX_PICTURES {
-            return Err(Error::new(format!("at most {} pictures go with one message", api::MAX_PICTURES)));
+            return Err(Error::new(format!(
+                "at most {} pictures go with one message",
+                api::MAX_PICTURES
+            )));
         }
         if !message.parent.is_empty() && !is_id(&message.parent) {
             return Err(Error::new("that is not a message to answer"));
@@ -970,13 +1387,35 @@ impl ApiHandler for Teams {
             room().await?;
         }
         for picture in message.pictures {
-            if picture.bytes.len() > api::MAX_PICTURE || !matches!(picture.mime.as_str(), "image/png" | "image/jpeg" | "image/webp") {
-                return Err(Error::new(format!("{} is not a picture that can be sent: PNG, JPEG or WebP, at most {} KB", picture.name, api::MAX_PICTURE / 1024)));
+            if picture.bytes.len() > api::MAX_PICTURE
+                || !matches!(
+                    picture.mime.as_str(),
+                    "image/png" | "image/jpeg" | "image/webp"
+                )
+            {
+                return Err(Error::new(format!(
+                    "{} is not a picture that can be sent: PNG, JPEG or WebP, at most {} KB",
+                    picture.name,
+                    api::MAX_PICTURE / 1024
+                )));
             }
             let file = new_id()?;
-            let sealed = seal_with(&secret_of(&joined)?, &random()?, &picture_context(&team, &user, &file), &picture.bytes)?;
-            files().app_write(format!("f/{team}/{file}"), sealed).await?;
-            pictures.push(StoredPicture { name: picture.name.chars().take(80).collect(), mime: picture.mime, file, width: picture.width, height: picture.height });
+            let sealed = seal_with(
+                &secret_of(&joined)?,
+                &random()?,
+                &picture_context(&team, &user, &file),
+                &picture.bytes,
+            )?;
+            files()
+                .app_write(format!("f/{team}/{file}"), sealed)
+                .await?;
+            pictures.push(StoredPicture {
+                name: picture.name.chars().take(80).collect(),
+                mime: picture.mime,
+                file,
+                width: picture.width,
+                height: picture.height,
+            });
         }
         let entry = Entry {
             id: new_id()?,
@@ -984,7 +1423,11 @@ impl ApiHandler for Teams {
             at_ms: psibase_client_plugin::rt::now_ms(),
             kind: fold::TEXT,
             text,
-            mentions: message.mentions.into_iter().filter(|m| members.contains(m)).collect(),
+            mentions: message
+                .mentions
+                .into_iter()
+                .filter(|m| members.contains(m))
+                .collect(),
             pictures,
             parent: message.parent,
             also: message.also,
@@ -995,31 +1438,86 @@ impl ApiHandler for Teams {
         Ok(id)
     }
 
-    async fn edit(&self, team: String, conversation: String, line: String, text: String) -> Result<String> {
+    async fn edit(
+        &self,
+        team: String,
+        conversation: String,
+        line: String,
+        text: String,
+    ) -> Result<String> {
         let user = me()?;
         let joined = joined(&team).await?;
         let text = checked_text(&text)?;
         let all = folded(&joined, &conversation).await?;
-        let Some(target) = all.iter().find(|l| l.id == line) else { return Err(Error::new("that message is not here")) };
+        let Some(target) = all.iter().find(|l| l.id == line) else {
+            return Err(Error::new("that message is not here"));
+        };
         if target.author != user {
             return Err(Error::new("only its author changes a message"));
         }
         let members = members_of(&joined);
-        let mentions = text.split_whitespace().filter_map(|w| w.strip_prefix('@')).map(|w| w.trim_end_matches(|c: char| !c.is_ascii_alphanumeric()).to_string()).filter(|m| members.contains(m)).collect();
-        add_entry(&joined, &conversation, Entry { id: new_id()?, conv: conversation.clone(), at_ms: psibase_client_plugin::rt::now_ms(), kind: fold::EDIT, target: line, text, mentions, ..Entry::default() }).await?;
+        let mentions = text
+            .split_whitespace()
+            .filter_map(|w| w.strip_prefix('@'))
+            .map(|w| {
+                w.trim_end_matches(|c: char| !c.is_ascii_alphanumeric())
+                    .to_string()
+            })
+            .filter(|m| members.contains(m))
+            .collect();
+        add_entry(
+            &joined,
+            &conversation,
+            Entry {
+                id: new_id()?,
+                conv: conversation.clone(),
+                at_ms: psibase_client_plugin::rt::now_ms(),
+                kind: fold::EDIT,
+                target: line,
+                text,
+                mentions,
+                ..Entry::default()
+            },
+        )
+        .await?;
         Ok("Changed".to_string())
     }
 
-    async fn react(&self, team: String, conversation: String, line: String, emoji: String) -> Result<String> {
+    async fn react(
+        &self,
+        team: String,
+        conversation: String,
+        line: String,
+        emoji: String,
+    ) -> Result<String> {
         let user = me()?;
         let joined = joined(&team).await?;
         if emoji.is_empty() || emoji.len() > 32 {
             return Err(Error::new("that is not a reaction"));
         }
         let all = folded(&joined, &conversation).await?;
-        let Some(target) = all.iter().find(|l| l.id == line) else { return Err(Error::new("that message is not here")) };
-        let on = !target.reactions.iter().any(|r| r.emoji == emoji && r.by.contains(&user));
-        add_entry(&joined, &conversation, Entry { id: new_id()?, conv: conversation.clone(), at_ms: psibase_client_plugin::rt::now_ms(), kind: fold::REACT, target: line, emoji, on, ..Entry::default() }).await?;
+        let Some(target) = all.iter().find(|l| l.id == line) else {
+            return Err(Error::new("that message is not here"));
+        };
+        let on = !target
+            .reactions
+            .iter()
+            .any(|r| r.emoji == emoji && r.by.contains(&user));
+        add_entry(
+            &joined,
+            &conversation,
+            Entry {
+                id: new_id()?,
+                conv: conversation.clone(),
+                at_ms: psibase_client_plugin::rt::now_ms(),
+                kind: fold::REACT,
+                target: line,
+                emoji,
+                on,
+                ..Entry::default()
+            },
+        )
+        .await?;
         Ok(if on { "Added" } else { "Taken back" }.to_string())
     }
 
@@ -1042,47 +1540,100 @@ impl ApiHandler for Teams {
     async fn create_team(&self, name: String) -> Result<String> {
         me()?;
         let name = name.trim().to_string();
-        if name.is_empty() || name.chars().count() > api::MAX_TEAM_NAME || name.chars().any(|c| c.is_control()) {
-            return Err(Error::new(format!("a team's name is 1 to {} characters", api::MAX_TEAM_NAME)));
+        if name.is_empty()
+            || name.chars().count() > api::MAX_TEAM_NAME
+            || name.chars().any(|c| c.is_control())
+        {
+            return Err(Error::new(format!(
+                "a team's name is 1 to {} characters",
+                api::MAX_TEAM_NAME
+            )));
         }
-        let joined = Joined { id: new_id()?, name, secret: random::<32>()?.to_vec(), members: Vec::new() };
+        let joined = Joined {
+            id: new_id()?,
+            name,
+            secret: random::<32>()?.to_vec(),
+            members: Vec::new(),
+        };
         let mut own = own().await?;
         own.teams.push(joined.clone());
         own_store(own).await?;
         let at_ms = psibase_client_plugin::rt::now_ms();
-        change(&joined, |mine| Ok(mine.channels.push(StoredChannel { id: GENERAL.into(), name: GENERAL.into(), about: "For the whole team".into(), at_ms }))).await?;
-        STATE.with(|s| s.borrow_mut().held.entry(joined.id.clone()).or_default().read = true);
+        change(&joined, |mine| {
+            Ok(mine.channels.push(StoredChannel {
+                id: GENERAL.into(),
+                name: GENERAL.into(),
+                about: "For the whole team".into(),
+                at_ms,
+            }))
+        })
+        .await?;
+        STATE.with(|s| {
+            s.borrow_mut()
+                .held
+                .entry(joined.id.clone())
+                .or_default()
+                .read = true
+        });
         emit().teams_changed();
         Ok(joined.id)
     }
 
-    async fn create_channel(&self, team: String, name: String, about: String, keep_days: u32) -> Result<String> {
+    async fn create_channel(
+        &self,
+        team: String,
+        name: String,
+        about: String,
+        keep_days: u32,
+    ) -> Result<String> {
         me()?;
         let joined = joined(&team).await?;
         if !is_channel_name(&name) {
-            return Err(Error::new("a channel's name is lower-case letters, digits and hyphens"));
+            return Err(Error::new(
+                "a channel's name is lower-case letters, digits and hyphens",
+            ));
         }
         if !api::KEEP_DAYS.contains(&keep_days) {
-            return Err(Error::new("messages are kept forever, or for 365, 90, 30, 7 or 1 days"));
+            return Err(Error::new(
+                "messages are kept forever, or for 365, 90, 30, 7 or 1 days",
+            ));
         }
         if about.chars().count() > api::MAX_ABOUT {
-            return Err(Error::new(format!("what a channel is for is at most {} characters", api::MAX_ABOUT)));
+            return Err(Error::new(format!(
+                "what a channel is for is at most {} characters",
+                api::MAX_ABOUT
+            )));
         }
         read_team(&joined).await?;
         let taken = with_held(&team, |held| {
-            let files: Vec<(&str, &Stored)> = held.files.iter().map(|(a, f)| (a.as_str(), f)).collect();
+            let files: Vec<(&str, &Stored)> =
+                held.files.iter().map(|(a, f)| (a.as_str(), f)).collect();
             fold::channels(&files).iter().any(|c| c.id == name)
         });
         if taken {
-            return Err(Error::new(format!("There is a channel named {name} already")));
+            return Err(Error::new(format!(
+                "There is a channel named {name} already"
+            )));
         }
         let at_ms = psibase_client_plugin::rt::now_ms();
         let limit = match keep_days {
             0 => None,
-            days => Some(Entry { id: new_id()?, conv: name.clone(), at_ms, kind: fold::KEEP, text: days.to_string(), ..Entry::default() }),
+            days => Some(Entry {
+                id: new_id()?,
+                conv: name.clone(),
+                at_ms,
+                kind: fold::KEEP,
+                text: days.to_string(),
+                ..Entry::default()
+            }),
         };
         change(&joined, |mine| {
-            mine.channels.push(StoredChannel { id: name.clone(), name: name.clone(), about: about.trim().to_string(), at_ms });
+            mine.channels.push(StoredChannel {
+                id: name.clone(),
+                name: name.clone(),
+                about: about.trim().to_string(),
+                at_ms,
+            });
             mine.entries.extend(limit);
             Ok(())
         })
@@ -1102,14 +1653,26 @@ impl ApiHandler for Teams {
             return Err(Error::new(format!("{account} is already on the team")));
         }
         if members.len() >= api::MAX_MEMBERS {
-            return Err(Error::new(format!("a team has at most {} members", api::MAX_MEMBERS)));
+            return Err(Error::new(format!(
+                "a team has at most {} members",
+                api::MAX_MEMBERS
+            )));
         }
         room().await?;
-        let invite = Invite { team: joined.id.clone(), name: joined.name.clone(), secret: joined.secret.clone(), members };
+        let invite = Invite {
+            team: joined.id.clone(),
+            name: joined.name.clone(),
+            secret: joined.secret.clone(),
+            members,
+        };
         let boxed = box_for(&account, INVITE_CONTEXT, &psio::to_pssz(&invite)).await?;
         // The invitations to one account are one file: this one beside those to other teams.
         let path = format!("i/{account}");
-        let mut all: Vec<Boxed> = files().app_read(path.clone()).await?.and_then(|bytes| psio::from_pssz::<Vec<Boxed>>(&bytes).ok()).unwrap_or_default();
+        let mut all: Vec<Boxed> = files()
+            .app_read(path.clone())
+            .await?
+            .and_then(|bytes| psio::from_pssz::<Vec<Boxed>>(&bytes).ok())
+            .unwrap_or_default();
         all.push(boxed);
         if all.len() > 16 {
             all.remove(0);
@@ -1122,7 +1685,10 @@ impl ApiHandler for Teams {
             Ok(())
         })
         .await?;
-        Ok(format!("{account} was invited to {}. Tell them to join from {user}.", joined.name))
+        Ok(format!(
+            "{account} was invited to {}. Tell them to join from {user}.",
+            joined.name
+        ))
     }
 
     async fn join(&self, inviter: String) -> Result<String> {
@@ -1130,22 +1696,48 @@ impl ApiHandler for Teams {
         if !is_account(&inviter) {
             return Err(Error::new(format!("\"{inviter}\" is not an account name")));
         }
-        let boxes: Vec<Boxed> = files().app_read_of(inviter.clone(), format!("i/{user}")).await?.and_then(|bytes| psio::from_pssz::<Vec<Boxed>>(&bytes).ok()).unwrap_or_default();
+        let boxes: Vec<Boxed> = files()
+            .app_read_of(inviter.clone(), format!("i/{user}"))
+            .await?
+            .and_then(|bytes| psio::from_pssz::<Vec<Boxed>>(&bytes).ok())
+            .unwrap_or_default();
         let mut own = own().await?;
         let mut newest = None;
         for boxed in boxes.iter().rev().take(16) {
-            let Some(invite) = unbox(boxed, INVITE_CONTEXT).await?.and_then(|plain| psio::from_pssz::<Invite>(&plain).ok()) else { continue };
-            if !is_id(&invite.team) || invite.secret.len() != 32 || own.teams.iter().any(|t| t.id == invite.team) {
+            let Some(invite) = unbox(boxed, INVITE_CONTEXT)
+                .await?
+                .and_then(|plain| psio::from_pssz::<Invite>(&plain).ok())
+            else {
+                continue;
+            };
+            if !is_id(&invite.team)
+                || invite.secret.len() != 32
+                || own.teams.iter().any(|t| t.id == invite.team)
+            {
                 continue;
             }
-            let mut members: Vec<String> = invite.members.into_iter().filter(|m| is_account(m)).take(api::MAX_MEMBERS).collect();
+            let mut members: Vec<String> = invite
+                .members
+                .into_iter()
+                .filter(|m| is_account(m))
+                .take(api::MAX_MEMBERS)
+                .collect();
             if !members.contains(&inviter) {
                 members.push(inviter.clone());
             }
             newest.get_or_insert(invite.team.clone());
-            own.teams.push(Joined { id: invite.team, name: invite.name.chars().take(api::MAX_TEAM_NAME).collect(), secret: invite.secret, members });
+            own.teams.push(Joined {
+                id: invite.team,
+                name: invite.name.chars().take(api::MAX_TEAM_NAME).collect(),
+                secret: invite.secret,
+                members,
+            });
         }
-        let Some(team) = newest else { return Err(Error::new(format!("{inviter} has no new invitation for you"))) };
+        let Some(team) = newest else {
+            return Err(Error::new(format!(
+                "{inviter} has no new invitation for you"
+            )));
+        };
         own_store(own).await?;
         emit().teams_changed();
         Ok(team)
@@ -1167,16 +1759,37 @@ mod tests {
     #[test]
     fn what_is_sealed_with_a_team_s_secret_opens_only_with_it_and_for_its_place() {
         let (secret, other) = ([7u8; 32], [8u8; 32]);
-        let sealed = seal_with(&secret, &[1u8; 32], &file_context("t", "alice", 0), b"hello").unwrap();
-        assert_eq!(open_with(&secret, &file_context("t", "alice", 0), &sealed).as_deref(), Some(&b"hello"[..]));
-        assert_eq!(open_with(&other, &file_context("t", "alice", 0), &sealed), None);
+        let sealed = seal_with(
+            &secret,
+            &[1u8; 32],
+            &file_context("t", "alice", 0),
+            b"hello",
+        )
+        .unwrap();
+        assert_eq!(
+            open_with(&secret, &file_context("t", "alice", 0), &sealed).as_deref(),
+            Some(&b"hello"[..])
+        );
+        assert_eq!(
+            open_with(&other, &file_context("t", "alice", 0), &sealed),
+            None
+        );
         // Another member's place: a file copied under another name is not that member's word.
-        assert_eq!(open_with(&secret, &file_context("t", "bob", 0), &sealed), None);
+        assert_eq!(
+            open_with(&secret, &file_context("t", "bob", 0), &sealed),
+            None
+        );
         // Another part's place: a part copied under another number is not that part.
-        assert_eq!(open_with(&secret, &file_context("t", "alice", 1), &sealed), None);
+        assert_eq!(
+            open_with(&secret, &file_context("t", "alice", 1), &sealed),
+            None
+        );
         let mut changed = sealed.clone();
         *changed.last_mut().unwrap() ^= 1;
-        assert_eq!(open_with(&secret, &file_context("t", "alice", 0), &changed), None);
+        assert_eq!(
+            open_with(&secret, &file_context("t", "alice", 0), &changed),
+            None
+        );
         assert!(!sealed.windows(5).any(|w| w == b"hello"));
     }
 
@@ -1191,8 +1804,20 @@ mod tests {
 
     #[test]
     fn names_are_held_to_their_forms() {
-        assert!(is_account("alice") && is_account("a-1") && !is_account("Alice") && !is_account("1a") && !is_account("a/b") && !is_account(""));
-        assert!(is_channel_name("design-2") && !is_channel_name("Design") && !is_channel_name("a b") && !is_channel_name("../x"));
+        assert!(
+            is_account("alice")
+                && is_account("a-1")
+                && !is_account("Alice")
+                && !is_account("1a")
+                && !is_account("a/b")
+                && !is_account("")
+        );
+        assert!(
+            is_channel_name("design-2")
+                && !is_channel_name("Design")
+                && !is_channel_name("a b")
+                && !is_channel_name("../x")
+        );
         assert!(is_id(&"0f".repeat(16)) && !is_id("0f") && !is_id(&"0G".repeat(16)));
     }
 }

@@ -273,6 +273,9 @@ mod tests {
     /// `cargo run -p teams-client-api --example message-schema > Teams/site-settings/message-schema`.
     #[test]
     fn the_site_s_message_schema_is_what_the_notes_pack_to() {
-        assert_eq!(&include_bytes!("../../../site-settings/message-schema")[..], &super::TeamsWire::published()[..]);
+        assert_eq!(
+            &include_bytes!("../../../site-settings/message-schema")[..],
+            &super::TeamsWire::published()[..]
+        );
     }
 }

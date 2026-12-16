@@ -74,7 +74,10 @@ mod tests {
             assert_eq!(channel_name(typed), shown, "typed {typed:?}");
         }
         assert_eq!(channel_name(&"x".repeat(40)), "x".repeat(MAX_CHANNEL_NAME));
-        assert_eq!(channel_name(&"a ".repeat(40)), "a-".repeat(MAX_CHANNEL_NAME / 2));
+        assert_eq!(
+            channel_name(&"a ".repeat(40)),
+            "a-".repeat(MAX_CHANNEL_NAME / 2)
+        );
         assert_eq!(done(&channel_name("My New ")), "my-new");
     }
 
