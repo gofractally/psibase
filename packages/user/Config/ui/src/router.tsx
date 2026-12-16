@@ -15,6 +15,8 @@ import { ResourceProviders } from "./pages/resource-providers";
 import { Resources } from "./pages/resources";
 import { Settings } from "./pages/settings";
 
+import { leavingOnViewChange } from "@/lib/quiet";
+
 export const router = createBrowserRouter([
     {
         path: "/",
@@ -107,3 +109,6 @@ export const router = createBrowserRouter([
         ],
     },
 ]);
+
+// A field the person was in is left as the place changes (a browser's own list under it goes with the focus).
+router.subscribe(leavingOnViewChange());

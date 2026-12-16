@@ -14,6 +14,8 @@ import { Button } from "@shared/shadcn/ui/button";
 import { Input } from "@shared/shadcn/ui/input";
 import { Label } from "@shared/shadcn/ui/label";
 
+import { PAYMENT_APP_WORDS, quietProps } from "@/lib/quiet";
+
 const parseAccepted = (raw: string): string[] =>
     raw
         .split(",")
@@ -162,18 +164,17 @@ export const ResourceProviders = () => {
                                     Payment app account
                                 </Label>
                                 <Input
-                                    id="resource-provider-app"
                                     value={app}
                                     onChange={(event) =>
                                         setApp(event.target.value)
                                     }
-                                    placeholder="x-portal"
                                     disabled={
                                         Boolean(submitBlockReason) ||
                                         isRegistering ||
                                         isUnregistering
                                     }
                                     aria-invalid={Boolean(paymentAppError)}
+                                    {...quietProps(PAYMENT_APP_WORDS)}
                                 />
                                 {paymentAppError ? (
                                     <p className="text-destructive text-xs">

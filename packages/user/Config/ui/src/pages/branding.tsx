@@ -18,6 +18,8 @@ import { Input } from "@shared/shadcn/ui/input";
 import { Label } from "@shared/shadcn/ui/label";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
 
+import { NO_NAME } from "@/lib/quiet";
+
 interface BrandingFormValues {
     networkName: string;
 }
@@ -178,7 +180,7 @@ export const Branding = () => {
                                 <form.AppField
                                     name="networkName"
                                     children={(field) => (
-                                        <field.TextField label="Network name" />
+                                        <field.TextField label="Network name" {...NO_NAME} />
                                     )}
                                     validators={{
                                         onChange: z

@@ -11,6 +11,8 @@ import { parseError } from "@shared/lib/parse-error-message";
 import { Button } from "@shared/shadcn/ui/button";
 import { Label } from "@shared/shadcn/ui/label";
 
+import { FEES_PAID_TO_EXAMPLE } from "@/lib/quiet";
+
 interface BillingFormData {
     tokenFeeReceiverAccount: { account: string };
 }
@@ -150,7 +152,7 @@ export const Billing = () => {
                                     account: "tokenFeeReceiverAccount.account",
                                 }}
                                 label="Billing fees paid to:"
-                                placeholder="Enter account name"
+                                placeholder={FEES_PAID_TO_EXAMPLE}
                                 disabled={hasFeeReceiverAccount}
                                 description={undefined}
                                 onValidate={undefined}
