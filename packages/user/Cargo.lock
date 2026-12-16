@@ -4102,7 +4102,6 @@ dependencies = [
  "hkdf",
  "hmac",
  "k256",
- "psibase-rust-workspace-hack",
  "sha2",
 ]
 
@@ -4111,7 +4110,6 @@ name = "psibase_broker"
 version = "0.29.0"
 dependencies = [
  "anyhow",
- "psibase-rust-workspace-hack",
  "psibase_client_plugin",
  "psio",
 ]
@@ -4121,7 +4119,6 @@ name = "psibase_client_plugin"
 version = "0.29.0"
 dependencies = [
  "paste",
- "psibase-rust-workspace-hack",
  "psio",
  "ratatui",
 ]

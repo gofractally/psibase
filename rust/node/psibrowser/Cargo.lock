@@ -4178,7 +4178,6 @@ dependencies = [
  "hkdf",
  "hmac",
  "k256",
- "psibase-rust-workspace-hack",
  "sha2 0.10.9",
 ]
 
@@ -4207,7 +4206,6 @@ dependencies = [
  "k256",
  "p256",
  "pbkdf2",
- "psibase-rust-workspace-hack",
  "psibase_app_keys",
  "psio",
  "serde",

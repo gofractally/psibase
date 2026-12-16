@@ -2501,7 +2501,6 @@ name = "psibase_client_plugin"
 version = "0.29.0"
 dependencies = [
  "paste",
- "psibase-rust-workspace-hack",
  "psio",
  "ratatui",
 ]
