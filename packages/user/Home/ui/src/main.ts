@@ -710,8 +710,8 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
             if (!push) history.replaceState(null, "", address(STORE_APP, storePage(app)));
             return show(STORE_APP, storePage(app), push);
         }
-        // NOT IN THE STORE AT ALL: any other account's site named by an address gets a line saying so: no frame, no
-        // link to its host, nothing told, nothing kept.
+        // NOT IN THE STORE AT ALL: any other account's site named by an address gets a line saying so and a link
+        // to a tab of its own: no frame, nothing told, nothing kept.
         carried = undefined;
         stray = { app, path: route };
         active = undefined;
@@ -920,7 +920,7 @@ const draw = () => {
     if (mute && active) {
         const name = known?.name ?? active;
         const why = whyNotShown({ saidWhoAsked: $<HTMLIFrameElement>("opener").contentWindow?.saidWhoAsked });
-        // (No link to the app's own host: a tab that goes there is sent back into Home. What the dock knows of the
+        // (No link to the app's own host: an app the dock lists opens in the dock or not at all. What the dock knows of the
         // cause is behind "Details", and the one press makes the frame anew: arrive.ts `mutedWords`.)
         const words = mutedWords(name, why, HELLO_WAIT_MS);
         note.replaceChildren(
@@ -1273,14 +1273,18 @@ const drawDesktop = () => {
     $("hello").textContent = who ? `Welcome to ${networkLabel()}` : "";
     $("lead").textContent = !who ? "" : apps.length ? "Pick somewhere to start." : dockRead ? "You have no apps yet. Add one from the App Store below." : dockTries ? "Waiting for the App Store to say which apps are yours…" : "";
     $("find-row").hidden = !who || !!stray;
-    // AN ADDRESS THAT NAMES AN ACCOUNT THAT IS NOT ONE OF THE APPS HERE: the person is told so, in a plain line. Its
-    // site is not shown in this page, is told nothing, and IS NOT LINKED TO (a tab at an account's own host is sent
-    // back into Home). Where the store could not be asked, the one press asks it again (arrive.ts `strayWords`).
+    // AN ADDRESS THAT NAMES AN ACCOUNT THAT IS NOT ONE OF THE APPS HERE: the person is told where the link leads, and
+    // one press opens that exact address in a tab of its own, on the press. Its site is not shown in this page and
+    // is told nothing. Where the store could not be asked, there is no link and the one press asks it again
+    // (arrive.ts `strayWords`).
     if (who && stray) {
         const words = strayWords(stray.app, `${stray.app}.${NETWORK}`, stray.unasked === true, stray.again === true);
         $("lead").replaceChildren(
             el("span", { id: "stray" }, words.line),
-            ...(words.press ? [el("button", { id: "stray-again", class: "press", type: "button", "data-do": "stray-again", ...(words.busy ? { disabled: "" } : {}) }, words.press)] : []),
+            words.opens
+                ? // TO BE REVISITED when the node sends a top-level visit to an app's host back into Home: this link would then lead here again.
+                  el("a", { id: "stray-open", class: "press", href: `${originOf(stray.app, here)}${stray.path}`, target: "_blank", rel: "noopener noreferrer" }, words.press)
+                : el("button", { id: "stray-again", class: "press", type: "button", "data-do": "stray-again", ...(words.busy ? { disabled: "" } : {}) }, words.press),
         );
     }
     drawApps();

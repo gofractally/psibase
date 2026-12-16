@@ -384,14 +384,14 @@ describe("the account's keys were not published with what the person did: what t
     });
 });
 
-describe("the dock's line for an address it frames nothing for (strayWords): never a link to the account's own host", () => {
-    it("THE STORE ANSWERED 'not listed': a plain line saying it is not an app on this network, and NO press", async () => {
+describe("the dock's line and press for an address it frames nothing for (strayWords)", () => {
+    it("THE STORE ANSWERED 'not listed': the person is told where the link they were sent leads, and one press opens it", async () => {
         const { strayWords } = await import("./arrive");
-        expect(strayWords("genesis", "genesis.psibase.example", false)).toEqual({ line: "You were sent a link to genesis.psibase.example, which is not an app on this network." });
+        expect(strayWords("genesis", "genesis.psibase.example", false)).toEqual({ line: "You were sent a link to genesis.psibase.example. ", press: "Open it", opens: true });
         // (Whatever is said of asking again: there is nothing to ask again about.)
-        expect(strayWords("genesis", "genesis.psibase.example", false, true).press).toBeUndefined();
+        expect(strayWords("genesis", "genesis.psibase.example", false, true)).toEqual({ line: "You were sent a link to genesis.psibase.example. ", press: "Open it", opens: true });
     });
-    it("THE STORE COULD NOT BE ASKED: the line says that and concludes nothing about the account; the one press asks again and names no host", async () => {
+    it("THE STORE COULD NOT BE ASKED: the line says that and concludes nothing about the account; the one press asks again, opens nothing and names no host", async () => {
         const { strayWords } = await import("./arrive");
         expect(strayWords("exchange", "exchange.psibase.example", true)).toEqual({ line: 'The App Store could not be asked about "exchange" just now. ', press: "Try again" });
     });

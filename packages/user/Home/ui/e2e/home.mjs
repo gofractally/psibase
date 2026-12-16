@@ -598,15 +598,16 @@ await step(p, `the apps this walk opens are put on the chain's pre-added list ($
     return `before: ${had.join(", ")}; now: ${s.tiles.join(", ")}`;
 });
 
-await step(p, `an address that names an account that is NOT one of the dock's apps (home/@${A}/, the person's own account's site): a plain line saying it is not an app on this network, with NO link to its host and no press; no frame, nothing told, nothing kept`, async () => {
+await step(p, `an address that names an account that is NOT one of the dock's apps (home/@${A}/, the person's own account's site): a plain line saying where the link leads and one press, "Open it", to a tab of its own; no frame, nothing told, nothing kept`, async () => {
     await page.goto(`${HOME}/@${A}/some/page?x=1`);
     await carryOn(p, A, atHome(A), 60000);
     await page.waitForSelector("#stray", { timeout: T });
     const words = (await page.locator("#lead").innerText()).replace(/\s+/g, " ");
-    check(words === `You were sent a link to ${new URL(originOf(A)).hostname}, which is not an app on this network.`, `the dock says: ${words}`);
-    // NO LINK TO THE ACCOUNT'S OWN HOST anywhere in Home's page (a tab there is sent back into Home), and no press in the line.
-    check((await page.locator(`a[href^="${originOf(A)}"]`).count()) === 0, `Home links to the account's own host: ${await page.locator(`a[href^="${originOf(A)}"]`).first().evaluate((a) => a.outerHTML).catch(() => "")}`);
-    check((await page.locator("#lead a, #lead button").count()) === 0, `the line has a press: ${await page.locator("#lead").evaluate((n) => n.innerHTML)}`);
+    check(words.includes(`You were sent a link to ${new URL(originOf(A)).hostname}.`), `the dock says: ${words}`);
+    const link = page.locator("#stray-open");
+    check((await link.innerText()).trim() === "Open it", `the press says: ${await link.innerText()}`);
+    check((await link.getAttribute("href")) === `${originOf(A)}/some/page?x=1` && (await link.getAttribute("target")) === "_blank", `the link: ${await link.getAttribute("href")}`);
+    check((await page.locator("#lead a, #lead button").count()) === 1, `the line has more than its one press: ${await page.locator("#lead").evaluate((n) => n.innerHTML)}`);
     // Looked at for longer than a frame would take to come: none was made, for any host.
     await page.waitForTimeout(1500);
     check((await page.locator("#stage iframe").count()) === 0, "a frame was made for an account that is not in the list");
@@ -1866,7 +1867,7 @@ await step(p, "ON AN APP'S OWN HOST (not in the dock): the same request is refus
     }
 });
 
-await step(p, "a browser that does not say where a request comes from: the app's host refuses the dock, and the dock says so in plain words with NO link to the app's own host (a tab there is sent back into Home), what it knows of the cause behind 'Details', and one press, 'Try again'; once what refused it is gone, that press brings the app up", async () => {
+await step(p, "a browser that does not say where a request comes from: the app's host refuses the dock, and the dock says so in plain words with NO link to the app's own host, what it knows of the cause behind 'Details', and one press, 'Try again'; once what refused it is gone, that press brings the app up", async () => {
     // WHAT THE NODE DOES with a frame's document asked for by a page of this network that does not say which page:
     // asked here directly, with the browser's own labels for such a request and no Referer; and with the dock's
     // Referer, for comparison.
@@ -1896,7 +1897,7 @@ await step(p, "a browser that does not say where a request comes from: the app's
     // on the way: it says the app cannot open here, and does not blame the browser. The browser's own sentence is
     // for one that says nothing anywhere: desk.test.ts.)
     check(words.includes("Files cannot open inside this page."), `the dock says: ${words}`);
-    // NO LINK AT ALL, to the app's own host or anywhere: a tab at an app's host is sent back into Home.
+    // NO LINK AT ALL, to the app's own host or anywhere: an app the dock lists opens in the dock or not at all.
     check((await note.locator("a").count()) === 0 && (await page.locator(`a[href^="${files}"]`).count()) === 0, `the note links somewhere: ${await note.evaluate((n) => n.innerHTML)}`);
     // THE MAIN LINE HAS NO PLUMBING: what the dock knows of the cause is behind "Details", closed until pressed.
     const details = note.locator("details");
