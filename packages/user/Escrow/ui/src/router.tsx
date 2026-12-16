@@ -7,6 +7,8 @@ import { TicketPage } from "@/pages/ticket";
 
 import { Layout } from "@/components/layout";
 
+import { leavingOnViewChange } from "@/lib/quiet";
+
 // Every page is inside the layout, which shows the sign-in prompt, and
 // nothing else, to a visitor who is not signed in.
 export const router = createBrowserRouter([
@@ -22,3 +24,6 @@ export const router = createBrowserRouter([
         ],
     },
 ]);
+
+// A field the person was in is left as the place changes (a browser's own list under it goes with the focus).
+router.subscribe(leavingOnViewChange());
