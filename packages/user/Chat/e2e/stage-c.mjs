@@ -399,8 +399,8 @@ const addContact = async (d, name) => {
     const c = await openApp(d, "contacts");
     await wait(d, "Contacts' Add", () => c.locator('[data-testid="add"]').isVisible());
     await c.locator('[data-testid="add"]').click();
-    await c.locator('[data-testid="add-form"] #account').fill(name);
-    await c.locator('[data-testid="add-form"] #nickname').fill("");
+    await c.locator('[data-testid="add-form"] #contact-who').fill(name);
+    await c.locator('[data-testid="add-form"] #contact-called').fill("");
     await c.locator('[data-testid="add-form"] button[type="submit"]').click();
     await wait(d, "the contact in the list", () => c.locator('[data-testid="contact-row"]').first().isVisible());
 };

@@ -33,6 +33,8 @@ import {
 } from "@shared/shadcn/ui/dropdown-menu";
 import { Input } from "@shared/shadcn/ui/input";
 
+import { FIND, leaveField } from "@/lib/quiet";
+
 /** What the page needs of the dock (common-lib's `dock` is one; main.tsx gives it). None: the page stands alone. */
 export type Dock = { readonly framed: boolean; readonly ready: Promise<unknown | null>; open(app: string, path?: string): void };
 
@@ -63,7 +65,11 @@ export const App = ({ plugin, dock }: { plugin: ContactsPlugin; dock?: Dock }) =
             gone = true;
         };
     }, [dock]);
-    const close = useCallback(() => setOpen(null), []);
+    // (A dialog's field is left before the dialog goes: a list a browser drew under it goes with the focus.)
+    const close = useCallback(() => {
+        leaveField();
+        setOpen(null);
+    }, []);
 
     /** A command of a form: closes it when done, else gives the plugin's sentence. */
     const command = useCallback(
@@ -193,8 +199,8 @@ export const App = ({ plugin, dock }: { plugin: ContactsPlugin; dock?: Dock }) =
                     <Input
                         value={prefix}
                         onChange={(event) => find(event.target.value)}
-                        placeholder="Find by nickname…"
-                        aria-label="Find by nickname"
+                        placeholder={FIND.example}
+                        aria-label={FIND.label}
                         autoComplete="off"
                         className="max-w-xs"
                         data-testid="find"
