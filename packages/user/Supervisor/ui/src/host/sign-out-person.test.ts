@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { chooserRow } from "../sign-in/chooser-row";
+import { chooserOther, chooserRow } from "../sign-in/chooser-row";
 import { enteredAsIn, leftIn, notes, signOutOf, vaultLeft } from "./sign-out";
 
 const HOME = "https://home.net.test";
@@ -121,12 +121,28 @@ describe("the chooser's row", () => {
 
     it("the page draws its rows by it, and logs in with the passkey with nothing typed (account.ts, main.ts)", () => {
         const account = readFileSync(new URL("../sign-in/account.ts", import.meta.url), "utf8");
-        expect(account).toMatch(/const row = chooserRow\(account\);\s*button\.textContent = row\.label;/);
-        expect(account).toMatch(/row\.how === "log-in" \? ctx\.logIn\(account\.name\) : enter\(account\.name, true\)/);
+        expect(account).toMatch(/const row = chooserRow\(account, otherWay\);\s*button\.textContent = row\.label;/);
+        expect(account).toMatch(/row\.how === "enter" \? enter\(account\.name, true\) : ctx\.logIn\(account\.name, row\.how === "log-in-other"\)/);
         const main = readFileSync(new URL("../sign-in/main.ts", import.meta.url), "utf8");
-        expect(main).toMatch(/logIn: async \(account\) => \{\s*renderWelcome\(\);\s*\$<HTMLInputElement>\("start-name"\)\.value = account;\s*await signIn\(\);/);
+        expect(main).toMatch(/logIn: async \(account, other = false\) => \{\s*\/\/[^\n]*\n\s*chooseOtherWay\(other\);\s*renderWelcome\(\);\s*\$<HTMLInputElement>\("start-name"\)\.value = account;\s*await signIn\(\);/);
         // The mark is taken away by a log-in that opened the account, and set from the frame's note as the page starts.
         expect(main).toMatch(/setCurrent\(name\);\s*\/\/[^\n]*\n\s*markSignedOut\(name, false\);/);
         expect(main).toMatch(/for \(const account of takeSignedOut\(\)\) markSignedOut\(account, true\);/);
+    });
+
+    it('ANOTHER WAY THAN THE PASSKEY ("Other options" pressed): a row that logs in says so and its press is the secret key; a row that is entered is as it was', () => {
+        expect(chooserRow({ name: "alice", signedOut: true }, true)).toEqual({ label: "Log in as alice with a secret key", how: "log-in-other" });
+        expect(chooserRow({ name: "bob" }, true)).toEqual({ label: "Continue as bob", how: "enter" });
+        expect(chooserRow({ name: "bob", signedOut: false }, true)).toEqual({ label: "Continue as bob", how: "enter" });
+        // (Not pressed: the passkey, as before.)
+        expect(chooserRow({ name: "alice", signedOut: true }, false)).toEqual({ label: "Log in as alice", how: "log-in" });
+    });
+
+    it("the chooser's one small link: none where no row logs in; \"Other options\" while the rows ask for the passkey; the way back while they ask for the key", () => {
+        expect(chooserOther([{ name: "bob" }, { name: "carol", signedOut: false }], false)).toBeUndefined();
+        expect(chooserOther([{ name: "bob" }], true)).toBeUndefined();
+        expect(chooserOther([], false)).toBeUndefined();
+        expect(chooserOther([{ name: "bob" }, { name: "alice", signedOut: true }], false)).toEqual({ label: "Other options" });
+        expect(chooserOther([{ name: "bob" }, { name: "alice", signedOut: true }], true)).toEqual({ label: "Use a passkey" });
     });
 });

@@ -1611,7 +1611,9 @@ const pageContext = (session: GuestSession): PageContext => ({
         await enterApp(session, account, signedIn);
     },
     isCancelled: (e) => e instanceof Cancelled,
-    logIn: async (account) => {
+    logIn: async (account, other = false) => {
+        // (Each press says which way it is: the passkey, or the key in its place. passkey.ts `chooseOtherWay`.)
+        chooseOtherWay(other);
         renderWelcome();
         $<HTMLInputElement>("start-name").value = account;
         await signIn();

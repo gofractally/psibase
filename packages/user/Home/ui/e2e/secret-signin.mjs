@@ -11,7 +11,9 @@
 //   sign out       Home's own "Sign out": Home as nobody
 //   sign in        "Log in to another account", the name, "Other options" under "Log in", the SAME key on the
 //                  vault's page: Home as the account again
-//   a transaction  1 is sent from the wallet after the sign-up and again after the sign-in, signed by the key the
+//   log in as      signed out again, the sign-in page lists the account: the small "Other options" under the
+//                  accounts, then its own row, "Log in as <name> with a secret key"; nothing typed but the key
+//   a transaction  1 is sent from the wallet after the sign-up and again after each sign-in, signed by the key the
 //                  typed secret made: the network takes it only if that is the account's key on the chain
 //   passkeys       asked for nowhere, by nobody: 0 requests a person would have been shown
 //
@@ -20,7 +22,7 @@
 // (With lib.mjs and secret-key-steps.mjs beside it. VIEWS=wide or VIEWS=phone walks one of the two. SEND_TO=<an
 // account>: who the 1 is sent to, where the arrival's address does not name who invited.)
 import { ENGINE, HOME, T, browser, check, dockEars, done, needsNewAccounts, originOf, rand, root, step } from "./lib.mjs";
-import { atHomeAs, newSecretKey, passkeyEars, signInWithSecretKey, signUpWithSecretKey } from "./secret-key-steps.mjs";
+import { atHomeAs, logInAsWithSecretKey, newSecretKey, passkeyEars, signInWithSecretKey, signUpWithSecretKey } from "./secret-key-steps.mjs";
 
 const VIEWS = { wide: { viewport: { width: 1280, height: 800 } }, phone: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true } };
 const views = (process.env.VIEWS ?? "wide,phone").split(",");
@@ -106,7 +108,7 @@ const walk = async (view) => {
 
     await sendOne("signed up with the key");
 
-    await step(p, `[${ENGINE} ${view}] ${A} signs out in Home: Home as nobody`, async () => {
+    const signOut = () => step(p, `[${ENGINE} ${view}] ${A} signs out in Home: Home as nobody`, async () => {
         await p.page.goto(`${HOME}/`);
         await p.page.waitForFunction((a) => window.__home?.account === a, A, { timeout: T });
         await press(p.page.locator("#me"));
@@ -119,6 +121,7 @@ const walk = async (view) => {
         }
         none("signing out");
     });
+    await signOut();
 
     await step(p, `[${ENGINE} ${view}] ${A} signs in again with the SAME key: "Other options" under "Log in", the key on the vault's page, and they are in Home as ${A}`, async () => {
         await press(p.page.locator('#welcome [data-do="sign-in"]:visible').first());
@@ -135,6 +138,21 @@ const walk = async (view) => {
     });
 
     await sendOne("signed in again with the key");
+
+    await signOut();
+    await step(p, `[${ENGINE} ${view}] ${A}, signed out, logs in by the account's own row with the SAME key: "Other options" under the accounts, "Log in as ${A} with a secret key", the key on the vault's page, and they are in Home as ${A}`, async () => {
+        await press(p.page.locator('#welcome [data-do="sign-in"]:visible').first());
+        const from = went.length;
+        const came = await logInAsWithSecretKey({ page: p.page, root, name: A, secret, touch }).catch((e) => {
+            const short = (u) => `${new URL(u).host.split(".")[0]}${new URL(u).pathname}${[...new URL(u).searchParams.keys()].length ? `?${[...new URL(u).searchParams.keys()].join("&")}` : ""}`;
+            throw new Error(`${e.message}; the tab went: ${went.slice(from).map(short).join(" > ")}`);
+        });
+        check(!/cannot act as/i.test(await says()), "Home says this browser cannot act as them");
+        none("logging in by the row");
+        return came.did.join("; ");
+    });
+
+    await sendOne("logged in by the account's row with the key");
 
     await step(p, `[${ENGINE} ${view}] in the whole walk a passkey was asked for nowhere, by nobody`, async () => {
         none("in the whole walk");

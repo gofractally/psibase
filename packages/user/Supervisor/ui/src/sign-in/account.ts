@@ -13,7 +13,7 @@
 //
 // A new account's active key then goes into the supervisor's key store.
 import { noteRelogin, noteTakeover } from "./switch-sent";
-import { chooserRow } from "./chooser-row";
+import { chooserOther, chooserRow } from "./chooser-row";
 import { enterParams } from "./enter";
 import { IMPORT_WORDS, quietField } from "./name-fields";
 import { takeSent } from "./switch-sent";
@@ -141,7 +141,7 @@ export const runAccountStep = async (ctx: PageContext) => {
         steps(step);
         $("acct-title").textContent = title;
         $("acct-lede").textContent = lede;
-        for (const id of ["acct-providers", "acct-name-form", "acct-list", "acct-more"]) {
+        for (const id of ["acct-providers", "acct-name-form", "acct-list", "acct-other", "acct-more"]) {
             $(id).hidden = true;
         }
         ctx.show("account");
@@ -165,6 +165,8 @@ export const runAccountStep = async (ctx: PageContext) => {
     // the visitor already has: a new account has to be funded (its fuel,
     // and what it starts with), which is for an app that has the wallet
     // to do, and not for the page that signs in.
+    /** The person pressed the chooser's "Other options": its log-in rows ask for the secret key (chooser-row.ts). This page load's; not kept. */
+    let otherWay = false;
     const showChooser = () => {
         const device = loadDevice();
         const single = device.accounts.length === 1;
@@ -182,10 +184,10 @@ export const runAccountStep = async (ctx: PageContext) => {
             button.type = "button";
             button.className = i === 0 ? "si-btn si-primary" : "si-btn si-provider";
             // (An account the person signed out of the dock as: "Log in as <name>", and the press is its passkey.)
-            const row = chooserRow(account);
+            const row = chooserRow(account, otherWay);
             button.textContent = row.label;
             button.dataset.how = row.how;
-            button.addEventListener("click", () => void (row.how === "log-in" ? ctx.logIn(account.name) : enter(account.name, true)));
+            button.addEventListener("click", () => void (row.how === "enter" ? enter(account.name, true) : ctx.logIn(account.name, row.how === "log-in-other")));
             list.append(button);
         });
         // An account that exists and is not listed here (it was made on
@@ -225,6 +227,15 @@ export const runAccountStep = async (ctx: PageContext) => {
             },
             (e) => console.warn(e),
         );
+        // (One small link, no second button: the rows that log in then ask for the account's secret key, and say so.)
+        const other = chooserOther(device.accounts, otherWay);
+        const otherLink = $<HTMLButtonElement>("acct-other-way");
+        otherLink.textContent = other?.label ?? "";
+        otherLink.onclick = () => {
+            otherWay = !otherWay;
+            showChooser();
+        };
+        $("acct-other").hidden = !other;
         links(guestLink, { label: "Manage accounts", run: () => ctx.go("manage") });
         setLinks($("acct-more"), [
             { label: "Recover an account", run: () => ctx.go("account", { intent: "recover" }) },

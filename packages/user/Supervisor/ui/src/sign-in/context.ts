@@ -65,9 +65,10 @@ export interface PageContext {
     isCancelled: (e: unknown) => boolean;
     /**
      * Logs in to `account` with its passkey, as the first screen's "Log in" does for a name typed there: for an
-     * account this browser lists and was signed out of. Nothing is typed.
+     * account this browser lists and was signed out of. Nothing is typed. `other`: with its secret key in place
+     * of the passkey, as that screen's "Other options" does (asked for on the vault's page).
      */
-    logIn: (account: string) => Promise<void>;
+    logIn: (account: string, other?: boolean) => Promise<void>;
     /** Opens another step of this page, keeping the destination. */
     go: (step: "account" | "manage", extra?: Record<string, string>) => void;
 }
