@@ -38,6 +38,13 @@ interface boot {
     boot-transactions: func(producer: string, js-packages: list<package-contents>, block-signing-key: option<pem>, producer-account-key: option<pem>, compression-level: u32, opening: option<opening>) -> result<tuple<list<u8>, list<tuple<tx, u32, u32>>, list<string>>, string>;
 }
 
+// What the page is told while `boot-transactions` runs (it is one call, and
+// returns only when everything is built): `done` of the `of` packages are
+// prepared (src/lib.rs, `Prepared`). Called only when `done` has grown.
+interface progress {
+    prepared: func(done: u32, of: u32);
+}
+
 interface packages {
     resolve-packages: func(index-json-str: string, packages: list<string>) -> result<string, string>;
 }
@@ -73,6 +80,7 @@ interface transactions {
 }
 
 world impl {
+    import progress;
     export transactions;
     export boot;
     export util;
