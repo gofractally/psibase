@@ -372,8 +372,12 @@ await step("6. the picture does not load: the card is the words alone, and what 
     await press(page, frame.locator("#ready #back"), "Invite ready");
     await frame.locator("#new:not([hidden])").waitFor({ state: "visible", timeout: T });
     const again = frame.locator('#list .invite[data-state="open"] [data-act="link"]').first();
-    await again.waitFor({ state: "visible", timeout: T });
-    await again.scrollIntoViewIfNeeded();
+    // (The list is read again on the way back, and drawn again when the answer is there: the row is pressed where it then stays.)
+    await until("the invite's row, at rest in the list", async () => {
+        await again.scrollIntoViewIfNeeded({ timeout: 2000 });
+        const [one, two] = [await again.elementHandle(), await frame.waitForFunction(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))).then(() => again.elementHandle())];
+        return !!one && !!two && (await one.evaluate((a, b) => a === b && a.isConnected, two));
+    });
     await press(page, again, "the list of invites");
     await frame.locator("#ready:not([hidden]) #link").waitFor({ state: "visible", timeout: T });
     const c = await until("the card without its picture", async () => {
