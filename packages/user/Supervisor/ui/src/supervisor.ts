@@ -21,13 +21,13 @@ import { pluginId } from "@psibase/common-lib/messaging/plugin-id";
 import { AppInterface } from "./app-interface";
 import { CallContext } from "./call-context";
 import { getClientKeyBytes } from "./client-key";
+import { HostDb } from "./hostdb";
 import { getRecoverableError } from "./plugin/errors";
 import { PluginLoader } from "./plugin/plugin-loader";
 import { Plugins } from "./plugin/plugins";
 import {
     OriginationData,
     assert,
-    chainIdPromise,
     isEmbedded,
     networkName,
     networkNamePromise,
@@ -45,9 +45,11 @@ const systemPlugins: Array<QualifiedPluginId> = [
     pluginId("accounts", "query"),
     pluginId("host", "accounts"),
     pluginId("host", "auth"),
+    pluginId("host", "login"),
     pluginId("host", "prompt"),
     pluginId("transact", "plugin"),
     pluginId("transact", "admin"),
+    pluginId("transact", "query-auth"),
     pluginId("clientdata", "plugin"),
     pluginId("webcrypto", "plugin"),
 ];
@@ -87,6 +89,8 @@ export class Supervisor implements AppInterface {
     private embedder: string | undefined;
 
     private inPreload = false;
+
+    readonly hostDb = new HostDb();
 
     parser: Promise<any>;
 
@@ -142,13 +146,11 @@ export class Supervisor implements AppInterface {
     private async doPreload(plugins: QualifiedPluginId[]) {
         this.inPreload = true;
         try {
-            await chainIdPromise;
-
             if (plugins.length === 0) {
                 return;
             }
 
-            // Phase 0: Loads systemPlugins, including those needed to get current user, i.e., host:accounts, host:auth
+            // Phase 0: Loads systemPlugins, including those needed to get current user (host:accounts)
             this.loader.trackPlugins([...systemPlugins]);
             await this.loader.processPlugins();
             await this.loader.awaitReady();
@@ -172,7 +174,8 @@ export class Supervisor implements AppInterface {
                 }
             }
 
-            setQueryToken(this.getActiveQueryToken());
+            const session = this.getSession();
+            setQueryToken(session.token);
 
             // Phase 1: Compile app plugins (NO instantiation yet — Memory deferred).
             // The sync call to getAuthServices below only touches Phase 0 plugins.
@@ -182,15 +185,20 @@ export class Supervisor implements AppInterface {
 
             // Phase 2: Load the auth services for all connected accounts.
             // This sync call uses accounts:plugin (Phase 0, already instantiated).
-            const auth_services: string[] = this.supervisorCall(
-                getCallArgs(
-                    "accounts",
-                    "plugin",
-                    "admin",
-                    "get-auth-services",
-                    [],
-                ),
-            );
+            // Skipped when the session has expired: host:http refuses the lookup,
+            //  and nothing can be signed until the user reconnects.
+            const sessionExpired = !!session.user && !session.token;
+            const auth_services: string[] = sessionExpired
+                ? []
+                : this.supervisorCall(
+                      getCallArgs(
+                          "accounts",
+                          "plugin",
+                          "admin",
+                          "get-auth-services",
+                          [],
+                      ),
+                  );
 
             const addtl_plugins: QualifiedPluginId[] = [];
             for (const service of auth_services) {
@@ -214,6 +222,28 @@ export class Supervisor implements AppInterface {
             buildFunctionCallResponse(id, result),
             this.parentOrigination.origin,
         );
+    }
+
+    // Flush queued host:db writes to the node before replying to the app.
+    private async flushAndReply(
+        id: string,
+        result: any,
+        txSubmitted: boolean,
+    ) {
+        try {
+            await this.hostDb.flushAndClear();
+        } catch (e) {
+            const detail = e instanceof Error ? e.message : String(e);
+            result = new PluginErrorObject(
+                { service: "host", plugin: "db" },
+                `Failed to store client data (${detail}). ${
+                    txSubmitted
+                        ? "This call's transaction, if any, was already submitted."
+                        : "This call submitted no transaction."
+                }`,
+            );
+        }
+        this.replyToParent(id, result);
     }
 
     private supervisorCall(callArgs: QualifiedFunctionCallArgs): any {
@@ -243,7 +273,7 @@ export class Supervisor implements AppInterface {
         return ret;
     }
 
-    private getActiveQueryToken(): string | undefined {
+    private getSession(): { user?: string; token?: string } {
         assertTruthy(this.parentOrigination, "Parent origination corrupted");
         assertTruthy(this.parentOrigination.app, "Root app unrecognized");
 
@@ -252,7 +282,7 @@ export class Supervisor implements AppInterface {
         );
 
         if (!user) {
-            return undefined;
+            return {};
         }
 
         const token = this.supervisorCall(
@@ -261,7 +291,7 @@ export class Supervisor implements AppInterface {
                 user,
             ]),
         );
-        return token;
+        return { user, token };
     }
 
     // Cleanly tear down the supervisor, free any resources, etc.
@@ -416,15 +446,18 @@ export class Supervisor implements AppInterface {
 
     // This is an entrypoint that returns the JSON interface for a plugin.
     async getJson(callerOrigin: string, id: string, plugin: QualifiedPluginId) {
+        let result: unknown;
         try {
             await networkNamePromise;
             plugin = await toHomepageAlias(plugin);
             this.setParentOrigination(callerOrigin);
             await this.preload([plugin]);
-            const json = this.plugins.getPlugin(plugin).plugin.getJson();
-            this.replyToParent(id, json);
+            result = this.plugins.getPlugin(plugin).plugin.getJson();
         } catch (e) {
-            this.replyToParent(id, e);
+            result = e;
+        }
+        try {
+            await this.flushAndReply(id, result, false);
         } finally {
             this.plugins.disposeAll();
             this.cleanupSessionState();
@@ -448,7 +481,7 @@ export class Supervisor implements AppInterface {
             result = e;
         } finally {
             this.plugins.disposeAll();
-            this.replyToParent(id, result);
+            await this.flushAndReply(id, result, false);
             this.cleanupSessionState();
         }
     }
@@ -459,6 +492,8 @@ export class Supervisor implements AppInterface {
         id: string,
         args: QualifiedFunctionCallArgs,
     ): Promise<any> {
+        let result: any;
+        let txSubmitted = false;
         try {
             await networkNamePromise;
             args = await toHomepageAlias(args);
@@ -485,20 +520,19 @@ export class Supervisor implements AppInterface {
 
             // Make a *synchronous* call into the plugin. It can be fully synchronous since everything was
             //   preloaded.
-            const result = this.call(args);
+            const callResult = this.call(args);
 
             // Closes the current tx context. If actions were added, tx is submitted.
             const txResult = this.supervisorCall(
                 getCallArgs("transact", "admin", "admin", "finish-tx", []),
             );
+            txSubmitted = true;
             if (txResult !== null && txResult !== undefined) {
                 console.warn(txResult);
             }
 
-            // Send plugin result to parent window
-            this.replyToParent(id, result);
+            result = callResult;
         } catch (e) {
-            let result: any;
             if (e instanceof PromptSignal && e.kind === "prompt") {
                 result = new RedirectErrorObject(
                     { service: "host", plugin: "prompt" },
@@ -526,7 +560,9 @@ export class Supervisor implements AppInterface {
                     ? new PluginErrorObject(err.producer, err.message)
                     : e;
             }
-            this.replyToParent(id, result);
+        }
+        try {
+            await this.flushAndReply(id, result, txSubmitted);
         } finally {
             this.plugins.disposeAll();
             this.cleanupSessionState();

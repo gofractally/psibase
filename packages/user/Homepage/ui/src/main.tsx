@@ -2,6 +2,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import ReactDOM from "react-dom/client";
 import { RouterProvider } from "react-router-dom";
 
+import { SessionExpiryLogout } from "@shared/components/session-expiry-logout";
 import { ThemeProvider } from "@shared/components/theme-provider";
 import { queryClient } from "@shared/lib/query-client";
 import { Toaster } from "@shared/shadcn/ui/sonner";
@@ -15,6 +16,7 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
         <QueryClientProvider client={queryClient}>
             <RouterProvider router={router} />
             <Toaster />
+            <SessionExpiryLogout />
         </QueryClientProvider>
     </ThemeProvider>,
 );
