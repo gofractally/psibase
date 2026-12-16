@@ -1,0 +1,38 @@
+<!doctype html>
+<!--
+    Teams: the page of the `teams` app, at teams.<network>, drawn in Home's frame.
+    A VIEW of the app's client plugin (/client/client-plugin.wasm): it draws what the plugin answers and tells it
+    what the person did. It builds no transaction, seals and opens nothing itself and holds no key. Plain files:
+    no bundler.
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+        <meta name="color-scheme" content="light dark" />
+        <meta name="referrer" content="no-referrer" />
+        <!-- This page uses only the host (shared-ui/lib/host-only.ts), asked through Home's frame. -->
+        <meta name="psibase-plugins" content="host-only" />
+        <title>Teams</title>
+        <link rel="icon" href="icon.svg" type="image/svg+xml" />
+        <!-- On a phone's home screen (iOS takes a PNG there, and reads these names). -->
+        <link rel="apple-touch-icon" href="apple-touch-icon.png" />
+        <meta name="apple-mobile-web-app-title" content="Teams" />
+        <meta name="mobile-web-app-capable" content="yes" />
+        <meta name="theme-color" content="#17594f" />
+        <link rel="manifest" href="manifest.webmanifest" />
+        <link rel="stylesheet" href="style.css" />
+        <!-- The person's appearance (dark, auto, light), before the first picture. The network serves it. -->
+        <script src="/common/preferences.js"></script>
+        <!-- The network's page library: the data layer's one import. -->
+        <link rel="modulepreload" href="/common/common-lib.js" />
+    </head>
+    <body>
+        <div id="app" data-pane="main" aria-busy="true"></div>
+        <!-- In this order: the two files of decisions, the data layer (a module: it imports the library), the page. -->
+        <script src="js/typed.js"></script>
+        <script src="js/ways.js"></script>
+        <script type="module" src="js/data.js"></script>
+        <script defer src="js/app.js"></script>
+    </body>
+</html>

@@ -1,0 +1,8 @@
+{
+    "name": "Teams",
+    "summary": "Channels, direct messages and threads for a team, kept in your own files.",
+    "category": "social",
+    "links": {
+        "source": "https://github.com/gofractally/psibase/tree/main/packages/user/Teams"
+    }
+}

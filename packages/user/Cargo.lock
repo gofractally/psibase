@@ -5604,6 +5604,59 @@ dependencies = [
 ]
 
 [[package]]
+name = "teams"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+ "teams-pkg",
+]
+
+[[package]]
+name = "teams-cli-view"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+ "ratatui",
+ "teams-client-api",
+]
+
+[[package]]
+name = "teams-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "teams-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "ipfs-client-api",
+ "key-roots-client-api",
+ "profiles-client-api",
+ "psibase_app_keys",
+ "psibase_client_plugin",
+ "psio",
+ "teams-client-api",
+]
+
+[[package]]
+name = "teams-pkg"
+version = "0.29.0"
+dependencies = [
+ "psibase-user-workspace-hack",
+ "teams",
+]
+
+[[package]]
 name = "tempfile"
 version = "3.23.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
