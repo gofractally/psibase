@@ -98,22 +98,21 @@ const settle = async (rounds = 20) => {
 };
 const wait = (ms: number) => act(async () => { await new Promise((done) => setTimeout(done, ms)); });
 
-type Shown = { vault: FakeVault; pressed: string[]; setMedia: (call: Hex, patch: Partial<CallMedia>) => void; routed: (account: string, route: "direct" | "relayed") => void; signIn: ReturnType<typeof vi.fn> };
+type Shown = { vault: FakeVault; pressed: string[]; setMedia: (call: Hex, patch: Partial<CallMedia>) => void; routed: (account: string, route: "direct" | "relayed") => void};
 /** `setup: false`: the first screen of an account that has no chat key is left as it is (its one button is not pressed). */
-const show = async (plugin: FakePlugin, path = "/", more: { vault?: FakeVault; ownTab?: boolean; setup?: boolean } = {}): Promise<Shown> => {
+const show = async (plugin: FakePlugin, path = "/", more: { vault?: FakeVault; setup?: boolean } = {}): Promise<Shown> => {
     const host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
     router = createMemoryRouter(routes, { initialEntries: [path] });
     const vault = more.vault ?? new FakeVault();
     const { rtc, pressed, set, routed } = fakeRtc(plugin);
-    const signIn = vi.fn();
     const stores = new Map<string, ReturnType<typeof vaultSeedStore>>();
     const seeds = (user: string) => stores.get(user) ?? stores.set(user, vaultSeedStore(plugin, vault, user)).get(user)!;
-    await act(async () => root.render(<App plugin={plugin} rtc={rtc} router={router} seeds={seeds} ownTab={more.ownTab ?? false} onSignIn={signIn} onProceed={() => undefined} />));
+    await act(async () => root.render(<App plugin={plugin} rtc={rtc} router={router} seeds={seeds} onProceed={() => undefined} />));
     await settle();
     if (more.setup !== false && find("gate-setup")) await press(button("Set up Chat"));
-    return { vault, pressed, setMedia: set, routed, signIn };
+    return { vault, pressed, setMedia: set, routed };
 };
 
 const text = (within: Element | null = document.body) => (within?.textContent ?? "").replace(/\s+/g, " ").trim();
@@ -1227,12 +1226,10 @@ describe("the layout", () => {
         expect(find("tabs")).toBeTruthy();
     });
 
-    it("draws no bar of its own in the dock, and one line on a page of its own", async () => {
+    it("draws no bar of its own: the one bar is Home's", async () => {
         await show(talking());
         expect(find("own-header")).toBeNull();
-        await act(async () => root.unmount());
-        await show(talking(), "/", { ownTab: true });
-        expect(accountsIn(find("own-header"))).toEqual(["alice"]);
+        expect(document.querySelector("header")).toBeNull();
     });
 
     it("shows every account's name through the one component", async () => {
@@ -1455,16 +1452,13 @@ describe("the account's chat key", () => {
         expect(find("list")).toBeTruthy();
     });
 
-    it("asks to sign in when nobody is, with the way there only on a page of its own", async () => {
+    it("says to sign in when nobody is, with no button of its own (the round is Home's), and asks the plugin nothing", async () => {
         const plugin = new FakePlugin("");
         await show(plugin);
         expect(text(find("gate-signed-out"))).toContain("Sign in to use Chat");
         expect(button("Sign in")).toBeUndefined();
+        expect(find("gate-signed-out")!.querySelector("button")).toBeNull();
         expect(plugin.calls).toEqual([]);
-        await act(async () => root.unmount());
-        const { signIn } = await show(plugin, "/", { ownTab: true });
-        await press(button("Sign in"));
-        expect(signIn).toHaveBeenCalledTimes(1);
     });
 
     it("waits while the plugin is starting", async () => {

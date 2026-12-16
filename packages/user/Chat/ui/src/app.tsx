@@ -43,10 +43,6 @@ export type AppProps = {
     router: Router;
     /** Where the account's chat seed is kept (./identity.ts `vaultSeedStore`). */
     seeds: (account: string) => SeedStore;
-    /** This page is the top of its tab (common-lib `ownsTab`); false: it is in the dock's frame. */
-    ownTab: boolean;
-    /** The round of signing in, made by leaving for the network's sign-in page (a page of its own only). */
-    onSignIn: () => void;
     /** The person pressed the one button of a request another app must decide (common-lib `proceed`). */
     onProceed: (hop: string) => void;
 };
@@ -81,7 +77,7 @@ const Knocks = ({ plugin }: { plugin: ChatPlugin }) => {
     );
 };
 
-export const App = ({ plugin, rtc, router, seeds, ownTab, onSignIn, onProceed }: AppProps) => {
+export const App = ({ plugin, rtc, router, seeds, onProceed }: AppProps) => {
     const [state, setState] = useState<ClientPluginState>(() => plugin.state());
     useEffect(() => plugin.onState(setState), [plugin]);
     /** Signed in: the account; nobody: ""; not known yet: undefined. */
@@ -142,9 +138,7 @@ export const App = ({ plugin, rtc, router, seeds, ownTab, onSignIn, onProceed }:
             <Gate
                 identity={found}
                 user={user}
-                ownTab={ownTab}
                 busy={busy}
-                onSignIn={onSignIn}
                 onRetry={askAgain}
                 onSetup={() => {
                     // THE PRESS a first key waits for (./identity.ts `Memo.setup`): it is made, saved and published now.
@@ -175,7 +169,7 @@ export const App = ({ plugin, rtc, router, seeds, ownTab, onSignIn, onProceed }:
         );
     return (
         // (Everything below is drawn again from nothing for another account or session: what was read is void.)
-        <ChatProvider key={`${user}.${state.session}`} plugin={plugin} user={user} rtc={rtc} ownTab={ownTab} behind={behindOf(state)} proceed={onProceed}>
+        <ChatProvider key={`${user}.${state.session}`} plugin={plugin} user={user} rtc={rtc} behind={behindOf(state)} proceed={onProceed}>
             <RouterProvider router={router} />
         </ChatProvider>
     );

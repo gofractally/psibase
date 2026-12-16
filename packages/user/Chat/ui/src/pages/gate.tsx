@@ -2,7 +2,7 @@
 // signed in; Chat was never set up for the account; the vault is locked; Files asks once; the chain has other
 // keys than this device's. Each is said on a screen of its own, with the
 // one thing to do. Nothing here decides anything: `bootstrap` did.
-import { KeyRound, Lock, LogIn, MessageCircle, RefreshCw } from "lucide-react";
+import { KeyRound, Lock, MessageCircle, RefreshCw } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { Account } from "@/components/account";
@@ -27,9 +27,7 @@ export const Starting = () => (
 export const Gate = ({
     identity,
     user,
-    ownTab,
     busy,
-    onSignIn,
     onRetry,
     onSetup,
     onPublish,
@@ -37,10 +35,7 @@ export const Gate = ({
 }: {
     identity: Exclude<Identity, { kind: "ready" }>;
     user: string;
-    /** This page is the top of its tab: a round of signing in can be made from here. */
-    ownTab: boolean;
     busy: boolean;
-    onSignIn: () => void;
     onRetry: () => void;
     /** The one press that makes the account's first chat key. */
     onSetup: () => void;
@@ -52,12 +47,7 @@ export const Gate = ({
             return (
                 <Screen id="signed-out" icon={<MessageCircle />} title="Sign in to use Chat">
                     <p>Messages are sealed to your account's chat key, so Chat needs to know whose they are.</p>
-                    {/* (Inside the dock the account, and every round of it, is the dock's: no button of this page's. lib/own-chrome.ts) */}
-                    {ownTab && (
-                        <button type="button" className="btn primary" onClick={onSignIn}>
-                            <LogIn aria-hidden /> Sign in
-                        </button>
-                    )}
+                    {/* (The account, and every round of it, is Home's: no button of this page's.) */}
                 </Screen>
             );
         case "setup":

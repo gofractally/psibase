@@ -8,20 +8,17 @@
 // the way back is the conversation's own first button (a PWA has no
 // browser Back).
 //
-// INSIDE THE DOCK NO BAR IS DRAWN HERE: the one bar is the dock's (the
-// network, which app, the account). On a page of its own a thin line says
-// which app this is and who is signed in (lib/own-chrome.ts).
+// NO BAR IS DRAWN HERE: the one bar is the dock's (the network, which app,
+// the account). Chat is used in Home and nowhere else (main.tsx).
 import { MessageCircle, MessageSquarePlus, UsersRound } from "lucide-react";
 import { Link, Outlet, useLocation } from "react-router-dom";
 
-import { Account } from "@/components/account";
 import { CallBar } from "@/components/call-bar";
 import { useChat, useConversations } from "@/hooks/use-chat";
-import { ownHeader } from "@/lib/own-chrome";
 import { ConversationList } from "@/pages/list";
 
 export const Shell = () => {
-    const { narrow, user, ownTab, behind } = useChat();
+    const { narrow, behind } = useChat();
     const { pathname } = useLocation();
     const list = useConversations();
     const atList = pathname === "/";
@@ -30,13 +27,6 @@ export const Shell = () => {
     const requests = list.lines.filter((line) => line.request).length;
     return (
         <div className="chat" data-testid="shell" data-narrow={narrow ? "1" : "0"}>
-            {ownHeader(ownTab) && (
-                <header className="own-header" data-testid="own-header">
-                    <b>Chat</b>
-                    <span className="grow" />
-                    <Account name={user} />
-                </header>
-            )}
             {behind && (
                 <p role="status" className="behind">
                     {behind}

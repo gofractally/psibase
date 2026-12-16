@@ -67,7 +67,6 @@ body {
     flex-direction: column;
     min-height: 0;
 }
-.own-header,
 .side-top,
 .conv-head {
     display: flex;
@@ -77,9 +76,6 @@ body {
     min-height: 54px;
     border-bottom: 1px solid var(--border);
     flex: none;
-}
-.own-header {
-    min-height: 44px;
 }
 .side-top h1,
 .conv-head h1 {
@@ -1288,9 +1284,6 @@ button.person:disabled,
     .chat {
         padding-left: env(safe-area-inset-left);
         padding-right: env(safe-area-inset-right);
-    }
-    .own-header {
-        padding-top: env(safe-area-inset-top);
     }
     .btn,
     .icon-btn,

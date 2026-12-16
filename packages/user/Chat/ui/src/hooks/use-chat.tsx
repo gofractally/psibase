@@ -44,8 +44,6 @@ type Chat = {
     user: string;
     rtc: Rtc;
     narrow: boolean;
-    /** This page is the top of its tab; false: it is in the dock's frame. */
-    ownTab: boolean;
     /** A sentence when what the plugin answers may be behind; "": it is current. */
     behind: string;
     /** What Contacts and Profiles say of an account the user knows; undefined: not one of them (or not read yet). */
@@ -81,7 +79,6 @@ export const ChatProvider = ({
     plugin,
     user,
     rtc,
-    ownTab,
     behind,
     proceed,
     children,
@@ -89,7 +86,6 @@ export const ChatProvider = ({
     plugin: ChatPlugin;
     user: string;
     rtc: Rtc;
-    ownTab: boolean;
     behind: string;
     proceed: (hop: string) => void;
     children: ReactNode;
@@ -148,8 +144,8 @@ export const ChatProvider = ({
     useEffect(() => rtc.start(plugin, user), [rtc, plugin, user]);
 
     const chat = useMemo<Chat>(
-        () => ({ plugin, user, rtc, narrow, ownTab, behind, person: (account) => people.get(account), calls, dismissCall, lookup, setLookup, proceed }),
-        [plugin, user, rtc, narrow, ownTab, behind, people, calls, dismissCall, lookup, proceed],
+        () => ({ plugin, user, rtc, narrow, behind, person: (account) => people.get(account), calls, dismissCall, lookup, setLookup, proceed }),
+        [plugin, user, rtc, narrow, behind, people, calls, dismissCall, lookup, proceed],
     );
     return <Context.Provider value={chat}>{children}</Context.Provider>;
 };

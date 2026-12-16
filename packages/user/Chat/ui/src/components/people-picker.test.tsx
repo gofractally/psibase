@@ -42,7 +42,7 @@ const show = async (plugin: FakePlugin) => {
     const router = createMemoryRouter(routes, { initialEntries: ["/new"] });
     const stores = new Map<string, ReturnType<typeof vaultSeedStore>>();
     const seeds = (user: string) => stores.get(user) ?? stores.set(user, vaultSeedStore(plugin, vault, user)).get(user)!;
-    await act(async () => root.render(<App plugin={plugin} rtc={rtc} router={router} seeds={seeds} ownTab={false} onSignIn={() => undefined} onProceed={proceed} />));
+    await act(async () => root.render(<App plugin={plugin} rtc={rtc} router={router} seeds={seeds} onProceed={proceed} />));
     await settle();
     return router;
 };
