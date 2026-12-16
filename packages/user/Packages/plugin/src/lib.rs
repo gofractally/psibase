@@ -92,7 +92,10 @@ impl From<types::PackageInfo> for psibase::PackageInfo {
                 .map(|a| a.parse().unwrap())
                 .collect(),
             exports: value.exports.into_iter().map(|e| e.into()).collect(),
-            sha256: psio::from_hex_array(&value.sha256).unwrap(),
+            handle: value
+                .handle
+                .try_into()
+                .expect("the handle of a package file is 36 bytes"),
             file: value.file,
         }
     }
@@ -109,7 +112,7 @@ impl From<psibase::PackageInfo> for types::PackageInfo {
             accounts: value.accounts.into_iter().map(|a| a.to_string()).collect(),
             services: value.services.into_iter().map(|a| a.to_string()).collect(),
             exports: value.exports.into_iter().map(|e| e.into()).collect(),
-            sha256: psio::to_hex(&value.sha256),
+            handle: value.handle.to_vec(),
             file: value.file,
         }
     }
@@ -219,7 +222,7 @@ struct SourcesQuery {
     sources: Vec<types::PackageSource>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct InstalledEdge {
     node: InstalledPackageInfo,
 }
@@ -251,7 +254,7 @@ fn get_installed_packages() -> Result<Vec<psibase::InstalledPackageInfo>, HostTy
     let mut result = Vec::new();
     loop {
         let json = Server::post_graphql_get_json(
-            &format!("query {{ installed(first: 100, after: {}) {{ pageInfo {{ hasNextPage endCursor }} edges {{ node {{ name version description depends {{ name version }}  accounts services exports {{ name service }}  owner sha256 }} }} }} }}", serde_json::to_string(&end_cursor).unwrap())).map_err(|e| ErrorType::QueryError(e.message))?;
+            &format!("query {{ installed(first: 100, after: {}) {{ pageInfo {{ hasNextPage endCursor }} edges {{ node {{ name version description depends {{ name version }}  accounts services exports {{ name service }}  owner handle }} }} }} }}", serde_json::to_string(&end_cursor).unwrap())).map_err(|e| ErrorType::QueryError(e.message))?;
         let root: InstalledRoot =
             serde_json::from_str(&json).map_err(|e| ErrorType::QueryError(e.to_string()))?;
         for edge in root.data.installed.edges {
@@ -441,7 +444,7 @@ impl Queries for PackagesPlugin {
             .map(|p| types::InstalledPackage {
                 meta: p.meta().into(),
                 owner: p.owner.to_string(),
-                sha256: p.sha256.to_vec(),
+                handle: p.handle.to_vec(),
             })
             .collect())
     }
@@ -477,7 +480,7 @@ impl PrivateApi for PackagesPlugin {
         // makes its packages at one version (psibase::changed_at_same_version,
         // the comparison `psibase upgrade` makes).
         if !packages.is_empty() {
-            let recorded: Vec<_> = installed.iter().map(|p| (p.meta(), p.sha256)).collect();
+            let recorded: Vec<_> = installed.iter().map(|p| (p.meta(), p.handle)).collect();
             psibase::add_changed_packages(&mut ops, &index, &recorded, &packages)
                 .map_err(|e| ErrorType::PackageResolutionError(e.to_string()))?;
         }

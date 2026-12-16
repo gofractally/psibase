@@ -22,7 +22,7 @@ interface packaging {
 
     get-sources: func(owner: string) -> result<list<package-source>, error>;
     /// Each installed package with the account that installed it and the
-    /// SHA-256 of the package file it was installed from.
+    /// IPFS handle of the package file it was installed from.
     get-installed-packages: func() -> result<list<installed-package>, error>;
 
     /// Given the available package index (fetched by the UI, since package

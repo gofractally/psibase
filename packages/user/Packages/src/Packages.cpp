@@ -71,8 +71,10 @@ namespace UserService
       }
    }  // namespace
 
-   void Packages::postinstall(PackageMeta package, Checksum256 sha256, std::vector<char> manifest)
+   void Packages::postinstall(PackageMeta package, PackageHandle handle, std::vector<char> manifest)
    {
+      check(site_files::cidOf(handle).has_value(),
+            "the handle of the package file is not a content id");
       auto sender = getSender();
       for (AccountNumber account : package.accounts)
       {
@@ -105,7 +107,7 @@ namespace UserService
                  .services    = std::move(package.services),
                  .exports     = std::move(package.exports),
                  .owner       = sender,
-                 .sha256      = sha256});
+                 .handle      = handle});
    }
 
    void Packages::setSchema(ServiceSchema schema)
@@ -208,13 +210,15 @@ namespace UserService
          return std::nullopt;
    }
 
-   void Packages::publish(PackageMeta package, Checksum256 sha256, std::string file)
+   void Packages::publish(PackageMeta package, PackageHandle handle, std::string file)
    {
+      check(site_files::cidOf(handle).has_value(),
+            "the handle of the package file is not a content id");
       auto sender   = getSender();
       auto packages = open<PublishedPackageTable>();
       if (auto existing = packages.get(std::tie(sender, package.name, package.version)))
       {
-         check(existing->sha256 == sha256, "Package already published");
+         check(existing->handle == handle, "Package already published");
       }
       packages.put({
           .owner       = sender,
@@ -226,7 +230,7 @@ namespace UserService
           .accounts    = std::move(package.accounts),
           .services    = std::move(package.services),
           .exports     = std::move(package.exports),
-          .sha256      = std::move(sha256),
+          .handle      = handle,
           .file        = std::move(file),
       });
    }

@@ -25,13 +25,13 @@ class Packaging extends PluginInterface {
     }
 
     /**
-     * Each installed package, the account that installed it, and the SHA-256 (32 bytes) of the package file it was
-     * installed from.
+     * Each installed package, the account that installed it, and the IPFS handle (36 bytes) of the package file it
+     * was installed from.
      */
     get getInstalledPackages() {
         return this._call<
             [],
-            { meta: InstalledPackageMeta; owner: string; sha256: Uint8Array }[]
+            { meta: InstalledPackageMeta; owner: string; handle: Uint8Array }[]
         >("getInstalledPackages");
     }
 
