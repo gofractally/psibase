@@ -47,6 +47,11 @@ describe("the sign-in page (sign-in/main.ts)", () => {
     it('"Sign out of this browser" also drops a waiting note of an arrival, so the next sign-in page does not list the account again', () => {
         expect(body("signOutEverywhere")).toMatch(/clearDevice\(\);\s*clearGuestSession\(\);\s*(?:\/\/[^\n]*\n\s*)*forgetArrivals\(\);/);
     });
+    it('"Sign out of this browser" also says that nobody is in front on this device, for every page of the network (front.ts)', () => {
+        expect(body("signOutEverywhere")).toMatch(/forgetArrivals\(\);\s*(?:\/\/[^\n]*\n\s*)*await nobodyInFront\(\)\.catch\(/);
+        const front = readFileSync(new URL("../sign-in/front.ts", import.meta.url), "utf8");
+        expect(front).toMatch(/const \{ keepPreferences \} = await import\("@psibase\/common-lib"\);\s*keepPreferences\(null\);/);
+    });
     it("the erase control is offered only where the page is framed by Home: there its erasing reaches what the person's apps read (a page of its own may be given storage of its own by the browser)", () => {
         expect(main).toMatch(/\$\("mg-kept"\)\.hidden = !inDock;/);
     });

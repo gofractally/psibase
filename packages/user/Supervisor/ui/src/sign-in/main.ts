@@ -54,6 +54,7 @@ import { ACCOUNT_NAME, readDestination, resolveAppOrigin, siblingOrigin } from "
 import { logInLink, logInWords } from "./login-link";
 import { enterParams, enteringAgain, fromEnteringPage, lastStep, vaultPageAddress, viaEnteringPage } from "./enter";
 import { clearFast } from "./fast-switch";
+import { nobodyInFront } from "./front";
 import { DOCK_ORIGIN, fromDock, inDock, keysOpened, leave } from "./in-dock";
 import { takeKeyMissing, takeVaultLocked } from "../vault-locked";
 import { QUIET_KEY, isQuietRound } from "./quiet";
@@ -606,6 +607,8 @@ const signOutEverywhere = async () => {
     // Nor a note of an account that arrived a moment ago and no sign-in page has taken up yet (arrived-list.ts): the
     // next sign-in page would list it again.
     forgetArrivals();
+    // Nor is the account in front any more, for any page of the network on this device (front.ts).
+    await nobodyInFront().catch((e) => console.warn(e));
     // The host of client plugins forgets its own records of who was here.
     // WHAT THE APPS SAVED ON THIS DEVICE STAYS (contacts, approvals: the
     // plugins' tables, filed under the account's name): signing out removes
