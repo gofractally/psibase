@@ -233,6 +233,8 @@ namespace psibase::zip
    PSIO_REFLECT(Zip64EndOfCentralDirectoryRecord,
                 signature,
                 size,
+                versionMadeBy,
+                versionNeededToExtract,
                 diskno,
                 centralDirectoryStartDisk,
                 centralDirectoryThisDisk,
