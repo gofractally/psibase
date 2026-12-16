@@ -44,6 +44,9 @@ describe("the sign-in page (sign-in/main.ts)", () => {
         expect(out).toMatch(/await forgetHostSession\(\);\s*$/);
         expect(out).not.toMatch(/clearHostState|eraseHostKept/);
     });
+    it('"Sign out of this browser" also drops a waiting note of an arrival, so the next sign-in page does not list the account again', () => {
+        expect(body("signOutEverywhere")).toMatch(/clearDevice\(\);\s*clearGuestSession\(\);\s*(?:\/\/[^\n]*\n\s*)*forgetArrivals\(\);/);
+    });
     it("the erase control is offered only where the page is framed by Home: there its erasing reaches what the person's apps read (a page of its own may be given storage of its own by the browser)", () => {
         expect(main).toMatch(/\$\("mg-kept"\)\.hidden = !inDock;/);
     });

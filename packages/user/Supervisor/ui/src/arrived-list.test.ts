@@ -3,7 +3,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { keyless } from "./arrive";
-import { readFileSync } from "node:fs";
 
 import { arrivedAt, forgetArrivals, keepArrival, noteArrival, recordArrival, settleArrivals } from "./arrived-list";
 
@@ -160,10 +159,5 @@ describe("signing out of the browser while an arrival's note is still waiting", 
         forgetArrivals();
         expect(await settleArrivals("https://transact.example/guest-login", forget)).toEqual([]);
         expect(device()).toBeNull();
-    });
-    it("the sign-in page's sign-out of the browser does it (sign-in/main.ts)", () => {
-        const main = readFileSync(decodeURIComponent(new URL("./sign-in/main.ts", import.meta.url).pathname), "utf8");
-        const from = main.indexOf("const signOutEverywhere = async () => {");
-        expect(main.slice(from, main.indexOf("\n};", from))).toMatch(/clearDevice\(\);\s*clearGuestSession\(\);\s*(?:\/\/[^\n]*\n\s*)*forgetArrivals\(\);/);
     });
 });
