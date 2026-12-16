@@ -21,7 +21,10 @@
             <p id="mine"></p>
             <form id="send">
                 <h2>Send a sealed note</h2>
-                <label>To <input id="to" autocomplete="off" maxlength="10" required /></label>
+                <!-- (The three fields that take an account (To, From, By) are nobody's sign-in: an example as the placeholder, no
+                     `name`, and the password managers' opt-outs: the attributes of common-lib quiet-field.ts, written out, since
+                     this page is served as it is.) -->
+                <label>To <input id="to" type="text" placeholder="alice" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" maxlength="10" required /></label>
                 <label>Note <input id="text" autocomplete="off" maxlength="200" required /></label>
                 <button id="send-button">Seal and send</button>
                 <button id="seal-button" type="button">Seal only</button>
@@ -36,7 +39,7 @@
             <form id="open">
                 <h2>Open a sealed note given as hex</h2>
                 <textarea id="given" rows="3" required aria-label="A sealed note, hex"></textarea>
-                <label>From (if you know who sent it) <input id="from" autocomplete="off" maxlength="10" /></label>
+                <label>From (if you know who sent it) <input id="from" type="text" placeholder="alice" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" maxlength="10" /></label>
                 <button>Open</button>
                 <p id="opened" role="status"></p>
             </form>
@@ -44,7 +47,7 @@
                 <h2>Sign a text in this app, or check one</h2>
                 <label>Text <input id="sign-text" autocomplete="off" maxlength="200" required /></label>
                 <button>Sign</button>
-                <label>By <input id="by" autocomplete="off" maxlength="10" /></label>
+                <label>By <input id="by" type="text" placeholder="alice" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" maxlength="10" /></label>
                 <button id="verify" type="button">Check the signature below as theirs</button>
                 <textarea id="signature" rows="2" aria-label="A signature, hex"></textarea>
                 <p id="signed" role="status"></p>
