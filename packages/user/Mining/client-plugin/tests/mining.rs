@@ -1,16 +1,22 @@
 //! The mining plugin with a host played here: the work is for the
 //! signed-in account and its commitment is computed, not believed; a
 //! found header is sent as the service's `submit` with a direct proof;
-//! `collect` pays what can be paid. No node and no broker.
+//! `collect` has credited what can be; what the account has earned
+//! follows the service's events with nothing asked, and one claim is one
+//! transaction whose pending state is the plugin's. No node and no broker.
 
 use mining_client_plugin::__dispatcher as plugin;
-use mining_client_plugin::api::{Proof, Work};
+use mining_client_plugin::api::{Earned, Proof, Work};
 use mining_core::testing::mine;
+use mining_core::ui::MiningUi;
 use mining_core::{commitment, hex, sha256d, DirectProof};
 use psibase::AccountNumber;
+use psibase::UiEvents;
+use psibase_client_plugin::envelope::NEXT;
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
 use psibase_client_plugin::host::api::args;
 use psibase_client_plugin::host::Applied;
+use psibase_client_plugin::host::Update;
 use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::stamp::Stamp;
 
@@ -37,6 +43,12 @@ struct Host {
     waiting: Vec<(String, bool, u64)>,
     queries: Vec<String>,
     submitted: Vec<Vec<(String, Vec<u8>)>>,
+    /// The plugin's subscriptions, as it asked for them: (the request, the query).
+    subscriptions: Vec<(u64, String)>,
+    /// What the plugin told its views it holds as earned, in order.
+    told: Vec<Earned>,
+    /// The next transaction is refused, in these words.
+    refuse: Option<&'static str>,
     next: u64,
 }
 
@@ -52,6 +64,9 @@ impl Host {
             waiting: Vec::new(),
             queries: Vec::new(),
             submitted: Vec::new(),
+            subscriptions: Vec::new(),
+            told: Vec::new(),
+            refuse: None,
             next: 10,
         };
         host.serve(None);
@@ -112,10 +127,37 @@ impl Host {
                     reply = Some(envelope);
                     continue;
                 }
+                if envelope.method == "earned_changed" {
+                    let said: mining_client_plugin::api::events::api::args::earned_changed =
+                        psio::from_pssz(&envelope.body).unwrap();
+                    self.told.push(said.earned);
+                    continue;
+                }
                 if envelope.to != HOST || envelope.in_reply_to.is_some() || envelope.request == 0 {
                     continue;
                 }
                 let body = match envelope.method.as_str() {
+                    // Answered by the test, when it says (`answer_subscription`, `events`).
+                    "subscribe" => {
+                        let a: args::subscribe = psio::from_pssz(&envelope.body).unwrap();
+                        self.subscriptions
+                            .push((envelope.request, String::from_utf8(a.request.body).unwrap()));
+                        continue;
+                    }
+                    // A pause of the plugin's: it is not ended here.
+                    "sleep" => continue,
+                    "submit" if self.refuse.is_some() => {
+                        let a: args::submit = psio::from_pssz(&envelope.body).unwrap();
+                        self.submitted.push(
+                            a.actions
+                                .into_iter()
+                                .map(|action| (action.method, action.data))
+                                .collect(),
+                        );
+                        let words = self.refuse.take().unwrap();
+                        broker::reply(plugin, envelope.request, ERROR, words.as_bytes().to_vec());
+                        continue;
+                    }
                     "query" => {
                         let a: args::query = psio::from_pssz(&envelope.body).unwrap();
                         let query = String::from_utf8(a.request.body).unwrap();
@@ -178,6 +220,45 @@ impl Host {
         }
     }
 
+    /// The node's next message on the plugin's newest subscription.
+    fn update(&mut self, update: Update) {
+        let (request, _) = *self.subscriptions.last().expect("a subscription");
+        broker::reply(plugin, request, NEXT, psio::to_pssz(&update));
+        self.serve(None);
+    }
+
+    /// The subscription's answer: `earned` of `token` (0: nothing), on a chain that pays in token 7, "PSI".
+    fn answer_subscription(&mut self, token: u32, earned: u64) {
+        let answer = format!(
+            r#"{{"data":{{"earned":{{"token":{token},"amount":"{earned}","precision":4,"tokenName":"{}"}},"rules":{{"token":7,"precision":4,"tokenName":"PSI"}}}}}}"#,
+            if token == 0 { "" } else { "PSI" }
+        );
+        self.update(Update {
+            block: 40,
+            answer: Some(answer.into_bytes()),
+            events: vec![],
+        });
+    }
+
+    /// A block with these events of services, as a subscriber is sent them.
+    fn events(&mut self, block: u32, events: Vec<Vec<u8>>) {
+        self.update(Update {
+            block,
+            answer: None,
+            events,
+        });
+    }
+
+    fn earned(&mut self) -> Result<Earned, String> {
+        self.view("earned", psio::to_pssz(&()))
+            .map(|body| psio::from_pssz(&body).unwrap())
+    }
+
+    fn claim(&mut self) -> Result<u64, String> {
+        self.view("claim", psio::to_pssz(&()))
+            .map(|body| psio::from_pssz(&body).unwrap())
+    }
+
     fn work(&mut self) -> Result<Work, String> {
         self.view("work", psio::to_pssz(&()))
             .map(|body| psio::from_pssz(&body).unwrap())
@@ -186,6 +267,156 @@ impl Host {
 
 fn alice() -> u64 {
     AccountNumber::from_exact("alice").unwrap().value
+}
+
+/// The service's event `Earned`, as the node sends a subscriber an event of `service`.
+fn earned_event(service: &str, account: &str, token: u32, amount: u64) -> Vec<u8> {
+    let event = MiningUi::Earned {
+        account: AccountNumber::from_exact(account).unwrap(),
+        token,
+        amount,
+    };
+    let mut body = Vec::new();
+    body.extend_from_slice(&18u16.to_le_bytes());
+    body.extend_from_slice(
+        &AccountNumber::from_exact(service)
+            .unwrap()
+            .value
+            .to_le_bytes(),
+    );
+    body.extend_from_slice(&((1u64 << 56) | (1u64 << event.ui_event_bit())).to_le_bytes());
+    body.extend_from_slice(&18u16.to_le_bytes());
+    body.extend_from_slice(&event.into_data());
+    body
+}
+
+fn psi(amount: u64, claiming: bool) -> Earned {
+    Earned {
+        known: true,
+        amount,
+        token: 7,
+        precision: 4,
+        token_name: "PSI".into(),
+        claiming,
+    }
+}
+
+/// THE FAULT: a plugin that asks the node again when the service says what changed, that adds an event's
+/// amount to what it holds (the event carries the whole amount), or that takes another account's or another
+/// service's event for its own.
+#[test]
+fn what_is_earned_follows_the_services_event_and_nothing_is_asked() {
+    let mut host = Host::start("alice");
+    // Signed in: ONE subscription, for the account's amount and the token's details. Nothing is held yet.
+    assert_eq!(host.subscriptions.len(), 1);
+    assert_eq!(
+        host.subscriptions[0].1,
+        r#"query { earned(account: "alice") { token amount precision tokenName } rules { token precision tokenName } }"#
+    );
+    assert_eq!(host.earned().unwrap(), Earned::default());
+    assert_eq!(
+        host.claim().unwrap_err(),
+        "What you have earned is not known yet."
+    );
+
+    // The answer: nothing earned, shown in the token a window pays in. The views are told.
+    host.answer_subscription(0, 0);
+    assert_eq!(host.told, vec![psi(0, false)]);
+    assert_eq!(host.earned().unwrap(), psi(0, false));
+
+    // A proof is credited: the event carries the whole amount. Then two more in one block.
+    host.events(41, vec![earned_event("mining", "alice", 7, 250)]);
+    assert_eq!(host.earned().unwrap(), psi(250, false));
+    host.events(
+        42,
+        vec![
+            earned_event("mining", "alice", 7, 500),
+            earned_event("mining", "alice", 7, 750),
+        ],
+    );
+    assert_eq!(host.earned().unwrap(), psi(750, false));
+    // Another account's amount, and another service's event of the same shape: not this account's.
+    host.events(
+        43,
+        vec![
+            earned_event("mining", "bob", 7, 9),
+            earned_event("exchange", "alice", 7, 9),
+        ],
+    );
+    // A block with no event.
+    host.events(44, vec![]);
+    assert_eq!(host.earned().unwrap(), psi(750, false));
+    assert_eq!(
+        host.told,
+        vec![
+            psi(0, false),
+            psi(250, false),
+            psi(500, false),
+            psi(750, false)
+        ],
+        "the views are told at each change, and only then"
+    );
+    // NOTHING WAS ASKED OF THE NODE: no query, no second subscription, no transaction.
+    assert!(host.queries.is_empty(), "{:?}", host.queries);
+    assert_eq!((host.subscriptions.len(), host.submitted.len()), (1, 0));
+}
+
+/// THE FAULT: a claim that is more than the one action, a view left to guess whether a claim is on its way,
+/// or a pending state that outlives a claim the chain refused.
+#[test]
+fn a_claim_is_one_transaction_and_its_pending_state_is_the_plugins() {
+    let mut host = Host::start("alice");
+    host.answer_subscription(7, 750);
+    assert_eq!(host.told, vec![psi(750, false)]);
+
+    // Refused by the chain: the refusal is the answer, and nothing is pending any more.
+    host.refuse = Some("the claim was refused");
+    assert_eq!(host.claim().unwrap_err(), "the claim was refused");
+    assert_eq!(host.told[1..], [psi(750, true), psi(750, false)]);
+
+    // Applied: ONE transaction of ONE action, the service's `claim()`. Pending until the service says so.
+    assert_eq!(host.claim().unwrap(), 750);
+    assert_eq!(
+        host.submitted[1..],
+        [vec![("claim".to_string(), psio::to_pssz(&()))]]
+    );
+    assert_eq!(host.earned().unwrap(), psi(750, true));
+    // Again meanwhile: refused here, nothing sent.
+    assert_eq!(host.claim().unwrap_err(), "Your claim is on its way.");
+    assert_eq!(host.submitted.len(), 2);
+    // The service's event: nothing is left, and the claim is over.
+    host.events(41, vec![earned_event("mining", "alice", 7, 0)]);
+    assert_eq!(host.earned().unwrap(), psi(0, false));
+    assert_eq!(host.told[3..], [psi(750, true), psi(0, false)]);
+    // Nothing to claim: refused here, nothing sent.
+    assert_eq!(
+        host.claim().unwrap_err(),
+        "You have nothing earned to claim."
+    );
+    assert_eq!(host.submitted.len(), 2);
+    assert!(host.queries.is_empty(), "{:?}", host.queries);
+}
+
+/// THE FAULT: an amount shown as current after the events stopped coming.
+#[test]
+fn what_is_held_is_not_shown_after_the_events_stop_and_is_asked_for_again() {
+    let mut host = Host::start("alice");
+    host.answer_subscription(7, 750);
+    let (request, _) = host.subscriptions[0];
+    broker::reply(
+        plugin,
+        request,
+        ERROR,
+        psibase_client_plugin::failure(psibase_client_plugin::kind::LOST, "the connection dropped")
+            .into_bytes(),
+    );
+    host.serve(None);
+    assert_eq!(host.earned().unwrap(), Earned::default());
+    assert_eq!(host.told, vec![psi(750, false), Earned::default()]);
+    // Subscribed again at once; its answer is what is held from then on.
+    assert_eq!(host.subscriptions.len(), 2);
+    host.answer_subscription(7, 1000);
+    assert_eq!(host.earned().unwrap(), psi(1000, false));
 }
 
 #[test]
@@ -316,7 +547,7 @@ fn a_found_header_is_sent_as_a_direct_proof_for_the_account_signed_in() {
 }
 
 #[test]
-fn collect_pays_what_can_be_paid_in_one_transaction() {
+fn collect_has_credited_what_can_be_in_one_transaction() {
     let mut host = Host::start("alice");
     let (a, b, c) = ([1u8; 32], [2u8; 32], [3u8; 32]);
     host.waiting = vec![(hex(&a), true, 500), (hex(&b), false, 250)];
@@ -329,7 +560,7 @@ fn collect_pays_what_can_be_paid_in_one_transaction() {
         vec![
             Proof {
                 header: a,
-                state: "paid".into(),
+                state: "credited".into(),
                 amount: 500
             },
             Proof {
@@ -346,7 +577,7 @@ fn collect_pays_what_can_be_paid_in_one_transaction() {
     );
     assert_eq!(
         host.submitted,
-        vec![vec![("pay".to_string(), psio::to_pssz(&(a,)))]]
+        vec![vec![("credit".to_string(), psio::to_pssz(&(a,)))]]
     );
 
     // Nothing payable: no transaction. Nothing asked about: no query either.
@@ -393,6 +624,8 @@ fn nobody_signed_in_and_nobody_but_the_apps_own_view() {
             ("work", psio::to_pssz(&())),
             ("submit", psio::to_pssz(&(vec![0u8; 80], BLOCK))),
             ("collect", psio::to_pssz(&(vec![[1u8; 32]],))),
+            ("earned", psio::to_pssz(&())),
+            ("claim", psio::to_pssz(&())),
         ] {
             let (kind, body) = host.call(from, origin, method, body);
             assert_eq!(

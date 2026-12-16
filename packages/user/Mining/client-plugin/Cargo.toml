@@ -18,3 +18,5 @@ mining-client-api = { path = "api", version = "0.29.0" }
 mining-core = { path = "../core", version = "0.29.0" }
 serde.workspace = true
 serde_json.workspace = true
+# The body of an event as a subscriber is sent it.
+event-wire = { path = "../../EventWire", version = "0.29.0" }
