@@ -1851,8 +1851,10 @@ refused the browser nothing.
 
 ## Run the tests
 
-The walk's asking app stands at the account `bridge` (the dock shows only
-listed apps), so the chain under test is booted WITHOUT the Bridge package.
+The walk's asking app stands at an account of its own, `shop7walk`, which
+the walk makes: it stores the app's folder in that account's files, lists
+it in the App Store as the account (the dock shows only listed apps), and
+pre-adds it while it runs. Any chain with the App Store will do.
 
 ```sh
 cd packages/user/Home/ui && yarn vitest run

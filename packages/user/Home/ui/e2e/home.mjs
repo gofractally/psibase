@@ -52,11 +52,17 @@ import { chainTool } from "./chain-tool.mjs";
 import { HOME, SHIM, T, carryOn, check, done, dockState, frameOf, needsNewAccounts, originOf, person, pressSignInAtWww, rand, root, shots, step } from "./lib.mjs";
 
 const A = `dk${rand()}`;
-// THE ASKING APP STANDS AT THE ACCOUNT `bridge`. The dock shows only the apps of its list, so the test's asking app
-// (clpsi's test plugin) is put at a listed app's account that the chain under test does not have: THE CHAIN IS BOOTED
-// WITHOUT THE BRIDGE PACKAGE. (The real Bridge in the dock is its own builder's walk; that the Terminal offers the
-// bridge is held by packages/user/Cli/ui/src/apps.test.ts.)
-const SHOP = "bridge";
+// THE ASKING APP STANDS AT AN ACCOUNT OF ITS OWN, WHICH NO PACKAGE HAS (a name with a digit in it, as a free name
+// has): the walk makes the account, puts a service that takes any action there, stores its site in the account's
+// files as an app folder (a front page, the test plugin (clpsi's), and a listing), LISTS IT IN THE APP STORE as the
+// account itself, and puts it on the store's pre-added list. The dock shows an account only if a listing names it
+// (Home ui/src/store.ts `dockOf`), which is why it is listed and not only pre-added. (It stood at `bridge` until
+// 2026-12-16, which a chain with the Bridge package cannot give it: the walk's service could not be deployed over
+// the real one.)
+const SHOP = "shop7walk";
+const SHOP_NAME = "Walk Shop";
+/** The asking app as the dock's sentences name it: its account, and its listing's name. */
+const SHOP_SAID = `@${SHOP} ("${SHOP_NAME}")`;
 const HARNESS = "/common/chainid";
 const OTHER = "https://bridge.other-network.example";
 
@@ -549,7 +555,7 @@ await step(p, `"Your apps" of ${A}, who added nothing, has Favor, the App Store 
 // booted by demo-chain.sh pre-adds the Wallet, Files, Profile, Resources, Contacts and Favor, and its store lists
 // the apps whose packages carry a listing (the packages list themselves, at a boot and at an install:
 // packages/user/AppStore/STORE.md, "A package that lists itself"; nothing is uploaded or listed by hand). The
-// test's asking app is in no package and is not listed, and a new account has not added the Terminal, Symbols,
+// test's asking app is in no package (the walk lists it itself), and a new account has not added the Terminal, Symbols,
 // the Exchange or Invite. The walk therefore PUTS WHAT IT OPENS IN THE NETWORK'S PRE-ADDED LIST for as long as it
 // runs (the store's own `setPreAdded`, as the store's account), and puts the list back as it was when it ends.
 const NEEDED = ["cli", SHOP, "symbol", "exchange", "favor", "invite"];
@@ -562,11 +568,22 @@ await step(p, `the apps this walk opens are put on the chain's pre-added list ($
     // (100 of the network's token that wait for it, released by the producer from what genesis holds; its fuel is the transfer below.)
     P(["push", "-"], JSON.stringify([{ sender: "prod", service: "genesis", method: "release", data: { to: SHOP, amount: { value: 1000000 } } }]));
     fuel(SHOP);
-    P(["upload", "-S", SHOP, "-t", "application/wasm", shopPlugin, "/client/client-plugin.wasm"]);
-    // (A front page of its own.)
-    const front = path.join(process.env.CHAIN_DIR, "shop-index.html");
-    fs.writeFileSync(front, "<!doctype html><title>The test's asking app</title><p>The test's asking app.</p>");
-    P(["upload", "-S", SHOP, "-t", "text/html", front, "/index.html"]);
+    // THE APP'S FOLDER (packages/user/Ipfs/APP.md), made here: a front page of its own, the test plugin, and what
+    // the store says of it. Stored in the account's files, deployed as its site, and listed, each as the account.
+    const folder = path.join(process.env.CHAIN_DIR, `${SHOP}-app`);
+    const put = (file, content) => {
+        fs.mkdirSync(path.dirname(path.join(folder, file)), { recursive: true });
+        fs.writeFileSync(path.join(folder, file), content);
+    };
+    put("psibase.json", "{}\n");
+    put("profile.json", JSON.stringify({ name: SHOP_NAME, summary: "The asking app of Home's own walk.", category: "tools" }));
+    put("appstore/listing.md", "The asking app of Home's own walk. It asks other apps for things so that the walk can see what Home shows.\n");
+    put("appstore/img/icon.svg", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#17594f"/><path d="M20 26h24l-3 20H23z" fill="none" stroke="#fff" stroke-width="4" stroke-linejoin="round"/></svg>\n');
+    put("site/index.html", "<!doctype html><title>The test's asking app</title><p>The test's asking app.</p>");
+    put("site/client/client-plugin.wasm", fs.readFileSync(shopPlugin));
+    P(["files", "upload", "-S", SHOP, folder]);
+    P(["files", "deploy", "-S", SHOP, folder]);
+    P(["files", "list", "-S", SHOP, folder]);
     // (So that the shop's own action is applied: a service that takes any action.)
     P(["deploy", SHOP, verify[0], verify[1]]);
     const before = await page.evaluate(async () => {
@@ -575,7 +592,7 @@ await step(p, `the apps this walk opens are put on the chain's pre-added list ($
     });
     check(Array.isArray(before) && before.includes("tokens"), `the store's pre-added list could not be read: ${JSON.stringify(before)}`);
     const had = (await seen(page)).apps;
-    check(!had.includes(SHOP), `${SHOP} is in ${A}'s dock before the walk put it there: the chain under test has the Bridge package, or an earlier run did not put the list back`);
+    check(!had.includes(SHOP), `${SHOP} is in ${A}'s dock before the walk put it there: an earlier run did not put the list back`);
     const wanted = [...before, ...NEEDED.filter((app) => !before.includes(app))];
     // (The store's account pays for its own action.)
     fuel("appstore");
@@ -758,18 +775,29 @@ await step(p, "the shop asks the wallet for a payment nothing covers: THE WALLET
     await page.waitForSelector("#ask:not([hidden])", { timeout: T });
     const said = (await page.locator("#ask > header").innerText()).replace(/\s+/g, " ");
     // THE WINDOW'S TITLE BAR IS THE DOCK'S, AND SAYS A GRANT: who wants to act through whom, both by their accounts
-    // first (the asking app is named as the dock names the account it stands at: the one list's name for `bridge`).
+    // first (the asking app is named as the dock names the account it stands at: its account and its listing's name).
     // The words are the dock's own from the two accounts it knows; the framed page has no say in them.
-    check(said.includes('@bridge ("Token Bridge") wants to act through @tokens ("Wallet")') && said.includes("@tokens's own page"), `the window's title bar says: ${said}`);
-    // A WINDOW, NOT THE WHOLE SCREEN (on a desktop): narrower than the stage, with the app visible around it.
-    const box = await page.evaluate(() => {
-        const r = (e) => e.getBoundingClientRect();
-        const head = r(document.querySelector("#ask > header"));
-        const body = r(document.getElementById("ask-body"));
-        const stage = r(document.getElementById("stage"));
-        return { width: head.width, bodyWidth: body.width, top: head.top - stage.top, bottom: stage.bottom - body.bottom, stage: stage.width, joined: Math.abs(head.bottom - body.top) < 2 };
-    });
-    check(box.width <= 520 && box.width === box.bodyWidth && box.joined && box.stage - box.width > 200 && box.top > 20 && box.bottom > 20, `the window in the stage: ${JSON.stringify(box)}`);
+    check(said.includes(`${SHOP_SAID} wants to act through @tokens ("Wallet")`) && said.includes("@tokens's own page"), `the window's title bar says: ${said}`);
+    // A WINDOW, NOT THE WHOLE SCREEN (on a desktop): narrower than the stage, hanging from the dock's bar (dock.css
+    // `#ask`: it comes down from the bar and rests against it), with the app visible beside and below it.
+    const measured = () =>
+        page.evaluate(() => {
+            const r = (e) => e.getBoundingClientRect();
+            const head = r(document.querySelector("#ask > header"));
+            const body = r(document.getElementById("ask-body"));
+            const stage = r(document.getElementById("stage"));
+            return { width: head.width, bodyWidth: body.width, top: head.top - stage.top, bottom: stage.bottom - body.bottom, stage: stage.width, joined: Math.abs(head.bottom - body.top) < 2 };
+        });
+    // (The window comes down from the bar: it is measured where it comes to rest, two looks alike.)
+    let box = await measured();
+    for (const end = Date.now() + 10000; Date.now() < end; ) {
+        await page.waitForTimeout(150);
+        const next = await measured();
+        const still = JSON.stringify(next) === JSON.stringify(box);
+        box = next;
+        if (still) break;
+    }
+    check(box.width <= 520 && box.width === box.bodyWidth && box.joined && box.stage - box.width > 200 && Math.abs(box.top) < 2 && box.bottom > 20, `the window in the stage: ${JSON.stringify(box)}`);
     // THE APP UNDERNEATH TAKES NO PRESS AND NO KEY. A press on the dimmed part does nothing: the window stays, the
     // asking page hears no click, and its call still waits. Tab never reaches the asking app's frame.
     await frameOf(page, SHOP).evaluate(() => {
@@ -1465,7 +1493,7 @@ const offerText = async () => (await page.locator("#block-offer").isVisible().ca
 /** Which apps are blocked, as the dock holds it now; and as the account's settings record has it (what was last written or read). */
 const blockedNow = () => page.evaluate(() => window.__home.asks);
 const blockedStored = () => page.evaluate(() => window.__home.settings.values?.asks ?? {});
-const OFFER = `Block @${SHOP} ("Token Bridge") from making requests? You can re-enable it in Settings.`;
+const OFFER = `Block ${SHOP_SAID} from making requests? You can re-enable it in Settings.`;
 
 await step(p, `THE APPROVAL WINDOW'S PAGE IS UNDER THE SAME RULE: the wallet's approval page is answered here by a page with no library, which says only what this walk tells it to. Before any hello nothing of it is drawn; a hello with NO word, and one with a made-up word, each with the true path, do not show it and it is told nothing of who is signed in; the window then says the wallet could not show its question; the word of its load with ANOTHER path does not show it either; the shop's call is answered undecided when the window is closed; and the SAME request, asked again with the wallet's own page back, is declined there, so this step leaves nothing waiting`, async () => {
     const approveAt = `${originOf("tokens")}/approve.html`;
@@ -1634,7 +1662,7 @@ await step(p, `ALLOW AGAIN, in the account's panel: the row names @${SHOP} and s
     const row = page.locator(`#panel-me [data-do="asks-allow"][data-app="${SHOP}"]`);
     await row.waitFor({ timeout: T });
     const text = (await row.innerText()).replace(/\s+/g, " ");
-    check(text.includes(`@${SHOP} ("Token Bridge")`) && text.includes("Approval requests: blocked") && text.includes("Allow again"), `the row says: ${text}`);
+    check(text.includes(SHOP_SAID) && text.includes("Approval requests: blocked") && text.includes("Allow again"), `the row says: ${text}`);
     check((await page.locator('#panel-me [data-do="asks-allow"]').count()) === 1, "more than one app is shown as blocked");
     await shot("6-blocked-row");
     await row.click();
