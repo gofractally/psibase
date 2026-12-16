@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="Mail">
+<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4f9bf0"/><stop offset="1" stop-color="#1f62c4"/></linearGradient></defs>
+<rect width="120" height="120" fill="url(#g)"/>
+<rect x="26" y="38" width="68" height="46" rx="7" fill="none" stroke="#fff" stroke-width="7" stroke-linejoin="round"/>
+<path d="M29 43l31 24 31-24" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

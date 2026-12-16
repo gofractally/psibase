@@ -3103,6 +3103,64 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "112b39cec0b298b6c1999fee3e31427f74f676e4cb9879ed1a121b43661a4154"
 
 [[package]]
+name = "mail"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "mail-pkg",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "mail-cli-view"
+version = "0.29.0"
+dependencies = [
+ "mail-client-api",
+ "psibase_client_plugin",
+ "psio",
+ "ratatui",
+]
+
+[[package]]
+name = "mail-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "mail-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "ipfs-client-api",
+ "key-roots-client-api",
+ "mail",
+ "mail-client-api",
+ "psibase",
+ "psibase_app_keys",
+ "psibase_client_plugin",
+ "psibase_names",
+ "psio",
+ "serde_json",
+]
+
+[[package]]
+name = "mail-pkg"
+version = "0.29.0"
+dependencies = [
+ "mail",
+ "psibase-user-workspace-hack",
+ "r-mail",
+]
+
+[[package]]
 name = "mailbox"
 version = "0.29.0"
 dependencies = [
@@ -4330,6 +4388,19 @@ name = "r-key-roots"
 version = "0.29.0"
 dependencies = [
  "key-roots",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "r-mail"
+version = "0.29.0"
+dependencies = [
+ "mail",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_service",

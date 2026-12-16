@@ -1,0 +1,8 @@
+{
+    "name": "Mail",
+    "summary": "Letters to people on this network, sealed so that only the two of you can read them.",
+    "category": "social",
+    "links": {
+        "source": "https://github.com/gofractally/psibase/tree/main/packages/user/Mail"
+    }
+}
