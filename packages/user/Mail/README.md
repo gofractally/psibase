@@ -59,7 +59,8 @@ sender's own.
    Files; the first write asks for that, once, on Files' own page).
 
 **The first letter to an account is therefore two transactions; every later
-one to the same account is one.** (The owner's rule is one. One would need
+one to the same account is one.** (The very first write of all has one more
+before it: the person's Allow on Files' page is Files' own `grant`.) (The owner's rule is one. One would need
 Files' plugin and this one to build a transaction together, which Files'
 `app_write` does not offer.) The notice goes first so that a failure in
 between leaves a notice with nothing under it, which shows nothing, and
@@ -127,4 +128,13 @@ given an account's opened letters or may send one (`may_call`).
 - `cli-view/tests/screen.rs`, `ui/src/*.test.ts(x)`: what is shown and what
   a press does.
 - `service/src/tests.rs`: the notices on a tester chain (`rs-test-Mail`).
-- `e2e/tonight.mjs`: the walk, two people in a browser.
+- `e2e/tonight.mjs`: the walk, two people (and a third who only reads) in
+  Home. Written and never run by its writer: no chain was there.
+
+## Where the page runs
+
+Inside Home, and nowhere else. The page has no sign-in of its own and
+frames no supervisor: it has an account only as a frame of Home. Opened at
+its own address it starts nothing (no plugin, no account, no key) and says
+"Mail opens in Home."; `ui/src/main.tsx` has the one place where
+common-lib's shared hand-over to Home is to be called.
