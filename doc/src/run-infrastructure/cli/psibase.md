@@ -252,7 +252,7 @@ Prints a list of packages from the chain and/or package repositories
 
 - `--updates`
 
-  Prints installed packages that have newer versions available in the repository
+  Prints installed packages that have newer versions available in the repository, and (marked `(changed)`) packages installed at the version the repository has from another file than the one it has now
 
 - `--local`
 
@@ -427,6 +427,8 @@ Search for packages
 `psibase` `upgrade` [`-a` *url*] [`--latest`] [*packages*\.\.\.]  
 
 Upgrade installed packages. This will not upgrade packages to a new major version unless `--latest` is used.
+
+A package installed at the version the repository has is installed again when the repository's file is another one than the file it was installed from: the chain records the SHA-256 of each installed package file, and the repository's index states the same hash of the file it offers. A lower version in the repository is never an upgrade.
 
 - *packages*
 

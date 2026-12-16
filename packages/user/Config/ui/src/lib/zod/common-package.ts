@@ -36,6 +36,8 @@ export const UpdateAvailable = z.object({
     id: z.string(),
     current: PackageSchema,
     available: PackageSchema,
+    /** The version installed is the version offered, in another file than the one installed. */
+    changed: z.boolean().optional(),
 });
 
 export const RollbackAvailable = z.object({
