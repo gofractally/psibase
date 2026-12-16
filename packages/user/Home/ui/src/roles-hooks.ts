@@ -8,7 +8,7 @@
 // NO APP IS NAMED IN HOME FOR THIS: an account's "Sign-in & security" page lives at the account's own auth service,
 // whichever the accounts service says that is (`authServiceOf`). The names below are the dummy story's data.
 import { type Who, throughHome } from "./asks";
-import { couldNotAsk, roleUse } from "./roles-core";
+import { type WorkingState, couldNotAsk, roleUse } from "./roles-core";
 
 /**
  * THE HEIGHT OF A LAYER'S FRAME from what its page says it wants (`wrap-height`): that, and never more than the screen
@@ -43,6 +43,8 @@ export interface Role {
     waiting: number;
     /** Proposals of the account that are approved and only wait to be sent (the registry's `ready`; 0 where it says none). */
     ready: number;
+    /** ON THE LAST ROW ONLY: the registry's answer was cut off, and there are accounts it did not list. */
+    more?: boolean;
 }
 
 /**
@@ -131,6 +133,8 @@ export interface RolesHooks {
     pageTold(frame: HTMLIFrameElement, short: { needed: number; held: number }): void;
     /** "Is `account` working on sending this action?", routed to its auth service. Undefined: it has no answer, and nothing is shown. */
     workingOn(account: string, action: Action): Promise<WorkingOn | undefined>;
+    /** The same question, for the dock's own use after a send: the service's word. Undefined: IT COULD NOT BE ASKED. */
+    workingState(account: string, action: Action): Promise<WorkingState | undefined>;
     /** An account's members changed (event 6). Returns the way to stop hearing. Subscribed, never polled. */
     onMembersChanged(heard: (change: MembersChanged) => void): () => void;
     // ---- Home's own (absent from the services by design) ----
@@ -196,7 +200,7 @@ export const connectRoles = (ask: typeof plugin, who: () => Who): void => {
     person = who;
 };
 /** The dock's two requests of the supervisor's frame for a send in a role (carry.ts `roles`), given by main.ts. */
-let request: (action: "roles-wrap" | "roles-send" | "roles-use" | "roles-render", payload: object) => Promise<unknown> = () => Promise.reject(new Error("no supervisor yet"));
+let request: (action: "roles-wrap" | "roles-send" | "roles-use" | "roles-render" | "roles-working", payload: object) => Promise<unknown> = () => Promise.reject(new Error("no supervisor yet"));
 export const connectRolesSend = (ask: typeof request): void => void (request = ask);
 /**
  * THE SUPERVISOR'S FRAME IS TOLD WHICH ROLE IS IN USE (Supervisor host/acting.ts), or that none is: from then on the
@@ -217,6 +221,23 @@ const pages = new WeakMap<HTMLIFrameElement, (message: object) => void>();
 /** NOT BUILT against the chain yet: said by name, so that nothing pretends. */
 export const NOT_BUILT = "not built";
 
+/** How long the dock waits for an auth service's `working-on` after a send: the app's call is not held longer for it. */
+export const WORKING_WAIT_MS = 5000;
+const STATES: ReadonlySet<string> = new Set(["none", "deciding", "sent", "declined"]);
+/**
+ * `working-on` OF THE AUTH PLUGIN OF `account`, asked through the supervisor's frame as `wrap` is (`roles-working`;
+ * which plugin is the host's to say, from the chain). Undefined: it could not be asked (a frame that does not know
+ * the request, a plugin without the hook, no answer in time), which is never "it keeps nothing waiting".
+ */
+const working = async (account: string, action: Action): Promise<{ service: string; state: WorkingState; headline: string; link: string | undefined } | undefined> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), WORKING_WAIT_MS)));
+    const said = (await Promise.race([request("roles-working", { account, actions: [wire(action)] }).catch(() => undefined), late])) as { service?: unknown; state?: unknown; headline?: unknown; link?: unknown } | null | undefined;
+    clearTimeout(timer);
+    if (!said || typeof said.service !== "string" || !ACCOUNT.test(said.service) || typeof said.state !== "string" || !STATES.has(said.state)) return undefined;
+    return { service: said.service, state: said.state as WorkingState, headline: typeof said.headline === "string" ? said.headline.slice(0, 160) : "", link: typeof said.link === "string" && said.link.startsWith("/") && !said.link.startsWith("//") ? said.link : undefined };
+};
+
 export const roles: RolesHooks = {
     // THE REGISTRY: the accounts `who` may act as. ASKED OF THE REGISTRY'S OWN CLIENT PLUGIN, as its view (the way the
     // dock reads the store): its query service answers a request passed on through another app's host as nobody, the
@@ -227,7 +248,12 @@ export const roles: RolesHooks = {
         const said = await plugin(REGISTRY_APP, "roles_of", { who });
         // (ONLY A LIST IS AN ANSWER: anything else is "could not ask", never "asked, and there are none".)
         if (!Array.isArray(said)) throw couldNotAsk("the registry answered no list");
-        return said.flatMap((row) => roleOf(row) ?? []).filter((role) => (role.via ?? who) === who);
+        // (CUT OFF: the registry says so on its LAST row, whichever account that row is of. It is kept as the last
+        // word of the rows listed here, and on no other row.)
+        const cut = (said[said.length - 1] as { more?: unknown } | null | undefined)?.more === true;
+        const mine = said.flatMap((row) => roleOf(row) ?? []).filter((role) => (role.via ?? who) === who);
+        if (cut && mine.length) mine[mine.length - 1] = { ...mine[mine.length - 1], more: true };
+        return mine;
     },
     waitingCount: async (person, role) => (await roles.rolesOf(person)).find((r) => r.account === role)?.waiting ?? 0,
     // (A display name is a profile's; until the dock reads profiles for roles, the account's own name.)
@@ -303,6 +329,13 @@ export const roles: RolesHooks = {
     // NOT BUILT: the vault cannot be asked which keys it holds. The person's own keys are taken to be on this device
     // (if they are not, the signing fails and nothing is sent); any other account's are taken not to be.
     vaultHolds: (keys, account, person) => Promise.resolve(account === person ? keys.slice(0, 1) : []),
-    workingOn: () => Promise.resolve(undefined),
+    // AN ACCOUNT SERVICE'S PAGE ASKS (main.ts `working-on`): the service's own line and where it shows it. A service
+    // that keeps nothing waiting, or could not be asked: no answer, and the page shows nothing.
+    workingOn: async (account, action) => {
+        const said = await working(account, action);
+        if (!said || said.state === "none") return undefined;
+        return { state: said.state === "deciding" ? "waiting" : said.state === "sent" ? "sent" : "closed", line: said.headline, link: { app: said.service, path: said.link ?? "/" } };
+    },
+    workingState: async (account, action) => (await working(account, action))?.state,
     sentAndWaiting: () => Promise.resolve([]),
 };

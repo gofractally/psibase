@@ -164,6 +164,7 @@ export type ClientPluginRequest = {
     | { action: "roles-send"; id: number; as: string; account: string; actions: unknown }
     /** One action described by the plugin of the service that owns it (its `render`), for a layer's ask page the dock frames. */
     | { action: "roles-render"; id: number; as: string; account: string; actions: unknown }
+    | { action: "roles-working"; id: number; as: string; account: string; actions: unknown }
     /** THE DOCK SAYS WHICH ROLE IS IN USE (Supervisor host/acting.ts): the role account and the auth services of the stack; no `account`: none. */
     /** `atLeast`: the dock asks because of an event of that block; the levels are read at it or after. */
     | { action: "roles-use"; id: number; as: string; account?: string; stack?: string[]; auth?: string[]; atLeast?: number }
@@ -256,7 +257,7 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
         (data.action === "intro-ticket" && typeof data.id === "number" && typeof data.as === "string" && (data.provider === undefined || typeof data.provider === "string")) ||
         (data.action === "key-rows" && typeof data.id === "number" && typeof data.as === "string" && typeof data.press === "boolean" && (data.marked === undefined || data.marked === true) && (data.remove === undefined || typeof data.remove === "string")) ||
         (data.action === "roles-use" && typeof data.id === "number" && typeof data.as === "string" && (data.account === undefined || typeof data.account === "string")) ||
-        ((data.action === "roles-wrap" || data.action === "roles-send" || data.action === "roles-render") && typeof data.id === "number" && typeof data.as === "string" && typeof data.account === "string" && Array.isArray(data.actions) && (data.parent === undefined || typeof data.parent === "string") && (data.said === undefined || typeof data.said === "string")) ||
+        ((data.action === "roles-wrap" || data.action === "roles-send" || data.action === "roles-render" || data.action === "roles-working") && typeof data.id === "number" && typeof data.as === "string" && typeof data.account === "string" && Array.isArray(data.actions) && (data.parent === undefined || typeof data.parent === "string") && (data.said === undefined || typeof data.said === "string")) ||
         (data.action === "switch-intent" && typeof data.id === "number" && typeof data.account === "string" && typeof data.n === "string") ||
         (data.action === "undecided" && typeof data.app === "string" && typeof data.request === "string") ||
         (data.action === "proceed" && typeof data.hop === "string" && data.hop.length <= 64) ||
