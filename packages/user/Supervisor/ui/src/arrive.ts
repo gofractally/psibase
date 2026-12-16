@@ -34,8 +34,8 @@
 // an account for that very app entered a moment sooner.
 import { siblingUrl } from "@psibase/common-lib";
 
-import { ofThisNetwork, serviceFromOrigin } from "./host/origin";
-import { type GuestProof, noteArrival, recordArrival, redeem } from "./arrived-list";
+import { DOCK_APP, ofThisNetwork, serviceFromOrigin } from "./host/origin";
+import { type GuestProof, keepArrival, redeem } from "./arrived-list";
 import { markSigned } from "./signed-mark";
 import { vaultRequest } from "./vault-client";
 
@@ -108,16 +108,12 @@ const finish = async (appOrigin: string, app: string): Promise<"done" | "nothing
     try {
         const held = await vaultRequest("host", "host", { op: "ks/held", app });
         const apart = held.ok && (held.value as { partition?: boolean }).partition === true;
-        if (apart) {
-            // This frame's storage is the app's partition. For the sign-in pages the guest login goes on UNEXCHANGED
-            // (no token is put where it travels); this frame keeps the guest's session for its own requests, as a
-            // frame of this origin keeps one, and nothing that says which accounts the browser has.
-            noteArrival({ app, account, credentialId, ...(proof ? { proof } : {}) });
-            if (guest) window.localStorage.setItem("psibase.guest-session.v1", JSON.stringify({ ...guest, credentialId }));
-        } else {
-            // This frame's storage IS the sign-in pages': recorded at once, with the guest's session.
-            recordArrival({ app, account, credentialId }, guest);
-        }
+        // This frame's storage IS the sign-in pages': recorded at once, with the guest's session. KEPT APART (the
+        // app's partition): for the sign-in pages the guest login goes on UNEXCHANGED in the note (no token is put
+        // where it travels), and under the dock's page the account is recorded here too (arrived-list.ts
+        // `keepArrival`); this frame keeps the guest's session for its own requests, as a frame of this origin does.
+        keepArrival({ app, account, credentialId, ...(apart && proof ? { proof } : {}) }, apart, app === DOCK_APP, guest);
+        if (apart && guest) window.localStorage.setItem("psibase.guest-session.v1", JSON.stringify({ ...guest, credentialId }));
         markSigned(true);
         // (`keyless`.) The page is told `nothing`, and sends the visitor round by the sign-in page with a request of the
         // vault's frame, as for any sign-in: that page takes the arrival up, makes no second sign-in, and has the
