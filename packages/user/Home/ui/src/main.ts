@@ -49,7 +49,7 @@ import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, ope
 
 import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
 import { type Carried, accountControl, knownWho, welcomeShown, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore, STORE_ASKS, strayWords } from "./arrive";
-import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
+import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
 import { type Action, type Role, REGISTRY_APP, connectRoles, connectRolesSend, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { mayAskApps, throughHome } from "./asks";
@@ -128,8 +128,6 @@ let desk: Desk = { open: [], routes: {} };
  * the last. Everything about roles is asked of the one hooks module (roles-hooks.ts).
  */
 let rolePath: Entered[] = [];
-/** The Roles section as last read: the roles of the account in use, each with what waits. */
-let roleRows: { of: string; rows: Role[] } | undefined;
 /** Said once, in the account's panel, after a role was left because the account's members changed. */
 let roleSaid = "";
 /**
@@ -2134,21 +2132,21 @@ const appearanceRow = () => {
 
 /** The Roles section is read: the roles of the account in use, and what waits in each. */
 const readRoles = () => {
-    const as = who;
-    if (!as) return;
-    const of = inUse(as, rolePath);
-    // (Asked again where the host's session ended under it: a role was just entered or left. roles-core.ts `readThrough`.)
-    void readThrough(
-        () => roles.rolesOf(of),
-        () => who === as && inUse(as, rolePath) === of,
-    )
-        .then((rows) => {
-            if (who !== as || inUse(as, rolePath) !== of) return;
-            roleRows = { of, rows };
-            drawPanels();
-        })
-        .catch(() => undefined);
+    if (who) void roleRows.read(inUse(who, rolePath));
 };
+/**
+ * The Roles section as last read: the roles of the account in use, each with what waits; or THAT IT COULD NOT BE READ,
+ * which is never drawn as "none" (roles-core.ts `rolesAsked`, `rolesDrawn`).
+ */
+const roleRows = rolesAsked<Role>(
+    // (Asked again where the host's session ended under it: a role was just entered or left. roles-core.ts `readThrough`.)
+    (of) =>
+        readThrough(
+            () => roles.rolesOf(of),
+            () => !!who && inUse(who, rolePath) === of,
+        ),
+    () => drawPanels(),
+);
 /**
  * THE ACCOUNT IN USE CHANGED (a role entered or left): nothing of the account before stays loaded, the settings are
  * the new account's (kept per person, per role), and the app in front is loaded anew as it.
@@ -2361,7 +2359,7 @@ const confirmNow = (atLeast?: number): Promise<void> => {
         // (A rung is gone: no app goes on as the account that was in use.)
         unloadAll();
         active = undefined;
-        roleRows = undefined;
+        roleRows.forget();
         sessionAuth.forget();
         void readSessionAuth();
         takeSettings();
@@ -2385,7 +2383,7 @@ const roleChanged = () => {
     const before = rolePath;
     keepRole();
     unloadAll();
-    roleRows = undefined;
+    roleRows.forget();
     // (The auth service that may be framed was the account before's.)
     sessionAuth.forget();
     void readSessionAuth();
@@ -2413,8 +2411,8 @@ const enterRole = (account: string) => {
     const as = who;
     if (!as) return;
     const of = inUse(as, rolePath);
-    const listed = roleRows?.of === of ? roleRows.rows.find((r) => r.account === account) : undefined;
-    if (!listed) return;
+    const drawn = rolesDrawn(roleRows.known(of));
+    if (drawn.draw !== "rows" || !drawn.rows.some((r) => r.account === account)) return;
     // (The registry's level is the lowest along the way to it; asked again NOW, so that a row drawn a while ago
     // does not enter a role the person has since lost.)
     void roles.rolesOf(of).then((now) => {
@@ -2450,12 +2448,16 @@ roles.onMembersChanged((change) => {
 const rolesSection = (): Node[] => {
     if (!who) return [];
     const of = inUse(who, rolePath);
-    const rows = roleRows?.of === of ? roleRows.rows : undefined;
+    const drawn = rolesDrawn(roleRows.known(of), rolePath.length ? roles.nameOf(of) : undefined);
     const head = el("div", { class: "head" }, el("span", {}, rolePath.length ? `Roles of ${roles.nameOf(of)}` : "Roles"));
-    if (!rows || !rows.length) return rolePath.length ? [head, el("p", { class: "said", id: "roles-none" }, rows ? `${roles.nameOf(of)} has no roles of its own.` : "\u00a0"), el("div", { class: "rule" })] : [];
+    const rule = el("div", { class: "rule" });
+    // (Not answered yet: the section keeps its place, and says neither "none" nor that it failed.)
+    if (drawn.draw === "waiting") return [head, el("p", { class: "said", id: "roles-waiting" }, "\u00a0"), rule];
+    if (drawn.draw === "none") return [head, el("p", { class: "said", id: "roles-none" }, drawn.words), rule];
+    if (drawn.draw === "failed") return [head, el("p", { class: "said", id: "roles-failed", role: "status" }, drawn.words), el("button", { class: "item", type: "button", id: "roles-again", "data-do": drawn.again.press }, drawn.again.label), rule];
     return [
         head,
-        ...rows.map((r) => {
+        ...drawn.rows.map((r) => {
             const name = roles.nameOf(r.account);
             const words = roleRowWords({ ...r, name }, r.via ? roles.nameOf(r.via) : "", r.waiting, r.ready);
             return el(
@@ -2792,6 +2794,8 @@ document.addEventListener("click", (event) => {
         // (THE PERSON'S OWN PRESS on a row of the dock's: said as that where the app turns out not to be installed.)
         return show(t.dataset.open, t.dataset.path, true, undefined, "pressed");
     }
+    // ("Try again", where the Roles section could not be read: it is asked again; the panel stays.)
+    if (t.dataset.do === ROLES_AGAIN) return void (who && void roleRows.again(inUse(who, rolePath)));
     // ("Get more apps", under the account's apps in the network's panel: the store's own page.)
     if (t.dataset.do === "net-store") {
         closePanel();
@@ -4161,7 +4165,7 @@ const start = (account_: string | null) => {
     document.getElementById("role-left")?.remove();
     // (Whoever waited to be told who is signed in looks again: `shownTo`, `whenRoleKnown`.)
     for (const go of roleWaiters.splice(0)) go();
-    roleRows = undefined;
+    roleRows.forget();
     roleSaid = "";
     roleNoteIs("role-changed");
     // (And what could not be read was the stack before: the count and the asking again are that stack's.)

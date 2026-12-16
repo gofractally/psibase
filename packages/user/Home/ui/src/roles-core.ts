@@ -374,6 +374,76 @@ export const COULD_NOT_ASK = "could not ask";
 export const couldNotAsk = (why: string): Error => new Error(`${COULD_NOT_ASK}: ${why}`);
 
 /**
+ * WHAT IS KNOWN OF THE ACCOUNTS ONE ACCOUNT MAY ACT AS (the Roles section of the account's panel): the three states of
+ * a question. Undefined: not answered yet (asked, and on its way). `COULD_NOT_ASK`: it could not be asked. `{ answer }`:
+ * answered, and the answer may be none.
+ */
+export type RolesKnown<R> = { answer: readonly R[] } | typeof COULD_NOT_ASK | undefined;
+/** The press that asks again, where the accounts could not be read (the `data-do` of the button). */
+export const ROLES_AGAIN = "roles-again";
+/**
+ * WHAT THE ROLES SECTION DRAWS, from what is known. THE THREE STATES NEVER LOOK ALIKE: an answer of none says there
+ * are none; a question that could not be asked says THAT, with the press that asks again, and never "none"; and
+ * while nothing is answered yet the section keeps its place with an empty line, and says neither.
+ * `inRole`: the name of the account in use where the person acts in a role (its own roles are asked, and the words
+ * are about it); undefined for the person themselves.
+ */
+export type RolesDrawn<R> =
+    | { draw: "waiting" }
+    | { draw: "rows"; rows: readonly R[] }
+    | { draw: "none"; words: string }
+    | { draw: "failed"; words: string; again: { press: typeof ROLES_AGAIN; label: string } };
+export const rolesDrawn = <R>(known: RolesKnown<R>, inRole?: string): RolesDrawn<R> => {
+    if (known === undefined) return { draw: "waiting" };
+    if (known === COULD_NOT_ASK) return { draw: "failed", words: "Shared accounts could not be read.", again: { press: ROLES_AGAIN, label: "Try again" } };
+    if (known.answer.length) return { draw: "rows", rows: known.answer };
+    return { draw: "none", words: inRole === undefined ? "You have no shared accounts yet." : `${inRole} has no roles of its own.` };
+};
+/**
+ * THE ROLES SECTION'S QUESTION, KEPT: what is known for ONE account (the account in use), asked with `ask` and said
+ * to `changed` whenever what is known changes.
+ *   `read(of)`    asks for `of`. What is known of ANOTHER account is dropped at once; what is known of the same one
+ *                 stays up until the new word is in. However it fails it COULD NOT BE ASKED, and that replaces an
+ *                 earlier answer: rows that could not be read again are not shown as if they had been.
+ *   `again(of)`   the person's "Try again": the failure's line comes down (nothing is answered yet), and it is asked.
+ *   `forget()`    the account in use changed, or nobody is signed in: nothing is known, and a word on its way for
+ *                 the account before is dropped.
+ */
+export const rolesAsked = <R>(ask: (of: string) => Promise<readonly R[]>, changed: () => void) => {
+    let kept: { of: string; known: RolesKnown<R> } | undefined;
+    let asking: object | undefined;
+    const read = (of: string): Promise<void> => {
+        const mine = {};
+        asking = mine;
+        if (kept?.of !== of) kept = { of, known: undefined };
+        return ask(of)
+            .then(
+                (rows): RolesKnown<R> => ({ answer: rows }),
+                (): RolesKnown<R> => COULD_NOT_ASK,
+            )
+            .then((known) => {
+                if (asking !== mine) return;
+                asking = undefined;
+                kept = { of, known };
+                changed();
+            });
+    };
+    return {
+        known: (of: string): RolesKnown<R> => (kept?.of === of ? kept.known : undefined),
+        read,
+        again: (of: string): Promise<void> => {
+            kept = { of, known: undefined };
+            changed();
+            return read(of);
+        },
+        forget: (): void => {
+            kept = undefined;
+            asking = undefined;
+        },
+    };
+};
+
+/**
  * `ask`, UNTIL IT IS ANSWERED. Whatever way it fails it could not be asked, and it is asked again after `wait(n)`
  * (n: the askings so far), for as long as `still()` says the answer is wanted. `{ answer }`: what was answered, which
  * may itself be "none". Undefined: no longer wanted; NOTHING WAS ANSWERED, and the caller concludes nothing.
