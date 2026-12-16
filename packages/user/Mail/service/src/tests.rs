@@ -31,14 +31,81 @@ fn notices() -> Vec<(AccountNumber, AccountNumber)> {
         .collect()
 }
 
-/// The answer to a query asked by `user` (None: nobody signed in).
-fn ask(chain: &Chain, user: Option<AccountNumber>, query: &str) -> serde_json::Value {
-    let session = user
-        .map(|user| chain.login(user, MAIL).unwrap())
+/// One request of the query service's pql doors, with `login` (empty: as nobody): the reply's bytes.
+/// `through`: asked at that app's host, under `/proxy/mail/`, as that app's page would ask it.
+fn door(
+    chain: &Chain,
+    login: &str,
+    through: Option<AccountNumber>,
+    post: psio::graphql::Post,
+) -> Result<Vec<u8>, String> {
+    let mut headers = Vec::new();
+    if !login.is_empty() {
+        headers.push(HttpHeader::new("Authorization", &format!("Bearer {login}")));
+    }
+    let at = through.unwrap_or(MAIL);
+    let under = through
+        .map(|_| format!("/proxy/{MAIL}"))
         .unwrap_or_default();
-    let reply: serde_json::Value = chain.graphql_auth(MAIL, query, &session).unwrap();
+    let (method, target, body) = match post {
+        psio::graphql::Post::Schema => ("GET", "/pql-schema", Vec::new()),
+        psio::graphql::Post::Query(body) => ("POST", "/pql", body.to_vec()),
+    };
+    let content = if method == "POST" {
+        "application/octet-stream"
+    } else {
+        ""
+    };
+    let reply = chain
+        .http(&HttpRequest {
+            host: format!("{at}.psibase.io"),
+            method: method.into(),
+            target: format!("{under}{target}").into(),
+            contentType: content.into(),
+            body: body.into(),
+            headers,
+        })
+        .map_err(|error| error.to_string())?;
+    if reply.status != 200 {
+        return Err(format!(
+            "status {}: {}",
+            reply.status,
+            String::from_utf8_lossy(&reply.body)
+        ));
+    }
+    Ok(reply.body.to_vec())
+}
+
+/// A query as `user` (nobody, for `None`), sent as pql, the only form the service takes (as Chat's tests
+/// send theirs): psio's client fetches the schema the service publishes, compiles the text against it,
+/// posts the compiled query to `/pql` and writes the pssz answer out as a GraphQL response. The data.
+fn ask_through(
+    chain: &Chain,
+    user: Option<AccountNumber>,
+    through: Option<AccountNumber>,
+    query: &str,
+) -> serde_json::Value {
+    let login = user
+        .map(|user| chain.login(user, through.unwrap_or(MAIL)).unwrap())
+        .unwrap_or_default();
+    let handlers = psibase::schema_handlers();
+    let answer = psio::graphql::Client::plain_json()
+        .graphql::<String>(
+            query,
+            &psio::graphql::Variables::new(),
+            Some(&handlers),
+            |post| door(chain, &login, through, post),
+        )
+        .unwrap_or_else(|error| panic!("{query}: {error}"));
+    let reply: serde_json::Value =
+        serde_json::from_str(&answer).unwrap_or_else(|error| panic!("{query}: {error}: {answer}"));
     assert!(reply.get("errors").is_none(), "{reply}");
     reply["data"].clone()
+}
+
+/// The answer to a query asked by `user` (None: nobody signed in).
+fn ask(chain: &Chain, user: Option<AccountNumber>, query: &str) -> serde_json::Value {
+    ask_through(chain, user, None, query)
 }
 
 /// The same question asked through another app's host, where `user` is signed in: the node hands it on
@@ -49,30 +116,7 @@ fn passed_on(
     user: AccountNumber,
     query: &str,
 ) -> serde_json::Value {
-    let session = chain.login(user, through).unwrap();
-    let body = HttpBody::graphql(query);
-    let reply = chain
-        .http(&HttpRequest {
-            host: format!("{through}.psibase.io"),
-            method: "POST".into(),
-            target: format!("/proxy/{MAIL}/graphql").into(),
-            contentType: body.contentType,
-            body: body.body,
-            headers: vec![HttpHeader::new(
-                "Authorization",
-                &format!("Bearer {session}"),
-            )],
-        })
-        .unwrap();
-    assert_eq!(
-        reply.status,
-        200,
-        "{}",
-        String::from_utf8_lossy(&reply.body)
-    );
-    let reply: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
-    assert!(reply.get("errors").is_none(), "{reply}");
-    reply["data"].clone()
+    ask_through(chain, Some(user), Some(through), query)
 }
 
 #[psibase::test_case(packages("Mail"))]

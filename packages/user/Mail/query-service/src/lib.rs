@@ -16,7 +16,7 @@
 /// The most senders one request is given.
 pub const MAX_PAGE: usize = 100;
 
-#[psibase::service(name = "r-mail", query = "Query")]
+#[psibase::service(name = "mail+1", query = "Query")]
 mod service {
     use crate::MAX_PAGE;
     use mail::tables::*;
