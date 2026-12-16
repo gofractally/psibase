@@ -28,12 +28,22 @@ platforms = [
 # Write out exact versions rather than a semver range. (Defaults to false.)
 # exact-versions = true
 
-# Exclude tokio from workspace-hack - psibase handles platform-specific tokio features directly
-omitted-packages = ["tokio"]
-
 # Crates built for wasm32-unknown-unknown (the broker and what it links: `cargo build -p
 # psibase_broker --target wasm32-unknown-unknown`). They do not take the workspace-hack: it
 # would bring the host tools' dependencies (getrandom 0.3 through rand, which refuses that
 # target) into the broker's build.
 [final-excludes]
 workspace-members = ["psibase_broker", "psibase_vault", "psibase_app_keys", "psibase_client_plugin"]
+
+# Crates of the host tools that do not build for wasm32-wasip1. hakari works out each platform as
+# if every member were built for it, the host tools included, so without this it lists them for
+# wasm too, and every service and test crate built for wasm (they reach this crate through
+# psibase) fails to compile: tokio refuses its `net` and `fs` features there, clang-sys has no
+# loader. (The line `omitted-packages = ["tokio"]` that stood here was not a key hakari reads.)
+[traversal-excludes]
+third-party = [
+    { name = "tokio" },
+    { name = "tokio-tungstenite" },
+    { name = "reqwest" },
+    { name = "clang-sys" },
+]

@@ -25,3 +25,11 @@ platforms = [
 
 # Write out exact versions rather than a semver range. (Defaults to false.)
 # exact-versions = true
+
+# The client plugins' runtime is never unified. Its features change what a module IS:
+# `test-host` (asked for by the crates that play a host in the chain tester) makes a plugin
+# send to the played host and import no `psi.send`, so a shipped plugin built with it loads
+# in a browser and never answers; `view` links the terminal's drawing code. Each crate gets
+# exactly the features it names.
+[traversal-excludes]
+third-party = [{ name = "psibase_client_plugin", path = "../../rust/psibase_client_plugin" }]

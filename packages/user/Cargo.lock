@@ -4105,7 +4105,6 @@ dependencies = [
  "percent-encoding",
  "pkcs8",
  "portable-atomic",
- "psibase_client_plugin",
  "psio",
  "rand_core 0.6.4",
  "sec1",

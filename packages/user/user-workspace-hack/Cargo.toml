@@ -47,7 +47,6 @@ once_cell = { version = "1", default-features = false, features = ["critical-sec
 p256 = { version = "0.13", features = ["ecdh"] }
 percent-encoding = { version = "2" }
 pkcs8 = { version = "0.10", default-features = false, features = ["pem", "std"] }
-psibase_client_plugin = { path = "../../../rust/psibase_client_plugin", features = ["test-host", "view"] }
 psio = { path = "../../../external/psio/rust/psio", features = ["async-graphql", "chrono", "pjson"] }
 rand_core = { version = "0.6", default-features = false, features = ["std"] }
 sec1 = { version = "0.7", features = ["pem", "std", "subtle"] }
@@ -93,7 +92,6 @@ once_cell = { version = "1", default-features = false, features = ["critical-sec
 p256 = { version = "0.13", features = ["ecdh"] }
 percent-encoding = { version = "2" }
 pkcs8 = { version = "0.10", default-features = false, features = ["pem", "std"] }
-psibase_client_plugin = { path = "../../../rust/psibase_client_plugin", features = ["test-host", "view"] }
 psio = { path = "../../../external/psio/rust/psio", features = ["async-graphql", "chrono", "pjson"] }
 rand_core = { version = "0.6", default-features = false, features = ["std"] }
 sec1 = { version = "0.7", features = ["pem", "std", "subtle"] }

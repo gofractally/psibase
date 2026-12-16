@@ -57,7 +57,6 @@ psio = { path = "../../external/psio/rust/psio", features = ["async-graphql", "c
 rand = { version = "0.8", features = ["small_rng"] }
 rand_core = { version = "0.6", default-features = false, features = ["std"] }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa-onepass", "dfa-search", "hybrid", "meta", "nfa", "perf", "unicode"] }
-reqwest = { version = "0.13", default-features = false, features = ["gzip", "json", "rustls"] }
 scopeguard = { version = "1" }
 sec1 = { version = "0.7", features = ["pem", "std", "subtle"] }
 semver = { version = "1", features = ["serde"] }
@@ -71,9 +70,7 @@ spki = { version = "0.7", default-features = false, features = ["pem", "std"] }
 stable_deref_trait = { version = "1", default-features = false, features = ["std"] }
 syn-dff4ba8e3ae991db = { package = "syn", version = "1", features = ["extra-traits", "full", "visit", "visit-mut"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
-sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
-tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
-tokio-tungstenite = { version = "0.28" }
+thiserror = { version = "2" }
 toml_datetime = { version = "0.6", default-features = false, features = ["serde"] }
 zeroize = { version = "1" }
 
@@ -117,7 +114,6 @@ psio = { path = "../../external/psio/rust/psio", features = ["async-graphql", "c
 rand = { version = "0.8", features = ["small_rng"] }
 rand_core = { version = "0.6", default-features = false, features = ["std"] }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa-onepass", "dfa-search", "hybrid", "meta", "nfa", "perf", "unicode"] }
-reqwest = { version = "0.13", default-features = false, features = ["gzip", "json", "rustls"] }
 scopeguard = { version = "1" }
 sec1 = { version = "0.7", features = ["pem", "std", "subtle"] }
 semver = { version = "1", features = ["serde"] }
@@ -131,9 +127,7 @@ spki = { version = "0.7", default-features = false, features = ["pem", "std"] }
 stable_deref_trait = { version = "1", default-features = false, features = ["std"] }
 syn-dff4ba8e3ae991db = { package = "syn", version = "1", features = ["extra-traits", "full", "visit", "visit-mut"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
-sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
-tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
-tokio-tungstenite = { version = "0.28" }
+thiserror = { version = "2" }
 toml_datetime = { version = "0.6", default-features = false, features = ["serde"] }
 zeroize = { version = "1" }
 
@@ -141,131 +135,86 @@ zeroize = { version = "1" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 clap = { version = "4", default-features = false, features = ["string"] }
 clap_builder = { version = "4", default-features = false, features = ["string"] }
-flate2 = { version = "1", features = ["zlib-rs"] }
-hyper = { version = "1", features = ["client", "http1", "server"] }
-hyper-util = { version = "0.1", features = ["client-legacy", "client-proxy", "http1", "server", "service"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["http1", "server", "service", "tokio"] }
 libc = { version = "0.2" }
 mio = { version = "1", features = ["net", "os-ext"] }
 rustix = { version = "0.38", features = ["fs", "mm", "stdio", "termios"] }
-rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "std", "tls12"] }
-simd-adler32 = { version = "0.3", default-features = false, features = ["std"] }
-tokio = { version = "1", default-features = false, features = ["full"] }
-tokio-rustls = { version = "0.26", features = ["aws-lc-rs"] }
-tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
-tower-http = { version = "0.6", features = ["decompression-gzip", "follow-redirect", "fs", "trace"] }
-tracing = { version = "0.1", default-features = false, features = ["log", "std"] }
+tower = { version = "0.5", default-features = false, features = ["log", "make", "util"] }
 
 [target.x86_64-unknown-linux-gnu.build-dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
+cc = { version = "1", default-features = false, features = ["parallel"] }
 clap = { version = "4", default-features = false, features = ["string"] }
 clap_builder = { version = "4", default-features = false, features = ["string"] }
-flate2 = { version = "1", features = ["zlib-rs"] }
-hyper = { version = "1", features = ["client", "http1", "server"] }
-hyper-util = { version = "0.1", features = ["client-legacy", "client-proxy", "http1", "server", "service"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["http1", "server", "service", "tokio"] }
 libc = { version = "0.2" }
 mio = { version = "1", features = ["net", "os-ext"] }
 rustix = { version = "0.38", features = ["fs", "mm", "stdio", "termios"] }
-rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "std", "tls12"] }
-simd-adler32 = { version = "0.3", default-features = false, features = ["std"] }
-tokio = { version = "1", default-features = false, features = ["full"] }
-tokio-rustls = { version = "0.26", features = ["aws-lc-rs"] }
-tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
-tower-http = { version = "0.6", features = ["decompression-gzip", "follow-redirect", "fs", "trace"] }
-tracing = { version = "0.1", default-features = false, features = ["log", "std"] }
+tower = { version = "0.5", default-features = false, features = ["log", "make", "util"] }
 
 [target.aarch64-unknown-linux-gnu.dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
 clap = { version = "4", default-features = false, features = ["string"] }
 clap_builder = { version = "4", default-features = false, features = ["string"] }
-flate2 = { version = "1", features = ["zlib-rs"] }
-hyper = { version = "1", features = ["client", "http1", "server"] }
-hyper-util = { version = "0.1", features = ["client-legacy", "client-proxy", "http1", "server", "service"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["http1", "server", "service", "tokio"] }
 mio = { version = "1", features = ["net", "os-ext"] }
 rustix = { version = "0.38", features = ["fs", "mm", "stdio", "termios"] }
-rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "std", "tls12"] }
 sha2 = { version = "0.10", default-features = false, features = ["asm"] }
-simd-adler32 = { version = "0.3", default-features = false, features = ["std"] }
-tokio = { version = "1", default-features = false, features = ["full"] }
-tokio-rustls = { version = "0.26", features = ["aws-lc-rs"] }
-tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
-tower-http = { version = "0.6", features = ["decompression-gzip", "follow-redirect", "fs", "trace"] }
-tracing = { version = "0.1", default-features = false, features = ["log", "std"] }
+tower = { version = "0.5", default-features = false, features = ["log", "make", "util"] }
 
 [target.aarch64-unknown-linux-gnu.build-dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
+cc = { version = "1", default-features = false, features = ["parallel"] }
 clap = { version = "4", default-features = false, features = ["string"] }
 clap_builder = { version = "4", default-features = false, features = ["string"] }
-flate2 = { version = "1", features = ["zlib-rs"] }
-hyper = { version = "1", features = ["client", "http1", "server"] }
-hyper-util = { version = "0.1", features = ["client-legacy", "client-proxy", "http1", "server", "service"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["http1", "server", "service", "tokio"] }
 mio = { version = "1", features = ["net", "os-ext"] }
 rustix = { version = "0.38", features = ["fs", "mm", "stdio", "termios"] }
-rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "std", "tls12"] }
 sha2 = { version = "0.10", default-features = false, features = ["asm"] }
-simd-adler32 = { version = "0.3", default-features = false, features = ["std"] }
-tokio = { version = "1", default-features = false, features = ["full"] }
-tokio-rustls = { version = "0.26", features = ["aws-lc-rs"] }
-tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
-tower-http = { version = "0.6", features = ["decompression-gzip", "follow-redirect", "fs", "trace"] }
-tracing = { version = "0.1", default-features = false, features = ["log", "std"] }
+tower = { version = "0.5", default-features = false, features = ["log", "make", "util"] }
 
 [target.wasm32-wasip1.dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
-clang-sys = { version = "1", default-features = false, features = ["clang_10_0", "runtime"] }
 either = { version = "1" }
 itertools-5ef9efb8ec2df382 = { package = "itertools", version = "0.12" }
 libc = { version = "0.2", features = ["extra_traits"] }
 once_cell = { version = "1" }
 rustix = { version = "0.38", features = ["fs", "termios"] }
-wasi = { version = "0.11" }
 
 [target.wasm32-wasip1.build-dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
-clang-sys = { version = "1", default-features = false, features = ["clang_10_0", "runtime"] }
 either = { version = "1" }
 itertools-5ef9efb8ec2df382 = { package = "itertools", version = "0.12" }
 libc = { version = "0.2", features = ["extra_traits"] }
 once_cell = { version = "1" }
 prettyplease = { version = "0.2", default-features = false, features = ["verbatim"] }
 rustix = { version = "0.38", features = ["fs", "termios"] }
-wasi = { version = "0.11" }
 
 [target.aarch64-apple-darwin.dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
 clap = { version = "4", default-features = false, features = ["string"] }
 clap_builder = { version = "4", default-features = false, features = ["string"] }
-flate2 = { version = "1", features = ["zlib-rs"] }
-hyper = { version = "1", features = ["client", "http1", "server"] }
-hyper-util = { version = "0.1", features = ["client-legacy", "client-proxy", "http1", "server", "service"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["http1", "server", "service", "tokio"] }
 libc = { version = "0.2", features = ["extra_traits"] }
-mio = { version = "1", features = ["net", "os-ext"] }
 rustix = { version = "0.38", features = ["fs", "mm", "stdio", "termios"] }
-rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "std", "tls12"] }
 sha2 = { version = "0.10", default-features = false, features = ["asm"] }
-simd-adler32 = { version = "0.3", default-features = false, features = ["std"] }
-tokio = { version = "1", default-features = false, features = ["full"] }
-tokio-rustls = { version = "0.26", features = ["aws-lc-rs"] }
-tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
-tower-http = { version = "0.6", features = ["decompression-gzip", "follow-redirect", "fs", "trace"] }
-tracing = { version = "0.1", default-features = false, features = ["log", "std"] }
+tower = { version = "0.5", default-features = false, features = ["log", "make", "util"] }
 
 [target.aarch64-apple-darwin.build-dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
+cc = { version = "1", default-features = false, features = ["parallel"] }
 clap = { version = "4", default-features = false, features = ["string"] }
 clap_builder = { version = "4", default-features = false, features = ["string"] }
-flate2 = { version = "1", features = ["zlib-rs"] }
-hyper = { version = "1", features = ["client", "http1", "server"] }
-hyper-util = { version = "0.1", features = ["client-legacy", "client-proxy", "http1", "server", "service"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["http1", "server", "service", "tokio"] }
 libc = { version = "0.2", features = ["extra_traits"] }
-mio = { version = "1", features = ["net", "os-ext"] }
 rustix = { version = "0.38", features = ["fs", "mm", "stdio", "termios"] }
-rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "std", "tls12"] }
 sha2 = { version = "0.10", default-features = false, features = ["asm"] }
-simd-adler32 = { version = "0.3", default-features = false, features = ["std"] }
-tokio = { version = "1", default-features = false, features = ["full"] }
-tokio-rustls = { version = "0.26", features = ["aws-lc-rs"] }
-tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
-tower-http = { version = "0.6", features = ["decompression-gzip", "follow-redirect", "fs", "trace"] }
-tracing = { version = "0.1", default-features = false, features = ["log", "std"] }
+tower = { version = "0.5", default-features = false, features = ["log", "make", "util"] }
 
 ### END HAKARI SECTION

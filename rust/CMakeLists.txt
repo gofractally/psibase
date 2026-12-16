@@ -49,6 +49,15 @@ add_test(
 # Exit 3 is "rustfmt is not installed here": shown as skipped, never as passed.
 set_tests_properties(rs-test-fmt PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 3)
 
+# Every client plugin the build's packages ship imports `psi.send`: none was
+# built with the runtime's test host (a workspace-hack crate can turn that
+# feature on for every plugin without any crate asking for it).
+add_test(
+    NAME rs-test-client-plugin-imports
+    COMMAND python3 ${CMAKE_SOURCE_DIR}/tools/check-client-plugin-imports.py ${CMAKE_BINARY_DIR}/share/psibase/packages
+)
+set_tests_properties(rs-test-client-plugin-imports PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 3)
+
 # The client-state compliance audit (tools/client-state/README.md): every
 # client plugin of the build's packages, held to the checks of the pattern.
 # It reads built artefacts only (the .psi files of the packages directory,
