@@ -1,5 +1,7 @@
 import { useState } from "react";
 
+import { LOOK_AT_WORDS, leaveField, quietProps } from "@/lib/quiet";
+
 import { Button } from "@shared/shadcn/ui/button";
 
 /** `/`, nobody signed in: sign in, or look at an account's files. */
@@ -23,7 +25,10 @@ export const Landing = ({
                 className="space-y-2 text-sm"
                 onSubmit={(event) => {
                     event.preventDefault();
-                    if (name.trim()) onOpen?.(name.trim().toLowerCase());
+                    if (!name.trim()) return;
+                    // (The field is left before the account's files take this page's place.)
+                    leaveField();
+                    onOpen?.(name.trim().toLowerCase());
                 }}
             >
                 <label htmlFor="look-at" className="text-muted-foreground block">
@@ -31,12 +36,10 @@ export const Landing = ({
                 </label>
                 <span className="flex gap-2">
                     <input
-                        id="look-at"
                         value={name}
                         onChange={(event) => setName(event.target.value)}
-                        placeholder="account name"
-                        autoComplete="off"
                         className="border-input bg-background min-w-0 flex-1 rounded-md border px-3 py-1.5"
+                        {...quietProps(LOOK_AT_WORDS)}
                     />
                     <Button type="submit" variant="outline">Open</Button>
                 </span>

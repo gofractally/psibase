@@ -282,6 +282,9 @@ describe("a host's files in the Files page", () => {
         expect(text(at("share-sheet"))).toMatch(/^Who can read taxes\.pdf\?/);
         await press(at("share-level-3"));
         expect((at("share-save") as HTMLButtonElement).disabled).toBe(true);
+        // (Nobody's sign-in to a browser: an example, words that are not a manager's, no name.)
+        const readers = at("share-readers") as HTMLInputElement;
+        expect([readers.placeholder, readers.getAttribute("aria-label"), readers.hasAttribute("name"), readers.getAttribute("autocomplete"), readers.getAttribute("data-form-type")]).toEqual(["bob carol", "Who may read, separated by spaces", false, "off", "other"]);
         await typed(at("share-readers"), "@Bob, carol bob");
         expect(text(at("share-sealed"))).toBe("This file is sealed. The people you share with are handed it but cannot open it yet.");
         await press(at("share-save"));
