@@ -12,8 +12,6 @@ describe("the look is the person's choice, from the first picture", () => {
         expect(page.indexOf(script)).toBeGreaterThan(0);
         expect(page.indexOf(script)).toBeLessThan(page.indexOf("<style>"));
         expect(page.indexOf(script)).toBeLessThan(page.indexOf("<body>"));
-        // After the one inline script, which sends the question of whose session this is: that waits for nothing.
-        expect(page.indexOf(script)).toBeGreaterThan(page.indexOf("window.__whoami = fetch("));
         expect(page).toContain('<meta name="color-scheme" content="light dark" />');
     });
 });
@@ -40,17 +38,28 @@ describe("what index.html has for it", () => {
         expect(page.match(/<[a-z]+\b[^>]*data-when="in"/g)?.length).toBe(3);
         expect(page.match(/<[a-z]+\b[^>]*data-when="out"/g)?.length).toBe(5);
     });
-    it("NOBODY IS SHOWN THE OTHER'S BUTTONS FIRST: where scripts run, the marked parts wait for the answer; one of the two is never drawn", () => {
-        expect(page).toContain('html.js:not([data-account]) #landing [data-when] { visibility: hidden; }');
+    it("NOBODY IS SHOWN THE OTHER'S BUTTONS: the root says who the page is for before the style sheet and the body are read, and one of the two is never drawn", () => {
+        const said = page.indexOf('root.setAttribute("data-account", name ? "in" : "out");');
+        expect(said).toBeGreaterThan(0);
+        expect(said).toBeLessThan(page.indexOf("<style>"));
+        expect(said).toBeLessThan(page.indexOf("<body>"));
         expect(page).toMatch(/html\[data-account="in"\] #landing \[data-when="out"\],\s*html:not\(\[data-account="in"\]\) #landing \[data-when="in"\] \{ display: none; \}/);
-        expect(page).toContain('document.documentElement.classList.add("js");');
+        // (Nothing is held back while an answer is waited for: there is none to wait for.)
+        expect(page).not.toMatch(/visibility: hidden; \}\s*\n[^\n]*data-when|not\(\[data-account\]\)/);
+    });
+    it("THE BRAND is not a fixed name: the script after the bar writes the network's", () => {
+        expect(page).toMatch(/<a class="brand" href="#top"><span class="brand-mark" aria-hidden="true"><\/span><span class="brand-name" data-network><\/span><\/a>/);
     });
 });
 
-describe("the page's script (main.ts)", () => {
+describe("the page's script (main.ts) and what the page asks of the network", () => {
     const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
-    it("shows the account from the node's answer, and loads no second view", () => {
-        expect(main).toMatch(/account\.ready\.then\(\(signedInAs\) => \{\s*showAccount\(document, location, signedInAs\);/);
-        expect(main).not.toMatch(/import\(|clientPlugin|getSupervisor|from "\.\/home"/);
+    it("NOTHING ABOUT THE PERSON: no session is asked for, no round of signing in is begun, no frame is made, and no second view is loaded", () => {
+        expect(main).not.toMatch(/whoami|enterQuietly|common-lib|import\(|clientPlugin|getSupervisor|createElement\("iframe"\)|fetch\(/);
+        expect(page).not.toMatch(/whoami|enterQuietly|import\(|createElement\("iframe"\)|fetch\(|<iframe/);
+        expect(main).not.toMatch(/from "\.\/home"/);
+    });
+    it("Open Home is a plain link to Home", () => {
+        expect(main).toMatch(/for \(const a of document\.querySelectorAll<HTMLAnchorElement>\("\[data-open-home\]"\)\) a\.href = homeAddress\(location\);/);
     });
 });

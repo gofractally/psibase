@@ -13,32 +13,18 @@ import {
 const appDirectory = path.resolve(__dirname);
 verifyViteCache(appDirectory);
 
-// What index.html says before any script has run (gofractally/psibase#2315).
-//
-// Every script the page goes on to load is named in it as a module preload,
-// so that the browser asks for all of them with the page's first script and
-// not one after another as each is found: the chunks of this build, if it
-// has any, and the network's account module, which is the node's own file
-// and not part of the build. Vite's own preloading is off (below): it names
-// only the entry's static imports in the page.
-//
-// The page has one inline script, and its content policy allows scripts
-// from its own host and that one script by its hash (../site-settings/_csp).
-// A change to the script that is not carried to the policy would be
-// refused by the browser, silently, on a deployed page: the build stops
-// instead and says what the policy must name.
-//
-// The account module, which the first script imports: who is signed in and
-// the rounds of signing in. A small file; the page loads nothing else of
-// the node's (no supervisor, no plugin).
-const ACCOUNT_LIB = "/common/account.js";
-
+// The page has inline scripts (who is in front on this device, read before
+// the first picture; index.html), and its content policy allows scripts
+// from its own host and those scripts by their hashes
+// (../site-settings/_csp). A change to one that is not carried to the policy
+// would be refused by the browser, silently, on a deployed page: the build
+// stops instead and says what the policy must name.
 const declaredUpFront = (appDirectory: string): Plugin => ({
     name: "www-declared-up-front",
     apply: "build",
     transformIndexHtml: {
         order: "post",
-        handler(html, { bundle, filename }) {
+        handler(html, { filename }) {
             // The case files (signing.html) are a page with one small
             // script and nothing to wait for: none of this is theirs.
             if (path.basename(filename) !== "index.html") return [];
@@ -53,18 +39,11 @@ const declaredUpFront = (appDirectory: string): Plugin => ({
                 const hash = `'sha256-${createHash("sha256").update(script).digest("base64")}'`;
                 if (!policy.includes(hash))
                     throw new Error(
-                        `index.html's inline script is not the one the page's content policy allows. ` +
+                        `An inline script of index.html is not one the page's content policy allows. ` +
                             `script-src in packages/user/Www/site-settings/_csp must name ${hash}`,
                     );
             }
-            const chunks = Object.values(bundle ?? {})
-                .filter((file) => file.type === "chunk" && !file.isEntry)
-                .map((file) => `/${file.fileName}`);
-            return [...chunks, ACCOUNT_LIB].map((href) => ({
-                tag: "link",
-                attrs: { rel: "modulepreload", crossorigin: true, href },
-                injectTo: "head" as const,
-            }));
+            return [];
         },
     },
 });
@@ -75,9 +54,7 @@ const declaredUpFront = (appDirectory: string): Plugin => ({
 export default defineConfig((config) => ({
     plugins: [
         createSharedViteConfig({ manualChunks: {} }),
-        // (Not built in, as it is for the other pages: this page names
-        // the two files itself, below, and its content policy and first
-        // script are fitted to that. gofractally/psibase#2315)
+        // (Not built in: this page uses none of the node's library.)
         createPsibaseConfig(config, { appDirectory, bundleCommonLib: false }),
         declaredUpFront(appDirectory),
         // What a signed-in person's browser may fetch ahead (/warm.json):

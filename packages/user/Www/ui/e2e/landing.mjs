@@ -12,7 +12,8 @@
 //
 // The rules it holds the pages to:
 //   - a visitor who is not signed in gets the landing page at www and at
-//     the network's bare name: no sign-in page, no supervisor, no error,
+//     the network's bare name: no sign-in page, no supervisor, no frame, no
+//     question of whose session this is (the page has none), no error,
 //     nothing refused by the content policy and nothing asked of a host
 //     outside the network;
 //   - the page is a file of www's site in Files, and comes with the policy
@@ -179,15 +180,12 @@ await step("a visitor gets the landing page at www: no sign-in page, no supervis
     check(!(await visible("#landing [data-open-home]")) && !(await visible("#landing nav .nav-avatar")), "a visitor is shown an account's part");
     await page.waitForTimeout(800);
     check(new URL(page.url()).host === `www.${root}`, `then sent to ${page.url()}`);
-    // Of the supervisor only the small page that says whether this browser
-    // is signed in: not the supervisor itself, its library or a plugin.
-    const fromSupervisor = asked.filter((u) => new URL(u).host.startsWith("supervisor."));
-    const heavy = fromSupervisor.filter((u) => {
-        const p = new URL(u).pathname;
-        return p === "/" || p.includes("common-lib") || p.endsWith(".wasm") || /\/assets\/(index|main|vendor)-/.test(p);
-    });
-    check(fromSupervisor.some((u) => u.endsWith("/signed-in.html")), "the page did not ask whether this browser is signed in");
-    check(heavy.length === 0, `the supervisor was loaded for a visitor: ${heavy.join(" ")}`);
+    // THE PAGE ASKS THE NETWORK NOTHING ABOUT THE PERSON: nothing of the supervisor or the vault is loaded, no frame
+    // is made, and its own host is not asked whose session this is (it has none).
+    const elsewhere = asked.filter((u) => /^(supervisor|vault)\./.test(new URL(u).host));
+    check(elsewhere.length === 0, `the page loaded ${elsewhere.join(" ")}`);
+    check(!asked.some((u) => new URL(u).pathname === "/common/whoami"), "the page asked its host whose session this is");
+    check((await page.locator("iframe").count()) === 0, "the page has a frame");
     await clean();
     check((await session()) === null, `the session says ${await session()}`);
     const href = await page.getAttribute("#landing [data-sign-in]", "href");
@@ -195,7 +193,7 @@ await step("a visitor gets the landing page at www: no sign-in page, no supervis
     // Its one script is the app's own file: none is written into the page
     // but the one that asks who the session is for.
     const scripts = await page.evaluate(() => [...document.scripts].map((s) => s.src || "inline"));
-    check(scripts.filter((s) => s === "inline").length === 1, `scripts in the page: ${scripts.join(" ")}`);
+    check(scripts.filter((s) => s === "inline").length === 2, `scripts in the page: ${scripts.join(" ")}`);
     check((await page.locator("#landing [onclick], #landing iframe, #landing img[src^='http']").count()) === 0, "the landing page has a handler, a frame or a picture from elsewhere written into it");
     const requests = asked.filter((u) => !u.startsWith("data:")).length;
     return `${took} ms to load, ${requests} requests`;
@@ -252,7 +250,7 @@ const PARTS = [
 
 await step("the landing page shows every part with its heading, each arriving as it is scrolled to", async () => {
     const bar = await words("#landing nav");
-    for (const entry of ["psinet", "Why Psinet", "Signing", "Competitors", "How it works", "Log in", "Sign up"])
+    for (const entry of [root.replace(/:\d+$/, ""), "Why Psinet", "Signing", "Competitors", "How it works", "Log in", "Sign up"])
         check(bar.includes(entry), `the bar lacks "${entry}": ${bar}`);
     check((await words("#landing h1")) === "Psinet: the whole app on every node", `the page's heading is "${await words("#landing h1")}"`);
     const order = await page.evaluate(() => [...document.querySelectorAll("#landing main > section")].map((s) => (s.id ? `#${s.id}` : `.${s.className}`)));
@@ -644,8 +642,8 @@ await context.addInitScript(() => {
     requestAnimationFrame(look);
 });
 
-// (THE CALL TO ACTION IS THE SIGN-IN FOR HOME: the sign-up ends in Home. A visit to www from a browser that is signed
-// in: the account module enters www as them, and `carryOn` goes there, `host`.)
+// (THE CALL TO ACTION IS THE SIGN-IN FOR HOME: the sign-up ends in Home, which says in the cookie of the network's
+// domain who is in front on this device. `carryOn` then goes to www, `host`, which reads the name there.)
 await step(`the bar's "Sign up" signs ${A} up, in Home; at www they then get the same page, with their mark and "Open Home"`, async () => {
     await page.goto(`${WWW}/`);
     // (The control pressed is in the window as the page loads, nothing scrolled: THE BAR'S "Sign up". The hero's two
@@ -668,7 +666,9 @@ await step(`the bar's "Sign up" signs ${A} up, in Home; at www they then get the
     await carryOn(visitor, A, { host: `www.${root}` });
     page = visitor.page;
     await page.waitForFunction(() => document.documentElement.dataset.account === "in", null, { timeout: T });
-    check((await session()) === A, `the session says ${await session()}`);
+    // (Known from the cookie of the network's domain that Home keeps, by name: www itself has no session.)
+    check((await session()) === null, `www has a session: ${await session()}`);
+    check(!asked.some((u) => new URL(u).host === `www.${root}` && new URL(u).pathname === "/common/whoami"), "the page asked its host whose session this is");
     const parts = await accountParts();
     check(parts.bar === `${A[0]}|Open Home`, `the bar's account part is "${parts.bar}"`);
     check(parts.hero === "Open Home" && parts.closing === "Open Home", `the hero's call is "${parts.hero}", the closing's "${parts.closing}"`);

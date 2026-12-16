@@ -3,11 +3,13 @@
     The network's front page, served at www.<root>: the SAME landing page for
     everyone (gofractally/psibase#2329, #2422). Someone signed in gets the
     same page with their own mark and "Open Home" where a visitor has "Log in"
-    and "Sign up" (src/account-part.ts); nothing else differs.
+    and "Sign up"; nothing else differs.
 
-    Everything needed for the first picture is in this file. Whose session
-    this is, is asked by the inline script in <head>, so that the answer is
-    on its way while the scripts are (gofractally/psibase#2315).
+    The page is static and has no session: it asks the network nothing about
+    the person. Who is in front on this device is read from the cookie of the
+    network's domain that Home keeps (`psibase-preferences`, its `now`: a
+    name), by the inline script in <head>, so the bar is right in the first
+    picture. Everything needed for that picture is in this file.
 -->
 <html lang="en">
     <head>
@@ -16,26 +18,42 @@
         <meta name="referrer" content="no-referrer" />
         <meta name="color-scheme" content="light dark" />
         <!--
-            Runs before the first picture, and before any other file has been
-            asked for. It is inline so that neither waits for it; the page's
-            content policy names it by its hash (../site-settings/_csp), and
-            the build fails if the two differ (vite.config.mts).
+            WHO IS IN FRONT ON THIS DEVICE, before the first picture. Inline,
+            so that nothing waits for it; the page's content policy names it
+            by its hash (../site-settings/_csp), and the build fails if the
+            two differ (vite.config.mts).
 
-            It asks the node whose session this is (a page cannot read its
-            session cookie), for main.ts to hear: the answer is on its way
-            while the scripts are. And it says that scripts run here: the
-            part of the page that depends on the answer is then held back
-            until the answer has come, so that neither "Sign up" nor "Open
-            Home" is shown to the wrong person first.
+            Home keeps one cookie for every page of the network
+            (`psibase-preferences`; common-lib preferences.ts): how the person
+            wants things to look, and `now`, the account in front on this
+            device ("" when nobody is: Home says so when the person signs out).
+            Only the NAME is taken, and only one that is an account's name:
+            anything else, and a cookie that is too long or not well made, is
+            nobody. The root then says "in" or "out", which the style sheet
+            goes by (the parts marked data-when), and the name, which the
+            script after the bar writes as text.
         -->
         <script>
             (function () {
-                document.documentElement.classList.add("js");
+                var root = document.documentElement;
+                var name = "";
+                root.classList.add("js");
                 try {
-                    window.__whoami = fetch("/common/whoami", { cache: "no-store" });
+                    var parts = document.cookie.split(";");
+                    for (var i = 0; i < parts.length; i++) {
+                        var at = parts[i].indexOf("=");
+                        if (at < 0 || parts[i].slice(0, at).trim() !== "psibase-preferences") continue;
+                        var value = parts[i].slice(at + 1).trim();
+                        if (value.length > 8192) break;
+                        var now = JSON.parse(decodeURIComponent(value)).now;
+                        if (typeof now === "string" && /^[a-z0-9][a-z0-9-]{0,31}$/.test(now)) name = now;
+                        break;
+                    }
                 } catch (e) {
-                    // main.ts asks.
+                    name = "";
                 }
+                if (name) root.setAttribute("data-front", name);
+                root.setAttribute("data-account", name ? "in" : "out");
             })();
         </script>
         <!--
@@ -812,12 +830,13 @@
             #landing .nav-login:hover { background: #ffffff16; }
             #landing .nav-avatar { width: 36px; height: 36px; display: grid; place-items: center; flex: none; border: 1px solid var(--line); border-radius: 50%; background: linear-gradient(140deg,#8d9bff55,#4ce0cb44); color: var(--ink); font-size: 15px; font-weight: 750; text-transform: uppercase; user-select: none; }
             /* THE SAME PAGE FOR EVERYONE, but for these: what is marked "out" is for a visitor, what is marked "in" for
-               someone signed in (account-part.ts says which, when the node has answered). Until then, where scripts
-               run, neither is shown and their room is kept: nobody sees the other's buttons first. Without scripts:
-               the visitor's. */
+               someone signed in. The script in <head> says which before the first picture, so one of the two is never
+               drawn. Without scripts: the visitor's. */
             html[data-account="in"] #landing [data-when="out"],
             html:not([data-account="in"]) #landing [data-when="in"] { display: none; }
-            html.js:not([data-account]) #landing [data-when] { visibility: hidden; }
+            #landing .brand { min-width: 0; }
+            #landing .brand-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+            #landing .brand-mark { flex: none; }
             #landing .account-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 12px; }
             #landing .closing .account-actions { justify-content: center; }
             #landing .button.account { border-color: transparent; background: #f1f3ff; color: #111727; }
@@ -843,8 +862,7 @@
             (gofractally/psibase#2329, its content gofractally/psibase#2422).
             Static: its links are filled in by main.ts, its moving parts
             (the stories, the permission example) are landing.ts, and it
-            makes no request but the one that asks whether anyone is signed
-            in. The parts marked data-when ("out": a visitor's "Log in" and
+            asks the network nothing about the person. The parts marked data-when ("out": a visitor's "Log in" and
             "Sign up"; "in": the account's mark and "Open Home"), the links
             marked data-sign-in and the section #featured-apps are this
             page's own, and the names lp-nav and lp-hero are what the tests
@@ -873,12 +891,31 @@
             </svg>
             <nav class="nav lp-nav" aria-label="Main navigation">
               <div class="wrap nav-inner">
-                <a class="brand" href="#top" aria-label="Psinet home"><span class="brand-mark" aria-hidden="true"></span>psinet</a>
+                <a class="brand" href="#top"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name" data-network></span></a>
                 <div class="nav-links"><a href="#story">Why Psinet</a><a href="#signing-solution">Signing</a><a href="#comparison">Competitors</a><a href="#platform">How it works</a></div>
                 <div class="nav-account" data-when="out"><a class="nav-login" data-sign-in href="/">Log in</a><a class="nav-cta" data-sign-in href="/">Sign up</a></div>
                 <div class="nav-account" data-when="in"><span class="nav-avatar" data-avatar role="img"></span><a class="nav-cta" data-open-home href="/" target="_top">Open Home</a></div>
               </div>
             </nav>
+            <!--
+                What the bar says that is not in this file: the network's name (this page's host less `www`), and
+                the mark of the account in front (its initial, and its name for someone who cannot see it). Written
+                as TEXT, here, so that they are in the first picture.
+            -->
+            <script>
+                (function () {
+                    var host = location.hostname;
+                    var brand = document.querySelector("#landing [data-network]");
+                    if (brand) brand.textContent = host.slice(host.indexOf(".") + 1);
+                    var name = document.documentElement.getAttribute("data-front");
+                    var mark = document.querySelector("#landing [data-avatar]");
+                    if (mark && name) {
+                        mark.textContent = name.charAt(0);
+                        mark.setAttribute("aria-label", "Signed in as " + name);
+                        mark.title = name;
+                    }
+                })();
+            </script>
 
             <main id="top">
               <section id="story" class="story-intro" aria-label="Psinet value propositions">
