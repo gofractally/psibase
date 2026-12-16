@@ -1,0 +1,32 @@
+name: PR checks
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Run Builds
+    uses: ./.github/workflows/ubuntu-builder.yml
+    with:
+      all-platforms: false
+
+  submodule-regression:
+    uses: ./.github/workflows/submodule-regression.yml
+
+  crates-publish-dry-run:
+    if: github.event.pull_request.base.ref == 'main'
+    uses: ./.github/workflows/crates-publish-dry-run.yml
+
+  all-checks:
+    name: all-checks
+    if: always()
+    needs: [build, submodule-regression, crates-publish-dry-run]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every check to pass or be skipped
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
