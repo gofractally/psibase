@@ -129,6 +129,13 @@ else {
 /** A person: a browser profile, a passkey device, and this walk's ears on everything it sends and is sent. */
 const person = async (label, name) => {
     const context = await browser.newContext({ viewport: { width: W, height: H }, ignoreHTTPSErrors: ENGINE === "webkit" });
+    // (B and C: the supervisor's host runs in its frame, the way it does in a browser with no SharedWorker. A walk
+    // cannot hear what a shared worker asks of the network, and what B's browser asks the file store is asked again
+    // as C below. A keeps the shared worker where the engine has one: A's requests are then not among those heard.)
+    if (label !== "A")
+        await context.addInitScript(() => {
+            if (location.host.startsWith("supervisor.")) Object.defineProperty(window, "SharedWorker", { value: undefined, configurable: true });
+        });
     await firstContact(context, ENGINE);
     const soft = await softPasskeys(context, { prf: true });
     const p = { label, name, context, soft, page: undefined, opened: undefined, token: undefined, said: [], pushed: [], questions: [], wire: [], fileAsks: [], refused: [], invited: false };
@@ -457,7 +464,7 @@ await step("C, a third account, asks the file store for what B's browser asked f
             for (const secret of SECRETS) check(!piece.bytes.includes(Buffer.from(secret)), `${p.label}'s browser ${piece.way} the letter's own words unsealed (${piece.at}): "${secret}"`);
         }
     check(looked > 20, `only ${looked} pieces of what the browsers sent and received were kept: the walk's ears are not on`);
-    return `as C: ${answered} answered (${bytes} bytes), ${refused} refused, none with a word of the letters; ${looked} requests and answers of A, B and C looked through, none with a word of the letters`;
+    return `as C: ${answered} answered (${bytes} bytes), ${refused} refused, none with a word of the letters; ${looked} requests and answers of A, B and C looked through, none with a word of the letters (B and C with the supervisor\'s host in its frame so that every request is heard; A\'s host is a shared worker where the engine has one, and what that asks is not heard)`;
 });
 
 // AN APP IS USED IN HOME, NEVER AT ITS OWN ADDRESS: the one visit of this walk that does not enter by www or Home.

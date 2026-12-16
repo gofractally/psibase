@@ -386,6 +386,12 @@ await step(`1b. EVERY REQUEST TO THE ROLE REGISTRY FAILS in the browser: the pan
         // (The panel keeps what the registry answered while the page is up: the page is loaded again, as a person
         // who opens Home again, so that the registry is asked anew.)
         await closeMe().catch(() => {});
+        // (The registry is asked by the supervisor's host, which is a shared worker where the browser has one: a walk
+        // can neither hear nor fail what a shared worker asks. From here the host runs in the supervisor's frame, the
+        // way it does in a browser with no SharedWorker.)
+        await context.addInitScript(() => {
+            if (location.host.startsWith("supervisor.")) Object.defineProperty(window, "SharedWorker", { value: undefined, configurable: true });
+        });
         await page.reload();
         await until(`Home is up again as ${NAME}`, async () => (await homeState(page)).account === NAME, T);
         await openMe();
@@ -431,7 +437,8 @@ const inFront = (app) => until(`${app} in front, its page drawn`, async () => (a
 const byMenu = async (app) => {
     await press(page, "#net", "the bar's network button");
     await page.locator("#panel-net.open").waitFor({ state: "visible", timeout: T });
-    await press(page, `#panel-net [data-open="${app}"]`, "the network's menu", "#panel-net");
+    // (The menu holds an app twice at a narrow window, as a row that is not drawn and as a tile that is: the one drawn is pressed.)
+    await press(page, page.locator(`#panel-net [data-open="${app}"]:visible`).first(), "the network's menu", "#panel-net");
     await inFront(app);
 };
 /** The page of the app in front asks Home for an app: the message a link in it makes (common-lib `dock.open`), from its own frame. */
