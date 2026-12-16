@@ -30,6 +30,7 @@ permissions:
 concurrency:
   group: code-area-subscriptions
   cancel-in-progress: false
+  queue: max
 
 jobs:
   code-areas:
