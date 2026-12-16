@@ -475,17 +475,56 @@ fn package_files() {
         r#"{"flags":["isPrivileged"],"server":null,"schema":null}"#
     );
     assert!(reread::<psibase::ServiceInfo>(r#"{"server":"r-tokens"}"#).starts_with("error: "));
-    // An entry of `index.json`.
+    // An entry of `index.json`: `ipfs` is the IPFS handle of the file as
+    // text (what names the file), `sha256` the check of a download. Every
+    // member is required.
+    let entry = format!(
+        r#"{{"name":"Tokens","version":"1.0.0","scope":"network","description":"","depends":[],"accounts":[],"services":[],"exports":[],"file":"Tokens.psi","sha256":"{}","ipfs":"bafkreia7yxjfhl547jit4v4dozbgovkttat55e7lxe4ujjuwnxqa3kumfm"}}"#,
+        "0F".repeat(32)
+    );
+    assert_eq!(reread::<psibase::PackageIndexEntry>(&entry), entry);
+    // The digest is read in either case.
+    assert_eq!(
+        reread::<psibase::PackageIndexEntry>(&entry.replace("0F", "0f")),
+        entry
+    );
+    assert_eq!(
+        reread::<psibase::PackageIndexEntry>(&entry.replace(
+            r#","ipfs":"bafkreia7yxjfhl547jit4v4dozbgovkttat55e7lxe4ujjuwnxqa3kumfm""#,
+            ""
+        )),
+        r#"error: json: missing required member "ipfs" of PackageIndexEntry"#
+    );
+    // What the entry states as a handle is the 36 bytes of that content id
+    // (packages/user/Ipfs/vectors, the file of 1000 bytes); an index that
+    // states something else is refused.
+    let offered = psio::from_ijson::<psibase::PackageIndexEntry>(&entry)
+        .unwrap()
+        .info()
+        .unwrap();
+    assert_eq!(
+        psio::to_hex(&offered.handle),
+        "015512201FC5D253AFBCFA513E578376426755539827DE93EBB93944A6966DE00DAA8C2B"
+    );
+    assert!(psio::from_ijson::<psibase::PackageIndexEntry>(
+        &entry.replace("bafkreia7yx", "cafkreia7yx")
+    )
+    .unwrap()
+    .info()
+    .is_err());
+    // A package a source offers, as the chain's list of published packages
+    // answers it: `handle` is the 36 bytes, in hex, read in either case.
     let info = format!(
-        r#"{{"name":"Tokens","version":"1.0.0","scope":"network","description":"","depends":[],"accounts":[],"services":[],"exports":[],"sha256":"{}","file":"Tokens.psi"}}"#,
+        r#"{{"name":"Tokens","version":"1.0.0","scope":"network","description":"","depends":[],"accounts":[],"services":[],"exports":[],"handle":"01551220{}","file":"Tokens.psi"}}"#,
         "0F".repeat(32)
     );
     assert_eq!(reread::<psibase::PackageInfo>(&info), info);
-    // The digest is read in either case.
     assert_eq!(
         reread::<psibase::PackageInfo>(&info.replace("0F", "0f")),
         info
     );
+    // (36 bytes: a SHA-256 by itself is not one.)
+    assert!(reread::<psibase::PackageInfo>(&info.replace("01551220", "")).starts_with("error: "));
     // `script/postinstall.json`: `data` is any JSON, kept as written;
     // `rawData` is hex.
     let action = r#"{"sender":"tokens","service":"tokens","method":"init","rawData":null,"data":{"big":18446744073709551616,"n":1.50}}"#;

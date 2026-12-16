@@ -55,7 +55,7 @@ pub fn package_handle_of(reader: &mut impl Read) -> std::io::Result<Cid> {
 pub fn package_handle_text(handle: &PackageHandle) -> String {
     match Cid::from_bytes(handle) {
         Some(cid) => cid.to_string(),
-        None => psio::to_hex(handle),
+        None => psio::to_hex(handle).to_lowercase(),
     }
 }
 
@@ -136,6 +136,7 @@ mod tests {
         assert_eq!(package_handle_from_text(&text), Some(handle));
         assert_eq!(package_handle_from_text("0123"), None);
         // Bytes that are no content id still have a text of their own.
-        assert_eq!(package_handle_text(&[7; 36]), "07".repeat(36));
+        // (In lower case, as the C++ twin writes it: site_files::handleToString.)
+        assert_eq!(package_handle_text(&[0xab; 36]), "ab".repeat(36));
     }
 }
