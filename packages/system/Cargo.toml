@@ -37,6 +37,9 @@ members = [
     "VerifyFalcon",
     "VerifyFalcon/core",
     "VerifyFalcon/service",
+    "VerifyMlDsa",
+    "VerifyMlDsa/core",
+    "VerifyMlDsa/service",
 ]
 
 exclude = [

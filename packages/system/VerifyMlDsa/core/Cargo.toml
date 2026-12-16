@@ -1,0 +1,22 @@
+# What the `verify-mld` service decides, as a function of bytes: no psibase
+# crate is used here, so the published test vectors run against it natively
+# (`cargo test --target <host>` in this directory).
+[package]
+name = "verify-mldsa-core"
+description = "ML-DSA-44 and ML-DSA-65 (FIPS 204) verification, for the verify-mld service"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[dependencies]
+# ML-DSA as in FIPS 204 (final), pure Rust (RustCrypto). Without its default
+# features: no allocation, no key files, no random numbers.
+ml-dsa = { version = "=0.1.3", default-features = false }
+
+[dev-dependencies]
+serde_json.workspace = true
+# The vector files are stored compressed (tests/data/SOURCES.md).
+flate2 = "1.1"

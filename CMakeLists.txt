@@ -1376,6 +1376,11 @@ cargo_psibase_package(
     PATH packages/system/VerifyFalcon
     TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
 )
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/VerifyMlDsa.psi
+    PATH packages/system/VerifyMlDsa
+    TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
+)
 
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Subgroups.psi
