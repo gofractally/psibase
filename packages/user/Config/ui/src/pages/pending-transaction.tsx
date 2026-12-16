@@ -1,20 +1,18 @@
 import { Ban, Check, Trash } from "lucide-react";
 import { useLocation, useParams } from "react-router-dom";
 
+import { ActionArguments } from "@/components/action-arguments";
 import { LoadingBlock } from "@/components/loading-block";
 
 import { useAcceptStaged } from "@/hooks/use-accept-staged";
 import { useExecuteStaged } from "@/hooks/use-execute-staged";
+import { usePublishedSchemas } from "@/hooks/use-published-schemas";
 import { useRejectStaged } from "@/hooks/use-reject-staged";
 import { useRemoveStaged } from "@/hooks/use-remove-staged";
 import { useStagedTransaction } from "@/hooks/use-staged-transaction";
 import { useTxHistory } from "@/hooks/use-tx-history";
 
-import {
-    ARRIVED_BY_LINK,
-    argumentsWords,
-    broughtByLink,
-} from "@/lib/staged-arguments";
+import { ARRIVED_BY_LINK, broughtByLink } from "@/lib/staged-arguments";
 
 import { ErrorCard } from "@shared/components/error-card";
 import { PageContainer } from "@shared/components/page-container";
@@ -72,6 +70,12 @@ export const PendingTransaction = () => {
         isPendingRemove;
 
     const { data: history } = useTxHistory(data?.details?.txid);
+
+    // What each action's service published: its arguments are read with it.
+    const schemas = usePublishedSchemas(
+        data?.details?.actionList.actions.map((action) => action.service) ??
+            [],
+    );
 
     const userIsProposer = data?.details?.proposer === currentUser;
 
@@ -289,7 +293,13 @@ export const PendingTransaction = () => {
                                                 {action.method}
                                             </TableCell>
                                             <TableCell data-testid="action-arguments">
-                                                {argumentsWords(action.rawData)}
+                                                <ActionArguments
+                                                    schema={
+                                                        schemas[action.service]
+                                                    }
+                                                    method={action.method}
+                                                    rawData={action.rawData}
+                                                />
                                             </TableCell>
                                         </TableRow>
                                     ),

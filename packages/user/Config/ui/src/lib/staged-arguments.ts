@@ -2,10 +2,11 @@
 // how it knows whether the list led the person to it.
 
 /**
- * An action's arguments as the page can show them. The service gives them
- * packed, written as hex (`rawData`), and this page has no reader of an
- * action's own format: it says how many bytes there are and that they
- * could not be shown. What is not hex is said so, with no number.
+ * What the page says of an action's arguments it cannot show by name and
+ * value (lib/action-arguments.ts reads them with the service's published
+ * schema; a service may publish none): how many packed bytes there are
+ * (`rawData` is hex) and that they could not be shown. What is not hex is
+ * said so, with no number.
  */
 export const argumentsWords = (rawData: string): string => {
     if (rawData === "") return "None";
