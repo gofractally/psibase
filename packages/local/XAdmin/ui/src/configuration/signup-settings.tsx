@@ -37,6 +37,8 @@ import {
     vaultContentsKey,
 } from "./service-secrets";
 
+import { INVITER_WORDS, quietProps } from "@/lib/quiet";
+
 const signup = signupAdmin();
 const vault = vaultAdmin();
 const inviterKey = ["x-signup", "inviter"] as const;
@@ -313,11 +315,10 @@ export const SignupSettingsContent = ({
                 <div className="grid gap-1.5">
                     <Label htmlFor="signup-inviter">Sign-up account</Label>
                     <Input
-                        id="signup-inviter"
                         data-testid="signup-inviter"
-                        autoComplete="off"
                         value={draft.inviter}
                         onChange={(e) => set({ inviter: e.target.value })}
+                        {...quietProps(INVITER_WORDS)}
                     />
                 </div>
                 <div className="grid gap-1.5">

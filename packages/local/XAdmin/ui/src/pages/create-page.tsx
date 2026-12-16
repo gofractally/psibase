@@ -54,6 +54,8 @@ import { PackageInfo } from "../types";
 import { DependencyDialog } from "./dependency-dialog";
 import { SetupWrapper } from "./setup-wrapper";
 
+import { leaveField } from "@/lib/quiet";
+
 /** The vault's key for the producer's account (rust/node/psinode/VAULT.md, section 4). */
 const PRODUCER_ACCOUNT_KEY = "node.account.producer";
 
@@ -527,8 +529,13 @@ export const CreatePage = () => {
                                         canPrev ||
                                         currentStep === Step.ChainType
                                     }
-                                    next={next}
+                                    next={() => {
+                                        // (A step takes another's place: the field the person was in is left first.)
+                                        leaveField();
+                                        return next();
+                                    }}
                                     previous={() => {
+                                        leaveField();
                                         if (currentStep === Step.ChainType) {
                                             navigate("/setup");
                                             return;

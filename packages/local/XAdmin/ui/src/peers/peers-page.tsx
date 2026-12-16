@@ -59,6 +59,8 @@ import { useConfig, useConfigUpdate } from "../hooks/use-config";
 import { usePeerUsers, useSetPeerUser } from "../hooks/use-peer-users";
 import { usePeers } from "../hooks/use-peers";
 
+import { PEER_WORDS, leaveField, quietProps } from "@/lib/quiet";
+
 const randomIntFromInterval = (min: number, max: number) =>
     Math.floor(Math.random() * (max - min + 1) + min);
 
@@ -279,6 +281,7 @@ export const PeersPage = () => {
             <Dialog
                 open={showAddPeerUser}
                 onOpenChange={(show) => {
+                    if (!show) leaveField();
                     setShowAddPeerUser(show);
                     if (!show) {
                         peerUserForm.reset({ account: "" });
@@ -295,14 +298,21 @@ export const PeersPage = () => {
                             </DialogDescription>
                         </DialogHeader>
                         <div className="grid gap-2 py-4">
-                            <Label htmlFor="peer-user-account">
+                            <Label htmlFor={PEER_WORDS.id}>
                                 Account name
                             </Label>
+                            {/* (Not a sign-in: the field has no `name`, so the form is told of each change here
+                                instead of by `register`.) */}
                             <Input
-                                id="peer-user-account"
-                                autoComplete="off"
-                                placeholder="Account name"
-                                {...peerUserForm.register("account")}
+                                value={peerUserForm.watch("account") ?? ""}
+                                onChange={(e) =>
+                                    peerUserForm.setValue(
+                                        "account",
+                                        e.target.value,
+                                        { shouldDirty: true },
+                                    )
+                                }
+                                {...quietProps(PEER_WORDS)}
                             />
                             {peerUserForm.formState.errors.account && (
                                 <p className="text-destructive text-sm">

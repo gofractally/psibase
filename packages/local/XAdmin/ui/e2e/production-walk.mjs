@@ -949,16 +949,19 @@ export const partOne = async (options = {}) => {
             }
         });
         await W.page.click(`button:has(h2:text-is("${set === "dev" ? "Development" : "Production"}"))`);
-        await W.page.waitForSelector('input[placeholder="Block producer name"]', { timeout: T });
+        await W.page.waitForSelector('[data-testid="create-producer"]', { timeout: T });
         await narrow("4-producer-name");
         // A NAME BEING MADE IS NOT A SIGN-IN: the field tells the browser to offer nothing it has saved.
         // (The fault, met by hand in Safari on 2026-12-15: the saved-passwords list offered over the producer's name.)
-        const nameField = await W.page.locator('input[placeholder="Block producer name"]').evaluate((input) => input.getAttribute("autocomplete"));
+        const nameField = await W.page.locator('[data-testid="create-producer"]').evaluate((input) => input.getAttribute("autocomplete"));
         if (nameField !== "off") createSaid.push(`the producer-name field's autocomplete is ${JSON.stringify(nameField)}, expected "off"`);
+        // (And nothing a password manager reads as a sign-in's: no `name`, no id, an example as the placeholder. gofractally/psibase#2553.)
+        const nameSays = await W.page.locator('[data-testid="create-producer"]').evaluate((input) => [input.hasAttribute("name"), input.id, input.placeholder, input.getAttribute("data-form-type")]);
+        if (JSON.stringify(nameSays) !== JSON.stringify([false, "", "prod", "other"])) createSaid.push(`the producer-name field says ${JSON.stringify(nameSays)} of itself (name?, id, placeholder, data-form-type), expected [false,"","prod","other"]`);
         // A PRODUCER NAME THE NETWORK RESERVES IS REFUSED BEFORE ANYTHING IS SENT.
         // (The fault: the boot sent with such a name, which stops in its last
         // step and leaves a chain that cannot be finished.)
-        await W.page.fill('input[placeholder="Block producer name"]', "admin");
+        await W.page.fill('[data-testid="create-producer"]', "admin");
         await W.page.click('[data-testid="setup-buttons"] button:has-text("Continue")');
         await W.page.click('[data-testid="setup-buttons"] button:has-text("Boot")');
         const refusal = (await W.page.locator('[data-testid="producer-name-refused"]').innerText({ timeout: T })).trim();
@@ -966,7 +969,7 @@ export const partOne = async (options = {}) => {
         same(JSON.parse((await pageGet("/config")).text).producer, "", "the node's producer name after the refusal");
         same(JSON.parse((await pageGet("/native/admin/status")).text).includes("needgenesis"), true, "the node still has no chain after the refusal");
         await W.page.click('[data-testid="setup-buttons"] button:has-text("Back")');
-        await W.page.fill('input[placeholder="Block producer name"]', W.producer);
+        await W.page.fill('[data-testid="create-producer"]', W.producer);
         await W.page.click('[data-testid="setup-buttons"] button:has-text("Continue")');
         await W.page.waitForSelector('[data-testid="setup-buttons"] button:has-text("Boot")', { timeout: T });
         // THE REFUSAL WAS OF THE NAME THAT WAS REFUSED: with another name chosen, it is not said any more.

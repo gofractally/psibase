@@ -38,6 +38,8 @@ import {
     useSetAdminAccount,
 } from "../hooks/use-admin-accounts";
 
+import { ADMIN_EXAMPLE, leaveField } from "@/lib/quiet";
+
 export const NodeAdminsContent = () => {
     const { data: adminAccounts, isLoading, isError } = useAdminAccounts();
     const { mutateAsync: setAdminAccount, isPending } = useSetAdminAccount();
@@ -97,6 +99,7 @@ export const NodeAdminsContent = () => {
             <Dialog
                 open={showAddAdmin}
                 onOpenChange={(show) => {
+                    if (!show) leaveField();
                     setShowAddAdmin(show);
                     if (!show) {
                         addForm.reset();
@@ -122,7 +125,7 @@ export const NodeAdminsContent = () => {
                                 fields="admin"
                                 label="Account name"
                                 description={undefined}
-                                placeholder="Account name"
+                                placeholder={ADMIN_EXAMPLE}
                                 disabled={isPending}
                                 onValidate={undefined}
                             />
