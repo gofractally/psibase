@@ -24,14 +24,15 @@ export async function callPreinstall(meta: PackageMeta): Promise<void> {
 }
 
 /**
- * Call the manifest API endpoint
+ * Call the manifest API endpoint. `handle`: the IPFS handle of the package
+ * file, as text (the manifest is kept under it).
  */
 export async function installManifest(
-    sha256: string,
+    handle: string,
     payload: ManifestPayload,
 ): Promise<void> {
     const response = await adminFetch(
-        `${siblingUrl(null, "x-packages", "/manifest")}/${sha256.toUpperCase()}`,
+        `${siblingUrl(null, "x-packages", "/manifest")}/${handle}`,
         {
             method: "PUT",
             headers: { "Content-Type": "application/json" },

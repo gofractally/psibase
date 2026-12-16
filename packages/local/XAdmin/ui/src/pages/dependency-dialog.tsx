@@ -35,7 +35,7 @@ export const DependencyDialog = ({
                     {dependencies.map((pack, index, arr) => {
                         const isLast = arr.length == index + 1;
                         return (
-                            <span key={pack.sha256} className="text-primary">
+                            <span key={pack.ipfs} className="text-primary">
                                 {pack.name}
                                 {isLast ? " " : ", "}
                             </span>

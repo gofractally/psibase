@@ -461,8 +461,16 @@ impl Util for XAdminPlugin {
 }
 
 impl Packages for XAdminPlugin {
+    /// `index_json_str`: entries of the node's package index (index.json),
+    /// as the node serves them. What comes back is `{"Install": <entry>}`
+    /// for each package to install, the entry as it was given.
     fn resolve_packages(index_json_str: String, packages: Vec<String>) -> Result<String, String> {
-        let index = serde_json::from_str(&index_json_str).map_err(|e| e.to_string())?;
+        let given: Vec<serde_json::Value> =
+            serde_json::from_str(&index_json_str).map_err(|e| e.to_string())?;
+        let entries: Vec<PackageIndexEntry> =
+            serde_json::from_str(&index_json_str).map_err(|e| e.to_string())?;
+        let (index, _) = read_package_index(entries).map_err(|e| e.to_string())?;
+        let offered = index.clone();
         let pinned: Vec<(Meta, PackageDisposition)> = vec![];
         let refs = make_refs(&packages).map_err(|e| e.to_string())?;
 
@@ -476,7 +484,18 @@ impl Packages for XAdminPlugin {
         )
         .map_err(|e| e.to_string())?;
 
-        Ok(serde_json::to_string(&solved).map_err(|e| e.to_string())?)
+        let mut result = Vec::new();
+        for op in solved {
+            let PackageOp::Install(info) = op else {
+                return Err("only installs are expected of a new chain".to_string());
+            };
+            let at = offered
+                .iter()
+                .position(|o| o == &info)
+                .ok_or_else(|| format!("{} is not in the index", info.name))?;
+            result.push(serde_json::json!({ "Install": given[at] }));
+        }
+        Ok(serde_json::to_string(&result).map_err(|e| e.to_string())?)
     }
 }
 
@@ -601,6 +620,51 @@ mod tests {
         prepared.end();
         assert_eq!(told.borrow().last(), Some(&(6, 6)));
         assert_eq!(told.borrow().len(), 6);
+    }
+
+    /// THE FAULT THIS HOLDS OFF: Create cannot say which packages a new
+    /// chain needs, because the index the node serves is not read (it
+    /// states each file's IPFS handle as `ipfs` and its SHA-256 as
+    /// `sha256`); or what it answers is not the index's own entries, which
+    /// the page reads the files by.
+    #[test]
+    fn the_packages_of_a_new_chain_are_resolved_from_the_nodes_index_and_given_back_as_its_entries()
+    {
+        let entry = |name: &str, depends: &[&str], ipfs: &str| {
+            serde_json::json!({
+                "name": name, "version": "1.0.0", "scope": "network", "description": "",
+                "depends": depends.iter().map(|d| serde_json::json!({"name": d, "version": "^1.0.0"})).collect::<Vec<_>>(),
+                "accounts": [], "services": [], "exports": [],
+                "file": format!("{name}.psi"),
+                "sha256": "00".repeat(32),
+                "ipfs": ipfs,
+            })
+        };
+        // (Content ids of packages/user/Ipfs/vectors: a raw leaf and a node.)
+        let a = "bafkreia7yxjfhl547jit4v4dozbgovkttat55e7lxe4ujjuwnxqa3kumfm";
+        let b = "bafybeicazqphgjf4g4qf4skxzdrp4q4ggibd5eun436hnrf7iftnvy4pde";
+        let index = serde_json::json!([
+            entry("A", &[], a),
+            entry("B", &["A"], b),
+            entry("C", &[], a)
+        ]);
+        let said =
+            XAdminPlugin::resolve_packages(index.to_string(), vec!["B".to_string()]).unwrap();
+        let said: serde_json::Value = serde_json::from_str(&said).unwrap();
+        let mut installs: Vec<&serde_json::Value> = said
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|op| &op["Install"])
+            .collect();
+        installs.sort_by_key(|e| e["name"].as_str().unwrap().to_string());
+        assert_eq!(installs, vec![&index[0], &index[1]]);
+
+        // An index that states something else than a content id is refused.
+        let bad = serde_json::json!([entry("A", &[], &"00".repeat(32))]);
+        let refused =
+            XAdminPlugin::resolve_packages(bad.to_string(), vec!["A".to_string()]).unwrap_err();
+        assert!(refused.contains("not a content id"), "{refused}");
     }
 
     /// A P-256 public key, PEM (a fixed one: the generator point).

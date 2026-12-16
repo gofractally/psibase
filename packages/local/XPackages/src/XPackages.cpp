@@ -61,6 +61,9 @@ std::optional<psibase::HttpReply> XPackages::serveSys(psibase::HttpRequest      
                       "Content-Type must be application/json\n");
       }
       auto package      = psio::from_ijson<LocalPackage>(request.body);
+      if (!site_files::cidOf(package.handle))
+         return error(request, HttpStatus::badRequest,
+                      "the handle of the package file is not a content id\n");
       auto pendingTable = open<PendingLocalPackagesTable>();
       // Built before the body, which may run again and would then put a
       // row of moved-from members.
@@ -72,7 +75,7 @@ std::optional<psibase::HttpReply> XPackages::serveSys(psibase::HttpRequest      
           .accounts    = std::move(package.accounts),
           .services    = std::move(package.services),
           .exports     = std::move(package.exports),
-          .sha256      = std::move(package.sha256),
+          .handle      = package.handle,
           .removing    = target == "/prerm",
       };
       PSIBASE_SUBJECTIVE_TX
@@ -91,11 +94,14 @@ std::optional<psibase::HttpReply> XPackages::serveSys(psibase::HttpRequest      
                       "Content-Type must be application/json\n");
       }
       auto package      = psio::from_ijson<LocalPackage>(request.body);
+      if (!site_files::cidOf(package.handle))
+         return error(request, HttpStatus::badRequest,
+                      "the handle of the package file is not a content id\n");
       auto table        = open<LocalPackagesTable>();
       auto pendingTable = open<PendingLocalPackagesTable>();
       PSIBASE_SUBJECTIVE_TX
       {
-         auto pending = pendingTable.get(std::tie(package.name, package.version, package.sha256));
+         auto pending = pendingTable.get(std::tie(package.name, package.version, package.handle));
          if (pending)
             pendingTable.remove(*pending);
          if (target == "/postrm")

@@ -15,9 +15,11 @@ namespace LocalService
       std::vector<psibase::AccountNumber> accounts;
       std::vector<psibase::AccountNumber> services;
       std::vector<psibase::PackageExport> exports;
-      psibase::Checksum256                sha256;
+      // The IPFS handle of the package file that was installed
+      // (UserService::PackageHandle).
+      UserService::PackageHandle          handle;
    };
-   PSIO_REFLECT(LocalPackage, name, version, description, depends, accounts, services, exports, sha256)
+   PSIO_REFLECT(LocalPackage, name, version, description, depends, accounts, services, exports, handle)
    using LocalPackagesTable = psibase::Table<LocalPackage, &LocalPackage::name>;
    PSIO_REFLECT_TYPENAME(LocalPackagesTable)
 
@@ -30,12 +32,12 @@ namespace LocalService
       std::vector<psibase::AccountNumber> accounts;
       std::vector<psibase::AccountNumber> services;
       std::vector<psibase::PackageExport> exports;
-      psibase::Checksum256                sha256;
+      UserService::PackageHandle          handle;
       bool                                removing = false;
 
       using ByName = psibase::CompositeKey<&PendingLocalPackage::name,
                                            &PendingLocalPackage::version,
-                                           &PendingLocalPackage::sha256>;
+                                           &PendingLocalPackage::handle>;
    };
    PSIO_REFLECT(PendingLocalPackage,
                 name,
@@ -45,7 +47,7 @@ namespace LocalService
                 accounts,
                 services,
                 exports,
-                sha256,
+                handle,
                 removing)
    using PendingLocalPackagesTable =
        psibase::Table<PendingLocalPackage, PendingLocalPackage::ByName{}>;
