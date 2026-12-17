@@ -11,6 +11,9 @@
 //!   folds them into a `View`, and what changed is written to the tables
 //!   and told to the views.
 //! - [`plugin`]: the methods of the interface (`tokens-client-api`).
+//! - [`callers`]: who may call each of them (the wallet's own view,
+//!   another app's plugin for its own page, anyone), checked for every
+//!   message before its method runs.
 //! - [`show`]: the wallet's words (amounts, sentences, rows, liveness,
 //!   links), and [`ticket`]: its forms. Both are functions of what they
 //!   are given, with no host, so that every view says the same and
@@ -27,6 +30,7 @@ pub mod logic;
 #[path = "../../plugin/src/standing.rs"]
 pub mod standing;
 
+pub mod callers;
 #[cfg(feature = "audit-faults")]
 pub mod faults;
 pub mod pages;
@@ -57,6 +61,9 @@ psibase_client_plugin::export! {
         if let Some(taken) = client_picture::host_message(&m) {
             return taken;
         }
+        // Who may call it, by the broker's stamps, before anything of
+        // the message is read: each method's class is in `callers`.
+        callers::check(&m.method)?;
         api::api_dispatch(&plugin::Tokens, &m.method, &m.body).await
     },
 }

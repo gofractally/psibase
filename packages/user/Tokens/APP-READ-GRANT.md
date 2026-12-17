@@ -124,9 +124,9 @@ client's `rust/clpsi/tests/wallet_test.py` (its test plugin now asks with
 
 1. **A refused app is told `"refused"` and is not asked about again** until the user
    forgets the answer in the wallet. The other choice: every `request_read` asks anew.
-2. **Any plugin of a granted app's may read**, whichever app's view started the call;
-   only `request_read` must come from the app the user is in. The other choice: reads
-   too only while the user is in that app.
+2. **A granted app's plugin reads only while it acts for its own page** (the chain of
+   calls began in that app's view), as `request_read` does. The other choice: whichever
+   app's view started the call.
 3. **The lists are the wallet's first hundred lines by token number.** The other
    choice: page on at the node, as the wallet's own lists do.
 4. **The legacy plugin's one read uses the legacy prompt at "High" trust**, which also

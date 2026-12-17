@@ -31,6 +31,11 @@ thiserror.workspace = true
 # errors.rs (included by path from ../plugin) names psibase_plugin::ErrorEnum on wasm.
 psibase_plugin = { package = "tokens-error-enum-shim", path = "error-enum-shim" }
 
+[dev-dependencies]
+# tests/callers.rs: the real broker stamps the messages the plugin is sent.
+psibase_broker = { path = "../../../../rust/psibase_broker" }
+anyhow = "1.0"
+
 [features]
 # FOR THE AUDIT'S NEGATIVE TESTS ONLY (`faults`): faults that a test turns
 # on to see a check fail. Never on in a build that is shipped; off, the
