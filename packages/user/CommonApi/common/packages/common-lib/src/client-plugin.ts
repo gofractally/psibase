@@ -21,6 +21,15 @@
 //   - Arguments and results are JSON, typed by the plugin's schema. The
 //     supervisor converts to and from the plugin's packed form; a page
 //     never packs anything.
+//   - BYTES: where a method takes bytes the page gives a `Uint8Array`. It
+//     travels as bytes, beside the JSON, and is never text or numbers on
+//     the way. A call that gives a `Uint8Array` is answered in kind: every
+//     byte value of its result is a `Uint8Array` too. At most 8 MiB
+//     together in one call, and in one result, and at most 64 values; a
+//     call with more rejects with "bad-arguments" and nothing is sent. A
+//     `Uint8Array` where the method takes no bytes is "bad-arguments".
+//     (A call that gives no `Uint8Array` is as it was: bytes written as
+//     hex text are read, and its result's bytes are hex text.)
 //
 // CALLS
 //   `call(method, args)` sends one request and resolves with its result.
@@ -164,8 +173,9 @@
 //   They are generated from the plugin's own schema
 //   (`clpsi describe <service> --typescript`), not written by hand.
 //   Without them every method takes and gives `unknown`-typed JSON.
-//   In JSON: bytes are hex text, 64-bit integers that do not fit a JS
-//   number are text, an absent optional is `null`.
+//   Bytes are a `Uint8Array` (see RULES; hex text in a call that gives
+//   none); 64-bit integers that do not fit a JS number are text, an
+//   absent optional is `null`.
 //
 // LIVE QUERIES
 //   `live(prepared, onItem, onEnd?)` opens a live query on this page's own
@@ -191,17 +201,22 @@
 
 import { raiseReadFloor } from "./read-floor";
 import {
+    type Beside,
     type ClientHostAnswer,
     CLIENT_HOST_PAGE,
     CLIENT_HOST_PROTOCOL,
     CLIENT_PLUGIN_REQUEST,
     type ClientPluginErrorCode,
     type ClientPluginState,
+    isBeside,
     isBytes,
     isClientHostReady,
     isClientPluginMessage,
     isLiveItem,
     LIVE_QUERY_MAX_BYTES,
+    packBeside,
+    transferOfBeside,
+    unpackBeside,
 } from "./messaging/client-plugin";
 import { dock, dockOrigin } from "./dock";
 import { lacksPreferences, learnPreferences } from "./preferences";
@@ -532,8 +547,17 @@ const connect = (): ClientPlugin => {
             const call = waiting.get(payload.id);
             if (!call) return;
             waiting.delete(payload.id);
-            if (payload.ok) call.resolve(JSON.parse(payload.json));
-            else
+            if (payload.ok) {
+                // (The result's byte values came beside its JSON, as bytes: each is put at its place as it came.)
+                try {
+                    // (An answer with none beside it is its JSON alone.)
+                    if (payload.beside === undefined) call.resolve(JSON.parse(payload.json));
+                    else if (!isBeside(payload.beside)) throw new Error("what came with the answer is not its byte values (or is more than 8 MiB)");
+                    else call.resolve(unpackBeside(payload.json, payload.beside));
+                } catch (e) {
+                    call.reject(new ClientPluginError("host", (e as Error).message, "unavailable"));
+                }
+            } else
                 call.reject(
                     new ClientPluginError(
                         payload.source,
@@ -761,7 +785,7 @@ const connect = (): ClientPlugin => {
         request:
             | { action: "open" }
             | { action: "close" }
-            | { action: "call"; id: number; method: string; args: string; as?: string }
+            | { action: "call"; id: number; method: string; args: string; as?: string; beside?: Beside }
             | { action: "live"; id: number; query: Uint8Array }
             | { action: "live-stop"; id: number }
             | { action: "session"; id: number }
@@ -776,6 +800,8 @@ const connect = (): ClientPlugin => {
         target!.frame.postMessage(
             { type: CLIENT_PLUGIN_REQUEST, channel, ...request },
             target!.origin,
+            // (A call's byte values are handed over, not copied: they are this library's own copies.)
+            request.action === "call" ? transferOfBeside(request.beside) : [],
         );
 
     window.addEventListener("pagehide", () => {
@@ -785,6 +811,13 @@ const connect = (): ClientPlugin => {
     const call = (method: string, args?: object, as?: string): Promise<unknown> =>
         new Promise((resolve, reject) => {
             const id = ++lastId;
+            // THE ARGUMENTS AS THEY ARE NOW: their JSON, and every `Uint8Array` among them BESIDE it, as bytes.
+            let packed: ReturnType<typeof packBeside>;
+            try {
+                packed = packBeside(args ?? {});
+            } catch (e) {
+                return reject(new ClientPluginError("host", (e as Error).message, "bad-arguments"));
+            }
             opened.then(
                 () => {
                     waiting.set(id, { resolve, reject });
@@ -792,7 +825,9 @@ const connect = (): ClientPlugin => {
                         action: "call",
                         id,
                         method,
-                        args: JSON.stringify(args ?? {}),
+                        args: packed.json,
+                        // (Only a call that gives byte values says so: one that gives none is the message it was.)
+                        ...(packed.beside.bytes.length ? { beside: packed.beside } : {}),
                         ...(as === undefined ? {} : { as }),
                     });
                 },
