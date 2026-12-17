@@ -2750,11 +2750,7 @@ fn held(network: &str, home: &str, names: &[String]) {
         };
         assert!(!kept.is_empty() && part.starts_with(kept), "{name}");
         if kept.len() < part.len() {
-            let longer = format!(
-                "{}{}-{home}",
-                &part[..kept.len() + 1],
-                &front[kept.len()..]
-            );
+            let longer = format!("{}{}-{home}", &part[..kept.len() + 1], &front[kept.len()..]);
             assert_eq!(
                 payload::name_number(&longer),
                 0,
@@ -2837,7 +2833,11 @@ fn the_network_part_is_cut_first_and_the_home_name_is_kept_whole() {
         held(network, home, &names);
     }
     // A HOME NAME THAT LEAVES NO ROOM for one character and a hyphen: no name (it is never cut).
-    for home in ["ererererererererer", "inininininininini", "stestestestestest"] {
+    for home in [
+        "ererererererererer",
+        "inininininininini",
+        "stestestestestest",
+    ] {
         assert_eq!(names_for("open", home), [] as [&str; 0], "{home}");
     }
 }
@@ -2846,7 +2846,10 @@ fn the_network_part_is_cut_first_and_the_home_name_is_kept_whole() {
 fn a_number_that_is_no_names_code_is_no_name() {
     // What a name's number is: the text encodes back to it.
     assert_eq!(payload::name_text(nn("psi")).as_deref(), Some("psi"));
-    assert_eq!(payload::name_text(nn("usd-savings")).as_deref(), Some("usd-savings"));
+    assert_eq!(
+        payload::name_text(nn("usd-savings")).as_deref(),
+        Some("usd-savings")
+    );
     // 0 is no name; 1 decodes to a text that is another number's (or none's); so does the number after psi's.
     for number in [payload::NO_NAME, 1, u64::MAX, nn("psi") + 1] {
         assert_eq!(payload::name_text(number), None, "{number}");

@@ -132,14 +132,20 @@ fn measure_history_queries_and_stored_bytes(chain: psibase::Chain) -> Result<(),
     ] {
         let rows = table_rows(&chain, db, table, 0);
         let (key, value) = rows[0];
-        assert!(rows.iter().all(|row| *row == (key, value)), "{what}: {rows:?}");
+        assert!(
+            rows.iter().all(|row| *row == (key, value)),
+            "{what}: {rows:?}"
+        );
         println!(
             "MEASURE row what=\"{what}\" key_bytes={key} value_bytes={value} total={} rows={}",
             key + value,
             rows.len()
         );
     }
-    for (index, (key, value)) in table_rows(&chain, DbId::Service, 1, 1).into_iter().enumerate() {
+    for (index, (key, value)) in table_rows(&chain, DbId::Service, 1, 1)
+        .into_iter()
+        .enumerate()
+    {
         println!(
             "MEASURE row what=\"token record, second key (by symbol) entry {index}\" key_bytes={key} value_bytes={value} total={}",
             key + value
@@ -163,7 +169,10 @@ fn measure_history_queries_and_stored_bytes(chain: psibase::Chain) -> Result<(),
     // A TRANSFER THAT WAITS, with a memo, before everything else: its memo
     // is looked up across whatever history follows.
     let before = usage(&chain);
-    push_together(&chain, vec![transfer(dave, "the memo of a waiting transfer")]);
+    push_together(
+        &chain,
+        vec![transfer(dave, "the memo of a waiting transfer")],
+    );
     chain.finish_block();
     chain.finish_block();
     chain.finish_block();
@@ -177,7 +186,11 @@ fn measure_history_queries_and_stored_bytes(chain: psibase::Chain) -> Result<(),
     }
     for (what, db, table) in [
         ("waiting transfer's address row", DbId::Service, 3u16),
-        ("by-trustee display index entry (ByTrusteeTable)", DbId::WriteOnly, 5),
+        (
+            "by-trustee display index entry (ByTrusteeTable)",
+            DbId::WriteOnly,
+            5,
+        ),
     ] {
         let rows = table_rows(&chain, db, table, 0);
         let (key, value) = *rows.last().unwrap();
@@ -194,10 +207,12 @@ fn measure_history_queries_and_stored_bytes(chain: psibase::Chain) -> Result<(),
         .map(|user| (user, chain.login(user, Wrapper::SERVICE).unwrap()))
         .collect();
     let ask = |user: AccountNumber, query: &str| -> serde_json::Value {
-        let login = &sessions.iter().find(|(account, _)| *account == user).unwrap().1;
-        let reply: serde_json::Value = chain
-            .graphql_auth(Wrapper::SERVICE, query, login)
-            .unwrap();
+        let login = &sessions
+            .iter()
+            .find(|(account, _)| *account == user)
+            .unwrap()
+            .1;
+        let reply: serde_json::Value = chain.graphql_auth(Wrapper::SERVICE, query, login).unwrap();
         assert!(reply.get("errors").is_none(), "{query}: {reply}");
         reply["data"].clone()
     };
@@ -293,7 +308,11 @@ fn measure_history_queries_and_stored_bytes(chain: psibase::Chain) -> Result<(),
         );
         // (Asked without `ask`: this one the node may refuse, and the
         // refusal is the measurement.)
-        let login = &sessions.iter().find(|(account, _)| *account == alice).unwrap().1;
+        let login = &sessions
+            .iter()
+            .find(|(account, _)| *account == alice)
+            .unwrap()
+            .1;
         let started = Instant::now();
         let reply: Result<serde_json::Value, _> =
             chain.graphql_auth(Wrapper::SERVICE, &of_token, login);

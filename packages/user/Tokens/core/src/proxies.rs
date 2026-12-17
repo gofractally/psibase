@@ -19,7 +19,7 @@
 use crate::actions::{Action, SweepItem};
 use crate::events::{Audience, Event};
 use crate::ledger::{Addr, Ask, Ledger, Reply, Row, Token, Totals};
-use crate::model::{Handler, MemLedger, MAX_DEPTH, SERVICE, OTHER_SERVICE};
+use crate::model::{Handler, MemLedger, MAX_DEPTH, OTHER_SERVICE, SERVICE};
 use crate::view::snapshot;
 use crate::{
     flag, kind, orders, proxy, terms, token_flag, Account, Amount, Error, Holder, Result, State,
@@ -43,8 +43,16 @@ const LOCKED: u8 = 30;
 
 fn ledger() -> MemLedger {
     let mut l = MemLedger::default();
-    l.accounts
-        .extend([ISSUER, ALICE, BOB, STRANGER, OTHER, CAROL, SERVICE, OTHER_SERVICE]);
+    l.accounts.extend([
+        ISSUER,
+        ALICE,
+        BOB,
+        STRANGER,
+        OTHER,
+        CAROL,
+        SERVICE,
+        OTHER_SERVICE,
+    ]);
     l
 }
 

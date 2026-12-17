@@ -19,7 +19,7 @@ use crate::model::fuzz::{
     handler, likely_action, random_action, Cast, Rng, EXCHANGE_TERMS, FUEL, FUEL_TERMS, SAVINGS,
     TRADING,
 };
-use crate::model::{Handler, MemLedger, SERVICE, OTHER_SERVICE};
+use crate::model::{Handler, MemLedger, OTHER_SERVICE, SERVICE};
 use crate::name::TokenName;
 use crate::{
     flag, kind, orders, proxy, terms, token_flag, Account, Amount, Error, Handle, Holder, Result,
@@ -60,7 +60,8 @@ const UNOFFERED: u8 = 22; // opened by its trustee with no offer
 fn ledger() -> MemLedger {
     let mut l = MemLedger::default();
     l.accounts.extend(USERS);
-    l.accounts.extend([SERVICE, OTHER_SERVICE, EXCHANGE, VSERVER]);
+    l.accounts
+        .extend([SERVICE, OTHER_SERVICE, EXCHANGE, VSERVER]);
     l
 }
 

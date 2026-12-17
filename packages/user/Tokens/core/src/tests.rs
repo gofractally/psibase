@@ -14,7 +14,7 @@ use crate::model::fuzz::{
     handler, likely_action, random_action, Cast, Rng, EXCHANGE_TERMS, FUEL, FUEL_TERMS, SAVINGS,
     TRADING,
 };
-use crate::model::{MemLedger, SERVICE, OTHER_SERVICE};
+use crate::model::{MemLedger, OTHER_SERVICE, SERVICE};
 use crate::view::{read_token, snapshot, snapshot_first, snapshot_within, Reach, View};
 use crate::{flag, kind, orders, terms, Account, Amount, Error, State, Tid};
 use crate::{proxy, token_flag};
@@ -43,7 +43,8 @@ const CAST: Cast = Cast {
 fn ledger() -> MemLedger {
     let mut l = MemLedger::default();
     l.accounts.extend(USERS);
-    l.accounts.extend([SERVICE, OTHER_SERVICE, EXCHANGE, VSERVER]);
+    l.accounts
+        .extend([SERVICE, OTHER_SERVICE, EXCHANGE, VSERVER]);
     l
 }
 

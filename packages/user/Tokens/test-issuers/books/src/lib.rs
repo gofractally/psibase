@@ -334,12 +334,7 @@ pub mod service {
 
     #[action]
     #[allow(unused_variables)]
-    fn onSetOffer(
-        token_id: u32,
-        sender: AccountNumber,
-        kind: Kind,
-        terms: Option<Terms>,
-    ) -> bool {
+    fn onSetOffer(token_id: u32, sender: AccountNumber, kind: Kind, terms: Option<Terms>) -> bool {
         only_tokens();
         abort_message("bk-issuer: this token has no escrows");
     }

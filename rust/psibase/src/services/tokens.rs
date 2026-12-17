@@ -162,7 +162,10 @@ impl psio::json::TextForm for Tag {
         out.push_str(&self.0.to_string());
     }
     fn from_text(text: &str) -> Option<Self> {
-        plain_digits(text).then(|| text.parse().ok()).flatten().map(Tag)
+        plain_digits(text)
+            .then(|| text.parse().ok())
+            .flatten()
+            .map(Tag)
     }
 }
 psio::json_text_form!(Tag);
@@ -1528,7 +1531,10 @@ mod scalar_tests {
         ] {
             assert_eq!(psio::to_json(&Amount::new(amount)), text);
             assert_eq!(psio::to_ijson(&Amount::new(amount)), text);
-            assert_eq!(psio::from_json::<Amount>(text).unwrap(), Amount::new(amount));
+            assert_eq!(
+                psio::from_json::<Amount>(text).unwrap(),
+                Amount::new(amount)
+            );
             assert_eq!(psio::to_pssz(&Amount::new(amount)), amount.to_le_bytes());
         }
         // Never a number, a sign, a space, a leading zero, a decimal
@@ -1631,10 +1637,7 @@ mod address_tests {
         assert!(psio::from_pssz::<Address>(&packed[..24]).is_err());
         // In a list each takes exactly its 25 bytes (no offset, no size).
         let list = psio::to_pssz(&vec![address, address]);
-        assert_eq!(
-            list.len() - psio::to_pssz(&Vec::<Address>::new()).len(),
-            50
-        );
+        assert_eq!(list.len() - psio::to_pssz(&Vec::<Address>::new()).len(), 50);
     }
 
     #[test]
@@ -1703,11 +1706,25 @@ mod address_tests {
     fn the_key_of_an_address_row_ends_with_the_tag() {
         // (What `vserver` holds for `alice` under its type 16, the first
         // a trustee gives a meaning of its own, with the tag 9.)
-        let address = Address::tagged(account("vserver"), account("alice"), Kind::FIRST_FREE, Tag(9));
+        let address = Address::tagged(
+            account("vserver"),
+            account("alice"),
+            Kind::FIRST_FREE,
+            Tag(9),
+        );
         let key = address_key(3, &address);
         // table index, beneficiary, token, trustee, kind, tag.
         assert_eq!(key.len(), 1 + 8 + 4 + 8 + 1 + 8);
         assert_eq!(&key[key.len() - 8..], &9u64.to_be_bytes());
-        assert_ne!(key, address_key(3, &Address { tag: Tag(10), ..address }));
+        assert_ne!(
+            key,
+            address_key(
+                3,
+                &Address {
+                    tag: Tag(10),
+                    ..address
+                }
+            )
+        );
     }
 }

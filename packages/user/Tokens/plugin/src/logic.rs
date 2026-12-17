@@ -139,7 +139,8 @@ pub fn handle_from_text(text: &str) -> Option<tokens_core::Handle> {
 // ---------------------------------------------------------------------
 // The text of the queries
 
-const TOKEN_FIELDS: &str = "id precision flags proxies mayProxy cancelled issuer issued retired maxIssued icon name";
+const TOKEN_FIELDS: &str =
+    "id precision flags proxies mayProxy cancelled issuer issued retired maxIssued icon name";
 
 const ROW_FIELDS: &str = "tokenId trustee beneficiary kind tag amount terms orders";
 
@@ -611,7 +612,6 @@ pub enum Standing {
     Approved,
     Rejected,
 }
-
 
 /// Where `user` stands with one token: whether it has accepted it (its own
 /// balance row exists, whatever it holds), what the issuer recorded for it
@@ -1308,9 +1308,9 @@ pub fn sent_memos_from_json(json: &str, waiting: &[Waiting]) -> Result<Memos> {
             .and_then(|list| list.edges.first())
             .map(|edge| &edge.node);
         // The first event of the address is the one that made it.
-        if let Some(sent) = sent.filter(|sent| {
-            sent.to_kind == kind::WAITING && sent.to_tag == key.1.tag
-        }) {
+        if let Some(sent) =
+            sent.filter(|sent| sent.to_kind == kind::WAITING && sent.to_tag == key.1.tag)
+        {
             memos.insert(*key, sent.memo.clone());
         }
     }
@@ -1641,7 +1641,9 @@ fn view_of(snapshot: SnapshotData, me: u64, block: u32, watch: &[u32]) -> Result
 /// A 64-bit number as the query service's answer has it in JSON (a tag):
 /// bare where a JSON number holds it exactly (up to 2^53 - 1), else its
 /// decimal digits in quotes. Either is read.
-fn number_64<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<u64, D::Error> {
+fn number_64<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<u64, D::Error> {
     use serde::de::Error;
     #[derive(Deserialize)]
     #[serde(untagged)]
@@ -1663,7 +1665,9 @@ fn number_64<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::
 /// count's (and what a node that does not know the `Amount` scalar's own
 /// text form writes an amount as). Digits of any length: a volume
 /// outgrows 64 bits.
-fn digits<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<String, D::Error> {
+fn digits<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<String, D::Error> {
     use serde::de::Error;
     match serde_json::Value::deserialize(deserializer)? {
         serde_json::Value::String(text) => Ok(text),
@@ -1675,7 +1679,9 @@ fn digits<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Res
 /// A time as an answer written as text has it (`DateTime`: RFC
 /// 3339, "2027-01-31T12:00:00Z"; null for none), as seconds since 1970;
 /// 0 for none.
-fn seconds<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<u32, D::Error> {
+fn seconds<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<u32, D::Error> {
     use serde::de::Error;
     let Some(text) = Option::<String>::deserialize(deserializer)? else {
         return Ok(0);
@@ -1688,7 +1694,9 @@ fn seconds<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Re
 
 /// What an issuer recorded for an account, as an answer written as text
 /// has it (`HolderState`: "none", "approved", "rejected").
-fn standing<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Standing, D::Error> {
+fn standing<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Standing, D::Error> {
     use serde::de::Error;
     match String::deserialize(deserializer)?.as_str() {
         "none" => Ok(Standing::None),

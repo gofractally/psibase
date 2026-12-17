@@ -620,11 +620,7 @@ pub fn order(
         row_draft("settle", market.id, bid, price, 0),
     ));
     order.shown = Shown {
-        what: format!(
-            "{} {}",
-            if bid { "Buy" } else { "Sell" },
-            market.base.label
-        ),
+        what: format!("{} {}", if bid { "Buy" } else { "Sell" }, market.base.label),
         detail: "Limit".to_string(),
         amount: if amount.is_empty() {
             status_text(status)

@@ -112,9 +112,7 @@ pub enum Action {
     /// the sender's own balance row, which is never removed and is the
     /// record of it. Where the token's issuer chooses its holders, the
     /// issuer must have approved the sender in advance or approve now.
-    Accept {
-        token: Tid,
-    },
+    Accept { token: Tid },
     /// THE ISSUER'S SAY OVER WHO HOLDS ITS TOKEN, IN ADVANCE: the issuer
     /// records that `account` is approved or rejected, or (`None`) takes
     /// the record away. It binds an account that has not yet accepted
@@ -130,10 +128,7 @@ pub enum Action {
     /// into the sender's balance from now on (held under their sender,
     /// landing, refused): the arrival bits of its own address. For an
     /// account that has accepted the token.
-    SetState {
-        token: Tid,
-        state: State,
-    },
+    SetState { token: Tid, state: State },
     /// Not a transfer. The sender, as a trustee, offers escrows of a
     /// kind in this token to anyone, on these terms; `None` withdraws the
     /// offer. Escrows already opened keep the terms they opened with.
@@ -168,30 +163,19 @@ pub enum Action {
     /// `UNCANCELLABLE`, one or several. A bit that is on already is
     /// nothing new. Nothing turns a setting off: there is no such
     /// argument. Issuer only.
-    SetTokenConf {
-        token: Tid,
-        setting: u8,
-    },
+    SetTokenConf { token: Tid, setting: u8 },
     /// THE TOKEN'S ICON: the handle of an image in the content store
     /// (`crate::Handle`). Issuer only; it sets the first icon and
     /// replaces one. Refused where the 36 bytes are no content id. The
     /// handle the token has already changes nothing.
-    SetIcon {
-        token: Tid,
-        handle: Handle,
-    },
+    SetIcon { token: Tid, handle: Handle },
     /// Takes the token's icon away. Issuer only; refused where it has
     /// none.
-    RemoveIcon {
-        token: Tid,
-    },
+    RemoveIcon { token: Tid },
     /// THE ISSUER'S NAME OF ITS TOKEN (`crate::name`): given once, by
     /// the issuer, at any time after the token is created; unique for
     /// the issuer; never changed. Never proxied.
-    SetName {
-        token: Tid,
-        name: TokenName,
-    },
+    SetName { token: Tid, name: TokenName },
     /// `Create` and `SetName` as one act: a token that has its name from
     /// the start. All of it or none.
     CreateNamed {
@@ -204,15 +188,9 @@ pub enum Action {
     /// ISSUER OVERRIDES. The groups of actions (`proxy` bits) routed to
     /// the issuer's service from now on; within what the token may proxy.
     /// Issuer only.
-    SetProxies {
-        token: Tid,
-        proxies: u8,
-    },
+    SetProxies { token: Tid, proxies: u8 },
     /// The issuer gives up, for good, the right to proxy these groups.
-    GiveUpProxy {
-        token: Tid,
-        bits: u8,
-    },
+    GiveUpProxy { token: Tid, bits: u8 },
     /// THE BASE ACTIONS: the built-in rule, never proxied, run as the
     /// token's issuer. Authenticated only as sender == the token's
     /// issuer, and refused unless the token proxies the action's group.
@@ -254,15 +232,9 @@ pub enum Action {
     /// CANCELLING THE ISSUANCE, for good: from now on every action of
     /// the token is refused, for everybody, and what is stored of it is
     /// swept: by the issuer at once, by anyone after `days` (0 to 30).
-    Cancel {
-        token: Tid,
-        days: u8,
-    },
+    Cancel { token: Tid, days: u8 },
     /// Removes what is stored of a cancelled token, the items named.
-    Sweep {
-        token: Tid,
-        items: Vec<SweepItem>,
-    },
+    Sweep { token: Tid, items: Vec<SweepItem> },
 }
 
 /// Runs one action as `sender`. (`_service`, the token service's own

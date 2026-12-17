@@ -152,11 +152,22 @@ mod tests {
             TokenSettings::UNFREEZABLE,
             TokenSettings::UNCANCELLABLE,
         ] {
-            assert!(!is_firm(&token(FIRM_SETTINGS.without(missing), NO_PROXY, 0)));
+            assert!(!is_firm(&token(
+                FIRM_SETTINGS.without(missing),
+                NO_PROXY,
+                0
+            )));
         }
-        assert_eq!(state_of(Some(&token(FIRM_SETTINGS, NO_PROXY, 0))), STATE_FIRM);
+        assert_eq!(
+            state_of(Some(&token(FIRM_SETTINGS, NO_PROXY, 0))),
+            STATE_FIRM
+        );
         // (The issuer reading everything changes nothing the exchange holds.)
-        assert!(is_firm(&token(FIRM_SETTINGS | TokenSettings::ISSUER_SEES_ALL, NO_PROXY, 0)));
+        assert!(is_firm(&token(
+            FIRM_SETTINGS | TokenSettings::ISSUER_SEES_ALL,
+            NO_PROXY,
+            0
+        )));
         // A token its issuer's service answers for, or may come to: held.
         // Only the right over TRANSFERS changes how it is paid.
         for group in [Proxies::ACCEPT, Proxies::SET_UP, Proxies::READ] {
@@ -165,7 +176,11 @@ mod tests {
         }
         assert_eq!(not_held(&token(NO_SETTING, Proxies::TRANSFER, 0)), None);
         assert_eq!(
-            state_of(Some(&token(NO_SETTING, Proxies::TRANSFER | Proxies::READ, 0))),
+            state_of(Some(&token(
+                NO_SETTING,
+                Proxies::TRANSFER | Proxies::READ,
+                0
+            ))),
             STATE_PROXIED
         );
         // Cancelled, or swept: not taken up, and nothing else is said of it.

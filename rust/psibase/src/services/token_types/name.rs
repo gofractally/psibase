@@ -116,7 +116,10 @@ mod tests {
         );
         assert_eq!(label(account("alice"), None, 7), "alice.#7");
         // A number that is no name's code: as an unnamed token.
-        assert_eq!(label(account("alice"), Some(TokenName::new(1)), 7), "alice.#7");
+        assert_eq!(
+            label(account("alice"), Some(TokenName::new(1)), 7),
+            "alice.#7"
+        );
     }
 
     #[test]

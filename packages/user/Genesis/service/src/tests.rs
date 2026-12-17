@@ -168,7 +168,9 @@ fn a_booted_network_has_its_token_and_billing(chain: Chain) -> Result<(), Error>
     // The issuer is a plain account of the network: it exists, has no
     // code, and holds none of the token (all of it was issued to this
     // service). Its rights over other accounts' addresses are given up.
-    assert!(Accounts::push_from(&chain, PRODUCER_ACCOUNT).exists(ISSUER).get()?);
+    assert!(Accounts::push_from(&chain, PRODUCER_ACCOUNT)
+        .exists(ISSUER)
+        .get()?);
     let firm =
         TokenSettings::UNRECALLABLE | TokenSettings::UNFREEZABLE | TokenSettings::UNCANCELLABLE;
     assert!(row.flags.has(firm));
@@ -386,52 +388,55 @@ fn the_network_tokens_terms_are_served_on_the_issuers_host(chain: Chain) -> Resu
     // The token is called by its name alone: it is its issuer's.
     let label = TOKEN_NAME;
     assert_eq!(label, "psi");
-    for target in [format!("/token/{token}/terms"), "/token/psi/terms".to_string()] {
-    let reply = chain.get(ISSUER, &target)?;
-    let page = String::from_utf8(reply.body.to_vec())?;
-    assert_eq!(
-        (reply.status, reply.contentType.as_str()),
-        (200, "text/html"),
-        "{target}: {page}"
-    );
-    assert!(
-        page.contains(&format!("<h1 data-testid=\"terms-title\">{label}</h1>")),
-        "{target}: {page}"
-    );
-    assert!(page.contains(&format!("Token #{token}, issued by <b>psi</b>")));
-    // Every right of an issuer: given up, for good.
-    for key in ["proxies", "take", "freeze", "cancel", "holders", "sees"] {
-        assert!(
-            page.contains(&format!("<li data-right=\"{key}\" data-held=\"false\">")),
-            "{key}: {page}"
+    for target in [
+        format!("/token/{token}/terms"),
+        "/token/psi/terms".to_string(),
+    ] {
+        let reply = chain.get(ISSUER, &target)?;
+        let page = String::from_utf8(reply.body.to_vec())?;
+        assert_eq!(
+            (reply.status, reply.contentType.as_str()),
+            (200, "text/html"),
+            "{target}: {page}"
         );
-    }
-    assert!(page.contains("its issuer&#39;s contract is never asked"));
-    assert!(page.contains("it can never take this token from any address"));
-    assert!(page.contains("it can never freeze an address of this token"));
-    assert!(page.contains("it can never cancel this token"));
-    // All of it issued at boot.
-    assert!(page.contains("<dt>Ever minted</dt><dd>1,000,000,000.0000</dd>"));
-    assert!(page.contains("<dt>Most that can ever be minted</dt><dd>1,000,000,000.0000</dd>"));
-    assert!(page.contains("All that can ever be minted has been minted."));
-    // The issuer's own text, from its site.
-    assert!(
-        page.contains("<div data-testid=\"terms-text\"><p>psi is the token of this network."),
-        "{page}"
-    );
-    assert!(page.contains("adds no promise of its own"));
-    // The two buttons, and the page's one script.
-    assert!(page.contains("id=\"accept\"") && page.contains("id=\"reject\""));
-    assert_eq!(page.matches("<script").count(), 1);
-    let policy = reply
-        .headers
-        .iter()
-        .find(|h| h.matches("Content-Security-Policy"))
-        .expect("a content policy");
-    assert!(policy
-        .value
-        .to_string_lossy()
-        .starts_with("default-src 'none';script-src 'self';"));
+        assert!(
+            page.contains(&format!("<h1 data-testid=\"terms-title\">{label}</h1>")),
+            "{target}: {page}"
+        );
+        assert!(page.contains(&format!("Token #{token}, issued by <b>psi</b>")));
+        // Every right of an issuer: given up, for good.
+        for key in ["proxies", "take", "freeze", "cancel", "holders", "sees"] {
+            assert!(
+                page.contains(&format!("<li data-right=\"{key}\" data-held=\"false\">")),
+                "{key}: {page}"
+            );
+        }
+        assert!(page.contains("its issuer&#39;s contract is never asked"));
+        assert!(page.contains("it can never take this token from any address"));
+        assert!(page.contains("it can never freeze an address of this token"));
+        assert!(page.contains("it can never cancel this token"));
+        // All of it issued at boot.
+        assert!(page.contains("<dt>Ever minted</dt><dd>1,000,000,000.0000</dd>"));
+        assert!(page.contains("<dt>Most that can ever be minted</dt><dd>1,000,000,000.0000</dd>"));
+        assert!(page.contains("All that can ever be minted has been minted."));
+        // The issuer's own text, from its site.
+        assert!(
+            page.contains("<div data-testid=\"terms-text\"><p>psi is the token of this network."),
+            "{page}"
+        );
+        assert!(page.contains("adds no promise of its own"));
+        // The two buttons, and the page's one script.
+        assert!(page.contains("id=\"accept\"") && page.contains("id=\"reject\""));
+        assert_eq!(page.matches("<script").count(), 1);
+        let policy = reply
+            .headers
+            .iter()
+            .find(|h| h.matches("Content-Security-Policy"))
+            .expect("a content policy");
+        assert!(policy
+            .value
+            .to_string_lossy()
+            .starts_with("default-src 'none';script-src 'self';"));
     }
 
     // The page's script and style are served here too.

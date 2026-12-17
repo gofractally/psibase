@@ -4,8 +4,8 @@
 use crate::actions::{execute, Action};
 use crate::events::{Audience, Event};
 use crate::ledger::{
-    held_key, mine_key, take_rows, Addr, Ask, Config, Ledger, LedgerRead, Reply, Row,
-    RowKey, Rows, Slice, Token, Totals,
+    held_key, mine_key, take_rows, Addr, Ask, Config, Ledger, LedgerRead, Reply, Row, RowKey, Rows,
+    Slice, Token, Totals,
 };
 use crate::name::TokenName;
 use crate::{terms, Account, Amount, Handle, Holder, Result, Tid};
@@ -961,7 +961,12 @@ pub mod fuzz {
             11 if r.below(5) == 0 => Action::SetName {
                 token,
                 name: crate::name::TokenName::parse(r.pick(&[
-                    "psi", "gold", "a1", "open-psi", "open-gold", "open-a1",
+                    "psi",
+                    "gold",
+                    "a1",
+                    "open-psi",
+                    "open-gold",
+                    "open-a1",
                 ]))
                 .unwrap(),
             },

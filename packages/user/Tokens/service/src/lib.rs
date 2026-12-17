@@ -1475,9 +1475,7 @@ pub mod service {
     ///   trustee's own (16 to 255). No offer is ever stored for 1 to 15.
     #[action]
     fn getOffer(token_id: u32, account: AccountNumber, kind: Kind) -> Option<Terms> {
-        reading()
-            .offer(account.value, token_id, kind.0)
-            .map(Terms)
+        reading().offer(account.value, token_id, kind.0).map(Terms)
     }
 
     /// WHAT A TRANSFER OF THE TOKEN FROM `from` TO `to` WOULD DO ON

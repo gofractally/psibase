@@ -254,8 +254,7 @@ fn s(text: &str) -> String {
 
 fn world() -> (World, Tid) {
     let mut l = MemLedger::default();
-    l.accounts
-        .extend([TOKENS, EC, ISSUER, M, N, EA, X]);
+    l.accounts.extend([TOKENS, EC, ISSUER, M, N, EA, X]);
     l.valid_data = |data| psio::pjson::lazy::validate(data).is_ok();
     let token = l
         .push(
@@ -1151,8 +1150,7 @@ fn the_issuer_taking_the_funds_leaves_a_ticket_that_anyone_finishes() {
 #[test]
 fn a_token_whose_issuer_takes_a_fee_out_of_every_address_funds_leave_still_adds_up() {
     let mut l = MemLedger::default();
-    l.accounts
-        .extend([TOKENS, EC, ISSUER, M, N, EA, X]);
+    l.accounts.extend([TOKENS, EC, ISSUER, M, N, EA, X]);
     l.valid_data = |data| psio::pjson::lazy::validate(data).is_ok();
     let flags = tokens_core::token_flag::ISSUER_SEES_ALL;
     let token = l
@@ -1955,8 +1953,7 @@ fn opening_verifies_what_it_holds_and_refuses_a_token_whose_issuer_did_otherwise
     // The issuer's service answers every transfer "handled" and moves
     // nothing: the ledger then has no HELD row on the escrow's terms.
     let mut l = MemLedger::default();
-    l.accounts
-        .extend([TOKENS, EC, ISSUER, M, N, EA, X]);
+    l.accounts.extend([TOKENS, EC, ISSUER, M, N, EA, X]);
     let flags = tokens_core::token_flag::ISSUER_SEES_ALL;
     let token = l
         .push(

@@ -630,10 +630,7 @@ pub async fn send(setup: &Setup, args: SendArgs) -> Result<bool> {
     if network == from.address {
         bail!("{name}@{network} is on the network you send from: that is an ordinary transfer, and your wallet makes it. Open it with `clpsi {WALLET}`.");
     }
-    println!(
-        "{}",
-        from_to_line(&from, &name, &network, &amount, &token)
-    );
+    println!("{}", from_to_line(&from, &name, &network, &amount, &token));
     let mut here = Side::open_saying(setup, &from, true, args.details).await?;
     // The person typed this network's address to clpsi itself: asking it
     // which network it is needs no second question.

@@ -131,7 +131,10 @@ fn names_a_token_by_its_issuers_name_and_knows_what_may_be_typed_for_one() {
         label: label.into(),
         ..Default::default()
     };
-    assert_eq!(show::name_of(&token("bridge-a.btc-main")), "bridge-a.btc-main");
+    assert_eq!(
+        show::name_of(&token("bridge-a.btc-main")),
+        "bridge-a.btc-main"
+    );
     assert_eq!(show::name_of(&token("alice.gold")), "alice.gold");
     assert_eq!(show::name_of(&token("alice.#4")), "alice.#4");
     // A token nothing is known of: its number.
@@ -541,7 +544,9 @@ fn a_deposit_or_withdrawal_link_says_which_holding_and_nothing_else_is_read() {
         ""
     );
     // No memo, no tag, nobody else to hold it for.
-    let got = read("custodian=exchange&kind=16&token=3&memo=hello&tag=161&beneficiary=mallory&to=mallory");
+    let got = read(
+        "custodian=exchange&kind=16&token=3&memo=hello&tag=161&beneficiary=mallory&to=mallory",
+    );
     let fixed = Some(
         ["token", "account", "type", "memo"]
             .map(String::from)
@@ -659,7 +664,10 @@ fn an_account_has_one_fixed_route() {
         kind: 16,
         ..own.clone()
     };
-    assert_eq!(show::route("alice", 1, &named), "/token/1/alice/16/rainy-day");
+    assert_eq!(
+        show::route("alice", 1, &named),
+        "/token/1/alice/16/rainy-day"
+    );
     // A tag that is no name's code: its decimal digits, never hex. One above
     // 2^53 (a number a page must not round).
     let numbered = api::Address {

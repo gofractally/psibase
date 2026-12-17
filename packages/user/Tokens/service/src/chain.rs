@@ -8,8 +8,8 @@ use psibase::services::transact::Wrapper as Transact;
 use psibase::{AccountNumber, ServiceWrapper, Table};
 use tokens_core::events::{self, Audience, Event, Kind};
 use tokens_core::ledger::{
-    take_rows, Addr, Ask, Config, Ledger, LedgerRead, Reply, Row, RowKey, Rows, Slice,
-    Token, Totals,
+    take_rows, Addr, Ask, Config, Ledger, LedgerRead, Reply, Row, RowKey, Rows, Slice, Token,
+    Totals,
 };
 use tokens_core::name::TokenName;
 use tokens_core::stats::Stats;

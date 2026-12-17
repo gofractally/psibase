@@ -981,7 +981,12 @@ mod tests {
             named(&["psi"]).unwrap(),
             vec![account!("genesis"), account!("psi")]
         );
-        for refused in [&["PSI"][..], &["not an account"], &["genesis"], &["psi", "psi"]] {
+        for refused in [
+            &["PSI"][..],
+            &["not an account"],
+            &["genesis"],
+            &["psi", "psi"],
+        ] {
             assert!(named(refused).is_err(), "{refused:?}");
         }
     }

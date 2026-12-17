@@ -249,7 +249,12 @@ fn an_issuers_service_approves_who_holds_its_token(
             record.may_proxy,
             record.flags
         ),
-        (issuer, Proxies::ACCEPT, Proxies::ACCEPT, TokenSettings::ISSUER_SEES_ALL)
+        (
+            issuer,
+            Proxies::ACCEPT,
+            Proxies::ACCEPT,
+            TokenSettings::ISSUER_SEES_ALL
+        )
     );
     // (Only its own account sets it up.)
     failed(
@@ -321,7 +326,9 @@ fn an_issuers_service_approves_who_holds_its_token(
     let all = graphql(
         &chain,
         issuer,
-        &format!("holders(user: \"ti-approve\", tokenId: {listed}) {{ edges {{ node {{ trustee }} }} }}"),
+        &format!(
+            "holders(user: \"ti-approve\", tokenId: {listed}) {{ edges {{ node {{ trustee }} }} }}"
+        ),
     );
     let mut who: Vec<&str> = all["data"]["holders"]["edges"]
         .as_array()
@@ -343,7 +350,9 @@ fn an_issuers_service_approves_who_holds_its_token(
     let gone = try_graphql(
         &chain,
         alice,
-        &format!("accepted(user: \"alice\", tokenId: {listed}) {{ edges {{ node {{ account }} }} }}"),
+        &format!(
+            "accepted(user: \"alice\", tokenId: {listed}) {{ edges {{ node {{ account }} }} }}"
+        ),
     );
     assert!(
         gone.as_ref()
@@ -1269,7 +1278,8 @@ fn every_group_of_actions_is_proxied_with_every_outcome(
             .error_text(),
         "give up every proxy right first",
     );
-    a.giveUpProxy(token, Proxies::TRANSFER | Proxies::READ).get()?;
+    a.giveUpProxy(token, Proxies::TRANSFER | Proxies::READ)
+        .get()?;
     failed(
         a.setProxies(token, Proxies::TRANSFER).trace.error_text(),
         "the token may not proxy this",
@@ -1442,7 +1452,8 @@ fn a_freeze_a_proof_and_stated_terms_on_a_chain(
     // stated wrong, it is refused; 0 states nothing.
     let s = Wrapper::push_from(&chain, shop);
     let offered = terms::DEFAULT | terms::KEEP_ZERO;
-    s.setOffer(token, Kind(kind::FIRST_FREE), Some(Terms(offered))).get()?;
+    s.setOffer(token, Kind(kind::FIRST_FREE), Some(Terms(offered)))
+        .get()?;
     let pocket = |of: AccountNumber| held(shop, of, kind::FIRST_FREE);
     let deposit = |who: AccountNumber, stated: u8| {
         Wrapper::push_from(&chain, who)
@@ -1471,9 +1482,15 @@ fn a_freeze_a_proof_and_stated_terms_on_a_chain(
     // the offer shows is refused; one that states nothing lands, on the
     // row's terms.
     s.setOffer(token, Kind(kind::FIRST_FREE), None).get()?;
-    s.setOrder(token, pocket(carol), true, Some(Terms(terms::TRUSTEE_WITHDRAWS)))
+    s.setOrder(
+        token,
+        pocket(carol),
+        true,
+        Some(Terms(terms::TRUSTEE_WITHDRAWS)),
+    )
+    .get()?;
+    s.setOffer(token, Kind(kind::FIRST_FREE), Some(Terms(offered)))
         .get()?;
-    s.setOffer(token, Kind(kind::FIRST_FREE), Some(Terms(offered))).get()?;
     failed(
         deposit(carol, offered),
         "not the terms the depositor expects",
@@ -1509,7 +1526,12 @@ fn a_cancelled_token_moves_no_more_and_is_swept(
 
     // The right is the issuer's, unless it gave it up; 0 to 30 days.
     let kept = a
-        .createWith(zero, 1_000.into(), TokenSettings::UNCANCELLABLE, Proxies::NONE)
+        .createWith(
+            zero,
+            1_000.into(),
+            TokenSettings::UNCANCELLABLE,
+            Proxies::NONE,
+        )
         .get()?;
     failed(
         a.cancel(kept, 0).trace.error_text(),
@@ -1601,10 +1623,7 @@ fn a_cancelled_token_moves_no_more_and_is_swept(
             .error_text(),
         cancelled,
     );
-    failed(
-        a.allowHolder(token, erin).trace.error_text(),
-        cancelled,
-    );
+    failed(a.allowHolder(token, erin).trace.error_text(), cancelled);
     failed(
         a.setProxies(token, Proxies::ACCEPT).trace.error_text(),
         cancelled,
@@ -2042,7 +2061,14 @@ fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(
     );
     // One token, one kind, one tag.
     assert_eq!(
-        memos(&events(&format!("&after=0&token={token}&kind={}&tag={}", k + 1, tag.0)).unwrap()),
+        memos(
+            &events(&format!(
+                "&after=0&token={token}&kind={}&tag={}",
+                k + 1,
+                tag.0
+            ))
+            .unwrap()
+        ),
         ["ticket 7"]
     );
     // The same ticket with no token named: not from the index, the kind

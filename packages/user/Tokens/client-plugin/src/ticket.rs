@@ -91,12 +91,8 @@ pub fn claimable<'a>(
         if out.rows.len() >= api::ACCEPT_ALL_MOST as usize {
             continue;
         }
-        out.rows.push((
-            w.token,
-            w.creditor.to_string(),
-            w.tag,
-            w.amount.to_string(),
-        ));
+        out.rows
+            .push((w.token, w.creditor.to_string(), w.tag, w.amount.to_string()));
         match totals.iter_mut().find(|(t, _)| t.id == w.token) {
             Some((_, sum)) => *sum = sum.saturating_add(units),
             None => totals.push((info, units)),

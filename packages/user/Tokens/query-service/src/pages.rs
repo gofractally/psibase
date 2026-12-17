@@ -145,7 +145,13 @@ fn account_from_cursor(text: &str) -> Option<u64> {
 /// token, the kind and the tag are decimal numbers, the account its
 /// name: `7/bob/2/0` has no tag (0 is "none", and the only one).
 pub fn row_cursor(key: &RowKey) -> String {
-    format!("{}/{}/{}/{}", key.0, AccountNumber::new(key.1), key.2, key.3)
+    format!(
+        "{}/{}/{}/{}",
+        key.0,
+        AccountNumber::new(key.1),
+        key.2,
+        key.3
+    )
 }
 
 /// A tag from its part of a cursor: 1 to 20 decimal digits that fit 64
@@ -198,7 +204,10 @@ mod tests {
         // No tag is 0, written as 0: there is no other "none".
         assert_eq!(row_cursor(&(7, bob, 2, 0)), "7/bob/2/0");
         assert_eq!(row_from_cursor("7/bob/2/0"), Some((7, bob, 2, 0)));
-        assert_eq!(row_cursor(&(7, bob, 33, tag)), "7/bob/33/18369338455114121223");
+        assert_eq!(
+            row_cursor(&(7, bob, 33, tag)),
+            "7/bob/33/18369338455114121223"
+        );
         assert_eq!(
             row_from_cursor("7/bob/33/18446744073709551615"),
             Some((7, bob, 33, u64::MAX))

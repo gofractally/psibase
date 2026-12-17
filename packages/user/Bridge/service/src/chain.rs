@@ -110,10 +110,7 @@ impl Chain for OnChain {
     }
     fn set_vault_chain(&mut self, tag: u64, chain: &ChainId) {
         VaultTable::read_write()
-            .put(&VaultRow {
-                tag,
-                chain: *chain,
-            })
+            .put(&VaultRow { tag, chain: *chain })
             .unwrap();
     }
     fn totals(&self, chain: &ChainId, token: Tid) -> Totals {

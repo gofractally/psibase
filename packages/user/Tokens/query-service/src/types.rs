@@ -5,8 +5,8 @@
 
 use psibase::services::token_types::Precision;
 use psibase::services::tokens::{
-    Amount, Day, Kind, KindName, Orders, Proxies, Tag, Terms, TokenId, TokenSettings,
-    TransferData, TransferFlags, Volume,
+    Amount, Day, Kind, KindName, Orders, Proxies, Tag, Terms, TokenId, TokenSettings, TransferData,
+    TransferFlags, Volume,
 };
 use psibase::{AccountNumber, TimePointSec};
 use serde::Deserialize;
@@ -123,7 +123,8 @@ impl Token {
         Token {
             id: TokenId(id),
             // (A stored precision is one the service took: 0 to 8.)
-            precision: Precision::new(info.precision).unwrap_or_else(|_| Precision::new(0).unwrap()),
+            precision: Precision::new(info.precision)
+                .unwrap_or_else(|_| Precision::new(0).unwrap()),
             flags: TokenSettings(info.flags),
             proxies: Proxies(info.proxies),
             may_proxy: Proxies(info.may_proxy),
@@ -309,7 +310,9 @@ pub struct Activity {
 
 /// A column of bytes as the events reader gives it: nothing for none, a
 /// string of hex digits, or the bytes as numbers.
-fn stored_bytes<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<TransferData, D::Error> {
+fn stored_bytes<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<TransferData, D::Error> {
     use serde::de::Error;
     match serde_json::Value::deserialize(deserializer)? {
         serde_json::Value::Null => Ok(TransferData::default()),
@@ -365,7 +368,10 @@ pub struct TokenStats {
 
 impl TokenStats {
     /// A token's totals as of now, from its record and its totals row.
-    pub fn now(stats: &tokens_core::stats::Stats, totals: &tokens_core::ledger::Totals) -> TokenStats {
+    pub fn now(
+        stats: &tokens_core::stats::Stats,
+        totals: &tokens_core::ledger::Totals,
+    ) -> TokenStats {
         TokenStats {
             transfers: stats.transfers,
             volume: Volume(stats.volume),
@@ -447,7 +453,10 @@ mod stats_tests {
             ),
             (3, 1, 2, Amount::new(0))
         );
-        assert_eq!((points[0].volume, points[0].custody_volume), (Volume(170), Volume(40)));
+        assert_eq!(
+            (points[0].volume, points[0].custody_volume),
+            (Volume(170), Volume(40))
+        );
         assert!(days_from_rows("not json").is_empty());
     }
 }

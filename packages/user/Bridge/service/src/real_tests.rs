@@ -1356,7 +1356,12 @@ fn a_wrapped_token_is_named_in_the_ledger_after_its_network_and_its_home_name(
             .as_u64()
     };
     assert_eq!(
-        (same(w_c_savings), same(w_a_savings), same(w_c), same(w_plain)),
+        (
+            same(w_c_savings),
+            same(w_a_savings),
+            same(w_c),
+            same(w_plain)
+        ),
         (Some(w_a_savings as u64), Some(0), Some(0), Some(0))
     );
     // The ledger finds each by its name, as the bridge's.
@@ -1374,7 +1379,13 @@ fn a_wrapped_token_is_named_in_the_ledger_after_its_network_and_its_home_name(
             find("o-usd-savings"),
             find("gold")
         ),
-        (Some(w_gold), Some(w_c), Some(w_silver), Some(w_a_savings), None)
+        (
+            Some(w_gold),
+            Some(w_c),
+            Some(w_silver),
+            Some(w_a_savings),
+            None
+        )
     );
     net.check();
     Ok(())

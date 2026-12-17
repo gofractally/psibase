@@ -119,7 +119,14 @@ fn a_deposit_and_a_withdrawal_end_to_end(chain: Chain) -> Result<(), Error> {
 
     // BEFORE THE EXCHANGE HOLDS THE TOKEN nobody deposits it.
     assert!(said(
-        &transfer(alice, base, Address::own(alice), funds_of(alice), 1_000, Terms::NONE),
+        &transfer(
+            alice,
+            base,
+            Address::own(alice),
+            funds_of(alice),
+            1_000,
+            Terms::NONE
+        ),
         "no such escrow, and the trustee does not offer one"
     ));
     Wrapper::push_from(&chain, bob).offer(base).get()?;
@@ -187,27 +194,51 @@ fn a_deposit_and_a_withdrawal_end_to_end(chain: Chain) -> Result<(), Error> {
     // NOBODY ELSE PAYS INTO IT (no third-party bit), opened or not.
     pay(&chain, bob, base, 1_000)?;
     assert!(said(
-        &transfer(bob, base, Address::own(bob), funds_of(alice), 1_000, Terms::NONE),
+        &transfer(
+            bob,
+            base,
+            Address::own(bob),
+            funds_of(alice),
+            1_000,
+            Terms::NONE
+        ),
         "the trustee has not opened this escrow to deposits"
     ));
     assert!(said(
-        &transfer(bob, base, Address::own(bob), funds_of(carol), 1_000, Terms::NONE),
+        &transfer(
+            bob,
+            base,
+            Address::own(bob),
+            funds_of(carol),
+            1_000,
+            Terms::NONE
+        ),
         "the trustee has not opened this escrow to deposits"
     ));
     // NOBODY ELSE TAKES FROM IT.
-    assert!(
-        transfer(bob, base, funds_of(alice), Address::own(bob), 1, Terms::NONE)
-            .trace
-            .error
-            .is_some()
-    );
+    assert!(transfer(
+        bob,
+        base,
+        funds_of(alice),
+        Address::own(bob),
+        1,
+        Terms::NONE
+    )
+    .trace
+    .error
+    .is_some());
     // An account that has not accepted a token has none to deposit.
-    assert!(
-        transfer(carol, base, Address::own(carol), funds_of(carol), 1, Terms::NONE)
-            .trace
-            .error
-            .is_some()
-    );
+    assert!(transfer(
+        carol,
+        base,
+        Address::own(carol),
+        funds_of(carol),
+        1,
+        Terms::NONE
+    )
+    .trace
+    .error
+    .is_some());
     // The exchange keeps nothing as its own, and has made no book row yet.
     assert_eq!(
         t(crate::SERVICE)
@@ -251,18 +282,28 @@ fn a_deposit_and_a_withdrawal_end_to_end(chain: Chain) -> Result<(), Error> {
     // Nobody but the exchange pays into a book or takes from it: not the
     // user whose funds are in it, not a stranger.
     for who in [alice, bob] {
-        assert!(
-            transfer(who, base, Address::own(who), book_of(market), 1, Terms::NONE)
-                .trace
-                .error
-                .is_some()
-        );
-        assert!(
-            transfer(who, base, book_of(market), Address::own(who), 1, Terms::NONE)
-                .trace
-                .error
-                .is_some()
-        );
+        assert!(transfer(
+            who,
+            base,
+            Address::own(who),
+            book_of(market),
+            1,
+            Terms::NONE
+        )
+        .trace
+        .error
+        .is_some());
+        assert!(transfer(
+            who,
+            base,
+            book_of(market),
+            Address::own(who),
+            1,
+            Terms::NONE
+        )
+        .trace
+        .error
+        .is_some());
         assert!(t(who)
             .getEscrow(base, book_of(market))
             .trace
@@ -296,7 +337,14 @@ fn a_deposit_and_a_withdrawal_end_to_end(chain: Chain) -> Result<(), Error> {
     // The ledger asks for her acceptance when she takes it to her own
     // balance, in its words. Nothing is lost meanwhile.
     assert!(said(
-        &transfer(carol, base, funds_of(carol), Address::own(carol), got, Terms::NONE),
+        &transfer(
+            carol,
+            base,
+            funds_of(carol),
+            Address::own(carol),
+            got,
+            Terms::NONE
+        ),
         "the account has not accepted this token"
     ));
     assert_eq!(held(&chain, carol, base), got);
@@ -317,7 +365,15 @@ fn a_deposit_and_a_withdrawal_end_to_end(chain: Chain) -> Result<(), Error> {
         (held(&chain, carol, base), own_balance(carol, base)),
         (1, got - 1)
     );
-    transfer(carol, base, funds_of(carol), Address::own(carol), 1, Terms::NONE).get()?;
+    transfer(
+        carol,
+        base,
+        funds_of(carol),
+        Address::own(carol),
+        1,
+        Terms::NONE,
+    )
+    .get()?;
     // The row stays at zero (a trading balance is kept when empty).
     let emptied = row(carol, base, funds_of(carol));
     assert_eq!((emptied.amount.value, emptied.exists), (0, true));
@@ -523,7 +579,11 @@ fn a_firm_tokens_issuer_can_do_nothing_to_a_book(chain: Chain) -> Result<(), Err
         .error
         .is_some());
     assert!(t.cancel(f.base, 0).trace.error.is_some());
-    assert!(t.setProxies(f.base, Proxies::TRANSFER).trace.error.is_some());
+    assert!(t
+        .setProxies(f.base, Proxies::TRANSFER)
+        .trace
+        .error
+        .is_some());
     assert_eq!(state(&chain), before);
     audit(&chain);
     Ok(())

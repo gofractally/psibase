@@ -560,7 +560,10 @@ async fn sub_address(me: AccountNumber, token: u32, name: &str) -> Result<(Strin
     // it made it (emptied, and gone from the chain).
     let kind = match sub_kind(me, token, tag).await? {
         Some(kind) => Some(kind),
-        None => Table::<SubName>::new().get(&tag).await?.map(|made| made.kind),
+        None => Table::<SubName>::new()
+            .get(&tag)
+            .await?
+            .map(|made| made.kind),
     };
     let Some(kind) = kind else {
         return Err(Error::new(format!(
@@ -926,7 +929,12 @@ fn chain_address(place: &Place) -> Result<Address> {
 /// with a tag is `not an address`, as are the token's own unissued and
 /// retired). Refused here, before anything is kept or the user is asked.
 fn place_of(address: &api::Address) -> Result<Place> {
-    logic::address(&address.trustee, &address.beneficiary, address.kind, address.tag)?;
+    logic::address(
+        &address.trustee,
+        &address.beneficiary,
+        address.kind,
+        address.tag,
+    )?;
     Ok(Place {
         trustee: logic::account(&address.trustee)?.to_string(),
         beneficiary: logic::account(&address.beneficiary)?.to_string(),
@@ -1236,12 +1244,7 @@ async fn waiting_transfer(
 ) -> Result<(Address, Waiting)> {
     let tag = logic::pending_tag(tag)?;
     let (creditor, debitor) = (logic::account(creditor)?, logic::account(debitor)?);
-    let key = (
-        token,
-        creditor.to_string(),
-        debitor.to_string(),
-        tag,
-    );
+    let key = (token, creditor.to_string(), debitor.to_string(), tag);
     let row = Table::<Waiting>::new().get(&key).await?.ok_or_else(|| {
         Error::new("no such transfer is waiting (it may have been accepted or taken back)")
     })?;
@@ -3211,9 +3214,7 @@ impl ApiHandler for Tokens {
             }
         ));
         let receipt = finished(request, outcome, Some(did)).await?;
-        Table::<SubName>::new()
-            .put(&SubName { tag, kind })
-            .await?;
+        Table::<SubName>::new().put(&SubName { tag, kind }).await?;
         Ok(receipt)
     }
 
@@ -3554,7 +3555,12 @@ impl ApiHandler for Tokens {
             },
             &[],
         );
-        command(did, format!("{state} deposits of {}", info.label.clone()), action).await
+        command(
+            did,
+            format!("{state} deposits of {}", info.label.clone()),
+            action,
+        )
+        .await
     }
 
     async fn deposit_for(

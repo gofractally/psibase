@@ -54,7 +54,10 @@ pub type Handle = [u8; 36];
 /// this to. What the bytes name is not looked up: an icon whose file is
 /// not in the store is shown as no icon.
 pub const fn is_content_id(handle: &Handle) -> bool {
-    handle[0] == 1 && (handle[1] == 0x55 || handle[1] == 0x70) && handle[2] == 0x12 && handle[3] == 0x20
+    handle[0] == 1
+        && (handle[1] == 0x55 || handle[1] == 0x70)
+        && handle[2] == 0x12
+        && handle[3] == 0x20
 }
 
 /// The longest memo, in bytes of UTF-8 (which may be fewer characters).

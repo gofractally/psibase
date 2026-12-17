@@ -512,7 +512,10 @@ fn owned(frame: &mut Frame, area: Rect, w: &Wallet) {
         .collect();
     // (A token's label, whole and as given: "mybank.usd-savings".)
     let widths = [
-        Constraint::Length(label_width(w.owned.rows.iter().map(|t| t.label.as_str()), 20)),
+        Constraint::Length(label_width(
+            w.owned.rows.iter().map(|t| t.label.as_str()),
+            20,
+        )),
         Constraint::Length(6),
         Constraint::Length(18),
         Constraint::Length(18),
@@ -564,7 +567,10 @@ fn permissions(frame: &mut Frame, area: Rect, w: &Wallet) {
         .collect();
     let widths = [
         Constraint::Length(24),
-        Constraint::Length(label_width(w.permissions.rows.iter().map(|p| p.token.as_str()), 8)),
+        Constraint::Length(label_width(
+            w.permissions.rows.iter().map(|p| p.token.as_str()),
+            8,
+        )),
         Constraint::Length(14),
         Constraint::Length(14),
         Constraint::Length(9),

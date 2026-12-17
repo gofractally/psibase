@@ -53,10 +53,10 @@ fn token(id: u32, label: &str, precision: u8) -> api::TokenInfo {
     assert!(
         label.is_empty()
             || tokens_core::name::label(
-            issuer,
-            tokens_core::name::TokenName::parse(name).as_ref(),
-            id
-        ) == label,
+                issuer,
+                tokens_core::name::TokenName::parse(name).as_ref(),
+                id
+            ) == label,
         "a case's token is called by the rule: {label}"
     );
     api::TokenInfo {
@@ -1489,14 +1489,7 @@ fn forms() -> Vec<Value> {
     // Everything that waits and can be accepted as it is, in one transaction.
     let taken = |rows: usize, eligible: u32| ticket::Claimable {
         rows: (0..rows)
-            .map(|i| {
-                (
-                    1,
-                    "bob".to_string(),
-                    i as u64 + 1,
-                    "1.0000".to_string(),
-                )
-            })
+            .map(|i| (1, "bob".to_string(), i as u64 + 1, "1.0000".to_string()))
             .collect(),
         eligible,
         sums: vec![format!("{rows}.0000 psi"), "3.00 alice.cat".to_string()],
@@ -2109,40 +2102,98 @@ const ROOT: &str = "psibase.localhost:8080";
 fn links() -> Vec<Value> {
     let back = |address: &str| show::percent_encode(address);
     let mut cases: Vec<(String, String)> = vec![
-        ("/send".into(), "to=alice&token=3&amount=1.50&memo=lunch+%26+coffee".into()),
+        (
+            "/send".into(),
+            "to=alice&token=3&amount=1.50&memo=lunch+%26+coffee".into(),
+        ),
         ("/send".into(), "amount=.1".into()),
         ("/send".into(), "amount=.0500".into()),
         ("/send".into(), "amount=1.".into()),
         ("/send".into(), "amount=1..2".into()),
-        ("/send".into(), format!("to=Not+An+Account&token=-1&amount=lots&memo={}", "x".repeat(81))),
+        (
+            "/send".into(),
+            format!(
+                "to=Not+An+Account&token=-1&amount=lots&memo={}",
+                "x".repeat(81)
+            ),
+        ),
         ("/send".into(), "token=0".into()),
         ("/send".into(), "token=psi".into()),
         ("/send".into(), "token=ab".into()),
         ("/send".into(), "token=cf3".into()),
-        ("/invoice".into(), "to=storeapp&token=3&amount=12.50&memo=order+17".into()),
+        (
+            "/invoice".into(),
+            "to=storeapp&token=3&amount=12.50&memo=order+17".into(),
+        ),
         ("/invoice".into(), "to=storeapp&token=psi&amount=1".into()),
         ("/invoice".into(), "token=3&amount=1".into()),
-        ("/invoice".into(), "to=NOT+AN+ACCOUNT&token=3&amount=1".into()),
+        (
+            "/invoice".into(),
+            "to=NOT+AN+ACCOUNT&token=3&amount=1".into(),
+        ),
         ("/invoice".into(), "to=storeapp&amount=1".into()),
         ("/invoice".into(), "to=storeapp&token=3".into()),
         ("/invoice".into(), "to=storeapp&token=3&amount=0.00".into()),
         ("/invoice".into(), "to=storeapp&token=3&amount=-5".into()),
-        ("/deposit".into(), "custodian=exchange&kind=16&token=3&amount=12.50".into()),
-        ("/withdraw".into(), "custodian=exchange&kind=255&token=psi".into()),
-        ("/deposit".into(), "custodian=exchange&kind=16&token=3&amount=1e9".into()),
-        ("/deposit".into(), "custodian=exchange&kind=16&token=3&memo=hello&tag=161&beneficiary=mallory&to=mallory".into()),
+        (
+            "/deposit".into(),
+            "custodian=exchange&kind=16&token=3&amount=12.50".into(),
+        ),
+        (
+            "/withdraw".into(),
+            "custodian=exchange&kind=255&token=psi".into(),
+        ),
+        (
+            "/deposit".into(),
+            "custodian=exchange&kind=16&token=3&amount=1e9".into(),
+        ),
+        (
+            "/deposit".into(),
+            "custodian=exchange&kind=16&token=3&memo=hello&tag=161&beneficiary=mallory&to=mallory"
+                .into(),
+        ),
         ("/deposit".into(), "kind=16&token=3".into()),
-        ("/deposit".into(), "custodian=NOT+AN+ACCOUNT&kind=16&token=3".into()),
+        (
+            "/deposit".into(),
+            "custodian=NOT+AN+ACCOUNT&kind=16&token=3".into(),
+        ),
         ("/deposit".into(), "custodian=exchange&kind=16".into()),
-        ("/permission-request".into(), "app=storeapp&token=3&each=5.00&total=50&days=30&user=alice".into()),
-        ("/permission-request".into(), "app=storeapp&token=psi&each=1&total=2&days=1".into()),
-        ("/permission-request".into(), "token=3&each=5.00&total=50&days=30".into()),
-        ("/permission-request".into(), "app=Store+App&token=3&each=5.00&total=50&days=30".into()),
-        ("/permission-request".into(), "app=storeapp&each=5.00&total=50&days=30".into()),
-        ("/permission-request".into(), "app=storeapp&token=3&total=50&days=30".into()),
-        ("/permission-request".into(), "app=storeapp&token=3&each=5.00&days=30".into()),
-        ("/permission-request".into(), "app=storeapp&token=3&each=5.00&total=50&days=366".into()),
-        ("/permission-request".into(), "app=storeapp&token=3&each=5.00&total=50&days=30&user=NOT+ONE".into()),
+        (
+            "/permission-request".into(),
+            "app=storeapp&token=3&each=5.00&total=50&days=30&user=alice".into(),
+        ),
+        (
+            "/permission-request".into(),
+            "app=storeapp&token=psi&each=1&total=2&days=1".into(),
+        ),
+        (
+            "/permission-request".into(),
+            "token=3&each=5.00&total=50&days=30".into(),
+        ),
+        (
+            "/permission-request".into(),
+            "app=Store+App&token=3&each=5.00&total=50&days=30".into(),
+        ),
+        (
+            "/permission-request".into(),
+            "app=storeapp&each=5.00&total=50&days=30".into(),
+        ),
+        (
+            "/permission-request".into(),
+            "app=storeapp&token=3&total=50&days=30".into(),
+        ),
+        (
+            "/permission-request".into(),
+            "app=storeapp&token=3&each=5.00&days=30".into(),
+        ),
+        (
+            "/permission-request".into(),
+            "app=storeapp&token=3&each=5.00&total=50&days=366".into(),
+        ),
+        (
+            "/permission-request".into(),
+            "app=storeapp&token=3&each=5.00&total=50&days=30&user=NOT+ONE".into(),
+        ),
         // Every page of the wallet's (ui/src/router.tsx) is an address it
         // reads; one that is no page's is not.
         ("/".into(), String::new()),

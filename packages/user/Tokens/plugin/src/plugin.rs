@@ -824,8 +824,7 @@ impl Transfer for TokensPlugin {
         memo_text: String,
     ) -> Result<(), Error> {
         let me = me()?;
-        let (addr, _) =
-            logic::escrow_to_set_aside(&me.to_string(), &beneficiary, kind, tag, None)?;
+        let (addr, _) = logic::escrow_to_set_aside(&me.to_string(), &beneficiary, kind, tag, None)?;
         let memo_text = memo(memo_text)?;
         let amount = amount_of(token_id, &amount)?;
         Tokens::add_to_tx().transfer(
@@ -895,7 +894,12 @@ impl Issuer for TokensPlugin {
         let bits = settings
             .into_iter()
             .fold(0u8, |bits, flag| bits | setting_bit(flag));
-        Tokens::add_to_tx().createWith(places, units(max_issued), TokenSettings(bits), Proxies(may_proxy));
+        Tokens::add_to_tx().createWith(
+            places,
+            units(max_issued),
+            TokenSettings(bits),
+            Proxies(may_proxy),
+        );
         Ok(())
     }
 
@@ -1460,7 +1464,16 @@ impl Standing for TokensPlugin {
         // Counted before it is sent, and for good.
         permission.record(amount, &said, now);
         save_permission(&user, &permission);
-        Tokens::add_to_tx().transfer(token_id, from, to, units(amount), memo_text, vec![], TransferFlags::NONE, Terms::NONE);
+        Tokens::add_to_tx().transfer(
+            token_id,
+            from,
+            to,
+            units(amount),
+            memo_text,
+            vec![],
+            TransferFlags::NONE,
+            Terms::NONE,
+        );
         Ok(())
     }
 

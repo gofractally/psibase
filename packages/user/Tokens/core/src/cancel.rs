@@ -8,7 +8,7 @@
 use crate::actions::{Action, SweepItem};
 use crate::events::{Audience, Event};
 use crate::ledger::{Addr, Ledger};
-use crate::model::{MemLedger, SERVICE, OTHER_SERVICE};
+use crate::model::{MemLedger, OTHER_SERVICE, SERVICE};
 use crate::view::snapshot;
 use crate::{
     proxy, terms, token_flag, Account, Amount, Error, Holder, State, Tid, MAX_CANCEL_DAYS,

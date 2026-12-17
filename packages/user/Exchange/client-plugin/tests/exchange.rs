@@ -1777,17 +1777,11 @@ fn three_markets() -> String {
             .replace(r#""id":"7""#, &format!(r#""id":"{id}""#))
             .replace(
                 r#""baseToken":{"id":2,"precision":8,"issuer":"btc-issuer"}"#,
-                &format!(
-                    r#""baseToken":{}"#,
-                    token_json(base, "bank", 0, 0, 0)
-                ),
+                &format!(r#""baseToken":{}"#, token_json(base, "bank", 0, 0, 0)),
             )
             .replace(
                 r#""quoteToken":{"id":3,"precision":4,"issuer":"usd-issuer"}"#,
-                &format!(
-                    r#""quoteToken":{}"#,
-                    token_json(quote, "bank", 7, 0, 0)
-                ),
+                &format!(r#""quoteToken":{}"#, token_json(quote, "bank", 7, 0, 0)),
             )
     };
     let edges: Vec<String> = [(7, 2, 3), (8, 4, 5), (9, 6, 4242)]
@@ -1881,10 +1875,7 @@ fn what_the_grant_gives_is_used_on_the_device_and_never_sent_anywhere() {
     {
         out = answer(
             read.request,
-            format!(
-                r#"{{"token":{}}}"#,
-                token_json(3, "usd-issuer", 7, 0, 0)
-            ),
+            format!(r#"{{"token":{}}}"#, token_json(3, "usd-issuer", 7, 0, 0)),
             41,
         );
     }
@@ -2124,10 +2115,7 @@ fn the_wallets_lists_are_read_to_their_end_and_an_undecided_request_is_the_views
     {
         out = answer(
             read.request,
-            format!(
-                r#"{{"token":{}}}"#,
-                token_json(3, "usd-issuer", 7, 0, 0)
-            ),
+            format!(r#"{{"token":{}}}"#, token_json(3, "usd-issuer", 7, 0, 0)),
             41,
         );
     }

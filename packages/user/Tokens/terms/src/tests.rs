@@ -40,7 +40,9 @@ fn psi() -> TokenRow {
     TokenRow {
         id: 1,
         precision: 4,
-        flags: TokenSettings::UNRECALLABLE | TokenSettings::UNFREEZABLE | TokenSettings::UNCANCELLABLE,
+        flags: TokenSettings::UNRECALLABLE
+            | TokenSettings::UNFREEZABLE
+            | TokenSettings::UNCANCELLABLE,
         proxies: Proxies::NONE,
         may_proxy: Proxies::NONE,
         issuer: account!("psi"),
@@ -108,7 +110,10 @@ fn a_terms_address_names_a_token_by_its_number_or_its_issuers_name_of_it() {
     );
     let named = |text: &str| Some(Some(TokenName::Named(Name::from_exact(text).unwrap())));
     assert_eq!(name_in_path("/token/psi/terms"), named("psi"));
-    assert_eq!(name_in_path("/token/usd-savings/terms"), named("usd-savings"));
+    assert_eq!(
+        name_in_path("/token/usd-savings/terms"),
+        named("usd-savings")
+    );
     assert_eq!(
         name_in_path("/token/4294967295/terms"),
         Some(Some(TokenName::Number(u32::MAX)))
@@ -353,9 +358,7 @@ fn another_issuers_token_is_answered_with_the_right_issuers_address() {
             page.contains("Not this issuer's token")
                 || page.contains("Not this issuer&#39;s token")
         );
-        assert!(
-            page.contains("psi (token #1) is issued by <b>psi</b>, not by <b>fee-issuer</b>.")
-        );
+        assert!(page.contains("psi (token #1) is issued by <b>psi</b>, not by <b>fee-issuer</b>."));
         assert!(
             page.contains(&format!(
                 "<a data-testid=\"terms-right-issuer\" href=\"{link}\">"
@@ -367,9 +370,8 @@ fn another_issuers_token_is_answered_with_the_right_issuers_address() {
     }
     // And the other way round.
     let page = text(&get(&chain, "psi.net.test", "/token/7/terms").unwrap());
-    assert!(page.contains(
-        "fee-issuer.#7 (token #7) is issued by <b>fee-issuer</b>, not by <b>psi</b>."
-    ));
+    assert!(page
+        .contains("fee-issuer.#7 (token #7) is issued by <b>fee-issuer</b>, not by <b>psi</b>."));
     assert!(page.contains("href=\"//fee-issuer.net.test/token/7/terms\""));
 }
 
@@ -377,11 +379,23 @@ fn another_issuers_token_is_answered_with_the_right_issuers_address() {
 fn a_name_that_is_no_tokens_is_answered_so() {
     let chain = chain();
     for (host, target, why) in [
-        ("psi.net.test", "/token/99/terms", "There is no token with that number."),
-        ("psi.net.test", "/token/dog/terms", "This issuer has no token of that name."),
+        (
+            "psi.net.test",
+            "/token/99/terms",
+            "There is no token with that number.",
+        ),
+        (
+            "psi.net.test",
+            "/token/dog/terms",
+            "This issuer has no token of that name.",
+        ),
         // Another issuer's name for its token is not this issuer's: a
         // name says a token only together with the host's account.
-        ("fee-issuer.net.test", "/token/psi/terms", "This issuer has no token of that name."),
+        (
+            "fee-issuer.net.test",
+            "/token/psi/terms",
+            "This issuer has no token of that name.",
+        ),
         (
             "psi.net.test",
             "/token/0/terms",
@@ -439,9 +453,7 @@ fn a_token_with_powers_says_so_and_has_its_own_text_or_says_there_is_none() {
         (account!("mallory"), TEXT_PATH.to_string()),
         "Not mine.".to_string(),
     );
-    assert!(
-        !text(&get(&chain, "psi.net.test", "/token/1/terms").unwrap()).contains("Not mine.")
-    );
+    assert!(!text(&get(&chain, "psi.net.test", "/token/1/terms").unwrap()).contains("Not mine."));
 
     // A cancelled token: the page says so to its script too.
     chain.tokens.get_mut(&7).unwrap().cancelled = 1_800_000_000;
@@ -494,10 +506,7 @@ fn the_pages_files_are_served_and_every_other_request_is_left_alone() {
         "/token/1",
         "/common/enter",
     ] {
-        assert!(
-            get(&chain, "psi.net.test", target).is_none(),
-            "{target}"
-        );
+        assert!(get(&chain, "psi.net.test", target).is_none(), "{target}");
     }
     // Only a read; and only on a host of an account of the network.
     let mut post = HttpRequest {

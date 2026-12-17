@@ -1206,8 +1206,14 @@ fn only_the_users_own_tokens_are_asked_for_and_what_cannot_be_paid_is_refused_be
         ..Address::own(account)
     };
     for buy in [
-        Buy { to: tagged("bob"), ..buy("1", "bob") },
-        Buy { from: tagged("alice"), ..buy("1", "bob") },
+        Buy {
+            to: tagged("bob"),
+            ..buy("1", "bob")
+        },
+        Buy {
+            from: tagged("alice"),
+            ..buy("1", "bob")
+        },
     ] {
         assert_eq!(refused(&mut store, buy), "Query failed: not an address");
     }
@@ -1257,7 +1263,10 @@ fn a_request_says_an_apps_tag_as_its_number_whatever_name_the_app_gave() {
     );
     let asked = request(&mut store, &id).unwrap();
     assert_eq!((asked.to.tag, asked.to.name.as_str()), (3, ""));
-    assert_eq!(asked.to.words(), "what shop holds for alice (type 16 tag 3)");
+    assert_eq!(
+        asked.to.words(),
+        "what shop holds for alice (type 16 tag 3)"
+    );
 }
 
 /// OUT OF WHAT AN APP HOLDS FOR THE USER: the app that holds it may ask to
@@ -1391,7 +1400,11 @@ fn a_name_is_a_tag_as_its_64_bit_code() {
         (0xa1, "161"),
         (0, ""),
     ] {
-        assert_eq!(api::tag_name(tag, api::sub_account::KEPT, true), None, "{tag}");
+        assert_eq!(
+            api::tag_name(tag, api::sub_account::KEPT, true),
+            None,
+            "{tag}"
+        );
         assert_eq!(api::tag_text(tag, api::sub_account::KEPT, true), text);
         assert_eq!(api::tag_of_text(text), Ok(tag));
     }
@@ -1400,7 +1413,10 @@ fn a_name_is_a_tag_as_its_64_bit_code() {
     // tag 167, and a waiting transfer's, is the number 167.
     assert_eq!(api::tag_text(0xa7, api::sub_account::KEPT, true), "ck");
     assert_eq!(api::tag_text(0xa7, 16, false), "167");
-    assert_eq!(api::tag_text(0xa7, tokens_core::kind::WAITING, false), "167");
+    assert_eq!(
+        api::tag_text(0xa7, tokens_core::kind::WAITING, false),
+        "167"
+    );
     assert_eq!(api::tag_of_text("ck"), Ok(0xa7));
     assert_eq!(api::tag_of_text("167"), Ok(0xa7));
     // 18 characters is the most a name has, and most that long do not fit.

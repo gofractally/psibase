@@ -1146,12 +1146,7 @@ fn the_first_payment_of_a_token_is_claimed_with_the_tokens_acceptance_in_one_tra
         format!(r#"{{"data":{{"address":{own},"holder":"none",{CAT}}}}}"#).into_bytes()
     };
     let claim = |request: u64, tag: u64, accepted: bool| -> Vec<String> {
-        let args = psio::to_pssz(&(
-            7u32,
-            "bob".to_string(),
-            tag,
-            "thanks".to_string(),
-        ));
+        let args = psio::to_pssz(&(7u32, "bob".to_string(), tag, "thanks".to_string()));
         broker::request(plugin, VIEW, request, "accept", args);
         // Whether she has accepted the token is asked of the node, by key.
         let asked = one(sent(), "query");
@@ -1461,13 +1456,7 @@ fn an_app_with_the_read_grant_is_told_where_a_token_can_be_paid_from() {
     let token = r#""token":{"id":1,"precision":4,"flags":0,"issuer":"psi","issued":"10000000","retired":"0","maxIssued":"1000000000","icon":null,"name":"psi"}"#;
     let other = r#""token":{"id":2,"precision":2,"flags":0,"issuer":"bob","issued":"10000","retired":"0","maxIssued":"1000000","icon":null,"name":"tea"}"#;
     let rent = api::tag_of_name("rent").unwrap();
-    let row = |id: u32,
-               trustee: &str,
-               kind: u8,
-               tag: u64,
-               amount: &str,
-               terms: u8,
-               token: &str| {
+    let row = |id: u32, trustee: &str, kind: u8, tag: u64, amount: &str, terms: u8, token: &str| {
         format!(
             r#"{{"node":{{"tokenId":{id},"trustee":"{trustee}","beneficiary":"alice","kind":{kind},"tag":"{tag}","amount":"{amount}","terms":{terms},"orders":0,{token}}}}}"#
         )
@@ -3567,7 +3556,8 @@ fn room(granted: bool) -> Vec<u8> {
 /// room the wallet has in the user's files, on the chain's tier.
 fn icon_room_asked(out: Vec<Envelope>) -> Envelope {
     assert!(
-        out.iter().all(|e| e.method != "submit" && e.method != "app_write"),
+        out.iter()
+            .all(|e| e.method != "submit" && e.method != "app_write"),
         "the other plugin is asked first: {out:?}"
     );
     let usage = one(out, "app_usage");
@@ -3583,7 +3573,8 @@ fn icon_room_asked(out: Vec<Envelope>) -> Envelope {
 /// asks the user in its own page), a megabyte on the same tier.
 fn icon_room_requested(out: Vec<Envelope>) -> Envelope {
     assert!(
-        out.iter().all(|e| e.method != "submit" && e.method != "app_write"),
+        out.iter()
+            .all(|e| e.method != "submit" && e.method != "app_write"),
         "nothing is stored before there is room: {out:?}"
     );
     let request = one(out, "app_request");
@@ -3627,10 +3618,7 @@ fn icon_submitted(out: Vec<Envelope>) -> Envelope {
             .collect::<Vec<_>>(),
         [(
             "seticon".to_string(),
-            tokens::Wrapper::pack()
-                .setIcon(1, handle)
-                .rawData
-                .to_vec()
+            tokens::Wrapper::pack().setIcon(1, handle).rawData.to_vec()
         )]
     );
     submit
@@ -4099,7 +4087,11 @@ fn setting_an_icon_stops_where_the_files_app_or_the_chain_refuses_and_says_which
             listed[0].status.as_str(),
             listed[0].error.as_str()
         ),
-        (1, api::status::FAILED, "only the issuer sets a token's icon")
+        (
+            1,
+            api::status::FAILED,
+            "only the issuer sets a token's icon"
+        )
     );
 
     // And where nothing refuses: applied, in the block the node named.
@@ -4161,8 +4153,7 @@ fn an_issuer_allows_denies_and_forgets_a_holder_each_by_its_own_action() {
             "{method}"
         );
         broker::reply(plugin, submit.request, OK, applied_in(41));
-        let receipt: api::Receipt =
-            psio::from_pssz(&reply_to(&sent(), request).1).unwrap();
+        let receipt: api::Receipt = psio::from_pssz(&reply_to(&sent(), request).1).unwrap();
         assert_eq!(receipt.text.as_deref(), Some(said), "{method}");
     }
     assert_eq!(
@@ -4174,7 +4165,12 @@ fn an_issuer_allows_denies_and_forgets_a_holder_each_by_its_own_action() {
         ["allowholder", "denyholder", "forgetholder"]
     );
     // Not an account: refused before anything is sent.
-    assert!(submitted(53, "allow_holder", psio::to_pssz(&(1u32, "Not An Account".to_string()))).is_err());
+    assert!(submitted(
+        53,
+        "allow_holder",
+        psio::to_pssz(&(1u32, "Not An Account".to_string()))
+    )
+    .is_err());
 }
 
 /// A right an issuer gives up is set by its BIT VALUE (`setTokenConf(token,
@@ -4194,9 +4190,24 @@ fn a_right_given_up_is_set_by_its_bit_and_turning_it_off_is_refused_before_anyth
         )
     };
     for (request, name, setting, bit) in [
-        (50, api::flag::UNRECALLABLE, tokens::TokenSettings::UNRECALLABLE, 1u8),
-        (51, api::flag::UNFREEZABLE, tokens::TokenSettings::UNFREEZABLE, 2),
-        (52, api::flag::UNCANCELLABLE, tokens::TokenSettings::UNCANCELLABLE, 4),
+        (
+            50,
+            api::flag::UNRECALLABLE,
+            tokens::TokenSettings::UNRECALLABLE,
+            1u8,
+        ),
+        (
+            51,
+            api::flag::UNFREEZABLE,
+            tokens::TokenSettings::UNFREEZABLE,
+            2,
+        ),
+        (
+            52,
+            api::flag::UNCANCELLABLE,
+            tokens::TokenSettings::UNCANCELLABLE,
+            4,
+        ),
     ] {
         assert_eq!(setting, tokens::TokenSettings(bit), "{name}");
         assert_eq!(
@@ -4241,7 +4252,9 @@ fn a_right_given_up_is_set_by_its_bit_and_turning_it_off_is_refused_before_anyth
         );
     }
     // Not a flag.
-    assert!(flag(73, "sees-all", true).unwrap_err().contains("a token's flag is"));
+    assert!(flag(73, "sees-all", true)
+        .unwrap_err()
+        .contains("a token's flag is"));
 }
 
 #[test]
@@ -4472,14 +4485,7 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
     let set_up = submitted(
         46,
         "set_up_escrow",
-        psio::to_pssz(&(
-            1u32,
-            "carol".to_string(),
-            20u8,
-            tag,
-            terms.clone(),
-            true,
-        )),
+        psio::to_pssz(&(1u32, "carol".to_string(), 20u8, tag, terms.clone(), true)),
     )
     .unwrap();
     assert_eq!(
@@ -4487,7 +4493,12 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
         [(
             "setorder".to_string(),
             pack()
-                .setOrder(1, chain("alice", "carol", 20, tag), true, Some(tokens::Terms(bits)))
+                .setOrder(
+                    1,
+                    chain("alice", "carol", 20, tag),
+                    true,
+                    Some(tokens::Terms(bits))
+                )
                 .rawData
                 .to_vec()
         )]
@@ -4495,14 +4506,7 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
     let said = submitted(
         47,
         "set_up_escrow",
-        psio::to_pssz(&(
-            1u32,
-            "carol".to_string(),
-            20u8,
-            tag,
-            terms.clone(),
-            false,
-        )),
+        psio::to_pssz(&(1u32, "carol".to_string(), 20u8, tag, terms.clone(), false)),
     )
     .unwrap_err();
     assert!(said.contains("kept at zero"), "{said}");
@@ -4513,14 +4517,7 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
     let quiet = submitted(
         48,
         "set_up_escrow",
-        psio::to_pssz(&(
-            1u32,
-            "carol".to_string(),
-            20u8,
-            0u64,
-            kept_terms,
-            false,
-        )),
+        psio::to_pssz(&(1u32, "carol".to_string(), 20u8, 0u64, kept_terms, false)),
     )
     .unwrap();
     assert_eq!(
@@ -4711,10 +4708,7 @@ fn a_tokens_groups_are_read_from_both_of_its_lists_at_a_block() {
         psio::from_pssz::<String>(&reply.body)
     );
     let g: api::Groups = psio::from_pssz(&reply.body).unwrap();
-    assert_eq!(
-        (g.title.as_str(), g.block, g.accepted),
-        ("psi", 77, true)
-    );
+    assert_eq!((g.title.as_str(), g.block, g.accepted), ("psi", 77, true));
     assert_eq!(
         (
             g.yours.total.as_str(),
@@ -5247,7 +5241,8 @@ fn asks_node(request: u64, method: &str, args: Vec<u8>) -> Result<Envelope, Stri
     if let Some(reply) = out.iter().find(|e| e.in_reply_to == Some(request)) {
         assert_eq!(reply.method, ERROR, "{method}: answered without the node");
         assert!(
-            out.iter().all(|e| e.method != "query" && e.method != "submit"),
+            out.iter()
+                .all(|e| e.method != "query" && e.method != "submit"),
             "{method}: a refusal asks and sends nothing"
         );
         return Err(psio::from_pssz::<String>(&reply.body).unwrap());
@@ -5292,7 +5287,9 @@ fn what_is_typed_for_a_token_is_its_label_or_its_number_and_one_word_is_the_toke
 {
     let subscription = start();
     answer(subscription, 40);
-    let find = |request: u64, text: &str| asks_node(request, "find_token", psio::to_pssz(&(text.to_string(),)));
+    let find = |request: u64, text: &str| {
+        asks_node(request, "find_token", psio::to_pssz(&(text.to_string(),)))
+    };
 
     // ONE WORD is the token of that name issued by the account of that
     // name; capitals are read as small letters.
@@ -5342,8 +5339,7 @@ fn what_is_typed_for_a_token_is_its_label_or_its_number_and_one_word_is_the_toke
     assert_eq!(found.unwrap().label, "mybank.usd-savings");
     // No such token: none, and not a refusal.
     let asked = find(704, "alice.gold").unwrap();
-    let found: Option<api::TokenInfo> =
-        answered(704, &asked, r#"{"data":{"tokenByName":null}}"#);
+    let found: Option<api::TokenInfo> = answered(704, &asked, r#"{"data":{"tokenByName":null}}"#);
     assert!(found.is_none());
     // By its number, however written: a token its issuer has not named
     // is `issuer.#number`.
@@ -5357,7 +5353,10 @@ fn what_is_typed_for_a_token_is_its_label_or_its_number_and_one_word_is_the_toke
         let found: Option<api::TokenInfo> = answered(
             request,
             &asked,
-            &format!(r#"{{"data":{{"token":{}}}}}"#, token_json(3, "alice", "null")),
+            &format!(
+                r#"{{"data":{{"token":{}}}}}"#,
+                token_json(3, "alice", "null")
+            ),
         );
         let found = found.expect(typed);
         assert_eq!(
@@ -5499,7 +5498,11 @@ fn an_issuer_names_a_token_in_small_letters_and_a_text_that_is_no_name_is_refuse
             .iter()
             .any(|e| e.node.what == "create the token alice.usd-savings: 2 decimals, at most 1000"),
         "{:?}",
-        requests.edges.iter().map(|e| &e.node.what).collect::<Vec<_>>()
+        requests
+            .edges
+            .iter()
+            .map(|e| &e.node.what)
+            .collect::<Vec<_>>()
     );
     for (request, bad) in [
         (51, ""),
@@ -5531,8 +5534,11 @@ fn an_issuer_names_a_token_in_small_letters_and_a_text_that_is_no_name_is_refuse
             asked.request,
             OK,
             psio::to_pssz(
-                &format!(r#"{{"data":{{"token":{}}}}}"#, token_json(7, "alice", "null"))
-                    .into_bytes(),
+                &format!(
+                    r#"{{"data":{{"token":{}}}}}"#,
+                    token_json(7, "alice", "null")
+                )
+                .into_bytes(),
             ),
         );
         let out = sent();
@@ -5567,7 +5573,11 @@ fn an_issuer_names_a_token_in_small_letters_and_a_text_that_is_no_name_is_refuse
             .iter()
             .any(|e| e.node.what == "name alice.#7 alice.gold, for good"),
         "{:?}",
-        requests.edges.iter().map(|e| &e.node.what).collect::<Vec<_>>()
+        requests
+            .edges
+            .iter()
+            .map(|e| &e.node.what)
+            .collect::<Vec<_>>()
     );
     assert_eq!(set(61, "go ld").unwrap_err(), BAD_FORM);
     assert_eq!(set(62, "7up").unwrap_err(), BAD_FORM);

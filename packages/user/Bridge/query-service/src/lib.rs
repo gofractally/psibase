@@ -593,9 +593,7 @@ mod service {
                             token: totals.token,
                             wrapped: home.is_some(),
                             home_token: home.as_ref().map_or(0, |home| home.homeToken),
-                            home_name: name_shown(
-                                heard.as_ref().map_or(0, |heard| heard.homeName),
-                            ),
+                            home_name: name_shown(heard.as_ref().map_or(0, |heard| heard.homeName)),
                             home_issuer: heard
                                 .filter(|heard| heard.homeIssuer.value != 0)
                                 .map(|heard| heard.homeIssuer.to_string())
@@ -731,7 +729,11 @@ mod service {
         /// false, `open(token)` goes first in the same transaction.
         async fn opened(&self, token: u32) -> bool {
             tokens::Wrapper::call()
-                .getOffer(token, bridge::SERVICE, tokens::Kind(bridge_core::KIND_DEPOSIT))
+                .getOffer(
+                    token,
+                    bridge::SERVICE,
+                    tokens::Kind(bridge_core::KIND_DEPOSIT),
+                )
                 .is_some()
         }
 

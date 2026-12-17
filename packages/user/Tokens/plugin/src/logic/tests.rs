@@ -3,14 +3,14 @@
 use crate::errors::ErrorType;
 use crate::logic::*;
 use std::collections::{BTreeMap, BTreeSet};
+use tokens_core::actions::Action;
 use tokens_core::events::{self, Event};
 use tokens_core::ledger::{Addr, RowKey};
-use tokens_core::view::{TokenInfo, View};
-use tokens_core::{kind, orders, terms, token_flag, State};
-use tokens_core::actions::Action;
 use tokens_core::model::fuzz::{EXCHANGE_TERMS, FUEL_TERMS, TRADING};
 use tokens_core::model::{MemLedger, SERVICE};
 use tokens_core::view::{snapshot, snapshot_first};
+use tokens_core::view::{TokenInfo, View};
+use tokens_core::{kind, orders, terms, token_flag, State};
 
 fn n(name: &str) -> u64 {
     account_value(name).unwrap()
@@ -454,10 +454,7 @@ fn the_wallet_shows_balances_totals_waiting_transfers_and_what_is_held() {
         .iter()
         .map(|h| (h.tag, h.amount.as_str()))
         .collect();
-    assert_eq!(
-        held,
-        vec![(0, "5.00"), (0x4d, "1.00")]
-    );
+    assert_eq!(held, vec![(0, "5.00"), (0x4d, "1.00")]);
 }
 
 #[test]
@@ -733,7 +730,11 @@ fn a_token_is_typed_as_its_number_or_what_it_is_called_and_one_word_is_the_token
         let zero = matches!(bad, "0" | "#0");
         assert_eq!(
             token_name(bad).unwrap_err(),
-            if zero { ErrorType::TokenNotFound(0) } else { ErrorType::NotAToken },
+            if zero {
+                ErrorType::TokenNotFound(0)
+            } else {
+                ErrorType::NotAToken
+            },
             "{bad}"
         );
     }
@@ -825,7 +826,9 @@ fn a_token_is_called_by_one_rule_from_what_the_node_answers() {
     // the number as it was given) is called as an unnamed one.
     let odd = tokens_core::name::TokenName::from_number(u64::MAX).unwrap();
     assert_eq!(odd.text(), None);
-    let (_, mut info) = token_from_json(&answer(8, "alice", "null")).unwrap().unwrap();
+    let (_, mut info) = token_from_json(&answer(8, "alice", "null"))
+        .unwrap()
+        .unwrap();
     info.name = Some(odd);
     let details = token_details(8, &info);
     assert_eq!(
@@ -1028,10 +1031,7 @@ fn history_names_each_movement_by_where_it_went() {
         ("25.50", "rent", "7")
     );
     assert_eq!(
-        (
-            page.items[2].sent_memo.as_str(),
-            page.items[2].waiting_tag
-        ),
+        (page.items[2].sent_memo.as_str(), page.items[2].waiting_tag),
         ("", tag)
     );
     assert_eq!(page.items[2].time, "2026-11-30T01:00:00Z");
@@ -1116,7 +1116,10 @@ fn history_names_each_movement_by_where_it_went() {
         BILLING_SERVICE,
         psibase::services::virtual_server::SERVICE.to_string()
     );
-    assert_eq!(FUEL_KIND, psibase::services::virtual_server::KIND_FUEL.value());
+    assert_eq!(
+        FUEL_KIND,
+        psibase::services::virtual_server::KIND_FUEL.value()
+    );
 }
 
 #[test]
@@ -1613,14 +1616,10 @@ fn an_address_is_named_asked_for_and_read_with_its_frozen_bit() {
     let query = address_query(7, &bob);
     assert!(query.contains(r#"address(tokenId: 7, trustee: "bob", beneficiary: "bob", kind: 0, tag: "0") { amount terms orders }"#), "{query}");
     let tagged = address("exchange", "bob", 16, 0x4d).unwrap();
-    assert!(
-        address_query(7, &tagged).contains(r#"kind: 16, tag: "77""#)
-    );
+    assert!(address_query(7, &tagged).contains(r#"kind: 16, tag: "77""#));
     // A tag past what a JSON number holds exactly is written whole.
     let large = address("exchange", "bob", 16, u64::MAX).unwrap();
-    assert!(
-        address_query(7, &large).contains(r#"kind: 16, tag: "18446744073709551615""#)
-    );
+    assert!(address_query(7, &large).contains(r#"kind: 16, tag: "18446744073709551615""#));
     // Not an address: no account, a tag without a kind, and the token's
     // own two (unissued, retired).
     assert!(address("", "bob", 0, 0).is_err());
@@ -1723,16 +1722,12 @@ fn a_live_wallet_keeps_what_senders_said_between_calls() {
 
 #[test]
 fn one_tokens_addresses_are_a_page_of_each_list_with_their_terms_in_plain_words() {
-    let query = addresses_query(
-        "alice",
-        7,
-        20,
-        Some(""),
-        Some("7/bob/1/167"),
-    )
-    .unwrap();
+    let query = addresses_query("alice", 7, 20, Some(""), Some("7/bob/1/167")).unwrap();
     assert!(query.contains(r#"mine(user: "alice", tokenId: 7, first: 20) { edges { node { tokenId trustee beneficiary kind tag amount terms orders }"#), "{query}");
-    assert!(query.contains(r#"heldByMe(user: "alice", tokenId: 7, first: 20, after: "7/bob/1/167")"#), "{query}");
+    assert!(
+        query.contains(r#"heldByMe(user: "alice", tokenId: 7, first: 20, after: "7/bob/1/167")"#),
+        "{query}"
+    );
     assert!(query.ends_with("headBlock }"), "{query}");
     // A list that was read to its end is not asked for again; neither is
     // nothing at all; and what is not a cursor is not put in a query.
@@ -1854,15 +1849,7 @@ fn one_tokens_addresses_are_a_page_of_each_list_with_their_terms_in_plain_words(
 
     // Setting an escrow up: the trustee's own kinds only, and nothing
     // that would leave no row.
-    let (addr, bits) = escrow_to_set_up(
-        "alice",
-        "carol",
-        20,
-        0x4d,
-        &all_or_nothing,
-        true,
-    )
-    .unwrap();
+    let (addr, bits) = escrow_to_set_up("alice", "carol", 20, 0x4d, &all_or_nothing, true).unwrap();
     assert_eq!(
         (addr, bits),
         (for_carol, terms::TRUSTEE_WITHDRAWS | terms::ALL_OR_NOTHING)

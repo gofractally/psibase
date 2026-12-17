@@ -407,7 +407,12 @@ mod service {
 
         /// What is at one address of a token, for the account that is
         /// asking: the one rule of `address` and `addresses`.
-        fn read_address(&self, chain: &Chain, token: u32, addr: &Addr) -> Answer<Option<AddressRow>> {
+        fn read_address(
+            &self,
+            chain: &Chain,
+            token: u32,
+            addr: &Addr,
+        ) -> Answer<Option<AddressRow>> {
             if addr.tag != 0 && addr.kind == tokens_core::kind::NONE {
                 return Err("not an address".into());
             }
@@ -443,7 +448,12 @@ mod service {
 
         /// What a token's issuer recorded for an account, for the account
         /// that is asking: the one rule of `holder` and `holderStates`.
-        fn read_holder(&self, chain: &Chain, token: u32, account: AccountNumber) -> Answer<HolderState> {
+        fn read_holder(
+            &self,
+            chain: &Chain,
+            token: u32,
+            account: AccountNumber,
+        ) -> Answer<HolderState> {
             let asker = self.user.map(|user| user.value);
             let issues = |asker: u64| chain.token(token).is_some_and(|t| t.issuer == asker);
             if !asker.is_some_and(|asker| asker == account.value || issues(asker)) {
@@ -692,12 +702,21 @@ mod service {
         /// issuer see all". (For a token that routes reads to its issuer
         /// each entry is one call to the token service's `readAs`, and a
         /// refusal is in the words of the service that refused.)
-        fn addresses(&self, tokenId: TokenId, keys: Vec<Address>) -> Answer<Vec<Option<AddressRow>>> {
+        fn addresses(
+            &self,
+            tokenId: TokenId,
+            keys: Vec<Address>,
+        ) -> Answer<Vec<Option<AddressRow>>> {
             at_most(keys.len(), "addresses")?;
             let chain = ledger();
             keys.iter()
                 .map(|key| {
-                    let addr = Addr::tagged(key.trustee.value, key.beneficiary.value, key.kind.0, key.tag.0);
+                    let addr = Addr::tagged(
+                        key.trustee.value,
+                        key.beneficiary.value,
+                        key.kind.0,
+                        key.tag.0,
+                    );
                     self.read_address(&chain, tokenId.0, &addr)
                 })
                 .collect()
@@ -956,7 +975,11 @@ mod service {
         /// - `tokenId`: the number of the token the records are for.
         /// - `accounts`: the accounts asked about, at most 100; the answer
         ///   has one entry for each, in this order.
-        fn holderStates(&self, tokenId: TokenId, accounts: Vec<AccountNumber>) -> Answer<Vec<HolderState>> {
+        fn holderStates(
+            &self,
+            tokenId: TokenId,
+            accounts: Vec<AccountNumber>,
+        ) -> Answer<Vec<HolderState>> {
             at_most(accounts.len(), "accounts")?;
             let chain = ledger();
             accounts
@@ -1231,9 +1254,13 @@ mod service {
                 (_, last) => last,
             };
 
-            if let Some((trustee, beneficiary, kind, tag)) =
-                crate::one_address(user, trustee, beneficiary, kind.map(|v| v.0), tag.map(|v| v.0))?
-            {
+            if let Some((trustee, beneficiary, kind, tag)) = crate::one_address(
+                user,
+                trustee,
+                beneficiary,
+                kind.map(|v| v.0),
+                tag.map(|v| v.0),
+            )? {
                 let Some(TokenId(token)) = tokenId else {
                     return Err("an account's activity is of one token: give `tokenId`".into());
                 };

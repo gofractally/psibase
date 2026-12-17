@@ -748,9 +748,7 @@ impl Host {
                         &self
                             .tokens
                             .iter()
-                            .find(|t| {
-                                t.id.to_string() == name || t.label.to_lowercase() == name
-                            })
+                            .find(|t| t.id.to_string() == name || t.label.to_lowercase() == name)
                             .cloned(),
                     ),
                 )
@@ -4456,10 +4454,7 @@ fn a_token_is_listed_with_where_the_wallet_says_it_can_be_paid_from() {
         (7, wallets("holding", "shop", 20, 0, "", "2.50")),
         // What the bridge itself already holds for her to send: said as that.
         (7, wallets("holding", "bridge", 16, 0, "", "3.00")),
-        (
-            8,
-            wallets("sub-account", "alice", 17, rent, "rent", "9.00"),
-        ),
+        (8, wallets("sub-account", "alice", 17, rent, "rent", "9.00")),
     ];
     let listed = host.sendable().unwrap();
     assert_eq!(

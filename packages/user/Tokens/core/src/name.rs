@@ -201,8 +201,14 @@ mod tests {
         // Named as its issuer's account: the bare name.
         assert_eq!(label("psi", Some(&name("psi")), 1), "psi");
         // Any other name: the issuer first.
-        assert_eq!(label("bridge-a", Some(&name("btc-main")), 4), "bridge-a.btc-main");
-        assert_eq!(label("mybank", Some(&name("usd-savings")), 5), "mybank.usd-savings");
+        assert_eq!(
+            label("bridge-a", Some(&name("btc-main")), 4),
+            "bridge-a.btc-main"
+        );
+        assert_eq!(
+            label("mybank", Some(&name("usd-savings")), 5),
+            "mybank.usd-savings"
+        );
         assert_eq!(label("alice", Some(&name("psi")), 6), "alice.psi");
         // Not named: its number.
         assert_eq!(label("alice", None, 7), "alice.#7");
@@ -233,8 +239,21 @@ mod tests {
         }
         assert_eq!(typed(&label("alice", None, 9)), Some(Typed::Number(9)));
         for bad in [
-            "", "0", "#0", "#", "alice.#0", "4294967296", "99999999999", "+1", "-1", "PSI",
-            "alice.GOLD", "alice.", ".gold", "not a name", "alice.go ld",
+            "",
+            "0",
+            "#0",
+            "#",
+            "alice.#0",
+            "4294967296",
+            "99999999999",
+            "+1",
+            "-1",
+            "PSI",
+            "alice.GOLD",
+            "alice.",
+            ".gold",
+            "not a name",
+            "alice.go ld",
         ] {
             assert_eq!(typed(bad), None, "{bad:?}");
         }

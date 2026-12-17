@@ -989,7 +989,10 @@ fn the_approved_layout_is_three_groups_in_the_tokens_screen() {
             .unwrap_or_else(|| panic!("no line with {needle:?}:\n{screen}"))
             .to_string()
     };
-    assert!(!groups.title.is_empty() && screen.contains(&groups.title), "{screen}");
+    assert!(
+        !groups.title.is_empty() && screen.contains(&groups.title),
+        "{screen}"
+    );
     assert!(line("YOURS").trim_end().ends_with("0.0000"), "{screen}");
     assert!(
         line("HELD FOR YOU").contains("(yours, kept by someone else)")
@@ -1638,7 +1641,12 @@ fn a_tokens_facts_say_its_icon_as_the_content_ids_text() {
     assert_eq!(tokens_cli_view::icon_text(&handle[..32]), "none");
 
     let facts = |icon: &[u8]| {
-        open_with(WIDE, &home(), vec![balance(7, "alice.gold", "1.0000")], false);
+        open_with(
+            WIDE,
+            &home(),
+            vec![balance(7, "alice.gold", "1.0000")],
+            false,
+        );
         let info = api::TokenInfo {
             icon: icon.to_vec(),
             ..token(7, "alice.gold")
@@ -1727,13 +1735,19 @@ fn the_issuers_screen_gives_up_taking_back_and_never_turns_it_off() {
     assert_eq!(asked[0].method, "place");
     let draft = draft_of(&asked[0]);
     assert_eq!(
-        (draft.kind.as_str(), draft.token, draft.option.as_str(), draft.second.as_str()),
+        (
+            draft.kind.as_str(),
+            draft.token,
+            draft.option.as_str(),
+            draft.second.as_str()
+        ),
         (api::draft::FLAG, 7, api::flag::UNRECALLABLE, "on")
     );
     let (frame, asked) = fresh(|| issuer_screen(true));
     assert!(asked.is_empty(), "nothing is sent: {asked:?}");
     assert!(
-        words(&frame.unwrap()).contains("cannot be taken back any more: that was given up for good"),
+        words(&frame.unwrap())
+            .contains("cannot be taken back any more: that was given up for good"),
         "the screen says why"
     );
 }

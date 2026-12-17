@@ -232,7 +232,10 @@ pub type Moved = Vec<(AccountNumber, u32, i128)>;
 pub type Held = Vec<(AccountNumber, u64, u32, u64, u64)>;
 
 fn frozen_for(user: AccountNumber, token: u32) -> bool {
-    Tokens::call().getEscrow(token, funds_of(user)).orders.has(Orders::FROZEN)
+    Tokens::call()
+        .getEscrow(token, funds_of(user))
+        .orders
+        .has(Orders::FROZEN)
 }
 
 fn pay(user: AccountNumber, market: u64, token: u32, amount: u64) {

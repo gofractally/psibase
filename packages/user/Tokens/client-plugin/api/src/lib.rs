@@ -3156,7 +3156,10 @@ mod tag_tests {
             assert_eq!(name_of_code(tag).as_deref(), Some(name), "{name}");
         }
         // Two names are two tags.
-        assert_ne!(tag_of_name("savings").unwrap(), tag_of_name("saving").unwrap());
+        assert_ne!(
+            tag_of_name("savings").unwrap(),
+            tag_of_name("saving").unwrap()
+        );
     }
 
     #[test]
@@ -3215,21 +3218,39 @@ mod tag_tests {
         assert_eq!(name_of_code(1), None);
         assert_eq!(tag_text(1, KEPT, true), "1");
         assert_eq!(tag_name(1, KEPT, true), None);
-        assert_eq!(tag_text(0xfeed_0000_0000_0007, KEPT, true), "18369338455114121223");
+        assert_eq!(
+            tag_text(0xfeed_0000_0000_0007, KEPT, true),
+            "18369338455114121223"
+        );
         // No tag is shown as nothing, wherever.
         assert_eq!(tag_text(0, KEPT, true), "");
         assert_eq!(tag_text(0, 16, false), "");
 
         // By the address and who looks at it.
-        let pocket = Address { trustee: "alice".into(), beneficiary: "alice".into(), kind: KEPT, tag: rent, name: String::new() };
+        let pocket = Address {
+            trustee: "alice".into(),
+            beneficiary: "alice".into(),
+            kind: KEPT,
+            tag: rent,
+            name: String::new(),
+        };
         assert_eq!(pocket.tag_text("alice"), "rent");
         assert_eq!(pocket.tag_text("bob"), rent.to_string());
         assert_eq!(pocket.clone().named_for("alice").name, "rent");
         assert_eq!(pocket.clone().named_for("bob").name, "");
-        let market = Address { trustee: "exchange".into(), beneficiary: "alice".into(), kind: 16, tag: 3, name: String::new() };
+        let market = Address {
+            trustee: "exchange".into(),
+            beneficiary: "alice".into(),
+            kind: 16,
+            tag: 3,
+            name: String::new(),
+        };
         assert_eq!(market.tag_text("alice"), "3");
         assert_eq!(market.tag_text("exchange"), "3");
-        assert_eq!(market.clone().named_for("alice").words(), "what exchange holds for alice (type 16 tag 3)");
+        assert_eq!(
+            market.clone().named_for("alice").words(),
+            "what exchange holds for alice (type 16 tag 3)"
+        );
     }
 
     #[test]
@@ -3240,14 +3261,33 @@ mod tag_tests {
         assert_eq!(tag_of_text("savings"), Ok(savings));
         assert_eq!(tag_of_text("1"), Ok(1));
         // Every tag, shown either way, is read back to itself.
-        for tag in [1, 3, 7, 8, 167, 255, savings, 0xfeed_0000_0000_0007, u64::MAX - 1, u64::MAX] {
+        for tag in [
+            1,
+            3,
+            7,
+            8,
+            167,
+            255,
+            savings,
+            0xfeed_0000_0000_0007,
+            u64::MAX - 1,
+            u64::MAX,
+        ] {
             for (kind, own) in [(sub_account::KEPT, true), (16, false), (1, false)] {
                 assert_eq!(tag_of_text(&tag_text(tag, kind, own)), Ok(tag), "{tag}");
             }
         }
         // Not a tag: more than 64 bits hold, a leading zero, a sign, hex,
         // capitals.
-        for bad in ["18446744073709551616", "007", "+1", "-1", "0x10", "Savings", "ff ff"] {
+        for bad in [
+            "18446744073709551616",
+            "007",
+            "+1",
+            "-1",
+            "0x10",
+            "Savings",
+            "ff ff",
+        ] {
             assert!(tag_of_text(bad).is_err(), "{bad}");
         }
         // (Digits are always the number: "0" is no tag.)
@@ -3260,18 +3300,37 @@ mod tag_tests {
     fn a_typed_name_is_lower_cased_and_what_is_then_no_name_is_refused() {
         let savings = tag_of_name("savings").unwrap();
         for typed in ["savings", "Savings", "SAVINGS", "  savings ", "sAvInGs"] {
-            assert_eq!(typed_name(typed), Ok(("savings".to_string(), savings)), "{typed:?}");
+            assert_eq!(
+                typed_name(typed),
+                Ok(("savings".to_string(), savings)),
+                "{typed:?}"
+            );
         }
         // Not made a name by lower-casing: a space inside, another
         // script, a digit first, two hyphens, nothing, 19 characters.
-        for typed in ["my savings", "Épargne", "貯金", "1st", "a--b", "", "   ", "abcdefghijklmnopqrs"] {
+        for typed in [
+            "my savings",
+            "Épargne",
+            "貯金",
+            "1st",
+            "a--b",
+            "",
+            "   ",
+            "abcdefghijklmnopqrs",
+        ] {
             assert_eq!(typed_name(typed), Err(NOT_A_NAME.to_string()), "{typed:?}");
         }
-        assert_eq!(typed_name("Q9q9q9q9q9q9q9q9q9"), Err(NAME_TOO_LONG.to_string()));
+        assert_eq!(
+            typed_name("Q9q9q9q9q9q9q9q9q9"),
+            Err(NAME_TOO_LONG.to_string())
+        );
         // A tag typed in a form: nothing, a number, or a name.
         assert_eq!(typed_tag(""), Ok(0));
         assert_eq!(typed_tag("  "), Ok(0));
-        assert_eq!(typed_tag(" 17293822569102704647 "), Ok(0xf000_0000_0000_0007));
+        assert_eq!(
+            typed_tag(" 17293822569102704647 "),
+            Ok(0xf000_0000_0000_0007)
+        );
         assert_eq!(typed_tag("Savings"), Ok(savings));
         for tag in [0, 7, savings, u64::MAX] {
             assert_eq!(typed_tag(&tag_text(tag, sub_account::KEPT, true)), Ok(tag));
@@ -3295,7 +3354,11 @@ mod tag_tests {
         };
         assert!(!named.is_own());
         assert_eq!(named.words(), "alice's own holding of type 16 \"savings\"");
-        let numbered = Address { tag: 7, name: String::new(), ..named.clone() };
+        let numbered = Address {
+            tag: 7,
+            name: String::new(),
+            ..named.clone()
+        };
         assert_eq!(numbered.words(), "alice's own holding of type 16 tag 7");
         // No tag: nothing is said of one.
         assert_eq!(

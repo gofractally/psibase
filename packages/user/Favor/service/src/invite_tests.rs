@@ -19,9 +19,7 @@ use psibase::services::auth_sig::{KeySpec, SubjectPublicKeyInfo};
 use psibase::services::credentials::CREDENTIAL_SENDER;
 use psibase::services::invite::{self, InvPayload, Wrapper as Invite};
 use psibase::services::token_types::Quantity;
-use psibase::services::tokens::{
-    self, Address, AddressRow, Kind, Wrapper as Tokens, STATE_ACCEPT,
-};
+use psibase::services::tokens::{self, Address, AddressRow, Kind, Wrapper as Tokens, STATE_ACCEPT};
 use psibase::services::virtual_server::{fuel_address, Wrapper as VirtualServer};
 use psibase::tester::PRODUCER_ACCOUNT;
 use psibase::*;

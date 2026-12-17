@@ -357,7 +357,10 @@ fn collect_now(o: &Owed) -> u64 {
         return 0;
     }
     if state & STATE_FIRM == 0
-        && Tokens::call().getEscrow(o.token, funds_of(o.owner)).orders.has(Orders::FROZEN)
+        && Tokens::call()
+            .getEscrow(o.token, funds_of(o.owner))
+            .orders
+            .has(Orders::FROZEN)
     {
         return 0;
     }

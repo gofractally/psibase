@@ -118,14 +118,7 @@ pub fn own(amount: &str) -> GroupLine {
 pub fn waits(from: &str, to: &str, amount: &str, memo: &str) -> GroupLine {
     GroupLine {
         memo: memo.into(),
-        ..line(
-            from,
-            to,
-            1,
-            WAITS_TAG,
-            amount,
-            0x43,
-        )
+        ..line(from, to, 1, WAITS_TAG, amount, 0x43)
     }
 }
 
@@ -199,7 +192,14 @@ pub fn cases() -> Vec<Case> {
                 sub("spare", api::sub_account::PASSING, "0.5000"),
                 // A tag that is no name's code (something other than the
                 // wallet made it): listed by its number.
-                line(ME, ME, api::sub_account::PASSING, NO_NAME_TAG, "1.0000", 0x03),
+                line(
+                    ME,
+                    ME,
+                    api::sub_account::PASSING,
+                    NO_NAME_TAG,
+                    "1.0000",
+                    0x03,
+                ),
             ],
         ),
         case(

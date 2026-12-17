@@ -58,11 +58,11 @@
 use psibase::services::token_types::Precision;
 use psibase::services::tokens::{Amount, TokenId};
 use psibase::{AccountNumber, TimePointSec};
-use tokens::{Kind, KindName, Orders, Proxies, Tag, Terms, TokenSettings};
 use psio::graphql::Connection;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ops::Bound;
+use tokens::{Kind, KindName, Orders, Proxies, Tag, Terms, TokenSettings};
 use tokens_core::ledger::{held_key, mine_key, take_rows, Addr, Row, RowKey, Rows, Slice};
 use tokens_core::view::{TokenInfo, View};
 use tokens_core::Tid;
@@ -180,7 +180,8 @@ impl Token {
         let issuer = AccountNumber::new(info.issuer);
         Token {
             id: TokenId(id),
-            precision: Precision::new(info.precision).unwrap_or_else(|_| Precision::new(0).unwrap()),
+            precision: Precision::new(info.precision)
+                .unwrap_or_else(|_| Precision::new(0).unwrap()),
             flags: TokenSettings(info.flags),
             proxies: Proxies(info.proxies),
             may_proxy: Proxies(info.may_proxy),
