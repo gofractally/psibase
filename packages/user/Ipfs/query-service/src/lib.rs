@@ -1206,10 +1206,29 @@ mod service {
             if !inner.is_empty() {
                 return Some(not_found());
             }
+            // `?filename=<name>` (as IPFS gateways take it): the file is
+            // answered AS A FILE OF THAT NAME IN A FOLDER IS
+            // (`/ipfs/<folder id>/<name>`): the same call, so the same
+            // type, the same headers and the same confinement, and no
+            // type that a folder naming these bytes so would not give.
+            // The stored bytes are sent as they are (an id names them):
+            // no encoding is read from the name.
+            let name = match arg(query, "filename") {
+                Some(name) => match unescape(name).filter(|name| !name.contains('/')) {
+                    Some(name) => name,
+                    None => {
+                        return Some(json(
+                            400,
+                            serde_json::json!({ "error": "filename-is-not-a-name" }),
+                        ))
+                    }
+                },
+                None => String::new(),
+            };
             return Some(any_origin_may_read(file_reply(
                 request,
                 &cid,
-                "",
+                &name,
                 false,
                 true,
                 ipfs::core::PLAIN,

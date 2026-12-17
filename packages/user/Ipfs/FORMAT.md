@@ -597,6 +597,17 @@ id>`): `application/octet-stream`. That table is what `resolve`, a
 listing, an account's WEBSITE (SITES.md) and the action
 `contentType(name)` use.
 
+**By id, with a name** (`/ipfs/<file id>?filename=<name>`, as IPFS
+gateways take it): the file is answered exactly as a file of that name in
+a folder is (`/ipfs/<folder id>/<name>`): the same code with the name
+given, so the same type (the table just below, on this origin), the same
+headers and the same confinement, and it may be read from any origin as
+any file asked by its id may. There is no type to be had this way that a
+folder naming the same bytes so would not give, and anyone can store such
+a folder. The name is one name (percent-escaped where it must be); one
+with `/` in it is refused (400). The bytes sent are the stored bytes: no
+encoding is read from the name. Without `filename`, as before.
+
 **On the Files app's own origin** (`ipfs.<network>/@account/path`,
 `/ipfs/<id>/path`) a file is somebody's file and never a page of the app,
 and how it is SENT is another table (`core::shown_as`,

@@ -1,8 +1,9 @@
 //! On a simulated chain: what a service needs of the store inside its own
 //! action (gofractally/psibase#2592). `put` is `putChunks` of one chunk and
 //! `setPath` in one step and gives the same id; `stat` says what is stored
-//! under ids, in order, from the small rows; and `contentType` is the
-//! site's table.
+//! under ids, in order, from the small rows; `contentType` is the site's
+//! table; and a file asked by its id with `?filename=` is answered as a
+//! file of that name in a folder is.
 
 use super::*;
 use crate::Stat;
@@ -333,5 +334,93 @@ fn content_type_is_the_type_an_accounts_site_serves_a_file_of_that_name_with(
         assert_eq!(said, served.contentType.to_string(), "{name}");
         assert_eq!(said, expected, "{name}");
     }
+    Ok(())
+}
+
+// ---- by id, with a name ----
+
+/// Everything of a reply, to compare two.
+fn whole(reply: &HttpReply) -> (u16, String, Vec<(String, String)>, Vec<u8>) {
+    let mut headers: Vec<(String, String)> = reply
+        .headers
+        .iter()
+        .map(|h| (h.name.to_string(), h.value.to_string_lossy().to_string()))
+        .collect();
+    headers.sort();
+    (
+        reply.status,
+        reply.contentType.to_string(),
+        headers,
+        reply.body.to_vec(),
+    )
+}
+
+#[psibase::test_case(packages("Ipfs"))]
+fn a_file_asked_by_its_id_with_a_filename_is_answered_as_a_file_of_that_name_in_a_folder_is(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, _) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    let bytes = b"<script>alert(1)</script>";
+    a.mkdir("/pics".into()).get()?;
+    let id = a
+        .put("/pics/a.png".into(), bytes.to_vec(), core::OBJECTIVE)
+        .get()?;
+    a.cp("/pics/a.png".into(), "/pics/a.html".into()).get()?;
+    a.cp("/pics/a.png".into(), "/pics/a.svg".into()).get()?;
+    a.cp("/pics/a.png".into(), "/pics/a.wasm".into()).get()?;
+    a.cp("/pics/a.png".into(), "/pics/plain".into()).get()?;
+    chain.finish_block();
+    let folder = entry_at(&chain, alice, "/pics").unwrap().cid;
+
+    // Whatever the name: exactly the reply of the file of that name under
+    // a folder's id (status, type, every header, body).
+    for name in ["a.png", "a.html", "a.svg", "a.wasm", "plain"] {
+        let by_name = ask(&chain, "ipfs", &format!("/ipfs/{folder}/{name}"));
+        let with_filename = ask(&chain, "ipfs", &format!("/ipfs/{id}?filename={name}"));
+        assert_eq!(by_name.status, 200, "{name}");
+        assert_eq!(whole(&with_filename), whole(&by_name), "{name}");
+        assert_eq!(
+            (
+                header(&with_filename, "Content-Security-Policy").as_str(),
+                header(&with_filename, "X-Content-Type-Options").as_str(),
+                header(&with_filename, "Access-Control-Allow-Origin").as_str(),
+            ),
+            ("sandbox; default-src 'none'", "nosniff", "*"),
+            "{name}"
+        );
+    }
+    let png = ask(&chain, "ipfs", &format!("/ipfs/{id}?filename=a.png"));
+    assert_eq!(png.contentType.as_str(), "image/png");
+    assert_eq!(&png.body[..], bytes);
+    // A stored page is never a page of this host: its text.
+    let html = ask(&chain, "ipfs", &format!("/ipfs/{id}?filename=a.html"));
+    assert_eq!(html.contentType.as_str(), "text/plain; charset=utf-8");
+    // An escaped name is that name.
+    let escaped = ask(&chain, "ipfs", &format!("/ipfs/{id}?filename=my%20a.png"));
+    assert_eq!(
+        (escaped.status, escaped.contentType.as_str()),
+        (200, "image/png")
+    );
+
+    // Without one: as before.
+    let bare = ask(&chain, "ipfs", &format!("/ipfs/{id}"));
+    assert_eq!(
+        (
+            bare.status,
+            bare.contentType.as_str(),
+            header(&bare, "X-Content-Type-Options").as_str()
+        ),
+        (200, "application/octet-stream", "nosniff")
+    );
+    // A path is not a name.
+    let path = ask(&chain, "ipfs", &format!("/ipfs/{id}?filename=x%2Fa.png"));
+    assert_eq!(path.status, 400, "{}", body(&path));
+    // An id nothing is stored under is not found, whatever it is called.
+    let never = Cid::of_chunk(b"never stored");
+    assert_eq!(
+        ask(&chain, "ipfs", &format!("/ipfs/{never}?filename=a.png")).status,
+        404
+    );
     Ok(())
 }
