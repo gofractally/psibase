@@ -506,6 +506,33 @@ async fn read_node(profiles: &[String], providers: &[String]) -> Result<bool> {
     }))
 }
 
+/// What one task is asking the node now. When the task ends, or is
+/// dropped where it waits (its query was withdrawn), these are no longer
+/// being read, and whoever waits for them asks for itself.
+struct Asking {
+    profiles: Vec<String>,
+    providers: Vec<String>,
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        // (Not while the state is in use: see `Reader`'s drop.)
+        let _ = STATE.try_with(|s| {
+            if let Ok(mut s) = s.try_borrow_mut() {
+                for name in &self.profiles {
+                    s.reading.profiles.remove(name);
+                    s.asked_before.profiles.remove(name);
+                }
+                for name in &self.providers {
+                    s.reading.providers.remove(name);
+                    s.asked_before.providers.remove(name);
+                }
+            }
+        });
+        let _ = READ.try_with(Signal::notify_all);
+    }
+}
+
 /// Has `wanted` held and not stale, asking the node for what is not (once,
 /// whoever else wants the same just now). Whether anything held changed.
 pub async fn ensure(wanted: &Reads) -> Result<bool> {
@@ -540,18 +567,13 @@ pub async fn ensure(wanted: &Reads) -> Result<bool> {
             read.await;
             continue;
         }
-        let result = read_node(&profiles, &providers).await;
-        with(|s| {
-            for name in &profiles {
-                s.reading.profiles.remove(name);
-                s.asked_before.profiles.remove(name);
-            }
-            for name in &providers {
-                s.reading.providers.remove(name);
-                s.asked_before.providers.remove(name);
-            }
-        });
-        READ.with(Signal::notify_all);
+        // (Noted as no longer being read when this ends, however it ends.)
+        let asking = Asking {
+            profiles,
+            providers,
+        };
+        let result = read_node(&asking.profiles, &asking.providers).await;
+        drop(asking);
         changed |= result?;
     }
 }

@@ -516,6 +516,30 @@ fn more_accounts_than_the_most_fail_that_field_and_exactly_the_most_are_answered
 }
 
 #[test]
+fn a_query_withdrawn_while_the_node_is_read_for_it_does_not_keep_the_next_one_waiting() {
+    let mut host = Host::start();
+    host.node_has("alice", "Alice", "");
+    let me = Prepared::new(WORDS);
+    // The node is slow to answer, and the page goes meanwhile.
+    host.hold_reads = true;
+    let gone = host.open("profiles", VIEW, me.request("{}"));
+    assert!(host.items(gone).is_empty());
+    host.withdraw(gone);
+    host.answer_reads();
+    host.hold_reads = false;
+    // The page opened again is answered.
+    let again = host.open("profiles", VIEW, me.request("{}"));
+    let item = host.item(again);
+    assert_eq!(
+        me.read(&item.answer)["data"]["me"]["displayName"],
+        "Alice",
+        "{:?}",
+        me.read(&item.answer)
+    );
+    assert!(host.items(gone).is_empty());
+}
+
+#[test]
 fn a_query_that_was_withdrawn_is_answered_no_more_and_nothing_is_read_for_it() {
     let mut host = Host::start();
     host.node_has("alice", "Alice", "");

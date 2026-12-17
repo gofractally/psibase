@@ -36,6 +36,9 @@ pub struct Host {
     pub reads: Vec<String>,
     /// Every transaction the plugin had the host submit (answered or held).
     pub submitted: Vec<Vec<Action>>,
+    /// Reads of the node are not answered until `answer_reads`.
+    pub hold_reads: bool,
+    held_reads: Vec<(u64, String)>,
     /// Transactions are not answered until `applied` or `refused`.
     pub hold_transactions: bool,
     held: Vec<u64>,
@@ -182,6 +185,10 @@ impl Host {
                     "read" => {
                         let a: args::read = psio::from_pssz(&envelope.body).unwrap();
                         let query = String::from_utf8(a.request.body.clone()).unwrap();
+                        if self.hold_reads {
+                            self.held_reads.push((envelope.request, query));
+                            continue;
+                        }
                         let answer = self.answer(&query);
                         self.reads.push(query);
                         psio::to_pssz(&Stamped {
@@ -265,6 +272,20 @@ impl Host {
             }
         }
         panic!("the plugin never came to rest");
+    }
+
+    /// The reads that were held are answered, with what the node has now.
+    pub fn answer_reads(&mut self) {
+        for (request, query) in std::mem::take(&mut self.held_reads) {
+            let answer = self.answer(&query);
+            self.reads.push(query);
+            let body = psio::to_pssz(&Stamped {
+                body: answer.into_bytes(),
+                block: self.stamp(),
+            });
+            broker::reply(plugin, request, OK, body);
+        }
+        self.serve();
     }
 
     /// The transactions that were held are applied, in the node's next block.
