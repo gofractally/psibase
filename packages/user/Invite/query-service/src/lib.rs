@@ -462,11 +462,7 @@ mod service {
     }
 
     fn now() -> i64 {
-        transact::Wrapper::call()
-            .currentBlock()
-            .time
-            .floor::<psibase::psio::time::Seconds>()
-            .ticks()
+        psibase::seconds_of(transact::Wrapper::call().currentBlock().time).ticks()
     }
 
     /// What a token is called: its symbol, or the name its issuer gave it, or its number.

@@ -1841,7 +1841,7 @@ fn publish_health(node: &Node) {
     counters.set_head(
         *head.block_id() != psibase::Checksum256::default(),
         head.block_num(),
-        (head.info.header.time.ticks() / 1_000_000).clamp(0, u32::MAX as i64) as u32,
+        head.info.header.time.ticks(),
         node.chain.commit_index(),
     );
     counters.set_peers(node.peers.len());

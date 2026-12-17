@@ -844,14 +844,14 @@ pub fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
         "startBlock",
         |mut caller: Caller<'_, State>,
          chain: u32,
-         time_us: i64,
+         time_seconds: u32,
          producer: u64,
          term: u32,
          commit_num: u32|
          -> HostResult<()> {
             let state = caller.data_mut();
             native(chain_of(state, chain)?.start_block(
-                Some(BlockTime::from_ticks(time_us)),
+                Some(BlockTime::from_ticks(time_seconds)),
                 AccountNumber::new(producer),
                 term,
                 commit_num,

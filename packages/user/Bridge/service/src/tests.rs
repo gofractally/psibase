@@ -515,21 +515,23 @@ impl Net {
 
     /// A chain's block time, seconds since 1970: what relay reads.
     fn now(&self, on: usize) -> i64 {
-        self.chains[on]
-            .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())
-            .unwrap()
-            .unwrap()
-            .current
-            .time
-            .floor::<psio::time::Seconds>()
-            .ticks()
+        psibase::seconds_of(
+            self.chains[on]
+                .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())
+                .unwrap()
+                .unwrap()
+                .current
+                .time,
+        )
+        .ticks()
     }
     /// Moves one chain's clock to `time`: what is pushed next runs then.
     /// (Each push ends its block and opens the next, a second on: after
     /// one push the clock may be there already.)
     fn at(&self, on: usize, time: i64) {
         if self.now(on) != time {
-            self.chains[on].start_block_at(TimePointUSec::from_ticks(time * 1_000_000));
+            self.chains[on]
+                .start_block_at(psibase::BlockTime::from_ticks(u32::try_from(time).unwrap()));
         }
         assert_eq!(self.now(on), time);
     }

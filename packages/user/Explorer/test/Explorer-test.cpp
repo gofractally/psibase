@@ -568,7 +568,7 @@ TEST_CASE("blocks that came late")
    t.setAutoBlockStart(false);
 
    // Blocks a second apart, then one four seconds after the block before it
-   auto block = [&](BlockTime time)
+   auto block = [&](TimePointSec time)
    {
       t.startBlock(time);
       t.finishBlock();
@@ -603,9 +603,10 @@ TEST_CASE("blocks that came late")
       std::vector<Late> result;
       for (BlockNum num = to; num >= from; --num)
       {
-         auto gap = std::chrono::duration_cast<std::chrono::milliseconds>(
-                        storedBlock(t, num).header.time - storedBlock(t, num - 1).header.time)
-                        .count();
+         // (the difference of two block times in 64 signed bits)
+         auto gap = (secondsOf(storedBlock(t, num).header.time) -
+                     secondsOf(storedBlock(t, num - 1).header.time)) *
+                    1000;
          if (gap >= 1500)
             result.push_back({num, static_cast<std::uint32_t>(gap)});
       }

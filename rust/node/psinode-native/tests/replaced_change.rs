@@ -68,7 +68,7 @@ struct Producing {
     chain: ForkDb,
     /// What `kvOpen` returns to a script that opens one database.
     handle: u32,
-    time: i64,
+    time: u32,
 }
 
 /// One write of a script.
@@ -100,7 +100,7 @@ impl Producing {
             shared,
             chain,
             handle: 0,
-            time: 1_000_000,
+            time: 1,
         };
         node.genesis();
         node
@@ -115,7 +115,7 @@ impl Producing {
     /// `irreversible`: what the producer has as its irreversible block
     /// when it starts the block.
     fn start_with(&mut self, irreversible: u32) -> Rc<BlockContext> {
-        self.time += 1_000_000;
+        self.time += 1;
         self.chain
             .start_block(
                 BlockTime::from_ticks(self.time),

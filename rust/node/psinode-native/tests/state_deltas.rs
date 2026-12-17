@@ -153,7 +153,7 @@ fn script(n: u32, ops: &[Op]) -> SignedTransaction {
 }
 
 fn time(n: u32) -> BlockTime {
-    BlockTime::from_ticks(1_800_000_000_000_000 + 1_000_000 * n as i64)
+    BlockTime::from_ticks(1_800_000_000 + n)
 }
 
 type State = BTreeMap<(u32, Vec<u8>), Vec<u8>>;
@@ -1718,10 +1718,10 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
     };
     let packed = psio::to_pssz(&status);
     let plain = psio::to_pssz(&header);
-    let mut more = (156u32 + 8 + 12).to_le_bytes().to_vec();
-    more.extend_from_slice(&plain[4..4 + 156]);
+    let mut more = (152u32 + 8 + 12).to_le_bytes().to_vec();
+    more.extend_from_slice(&plain[4..4 + 152]);
     for place in 0..2 {
-        let at = 4 + 156 + 4 * place;
+        let at = 4 + 152 + 4 * place;
         more.extend_from_slice(
             &(u32::from_le_bytes(plain[at..at + 4].try_into().unwrap()) + 12).to_le_bytes(),
         );
@@ -1729,7 +1729,7 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
     for _ in 0..3 {
         more.extend_from_slice(&((plain.len() - 4 + 12) as u32).to_le_bytes());
     }
-    more.extend_from_slice(&plain[4 + 156 + 8..]);
+    more.extend_from_slice(&plain[4 + 152 + 8..]);
     let at = |n: usize| u32::from_le_bytes(packed[n..n + 4].try_into().unwrap()) as usize;
     let (head, consensus) = (4 + at(4 + 36), 4 + at(4 + 40));
     let mut other_row = packed[..4 + 40].to_vec();

@@ -37,9 +37,11 @@
 #include <fstream>
 #include <memory>
 #include <optional>
+#include <ratio>
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -1011,7 +1013,7 @@ TEST_CASE("A service reads an events database as the block before left it, and n
 {
    REQUIRE(registered);
    Chain           chain;
-   const BlockTime t0{MicroSeconds{1'700'000'000'000'000}};
+   const BlockTime t0{seconds32(1'700'000'000)};
    constexpr auto  minute = std::chrono::minutes{1};
    // Three rows of the table of failed events of thread 3, of two blocks
    // half an hour apart; each with a value of its own size, so that the
@@ -1029,7 +1031,7 @@ TEST_CASE("A service reads an events database as the block before left it, and n
    };
    const auto a      = failed(5, 0, t0, 1);
    const auto b      = failed(5, 1, t0, 2);
-   const auto c      = failed(9, 0, t0 + 30 * minute, 3);
+   const auto c      = failed(9, 0, blockTimeFrom(t0 + 30 * minute), 3);
    auto       sizeOf = [](const FailedIndexEventRow& row)
    { return std::uint64_t{psio::to_pssz(row).size()}; };
    const auto sizeA = sizeOf(a), sizeB = sizeOf(b), sizeC = sizeOf(c);
@@ -1077,21 +1079,22 @@ TEST_CASE("A service reads an events database as the block before left it, and n
    using Sizes = std::vector<std::uint64_t>;
    for (auto mode : {DbMode::transaction(), DbMode::speculative(), DbMode::rpc(), DbMode::callback()})
    {
-      // An hour after the rows of block 5, to the microsecond: every row is
+      // An hour after the rows of block 5, to the second: every row is
       // read
-      CHECK(reads(t0 + 60 * minute, mode) == Sizes{sizeA, sizeC, sizeA, sizeA, sizeC, sizeBelow,
-                                                   sizeB, sizeB, sizeA, sizeB, sizeC});
-      // One microsecond more: the two rows of block 5 are erased. No read
+      CHECK(reads(blockTimeFrom(t0 + 60 * minute), mode) ==
+            Sizes{sizeA, sizeC, sizeA, sizeA, sizeC, sizeBelow, sizeB, sizeB, sizeA, sizeB, sizeC});
+      // One second more (the least a block's time can be later by): the
+      // two rows of block 5 are erased. No read
       // returns one, whether or not the store still holds it: a read from
       // below goes past them, a read from above that comes to one finds
       // what is below the table, or nothing if it asked within the table
-      CHECK(reads(t0 + 60 * minute + MicroSeconds{1}, mode) ==
+      CHECK(reads(blockTimeFrom(t0 + 60 * minute + Seconds{1}), mode) ==
             Sizes{nothing, sizeC, sizeC, sizeC, sizeC, sizeBelow, nothing, sizeBelow, nothing,
                   nothing, sizeC});
       // And when all three are
-      CHECK(reads(t0 + 91 * minute, mode) == Sizes{nothing, nothing, nothing, sizeAbove, nothing,
-                                                   sizeBelow, nothing, sizeBelow, nothing, nothing,
-                                                   sizeBelow});
+      CHECK(reads(blockTimeFrom(t0 + 91 * minute), mode) ==
+            Sizes{nothing, nothing, nothing, sizeAbove, nothing, sizeBelow, nothing, sizeBelow,
+                  nothing, nothing, sizeBelow});
    }
    // The store holds all of them still: what is erased is not yet removed
    // (the blocks of the index thread remove; IndexEventVectorsTests)
@@ -1509,7 +1512,7 @@ TEST_CASE("On an index thread a sequence number has the thread's root and the in
    REQUIRE(registered);
    Chain chain{0};
    // What IndexPartition::runRequests sets for the thread's block context
-   chain.block->current.header.time = psibase::BlockTime{psibase::Seconds{77}};
+   chain.block->current.header.time = psibase::BlockTime{psibase::seconds32(77)};
    chain.block->sequenceCount       = 0;
    for (std::uint8_t thread : {std::uint8_t{1}, std::uint8_t{2}, std::uint8_t{3}})
    {
@@ -1523,10 +1526,16 @@ TEST_CASE("On an index thread a sequence number has the thread's root and the in
    }
 }
 
-// The rule a sequence number's uniqueness rests on (issue 2580): a block's
-// time is a whole number of seconds, and later than its parent's. So two
-// blocks never share a second, and the count that begins again in every
-// block never meets the same high half twice.
+// The rule a sequence number's uniqueness rests on (issues 2580, 2581): a
+// block's time is a whole number of seconds, and later than its parent's.
+// So two blocks never share a second, and the count that begins again in
+// every block never meets the same high half twice. The type counts whole
+// seconds in 32 unsigned bits, so a part of a second cannot be given to a
+// block at all (it was refused here before the type changed); what is left
+// to refuse is a time that is not later, and a time the type cannot hold.
+static_assert(std::is_same_v<psibase::BlockTime::duration::period, std::ratio<1>>);
+static_assert(std::is_same_v<psibase::BlockTime::rep, std::uint32_t>);
+
 TEST_CASE("A block's time is a whole second later than its parent's", "[sequence]")
 {
    REQUIRE(registered);
@@ -1551,24 +1560,144 @@ TEST_CASE("A block's time is a whole second later than its parent's", "[sequence
       return std::nullopt;
    };
 
-   // Not a whole second: refused, however small the part
-   for (auto part : {psibase::MicroSeconds{1}, psibase::MicroSeconds{500'000},
-                     psibase::MicroSeconds{999'999}})
-   {
-      auto error = start(head + psibase::Seconds{1} + part);
-      REQUIRE(error);
-      CHECK(contains(error, "a block's time must be a whole number of seconds"));
-   }
-   // A whole second that is not later than the parent's: refused as before
+   // A second that is not later than the parent's: refused as before
    for (auto back : {psibase::Seconds{0}, psibase::Seconds{1}})
    {
-      auto error = start(head - back);
+      auto error = start(psibase::blockTimeFrom(head - back));
       REQUIRE(error);
       CHECK(contains(error, "block is in the past"));
    }
-   // The next whole second, and a later one
-   CHECK(!start(head + psibase::Seconds{1}));
-   CHECK(!start(head + psibase::Seconds{3600}));
+   // The next second, and a later one
+   CHECK(!start(psibase::blockTimeFrom(head + psibase::Seconds{1})));
+   CHECK(!start(psibase::blockTimeFrom(head + psibase::Seconds{3600})));
+
+   // A time counted in 64 bits becomes a block's time only if the type can
+   // hold it: before 1970 and after 2106 it is refused, never wrapped. (The
+   // last of these would wrap to the second after the head's.)
+   const std::int64_t wrap = std::int64_t{1} << 32;
+   for (std::int64_t seconds : {std::int64_t{-1}, wrap, wrap + psibase::secondsOf(head) + 1})
+   {
+      std::optional<std::string> error;
+      try
+      {
+         psibase::blockTimeFromSeconds(seconds);
+      }
+      catch (std::exception& e)
+      {
+         error = e.what();
+      }
+      INFO(seconds);
+      CHECK(contains(error, "a block's time must be within 1970 to 2106"));
+   }
+   CHECK(psibase::blockTimeFromSeconds(wrap - 1) ==
+         psibase::BlockTime{psibase::seconds32(0xffff'ffffu)});
+   CHECK(psibase::secondsOf(psibase::blockTimeFromSeconds(wrap - 1)) == wrap - 1);
 
    chain.startBlock();
+}
+
+// A database of another version (mail 0439: no version is stored, and none
+// is checked): the first row a node reads when it opens a database is the
+// status row, and if that row cannot be read the node says what it is and
+// what it means. (That a row written before issue 2581 cannot be read, by
+// any of PSIO's readers: psibase-common-tests, block_time.cpp.)
+TEST_CASE("A status row that cannot be read refuses the database, in these words", "[status]")
+{
+   REQUIRE(registered);
+   Chain chain{0};
+   // The row as this node wrote it
+   {
+      auto status = readStatusAtOpen(chain.block->db);
+      REQUIRE(status);
+      CHECK(status->current.blockNum == chain.block->current.header.blockNum);
+      CHECK_NOTHROW(checkStatusAtOpen(chain.database));
+   }
+   // The row cut short, in the block under way (which is never written)
+   const auto key   = psio::encode(psio::key{}, statusKey());
+   const auto whole = chain.block->db.kvGetRaw(StatusRow::db, key);
+   REQUIRE(whole);
+   const std::vector<char> cut(whole->begin(), whole->begin() + whole->size() / 2);
+   chain.block->db.kvPutRaw(StatusRow::db, key, cut);
+   std::string said;
+   try
+   {
+      (void)readStatusAtOpen(chain.block->db);
+   }
+   catch (std::exception& e)
+   {
+      said = e.what();
+   }
+   INFO(said);
+   CHECK(said.starts_with("the status row of this database cannot be read (pssz: "));
+   CHECK(said.ends_with("): it was not written by a node of this version"));
+   chain.block.reset();
+}
+
+// The end of the range (in 2106). The status row of a written block names
+// the second after it, so the last second the type holds is no block's
+// time: the last block a chain can have is at 2^32 - 2, and after it no
+// block is made. Refused with the text of the range, never given 1970.
+// A context that makes no block is not refused.
+TEST_CASE("The last second a block's time can hold is no block's time", "[sequence]")
+{
+   REQUIRE(registered);
+   Chain                    chain{0};
+   const psibase::BlockTime last{psibase::seconds32(0xffff'ffffu)};
+   const psibase::BlockTime lastBlock{psibase::seconds32(0xffff'fffeu)};
+   const std::string_view   range = "a block's time must be within 1970 to 2106";
+
+   auto start = [&](std::optional<psibase::BlockTime> time) -> std::optional<std::string>
+   {
+      psibase::BlockContext block{chain.system, chain.database.getHead(), chain.writer, true};
+      try
+      {
+         block.start(time);
+      }
+      catch (std::exception& e)
+      {
+         return e.what();
+      }
+      return std::nullopt;
+   };
+   // The block under way becomes the head, and on it:
+   {
+      auto [revision, id] = chain.block->writeRevision(NullProver{}, Claim{});
+      chain.database.setHead(*chain.writer, revision);
+      chain.block.reset();
+   }
+   // a block at the last second is refused as it starts,
+   CHECK(contains(start(last), range));
+   // and one at the second before it is taken: it becomes the head
+   {
+      chain.block.emplace(chain.system, chain.database.getHead(), chain.writer, true);
+      chain.block->start(lastBlock);
+      chain.block->callStartBlock();
+      auto [revision, id] = chain.block->writeRevision(NullProver{}, Claim{});
+      chain.database.setHead(*chain.writer, revision);
+      chain.block.reset();
+   }
+   // The row names the last second as the time of the block under way
+   {
+      psibase::Database db{chain.database, chain.database.getHead()};
+      auto              session = db.startRead();
+      auto              status  = db.kvGet<StatusRow>(StatusRow::db, statusKey());
+      REQUIRE(status);
+      REQUIRE(status->head);
+      CHECK(status->head->header.time == lastBlock);
+      CHECK(status->current.time == last);
+   }
+   // No block follows: the time a block gets when none is given is the
+   // second after the head's, which is the last second;
+   CHECK(contains(start(std::nullopt), range));
+   CHECK(contains(start(last), range));
+   // and no other time is later than the head's
+   CHECK(contains(start(lastBlock), "block is in the past"));
+   CHECK(contains(start(psibase::BlockTime{}), "block is in the past"));
+   // The chain has ended and can still be read: a context that makes no
+   // block (a query's) starts, at the last second
+   {
+      psibase::BlockContext reading{chain.system, chain.database.getHead()};
+      CHECK_NOTHROW(reading.start());
+      CHECK(reading.current.header.time == last);
+   }
 }

@@ -203,7 +203,7 @@ impl HeadTapos {
         suffix.copy_from_slice(&id[28..]);
         HeadTapos {
             block_num,
-            time: time.floor::<psio::time::Seconds>(),
+            time: crate::seconds_of(time),
             ref_block_suffix: u32::from_le_bytes(suffix),
             ref_block_index: (block_num & 0x7f) as u8,
         }
@@ -298,7 +298,7 @@ fn head_of_reply(status: u16, body: &str) -> Result<HeadTapos, anyhow::Error> {
     };
     Ok(HeadTapos {
         block_num,
-        time: time.floor::<psio::time::Seconds>(),
+        time: crate::seconds_of(time),
         ref_block_suffix: reply.ref_block_suffix,
         ref_block_index: reply.ref_block_index,
     })
@@ -804,7 +804,7 @@ mod tapos_tests {
         head_of_reply(200, text)
     }
 
-    const HEAD: &str = r#"{"refBlockIndex":3,"refBlockSuffix":1161044754,"blockNum":387,"time":"2027-01-15T08:00:00.750000Z"}"#;
+    const HEAD: &str = r#"{"refBlockIndex":3,"refBlockSuffix":1161044754,"blockNum":387,"time":"2027-01-15T08:00:00Z"}"#;
 
     #[test]
     fn the_head_is_read_from_one_answer() {
@@ -814,7 +814,7 @@ mod tapos_tests {
             head,
             HeadTapos {
                 block_num: 387,
-                // whole seconds, rounded down
+                // a block's time is whole seconds
                 time,
                 ref_block_suffix: 1161044754,
                 ref_block_index: 3,
@@ -824,7 +824,7 @@ mod tapos_tests {
         let mut id = [0u8; 32];
         id[28..].copy_from_slice(&1161044754u32.to_le_bytes());
         assert_eq!(
-            HeadTapos::of_block(387, &id, "2027-01-15T08:00:00.750000Z".parse().unwrap()),
+            HeadTapos::of_block(387, &id, "2027-01-15T08:00:00Z".parse().unwrap()),
             head
         );
     }
@@ -848,13 +848,11 @@ mod tapos_tests {
             r#"{"refBlockIndex":3,"refBlockSuffix":7,"blockNum":387}"#,
         ));
         says(head_reply(
-            r#"{"refBlockIndex":3,"refBlockSuffix":7,"time":"2027-01-15T08:00:00.750000Z"}"#,
+            r#"{"refBlockIndex":3,"refBlockSuffix":7,"time":"2027-01-15T08:00:00Z"}"#,
         ));
         // Not the reply at all
         says(head_reply("<html>502</html>"));
-        says(head_reply(
-            &HEAD.replace("2027-01-15T08:00:00.750000Z", "soon"),
-        ));
+        says(head_reply(&HEAD.replace("2027-01-15T08:00:00Z", "soon")));
         says(head_of_reply(500, "service unavailable"));
         // A failed run of the service: the refusal's words, not the object
         let refused = r#"{"cause":"node","error":{"trxId":"","actionIndex":null,"service":null,"method":null,"bytes":"0a000000"},"text":"unknown service account: db"}"#;

@@ -2215,10 +2215,10 @@ impl LocalBuildRow {
 pub const FAILED_INDEX_EVENT_TABLE: NativeTable = 0;
 
 /// How long a row of the table of failed events can be read: one hour of
-/// block time, in microseconds. A row is erased for a block whose time is
+/// block time, in seconds. A row is erased for a block whose time is
 /// more than this after the time of the row's block. The same on every
 /// node: it decides what a service reads.
-pub const FAILED_INDEX_EVENT_LIFETIME: i64 = 3_600_000_000;
+pub const FAILED_INDEX_EVENT_LIFETIME: i64 = 3_600;
 
 /// How many erased rows of the table of failed events a block removes
 /// from one `events` database, besides
@@ -2285,7 +2285,8 @@ pub struct FailedIndexEventRow {
 impl FailedIndexEventRow {
     /// Whether the row is erased for a block of time `now`.
     pub fn is_erased(&self, now: crate::BlockTime) -> bool {
-        now.ticks() - self.blockTime.ticks() > FAILED_INDEX_EVENT_LIFETIME
+        // (in 64 signed bits: a row of a later block than `now` is not erased)
+        i64::from(now.ticks()) - i64::from(self.blockTime.ticks()) > FAILED_INDEX_EVENT_LIFETIME
     }
     pub fn key(&self) -> (AccountNumber, NativeTable, NativeIndex, BlockNum, u32) {
         failed_index_event_key(self.blockNum, self.eventNum)

@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -90,9 +91,14 @@ namespace
    {
       return std::stoull(text);
    }
-   BlockTime blockTime(const std::string& microseconds)
+   // A block's time as the file gives it: its count of seconds, which is
+   // 32 unsigned bits. (A file written before issue 2581 has microseconds
+   // here; those do not fit and stop the test, they are not cut down.)
+   BlockTime blockTime(const std::string& seconds)
    {
-      return BlockTime{MicroSeconds{static_cast<std::int64_t>(number(microseconds))}};
+      const auto count = number(seconds);
+      REQUIRE(count <= std::numeric_limits<std::uint32_t>::max());
+      return BlockTime{seconds32(static_cast<std::uint32_t>(count))};
    }
 
    // A set of events as the file names it: numbers and ranges first-last
@@ -179,8 +185,11 @@ TEST_CASE("The table of failed events: keys and rows")
 
       // Erased strictly more than an hour of block time after its block
       CHECK(!row.isErased(row.blockTime));
-      CHECK(!row.isErased(row.blockTime + MicroSeconds{failedIndexEventLifetime}));
-      CHECK(row.isErased(row.blockTime + MicroSeconds{failedIndexEventLifetime + 1}));
+      CHECK(!row.isErased(blockTimeFrom(row.blockTime + Seconds{failedIndexEventLifetime})));
+      CHECK(row.isErased(blockTimeFrom(row.blockTime + Seconds{failedIndexEventLifetime + 1})));
+      // A row of a block later than now (never so on a chain) is not
+      // erased: the difference is signed
+      CHECK(!row.isErased(BlockTime{}));
       ++count;
    }
    CHECK(count == 5);

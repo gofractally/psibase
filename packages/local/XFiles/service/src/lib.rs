@@ -970,8 +970,7 @@ pub mod service {
         let Some(head) = status.head else {
             return Err((wire::state::NO_CHAIN, "this node has no chain yet"));
         };
-        let micros = head.header.time.ticks() as i64;
-        let block_ms = (micros / 1000).max(0) as u64;
+        let block_ms = u64::from(head.header.time.ticks()) * 1000;
         if now.saturating_sub(block_ms) > wire::MAX_LAG_MS {
             return Err((
                 wire::state::CATCHING_UP,

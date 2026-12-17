@@ -180,9 +180,9 @@ pub mod service {
         let header = call_or_abort(act.sender, act.service, act.method, &act.rawData, 0);
         use psibase::BlockHeaderPsszAccessors;
         let view = psio::PsszView::<BlockHeader>::trusted(&header);
-        let micros = i64::from_le_bytes(view.time().bytes()[..8].try_into().unwrap());
+        let seconds = u32::from_le_bytes(view.time().bytes()[..4].try_into().unwrap());
         let number = u32::from_le_bytes(view.blockNum().bytes()[..4].try_into().unwrap());
-        (number, (micros / 1_000_000) as u32)
+        (number, seconds)
     }
 
     /// THE OUTBOX. The sender's one link: the content id of its outbox

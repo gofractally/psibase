@@ -87,8 +87,10 @@ namespace
        {"nothing", {}},
    };
 
-   // The members of a header that every header has: 156 bytes
-   constexpr std::size_t fixedMembers = 32 + 4 + 8 + 8 + 4 + 4 + 32 + 32 + 32;
+   // The members of a header that every header has: 152 bytes (the time
+   // is 4 of them)
+   constexpr std::size_t fixedMembers = 32 + 4 + 4 + 8 + 4 + 4 + 32 + 32 + 32;
+   static_assert(fixedMembers == 152);
 
    std::size_t placesOf(const std::vector<char>& packed)
    {

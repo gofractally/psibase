@@ -33,7 +33,7 @@ fn block(previous: &Checksum256, num: u32, n: u8) -> SignedBlock {
         header: BlockHeader {
             previous: *previous,
             blockNum: num,
-            time: psibase::BlockTime::from_ticks(1_000_000 * i64::from(num)),
+            time: psibase::BlockTime::from_ticks(num),
             producer: account("a"),
             term: 0,
             commitNum: 2,

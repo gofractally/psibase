@@ -235,17 +235,20 @@ namespace SystemService
    inline constexpr psibase::Seconds hashSignAhead{8};
    static_assert(hashSignAhead < hashWindow);
    /// The expiration a transaction that is not sequenced is signed with:
-   /// `ahead` after the head block's time in whole seconds, rounded down
-   /// (`Tapos::hash_expiration` of the Rust library)
+   /// `ahead` after the head block's time, which is a whole number of
+   /// seconds (`Tapos::hash_expiration` of the Rust library). The sum is
+   /// taken in 64 bits: an expiration is a 64-bit count of seconds, a
+   /// block's time an unsigned 32-bit one.
    constexpr psibase::TimePointSec hashExpiration(psibase::BlockTime headTime,
                                                   psibase::Seconds   ahead = hashSignAhead)
    {
-      return std::chrono::floor<psibase::Seconds>(headTime) + ahead;
+      return psibase::TimePointSec{psibase::Seconds{psibase::secondsOf(headTime)}} + ahead;
    }
-   // (the Rust library's test of the same rule: a head at 1,800,000,000.75 s)
-   static_assert(
-       hashExpiration(psibase::BlockTime{psibase::MicroSeconds{1'800'000'000'750'000}}) ==
-       psibase::TimePointSec{psibase::Seconds{1'800'000'008}});
+   // (the Rust library's test of the same rule: a head at 1,800,000,000 s.
+   // It was at 1,800,000,000.75 s while a block's time could have a part
+   // of a second.)
+   static_assert(hashExpiration(psibase::BlockTime{psibase::seconds32(1'800'000'000)}) ==
+                 psibase::TimePointSec{psibase::Seconds{1'800'000'008}});
    /// How far above the block's time, in seconds, a sequence may be
    inline constexpr std::uint32_t maxSequenceAhead = 3600;
    /// A sequenced transaction is valid while the head is at most this many

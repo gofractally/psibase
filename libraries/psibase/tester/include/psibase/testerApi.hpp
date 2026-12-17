@@ -56,9 +56,14 @@ namespace psibase::tester::raw
                             const char*   args_packed,
                             std::uint32_t args_packed_size);
    TESTER_NATIVE(socketRecv) std::uint32_t socketRecv(std::int32_t fd, std::size_t* size);
+   // The block's time is a count of SECONDS since 1970 in 32 unsigned bits,
+   // as a block's time is (issue 2581). It was a 64-bit count of
+   // microseconds: a test module built for that asks for an import of
+   // another type, so it is refused when it is loaded and its count is not
+   // read as seconds.
    TESTER_NATIVE(startBlock)
    void startBlock(std::uint32_t chain_index,
-                   std::int64_t  time_us,
+                   std::uint32_t time_seconds,
                    std::uint64_t producer,
                    TermNum       term,
                    BlockNum      commitNum);
