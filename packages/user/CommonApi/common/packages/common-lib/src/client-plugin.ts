@@ -166,6 +166,28 @@
 //   Without them every method takes and gives `unknown`-typed JSON.
 //   In JSON: bytes are hex text, 64-bit integers that do not fit a JS
 //   number are text, an absent optional is `null`.
+//
+// LIVE QUERIES
+//   `live(prepared, onItem, onEnd?)` opens a live query on this page's own
+//   app's plugin and returns the function that stops it. `prepared` is the
+//   bytes of a prepared query; `onItem` is handed every answer, the first
+//   at once and the next whenever what the query reads changes:
+//   `{ block, pending, answer }`, where `answer` is BYTES (a `Uint8Array`:
+//   what the query selects, packed; the page reads it typed) as of
+//   `block`, and `pending` says that it includes what the user did and the
+//   chain has not yet said (it is replaced when the chain does). Nothing
+//   on the way reads the query or an answer, and neither is ever text.
+//     - A query whose data does not change says nothing, for as long as it
+//       is open. It has no time limit after its first answer.
+//     - `onEnd(error?)` is told, once, when the query is over WITHOUT the
+//       page having stopped it: with words (the plugin failed or stopped,
+//       it does not answer live queries, an answer was over 8 MiB, too
+//       many are open (64 a page), the session ended), or with nothing
+//       (the plugin ended it). After it, and after the stop, `onItem` is
+//       not called again.
+//     - Leaving or reloading the page stops every query it has open: the
+//       plugin evaluates for nobody.
+//     - A query is at most 64 KiB.
 
 import { raiseReadFloor } from "./read-floor";
 import {
@@ -175,8 +197,11 @@ import {
     CLIENT_PLUGIN_REQUEST,
     type ClientPluginErrorCode,
     type ClientPluginState,
+    isBytes,
     isClientHostReady,
     isClientPluginMessage,
+    isLiveItem,
+    LIVE_QUERY_MAX_BYTES,
 } from "./messaging/client-plugin";
 import { dock, dockOrigin } from "./dock";
 import { lacksPreferences, learnPreferences } from "./preferences";
@@ -283,6 +308,12 @@ export interface ClientPlugin<
         event: K,
         handler: (args: E[K], of: ClientPluginEventOf) => void,
     ): () => void;
+    /**
+     * A LIVE QUERY on this app's plugin: `preparedBytes` is the prepared query; `onItem` is handed every answer, now
+     * and whenever what it reads changes; `onEnd` is told once if it is over without having been stopped (`error`:
+     * why, in words; none: the plugin ended it). Returns the stop. See LIVE QUERIES.
+     */
+    live(preparedBytes: Uint8Array, onItem: (item: LiveItem) => void, onEnd?: (error?: string) => void): () => void;
     /** The state as it is now. */
     state(): ClientPluginState;
     /** The state now (at once) and at each change. Returns the stop. */
@@ -365,6 +396,13 @@ export type ClientPluginSession =
       }
     | { unavailable: true };
 
+/** One answer of a live query: what it selects, packed (`answer`: bytes), as of `block`; `pending`: it includes what the user did and the chain has not yet said. */
+export interface LiveItem {
+    block: number;
+    pending: boolean;
+    answer: Uint8Array;
+}
+
 export interface ClientPluginPresent {
     route: string;
     request: string;
@@ -420,6 +458,16 @@ const connect = (): ClientPlugin => {
         number,
         { of: ClientHostAnswer; answer: (payload: any) => void }
     >();
+    /** The live queries this page has open, by its own number for each. `sent`: the frame was asked for it. */
+    const lives = new Map<number, { onItem: (item: LiveItem) => void; onEnd?: (error?: string) => void; sent: boolean }>();
+    /** The live query `id` is over, and not by this page's stop: told once. */
+    const endLive = (id: number, error?: string) => {
+        const query = lives.get(id);
+        if (!query) return;
+        lives.delete(id);
+        const { onEnd } = query;
+        if (onEnd) safely(() => onEnd(error));
+    };
     let target: Target | undefined;
     /** Whether the frame has told this page a state yet (the one above is this page's own guess). */
     let told = false;
@@ -475,6 +523,8 @@ const connect = (): ClientPlugin => {
                         asked.delete(id);
                         a.answer(undefined);
                     }
+                // (The host that answered them is no longer this page's; the frame let go of them there.)
+                for (const id of [...lives.keys()]) endLive(id, "the session ended (another account, or the plugin was started again)");
                 sessionHandlers.forEach((h) => safely(() => h(state)));
             }
             stateHandlers.forEach((h) => safely(() => h(state)));
@@ -493,6 +543,19 @@ const connect = (): ClientPlugin => {
                     ),
                 );
             answeredAt = Date.now();
+        } else if (payload.kind === "live") {
+            const id = payload.id;
+            const query = lives.get(id);
+            if (!query) return;
+            // (What is not an answer as it is carried, or is over the size one may be, ends the query here, in words.)
+            if (!isLiveItem(payload)) {
+                post({ action: "live-stop", id });
+                return endLive(id, "what came for the live query is not an answer of one (or is more than 8 MiB)");
+            }
+            const { block, pending, answer } = payload;
+            safely(() => query.onItem({ block, pending, answer }));
+        } else if (payload.kind === "live-end") {
+            endLive(payload.id, typeof payload.message === "string" ? payload.message : undefined);
         } else if (payload.kind === "go") {
             // THE SUPERVISOR SAYS WHERE THIS PAGE GOES NEXT (to another app's approval page after the person
             // pressed, or back to the app that asked after they decided). It came from the supervisor's frame at
@@ -559,6 +622,8 @@ const connect = (): ClientPlugin => {
                     throw new Error("the supervisor's frame is gone");
                 // The legacy frame is not asked for `session` or
                 // `network-name`: a page that has it asks it directly.
+                // It is asked for `live`, as for a call: the host behind
+                // it is the same one.
                 // It is asked for `accounts`: it is the same host's frame
                 // code that answers (Supervisor host/frame.ts), and the
                 // legacy supervisor has no call that is held to the
@@ -566,7 +631,7 @@ const connect = (): ClientPlugin => {
                 return {
                     frame,
                     origin: new URL(element.src).origin,
-                    answers: ["accounts", "sign-out", "switch-intent"],
+                    answers: ["accounts", "sign-out", "switch-intent", "live"],
                 };
             });
 
@@ -668,7 +733,7 @@ const connect = (): ClientPlugin => {
         const hello = await dock.ready;
         // (`carries`: what else this dock carries to its frame for a page, said in its hello: `seal`. An older dock says none.)
         const origin = dockOrigin();
-        return hello?.supervisor && origin ? { frame: window.parent, origin, answers: ["session", "accounts", "network-name", ...(hello.carries ?? []).filter((a) => a === "seal")] } : undefined;
+        return hello?.supervisor && origin ? { frame: window.parent, origin, answers: ["session", "accounts", "network-name", ...(hello.carries ?? []).filter((a) => a === "seal" || a === "live")] } : undefined;
     };
     /** The host-only frame; for a page inside another (and only then: a page of its own waits for nothing), the dock's first. */
     const ownFrame = (): Promise<Target | undefined> => (window.parent === window ? hostOnlyFrame() : dockTarget().then((found) => found ?? hostOnlyFrame()));
@@ -697,6 +762,8 @@ const connect = (): ClientPlugin => {
             | { action: "open" }
             | { action: "close" }
             | { action: "call"; id: number; method: string; args: string; as?: string }
+            | { action: "live"; id: number; query: Uint8Array }
+            | { action: "live-stop"; id: number }
             | { action: "session"; id: number }
             | { action: "network-name"; id: number }
             | { action: "accounts"; id: number }
@@ -740,11 +807,36 @@ const connect = (): ClientPlugin => {
             );
         });
 
+    const live = (prepared: Uint8Array, onItem: (item: LiveItem) => void, onEnd?: (error?: string) => void): (() => void) => {
+        const id = ++lastId;
+        const query = { onItem, onEnd, sent: false };
+        lives.set(id, query);
+        const fits = isBytes(prepared, LIVE_QUERY_MAX_BYTES);
+        // (The bytes as they are now: what the caller does with its array afterwards changes nothing.)
+        const bytes = fits ? prepared.slice() : undefined;
+        opened.then(
+            () => {
+                // (Stopped before the frame was there: nothing is asked.)
+                if (lives.get(id) !== query) return;
+                if (!bytes) return endLive(id, `a live query is bytes, at most ${LIVE_QUERY_MAX_BYTES} of them`);
+                if (!target!.answers.includes("live")) return endLive(id, "this supervisor has no live queries");
+                query.sent = true;
+                post({ action: "live", id, query: bytes });
+            },
+            (e) => endLive(id, `the supervisor could not be reached: ${e?.message ?? e}`),
+        );
+        return () => {
+            if (lives.get(id) !== query) return;
+            lives.delete(id);
+            if (query.sent) post({ action: "live-stop", id });
+        };
+    };
+
     /**
      * One request to the frame itself, if it said it answers such; the
      * answer's payload, or undefined: it does not, or cannot be reached.
      */
-    const ask = <P>(action: Exclude<ClientHostAnswer, "seal" | "intro-ticket" | "key-rows">, more: { account: string; n: string } | undefined = undefined): Promise<P | undefined> =>
+    const ask = <P>(action: Exclude<ClientHostAnswer, "seal" | "intro-ticket" | "key-rows" | "live">, more: { account: string; n: string } | undefined = undefined): Promise<P | undefined> =>
         opened.then(
             () =>
                 new Promise<P | undefined>((resolve) => {
@@ -831,6 +923,7 @@ const connect = (): ClientPlugin => {
             if (!set) handlers.set(event, (set = new Set()));
             return listen(set, handler);
         },
+        live,
         state: () => state,
         onState: (handler) => {
             safely(() => handler(state));
