@@ -1,8 +1,10 @@
 //! What a booted network starts with (gofractally/psibase#2331):
 //!
-//! * one default token, `PSI`: an ordinary transferable token of the
-//!   `tokens` service, with the symbol `psi`, 4 decimal places and at most
-//!   1,000,000,000 ever issued, all of it issued at boot;
+//! * one default token, `psi`: an ordinary transferable token of the
+//!   `tokens` service, ISSUED BY THE ACCOUNT `psi` and named `psi` (a
+//!   token whose name is its issuer's account name is called by that
+//!   name alone), 4 decimal places and at most 1,000,000,000 ever
+//!   issued, all of it issued at boot;
 //! * the chain's resource billing set to take it, and switched on;
 //! * the accounts that act from the first block (the producers, `root`, and
 //!   `accounts`, as which the command line approves a new account's name)
@@ -25,20 +27,18 @@ pub const PSI: u64 = 1_0000;
 pub const PRECISION: u8 = 4;
 /// The most PSI that may ever be issued. All of it is issued at boot.
 pub const MAX_ISSUED: u64 = 1_000_000_000 * PSI;
-/// What this service, the token's issuer, calls it (`tokens.setName`).
-pub const TOKEN_NAME: &str = "PSI";
-/// The token's symbol.
-pub const SYMBOL: psibase::AccountNumber = psibase::account!("psi");
-
-/// The lengths of symbol that are put on sale at boot, and the price each
-/// starts at and never falls below (it moves with demand from there, toward
-/// `SYMBOL_SALE_TARGET` sales a day). These are the symbol service's own
-/// decisions, made as that service; the boot makes them while nothing is
-/// billed yet, so that the service never has to send a transaction, and so
-/// never needs fuel, to open its shop.
-pub const SYMBOL_SALE_LENGTHS: std::ops::RangeInclusive<u8> = 3..=7;
-pub const SYMBOL_SALE_PRICE: u64 = 5 * PSI;
-pub const SYMBOL_SALE_TARGET: u32 = 24;
+/// THE TOKEN'S ISSUER: the account `psi`, a plain account of this
+/// package (`accounts` in the package's manifest), made at the boot and
+/// held by the network as the system's other accounts are. It has no
+/// code. This service acts as it once, at the boot, to create the token;
+/// afterwards nothing here does.
+pub const ISSUER: psibase::AccountNumber = psibase::account!("psi");
+/// What the issuer calls the token (`tokens.setName`): its own account's
+/// name, so that the token is called `psi` and nothing else.
+pub const TOKEN_NAME: &str = "psi";
+/// The issuer's own text for the token, which its terms page shows: a
+/// file of the issuer's site.
+pub const TERMS_TEXT: &str = include_str!("../terms.txt");
 
 /// What the first producer's account is given at boot, the network's first
 /// treasury: HALF OF ALL THE PSI THERE WILL EVER BE (500,000,000 of
@@ -59,16 +59,16 @@ pub const ACCOUNTS_FUEL: u64 = 100_000 * PSI;
 pub mod service {
     use crate::tables::tables::{ConfigRow, ConfigTable};
     use crate::{
-        ACCOUNTS_FUEL, MAX_ISSUED, PRECISION, PRODUCER_FUEL, PSI, ROOT_FUEL, SYMBOL,
-        SYMBOL_SALE_LENGTHS, SYMBOL_SALE_PRICE, SYMBOL_SALE_TARGET, TREASURY,
+        ACCOUNTS_FUEL, ISSUER, MAX_ISSUED, PRECISION, PRODUCER_FUEL, PSI, ROOT_FUEL, TERMS_TEXT,
+        TOKEN_NAME, TREASURY,
     };
     use psibase::services::{
         accounts::Wrapper as Accounts,
-        nft::Wrapper as Nft,
+        http_server::Wrapper as HttpServer,
         producers::{self, Wrapper as Producers},
-        symbol::Wrapper as Symbol,
-        token_types::{Precision, Quantity},
-        tokens::{Address, Wrapper as Tokens, STATE_ACCEPT},
+        sites::Wrapper as Sites,
+        token_types::{Precision, Quantity, TokenName},
+        tokens::{Address, Wrapper as Tokens, KIND_UNISSUED, STATE_ACCEPT, STATE_ASK},
         virtual_server::{fuel_address, Wrapper as VirtualServer},
     };
     use psibase::*;
@@ -111,8 +111,13 @@ pub mod service {
         pay(token, fuel_address(account, None), amount, "");
     }
 
-    /// Creates the default token and issues all of it to this service, which
-    /// stays its owner.
+    /// Creates the default token, as the account `psi`, and issues all of
+    /// it to this service, which holds what is given to nobody.
+    ///
+    /// THIS SERVICE ACTS AS `psi` HERE AND NOWHERE ELSE: `psi` is the
+    /// network's own account, made by the boot with no code and no key,
+    /// and the token has to be its to issue (the issuer of a token is the
+    /// account that created it, for good).
     #[action]
     fn create_token() {
         assert_eq!(get_sender(), get_service(), "Unauthorized");
@@ -121,69 +126,68 @@ pub mod service {
             table.get_index_pk().get(&()).is_none(),
             "the default token already exists"
         );
+        assert!(
+            Accounts::call().exists(ISSUER),
+            "the account that issues the default token does not exist"
+        );
+        let as_issuer = || Tokens::call_from(ISSUER);
 
-        // (With its issuer's name of it, "PSI": the network's token is
-        // `genesis.PSI` beside its symbol, and by itself on a chain that
-        // took the symbol off.)
-        let token = Tokens::call().createNamed(
+        // (Named as its issuer's account: the token is called `psi`.)
+        let token = as_issuer().createNamed(
             Precision::new(PRECISION).unwrap(),
             MAX_ISSUED.into(),
             0,
             0,
-            String::new(),
-            crate::TOKEN_NAME.to_string(),
+            TokenName::from_exact(TOKEN_NAME).unwrap(),
         );
-        // (This service is the token's issuer from here on, for good:
-        // the issuer of a token is the account that created it.)
-        Tokens::call().mint(token, MAX_ISSUED.into(), "initial issue".into());
-        // THE NETWORK'S TOKEN IS BILLED IN, so its issuer (this service)
-        // gives up, for good, every power an issuer has over other
-        // accounts' addresses: to transfer from them (0, unrecallable),
-        // to freeze them (1, unfreezable) and to cancel the issuance (2,
-        // uncancellable). `create` gives a token that can never be
-        // proxied. An issuer that kept any of these could halt the
+        // All of it is issued, straight to this service: a transfer out of
+        // the issuer's unissued address lands in a balance that takes the
+        // token, which this service's does for the length of this action.
+        Tokens::call().accept(token);
+        Tokens::call().setState(token, STATE_ACCEPT);
+        as_issuer().transfer(
+            token,
+            Address {
+                trustee: ISSUER,
+                beneficiary: ISSUER,
+                kind: KIND_UNISSUED,
+                tag: String::new(),
+            },
+            own(),
+            MAX_ISSUED.into(),
+            "initial issue".into(),
+            Vec::new(),
+            0,
+            0,
+        );
+        Tokens::call().setState(token, STATE_ASK);
+        // THE NETWORK'S TOKEN IS BILLED IN, so its issuer gives up, for
+        // good, every power an issuer has over other accounts' addresses:
+        // to transfer from them (0, unrecallable), to freeze them (1,
+        // unfreezable) and to cancel the issuance (2, uncancellable).
+        // `createNamed` with no proxy right gives a token that can never
+        // be proxied. An issuer that kept any of these could halt the
         // chain; `init_billing` takes no token whose issuer kept one.
         for setting in 0..=2u8 {
-            Tokens::call().setTokenConf(token, setting, true);
+            as_issuer().setTokenConf(token, setting, true);
         }
+        // THE TERMS PAGE (`/token/psi/terms` on the issuer's host): the
+        // issuer is a plain account, so it names the token package's
+        // `terms` service as the server of its host, and its own text is
+        // a file of its site.
+        HttpServer::call_from(ISSUER).registerServer(account!("terms"));
+        Sites::call_from(ISSUER).storeSys(
+            "/token/terms.txt".to_string().into(),
+            "text/plain".to_string(),
+            None,
+            TERMS_TEXT.as_bytes().to_vec(),
+        );
         table
             .put(&ConfigRow {
                 token,
                 started: false,
             })
             .unwrap();
-    }
-
-    /// Puts the symbol `psi` on the default token, makes it the token
-    /// symbols are sold for, and puts symbols of 3 to 7 letters on sale. Runs as the `symbol` service, which alone may
-    /// create a symbol without a sale.
-    #[action]
-    fn set_symbol() {
-        assert_eq!(get_sender(), Symbol::SERVICE, "Unauthorized");
-        let token = config().token;
-        Symbol::call_as(Symbol::SERVICE).admin_create(SYMBOL, Wrapper::SERVICE);
-
-        let symbol = Symbol::call().getSymbol(SYMBOL);
-        if Nft::call().getNft(symbol.ownerNft).map(|n| n.owner) != Some(Wrapper::SERVICE) {
-            Nft::call().debit(symbol.ownerNft, "".into());
-        }
-        // The symbol service holds a symbol's NFT while the symbol is in use.
-        Nft::call().credit(
-            symbol.ownerNft,
-            Symbol::SERVICE,
-            "symbol for a token".into(),
-        );
-        Symbol::call().assign(token, SYMBOL);
-        Symbol::call_as(Symbol::SERVICE).setSaleToken(token);
-        // And the shop is opened: symbols of these lengths are on sale.
-        for length in SYMBOL_SALE_LENGTHS {
-            Symbol::call_as(Symbol::SERVICE).sellLength(
-                length,
-                Quantity::new(SYMBOL_SALE_PRICE),
-                SYMBOL_SALE_TARGET,
-                Quantity::new(SYMBOL_SALE_PRICE),
-            );
-        }
     }
 
     /// Sets the chain's resource billing to take the default token, with the
@@ -233,21 +237,6 @@ pub mod service {
 
         // As `vserver`, which sent this action and alone may switch billing on.
         VirtualServer::call_from(VirtualServer::SERVICE).enable_billing();
-    }
-
-    /// THE TERMS PAGE of each token this service issues, at
-    /// `/token/<symbol or number>/terms` on this service's host: the one
-    /// every issuer serves (`tokens-terms`; gofractally/psibase#2404,
-    /// decision 33). This service's own text is its site's file
-    /// `/token/terms.txt`. Every other request goes to the site.
-    #[action]
-    #[allow(non_snake_case, unused_variables)]
-    fn serveSys(
-        request: HttpRequest,
-        socket: Option<i32>,
-        user: Option<AccountNumber>,
-    ) -> Option<HttpReply> {
-        tokens_terms::serve(&request)
     }
 
     /// The default token.
