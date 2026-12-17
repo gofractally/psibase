@@ -16,10 +16,15 @@ import { type Channel, ClientHost, type HostDeps, type Payload } from "./host";
 import { memorySubscribed } from "./subscribed";
 
 const ROOT = resolve(import.meta.dirname, "../../../../../..");
-const SUPERVISOR = `${ROOT}/rust/target/wasm32-unknown-unknown/release/psibase_broker.wasm`;
-const PLUGIN = `${ROOT}/rust/psibase_broker/tests/live-plugin/target/wasm32-unknown-unknown/release/live_plugin.wasm`;
-const PLUGIN_OF_CONTRACT_1 = `${ROOT}/rust/psibase_broker/tests/live-plugin/target/contract-1/wasm32-unknown-unknown/release/live_plugin.wasm`;
-const built = [SUPERVISOR, PLUGIN, PLUGIN_OF_CONTRACT_1].every((file) => existsSync(file));
+// A build names its own files (the ctest entry `Supervisor-live-wasm-test` of rust/CMakeLists.txt: the
+// `supervisor.wasm` the build ships, and the plugin as that entry's two set-up entries build it). Where a file
+// is named, nothing is skipped: a named file that is not there fails the test.
+const NAMED = [process.env.LIVE_WASM_SUPERVISOR, process.env.LIVE_WASM_PLUGIN, process.env.LIVE_WASM_PLUGIN_OF_CONTRACT_1];
+const SUPERVISOR = NAMED[0] ?? `${ROOT}/rust/target/wasm32-unknown-unknown/release/psibase_broker.wasm`;
+const PLUGIN = NAMED[1] ?? `${ROOT}/rust/psibase_broker/tests/live-plugin/target/wasm32-unknown-unknown/release/live_plugin.wasm`;
+const PLUGIN_OF_CONTRACT_1 =
+    NAMED[2] ?? `${ROOT}/rust/psibase_broker/tests/live-plugin/target/contract-1/wasm32-unknown-unknown/release/live_plugin.wasm`;
+const built = NAMED.some((file) => file !== undefined) || [SUPERVISOR, PLUGIN, PLUGIN_OF_CONTRACT_1].every((file) => existsSync(file));
 
 const turns = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 /** A query that is no text, and what the board answers it with while its text is `text`. */

@@ -198,9 +198,17 @@ set_tests_properties(rs-test-signer-loader PROPERTIES TIMEOUT 1200)
 # crate's.
 add_test(
     NAME rs-test-broker
-    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase_broker --lib
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase_broker --lib --tests
 )
 set_tests_properties(rs-test-broker PROPERTIES TIMEOUT 1200)
+
+# The client plugin runtime: its unit tests and the tests beside it (messages,
+# the runtime, live queries), run natively.
+add_test(
+    NAME rs-test-client-plugin-runtime
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase_client_plugin --lib --tests
+)
+set_tests_properties(rs-test-client-plugin-runtime PROPERTIES TIMEOUT 1200)
 
 # Unit tests of the browser signing plugin, run natively.
 add_test(
@@ -247,6 +255,34 @@ add_test(
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/system/Accounts/ui
 )
 set_tests_properties(Accounts-ui-tests PROPERTIES TIMEOUT 600)
+
+# A page's live query through the `supervisor.wasm` this build ships and a real client plugin of contract 2
+# (packages/user/Supervisor/ui/src/host/live-wasm.test.ts). That test skips itself where its modules are not
+# built, and no build of the tree makes its plugin (rust/psibase_broker/tests/live-plugin, a workspace of its
+# own): the two set-up entries build it, with and without a contract, and the test is given the three files
+# by name, so that here it runs or fails and is never skipped.
+set(LIVE_PLUGIN_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/psibase_broker/tests/live-plugin)
+set(LIVE_PLUGIN_TARGET ${CMAKE_CURRENT_BINARY_DIR}/live-plugin)
+add_test(
+    NAME Supervisor-live-wasm-build-plugin
+    COMMAND cargo build -r --locked --manifest-path ${LIVE_PLUGIN_SOURCE}/Cargo.toml --target wasm32-unknown-unknown --target-dir ${LIVE_PLUGIN_TARGET}/contract-2
+)
+add_test(
+    NAME Supervisor-live-wasm-build-plugin-contract-1
+    COMMAND cargo build -r --locked --manifest-path ${LIVE_PLUGIN_SOURCE}/Cargo.toml --target wasm32-unknown-unknown --target-dir ${LIVE_PLUGIN_TARGET}/contract-1 --features contract-1
+)
+add_test(
+    NAME Supervisor-live-wasm-test
+    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0
+            LIVE_WASM_SUPERVISOR=${CMAKE_BINARY_DIR}/components/supervisor.wasm
+            LIVE_WASM_PLUGIN=${LIVE_PLUGIN_TARGET}/contract-2/wasm32-unknown-unknown/release/live_plugin.wasm
+            LIVE_WASM_PLUGIN_OF_CONTRACT_1=${LIVE_PLUGIN_TARGET}/contract-1/wasm32-unknown-unknown/release/live_plugin.wasm
+            yarn vitest run src/host/live-wasm.test.ts
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Supervisor/ui
+)
+set_tests_properties(Supervisor-live-wasm-build-plugin Supervisor-live-wasm-build-plugin-contract-1 PROPERTIES
+    FIXTURES_SETUP live-wasm-plugin TIMEOUT 1200)
+set_tests_properties(Supervisor-live-wasm-test PROPERTIES FIXTURES_REQUIRED live-wasm-plugin TIMEOUT 600)
 
 # The exchange's tests that need no chain, run natively: the service's
 # arithmetic, planner and fuzz tests, its query service's, and the crate the
