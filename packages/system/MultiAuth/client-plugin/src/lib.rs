@@ -16,7 +16,7 @@
 //! | `proposed_by` `proposal` `history` `waiting_count`       | (page, terminal)    |
 //! | `ready_of` `ready_count` `send_outcome`                  |                     |
 //! | `approve` `reject` `withdraw` `propose_set_record`       | the app's own view  |
-//! | `pending_wrap` `answer_wrap` `shared`                    | the app's own view  |
+//! | `pending_wrap` `answer_wrap` `shared` `live`             | the app's own view  |
 //! | `wrap` `render` `working_on` `page` `level`              | the host            |
 //!
 //! The app's own view: the chain of requests started in this app
@@ -25,18 +25,27 @@
 //! answers each query only to the person it is about or to a member of
 //! the account, and the plugin answers the same people's own page.
 //!
-//! THE ONE PLACE OF QUERY TEXT AND ANSWER PARSING is the block below
-//! (`*_FIELDS`, `read_*`). The text is GraphQL; the service answers pql,
-//! and the plugin's host compiles the text (no compiler is linked here).
+//! THE ONE PLACE OF QUERY TEXT AND ANSWER PARSING of the calls is the
+//! block below (`*_FIELDS`, `read_*`). The text is GraphQL; the service
+//! answers pql, and the plugin's host compiles the text (no compiler is
+//! linked here).
+//!
+//! WHAT A PAGE WATCHES (`live`) is answered from the plugin's picture
+//! (`picture`): the person's shared accounts and their open proposals,
+//! read once and then kept by the service's events. The calls above it
+//! each ask the node once, as before.
 
 pub use auth_multi_client_api as api;
+
+pub mod picture;
+pub mod query;
 
 use api::{
     Act, ApiHandler, Approval, Closed, Member, Method, Outcome, Proposal, Record, Rejection,
     Rendered, Shared, Step, Working, WrapAsk, Wrapped,
 };
 use psibase::{AccountNumber, Action, Claim, MethodNumber};
-use psibase_client_plugin::{envelope, host, kind, Error, Result};
+use psibase_client_plugin::{envelope, host, kind, live::Live, Error, Result};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -626,53 +635,6 @@ fn tell(event: api::events::MembersChanged) {
         .roles_members_changed(event.account);
 }
 
-thread_local! {
-    /// The subscription to the service's events was started.
-    static FOLLOWING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Follows the service's events for as long as the instance lives: the node
-/// sends a subscriber the events the signed-in account may read. The
-/// subscription's query asks for nothing that is kept.
-async fn follow() -> Result<()> {
-    let service = AccountNumber::from_exact(api::SERVICE)
-        .map_err(|_| Error::new("the service's own name"))?
-        .value;
-    loop {
-        let user = host::user();
-        if user.is_empty() {
-            let _ = host::sleep(2_000).await;
-            continue;
-        }
-        let mut heard = false;
-        let mut updates = host::subscribe(format!(
-            "query {{ mayAct(role: \"{user}\", person: \"{user}\") }}"
-        ));
-        while let Some(update) = updates.next().await {
-            let update = match update {
-                Ok(update) => update,
-                Err(e) => {
-                    psibase_client_plugin::log(&format!(
-                        "the service's events are not followed now: {}",
-                        e.message()
-                    ));
-                    break;
-                }
-            };
-            heard = true;
-            for event in to_tell(&update.events, service) {
-                tell(event);
-            }
-        }
-        // Subscribed again at once: the host holds the next subscription
-        // until the node can be asked. One that ended before it said
-        // anything is not asked for in a loop.
-        if !heard {
-            let _ = host::sleep(2_000).await;
-        }
-    }
-}
-
 impl ApiHandler for AuthMulti {
     /// The broker signs the plugin in when a view of the app is opened
     /// (a page, the terminal, or the dock with nothing asked): the
@@ -680,9 +642,7 @@ impl ApiHandler for AuthMulti {
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
         host_only()?;
         WAITING.with(|w| w.borrow_mut().clear());
-        if !FOLLOWING.with(|f| f.replace(true)) {
-            psibase_client_plugin::spawn(follow());
-        }
+        picture::start();
         Ok(())
     }
 
@@ -799,12 +759,36 @@ impl ApiHandler for AuthMulti {
         })
     }
 
+    // ---- what is read live ----
+
+    async fn live(&self, query: Vec<u8>) -> Result<Live> {
+        own_view_only()?;
+        // (Not followed any more: asked for again, and its answer is the read.)
+        picture::start();
+        let changed = picture::changed();
+        psibase_client_plugin::live::serve(&changed, || evaluate(&query)).await
+    }
+
     // ---- commands ----
 
     async fn approve(&self, id: u64) -> Result<bool> {
         own_view_only()?;
-        signed_in()?;
-        one("approve", psio::to_pssz(&(id,))).await?;
+        let user = signed_in()?;
+        // It shows at once, as not yet confirmed; the chain's word (the
+        // service's event, the transaction's outcome) replaces that.
+        let change = picture::begin_approve(id);
+        match one("approve", psio::to_pssz(&(id,))).await {
+            Ok(applied) => picture::confirm(
+                change,
+                id,
+                &user,
+                applied.block.map(|block| block.number),
+            ),
+            Err(e) => {
+                picture::drop_pending(change);
+                return Err(e);
+            }
+        }
         // Whether it is complete now is the chain's to say, after the fact.
         Ok(match self.proposal(id).await? {
             Some(proposal) => proposal.complete,
@@ -1059,7 +1043,24 @@ pub fn shared_of(rows: Vec<roles_client_api::Role>) -> Vec<Shared> {
         .collect()
 }
 
+/// One answer of a live query: the query run over what is held, after
+/// what is held was read if it was not.
+async fn evaluate(query: &[u8]) -> Result<Live> {
+    let user = host::user();
+    if !user.is_empty() {
+        picture::ensure().await?;
+    }
+    let root = query::Root::new(user);
+    let answer = psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
+    Ok(Live {
+        block: picture::as_of(),
+        pending: root.pending.get(),
+        answer,
+    })
+}
+
 psibase_client_plugin::export! {
+    contract: 2,
     interfaces: [api::api::Tag, api::events::api::Tag],
     tables: [],
     dispatch: |m: psibase_client_plugin::Incoming| async move { api::api_dispatch(&AuthMulti, &m.method, &m.body).await },

@@ -1,0 +1,675 @@
+//! The host the auth-multi plugin's live tests play: a node that holds
+//! shared accounts as the service records them, answers the one query the
+//! plugin fills its picture with, and says the service's events; the
+//! subscription; transactions. No node and no broker.
+//!
+//! THE NODE HERE IS A RESTATEMENT of what the service does to its rows
+//! and which events it says for it (packages/system/MultiAuth/service):
+//! what the tests hold the plugin to is that putting those events into
+//! what it holds gives what a fresh read of these rows gives. That the
+//! service itself says exactly these events is for a chain to show.
+#![allow(dead_code)]
+
+use auth_multi_client_plugin::__dispatcher as plugin;
+use auth_multi_core::ui::{AuthMultiUi, MemberLevel, Method};
+use psibase::{AccountNumber, MethodNumber, UiEvents};
+use psibase_client_plugin::envelope::{Envelope, CANCEL, ERROR, HOST, NEXT, OK, VIEWS};
+use psibase_client_plugin::host::api::args;
+use psibase_client_plugin::host::{Action, Applied, Update};
+use psibase_client_plugin::live::Live;
+use psibase_client_plugin::rt::{self, testing as broker};
+use psibase_client_plugin::stamp::{Stamp, Stamped};
+use std::collections::BTreeMap;
+
+pub const APP: &str = "auth-multi";
+pub const VIEW: &str = "auth-multi/view";
+
+fn n(name: &str) -> AccountNumber {
+    AccountNumber::from_exact(name).unwrap()
+}
+
+/// An event's body as a subscriber is sent it: the emitting service, which
+/// of its events it is, and the event's data.
+pub fn body_of(service: &str, index: u8, data: &[u8]) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend_from_slice(&18u16.to_le_bytes());
+    body.extend_from_slice(&n(service).value.to_le_bytes());
+    body.extend_from_slice(&((1u64 << 56) | (1u64 << index)).to_le_bytes());
+    body.extend_from_slice(&18u16.to_le_bytes());
+    body.extend_from_slice(data);
+    assert_eq!(
+        event_wire::unpack_body(&body).map(|(service, index, _)| (service, index)),
+        Some((n(service).value, index))
+    );
+    body
+}
+
+fn body(index: u8, data: &[u8]) -> Vec<u8> {
+    body_of(APP, index, data)
+}
+
+/// The service's events 1 to 5: the proposal's number, its account, who acted.
+fn acted(index: u8, id: u64, account: &str, actor: &str, closed: Option<bool>) -> Vec<u8> {
+    let mut w = event_wire::bytes::Writer::new();
+    w.u64(id).u64(n(account).value).u64(if actor.is_empty() {
+        0
+    } else {
+        n(actor).value
+    });
+    if let Some(closed) = closed {
+        w.u8(closed as u8);
+    }
+    body(index, &w.0)
+}
+
+fn carried(event: AuthMultiUi) -> Vec<u8> {
+    let bit = event.ui_event_bit();
+    body(bit as u8, &event.into_data())
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Proposal {
+    pub id: u64,
+    pub proposer: String,
+    pub reason: String,
+    pub expires: u32,
+    pub control: bool,
+    pub approved: Vec<String>,
+    pub rejected: Vec<String>,
+    pub methods: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Account {
+    /// (account, level): 1 view, 2 propose, 3 approve.
+    pub members: Vec<(String, u32)>,
+    pub keys: u32,
+    pub needed: u32,
+    pub control: u32,
+    pub public: bool,
+    pub proposals: Vec<Proposal>,
+}
+
+impl Account {
+    fn approvers(&self) -> Vec<String> {
+        self.members
+            .iter()
+            .filter(|(_, level)| *level == 3)
+            .map(|(member, _)| member.clone())
+            .collect()
+    }
+}
+
+/// What the node has now.
+#[derive(Debug, Clone, Default)]
+pub struct Node {
+    pub accounts: BTreeMap<String, Account>,
+    pub block: u32,
+    next_id: u64,
+}
+
+impl Node {
+    fn record_changed(&self, account: &str) -> Vec<u8> {
+        let record = &self.accounts[account];
+        carried(AuthMultiUi::RecordChanged {
+            account: n(account),
+            members: psio::pssz::BoundedList(
+                record
+                    .members
+                    .iter()
+                    .map(|(member, level)| MemberLevel {
+                        account: n(member),
+                        level: *level as u8,
+                    })
+                    .collect(),
+            ),
+            keys: record.keys as u8,
+            needed: record.needed as u8,
+            control: record.control as u8,
+            public: record.public,
+        })
+    }
+
+    /// `setRecord`, in the node's next block: the votes of whoever no
+    /// longer approves are dropped, and the record is said whole (7; and
+    /// 6, that its members changed).
+    pub fn set_record(
+        &mut self,
+        account: &str,
+        members: &[(&str, u32)],
+        needed: u32,
+        control: u32,
+    ) -> Vec<Vec<u8>> {
+        self.block += 1;
+        let record = self.accounts.entry(account.to_string()).or_default();
+        record.members = members
+            .iter()
+            .map(|(member, level)| (member.to_string(), *level))
+            .collect();
+        record.needed = needed;
+        record.control = control;
+        let approvers = record.approvers();
+        for proposal in &mut record.proposals {
+            proposal.approved.retain(|m| approvers.contains(m));
+            proposal.rejected.retain(|m| approvers.contains(m));
+        }
+        let mut w = event_wire::bytes::Writer::new();
+        w.u64(n(account).value).u8(0).u8(0).u8(0);
+        vec![self.record_changed(account), body(6, &w.0)]
+    }
+
+    /// `propose`: the proposer's own approval is on it if they approve.
+    pub fn propose(
+        &mut self,
+        account: &str,
+        proposer: &str,
+        reason: &str,
+        methods: &[(&str, &str)],
+    ) -> (u64, Vec<Vec<u8>>) {
+        self.block += 1;
+        self.next_id += 1;
+        let id = 30 + self.next_id;
+        let record = self.accounts.get_mut(account).unwrap();
+        let approved = record.approvers().contains(&proposer.to_string());
+        let control = methods.iter().any(|(_, method)| *method == "setRecord");
+        let expires = 1_800_000_000 + id as u32;
+        record.proposals.push(Proposal {
+            id,
+            proposer: proposer.to_string(),
+            reason: reason.to_string(),
+            expires,
+            control,
+            approved: if approved {
+                vec![proposer.to_string()]
+            } else {
+                vec![]
+            },
+            rejected: vec![],
+            // (The service keeps a method as its number, and the query
+            // service says that number's name: capitals are not in it.)
+            methods: methods
+                .iter()
+                .map(|(service, method)| {
+                    (service.to_string(), MethodNumber::from(*method).to_string())
+                })
+                .collect(),
+        });
+        let made = carried(AuthMultiUi::ProposalMade {
+            id,
+            account: n(account),
+            proposer: n(proposer),
+            reason: psio::pssz::BoundedString(reason.to_string()),
+            expires,
+            control,
+            approved,
+            methods: psio::pssz::BoundedList(
+                methods
+                    .iter()
+                    .map(|(service, method)| Method {
+                        service: n(service),
+                        method: MethodNumber::from(*method),
+                    })
+                    .collect(),
+            ),
+        });
+        (id, vec![acted(0, id, account, proposer, None), made])
+    }
+
+    fn find(&mut self, id: u64) -> (String, &mut Account) {
+        let (name, record) = self
+            .accounts
+            .iter_mut()
+            .find(|(_, record)| record.proposals.iter().any(|p| p.id == id))
+            .expect("the proposal");
+        (name.clone(), record)
+    }
+
+    /// `approve`: the approval is added, the member's rejection dropped.
+    pub fn approve(&mut self, id: u64, member: &str) -> Vec<Vec<u8>> {
+        self.block += 1;
+        let (account, record) = self.find(id);
+        let proposal = record.proposals.iter_mut().find(|p| p.id == id).unwrap();
+        assert!(!proposal.approved.iter().any(|m| m == member), "already approved");
+        proposal.approved.push(member.to_string());
+        proposal.rejected.retain(|m| m != member);
+        vec![acted(1, id, &account, member, None)]
+    }
+
+    /// `reject`: the rejection is added, the member's approval dropped; it
+    /// is closed when it can no longer pass.
+    pub fn reject(&mut self, id: u64, member: &str) -> Vec<Vec<u8>> {
+        self.block += 1;
+        let (account, record) = self.find(id);
+        let approvers = record.approvers().len() as u32;
+        let (needed, control) = (record.needed, record.control);
+        let proposal = record.proposals.iter_mut().find(|p| p.id == id).unwrap();
+        proposal.rejected.push(member.to_string());
+        proposal.approved.retain(|m| m != member);
+        let needs = if proposal.control { control } else { needed };
+        let closed = proposal.rejected.len() as u32 + needs > approvers;
+        if closed {
+            record.proposals.retain(|p| p.id != id);
+        }
+        vec![acted(3, id, &account, member, Some(closed))]
+    }
+
+    /// The proposal is gone: sent (2), withdrawn (4) or expired (5).
+    pub fn close(&mut self, id: u64, index: u8, actor: &str) -> Vec<Vec<u8>> {
+        self.block += 1;
+        let (account, record) = self.find(id);
+        record.proposals.retain(|p| p.id != id);
+        vec![acted(index, id, &account, actor, None)]
+    }
+
+    /// `sharedOf(person)`, as `auth-multi+1` answers it.
+    pub fn shared_of(&self, person: &str) -> String {
+        let rows: Vec<serde_json::Value> = self
+            .accounts
+            .iter()
+            .filter(|(_, record)| record.members.iter().any(|(member, _)| member == person))
+            .map(|(name, record)| {
+                serde_json::json!({
+                    "account": name,
+                    "members": record.members.iter().map(|(account, level)| serde_json::json!({"account": account, "level": level})).collect::<Vec<_>>(),
+                    "keys": record.keys,
+                    "needed": record.needed,
+                    "control": record.control,
+                    "public": record.public,
+                    "proposals": record.proposals.iter().map(|p| serde_json::json!({
+                        "id": p.id.to_string(),
+                        "proposer": p.proposer,
+                        "reason": p.reason,
+                        "expires": p.expires,
+                        "control": p.control,
+                        "approved": p.approved,
+                        "rejected": p.rejected,
+                        "methods": p.methods.iter().map(|(service, method)| serde_json::json!({"service": service, "method": method})).collect::<Vec<_>>(),
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        serde_json::json!({ "data": { "sharedOf": rows } }).to_string()
+    }
+}
+
+/// larimerllc: alice, bob and carol approve, 2 of 3 (3 for a change of
+/// control); dave may view. One proposal of bob's is open.
+pub fn sample() -> Node {
+    let mut node = Node {
+        block: 40,
+        ..Node::default()
+    };
+    node.set_record(
+        "larimerllc",
+        &[("alice", 3), ("bob", 3), ("carol", 3), ("dave", 1)],
+        2,
+        3,
+    );
+    node.propose("larimerllc", "bob", "rent for May", &[("tokens", "credit")]);
+    node
+}
+
+#[derive(Default)]
+pub struct Host {
+    pub node: Node,
+    pub user: String,
+    /// The queries the plugin had the host read (`read`, `read_at`).
+    pub reads: Vec<String>,
+    /// The plain queries the plugin had the host make (`query`).
+    pub queries: Vec<String>,
+    /// Every transaction the plugin had the host submit (answered or held).
+    pub submitted: Vec<Vec<Action>>,
+    /// Transactions are not answered until `applied` or `refused`.
+    pub hold_transactions: bool,
+    held: Vec<u64>,
+    /// The events the plugin told its views, by name.
+    pub events: Vec<String>,
+    /// How often the plugin asked the host for a pause.
+    pub pauses: usize,
+    /// Every subscription the plugin made: (request, query), in order.
+    pub subscriptions: Vec<(u64, String)>,
+    /// A subscription is not answered when it is made: the test says how
+    /// it goes (`answer_subscription`, `block`, `end_subscription`).
+    /// Otherwise the node answers it at once and its next block follows.
+    pub hold_subscriptions: bool,
+    replies: BTreeMap<u64, Envelope>,
+    items: BTreeMap<u64, Vec<Live>>,
+    next: u64,
+}
+
+impl Host {
+    /// alice is signed in, with the node as given.
+    pub fn start(node: Node) -> Host {
+        Host::start_with(node, "alice", false)
+    }
+
+    pub fn start_with(node: Node, user: &str, hold_subscriptions: bool) -> Host {
+        broker::reset();
+        let mut host = Host {
+            node,
+            user: user.to_string(),
+            hold_subscriptions,
+            next: 10,
+            ..Host::default()
+        };
+        broker::login(plugin, user, APP, "c0ffee");
+        host.serve();
+        host
+    }
+
+    fn stamp(&self) -> Option<Stamp> {
+        Some(Stamp {
+            number: self.node.block,
+            id: "ab".repeat(32),
+        })
+    }
+
+    fn answer(&self, query: &str) -> String {
+        let at = query.find("sharedOf(person: \"").expect("the picture's query");
+        let rest = &query[at + "sharedOf(person: \"".len()..];
+        self.node.shared_of(&rest[..rest.find('"').unwrap()])
+    }
+
+    /// Answers what the plugin asks of the host until nothing more comes.
+    pub fn serve(&mut self) {
+        for _ in 0..500 {
+            let out = broker::sent();
+            if out.is_empty() {
+                return;
+            }
+            for envelope in out {
+                if let Some(request) = envelope.in_reply_to {
+                    if envelope.method == NEXT {
+                        self.items
+                            .entry(request)
+                            .or_default()
+                            .push(psio::from_pssz(&envelope.body).unwrap());
+                    } else {
+                        self.replies.insert(request, envelope);
+                    }
+                    continue;
+                }
+                if envelope.to == VIEWS {
+                    self.events.push(envelope.method.clone());
+                }
+                if envelope.to != HOST || envelope.request == 0 {
+                    continue;
+                }
+                let body = match envelope.method.as_str() {
+                    "read" | "read_at" => {
+                        let request = if envelope.method == "read" {
+                            psio::from_pssz::<args::read>(&envelope.body).unwrap().request
+                        } else {
+                            psio::from_pssz::<args::read_at>(&envelope.body)
+                                .unwrap()
+                                .request
+                        };
+                        let query = String::from_utf8(request.body).unwrap();
+                        let answer = self.answer(&query);
+                        self.reads.push(query);
+                        psio::to_pssz(&Stamped {
+                            body: answer.into_bytes(),
+                            block: self.stamp(),
+                        })
+                    }
+                    // (What `approve` answers with: asked of the node after the fact.)
+                    "query" => {
+                        let a: args::query = psio::from_pssz(&envelope.body).unwrap();
+                        self.queries.push(String::from_utf8(a.request.body).unwrap());
+                        psio::to_pssz(
+                            &br#"{"errors":[{"message":"only a member of the account may see it"}]}"#
+                                .to_vec(),
+                        )
+                    }
+                    "submit" => {
+                        let a: args::submit = psio::from_pssz(&envelope.body).unwrap();
+                        self.submitted.push(a.actions);
+                        if self.hold_transactions {
+                            self.held.push(envelope.request);
+                            continue;
+                        }
+                        self.node.block += 1;
+                        psio::to_pssz(&Applied {
+                            id: "cd".repeat(32),
+                            block: self.stamp(),
+                        })
+                    }
+                    "sleep" => {
+                        self.pauses += 1;
+                        continue;
+                    }
+                    "subscribe" => {
+                        let a: args::subscribe = psio::from_pssz(&envelope.body).unwrap();
+                        let query = String::from_utf8(a.request.body).unwrap();
+                        self.subscriptions.push((envelope.request, query.clone()));
+                        if !self.hold_subscriptions {
+                            let block = self.node.block;
+                            for update in [
+                                Update {
+                                    block,
+                                    answer: Some(self.answer(&query).into_bytes()),
+                                    events: vec![],
+                                },
+                                Update {
+                                    block: block + 1,
+                                    answer: None,
+                                    events: vec![],
+                                },
+                            ] {
+                                broker::reply(
+                                    plugin,
+                                    envelope.request,
+                                    NEXT,
+                                    psio::to_pssz(&update),
+                                );
+                            }
+                            self.node.block += 1;
+                        }
+                        continue;
+                    }
+                    other => panic!("the plugin asked the host for {other}"),
+                };
+                broker::reply(plugin, envelope.request, OK, body);
+            }
+        }
+        panic!("the plugin never came to rest");
+    }
+
+    /// The transactions that were held are applied, in the node's next block.
+    pub fn applied(&mut self) {
+        for request in std::mem::take(&mut self.held) {
+            self.node.block += 1;
+            let body = psio::to_pssz(&Applied {
+                id: "cd".repeat(32),
+                block: self.stamp(),
+            });
+            broker::reply(plugin, request, OK, body);
+        }
+        self.serve();
+    }
+
+    /// The transactions that were held are refused.
+    pub fn refused(&mut self, why: &str) {
+        for request in std::mem::take(&mut self.held) {
+            broker::reply(plugin, request, ERROR, psio::to_pssz(&why.to_string()));
+        }
+        self.serve();
+    }
+
+    /// The node's next message on the plugin's newest subscription.
+    pub fn update(&mut self, update: Update) {
+        let request = self.subscriptions.last().expect("a subscription").0;
+        broker::reply(plugin, request, NEXT, psio::to_pssz(&update));
+        self.serve();
+    }
+
+    /// The newest subscription's query is answered, at the node's block.
+    pub fn answer_subscription(&mut self) {
+        let query = self.subscriptions.last().expect("a subscription").1.clone();
+        self.update(Update {
+            block: self.node.block,
+            answer: Some(self.answer(&query).into_bytes()),
+            events: vec![],
+        });
+    }
+
+    /// The node's block as it is now, with these events of the service in
+    /// it, as a subscriber is sent it.
+    pub fn block(&mut self, events: Vec<Vec<u8>>) {
+        self.update(Update {
+            block: self.node.block,
+            answer: None,
+            events,
+        });
+    }
+
+    /// The newest subscription ends, as the host says an end of `kind`.
+    pub fn end_subscription(&mut self, kind: &str) {
+        let request = self.subscriptions.last().expect("a subscription").0;
+        broker::reply(
+            plugin,
+            request,
+            ERROR,
+            psio::to_pssz(&psibase_client_plugin::failure(kind, "as the host says it")),
+        );
+        self.serve();
+    }
+
+    /// Delivers a request of `from` on a chain of requests that `origin`'s
+    /// view started. Its number.
+    pub fn send(&mut self, origin: &str, from: &str, method: &str, body: Vec<u8>) -> u64 {
+        self.next += 1;
+        let request = self.next;
+        rt::deliver(
+            Envelope {
+                instance: rt::instance(),
+                request,
+                from: from.to_string(),
+                origin: Some(origin.to_string()),
+                method: method.to_string(),
+                body,
+                ..Envelope::default()
+            },
+            plugin,
+        );
+        self.serve();
+        request
+    }
+
+    /// The reply to `request`, if it has come: the answer's bytes, or the
+    /// failure's words.
+    pub fn reply(&mut self, request: u64) -> Option<Result<Vec<u8>, String>> {
+        self.replies.remove(&request).map(|reply| {
+            if reply.method == OK {
+                Ok(reply.body)
+            } else {
+                Err(psio::from_pssz::<String>(&reply.body).unwrap_or_default())
+            }
+        })
+    }
+
+    /// The app's own view opens a live query. Its number.
+    pub fn open(&mut self, query: Vec<u8>) -> u64 {
+        self.send(APP, VIEW, "live", psio::to_pssz(&(query,)))
+    }
+
+    /// The app's own view has the person approve `id`. The request's number.
+    pub fn approve(&mut self, id: u64) -> u64 {
+        self.send(APP, VIEW, "approve", psio::to_pssz(&(id,)))
+    }
+
+    /// The items the live query `request` was answered with since last asked.
+    pub fn items(&mut self, request: u64) -> Vec<Live> {
+        self.serve();
+        self.items.remove(&request).unwrap_or_default()
+    }
+
+    /// The one item that came since last asked.
+    pub fn item(&mut self, request: u64) -> Live {
+        let mut items = self.items(request);
+        assert_eq!(items.len(), 1, "one answer: {items:?}");
+        items.remove(0)
+    }
+
+    /// The asker lets go of the live query.
+    pub fn withdraw(&mut self, request: u64) {
+        rt::deliver(
+            Envelope {
+                instance: rt::instance(),
+                from: HOST.to_string(),
+                method: CANCEL.to_string(),
+                body: psio::to_pssz(&request),
+                ..Envelope::default()
+            },
+            plugin,
+        );
+        self.serve();
+    }
+
+    /// How often the views were told `event` since last asked.
+    pub fn told(&mut self, event: &str) -> usize {
+        let count = self.events.iter().filter(|e| *e == event).count();
+        self.events.retain(|e| e != event);
+        count
+    }
+}
+
+/// A query prepared against the schema the plugin publishes, as a view
+/// has it when it is built; here, with the compiler at hand.
+pub struct Prepared {
+    schema: psio::graphql::GqlSchema,
+    query: psio::graphql::Query,
+}
+
+impl Prepared {
+    pub fn new(text: &str) -> Prepared {
+        let schema =
+            psio::graphql::GqlSchema::from_bytes(auth_multi_client_plugin::api::live::SCHEMA)
+                .expect("the published schema");
+        let query = psio::graphql::Query::prepare(
+            &schema,
+            text,
+            None,
+            &psio::graphql::Variables::new(),
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{text}: {e:?}"));
+        Prepared { schema, query }
+    }
+
+    /// The request's bytes.
+    pub fn request(&self) -> Vec<u8> {
+        let values = psio::graphql::variables_from_json("{}").unwrap();
+        self.query.request(&self.schema, &values, None).unwrap()
+    }
+
+    /// What an answer says, as the GraphQL response it is.
+    pub fn read(&self, answer: &[u8]) -> serde_json::Value {
+        serde_json::from_str(
+            &self
+                .query
+                .response_json(&self.schema, None, answer)
+                .unwrap(),
+        )
+        .unwrap()
+    }
+}
+
+/// Everything the page of shared accounts watches.
+pub const SHARED: &str = "{ followed shared { account people { account level } keys needed control public waiting { id proposer reason expires control approved rejected needed yours pending sends { service method } } } }";
+
+/// What a plugin that starts now, with the node as it is, answers
+/// [`SHARED`] with for `user`: a fresh read, in an instance of its own.
+pub fn fresh(node: &Node, user: &str) -> serde_json::Value {
+    let (node, user) = (node.clone(), user.to_string());
+    std::thread::spawn(move || {
+        let mut host = Host::start_with(node, &user, false);
+        let shared = Prepared::new(SHARED);
+        let page = host.open(shared.request());
+        let item = host.item(page);
+        assert_eq!(host.subscriptions.len() + host.reads.len(), 1);
+        shared.read(&item.answer)["data"]["shared"].clone()
+    })
+    .join()
+    .unwrap()
+}

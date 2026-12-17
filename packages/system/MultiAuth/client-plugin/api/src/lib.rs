@@ -20,6 +20,8 @@
 use psibase_client_plugin::interface;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
+pub mod live;
+
 pub const SERVICE: &str = "auth-multi";
 
 /// One member: an account, or a key (`key_service` and `key` set).
@@ -247,6 +249,14 @@ interface! {
         fn ready_of(account: String) -> Vec<Proposal>;
         fn ready_count(person: String, role: String) -> u32;
         fn send_outcome(account: String, person: String) -> Outcome;
+
+        // ---- what is read live ----
+        /// A LIVE QUERY (the module [`live`]): `query` is a prepared
+        /// request against the schema the plugin publishes
+        /// ([`live::SCHEMA`]); each item's `answer` is the pql answer to
+        /// it, made from what the plugin holds, and it is answered again
+        /// whenever that changes. For the app's own view.
+        fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
 
         // ---- commands (the signed-in person's own transactions) ----
         /// True: the approvals needed are there now.

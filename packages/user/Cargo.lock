@@ -450,6 +450,7 @@ name = "auth-multi-client-plugin"
 version = "0.29.0"
 dependencies = [
  "auth-multi-client-api",
+ "auth-multi-core",
  "event-wire",
  "psibase",
  "psibase_broker",
@@ -457,6 +458,14 @@ dependencies = [
  "psio",
  "roles-client-api",
  "serde_json",
+]
+
+[[package]]
+name = "auth-multi-core"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psio",
 ]
 
 [[package]]
