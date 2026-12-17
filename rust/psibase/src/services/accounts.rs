@@ -70,8 +70,18 @@ mod service {
         unimplemented!()
     }
 
+    /// Sets the sender's manager: the auth service asked first for its
+    /// routine actions (gofractally/psibase#2593). An owner-level action.
     #[action]
-    fn setAuthServ(authService: AccountNumber) {
+    fn setManager(authService: AccountNumber) {
+        unimplemented!()
+    }
+
+    /// Sets the sender's owner: the auth service that alone is asked for
+    /// its owner-level actions, and for any other its manager refuses
+    /// (gofractally/psibase#2593). An owner-level action.
+    #[action]
+    fn setOwner(authService: AccountNumber) {
         unimplemented!()
     }
 
@@ -94,6 +104,13 @@ mod service {
 
     #[action]
     fn getAuthOf(account: AccountNumber) -> AccountNumber {
+        unimplemented!()
+    }
+
+    /// The account's owner: the auth service of its owner row, or its
+    /// manager if it has none
+    #[action]
+    fn getOwnerOf(account: AccountNumber) -> AccountNumber {
         unimplemented!()
     }
 

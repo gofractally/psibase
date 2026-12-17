@@ -81,7 +81,7 @@ pub fn set_owner_action(account: AccountNumber, owner: AccountNumber) -> Action 
 }
 
 pub fn set_auth_service_action(account: AccountNumber, auth_service: AccountNumber) -> Action {
-    accounts::Wrapper::pack_from(account).setAuthServ(auth_service)
+    accounts::Wrapper::pack_from(account).setManager(auth_service)
 }
 
 pub fn set_code_action(account: AccountNumber, wasm: Vec<u8>) -> Action {

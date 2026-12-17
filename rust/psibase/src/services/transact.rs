@@ -66,6 +66,19 @@ pub mod auth_interface {
     /// sender of the first action of a transaction.
     pub const FIRST_AUTH_FLAG: u32 = 0x4000_0000;
 
+    /// The service is asked as the account's owner
+    /// (gofractally/psibase#2593).
+    ///
+    /// `transact` asks the owner only, with this flag, for an owner-level
+    /// action (`accounts::setManager`, `accounts::setOwner`,
+    /// `transact::runAs`, and any action an account sends to a service
+    /// that is its manager or its owner); for any other action it asks the
+    /// manager without this flag and, if that answers `false`, the owner
+    /// with it. An account with no owner set has one authority, its
+    /// manager, asked once. A service with no notion of an owner ignores
+    /// the flag.
+    pub const OWNER_FLAG: u32 = 0x2000_0000;
+
     /// Authenticate a top-level action or a `runAs` action
     ///
     /// * `flags`:          0 or more of the flag constants or'ed

@@ -34,7 +34,7 @@ pub enum ProducerAccount<'a> {
     /// owned by [`FOUNDER_KEY_ACCOUNT`], which is on auth-sig with the
     /// key. The person then moves the account to a key of their own in one
     /// transaction sent as the account and signed with this key: auth-sig's
-    /// `setKeys`, then accounts' `setAuthServ` to auth-sig. Nothing waits
+    /// `setKeys`, then accounts' `setManager` to auth-sig. Nothing waits
     /// (the account was never on auth-sig), and afterwards this key
     /// authorizes nothing of the account.
     HeldByNode(&'a AnyPublicKey),
@@ -226,7 +226,7 @@ pub fn get_initial_actions<
 
         s.postinstall(schemas, &mut actions)?;
         for act in &actions {
-            if act.service == accounts::SERVICE && act.method == method!("setAuthServ") {
+            if act.service == accounts::SERVICE && act.method == method!("setManager") {
                 accounts_with_auth.insert(act.sender);
             }
         }

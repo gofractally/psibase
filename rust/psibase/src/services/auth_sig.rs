@@ -440,7 +440,7 @@ mod service {
     }
 
     /// Store the sender's keys, for an account that does not use this auth
-    /// service: `setKeys`, then `accounts::setAuthServ`.
+    /// service: `setKeys`, then `accounts::setManager`.
     #[action]
     fn setKeys(owner: KeySpec, active: KeySpec) {
         unimplemented!()
