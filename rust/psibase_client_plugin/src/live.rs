@@ -25,6 +25,9 @@
 //! the query: the plugin's task that serves it is dropped, and with it
 //! whatever that task held open.
 
+// (Every function here that is not generic is `inline`: it is built only
+// into a module that uses it.)
+
 use crate::envelope::{CANCEL, HOST};
 use crate::rt::{self, Incoming};
 use crate::{Result, Signal, Stream};
@@ -77,6 +80,7 @@ where
 
 /// Opens a live query on the plugin of `app`: its answers, as they come.
 /// Dropped before its end, the query is withdrawn.
+#[inline]
 pub fn open(app: &str, query: Vec<u8>) -> Stream<Live> {
     Stream::of(
         rt::send_request(
@@ -95,6 +99,7 @@ pub fn open(app: &str, query: Vec<u8>) -> Stream<Live> {
 pub struct Watch(Signal);
 
 impl Drop for Watch {
+    #[inline]
     fn drop(&mut self) {
         self.0.notify_all();
     }
@@ -142,6 +147,7 @@ pub fn watch(app: &str, query: Vec<u8>, mut each: impl FnMut(Result<Live>) + 'st
 /// dispatcher sees it (`export!` calls this): the client's word that a
 /// request this module is serving was withdrawn drops the tasks that serve
 /// it. Whether the message was that.
+#[inline]
 pub fn withdrawn(message: &Incoming) -> bool {
     if message.from != HOST || message.method != CANCEL {
         return false;

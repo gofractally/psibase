@@ -579,6 +579,7 @@ pub unsafe fn schema_raw(out: *mut u8, schema: &[u8]) -> usize {
 ///
 /// Only a module exported with `contract: 2` is carried more than one
 /// answer of.
+#[inline]
 pub fn next(body: Vec<u8>) -> Result<()> {
     if body.len() > crate::live::MAX_ITEM_BYTES {
         return Err(Error::new(format!(
@@ -605,6 +606,7 @@ pub fn next(body: Vec<u8>) -> Result<()> {
 /// The request `request`, which this module was serving, is withdrawn: the
 /// tasks that serve it are dropped where they wait, and nothing more is
 /// answered to it. Whether any was.
+#[inline]
 pub fn stop_serving(request: u64) -> bool {
     if request == 0 {
         return false;

@@ -153,6 +153,7 @@ pub struct Stream<R> {
 
 impl<R> Stream<R> {
     /// The items of the request `request`, already sent.
+    #[inline]
     pub(crate) fn of(request: u64, decode: fn(&[u8]) -> PsszResult<R>) -> Stream<R> {
         Stream {
             request,
