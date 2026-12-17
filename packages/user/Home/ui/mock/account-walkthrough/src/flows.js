@@ -1,0 +1,96 @@
+// THE WALK: the flows and their steps. A step is a PREPARED STATE (built from an empty store through the same hooks
+// the screens press: `prep`), the one thing to press there (`press`, words for the mock's own strip), and how the mock
+// knows the person did it (`done`, read from the store and from where the screen is). Pressing the real controls on
+// the screen moves the walk on; the step list only jumps to a prepared state.
+(function (root) {
+    "use strict";
+    const S = root.AccountHooks;
+    const A = "alice-2026", B = "bob-2026", C = "carol-2026", SHOP = "shop-2026";
+    const F = S.SHOP_SITE;
+
+    // ---- prepared states, each on top of the one before ----
+    const created = () => S.create(A, SHOP);
+    const managed = () => (created(), S.setManager(A, SHOP, B));
+    const uploaded = () => (managed(), S.upload(B, SHOP, F));
+    const deployed = () => (uploaded(), S.deploy(B, SHOP, F.name, F.code, F.site));
+    const offered = () => (deployed(), S.offerOwnership(A, SHOP, C, { dropRecovery: true }));
+    const accepted = () => (offered(), S.acceptOwnership(C, SHOP));
+    const team = () => (accepted(), S.setControl(C, SHOP, { kind: "team", members: [C, B, A], approvals: 2 }));
+    const contact = () => (team(), S.setRecovery(C, SHOP, A));
+    const resetting = () => (contact(), S.startRecovery(A, SHOP, A));
+    const listed = () => (deployed(), S.listOnMarket(A, SHOP, 50));
+    const unlisted = () => (listed(), S.cancelListing(A, SHOP));
+    const relisted = () => (unlisted(), S.listOnMarket(A, SHOP, 50));
+    const bought = () => (relisted(), S.buy(C, SHOP));
+
+    const home = { page: "home" };
+    const page = (sub) => ({ page: "account", account: SHOP, ...(sub ? { sub } : {}) });
+    const files = (folder) => ({ page: "files", account: SHOP, ...(folder ? { folder } : {}) });
+    const acc = () => S.account(SHOP);
+    const lastIs = (title) => S.last()?.title === title;
+
+    const flows = [
+        { id: "1", name: "Create an account", goal: () => !!acc() && acc().owner === A && acc().control.manager === A && acc().recovery === A },
+        { id: "2", name: "Appoint a manager", goal: () => acc()?.owner === A && acc().control.kind === "one" && acc().control.manager === B },
+        { id: "3", name: "The manager deploys", goal: () => acc()?.deployed?.address === `${SHOP}.${S.NETWORK}` && lastIs("Deploy") && S.last().signer === B },
+        { id: "4", name: "Hand over ownership", goal: () => acc()?.owner === C && !acc().offeredTo && acc().recovery === C && acc().control.manager === B },
+        { id: "4b", name: "On the market (side road)", goal: () => acc()?.owner === C && !acc().listing && lastIs("Buy the account") && S.log().filter((t) => t.title === "Put the account on the market").length === 2 },
+        { id: "5", name: "Change how it is controlled", goal: () => acc()?.control.kind === "team" && acc().control.approvals === 2 && acc().recovery === A && !acc().pendingRecovery && lastIs("Cancel the owner reset") },
+    ];
+
+    const steps = [
+        // ---- 1. create ----
+        { id: "1.1", flow: "1", title: "Open the account menu", press: "Press “＋ Create a new account” in alice’s menu.", who: A, at: home, panel: "me", prep: () => {}, done: (u) => u.route.page === "new" },
+        { id: "1.2", flow: "1", title: "Name it", press: "Type a name (try “Shop  2026” — it is put right as you type), then press “Create account”.", who: A, at: { page: "new" }, prep: () => {}, will: [`${A} → accounts::newAccount(${SHOP})`], done: () => !!acc() },
+        { id: "1.3", flow: "1", title: "It is yours", press: "Press “See how it is controlled”.", who: A, at: { page: "new", made: SHOP }, prep: created, done: (u) => u.route.page === "account" },
+        { id: "1.4", flow: "1", title: "The account’s page", press: "End of the flow: alice is owner, manager and recovery contact. (Also reached from her menu: “Accounts you own”.)", who: A, at: page(), prep: created, end: true },
+
+        // ---- 2. appoint a manager ----
+        { id: "2.1", flow: "2", title: "From the menu to the account", press: "Press “shop-2026” under “Accounts you own”.", who: A, at: home, panel: "me", prep: created, done: (u) => u.route.page === "account" },
+        { id: "2.2", flow: "2", title: "The owner’s view", press: "Press “Change” in the Manager line.", who: A, at: page(), prep: created, done: (u) => u.route.sub === "control" },
+        { id: "2.3", flow: "2", title: "Choose the manager", press: "Type “bob-2026”, then press “Save”.", who: A, at: page("control"), prep: created, will: [`${A} → accounts::actAsOwner(${SHOP}, [`, `    ${SHOP} → auth-delg::setManager(${B})`, `])`], done: () => acc().control.manager === B },
+        { id: "2.4", flow: "2", title: "Bob manages it, alice still owns it", press: "End of the flow.", who: A, at: page(), prep: managed, end: true },
+
+        // ---- 3. the manager deploys ----
+        { id: "3.1", flow: "3", title: "Bob takes the role", press: "Press “shop-2026” under “Roles” in bob’s menu.", who: B, at: home, panel: "me", prep: managed, done: (u) => u.role === SHOP },
+        { id: "3.2", flow: "3", title: "Home, as shop-2026", press: "The bar says who bob is acting as. Press “Open” on Files.", who: B, role: SHOP, at: home, prep: managed, done: (u) => u.route.page === "files" },
+        { id: "3.3", flow: "3", title: "Upload a folder", press: "Press “Upload folder”. (The mock picks the folder “shop-site” for you: there is no file chooser here.)", who: B, role: SHOP, at: files(), prep: managed, will: F.files.map((f) => `${B} → files::upload(${SHOP}/${F.name}/${f.path})`), done: () => acc().folders.includes(F.name) },
+        { id: "3.4", flow: "3", title: "Deploy the folder", press: "Press “Deploy”.", who: B, role: SHOP, at: files(F.name), prep: uploaded, done: (u) => !!u.ask },
+        { id: "3.5", flow: "3", title: "Home asks once", press: "Read what will change, then press “Approve”.", who: B, role: SHOP, at: files(F.name), ask: true, prep: uploaded, will: [`${B} → auth-delg::actAs(${SHOP}, [`, `    ${SHOP} → files::deploy(${SHOP}/${F.name}, code: ${F.code}, site: ${F.site}/)`, `])`], done: () => !!acc().deployed },
+        { id: "3.6", flow: "3", title: "Deployed", press: "Press “Open” to see it live.", who: B, role: SHOP, at: files(F.name), prep: deployed, done: (u) => u.route.page === "site" },
+        { id: "3.7", flow: "3", title: "Live at its address", press: "End of the flow.", who: B, role: SHOP, at: { page: "site", account: SHOP }, prep: deployed, end: true },
+        { id: "3.8", flow: "3", title: "What a manager may not do", press: "Bob’s view of the account’s page: no “Change” for the owner or the recovery contact, and why. Nothing to press.", who: B, role: SHOP, at: page(), prep: deployed, aside: true },
+
+        // ---- 4. hand over ----
+        { id: "4.1", flow: "4", title: "The owner’s view", press: "Press “Hand over” in the Owner line.", who: A, at: page(), prep: deployed, done: (u) => u.route.sub === "handover" },
+        { id: "4.2", flow: "4", title: "To whom, and what goes with it", press: "Type “carol-2026”, then press “Continue”.", who: A, at: page("handover"), prep: deployed, done: (u) => u.route.sub === "confirm" },
+        { id: "4.3", flow: "4", title: "Stop and read", press: "Press “Hand over with passkey”, then “Continue” on the passkey stand-in.", who: A, at: page("confirm"), form: { to: C, drop: true }, prep: deployed, will: [`${A} → accounts::actAsOwner(${SHOP}, [`, `    ${SHOP} → accounts::setRecovery(${C})`, `])`, `${A} → nft::credit(1041, ${C})`], done: () => acc().offeredTo === C },
+        { id: "4.4", flow: "4", title: "Waiting for carol", press: "Alice still owns it, and could “Take it back”. Now switch to carol: press “carol” after “You are” in the mock’s strip.", who: A, at: page(), prep: offered, done: (u) => u.person === C },
+        { id: "4.5", flow: "4", title: "Carol is asked", press: "Press “Accept”.", who: C, at: home, prep: offered, will: [`${C} → nft::debit(1041)`], done: () => acc().owner === C },
+        { id: "4.6", flow: "4", title: "Carol owns it", press: "End of the flow. Bob still manages it; carol can change that.", who: C, at: page(), prep: accepted, end: true },
+        { id: "4.7", flow: "4", title: "Or: alice takes it back", press: "Press “Take it back”.", who: A, at: page(), prep: offered, aside: true, will: [`${A} → nft::uncredit(1041)`, `${A} → accounts::actAsOwner(${SHOP}, [`, `    ${SHOP} → accounts::setRecovery(${A})`, `])`], done: () => lastIs("Take the offer back") },
+
+        // ---- 4b. the market ----
+        { id: "4b.1", flow: "4b", title: "Instead of naming someone", press: "Press “Offer it on the market instead”.", who: A, at: page("handover"), prep: deployed, done: (u) => u.route.sub === "market" },
+        { id: "4b.2", flow: "4b", title: "What listing means", press: "Press “Put it on the market”, then “Continue” on the passkey stand-in.", who: A, at: page("market"), prep: deployed, will: [`${A} → nft::credit(1041, market)`, `${A} → market::list(1041, 50 PSI)`], done: () => !!acc().listing },
+        { id: "4b.3", flow: "4b", title: "Listed: the market holds it", press: "Press “Take it off the market”.", who: A, at: page(), prep: listed, will: [`${A} → market::cancel(1041)`], done: () => lastIs("Take it off the market") },
+        { id: "4b.4", flow: "4b", title: "Back with alice — list it again", press: "Press “Hand over”, “Offer it on the market instead”, “Put it on the market”, “Continue”.", who: A, at: page(), prep: unlisted, will: [`${A} → nft::credit(1041, market)`, `${A} → market::list(1041, 50 PSI)`], done: () => !!acc().listing },
+        { id: "4b.5", flow: "4b", title: "Listed again", press: "Switch to carol: press “carol” after “You are” in the mock’s strip. (She arrives from the market’s list, which is not built.)", who: A, at: page(), prep: relisted, done: (u) => u.person === C },
+        { id: "4b.6", flow: "4b", title: "Carol looks at the listing", press: "Press “Buy for 50 PSI”, then “Continue” on the passkey stand-in.", who: C, at: page(), prep: relisted, will: [`${C} → tokens::credit(market, 50 PSI)`, `${C} → market::buy(1041)`, `${C} → nft::debit(1041)`], done: () => acc().owner === C },
+        { id: "4b.7", flow: "4b", title: "The buyer’s first screen", press: "End of the side road: it came as it was, and the page says who manages it and who could ask to take it over.", who: C, at: page(), prep: bought, end: true },
+
+        // ---- 5. control ----
+        { id: "5.1", flow: "5", title: "The owner’s view (carol now)", press: "Press “Change” in the Manager line.", who: C, at: page(), prep: accepted, done: (u) => u.route.sub === "control" },
+        { id: "5.2", flow: "5", title: "One manager, a team, or only the owner", press: "Press “A team”, add “bob-2026” and “alice-2026” (type, then “Add”), then press “Save”.", who: C, at: page("control"), prep: accepted, will: [`${C} → accounts::actAsOwner(${SHOP}, [`, `    ${SHOP} → accounts::setAuthServ(auth-multi)`, `    ${SHOP} → auth-multi::setRecord({ members: [${C}, ${B}, ${A}], approvals: 2 })`, `])`], done: () => acc().control.kind === "team" },
+        { id: "5.3", flow: "5", title: "A team manages it", press: "Press “Change” in the Recovery contact line.", who: C, at: page(), prep: team, done: (u) => u.route.sub === "recovery" },
+        { id: "5.4", flow: "5", title: "The recovery contact", press: "Type “alice-2026”, then press “Save”.", who: C, at: page("recovery"), prep: team, will: [`${C} → accounts::actAsOwner(${SHOP}, [`, `    ${SHOP} → accounts::setRecovery(${A})`, `])`], done: () => acc().recovery === A },
+        { id: "5.5", flow: "5", title: "Saved", press: "Now see a reset: switch to alice (press “alice” after “You are”).", who: C, at: page(), prep: contact, done: (u) => u.person === A },
+        { id: "5.6", flow: "5", title: "Alice, the recovery contact", press: "Press “Start an owner reset”.", who: A, at: page(), prep: contact, done: (u) => u.route.sub === "reset" },
+        { id: "5.7", flow: "5", title: "Starting a reset", press: "Press “Start the 7-day wait”, then “Continue” on the passkey stand-in.", who: A, at: page("reset"), prep: contact, will: [`${A} → accounts::startRecovery(${SHOP}, ${A})`], done: () => !!acc().pendingRecovery },
+        { id: "5.8", flow: "5", title: "The wait has begun", press: "Nothing has changed yet. Switch to carol (press “carol” after “You are”).", who: A, at: page(), prep: resetting, done: (u) => u.person === C },
+        { id: "5.9", flow: "5", title: "The owner is told at once", press: "Press “Cancel the reset”.", who: C, at: home, prep: resetting, will: [`${C} → accounts::cancelRecovery(${SHOP})`], done: () => !acc().pendingRecovery },
+        { id: "5.10", flow: "5", title: "Cancelled", press: "End of the flow.", who: C, at: page(), prep: () => (resetting(), S.cancelRecovery(C, SHOP)), end: true },
+    ];
+
+    root.Walk = { flows, steps, A, B, C, SHOP };
+})(typeof window !== "undefined" ? window : globalThis);

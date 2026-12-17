@@ -1,0 +1,331 @@
+// THE DUMMY HOOKS of the account walk-through mock: the one module that "reads and sends". Nothing here is on a
+// chain. The screens (ui.js) call ONLY the `AccountHooks` interface below; the store is a small in-memory picture of
+// the PROPOSED chain state, and every hook that changes it records the PROPOSED transaction it stands for (who signs,
+// who pays, the ordered actions) and the rows it changed (before and after). The Details panel draws that record.
+//
+//   AccountHooks {
+//     create(as, name)                                  accounts::newAccount
+//     setManager(as, account, manager)                  accounts::actAsOwner [ auth-delg::setManager ]
+//     upload(as, account, folder)                       files::upload            (the manager's own sends)
+//     deploy(as, account, folder, code, site)           auth-delg::actAs [ files::deploy ]
+//     offerOwnership(as, account, to, { dropRecovery }) nft::credit (+ accounts::setRecovery)
+//     acceptOwnership(as, account)                      nft::debit
+//     takeBack(as, account)                             nft::uncredit (+ accounts::setRecovery back)
+//     setControl(as, account, control)                  accounts::actAsOwner [ accounts::setAuthServ, <service>::set… ]
+//     setRecovery(as, account, contact)                 accounts::actAsOwner [ accounts::setRecovery ]
+//     startRecovery(as, account, newOwner)              accounts::startRecovery
+//     cancelRecovery(as, account)                       accounts::cancelRecovery
+//     finishRecovery(as, account)                       accounts::finishRecovery (after the waiting time)
+//     // reads
+//     exists(name) · account(name) · standing(person, account) · offersFor(person) · resetsFor(person)
+//     owned(person) · managed(person) · state() · last() · reset()
+//   }
+//   Every send answers { ok: true, tx } or { ok: false, why } — `why` is a sentence a person can read.
+(function (root) {
+    "use strict";
+    const PEOPLE = ["alice-2026", "bob-2026", "carol-2026"];
+    const WAIT_DAYS = 7;
+    const NETWORK = "psinet.example";
+    /** What the mock's folder chooser "picks": there is no real file chooser here. */
+    const SHOP_SITE = {
+        name: "shop-site",
+        code: "service.wasm",
+        site: "site",
+        files: [
+            { path: "service.wasm", size: "212 KB", kind: "app" },
+            { path: "site/index.html", size: "4.1 KB", kind: "web page" },
+            { path: "site/style.css", size: "2.3 KB", kind: "style sheet" },
+            { path: "site/logo.svg", size: "1.2 KB", kind: "picture" },
+            { path: "site/shop.js", size: "38 KB", kind: "script" },
+        ],
+    };
+
+    const clone = (x) => JSON.parse(JSON.stringify(x));
+    const MARKET = "market";
+    const fresh = () => ({ accounts: {}, nft: {}, "auth-delg": {}, "auth-multi": {}, files: {}, setcode: {}, market: {} });
+    let state = fresh();
+    let log = [];
+    let nextNft = 1041;
+    let fakeHash = 0;
+    const hash = (tag) => `${tag}…${(0xa1c3 + 7919 * ++fakeHash).toString(16).slice(-4)}`;
+
+    /** Rows that differ between two pictures of the state: [{ table, key, before, after }]. */
+    const diff = (before, after) => {
+        const out = [];
+        for (const table of Object.keys(after)) {
+            const keys = new Set([...Object.keys(before[table] || {}), ...Object.keys(after[table])]);
+            for (const key of keys) {
+                const b = (before[table] || {})[key] ?? null;
+                const a = after[table][key] ?? null;
+                if (JSON.stringify(b) !== JSON.stringify(a)) out.push({ table, key, before: b, after: a });
+            }
+        }
+        return out;
+    };
+    /** One proposed transaction: changes the state through `change`, and is recorded with what it changed. */
+    const send = (tx, change) => {
+        const before = clone(state);
+        change(state);
+        const record = { no: log.length + 1, ...tx, changes: diff(before, state) };
+        log.push(record);
+        return { ok: true, tx: record };
+    };
+    const no = (why) => ({ ok: false, why });
+
+    const acct = (name) => state.accounts[name];
+    const token = (name) => (acct(name) ? state.nft[acct(name).ownerToken] : undefined);
+    const ownerOf = (name) => token(name)?.holder;
+    /** Who the account's own rule lets act as it (the owner apart: the owner always may). */
+    const managersOf = (name) => {
+        const a = acct(name);
+        if (!a) return [];
+        if (a.authService === "auth-delg") return [state["auth-delg"][name].manager];
+        if (a.authService === "auth-multi") return state["auth-multi"][name].members.slice();
+        return [];
+    };
+    const controlOf = (name) => {
+        const a = acct(name);
+        if (!a) return undefined;
+        if (a.authService === "auth-delg") return { kind: "one", manager: state["auth-delg"][name].manager };
+        if (a.authService === "auth-multi") return { kind: "team", members: state["auth-multi"][name].members.slice(), approvals: state["auth-multi"][name].approvals };
+        return { kind: "owner" };
+    };
+    const known = (name) => PEOPLE.includes(name) || !!acct(name);
+    const ownerOnly = (as, account, what) => {
+        if (!acct(account)) return `There is no account named ${account}.`;
+        const listing = state.market[acct(account).ownerToken];
+        if (listing) return listing.listingOwner === as ? `${account} is on the market, and the market holds it until it is sold or you take it off. Take it off the market before you ${what}.` : `${account} is on the market. Nobody can ${what} until it is sold or taken off.`;
+        if (token(account).pendingTo && ownerOf(account) === as) return `${account} is being handed to ${token(account).pendingTo}. Take the offer back before you ${what}.`;
+        if (ownerOf(account) !== as) return `Only the owner of ${account} can ${what}. The owner is ${ownerOf(account)}.`;
+        return "";
+    };
+    /** The inner actions of a change of control, as the owner sends them. */
+    const controlActions = (account, control, was) => {
+        const service = control.kind === "one" ? "auth-delg" : control.kind === "team" ? "auth-multi" : "auth-owner";
+        const actions = [];
+        if (was !== service) actions.push(`${account} → accounts::setAuthServ(${service})`);
+        if (control.kind === "one") actions.push(`${account} → auth-delg::setManager(${control.manager})`);
+        if (control.kind === "team") actions.push(`${account} → auth-multi::setRecord({ members: [${control.members.join(", ")}], approvals: ${control.approvals} })`);
+        return { service, actions };
+    };
+    const applyControl = (s, account, control) => {
+        const { service } = controlActions(account, control, s.accounts[account].authService);
+        s.accounts[account].authService = service;
+        delete s["auth-delg"][account];
+        delete s["auth-multi"][account];
+        if (control.kind === "one") s["auth-delg"][account] = { account, manager: control.manager };
+        if (control.kind === "team") s["auth-multi"][account] = { account, members: control.members.slice(), approvals: control.approvals };
+    };
+
+    const hooks = {
+        PEOPLE,
+        MARKET,
+        WAIT_DAYS,
+        NETWORK,
+        SHOP_SITE,
+
+        // ---- reads ----
+        exists: (name) => known(name),
+        account: (name) => {
+            const a = acct(name);
+            if (!a) return undefined;
+            const t = token(name);
+            return {
+                account: name,
+                owner: t.holder,
+                offeredTo: t.pendingTo,
+                listing: state.market[t.id] ? { listingOwner: state.market[t.id].listingOwner, price: state.market[t.id].price } : null,
+                control: controlOf(name),
+                recovery: a.recovery,
+                pendingRecovery: a.pendingRecovery ? { ...a.pendingRecovery } : null,
+                deployed: state.setcode[name] ? { address: `${name}.${NETWORK}`, folder: state.setcode[name].folder } : null,
+                folders: Object.values(state.files)
+                    .filter((f) => f.path.startsWith(`${name}/`) && !f.path.endsWith("(site)"))
+                    .map((f) => f.path.slice(name.length + 1)),
+            };
+        },
+        /** What `person` is to `account`: any of owner, manager, recovery contact, the one it is offered to. */
+        standing: (person, account) => ({
+            owner: ownerOf(account) === person,
+            manager: managersOf(account).includes(person),
+            recovery: acct(account)?.recovery === person,
+            offered: token(account)?.pendingTo === person,
+            lister: !!acct(account) && state.market[acct(account).ownerToken]?.listingOwner === person,
+        }),
+        listings: () => Object.keys(state.accounts).filter((name) => state.market[acct(name).ownerToken]).map((name) => ({ account: name, ...state.market[acct(name).ownerToken] })),
+        owned: (person) => Object.keys(state.accounts).filter((name) => ownerOf(name) === person),
+        managed: (person) => Object.keys(state.accounts).filter((name) => managersOf(name).includes(person) || ownerOf(name) === person),
+        offersFor: (person) => Object.keys(state.accounts).filter((name) => token(name).pendingTo === person).map((name) => ({ account: name, from: ownerOf(name) })),
+        /** Owner resets under way that `person` should be told of: as the owner (may cancel) or as the one who asked. */
+        resetsFor: (person) =>
+            Object.keys(state.accounts)
+                .filter((name) => acct(name).pendingRecovery && (ownerOf(name) === person || acct(name).pendingRecovery.by === person))
+                .map((name) => ({ account: name, ...acct(name).pendingRecovery, mine: ownerOf(name) === person })),
+        state: () => clone(state),
+        last: () => (log.length ? log[log.length - 1] : undefined),
+        log: () => log.slice(),
+        reset: () => {
+            state = fresh();
+            log = [];
+            nextNft = 1041;
+            fakeHash = 0;
+        },
+
+        // ---- sends ----
+        create: (as, name) => {
+            if (known(name)) return no("That one is taken. Try another.");
+            if (name.length < 4 || !/\d/.test(name)) return no("A free name has at least 4 characters and one digit.");
+            const id = nextNft++;
+            return send({ title: "Create the account", signer: as, payer: as, key: `${as}'s own key (no extra prompt)`, actions: [`${as} → accounts::newAccount(${name})`], notes: [`accounts mints the ownership token (nft ${id}) to ${as}, sets auth-delg with manager ${as}, and recovery ${as}.`] }, (s) => {
+                s.nft[id] = { id, holder: as, pendingTo: null };
+                s.accounts[name] = { account: name, ownerToken: id, authService: "auth-delg", recovery: as, pendingRecovery: null };
+                s["auth-delg"][name] = { account: name, manager: as };
+            });
+        },
+        setManager: (as, account, manager) => hooks.setControl(as, account, { kind: "one", manager }),
+        setControl: (as, account, control) => {
+            const refused = ownerOnly(as, account, "change how it is controlled");
+            if (refused) return no(refused);
+            if (control.kind === "one" && !PEOPLE.includes(control.manager)) return no(`There is no person named ${control.manager || "that"}.`);
+            if (control.kind === "team") {
+                if (control.members.length < 2) return no("A team has at least two members.");
+                if (control.approvals < 1 || control.approvals > control.members.length) return no("The approvals needed must be between 1 and the number of members.");
+            }
+            const { actions } = controlActions(account, control, acct(account).authService);
+            const title = control.kind === "one" ? "Appoint the manager" : control.kind === "team" ? "Hand the managing to a team" : "Only the owner acts";
+            return send({ title, signer: as, payer: as, key: `${as}'s own key (no extra prompt)`, actions: [`${as} → accounts::actAsOwner(${account}, [`, ...actions.map((a) => `    ${a}`), `])`], notes: [`accounts checks that ${as} holds nft ${acct(account).ownerToken} before it runs the inner actions as ${account}.`, `${as} stays the owner.`] }, (s) => applyControl(s, account, control));
+        },
+        upload: (as, account, folder) => {
+            if (!acct(account)) return no(`There is no account named ${account}.`);
+            if (!managersOf(account).includes(as) && ownerOf(account) !== as) return no(`You do not manage ${account}, so you cannot add files to it.`);
+            const path = `${account}/${folder.name}`;
+            return send({ title: "Upload the folder", signer: as, payer: as, key: `${as}'s own key (no extra prompt)`, actions: folder.files.map((f) => `${as} → files::upload(${path}/${f.path})`), notes: [`${as}'s OWN sends (not as ${account}): Files lets the account's manager write under ${account}/. Shown as one batch; a real upload may be several.`, "Open question: who pays for the storage (see README)."] }, (s) => {
+                s.files[path] = { path, root: hash("bafy") };
+            });
+        },
+        deploy: (as, account, folder, code, site) => {
+            if (!acct(account)) return no(`There is no account named ${account}.`);
+            const control = controlOf(account);
+            const isOwner = ownerOf(account) === as;
+            if (!isOwner && !managersOf(account).includes(as)) return no(`You do not manage ${account}, so you cannot deploy to it.`);
+            if (!state.files[`${account}/${folder}`]) return no(`Upload the folder ${folder} first.`);
+            if (!isOwner && control.kind === "team" && control.approvals > 1) return no(`${account} is managed by a team: ${control.approvals} members must approve a deploy. (Proposals are not part of this mock.)`);
+            const inner = `${account} → files::deploy(${account}/${folder}, code: ${code}, site: ${site}/)`;
+            const wrap = isOwner && !managersOf(account).includes(as) ? `accounts::actAsOwner` : `${acct(account).authService}::actAs`;
+            return send({ title: "Deploy", signer: as, payer: as, key: `${as}'s own key, after ONE Approve on Home's sheet (no extra passkey prompt)`, actions: [`${as} → ${wrap}(${account}, [`, `    ${inner}`, `])`], notes: [`ONE transaction. ${wrap} checks that ${as} may act as ${account}; files::deploy then sets the code and the site in the same transaction, so both change or neither.`] }, (s) => {
+                s.setcode[account] = { account, codeHash: hash("sha256:9f2e"), folder };
+                s.files[`${account}/ (site)`] = { path: `${account}/ (site)`, root: hash("bafy") };
+            });
+        },
+        offerOwnership: (as, account, to, opts) => {
+            const refused = ownerOnly(as, account, "hand it over");
+            if (refused) return no(refused);
+            if (!PEOPLE.includes(to)) return no(`There is no person named ${to || "that"}.`);
+            if (to === as) return no("You already own it.");
+            const id = acct(account).ownerToken;
+            const drop = !!opts?.dropRecovery && acct(account).recovery === as;
+            const actions = [...(drop ? [`${as} → accounts::actAsOwner(${account}, [`, `    ${account} → accounts::setRecovery(${to})`, `])`] : []), `${as} → nft::credit(${id}, ${to})`];
+            return send({ title: "Offer the ownership", signer: as, payer: as, key: `${as}'s PASSKEY (asked for: this is the one step that stops the person)`, actions, notes: ["Two-sided: the token only moves when the receiver accepts (nft::debit). Until then the holder, and so the owner, is unchanged.", ...(drop ? [`Recovery contact moved from ${as} to ${to} in the same transaction, so the former owner cannot take the account back by a reset. Taking the offer back puts it back.`] : [`${acct(account).recovery} stays the recovery contact and could later start an owner reset.`]), "The manager is not touched: whoever manages the account keeps working."] }, (s) => {
+                s.nft[id].pendingTo = to;
+                if (drop) {
+                    s.accounts[account].recoveryBefore = s.accounts[account].recovery;
+                    s.accounts[account].recovery = to;
+                }
+            });
+        },
+        takeBack: (as, account) => {
+            if (!acct(account)) return no(`There is no account named ${account}.`);
+            const t = token(account);
+            if (t.holder !== as) return no(`Only the owner of ${account} can take an offer back.`);
+            if (!t.pendingTo) return no("There is no offer to take back.");
+            const back = acct(account).recoveryBefore;
+            return send({ title: "Take the offer back", signer: as, payer: as, key: `${as}'s own key (no extra prompt)`, actions: [`${as} → nft::uncredit(${t.id})`, ...(back ? [`${as} → accounts::actAsOwner(${account}, [`, `    ${account} → accounts::setRecovery(${back})`, `])`] : [])], notes: ["Possible at any time before the receiver accepts."] }, (s) => {
+                s.nft[t.id].pendingTo = null;
+                if (back) s.accounts[account].recovery = back;
+                delete s.accounts[account].recoveryBefore;
+            });
+        },
+        acceptOwnership: (as, account) => {
+            if (!acct(account)) return no(`There is no account named ${account}.`);
+            const t = token(account);
+            if (t.pendingTo !== as) return no(`${account} has not been offered to you.`);
+            const from = t.holder;
+            return send({ title: "Accept the ownership", signer: as, payer: as, key: `${as}'s own key (no extra prompt)`, actions: [`${as} → nft::debit(${t.id})`], notes: [`Rides the token service's own accept step: nobody can be made the owner of an account without accepting. A receiver who has never accepted account tokens sees the offer first, never the account.`, `The holder changes from ${from} to ${as}: ${as} is the owner from this transaction on. Manager and recovery contact are not touched by it.`] }, (s) => {
+                s.nft[t.id].holder = as;
+                s.nft[t.id].pendingTo = null;
+                delete s.accounts[account].recoveryBefore;
+            });
+        },
+        // THE MARKET IS AN ESCROW AGENT (the owner's ruling): listing moves the ownership token to the market, which
+        // "owns" the account until it is sold or taken off. The manager keeps working exactly as before.
+        listOnMarket: (as, account, price) => {
+            const refused = ownerOnly(as, account, "put it on the market");
+            if (refused) return no(refused);
+            if (!(Number(price) > 0)) return no("Say a price above zero.");
+            const id = acct(account).ownerToken;
+            return send({ title: "Put the account on the market", signer: as, payer: as, key: `${as}'s PASSKEY (asked for)`, actions: [`${as} → nft::credit(${id}, ${MARKET})`, `${as} → market::list(${id}, ${price} PSI)`], notes: [`market::list takes the token (nft::debit) in the same transaction: the holder is now ${MARKET}, an escrow. While it holds the token the market's code can do anything an owner can — see the README's questions.`, `${as} can no longer use an owner's powers; ${as} → market::cancel(${id}) returns the token; only the listing owner the market recorded may cancel.`, "The account's own rule (its manager) and its recovery contact are not touched."] }, (s) => {
+                s.nft[id].holder = MARKET;
+                s.market[id] = { nft: id, listingOwner: as, price: `${price} PSI` };
+            });
+        },
+        cancelListing: (as, account) => {
+            const id = acct(account)?.ownerToken;
+            const listing = state.market[id];
+            if (!listing) return no(`${account} is not on the market.`);
+            if (listing.listingOwner !== as) return no(`Only ${listing.listingOwner}, who put ${account} on the market, can take it off.`);
+            return send({ title: "Take it off the market", signer: as, payer: as, key: `${as}'s own key (no extra prompt)`, actions: [`${as} → market::cancel(${id})`], notes: [`Only the listing owner the market recorded (${as}) may cancel. The market returns the token: the holder is ${as} again, with an owner's powers back, and ${as} may list it again.`] }, (s) => {
+                s.nft[id].holder = as;
+                delete s.market[id];
+            });
+        },
+        buy: (as, account) => {
+            const id = acct(account)?.ownerToken;
+            const listing = state.market[id];
+            if (!listing) return no(`${account} is not on the market.`);
+            if (listing.listingOwner === as) return no("You put it on the market yourself. Take it off instead.");
+            return send({ title: "Buy the account", signer: as, payer: as, key: `${as}'s PASSKEY (asked for: it spends ${listing.price})`, actions: [`${as} → tokens::credit(${MARKET}, ${listing.price})`, `${as} → market::buy(${id})`, `${as} → nft::debit(${id})`], notes: [`The market pays ${listing.listingOwner} and credits the token to ${as}, who accepts it in the same transaction.`, `The buyer receives the account AS IT IS: its manager and its recovery contact are unchanged, so the buyer's first screen names both and offers to change them.`] }, (s) => {
+                s.nft[id].holder = as;
+                delete s.market[id];
+            });
+        },
+        setRecovery: (as, account, contact) => {
+            const refused = ownerOnly(as, account, "change its recovery contact");
+            if (refused) return no(refused);
+            if (!PEOPLE.includes(contact)) return no(`There is no person named ${contact || "that"}.`);
+            return send({ title: "Change the recovery contact", signer: as, payer: as, key: `${as}'s own key (no extra prompt)`, actions: [`${as} → accounts::actAsOwner(${account}, [`, `    ${account} → accounts::setRecovery(${contact})`, `])`], notes: ["A change of recovery contact also cancels a reset that is under way (proposed)."] }, (s) => {
+                s.accounts[account].recovery = contact;
+                s.accounts[account].pendingRecovery = null;
+            });
+        },
+        startRecovery: (as, account, newOwner) => {
+            if (!acct(account)) return no(`There is no account named ${account}.`);
+            if (acct(account).recovery !== as) return no(`Only the recovery contact of ${account} can start an owner reset. That is ${acct(account).recovery}.`);
+            if (acct(account).pendingRecovery) return no("An owner reset is already under way.");
+            if (state.market[acct(account).ownerToken]) return no(`${account} is on the market. An owner reset cannot start while the market holds it.`);
+            if (!PEOPLE.includes(newOwner)) return no(`There is no person named ${newOwner || "that"}.`);
+            return send({ title: "Start an owner reset", signer: as, payer: as, key: `${as}'s PASSKEY (asked for)`, actions: [`${as} → accounts::startRecovery(${account}, ${newOwner})`], notes: [`Recovery is NOT a second door: the token's holder is the only truth. This only sets pendingRecovery; nothing about who owns or acts as ${account} changes for ${WAIT_DAYS} days.`, `After ${WAIT_DAYS} days: anyone → accounts::finishRecovery(${account}) moves nft ${acct(account).ownerToken} to ${newOwner}.`, `Before that: ${ownerOf(account)} → accounts::cancelRecovery(${account}).`] }, (s) => {
+                s.accounts[account].pendingRecovery = { newOwner, by: as, in: `${WAIT_DAYS} days` };
+            });
+        },
+        cancelRecovery: (as, account) => {
+            if (!acct(account)) return no(`There is no account named ${account}.`);
+            if (ownerOf(account) !== as) return no(`Only the owner of ${account} can cancel an owner reset.`);
+            if (!acct(account).pendingRecovery) return no("No owner reset is under way.");
+            return send({ title: "Cancel the owner reset", signer: as, payer: as, key: `${as}'s own key (no extra prompt)`, actions: [`${as} → accounts::cancelRecovery(${account})`], notes: ["The owner proved they still hold the account: the reset is dropped, the recovery contact stays as it is."] }, (s) => {
+                s.accounts[account].pendingRecovery = null;
+            });
+        },
+        /** After the waiting time. In the mock the time is not waited: the caller says it has passed. */
+        finishRecovery: (as, account) => {
+            const pending = acct(account)?.pendingRecovery;
+            if (!pending) return no("No owner reset is under way.");
+            const t = token(account);
+            return send({ title: "Finish the owner reset", signer: as, payer: as, key: `${as}'s own key`, actions: [`${as} → accounts::finishRecovery(${account})`], notes: [`Anyone may send it once the ${WAIT_DAYS} days have passed. accounts moves nft ${t.id} from ${t.holder} to ${pending.newOwner}.`] }, (s) => {
+                s.nft[t.id].holder = pending.newOwner;
+                s.nft[t.id].pendingTo = null;
+                s.accounts[account].pendingRecovery = null;
+            });
+        },
+    };
+    root.AccountHooks = hooks;
+})(typeof window !== "undefined" ? window : globalThis);

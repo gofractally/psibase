@@ -1,0 +1,147 @@
+# Account walk-through (mock)
+
+**Mock — proposed model, nothing here is on a chain.** A static folder that opens from disk: the Home dock and its
+apps as a person would see them, for five account flows (and one side road), with what each step would send and change
+behind "Details". Dummy data, no back end, no server.
+
+## Rebuild (one command, milliseconds)
+
+    PATH=/opt/homebrew/opt/node@22/bin:$PATH node build.mjs [out-dir]      # default ./dist; then open dist/index.html
+
+No bundler, no installs. `build.mjs` copies the product's real style sheets in unchanged, in reading order
+(`AuthSig/ui/site/{base,shared,page}.css`, `Home/ui/src/{dock,roles}.css`) as `assets/product.css`, plus one generated
+rule so the mock's Dark / Auto / Light switch can hold a scheme the device does not, then the four files of `src/`.
+
+The walk (headless Chromium over `file://`, both sizes, writes the pictures):
+
+    node walk.mjs [built-dir] [shots-dir]        # defaults ./dist ./shots
+    PLANT=setManager node walk.mjs               # the planted fault: flow 2 goes red
+
+## What is where
+
+| file | what |
+| --- | --- |
+| `src/hooks.js` | `AccountHooks`: the ONE module that reads and sends. An in-memory picture of the proposed tables; each send records the proposed transaction and the rows it changed. |
+| `src/flows.js` | The steps: a prepared state (built through the same hooks), what to press, how the mock knows it was pressed; each flow's end state (`goal`). |
+| `src/ui.js` | The screens (inside `#device`) and the mock's own strip (`mk-…`). Screens call only `AccountHooks`. |
+| `src/mock.css` | `mk-…` the strip; `ax-…` what the proposed account screens add to the real sheets; `fl-…` Files, drawn by hand. |
+
+## The hook interface
+
+Every send answers `{ ok: true, tx }` or `{ ok: false, why }`; `why` is a sentence a person can read, and the screens
+show it as it is. `tx = { no, title, signer, payer, key, actions[], notes[], changes[{ table, key, before, after }] }`.
+
+```
+AccountHooks {
+  create(as, name)                                   as → accounts::newAccount(name)
+  setManager(as, account, manager)                   as → accounts::actAsOwner(account, [ account → auth-delg::setManager(manager) ])
+  upload(as, account, folder)                        as → files::upload(account/folder/…)            (as's own sends)
+  deploy(as, account, folder, code, site)            as → auth-delg::actAs(account, [ account → files::deploy(folder, code, site) ])
+  offerOwnership(as, account, to, { dropRecovery })  [as → accounts::actAsOwner(account, [ account → accounts::setRecovery(to) ]),] as → nft::credit(id, to)
+  acceptOwnership(as, account)                       as → nft::debit(id)
+  takeBack(as, account)                              as → nft::uncredit(id) [+ setRecovery back]
+  setControl(as, account, control)                   as → accounts::actAsOwner(account, [ account → accounts::setAuthServ(svc), account → svc::set…(…) ])
+        control = { kind: "one", manager } | { kind: "team", members[], approvals } | { kind: "owner" }
+  setRecovery(as, account, contact)                  as → accounts::actAsOwner(account, [ account → accounts::setRecovery(contact) ])
+  startRecovery(as, account, newOwner)               as → accounts::startRecovery(account, newOwner)     sets pendingRecovery
+  cancelRecovery(as, account)                        owner → accounts::cancelRecovery(account)
+  finishRecovery(as, account)                        anyone → accounts::finishRecovery(account)          after 7 days: moves the nft
+  listOnMarket(as, account, price)                   as → nft::credit(id, market) + as → market::list(id, price)   (one transaction)
+  cancelListing(as, account)                         as → market::cancel(id)       only the listing owner; the token returns
+  buy(as, account)                                   as → tokens::credit(market, price) + as → market::buy(id) + as → nft::debit(id)
+  // reads
+  exists(name) account(name) standing(person, account) owned(person) managed(person)
+  offersFor(person) resetsFor(person) listings() state() last() log() reset()
+}
+```
+
+Proposed tables, as Details draws them: `accounts { account, ownerToken, authService, recovery, pendingRecovery }`,
+`nft { id, holder, pendingTo }`, `auth-delg { account, manager }`, `auth-multi { account, members[], approvals }`,
+`files { path, root }`, `setcode { account, codeHash }`, `market { nft, listingOwner, price }`.
+
+Rules the dummy implementation holds (the walk checks them): the token's holder is the only owner; only the owner may
+change control, recovery, or hand over; an offer or a listing suspends the former holder's owner powers; a reset only
+sets `pendingRecovery` and moves nothing for 7 days; the manager is untouched by every change of owner.
+
+## What the mock assumes of Files' deploy (flow 3) — for whoever builds the real thing
+
+- **Where it is pressed:** in Files, in the folder of the account in use (`bob-2026 as shop-2026` → `shop-2026/`), a
+  **Deploy** button on an uploaded folder. It is the page's one primary action once a folder is there.
+- **Inputs (three):**
+  1. `folder`: the path of the uploaded folder, `shop-2026/shop-site`;
+  2. `code`: which file in it is the service code: `service.wasm` (the mock takes the one `.wasm` at the folder's top);
+  3. `site`: which subfolder is the website: `site/` (the mock takes the subfolder named `site`).
+  The mock does not ask the person for 2 and 3; it shows what it found ("It holds an app (service.wasm) and a website
+  (site/)"). A folder with neither, or with two `.wasm`, is not drawn.
+- **Upload first, separately:** the files are already stored under `shop-2026/shop-site/` by the manager's OWN sends
+  (`bob-2026 → files::upload(…)`, no approval sheet). Deploy uploads nothing.
+- **ONE transaction:** `bob-2026 → auth-delg::actAs(shop-2026, [ shop-2026 → files::deploy(shop-2026/shop-site, code: service.wasm, site: site/) ])`.
+  `files::deploy`, running as the account, sets the account's code (`setcode { account, codeHash }`) AND points the
+  account's website at the `site/` subfolder's root (`files { path: "shop-2026/ (site)", root }`): both or neither.
+- **Before it is sent:** Home's approval sheet (the real `#ask` / `#ask-approve` shape), title "Sending as shop-2026",
+  under it "bob-2026 as shop-2026 · asked by Files", three lines in a person's words, each with its argument behind a
+  closed Details: "Make service.wasm the app that shop-2026 runs", "Make site/ the website at
+  shop-2026.psinet.example", "You pay for sending it". One **Approve**; no passkey prompt after it.
+- **What "Deployed" shows:** a green note in the folder: "Deployed — Live at shop-2026.psinet.example — the app from
+  service.wasm, the website from site/", with **Open** (the site at that address). The button becomes "Deploy again".
+  The account's page gains a card "It is live" with the same address.
+- **Refusals in words:** not a manager ("You do not manage shop-2026, so you cannot deploy to it."); folder not
+  uploaded; a team that needs more than one approval ("…2 members must approve a deploy" — proposals are not in the mock).
+
+## What is faked
+
+- The folder chooser: "Upload folder" always picks the same `shop-site/` (5 files). No real files, sizes or hashes.
+- The passkey: a stand-in sheet with Continue, where the device's own prompt would be.
+- "You are: alice / bob / carol" in the mock's strip stands for signing in as that person. Where the walk's next step
+  is that person's, the switch opens the screen that step starts on (carol "arrives from the market's list").
+- The market is three screens (what listing means, listed, bought); there is no list of listings, no bids, no payment.
+- Time: the 7 days are never waited; `finishRecovery` exists in the hooks and in Details' notes, not on a screen.
+- Wallet, Chat, Settings, Sign out, fuel, "Log in to another account", "New folder", `local/`: drawn, inert.
+- Team approval (a proposal waiting for 2 of 3) is not played: after flow 5 a team member's deploy is refused in words.
+
+## Questions this mock raises
+
+Things that had to be decided to make the screens coherent, or that would not come out coherent:
+
+1. **Who pays for storage when a manager uploads as a role?** The mock has bob upload with his own sends into
+   `shop-2026/`, and count the storage to shop-2026's quota. So Files must let an account's manager write under the
+   account's folder without acting as it — who is charged, and who gets the credit when it is deleted later?
+2. **What travels on a hand-over?** The mock: the manager stays and keeps working; the recovery contact stays unless
+   the giver removes themself (default ON: "Remove alice-2026 as recovery contact"), because a kept recovery contact
+   could take the account back after 7 days. Removing sets the RECEIVER as recovery contact in the same transaction
+   as the offer (so there is never none), and taking the offer back restores it. Should that instead happen at
+   accept time, inside the accounts service?
+3. **A recovery contact who is also the owner** (the default for a new account: alice is all three) protects nothing.
+   Should Home nag until a different one is chosen?
+4. **The market's code can do anything an owner can while it holds the token — what must a market promise or be
+   limited to?** (The owner's ruling: the market "owns" the account while listed, an advanced escrow agent; it
+   records the listing owner, who alone may cancel and may list again.)
+5. **Recovery while listed or offered.** The mock refuses to START a reset while the market holds the token. A reset
+   already under way when the account is listed, offered or sold: does it follow the token to the buyer (who then
+   loses the account 7 days later) or is it cancelled by any change of holder? The mock does not show it.
+6. **A bought account keeps the seller's recovery contact.** The buyer's first screen names it and offers to change
+   it, but until the buyer does, the seller's contact can start a reset. Should a sale clear it?
+7. **Acceptance.** A person only gets an account by accepting (`nft::debit`); a receiver who has never accepted
+   account tokens sees the offer first, never the account. Does a person who has set the token service to
+   auto-accept get accounts pushed on them — and the bills that come with being the fallback payer?
+8. **Network accounts** (root, producers, the system services) need a stated holder of their ownership token, or a
+   stated exception.
+9. **A person's own account**: who holds alice-2026's own token? Herself (a circle), nobody (then no hand-over and no
+   recovery by this route), or her passkey's account? The mock keeps people out of the tables.
+10. **"Only the owner"** is drawn as a third account rule (`auth-owner`: "whoever holds the token"). Or is it
+    `auth-delg` with the manager field empty? With a fixed name in it, it would go stale on hand-over.
+11. **The owner acting when not the manager**: the mock sends `accounts::actAsOwner(account, [ … ])` for everything
+    an owner does, including a deploy. Is `actAsOwner` unlimited (any action as the account), and does the bar then
+    say "carol-2026 as shop-2026 · Owner"?
+12. **Team manager with approvals > 1**: who may deploy alone? The mock refuses; the real answer is a proposal on the
+    shared account's page. Members of a team each see the role; is that right when 2 of 3 are needed for anything?
+13. **The role row vs. the account's page.** The real menu's row enters the role; the mock adds a second section,
+    "Accounts you own", whose rows open the account's page, and in a role the row "How shop-2026 is controlled".
+    Should it be one row with two targets?
+14. **Where the account's page lives.** The bar says "Accounts" as the app in front. Today each auth service owns its
+    page (AuthSig's "Sign-in & security", MultiAuth's "Shared account"); the three lines Owner / Manager / Recovery
+    belong to no single auth service. Is this a page of the accounts service, with the auth service's own page under
+    "Change"?
+15. **The level chip in the bar** says "Manager" or "Owner" here; the real chip says View / Propose / Approve.
+16. **Who pays for what the account does** after a hand-over: the New account page says "Owned by @alice. You pay for
+    what it does." Does the payer follow the token?

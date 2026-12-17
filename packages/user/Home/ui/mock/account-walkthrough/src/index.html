@@ -1,0 +1,51 @@
+<!doctype html>
+<!--
+    MOCK — proposed account model (owner / manager / recovery contact). Nothing here is on a chain; there is no back
+    end. Built by ../build.mjs into one folder that opens from disk. Inside #device: the product as proposed (Home's
+    dock under its own ids and its real style sheets). Outside it (ids mk-…): the mock's own strip.
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+        <meta name="color-scheme" content="dark light" />
+        <title>Mock — account walk-through (proposed model)</title>
+        <link rel="stylesheet" href="assets/product.css" />
+        <link rel="stylesheet" href="assets/mock.css" />
+    </head>
+    <body data-width="wide" data-signed="in">
+        <div id="mk">
+            <header id="mk-top">
+                <button class="mk-btn" id="mk-steps-open" type="button" aria-controls="mk-steps" aria-label="Steps" title="Steps">☰</button>
+                <div id="mk-label">Mock — proposed model, nothing here is on a chain<small>Dummy data, no back end. Press the real buttons on the screen, or use the steps. “Details” shows what each step would send and change.</small></div>
+                <div class="mk-group" id="mk-people" role="group" aria-label="You are"></div>
+                <div class="mk-group" id="mk-scheme" role="group" aria-label="Appearance"></div>
+            </header>
+            <div id="mk-steps-veil"></div>
+            <nav id="mk-steps" aria-label="Steps"></nav>
+            <section id="mk-mid">
+                <div id="mk-hint"></div>
+                <div id="device">
+                    <!-- THE ONE BAR (Home's index.html). Only what the dock knows is in it. -->
+                    <header id="top">
+                        <div class="l"><button id="net" class="btn" type="button"></button></div>
+                        <span class="slash" id="slash" aria-hidden="true">/</span>
+                        <div id="here"></div>
+                        <span class="grow"></span>
+                        <div class="r"><button id="me" class="btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="panel-me"></button></div>
+                    </header>
+                    <div id="scrim"></div>
+                    <section id="panel-me" class="panel" aria-label="Your account"></section>
+                    <main id="stage"></main>
+                </div>
+                <div id="mk-details">
+                    <button id="mk-details-sum" type="button" aria-expanded="false" aria-controls="mk-details-body"></button>
+                    <div id="mk-details-body"></div>
+                </div>
+            </section>
+        </div>
+        <script src="assets/hooks.js"></script>
+        <script src="assets/flows.js"></script>
+        <script src="assets/ui.js"></script>
+    </body>
+</html>

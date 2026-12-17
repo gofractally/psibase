@@ -1,0 +1,667 @@
+// THE SCREENS of the account walk-through mock, and the mock's own strip around them.
+// Inside `#device` is the PRODUCT as proposed: Home's dock (index.html's elements under their own ids, styled by the
+// real dock.css and roles.css), the account's page (the account page's real sheets: base.css, shared.css, page.css)
+// and a hand-drawn Files. Everything outside `#device` (ids `mk-…`) is the mock's: the steps, who you are, Details.
+// The screens read and send ONLY through `AccountHooks` (hooks.js).
+(function (root) {
+    "use strict";
+    const S = root.AccountHooks;
+    const { flows, steps, A, B, C, SHOP } = root.Walk;
+    const NET = "psinet";
+    const $ = (id) => document.getElementById(id);
+
+    /** An element: attributes (`on…` are listeners, `class`, `text`), then its children. */
+    const h = (tag, attrs, ...kids) => {
+        const made = document.createElement(tag);
+        for (const [k, v] of Object.entries(attrs || {})) {
+            if (v === false || v === undefined || v === null) continue;
+            if (k.startsWith("on")) made.addEventListener(k.slice(2), v);
+            else if (k === "text") made.textContent = v;
+            else made.setAttribute(k, v === true ? "" : v);
+        }
+        for (const kid of kids.flat(Infinity)) if (kid !== false && kid !== undefined && kid !== null) made.append(kid);
+        return made;
+    };
+    const mark = (name, cls = "mark") => {
+        let hue = 0;
+        for (const c of name) hue = (hue * 31 + c.charCodeAt(0)) % 360;
+        const made = h("span", { class: cls, "aria-hidden": "true" }, name.charAt(0).toUpperCase());
+        made.style.setProperty("--h", String(hue));
+        return made;
+    };
+    const face = (name, cls = "") => mark(name, `pic ${S.PEOPLE.includes(name) ? "" : "sq "}${cls}`);
+    const short = (name) => name.split("-")[0];
+
+    // ---- where the screen is ----
+    const ui = { person: A, role: null, route: { page: "home" }, panel: null, ask: null, passkey: null, form: {}, said: null, step: 0, finished: false, details: false, steps: false, scheme: "auto" };
+    const go = (route, said) => {
+        ui.route = route;
+        ui.form = {};
+        ui.panel = null;
+        ui.said = said || null;
+        draw();
+    };
+
+    /** A NAME AS IT IS TYPED: put right, never handed back to be fixed. Lower case, hyphens for spaces, no double hyphen. */
+    const nameOf = (text) =>
+        text
+            .toLowerCase()
+            .replace(/[\s_.]+/g, "-")
+            .replace(/[^a-z0-9-]/g, "")
+            .replace(/-{2,}/g, "-")
+            .replace(/^-+/, "")
+            .slice(0, 18);
+    /** A field for a name: what is typed is put right at each key; `changed` is told the name. */
+    const nameField = (id, value, example, label, changed) => {
+        const input = h("input", { class: "na-field", id, value: value || "", placeholder: example, "aria-label": label, autocomplete: "off", autocapitalize: "none", spellcheck: "false", inputmode: "text" });
+        input.addEventListener("input", () => {
+            const now = nameOf(input.value);
+            if (input.value !== now) input.value = now;
+            changed(now);
+        });
+        return input;
+    };
+    /** A send that asks for the passkey first: the device's own prompt, which the mock only stands in for. */
+    const withPasskey = (why, then) => {
+        ui.passkey = { why, then };
+        draw();
+    };
+    /** After a send: what it answered, said on the page. */
+    const sent = (answer, onOk) => {
+        if (answer.ok) return onOk(answer);
+        ui.form.refused = answer.why;
+        draw();
+    };
+
+    // =====================================================================================================
+    // THE DOCK'S BAR: the network, the app in front, the person and the role in use, fuel. Nothing of any app's.
+    // =====================================================================================================
+    const HERE = { files: ["Files", "files"], account: ["Accounts", "accounts"], site: [SHOP, SHOP] };
+    const fuelLine = () => h("span", { class: "fuel", "aria-hidden": "true" }, h("i", { style: "width:82%" }));
+    const drawTop = () => {
+        $("net").replaceChildren(mark(`network ${NET}`, "mark net"), h("b", {}, NET), h("span", { class: "caret", "aria-hidden": "true" }, "▾"));
+        const here = HERE[ui.route.page];
+        $("here").replaceChildren(...(here ? [mark(here[1]), h("b", {}, here[0])] : []));
+        $("slash").hidden = !here;
+        const me = $("me");
+        me.setAttribute("aria-expanded", String(ui.panel === "me"));
+        document.body.dataset.role = ui.role ? "1" : "";
+        me.classList.toggle("path", !!ui.role);
+        if (ui.role) {
+            const owner = S.standing(ui.person, ui.role).owner;
+            me.setAttribute("aria-label", `${ui.person} as ${ui.role}`);
+            me.replaceChildren(
+                h("span", { class: "crumbs" }, h("span", { class: "crumb" }, mark(ui.person, "avatar"), h("span", {}, ui.person)), h("span", { class: "sep", "aria-hidden": "true" }, "as"), h("span", { class: "crumb last" }, mark(ui.role, "mark role"), h("span", {}, ui.role))),
+                h("span", { class: "deep" }, mark(ui.role, "mark role"), h("b", {}, ui.role), h("i", {}, "·1")),
+                h("span", { class: "lvl", id: "role-level" }, owner ? "Owner" : "Manager"),
+                h("span", { class: "caret", "aria-hidden": "true" }, "▾"),
+            );
+            return;
+        }
+        me.setAttribute("aria-label", `Your account: ${ui.person}, fuel 82%`);
+        me.replaceChildren(mark(ui.person, "avatar"), h("span", { class: "who" }, h("span", { class: "acct" }, ui.person), fuelLine()), h("span", { class: "ava" }, mark(ui.person, "avatar"), fuelLine()), h("span", { class: "caret", "aria-hidden": "true" }, "▾"));
+    };
+
+    // ---- the account's drop-down: as the dock draws it, with the roles; "Accounts you own" is the proposal's ----
+    const enterRole = (account) => {
+        ui.role = account;
+        go({ page: "home" });
+    };
+    const roleRows = () => {
+        const mine = S.managed(ui.person).filter((name) => name !== ui.role);
+        if (!mine.length) return [h("div", { class: "head" }, h("span", {}, "Roles")), h("p", { class: "said", id: "roles-none" }, "No roles yet. An account you own or manage shows here.")];
+        return [
+            h("div", { class: "head" }, h("span", {}, "Roles")),
+            ...mine.map((name) => {
+                const st = S.standing(ui.person, name);
+                return h("button", { class: "item role-row", type: "button", "data-role-enter": name, "aria-label": `Act as ${name}`, onclick: () => enterRole(name) }, mark(name, "mark role"), h("div", {}, h("span", { class: "name" }, name), h("small", {}, st.owner && st.manager ? "You own and manage it" : st.owner ? "You own it" : "You manage it")), h("span", { class: "chev", "aria-hidden": "true" }, "›"));
+            }),
+        ];
+    };
+    const ownedRows = () => {
+        const owned = S.owned(ui.person);
+        const listed = S.listings().filter((l) => l.listingOwner === ui.person).map((l) => l.account);
+        if (!owned.length && !listed.length) return [];
+        return [
+            h("div", { class: "head" }, h("span", {}, "Accounts you own")),
+            ...owned.map((name) => h("button", { class: "item role-row", type: "button", "data-own-page": name, onclick: () => go({ page: "account", account: name }) }, mark(name, "mark role"), h("div", {}, h("span", { class: "name" }, name), h("small", {}, "Owner, manager, recovery contact")), h("span", { class: "chev", "aria-hidden": "true" }, "›"))),
+            ...listed.map((name) => h("button", { class: "item role-row", type: "button", "data-own-page": name, onclick: () => go({ page: "account", account: name }) }, mark(name, "mark role"), h("div", {}, h("span", { class: "name" }, name), h("small", {}, "On the market")), h("span", { class: "chev", "aria-hidden": "true" }, "›"))),
+        ];
+    };
+    const inert = (label) => h("button", { class: "item", type: "button", "data-inert": "", title: "Not part of this mock" }, label);
+    const mePanel = () => {
+        if (ui.role)
+            return [
+                h("button", { class: "item ret-row", type: "button", id: "role-return", onclick: () => ((ui.role = null), go({ page: "home" })) }, `← Return to @${ui.person}`),
+                h("div", { class: "rule" }),
+                h("div", { class: "item", id: "me-who" }, mark(ui.role, "mark role big"), h("div", {}, h("b", {}, ui.role), h("small", { id: "role-path" }, `${ui.person} as ${ui.role} · ${S.standing(ui.person, ui.role).owner ? "Owner" : "Manager"}`))),
+                h("p", { class: "said bill", id: "role-billed" }, `You (@${ui.person}) pay for what you send as ${ui.role}.`),
+                h("div", { class: "rule" }),
+                h("button", { class: "item", type: "button", id: "me-security", onclick: () => go({ page: "account", account: ui.role }) }, `How ${ui.role} is controlled`),
+                inert("Settings"),
+                inert("Sign out"),
+            ];
+        return [
+            h("div", { class: "item", id: "me-who" }, mark(ui.person, "avatar big"), h("div", {}, h("b", {}, h("span", { class: "acct" }, ui.person)), h("small", {}, "Signed in, for every app here"))),
+            h("div", { class: "rule" }),
+            h("button", { class: "item fuel-row", type: "button", "data-inert": "", title: "Not part of this mock" }, h("div", { class: "line" }, h("span", {}, "Fuel ", h("span", { class: "dim" }, "82%")), h("span", { class: "dim" }, "Get resources ›")), h("span", { class: "fuel" }, h("i", { style: "width:82%" }))),
+            h("div", { class: "rule" }),
+            h("button", { class: "item dim", type: "button", "data-inert": "", title: "Not part of this mock" }, "Log in to another account"),
+            h("div", { class: "rule" }),
+            h("button", { class: "item dim", type: "button", id: "me-new-account", onclick: () => go({ page: "new" }) }, "＋ Create a new account"),
+            h("div", { class: "rule" }),
+            ...roleRows(),
+            ...ownedRows(),
+            h("div", { class: "rule" }),
+            inert("Sign-in & security"),
+            inert("Settings"),
+            inert("Sign out"),
+        ];
+    };
+
+    // =====================================================================================================
+    // HOME'S OWN PAGE: what waits for the person first, then their apps.
+    // =====================================================================================================
+    const APPS = [
+        ["files", "Files", "Your files and folders, and your website"],
+        ["wallet", "Wallet", "What you hold, and sending it"],
+        ["chat", "Chat", "Talk with people here"],
+    ];
+    const waitCard = (id, who, title, sub, press, quiet) =>
+        h("div", { class: "ax-wait", id, role: "status" }, h("div", { class: "ax-wait-top" }, mark(who, "mark role big"), h("div", {}, h("b", {}, title), h("small", {}, sub))), h("div", { class: "row" }, press, quiet));
+    const homePage = () => {
+        const as = ui.role || ui.person;
+        const offers = ui.role ? [] : S.offersFor(ui.person);
+        const resets = ui.role ? [] : S.resetsFor(ui.person).filter((r) => r.mine);
+        return h(
+            "section",
+            { id: "desktop" },
+            h("h1", { id: "hello" }, `Welcome to ${NET}`),
+            h("p", { id: "lead" }, ui.role ? `You are acting as ${ui.role}. What you open, you open as ${ui.role}.` : ""),
+            ui.said && h("p", { class: "na-hint", "data-tone": "good", role: "status", id: "home-said" }, ui.said),
+            ...resets.map((r) =>
+                waitCard(
+                    "reset-card",
+                    r.account,
+                    `${r.by} asked to become the owner of ${r.account}`,
+                    `${r.by} is its recovery contact. Unless you cancel, ${r.newOwner} becomes the owner in ${S.WAIT_DAYS} days. Until then nothing changes and you stay the owner.`,
+                    h("button", { class: "press", type: "button", id: "reset-cancel", onclick: () => sent(S.cancelRecovery(ui.person, r.account), () => go({ page: "account", account: r.account }, `The reset is cancelled. You are still the owner of ${r.account}.`)) }, "Cancel the reset"),
+                    h("button", { class: "press quiet", type: "button", onclick: () => go({ page: "account", account: r.account }) }, `See ${r.account}`),
+                ),
+            ),
+            ...offers.map((o) =>
+                waitCard(
+                    "offer-card",
+                    o.account,
+                    `${o.from} wants to give you ${o.account}`,
+                    `If you accept, you become its owner: you decide who manages it, who its recovery contact is, and who owns it next. Nothing is yours until you accept.`,
+                    h("button", { class: "press", type: "button", id: "offer-accept", onclick: () => sent(S.acceptOwnership(ui.person, o.account), () => go({ page: "account", account: o.account }, `${o.account} is yours now.`)) }, "Accept"),
+                    h("button", { class: "press quiet", type: "button", id: "offer-later", onclick: () => ((ui.said = `Left for later. ${o.from} still owns ${o.account}.`), draw()) }, "Not now"),
+                ),
+            ),
+            h("h2", { id: "mine-head", class: "list-head" }, ui.role ? `${ui.role}’s apps` : "Your apps"),
+            h(
+                "div",
+                { id: "tiles" },
+                APPS.map(([id, name, about]) =>
+                    id === "files"
+                        ? h("a", { class: "app-row", href: "#", "data-open": id, "aria-label": `Open ${name}`, onclick: (e) => (e.preventDefault(), go({ page: "files", account: as })) }, mark(id), h("span", { class: "app-words" }, h("b", {}, name), h("small", {}, about)), h("span", { class: "app-open", "aria-hidden": "true" }, "Open"))
+                        : h("div", { class: "app-row ax-inert", title: "Not part of this mock" }, mark(id), h("span", { class: "app-words" }, h("b", {}, name), h("small", {}, about))),
+                ),
+            ),
+        );
+    };
+
+    // ---- "New account": the dock's own page (new-account.ts), its elements and its words ----
+    const newPage = () => {
+        const made = ui.route.made;
+        if (made)
+            return h(
+                "section",
+                { id: "new-account", "aria-labelledby": "na-title" },
+                h("h1", { id: "na-title", tabindex: "-1" }, `${made} is yours`),
+                h("div", { class: "na-after" }, h("p", { class: "na-line" }, `Owned by @${ui.person}. You pay for what it does.`), h("p", { class: "na-line dim" }, "For now you are also its manager and its recovery contact. You can change each."), h("div", { class: "row" }, h("button", { class: "press", type: "button", id: "na-see", onclick: () => go({ page: "account", account: made }) }, "See how it is controlled"), h("button", { class: "press quiet", type: "button", id: "na-done", onclick: () => go({ page: "home" }) }, "Done"))),
+            );
+        const hint = h("p", { class: "na-hint", id: "na-hint", role: "status" });
+        const primary = h("button", { class: "press", type: "submit", id: "na-go" }, "Create account");
+        const sync = (name) => {
+            ui.form.name = name;
+            const taken = name.length >= 4 && S.exists(name);
+            const ok = name.length >= 4 && /\d/.test(name) && !/-$/.test(name) && !taken;
+            hint.textContent = !name ? "Lower-case letters, digits and hyphens. We put it right as you type." : taken ? "That one is taken. Try another." : ok ? `${name} is free.` : name.length < 4 ? "At least 4 characters." : !/\d/.test(name) ? "A free name has a digit in it, like a year." : "It cannot end with a hyphen.";
+            hint.dataset.tone = !name ? "" : ok ? "good" : taken ? "stop" : "";
+            primary.disabled = !ok;
+        };
+        const input = nameField("na-name", ui.form.name, "shop-2026", "Name of the new account", sync);
+        const form = h(
+            "form",
+            { class: "na-form", novalidate: true, onsubmit: (e) => (e.preventDefault(), sent(S.create(ui.person, ui.form.name), () => go({ page: "new", made: input.value }))) },
+            input,
+            hint,
+            h("p", { class: "na-line", id: "na-owned" }, `Owned by @${ui.person}. You pay for what it does.`),
+            h("p", { class: "na-line dim", id: "na-cost" }, "You pay the usual cost of sending it."),
+            ui.form.refused && h("div", { class: "na-refusal", id: "na-refusal", role: "alert" }, h("p", {}, ui.form.refused)),
+            h("div", { class: "row" }, primary, h("button", { class: "press quiet", type: "button", id: "na-cancel", onclick: () => go({ page: "home" }) }, "Cancel")),
+        );
+        sync(ui.form.name || "");
+        return h("section", { id: "new-account", "aria-labelledby": "na-title" }, h("h1", { id: "na-title", tabindex: "-1" }, "New account"), form);
+    };
+
+    // =====================================================================================================
+    // THE ACCOUNT'S PAGE: Owner, Manager, Recovery contact. What can be changed depends on who is looking.
+    // =====================================================================================================
+    const frame = (...kids) => h("div", { class: "frame" }, h("div", { class: "acct-page", id: "page" }, kids));
+    const banner = (tone, ico, title, sub, ...acts) => h("div", { class: `banner ${tone}`, role: "status" }, h("span", { class: "ico", "aria-hidden": "true" }, ico), h("div", { class: "ax-grow" }, h("b", {}, title), sub && h("small", {}, sub), acts.length ? h("div", { class: "pc-acts" }, acts) : null));
+    const whoChip = (name, you) => h("span", { class: "ax-who" }, face(name, "sm"), h("span", {}, name), you && h("span", { class: "you" }, "you"));
+    const line = (id, title, small, who, act) => h("div", { class: "pc-row", "data-line": id }, h("div", {}, h("b", {}, title), h("small", {}, small)), who, act || h("span", { class: "ax-noact", "aria-hidden": "true" }));
+    const change = (id, label, onclick) => h("button", { class: "go quiet", type: "button", id, onclick }, label);
+    const back = (account, label) => h("button", { class: "back plain", type: "button", id: "ax-back", onclick: () => go({ page: "account", account }) }, `‹ ${label || account}`);
+    const refusedLine = () => ui.form.refused && h("div", { class: "banner bad", role: "alert", id: "ax-refused" }, h("span", { class: "ico", "aria-hidden": "true" }, "!"), h("div", {}, h("b", {}, "Not done"), h("small", {}, ui.form.refused)));
+    const controlWords = (c) => (c.kind === "one" ? "One manager" : c.kind === "team" ? `A team: ${c.approvals} of ${c.members.length} must approve` : "Only the owner");
+
+    const accountPage = () => {
+        const name = ui.route.account;
+        const a = S.account(name);
+        if (!a) return frame(h("p", { class: "dim" }, `There is no account named ${name}.`));
+        const st = S.standing(ui.person, name);
+        const sub = ui.route.sub;
+        if (sub === "control") return controlPage(name, a, st);
+        if (sub === "recovery") return recoveryPage(name, a, st);
+        if (sub === "handover") return handoverPage(name, a, st);
+        if (sub === "confirm") return confirmPage(name, a, st);
+        if (sub === "market") return marketPage(name, a, st);
+        if (sub === "reset") return resetPage(name, a, st);
+        const listed = a.listing;
+        const mayOwn = st.owner && !a.offeredTo;
+        const standing = st.owner ? "You are its owner" : st.lister ? "You put it on the market" : st.manager ? "You manage it" : st.recovery ? "You are its recovery contact" : st.offered ? "It is offered to you" : listed ? "On the market" : "You have no part in it";
+        const why = listed ? (st.lister ? "It is on the market. Take it off the market to change this." : "It is on the market.") : a.offeredTo && st.owner ? `It is offered to ${a.offeredTo}. Take the offer back to change this.` : "Only the owner can change this.";
+        const c = a.control;
+        const managerWho = c.kind === "one" ? whoChip(c.manager, c.manager === ui.person) : c.kind === "team" ? h("span", { class: "ax-who" }, h("span", { class: "faces" }, c.members.map((m) => face(m, "sm"))), h("span", {}, `${c.approvals} of ${c.members.length}`)) : h("span", { class: "ax-who dim" }, "Nobody else");
+        const managerSmall = c.kind === "one" ? "Runs it day to day: can act as it, deploy to it, use its apps." : c.kind === "team" ? `${c.members.join(", ")}. ${c.approvals} of them must approve what it does.` : "Nobody but the owner can act as it.";
+        const fresh = S.last();
+        const boughtNow = st.owner && fresh?.title === "Buy the account" && fresh.signer === ui.person;
+        return frame(
+            h("div", { class: "acct-top" }, face(name, "lg"), h("div", {}, h("h1", { "data-account": name }, name), h("p", { class: "dim", id: "ax-standing" }, `Account · ${standing}`))),
+            ui.said && banner("ok", "✓", ui.said),
+            boughtNow &&
+                banner(
+                    "warn",
+                    "!",
+                    `${name} came as it was`,
+                    `${c.kind === "one" ? `${c.manager} manages it` : controlWords(c)} and ${a.recovery} is its recovery contact, who could ask to become its owner. Both were chosen by the owner before you. Keep them or change them now.`,
+                    change("ax-bought-manager", "Change the manager", () => go({ page: "account", account: name, sub: "control" })),
+                    change("ax-bought-recovery", "Change the recovery contact", () => go({ page: "account", account: name, sub: "recovery" })),
+                ),
+            listed &&
+                banner(
+                    "warn",
+                    "⌂",
+                    `On the market for ${listed.price}`,
+                    st.lister
+                        ? `The market holds ${name} until it is sold or you take it off. ${c.kind === "one" ? `${c.manager} keeps managing it` : "Its managers keep working"} exactly as before. You cannot change how it is controlled, its recovery contact, or hand it over while it is listed.`
+                        : `Listed by ${listed.listingOwner}. Whoever buys it gets it as it is, with its manager and its recovery contact; the buyer can change both.`,
+                    st.lister && h("button", { class: "go", type: "button", id: "ax-unlist", onclick: () => sent(S.cancelListing(ui.person, name), () => go({ page: "account", account: name }, `${name} is off the market and yours again.`)) }, "Take it off the market"),
+                    !st.lister && !st.manager && h("button", { class: "go", type: "button", id: "ax-buy", onclick: () => withPasskey(`Pay ${listed.price} and become the owner of ${name}`, () => sent(S.buy(ui.person, name), () => go({ page: "account", account: name }, `You bought ${name}. You are its owner.`))) }, `Buy for ${listed.price}`),
+                ),
+            a.offeredTo && st.owner && banner("warn", "…", `Waiting for ${a.offeredTo} to accept`, `You are still the owner until then, and you can take the offer back.`, h("button", { class: "go", type: "button", id: "ax-takeback", onclick: () => sent(S.takeBack(ui.person, name), () => go({ page: "account", account: name }, `The offer is taken back. ${name} stays yours.`)) }, "Take it back")),
+            a.offeredTo && st.offered && banner("warn", "…", `${a.owner} wants to give you ${name}`, "It is not yours until you accept: you cannot act as it or change anything here yet. Accept it from Home."),
+            a.pendingRecovery &&
+                banner(
+                    "warn",
+                    "⏱",
+                    `Owner reset: ${a.pendingRecovery.newOwner} becomes the owner in ${a.pendingRecovery.in}`,
+                    st.owner ? `${a.pendingRecovery.by}, the recovery contact, asked for it. Nothing changes until then, and you can cancel it at any time before.` : `Asked for by ${a.pendingRecovery.by}. Nothing changes until then: ${a.owner} is still the owner, was told at once, and can cancel it.`,
+                    st.owner && h("button", { class: "go", type: "button", id: "ax-reset-cancel", onclick: () => sent(S.cancelRecovery(ui.person, name), () => go({ page: "account", account: name }, `The reset is cancelled. You are still the owner of ${name}.`)) }, "Cancel the reset"),
+                ),
+            refusedLine(),
+            h(
+                "div",
+                { class: "pcard", "data-card": "control" },
+                h("div", { class: "pc-head" }, h("span", { class: "pc-ico", "aria-hidden": "true" }, "⚙"), h("div", { class: "pc-words" }, h("h3", {}, "How this account is controlled"), h("p", { class: "sub2", id: "ax-always" }, "The owner can always act as this account, and can always change these settings."))),
+                line("owner", "Owner", "Decides everything below, and who owns it next.", listed ? h("span", { class: "ax-who", id: "ax-owner-who" }, h("span", {}, `The market · listed by ${listed.listingOwner}`)) : h("span", { id: "ax-owner-who" }, whoChip(a.owner, a.owner === ui.person)), mayOwn && change("ax-handover", "Hand over", () => go({ page: "account", account: name, sub: "handover" }))),
+                line("manager", "Manager", managerSmall, managerWho, mayOwn && change("ax-change-manager", "Change", () => go({ page: "account", account: name, sub: "control" }))),
+                line("recovery", "Recovery contact", `Can ask to become the owner if the owner loses access. It takes ${S.WAIT_DAYS} days and the owner can cancel it.`, whoChip(a.recovery, a.recovery === ui.person), mayOwn && change("ax-change-recovery", "Change", () => go({ page: "account", account: name, sub: "recovery" }))),
+                !mayOwn && h("p", { class: "reason", id: "ax-why" }, st.manager && !st.owner && !listed ? `You manage ${name}: you can act as it and deploy to it. ${why}` : why),
+            ),
+            st.recovery && !st.owner && !a.pendingRecovery && !listed &&
+                h("div", { class: "pcard", "data-card": "recovery-contact" }, h("div", { class: "pc-head" }, h("span", { class: "pc-ico warn", "aria-hidden": "true" }, "⏱"), h("div", { class: "pc-words" }, h("h3", {}, "You are its recovery contact"), h("p", { class: "sub2" }, `If ${a.owner} has lost access, you can ask for a new owner. It takes ${S.WAIT_DAYS} days; ${a.owner} is told at once and can cancel it.`))), h("div", { class: "pc-acts" }, h("button", { class: "go", type: "button", id: "ax-reset-start", onclick: () => go({ page: "account", account: name, sub: "reset" }) }, "Start an owner reset"))),
+            a.deployed && h("div", { class: "pcard", "data-card": "site" }, h("div", { class: "pc-head" }, h("span", { class: "pc-ico ok", "aria-hidden": "true" }, "✓"), h("div", { class: "pc-words" }, h("h3", {}, "It is live"), h("p", { class: "sub2" }, `Its app and its website are at ${a.deployed.address}`)), h("button", { class: "go quiet", type: "button", id: "ax-open-site", onclick: () => go({ page: "site", account: name }) }, "Open"))),
+        );
+    };
+
+    // ---- "How this account is controlled": one manager, a team, or only the owner ----
+    const personHint = (name, self) => (!name ? ["", ""] : !S.PEOPLE.includes(name) ? [name.length >= 4 ? "Nobody here has that name." : "", "stop"] : name === self ? ["That is you.", "good"] : [`${name} is here.`, "good"]);
+    const controlPage = (name, a) => {
+        const f = ui.form;
+        if (!f.kind) Object.assign(f, { kind: a.control.kind, manager: a.control.kind === "one" && a.control.manager !== ui.person ? a.control.manager : "", members: a.control.kind === "team" ? a.control.members.slice() : [ui.person], approvals: a.control.kind === "team" ? a.control.approvals : 2, add: "" });
+        const preset = (kind, title, small) => h("button", { class: `preset${f.kind === kind ? " on" : ""}`, type: "button", role: "radio", "aria-checked": String(f.kind === kind), id: `ax-kind-${kind}`, onclick: () => ((f.kind = kind), (f.refused = ""), draw()) }, h("span", { class: "radio", "aria-hidden": "true" }), h("span", {}, h("b", {}, title), h("small", {}, small)));
+        const save = h("button", { class: "go lg", type: "submit", id: "ax-save" }, "Save");
+        const hint = h("p", { class: "na-hint", role: "status", id: "ax-hint" });
+        const sync = () => {
+            const need = Math.min(f.approvals, Math.max(f.members.length, 1));
+            if (f.kind === "one") {
+                const [words, tone] = personHint(f.manager, ui.person);
+                hint.textContent = words || " ";
+                hint.dataset.tone = tone;
+                save.disabled = !S.PEOPLE.includes(f.manager);
+            } else save.disabled = f.kind === "team" && (f.members.length < 2 || need < 1);
+            save.classList.toggle("off", save.disabled);
+        };
+        const body =
+            f.kind === "one"
+                ? [h("label", { class: "field" }, h("span", {}, "Who manages it"), nameField("ax-manager", f.manager, "bob-2026", "Name of the manager", (n) => ((f.manager = n), sync())), hint), h("p", { class: "pays" }, `The manager can act as ${name}, deploy to it and use its apps. You stay the owner, and can change the manager whenever you like.`)]
+                : f.kind === "team"
+                  ? [
+                        h("h2", {}, "Members"),
+                        h("div", { class: "list", id: "ax-members" }, f.members.map((m) => h("div", { class: "mem" }, face(m), h("b", {}, m), m === ui.person && h("span", { class: "you" }, "you"), h("button", { class: "x rm plain ax-tap", type: "button", "aria-label": `Remove ${m}`, onclick: () => ((f.members = f.members.filter((x) => x !== m)), (f.approvals = Math.max(1, Math.min(f.approvals, f.members.length))), draw()) }, "Remove")))),
+                        h(
+                            "div",
+                            { class: "ax-add" },
+                            nameField("ax-member", f.add, "bob-2026", "Name of a member to add", (n) => {
+                                f.add = n;
+                                $("ax-add").disabled = !S.PEOPLE.includes(n) || f.members.includes(n);
+                            }),
+                            h("button", { class: "go quiet", type: "button", id: "ax-add", disabled: !S.PEOPLE.includes(f.add) || f.members.includes(f.add), onclick: () => (f.members.push(f.add), (f.add = ""), draw(), $("ax-member")?.focus()) }, "Add"),
+                        ),
+                        h("div", { class: "ax-need" }, h("div", {}, h("b", {}, "Approvals needed"), h("small", { class: "dim" }, `${Math.min(f.approvals, f.members.length)} of ${f.members.length} members must approve before ${name} does something.`)), h("div", { class: "stepper" }, h("button", { class: "plain", type: "button", id: "ax-less", "aria-label": "One fewer", disabled: f.approvals <= 1, onclick: () => (f.approvals--, draw()) }, "−"), h("span", { class: "v", id: "ax-approvals" }, String(Math.min(f.approvals, f.members.length))), h("button", { class: "plain", type: "button", id: "ax-more", "aria-label": "One more", disabled: f.approvals >= f.members.length, onclick: () => (f.approvals++, draw()) }, "+"))),
+                    ]
+                  : [h("p", { class: "pays" }, `Nobody but the owner will be able to act as ${name}. Whoever owns it later gets the same and nobody else.`)];
+        const form = h(
+            "form",
+            {
+                class: "form",
+                novalidate: true,
+                onsubmit: (e) => {
+                    e.preventDefault();
+                    const control = f.kind === "one" ? { kind: "one", manager: f.manager } : f.kind === "team" ? { kind: "team", members: f.members, approvals: Math.min(f.approvals, f.members.length) } : { kind: "owner" };
+                    sent(control.kind === "one" ? S.setManager(ui.person, name, control.manager) : S.setControl(ui.person, name, control), () => go({ page: "account", account: name }, control.kind === "one" ? `${control.manager} now manages ${name}. You are still the owner.` : control.kind === "team" ? `A team now manages ${name}. You are still the owner.` : `Only you can act as ${name} now.`));
+                },
+            },
+            h("div", { class: "presets ax-three", role: "radiogroup", "aria-label": "Who manages it" }, preset("one", "One manager", "One person runs it."), preset("team", "A team", "Several people; some must approve."), preset("owner", "Only the owner", "Nobody else can act as it.")),
+            body,
+            refusedLine(),
+            h("div", { class: "acts" }, save),
+        );
+        sync();
+        return frame(back(name), h("h1", {}, "How this account is controlled"), h("p", { class: "lede" }, `Who runs ${name} day to day. Only you, its owner, can change this.`), form);
+    };
+
+    const recoveryPage = (name, a) => {
+        const f = ui.form;
+        if (f.contact === undefined) f.contact = "";
+        const save = h("button", { class: "go lg", type: "submit", id: "ax-save" }, "Save");
+        const hint = h("p", { class: "na-hint", role: "status", id: "ax-hint" });
+        const sync = () => {
+            const [words, tone] = personHint(f.contact, ui.person);
+            hint.textContent = f.contact === a.recovery ? `${f.contact} is the recovery contact already.` : words || " ";
+            hint.dataset.tone = tone;
+            save.disabled = !S.PEOPLE.includes(f.contact) || f.contact === a.recovery;
+            save.classList.toggle("off", save.disabled);
+        };
+        const form = h(
+            "form",
+            { class: "form", novalidate: true, onsubmit: (e) => (e.preventDefault(), sent(S.setRecovery(ui.person, name, f.contact), () => go({ page: "account", account: name }, `${f.contact} is now the recovery contact of ${name}.`))) },
+            h("label", { class: "field" }, h("span", {}, "Recovery contact"), nameField("ax-contact", f.contact, "alice-2026", "Name of the recovery contact", (n) => ((f.contact = n), sync())), hint),
+            h("div", { class: "facts" }, h("div", { class: "fact" }, h("span", { class: "k" }, "What they can do"), h("span", { class: "v" }, "Ask to become the owner, or to name a new owner, if you lose access.")), h("div", { class: "fact" }, h("span", { class: "k" }, "How long it takes"), h("span", { class: "v" }, `${S.WAIT_DAYS} days. Nothing changes before that.`)), h("div", { class: "fact" }, h("span", { class: "k" }, "What you can do"), h("span", { class: "v" }, "You are told at once, in Home, and you can cancel it at any time during those days.")), h("div", { class: "fact" }, h("span", { class: "k" }, "Now"), h("span", { class: "v" }, whoChip(a.recovery, a.recovery === ui.person)))),
+            refusedLine(),
+            h("div", { class: "acts" }, save),
+        );
+        sync();
+        return frame(back(name), h("h1", {}, "Recovery contact"), h("p", { class: "lede" }, `Somebody you trust to get ${name} back to an owner if you lose access.`), form);
+    };
+
+    // ---- hand over: to whom and what goes with it; then the one screen that makes the person stop and read ----
+    const travels = (name, a) => h("div", { class: "facts", id: "ax-travels" }, h("div", { class: "fact" }, h("span", { class: "k" }, "Manager"), h("span", { class: "v" }, a.control.kind === "one" ? whoChip(a.control.manager, a.control.manager === ui.person) : controlWords(a.control), h("small", {}, "Stays as it is, and keeps working. The new owner can change it."))), h("div", { class: "fact" }, h("span", { class: "k" }, "Recovery contact"), h("span", { class: "v" }, whoChip(a.recovery, a.recovery === ui.person), h("small", {}, "Stays as it is unless you remove it below."))), a.deployed && h("div", { class: "fact" }, h("span", { class: "k" }, "App and website"), h("span", { class: "v" }, a.deployed.address, h("small", {}, "Stay live.")))) ;
+    const handoverPage = (name, a) => {
+        const f = ui.form;
+        if (f.to === undefined) Object.assign(f, { to: "", drop: true });
+        const next = h("button", { class: "go lg", type: "submit", id: "ax-continue" }, "Continue");
+        const hint = h("p", { class: "na-hint", role: "status", id: "ax-hint" });
+        const sync = () => {
+            const [words, tone] = personHint(f.to, "");
+            hint.textContent = f.to === ui.person ? "You already own it." : words || " ";
+            hint.dataset.tone = f.to === ui.person ? "stop" : tone;
+            next.disabled = !S.PEOPLE.includes(f.to) || f.to === ui.person;
+            next.classList.toggle("off", next.disabled);
+        };
+        const form = h(
+            "form",
+            { class: "form", novalidate: true, onsubmit: (e) => (e.preventDefault(), (ui.route = { page: "account", account: name, sub: "confirm" }), draw()) },
+            h("label", { class: "field" }, h("span", {}, "Who gets it"), nameField("ax-to", f.to, "carol-2026", "Name of the new owner", (n) => ((f.to = n), sync())), hint),
+            h("h2", {}, "What goes with it"),
+            travels(name, a),
+            a.recovery === ui.person && h("label", { class: "ax-check", id: "ax-drop-row" }, h("input", { type: "checkbox", id: "ax-drop", checked: f.drop, onchange: (e) => (f.drop = e.target.checked) }), h("span", {}, h("b", {}, `Remove ${ui.person} as recovery contact`), h("small", {}, "A recovery contact can ask to become the owner. If you stay one, you could take the account back. The new owner becomes their own recovery contact until they choose somebody."))),
+            h("div", { class: "acts ax-split" }, h("button", { class: "go quiet ax-grey", type: "button", id: "ax-market", onclick: () => go({ page: "account", account: name, sub: "market" }) }, "Offer it on the market instead"), next),
+        );
+        sync();
+        return frame(back(name), h("h1", {}, "Hand over ownership"), h("p", { class: "lede" }, `Give ${name} to somebody else. They have to accept before it is theirs.`), form);
+    };
+    const confirmPage = (name, a) => {
+        const f = ui.form;
+        const drop = f.drop && a.recovery === ui.person;
+        const li = (text) => h("li", {}, text);
+        return frame(
+            h("button", { class: "back plain", type: "button", id: "ax-back", onclick: () => ((ui.route = { page: "account", account: name, sub: "handover" }), draw()) }, "‹ Back"),
+            h("h1", {}, `Give ${name} to ${f.to}?`),
+            h("p", { class: "lede" }, `Read this before you go on. Once ${f.to} accepts, only ${f.to} can undo it.`),
+            h("div", { class: "ax-two" }, h("div", { class: "pcard", id: "ax-they" }, h("h3", {}, `${f.to} will be able to`), h("ul", { class: "ax-ul" }, li(`act as ${name}, always`), li("choose and change who manages it"), li("choose and change its recovery contact"), li("hand it to somebody else, or sell it"))), h("div", { class: "pcard", id: "ax-you" }, h("h3", {}, "You will no longer be able to"), h("ul", { class: "ax-ul no" }, li(`act as ${name}, unless ${f.to} makes you its manager`), li("change who manages it"), li(drop ? "get it back by a reset: you stop being its recovery contact" : "change its recovery contact (you stay its recovery contact, and could ask to take it back)"), li(`take it back, once ${f.to} has accepted`)))),
+            h("p", { class: "pays" }, `${a.control.kind === "one" ? `${a.control.manager} keeps managing it` : `${controlWords(a.control)} stays`}. Until ${f.to} accepts, it is still yours and you can take the offer back.`),
+            refusedLine(),
+            h("div", { class: "acts" }, h("button", { class: "go lg", type: "button", id: "ax-confirm", onclick: () => withPasskey(`Give ${name} to ${f.to}`, () => sent(S.offerOwnership(ui.person, name, f.to, { dropRecovery: f.drop }), () => go({ page: "account", account: name }, `Offered to ${f.to}.`))) }, "Hand over with passkey")),
+        );
+    };
+    const marketPage = (name, a) => {
+        const f = ui.form;
+        if (f.price === undefined) f.price = "50";
+        const manager = a.control.kind === "one" ? `${a.control.manager} keeps managing it` : a.control.kind === "team" ? "The team keeps managing it" : "Nobody manages it";
+        const price = h("input", { class: "na-field", id: "ax-price", value: f.price, inputmode: "numeric", "aria-label": "Price in PSI" });
+        price.addEventListener("input", () => {
+            price.value = f.price = price.value.replace(/[^0-9]/g, "").replace(/^0+/, "").slice(0, 7);
+            $("ax-list").disabled = !f.price;
+        });
+        return frame(
+            h("button", { class: "back plain", type: "button", id: "ax-back", onclick: () => go({ page: "account", account: name, sub: "handover" }) }, "‹ Back"),
+            h("h1", {}, `Offer ${name} on the market`),
+            h("p", { class: "lede" }, "Instead of naming who gets it, let anybody buy it. The market holds the account for you until then."),
+            h("div", { class: "facts", id: "ax-listed-means" }, h("div", { class: "fact" }, h("span", { class: "k" }, "While it is listed"), h("span", { class: "v" }, `The market holds ${name}. ${manager}, exactly as before.`, h("small", {}, "You cannot change how it is controlled, change its recovery contact, or hand it over."))), h("div", { class: "fact" }, h("span", { class: "k" }, "Changing your mind"), h("span", { class: "v" }, "You can take it off the market at any time. It is yours again at once, and you can list it again later.")), h("div", { class: "fact" }, h("span", { class: "k" }, "When it sells"), h("span", { class: "v" }, `The buyer gets ${name} as it is, with its manager and its recovery contact (${a.recovery}), and is shown both first.`))),
+            h("label", { class: "field" }, h("span", {}, "Price, in PSI"), price),
+            refusedLine(),
+            h("div", { class: "acts" }, h("button", { class: "go lg", type: "button", id: "ax-list", onclick: () => withPasskey(`Put ${name} on the market for ${f.price} PSI`, () => sent(S.listOnMarket(ui.person, name, Number(f.price)), () => go({ page: "account", account: name }, `${name} is on the market.`))) }, "Put it on the market")),
+        );
+    };
+    const resetPage = (name, a) =>
+        frame(
+            back(name),
+            h("h1", {}, `Start an owner reset of ${name}`),
+            h("p", { class: "lede" }, `For when ${a.owner} has lost access. You are its recovery contact.`),
+            h("div", { class: "facts" }, h("div", { class: "fact" }, h("span", { class: "k" }, "New owner"), h("span", { class: "v" }, whoChip(ui.person, true), h("small", {}, "After the wait, you become the owner."))), h("div", { class: "fact" }, h("span", { class: "k" }, "The wait"), h("span", { class: "v" }, `${S.WAIT_DAYS} days. Until then nothing changes: ${a.owner} stays the owner and its managers keep working.`)), h("div", { class: "fact" }, h("span", { class: "k" }, `${a.owner} is told`), h("span", { class: "v" }, `At once, in Home. If ${a.owner} still has access, they can cancel it with one press.`))),
+            refusedLine(),
+            h("div", { class: "acts" }, h("button", { class: "go lg", type: "button", id: "ax-reset-go", onclick: () => withPasskey(`Start an owner reset of ${name}`, () => sent(S.startRecovery(ui.person, name, ui.person), () => go({ page: "account", account: name }, `The ${S.WAIT_DAYS}-day wait has begun. ${a.owner} has been told.`))) }, `Start the ${S.WAIT_DAYS}-day wait`)),
+        );
+
+    // =====================================================================================================
+    // FILES, as the account in use: upload a folder, deploy it. (Drawn by hand to look like the Files app.)
+    // =====================================================================================================
+    const F = S.SHOP_SITE;
+    const filesPage = () => {
+        const name = ui.route.account;
+        const a = S.account(name);
+        const own = !a;
+        const has = !!a && a.folders.includes(F.name);
+        const open = has && ui.route.folder === F.name;
+        const live = !!a?.deployed;
+        const may = own || S.standing(ui.person, name).manager || S.standing(ui.person, name).owner;
+        const side = h("aside", { class: "fl-side" }, h("h4", {}, "Where your files are"), h("button", { class: "fl-place on", type: "button" }, h("span", { "aria-hidden": "true" }, "⛓"), h("span", {}, h("b", {}, `${name}/`), h("small", {}, `on ${NET}`))), h("button", { class: "fl-place", type: "button", "data-inert": "", title: "Not part of this mock" }, h("span", { "aria-hidden": "true" }, "💻"), h("span", {}, h("b", {}, "local/"), h("small", {}, "kept in this browser"))));
+        const upload = h("button", { class: `fl-btn${has ? "" : " pri"}`, type: "button", id: "fl-upload", disabled: !may || has, onclick: () => sent(S.upload(ui.person, name, F), () => go({ page: "files", account: name, folder: F.name }, `Uploaded ${F.files.length} files to ${F.name}.`)) }, "Upload folder");
+        const deploy = has && h("button", { class: `fl-btn${live ? "" : " pri"}`, type: "button", id: "fl-deploy", onclick: () => ((ui.ask = { account: name, folder: F.name }), draw()) }, live ? "Deploy again" : "Deploy");
+        const rows = !has
+            ? [h("div", { class: "fl-empty", id: "fl-empty" }, h("b", {}, "Nothing here yet"), h("span", {}, may ? "Upload a folder to start. A folder with an app and a website in it can be deployed." : `You do not manage ${name}.`))]
+            : open
+              ? F.files.map((f) => h("div", { class: "fl-row" }, h("span", { class: "fl-ico", "aria-hidden": "true" }, f.kind === "app" ? "⚙" : "▫"), h("span", { class: "fl-nm" }, f.path), h("span", { class: "fl-sz" }, f.size), h("span", { class: "fl-kind" }, f.kind)))
+              : [h("button", { class: "fl-row fl-folder", type: "button", id: "fl-open-folder", onclick: () => go({ page: "files", account: name, folder: F.name }) }, h("span", { class: "fl-ico", "aria-hidden": "true" }, "▸"), h("span", { class: "fl-nm" }, F.name), h("span", { class: "fl-sz" }, "folder"), h("span", { class: "fl-kind" }, live ? "live" : "an app and a website"))];
+        return h(
+            "div",
+            { class: "fl-app", id: "files" },
+            side,
+            h(
+                "div",
+                { class: "fl-main" },
+                h("div", { class: "fl-head" }, h("h1", {}, h("span", { "aria-hidden": "true" }, "⛓ "), open ? [h("button", { class: "fl-crumb", type: "button", id: "fl-up", onclick: () => go({ page: "files", account: name }) }, `${name}/`), ` ${F.name}/`] : `${name}/`), h("p", { class: "fl-use" }, has ? h("b", {}, "258 KB") : h("b", {}, "0 KB"), " of 1.0 GB kept"), h("div", { class: "fl-meter" }, h("i", { style: `width:${has ? 3 : 0}%` }))),
+                live && h("div", { class: "fl-note ok", id: "fl-deployed", role: "status" }, h("div", {}, h("b", {}, "Deployed"), h("small", {}, `Live at ${a.deployed.address} — the app from ${F.code}, the website from ${F.site}/.`)), h("button", { class: "fl-btn pri", type: "button", id: "fl-open-live", onclick: () => go({ page: "site", account: name }) }, "Open")),
+                open && !live && h("div", { class: "fl-note", id: "fl-can-deploy" }, h("div", {}, h("b", {}, "This folder can be deployed"), h("small", {}, `It holds an app (${F.code}) and a website (${F.site}/). Deploying makes both live at ${name}.${S.NETWORK}.`))),
+                ui.said && !live && h("p", { class: "fl-said", role: "status" }, ui.said),
+                ui.form.refused && h("div", { class: "fl-note bad", role: "alert" }, h("div", {}, h("b", {}, "Not done"), h("small", {}, ui.form.refused))),
+                h("div", { class: "fl-tools" }, deploy, upload, h("button", { class: "fl-btn", type: "button", "data-inert": "", disabled: true }, "New folder")),
+                h("div", { class: "fl-list" }, rows),
+            ),
+        );
+    };
+    const sitePage = () => h("div", { class: "ax-site", id: "site" }, h("div", { class: "ax-site-bar" }, h("span", { "aria-hidden": "true" }, "🔒"), h("span", { id: "site-address" }, `${ui.route.account}.${S.NETWORK}`)), h("div", { class: "ax-site-body" }, h("h1", {}, "Shop 2026"), h("p", {}, "Open for orders. This is the website from the folder that was deployed."), h("div", { class: "ax-site-grid" }, ["Mug", "Poster", "Tote bag"].map((x) => h("div", { class: "ax-site-item" }, h("div", { class: "ax-site-pic" }), h("b", {}, x), h("small", {}, "12 PSI"))))));
+
+    // ---- Home's approval sheet (dock.css `#ask`, roles.css `#ask-approve`): what will change, in a person's words ----
+    const askSheet = () => {
+        const { account, folder } = ui.ask;
+        const item = (what, details) => h("li", {}, h("span", { class: "what" }, what), h("details", {}, h("summary", {}, "Details"), h("code", {}, details)));
+        const close = () => ((ui.ask = null), draw());
+        return h(
+            "section",
+            { id: "ask", role: "dialog", "aria-modal": "true", "aria-labelledby": "ask-app", "data-own": "" },
+            h("header", { tabindex: "-1" }, h("span", { id: "ask-mark" }, mark(account, "mark role")), h("div", { class: "grow" }, h("b", { id: "ask-app" }, `Sending as ${account}`), h("small", { id: "ask-why" }, `${ui.person} as ${account} · asked by Files`)), h("button", { class: "ask-x", id: "ask-x", type: "button", "aria-label": "Close", onclick: close }, "×")),
+            h(
+                "div",
+                { id: "ask-role" },
+                h("div", { id: "ask-approve" }, h("ol", { id: "ask-approve-list", "aria-label": "What is sent" }, item(`Make ${F.code} the app that ${account} runs`, `from ${account}/${folder}/${F.code} · 212 KB · replaces what it runs now`), item(`Make ${F.site}/ the website at ${account}.${S.NETWORK}`, `from ${account}/${folder}/${F.site}/ · 4 files · replaces the website there now`), item(`You pay for sending it`, `${ui.person} pays the usual cost. Both changes happen together, or neither does.`))),
+                h(
+                    "div",
+                    { id: "ask-role-foot" },
+                    h(
+                        "div",
+                        { class: "row" },
+                        h("button", { class: "press", type: "button", id: "ask-role-approve", onclick: () => ((ui.ask = null), sent(S.deploy(ui.person, account, folder, F.code, F.site), () => go({ page: "files", account, folder }))) }, "Approve"),
+                        h("button", { class: "press quiet", type: "button", id: "ask-role-close", onclick: close }, "Cancel"),
+                    ),
+                ),
+            ),
+        );
+    };
+    const passkeySheet = () => h("div", { id: "ax-passkey", role: "dialog", "aria-modal": "true", "aria-label": "Passkey" }, h("div", { class: "card" }, h("div", { class: "ax-pk-ico", "aria-hidden": "true" }, "☝"), h("b", {}, "Use your passkey"), h("p", {}, ui.passkey.why), h("small", { class: "dim" }, "Stand-in for your device’s own passkey prompt."), h("div", { class: "row" }, h("button", { class: "press", type: "button", id: "pk-go", onclick: () => { const then = ui.passkey.then; ui.passkey = null; then(); } }, "Continue"), h("button", { class: "press quiet", type: "button", id: "pk-no", onclick: () => ((ui.passkey = null), draw()) }, "Cancel"))));
+
+    // =====================================================================================================
+    // THE MOCK'S OWN STRIP: the steps, who you are, the scheme, and Details (what was sent, what changed).
+    // =====================================================================================================
+    const COLS = { accounts: ["account", "ownerToken", "authService", "recovery", "pendingRecovery"], nft: ["id", "holder", "pendingTo"], "auth-delg": ["account", "manager"], "auth-multi": ["account", "members", "approvals"], files: ["path", "root"], setcode: ["account", "codeHash"], market: ["nft", "listingOwner", "price"] };
+    const cell = (v) => (v === null || v === undefined ? "—" : Array.isArray(v) ? `[${v.join(", ")}]` : typeof v === "object" ? `{ newOwner: ${v.newOwner}, in: ${v.in} }` : String(v));
+    const changeTable = (c) => {
+        const cols = COLS[c.table];
+        const row = (label, r, other) => h("tr", {}, h("th", {}, label), r ? cols.map((k) => h("td", { class: other && cell(r[k]) !== cell(other[k]) ? "mk-ch" : !other ? "mk-ch" : "" }, cell(r[k]))) : h("td", { colspan: String(cols.length), class: "mk-none" }, "(no row)"));
+        return h("div", { class: "mk-table" }, h("div", { class: "mk-tname" }, h("code", {}, c.table), ` row `, h("code", {}, c.key)), h("table", {}, h("thead", {}, h("tr", {}, h("th", {}), cols.map((k) => h("th", {}, k)))), h("tbody", {}, row("before", c.before, c.after && c.before ? c.after : null), row("after", c.after, c.before))));
+    };
+    const stateNow = () => {
+        const st = S.state();
+        const tables = Object.keys(COLS).filter((t) => Object.keys(st[t]).length);
+        if (!tables.length) return [h("p", { class: "mk-dim" }, "Nothing yet: no account has been created.")];
+        return tables.map((t) => h("div", { class: "mk-table" }, h("div", { class: "mk-tname" }, h("code", {}, t)), h("table", {}, h("thead", {}, h("tr", {}, COLS[t].map((k) => h("th", {}, k)))), h("tbody", {}, Object.values(st[t]).map((r) => h("tr", {}, COLS[t].map((k) => h("td", {}, cell(r[k])))))))));
+    };
+    const drawDetails = () => {
+        const step = steps[ui.step];
+        const tx = S.last();
+        $("mk-details").classList.toggle("open", ui.details);
+        $("mk-details-sum").setAttribute("aria-expanded", String(ui.details));
+        $("mk-details-sum").replaceChildren(h("span", { class: "mk-tri", "aria-hidden": "true" }, ui.details ? "▾" : "▸"), h("b", {}, "Details"), h("span", { class: "mk-dim" }, tx ? ` last sent: #${tx.no} ${tx.title} · ${tx.changes.length} row${tx.changes.length === 1 ? "" : "s"} changed` : " nothing sent yet"));
+        if (!ui.details) return $("mk-details-body").replaceChildren();
+        $("mk-details-body").replaceChildren(
+            h(
+                "div",
+                { class: "mk-col" },
+                h("h3", {}, "Sent"),
+                step.will && !step.done?.(ui) && h("div", { class: "mk-will" }, h("div", { class: "mk-dim" }, "This step will send (proposed):"), h("pre", {}, step.will.join("\n"))),
+                tx
+                    ? [h("div", { class: "mk-dim" }, `Last sent — transaction #${tx.no}: ${tx.title}`), h("pre", { id: "mk-actions" }, tx.actions.join("\n")), h("table", { class: "mk-kv" }, h("tbody", {}, h("tr", {}, h("th", {}, "Signs"), h("td", {}, tx.signer)), h("tr", {}, h("th", {}, "Pays"), h("td", {}, tx.payer)), h("tr", {}, h("th", {}, "Key"), h("td", {}, tx.key)))), h("ul", { class: "mk-notes" }, tx.notes.map((n) => h("li", {}, n)))]
+                    : h("p", { class: "mk-dim" }, "Nothing has been sent yet."),
+            ),
+            h("div", { class: "mk-col" }, h("h3", {}, "Changed"), tx ? tx.changes.map(changeTable) : h("p", { class: "mk-dim" }, "—"), h("h3", {}, "Chain state now (proposed tables)"), stateNow()),
+        );
+    };
+    const jump = (index) => {
+        const step = steps[index];
+        S.reset();
+        step.prep();
+        Object.assign(ui, { step: index, finished: false, person: step.who, role: step.role || null, route: { ...step.at }, panel: step.panel || null, ask: step.ask ? { account: SHOP, folder: F.name } : null, passkey: null, form: { ...(step.form || {}) }, said: null, steps: false });
+        draw();
+        $("stage").scrollTop = 0;
+    };
+    const switchPerson = (person) => {
+        if (person === ui.person) return;
+        Object.assign(ui, { person, role: null, route: { page: "home" }, panel: null, ask: null, passkey: null, form: {}, said: null });
+        // (The switch stands for signing in as that person. Where the walk's next step is that person's, it opens there.)
+        const step = steps[ui.step], next = steps[ui.step + 1];
+        if (step.done?.(ui) && next && next.flow === step.flow && next.who === person) ui.route = { ...next.at };
+        draw();
+    };
+    /** The walk moves on when what the step asked for was done on the screen. */
+    const advance = () => {
+        for (;;) {
+            const step = steps[ui.step], next = steps[ui.step + 1];
+            if (!step.done || !step.done(ui)) return (ui.finished = !!step.end);
+            if (!next || next.flow !== step.flow || next.aside || step.aside) return (ui.finished = true);
+            ui.step++;
+        }
+    };
+    const drawChrome = () => {
+        const step = steps[ui.step];
+        const flow = flows.find((f) => f.id === step.flow);
+        document.documentElement.dataset.mkSteps = ui.steps ? "1" : "";
+        $("mk-steps").replaceChildren(
+            ...flows.map((f) =>
+                h(
+                    "div",
+                    { class: "mk-flow" },
+                    h("div", { class: "mk-flow-name" }, `${f.id}. ${f.name}`),
+                    steps.map((s, i) => s.flow === f.id && h("button", { class: `mk-step${i === ui.step ? " on" : ""}${s.aside ? " aside" : ""}`, type: "button", "data-step": s.id, "aria-current": i === ui.step ? "step" : null, onclick: () => jump(i) }, h("span", { class: "mk-no" }, s.id), h("span", {}, s.title), h("span", { class: "mk-as" }, short(s.who)))),
+                ),
+            ),
+        );
+        $("mk-hint").replaceChildren(h("div", { class: "mk-hint-words" }, h("b", { id: "mk-step-title" }, `${step.id} · ${flow.name}: ${step.title}`), h("span", { id: "mk-press" }, ui.finished && !step.end ? "Done. Pick another step, or press Next." : step.press)), h("div", { class: "mk-nav" }, h("button", { class: "mk-btn", type: "button", id: "mk-back", disabled: ui.step === 0, onclick: () => jump(ui.step - 1) }, "‹ Back"), h("button", { class: "mk-btn pri", type: "button", id: "mk-next", disabled: ui.step === steps.length - 1, onclick: () => jump(ui.step + 1) }, "Next ›")));
+        $("mk-people").replaceChildren(h("span", { class: "mk-lab" }, "You are"), ...S.PEOPLE.map((p) => h("button", { class: "mk-seg", type: "button", id: `mk-as-${short(p)}`, "aria-pressed": String(ui.person === p), title: `Stands for signing in as ${p}`, onclick: () => switchPerson(p) }, short(p))));
+        $("mk-scheme").replaceChildren(...["dark", "auto", "light"].map((s) => h("button", { class: "mk-seg", type: "button", id: `mk-scheme-${s}`, "aria-pressed": String(ui.scheme === s), onclick: () => ((ui.scheme = s), draw()) }, s.charAt(0).toUpperCase() + s.slice(1))));
+        if (ui.scheme === "auto") delete document.documentElement.dataset.scheme;
+        else document.documentElement.dataset.scheme = ui.scheme;
+        drawDetails();
+        $("mk-steps").querySelector(".mk-step.on")?.scrollIntoView({ block: "nearest" });
+    };
+
+    const PAGES = { home: homePage, new: newPage, account: accountPage, files: filesPage, site: sitePage };
+    const draw = () => {
+        advance();
+        // (Which of the dock's two layouts: by the width the product has, as desk.ts `widthClass` does by the window's.)
+        document.body.dataset.width = $("device").clientWidth <= 700 ? "narrow" : "wide";
+        document.body.dataset.signed = "in";
+        document.body.dataset.view = ui.route.page === "home" || ui.route.page === "new" ? "desk" : "app";
+        if (ui.panel) document.body.dataset.panel = ui.panel;
+        else delete document.body.dataset.panel;
+        drawTop();
+        $("panel-me").classList.toggle("open", ui.panel === "me");
+        $("panel-me").replaceChildren(...(ui.panel === "me" ? mePanel() : []));
+        const stage = $("stage");
+        const keep = stage.scrollTop;
+        stage.replaceChildren(PAGES[ui.route.page](), ...(ui.ask ? [askSheet()] : []), ...(ui.passkey ? [passkeySheet()] : []));
+        stage.scrollTop = keep;
+        drawChrome();
+    };
+
+    const start = () => {
+        $("me").addEventListener("click", () => ((ui.panel = ui.panel === "me" ? null : "me"), draw()));
+        $("scrim").addEventListener("click", () => ((ui.panel = null), draw()));
+        $("net").addEventListener("click", () => go({ page: "home" }));
+        $("mk-details-sum").addEventListener("click", () => ((ui.details = !ui.details), draw()));
+        $("mk-steps-open").addEventListener("click", () => ((ui.steps = !ui.steps), draw()));
+        $("mk-steps-veil").addEventListener("click", () => ((ui.steps = false), draw()));
+        window.addEventListener("resize", draw);
+        const at = steps.findIndex((s) => s.id === decodeURIComponent(location.hash.slice(1)));
+        jump(at < 0 ? 0 : at);
+    };
+    /** For the walk (walk.mjs): the store, the steps, where the screen is. */
+    root.Mock = { ui, jump, hooks: S, flows, steps, goal: (id) => flows.find((f) => f.id === id).goal() };
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
+    else start();
+})(window);
