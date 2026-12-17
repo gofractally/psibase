@@ -104,7 +104,7 @@ fn header_of(name: &str, consensus: bool, code: bool, delta: bool) -> BlockHeade
             id
         },
         blockNum: if first { 2 } else { 7 },
-        time: BlockTime::from_ticks(1_800_000_000_000_000),
+        time: BlockTime::from_ticks(1_800_000_000),
         producer: account("prod"),
         term: if first { 0 } else { 3 },
         commitNum: if first { 0 } else { 5 },
@@ -132,8 +132,8 @@ fn with_places(packed: &[u8], extra: &[&[u8]]) -> Vec<u8> {
     let more = 4 * extra.len();
     let mut out = ((fixed + more) as u32).to_le_bytes().to_vec();
     // the fixed members, then the offsets there are, each that much later
-    out.extend_from_slice(&packed[4..4 + 156]);
-    for at in (4 + 156..4 + fixed).step_by(4) {
+    out.extend_from_slice(&packed[4..4 + 152]);
+    for at in (4 + 152..4 + fixed).step_by(4) {
         out.extend_from_slice(&((le32(at) + more) as u32).to_le_bytes());
     }
     let mut end = packed.len() - 4 + more;
@@ -216,7 +216,7 @@ fn made() -> Value {
                 "members": {
                     "previous": hex(&header.previous),
                     "blockNum": header.blockNum,
-                    "timeMicroseconds": header.time.ticks(),
+                    "timeSeconds": header.time.ticks(),
                     "producer": header.producer.to_string(),
                     "term": header.term,
                     "commitNum": header.commitNum,
@@ -353,13 +353,13 @@ fn headers_and_their_ids_are_as_the_vectors_say() {
     let neither = field(by_name("neither"), "header");
     let fixed = u32::from_le_bytes(neither[..4].try_into().unwrap()) as usize;
     assert_eq!(neither.len(), 4 + fixed);
-    // previous 32, blockNum 4, time 8, producer 8, term 4, commitNum 4,
+    // previous 32, blockNum 4, time 4, producer 8, term 4, commitNum 4,
     // consensusState 32, trxHash 32, eventMerkleRoot 32
-    assert_eq!(fixed, 156);
-    // trxHash is where trxMerkleRoot was: 32 bytes from byte 96 of the
-    // fixed part.
+    assert_eq!(fixed, 152);
+    // trxHash is where trxMerkleRoot was: 32 bytes from byte 88 of the
+    // fixed part (byte 92 of the packed header).
     assert_eq!(
-        neither[4 + 92..4 + 124],
+        neither[4 + 88..4 + 120],
         unhex(by_name("neither")["members"]["trxHash"].as_str().unwrap())[..]
     );
     // previousDelta present: three offsets more in the fixed part, and the
@@ -367,7 +367,7 @@ fn headers_and_their_ids_are_as_the_vectors_say() {
     // are the header's last.
     let delta = field(by_name("previousDelta"), "header");
     let fixed = u32::from_le_bytes(delta[..4].try_into().unwrap()) as usize;
-    assert_eq!(fixed, 156 + 12);
+    assert_eq!(fixed, 152 + 12);
     let reference = previous_delta();
     let mut tail = reference.id.to_vec();
     tail.extend_from_slice(&reference.size.to_le_bytes());

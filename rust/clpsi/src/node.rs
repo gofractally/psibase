@@ -199,7 +199,7 @@ impl TaposHead {
     pub fn head(&self) -> psibase::HeadTapos {
         psibase::HeadTapos {
             block_num: self.block_num,
-            time: self.time.floor::<psio::time::Seconds>(),
+            time: psibase::seconds_of(self.time),
             ref_block_suffix: self.ref_block_suffix,
             ref_block_index: self.ref_block_index,
         }

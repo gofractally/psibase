@@ -83,10 +83,16 @@ extern "C" {
 
     /// Start a new block
     ///
-    /// Starts a new block at time `time_us` (unix time). If
-    /// time_seconds is 0, then starts a new block 1 second after
-    /// the most recent.
-    pub fn startBlock(chain_handle: u32, time_us: i64, producer: u64, term: u32, commit_num: u32);
+    /// Starts a new block at `time_seconds` (seconds since 1970, 32
+    /// unsigned bits: gofractally/psibase#2581). If it is 0, then starts
+    /// a new block 1 second after the most recent.
+    pub fn startBlock(
+        chain_handle: u32,
+        time_seconds: u32,
+        producer: u64,
+        term: u32,
+        commit_num: u32,
+    );
 
     /// Runs an action
     ///

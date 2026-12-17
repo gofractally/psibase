@@ -217,7 +217,7 @@ impl Chain {
         )
         .unwrap();
         bc.start(
-            Some(psibase::BlockTime::from_ticks(seconds * 1_000_000)),
+            Some(psibase::block_time_from_seconds(seconds).unwrap()),
             AccountNumber::default(),
             0,
             0,
@@ -2067,7 +2067,7 @@ fn push(bc: &Rc<BlockContext>, tapos: Tapos, actions: Vec<Action>) -> Result<Vec
 }
 
 fn seconds(time: psibase::BlockTime) -> i64 {
-    time.since_epoch().ticks().div_euclid(1_000_000)
+    i64::from(time.ticks())
 }
 
 /// A tapos of a transaction that is not sequenced, for the block after the

@@ -944,11 +944,7 @@ impl TestChain {
     /// block now open, which is what an action pushed next reads. The
     /// clock by which this chain's relay accepts or voids a message.
     pub fn now(&self) -> i64 {
-        self.status()
-            .current
-            .time
-            .floor::<psio::time::Seconds>()
-            .ticks()
+        psibase::seconds_of(self.status().current.time).ticks()
     }
 
     /// MOVES THE CHAIN'S CLOCK: finishes the open block and opens one at
@@ -957,7 +953,7 @@ impl TestChain {
     pub fn at(&self, time: i64) {
         assert!(time > self.now(), "a chain's clock only goes forward");
         self.chain
-            .start_block_at(psibase::TimePointUSec::from_ticks(time * 1_000_000));
+            .start_block_at(psibase::BlockTime::from_ticks(u32::try_from(time).unwrap()));
         assert_eq!(self.now(), time);
     }
 }

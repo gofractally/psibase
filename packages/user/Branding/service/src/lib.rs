@@ -369,7 +369,7 @@ mod service {
         let table = EmittedTable::new();
         let serial = table.get_index_pk().get(&()).map_or(0, |row| row.serial) + 1;
         let status = status();
-        let time = status.current.time.floor::<psio::time::Seconds>().ticks();
+        let time = psibase::seconds_of(status.current.time).ticks();
         let profile = ProfileTable::read()
             .get_index_pk()
             .get(&())
@@ -414,7 +414,7 @@ mod service {
     fn publishName() {
         let status = status();
         if let Some(last) = EmittedTable::read().get_index_pk().get(&()) {
-            let now = status.current.time.floor::<psio::time::Seconds>().ticks();
+            let now = psibase::seconds_of(status.current.time).ticks();
             let old = now >= last.time + crate::REPUBLISH_AFTER;
             let changed =
                 status.consensus.next.is_none() && consensus_now(&status) != last.consensus;

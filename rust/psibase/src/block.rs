@@ -1,6 +1,6 @@
 #![allow(non_snake_case)]
 
-use crate::{AccountNumber, MethodNumber, Seconds, TimePointSec, TimePointUSec, VMOptions};
+use crate::{AccountNumber, MethodNumber, Seconds, TimePointSec, TimePointSec32, VMOptions};
 use async_graphql::{InputObject, SimpleObject, Union};
 
 // TODO: move
@@ -8,7 +8,7 @@ use async_graphql::{InputObject, SimpleObject, Union};
 pub type Checksum256 = [u8; 32];
 
 pub type BlockNum = u32;
-pub type BlockTime = TimePointUSec;
+pub type BlockTime = TimePointSec32;
 
 /// A synchronous call
 ///

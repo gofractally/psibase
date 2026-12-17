@@ -493,26 +493,31 @@ impl Chain {
         ChainEmptyResult { trace }.get().unwrap()
     }
 
-    /// Advance the blockchain time by the specified number of microseconds and start a new block.
+    /// Advance the blockchain time by `time` and start a new block.
     ///
-    /// This method increments the current block time by `seconds` and starts a new block at that time.
-    /// If no current block exists, it starts from a default time (e.g., 0 microseconds).
-    pub fn start_block_after(&self, micro_seconds: MicroSeconds) {
+    /// A block's time is a whole number of seconds
+    /// (gofractally/psibase#2580, #2581): a `time` with a part of a
+    /// second is refused, not rounded. If no current block exists, the
+    /// time is counted from 1970.
+    pub fn start_block_after(&self, time: MicroSeconds) {
         // Scope the immutable borrow to ensure it’s dropped before calling start_block_at
         let current_time = {
             let status = self.status.borrow();
-            status
-                .as_ref()
-                .map(|s| s.current.time)
-                .unwrap_or(TimePointUSec::from_ticks(0))
+            status.as_ref().map_or(0, |s| s.current.time.ticks())
         };
-        self.start_block_at(current_time + micro_seconds);
+        assert!(
+            time.ticks() % 1_000_000 == 0,
+            "a block's time must be a whole number of seconds"
+        );
+        let at = crate::block_time_from_seconds(i64::from(current_time) + time.ticks() / 1_000_000)
+            .expect("a block's time must be within 1970 to 2106");
+        self.start_block_at(at);
     }
 
-    fn push_start_block(&self, expiration: TimePointUSec) {
+    fn push_start_block(&self, expiration: BlockTime) {
         let trx = Transaction {
             tapos: Tapos {
-                expiration: expiration.ceil::<psio::time::Seconds>(),
+                expiration: crate::seconds_of(expiration),
                 refBlockSuffix: 0,
                 flags: 0,
                 refBlockIndex: 0,
@@ -567,11 +572,11 @@ impl Chain {
 
         // Guarantee that there is a recent block for fillTapos to use.
         if let Some(status) = status {
-            if status.current.time + MicroSeconds::from_ticks(1_000_000) < time {
+            if i64::from(status.current.time.ticks()) + 1 < i64::from(time.ticks()) {
                 unsafe {
                     tester_raw::startBlock(
                         self.chain_handle,
-                        (time - MicroSeconds::from_ticks(1_000_000)).ticks(),
+                        time.ticks() - 1,
                         producer.value,
                         term,
                         commit_num,
@@ -591,7 +596,7 @@ impl Chain {
             )
         }
         if status.is_some() {
-            self.push_start_block(time + MicroSeconds::from_ticks(1_000_000));
+            self.push_start_block(BlockTime::from_ticks(time.ticks().saturating_add(1)));
         }
         *status = self
             .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())
@@ -1350,7 +1355,7 @@ impl Chain {
     fn head_reference(&self) -> (TimePointSec, u8, u32) {
         let mut result = (TimePointSec::from_ticks(0), 0, 0);
         if let Some(status) = &*self.status.borrow() {
-            result.0 = status.current.time.floor::<psio::time::Seconds>();
+            result.0 = crate::seconds_of(status.current.time);
             if let Some(head) = &status.head {
                 let mut suffix = [0; 4];
                 suffix.copy_from_slice(&head.blockId[head.blockId.len() - 4..]);

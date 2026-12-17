@@ -203,7 +203,7 @@ impl HeadTapos {
         suffix.copy_from_slice(&id[28..]);
         HeadTapos {
             block_num,
-            time: time.floor::<psio::time::Seconds>(),
+            time: crate::seconds_of(time),
             ref_block_suffix: u32::from_le_bytes(suffix),
             ref_block_index: (block_num & 0x7f) as u8,
         }
@@ -298,7 +298,7 @@ fn head_of_reply(status: u16, body: &str) -> Result<HeadTapos, anyhow::Error> {
     };
     Ok(HeadTapos {
         block_num,
-        time: time.floor::<psio::time::Seconds>(),
+        time: crate::seconds_of(time),
         ref_block_suffix: reply.ref_block_suffix,
         ref_block_index: reply.ref_block_index,
     })

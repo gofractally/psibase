@@ -41,7 +41,7 @@ pub mod service {
             .unwrap()
             .unwrap();
 
-        status.current.time.floor::<psibase::psio::time::Seconds>()
+        psibase::seconds_of(status.current.time)
     }
 
     #[action]
@@ -172,10 +172,7 @@ pub mod service {
         let table = CredentialTable::read().get_index_by_pkh();
 
         let mut active_id = None;
-        let now = Transact::call()
-            .currentBlock()
-            .time
-            .floor::<psibase::psio::time::Seconds>();
+        let now = psibase::seconds_of(Transact::call().currentBlock().time);
         for claim in claims {
             if let Some(credential) = table.get(&psibase::sha256(&claim.rawData)) {
                 assert!(

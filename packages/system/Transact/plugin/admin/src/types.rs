@@ -41,7 +41,7 @@ impl Head {
         Ok(Head {
             ref_block_index: reply.ref_block_index,
             ref_block_suffix: reply.ref_block_suffix,
-            time: reply.time.floor::<psio::time::Seconds>(),
+            time: psibase::seconds_of(reply.time),
         })
     }
 
