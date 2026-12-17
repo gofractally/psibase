@@ -239,7 +239,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         };
         // (Loaded when the first transaction comes: a page that only reads does not pay for it.)
         const { checkSubmit } = await import("./consent");
-        await checkSubmit(transaction, page, user, await chainIdPromise, await stores(origin, user), shell);
+        await checkSubmit(transaction, page, user, await stores(origin, user), shell);
         // (Whether the plugin that made it was told a role account: ./acting.ts `whereItGoes`.)
         // (null: the page's app is the auth service of an account on the stack; it acts for the person, and nobody is asked.)
         const asked = [...pages.values()].find((p) => p.channel === request.channel && p.origin === origin);
@@ -263,8 +263,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
 
     /** The check's stores as a document of this origin has them. */
     const stores = async (origin: string, user: string): Promise<ConsentStores> => {
-        const [{ idbVouches }, { readAutoFill, FUEL_APP }, { readVerifiers }, { indexedDbBackend }, { AUTO_FILL_TABLE, AUTO_FILL_KEY }] = await Promise.all([
-            import("./vouches"),
+        const [{ readAutoFill, FUEL_APP }, { readVerifiers }, { indexedDbBackend }, { AUTO_FILL_TABLE, AUTO_FILL_KEY }] = await Promise.all([
             import("./consent"),
             import("./verifiers"),
             import("./tables"),
@@ -294,7 +293,6 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 // legacy key store; another app's session cannot be established, and is not assumed.
                 return app === page ? (await legacy.identity(origin, user)).user : undefined;
             },
-            vouched: (chain, u, service, app) => idbVouches(window.indexedDB).has(chain, u, service, app),
             // The vault's frame beside this one, asked again here: nothing of what the host compared is taken over.
             ownKeys: async (u, app) => {
                 const door = legacy.appKeys;

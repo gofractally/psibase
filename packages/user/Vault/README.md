@@ -415,7 +415,7 @@ rules do not say the same thing. Both, with what each rests on:
 
 - **What the tree records as seen.** On Safari itself (26.3.1,
   gofractally/psibase#2376; cited in `Supervisor/ui/src/host/frame.ts`,
-  `tables.ts`, `vouches.ts`, `storage-keys.ts`, `remote.ts`): a frame of one
+  `tables.ts`, `storage-keys.ts`, `remote.ts`): a frame of one
   origin of the network under ANOTHER APP'S page had its own localStorage,
   IndexedDB, Web Locks, BroadcastChannel and SharedWorker; cookies were one
   for all apps' pages. The test kit is written to that: the vault's switch

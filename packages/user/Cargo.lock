@@ -13,6 +13,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "accounts-cli-view"
+version = "0.29.0"
+dependencies = [
+ "accounts-client-api",
+ "psibase_client_plugin",
+ "psio",
+ "ratatui",
+]
+
+[[package]]
+name = "accounts-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "accounts-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "accounts-client-api",
+ "psibase",
+ "psibase_client_plugin",
+ "psio",
+ "wasmparser",
+]
+
+[[package]]
 name = "addr2line"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6268,9 +6297,11 @@ dependencies = [
 name = "tokens-client-plugin"
 version = "0.29.0"
 dependencies = [
+ "anyhow",
  "client-picture",
  "profiles-client-api",
  "psibase",
+ "psibase_broker",
  "psibase_client_plugin",
  "psio",
  "serde",

@@ -62,8 +62,13 @@ export const SHELL_APP = "cli";
 //   - the code that asks is THE APP'S OWN PAGE in a frame, so what the
 //     app's own page may have signed, its page in the dock may: its own
 //     actions, a transaction several apps' plugins built (JOINED), a
-//     standing permission, evidence (consent.ts, "THE DOCK"). Never an
-//     account-control service's action;
+//     standing permission, evidence (consent.ts, "THE DOCK"). That holds
+//     for an account-control service's own page too: the dock is
+//     implicitly trusted by this host, a router that testifies who sent
+//     what, so the page it names sends its own actions as from its own
+//     address. (The terminal page, also when the dock runs it, sends none
+//     of an account-control service's; and a page of `key-roots` is
+//     refused in the dock too: consent.ts.)
 //   - the session is the dock's own: who `home` is entered as is the ONE
 //     account for every app there, and every "entered as" the check asks
 //     is asked of it;

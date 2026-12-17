@@ -494,6 +494,14 @@ pub fn is_no_request(error: &psibase_client_plugin::Error) -> bool {
         .strip_prefix(NO_REQUEST)
         .is_some_and(|rest| rest.starts_with(": "))
 }
+/// The failure kind of ANY method for a caller it does not answer: every
+/// method answers one class of caller (the wallet's own view; another
+/// app's plugin acting for that app's own page; anybody), by who sent the
+/// message and which app's view began the chain of messages it belongs
+/// to. The failure's message begins `not-the-caller: `. Nothing was read,
+/// written or asked.
+pub const NOT_THE_CALLER: &str = "not-the-caller";
+
 /// How long a PAYMENT request waits for the user, and an approval for its
 /// asker, in seconds.
 pub const PAYMENT_WITHIN: u64 = 900;
@@ -1712,6 +1720,23 @@ pub mod link {
 
 interface! {
     /// What the wallet's views (and, where marked, other apps' plugins) ask.
+    ///
+    /// WHO MAY CALL: every method answers ONE class of caller, by the
+    /// broker's stamps on the message (who sent it; which app's view began
+    /// the chain of messages), and everybody else is refused
+    /// [`NOT_THE_CALLER`] before anything is read:
+    /// - the wallet's OWN VIEW (sent by a view of this app, on a chain
+    ///   this app's view began): every command, every setting, every read
+    ///   of what the account holds, did or decided;
+    /// - ANOTHER APP's plugin acting for that app's own page (sent by that
+    ///   plugin, on a chain that same app's view began; not a plugin a
+    ///   third app's page had called on the way): the methods under "for
+    ///   other apps' plugins", `cancel_request` and `card`, each then by
+    ///   its own rule (the person's grant, a question put to the person,
+    ///   a named app);
+    /// - ANYONE: `token`, `token_stats`, `find_token`, `symbol_price`,
+    ///   `to_units`, `to_decimal` (what is public).
+    /// The list is `callers::CALLERS` of the plugin.
     pub trait Api = "tokens" {
         /// From the broker, once, first: who is signed in, the name this
         /// plugin is deployed under, the network.
@@ -1722,8 +1747,8 @@ interface! {
         /// answer from the node.
         fn summary() -> Summary;
         /// What the app says of itself on the user's landing page (the
-        /// convention of `psibase_client_plugin::card`): for this app's
-        /// own view and for the landing page's plugin, nobody else.
+        /// convention of `psibase_client_plugin::card`): for the landing
+        /// page's plugin acting for the landing page, nobody else.
         fn card() -> psibase_client_plugin::card::Card;
         /// The user's balances by token number, each with its token's details.
         fn balances(page: Page) -> Connection<BalanceLine>;
@@ -2216,7 +2241,35 @@ interface! {
         /// holds for it, which is what the account was created with (an
         /// invite's fuel, a sign-up's standard buffer). Read from the
         /// stored history of that one address. Empty: none is kept.
+        ///
+        /// The address is the resource app's own (it is its trustee), so
+        /// its plugin is answered whichever page began the chain of calls
+        /// (the landing page's card, its own page), with no grant: the
+        /// read is made with the calling app as the trustee.
         fn first_fuel(token: u32) -> String;
+        /// WHAT THE ASKING APP ITSELF HOLDS for the signed-in account in
+        /// one token: the addresses whose trustee is the app whose plugin
+        /// asks and whose beneficiary is the signed-in account (a deposit
+        /// with an exchange, a bridge's holding, an escrow the app keeps),
+        /// each with its kind, its tag and its amount, in the order kind,
+        /// tag. A transfer that still waits is not among them.
+        ///
+        /// For another app's plugin, WITH NO GRANT AND NO QUESTION, and
+        /// whichever page began the chain of calls: the rows are the
+        /// asking app's own, which its own service holds already. WHOSE
+        /// rows is not an argument: it is the sender the broker stamps on
+        /// the call, and the node is asked for that trustee's rows alone.
+        /// So there is no way to ask this about another app's holdings,
+        /// or about the person's own balance: those are read under the
+        /// person's grant (`request_read`, `balances_of_user`,
+        /// `sources_of_user`).
+        ///
+        /// Read at the node a page at a time, forward only: `page.first`
+        /// rows after `page.after` (the `end_cursor` of the page before;
+        /// none: from the start). One token a call: there is no token 0,
+        /// and nothing is answered for it. Fails `not-signed-in` with
+        /// nobody signed in.
+        fn held_by_app(token: u32, page: Page) -> Connection<Held>;
     }
 }
 

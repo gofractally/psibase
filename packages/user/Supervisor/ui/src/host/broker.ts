@@ -23,13 +23,19 @@ export type HostCall = {
      * own accord).
      */
     root: number;
+    /**
+     * The app's own view asks, directly (`Asker::OwnView` of `HostCall::asker`, the broker's word): the asking module is a view, or the
+     * app's plugin while the request it serves was sent by its own view. False for a plugin that serves any other
+     * module's request, whatever page began the chain (`origin`), and for one that serves none.
+     */
+    own: boolean;
     method: string;
     json: string;
     /** Nothing is to be answered. */
     notification: boolean;
     /** `submit` only: the user is asked first. */
     confirm: boolean;
-    /** `submit` only: the service whose plugin vouched with a standing permission, when that is why nobody is asked. An older broker says none. */
+    /** `submit` only: the service whose own plugin built the actions and said its standing permission covers them, when that is why nobody is asked. An older broker says none. */
     under?: string | null;
     /** `submit` only: the services whose own plugins added actions and said the user allowed them (`HostCall::joined`), when that is why nobody is asked. */
     joined?: { service: string; how: string }[] | null;

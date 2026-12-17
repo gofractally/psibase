@@ -10,12 +10,11 @@
 //   - `HOST_TABLES_DB` (IndexedDB): the client plugins' persistent tables.
 //     A row's key is [chain id, user, app, table, key]. They hold what a
 //     plugin chose to keep on the device (which apps the user let read a
-//     profile, tokens the user watches, requests waiting for a decision).
+//     profile, tokens the user watches, requests waiting for a decision,
+//     and the standing permissions the user gave: those are their plugin's
+//     rows and nothing else, the host keeps no record of one).
 //     No credential, no token and no key is in them: a plugin is never
 //     given one.
-//   - `HOST_VOUCHES_DB` (IndexedDB): which service's plugin the host saw
-//     vouch for which app, by [chain id, user, service, app] (vouches.ts):
-//     the host's side of a standing permission. No credential.
 //   - `HOST_HABITS_DB` (IndexedDB): for [chain id, app], that the app's
 //     client plugin subscribed the last time it ran here (subscribed.ts):
 //     the host opens the event socket's connection ahead only then. A
@@ -43,8 +42,6 @@
 
 export const HOST_IDENTITY_KEY = "psibase.client-host.identity.v1";
 export const HOST_TABLES_DB = "psibase-client-plugin-tables";
-export const HOST_VOUCHES_DB = "psibase-client-host-vouches";
-export const HOST_VOUCHES_STORE = "vouches";
 export const HOST_HABITS_DB = "psibase-client-host-habits";
 export const HOST_HABITS_STORE = "subscribed";
 export const HOST_OUTSIDE_DB = "psibase-client-host-outside";
@@ -101,52 +98,6 @@ const removeRows = (idb: IDBFactory, app?: string) =>
     });
 
 /**
- * The host's record of standing permissions, all of it or what involves one
- * app (as the service that vouched, or as the app vouched for), removed in
- * one transaction. Never rejects.
- */
-const removeVouches = (idb: IDBFactory, app?: string) =>
-    new Promise<void>((resolve) => {
-        const failed = (e: unknown) => {
-            console.error("client host: the record of standing permissions could not be emptied:", e);
-            resolve();
-        };
-        try {
-            const open = idb.open(HOST_VOUCHES_DB, 1);
-            open.onupgradeneeded = () => open.result.createObjectStore(HOST_VOUCHES_STORE);
-            open.onerror = () => failed(open.error);
-            open.onblocked = () => failed("blocked");
-            open.onsuccess = () => {
-                const db = open.result;
-                db.onversionchange = () => db.close();
-                const tx = db.transaction(HOST_VOUCHES_STORE, "readwrite");
-                const store = tx.objectStore(HOST_VOUCHES_STORE);
-                if (app === undefined) store.clear();
-                else {
-                    const cursor = store.openKeyCursor();
-                    cursor.onsuccess = () => {
-                        const at = cursor.result;
-                        if (!at) return;
-                        // [chain id, user, service, app]
-                        if (Array.isArray(at.key) && (at.key[2] === app || at.key[3] === app)) store.delete(at.key);
-                        at.continue();
-                    };
-                }
-                tx.oncomplete = () => {
-                    db.close();
-                    resolve();
-                };
-                tx.onerror = tx.onabort = () => {
-                    db.close();
-                    failed(tx.error);
-                };
-            };
-        } catch (e) {
-            failed(e);
-        }
-    });
-
-/**
  * With no argument: removes everything the host keeps for this browser
  * (a change of the network's chain id; signing out of the browser does NOT:
  * `forgetHostSession`). First the
@@ -164,9 +115,9 @@ const removeVouches = (idb: IDBFactory, app?: string) =>
  * (tokens's standing permissions, profiles' Permission table). That is safe
  * only because a grant is honoured only while the user is signed in to the
  * app that keeps it. FOR A TRANSACTION that is enforced where it is signed:
- * the check (consent.ts, STANDING) requires the key store to have the
- * granting app entered as the same user, beside the host's own record of
- * the grant (vouches.ts), and both are tested. For a READ under a kept
+ * the check (consent.ts, STANDING and JOINED) requires the key store to
+ * have the granting app entered as the same user, and that is tested (the
+ * grant itself is the plugin's row and the plugin's decision). For a READ under a kept
  * grant (profiles' Permission) it is NOT yet enforced by the host: a
  * plugin no page opened is not loaded in the browser host, so nothing can
  * exercise one today; it MUST be enforced (a check of the granting app's
@@ -303,8 +254,8 @@ const dropTables = (idb: IDBFactory) =>
  * EACH THING THE HOST KEEPS, and how all of it is removed (for every app, user and network). Two groups:
  *   WHAT GOES WHEN THE PERSON SIGNS OUT OF THE BROWSER (`forgetHostSession`): `identity`, `floors`, `habits`:
  *     records of the host's own running and of who was here.
- *   WHAT THE PERSON AND THEIR APPS SAVED ON THE DEVICE (`eraseHostKept`): `rows` (the plugins' tables), `vouches`
- *     (the host's side of the standing permissions whose terms those rows hold), `outside` (the person's list of
+ *   WHAT THE PERSON AND THEIR APPS SAVED ON THE DEVICE (`eraseHostKept`): `rows` (the plugins' tables, the
+ *     standing permissions among them), `outside` (the person's list of
  *     outside hosts: their own setting, not a key), `tables` (the tables' database itself). SIGNING OUT
  *     LEAVES THESE: signing out removes keys, and erasing what is kept on the device is the person's own, explicit
  *     act (the sign-in page's "Erase what this browser kept").
@@ -315,7 +266,6 @@ export type HostKept = {
     habits(): Promise<void>;
     outside(): Promise<void>;
     rows(): Promise<void>;
-    vouches(): Promise<void>;
     tables(): Promise<void>;
 };
 
@@ -323,12 +273,12 @@ export type HostKept = {
 const browserKept = (): HostKept => {
     const idb = globalThis.indexedDB;
     const each = (remove: (idb: IDBFactory) => Promise<void>) => () => (idb ? remove(idb) : Promise.resolve());
-    return { identity: removeIdentity, floors: removeFloors, habits: each(removeHabits), outside: each(removeOutside), rows: each(removeRows), vouches: each(removeVouches), tables: each(dropTables) };
+    return { identity: removeIdentity, floors: removeFloors, habits: each(removeHabits), outside: each(removeOutside), rows: each(removeRows), tables: each(dropTables) };
 };
 
 /**
  * "SIGN OUT OF THIS BROWSER", the host's part: its records of its own running and of who was here go. WHAT THE APPS
- * SAVED ON THE DEVICE STAYS (the plugins' tables and the host's record of standing permissions): it is filed under
+ * SAVED ON THE DEVICE STAYS (the plugins' tables, the standing permissions among them): it is filed under
  * the account's name and is there when the account logs in again. Never rejects.
  */
 export const forgetHostSession = async (kept: HostKept = browserKept()): Promise<void> => {
@@ -339,12 +289,11 @@ export const forgetHostSession = async (kept: HostKept = browserKept()): Promise
 
 /**
  * "ERASE WHAT THIS BROWSER KEPT": what the apps saved on this device, of every account. First the rows, in one
- * transaction, so that nothing readable remains whatever else happens; the host's record of standing permissions,
- * which goes with the rows that hold their terms; then the database itself. Never rejects.
+ * transaction, so that nothing readable remains whatever else happens (the standing permissions are among those
+ * rows); then the database itself. Never rejects.
  */
 export const eraseHostKept = async (kept: HostKept = browserKept()): Promise<void> => {
     await kept.rows();
-    await kept.vouches();
     await kept.outside();
     await kept.tables();
 };
@@ -360,8 +309,6 @@ export const clearHostState = async (app?: string, kept: HostKept = browserKept(
     const idb = globalThis.indexedDB;
     if (!idb) return;
     await removeRows(idb, app);
-    // The host's record of standing permissions goes with the rows that hold their terms.
-    await removeVouches(idb, app);
     await removeHabits(idb, app);
     await removeOutside(idb, app);
 };

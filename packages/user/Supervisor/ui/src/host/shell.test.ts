@@ -46,18 +46,17 @@ const act = (service: string, method = "act") => ({ service, method, data: Uint8
 const packed = (actions: ReturnType<typeof act>[], user = "alice") => packTransaction(actions.map((a) => ({ sender: user, ...a })));
 const stores = (entered: Record<string, string | undefined>, asked: string[] = []): ConsentStores => ({
     enteredAs: async (app) => (asked.push(app), entered[app]),
-    vouched: async () => true,
     autoFill: async () => ({ ok: false, why: "not asked here" }),
     verifiers: async () => ["verify-x"],
 });
-const claims = (change: Partial<Claims> = {}): Claims => ({ chain: "c0ffee", user: "alice", page: "tokens", opener: "tokens", under: undefined, fuel: 0, confirm: false, ...change });
+const claims = (change: Partial<Claims> = {}): Claims => ({ user: "alice", page: "tokens", opener: "tokens", under: undefined, fuel: 0, confirm: false, ...change });
 const check = async (actions: ReturnType<typeof act>[], change: Partial<Claims>, entered: Record<string, string | undefined>, asked: string[] = []) => {
     const result = await checkHostTransaction(packed(actions), claims(change), stores(entered, asked));
     return result.ok ? result.checked.branch : result.why;
 };
 
 describe("THE CHECK for the terminal page", () => {
-    it("THE DOCK: an app's page there has what its own page has, under the dock's ONE session: its own actions, a transaction several apps' plugins built, a standing permission, evidence; never an account-control service's action", async () => {
+    it("THE DOCK: an app's page there has what its own page has, under the dock's ONE session: its own actions, a transaction several apps' plugins built, a standing permission, evidence; an account-control service's own page too", async () => {
         const asked: string[] = [];
         expect(await check([act("tokens", "transfer")], { shell: "home" }, { home: "alice" }, asked)).toBe("own");
         expect(asked).toEqual(["home"]);
@@ -73,8 +72,12 @@ describe("THE CHECK for the terminal page", () => {
         // STANDING, and evidence.
         expect(await check([act("tokens", "transfer")], { shell: "home", page: "shop", opener: "tokens", under: "tokens" }, { home: "alice" })).toBe("standing");
         expect(await check([act("bridge")], { shell: "home", page: "bridge", opener: "bridge", evidence: [{ verifyService: "verify-x", claim: Uint8Array.of(1), proof: Uint8Array.of(2), by: "bridge" }] }, { home: "alice" })).toBe("own");
-        // Never an account-control service's, and the dock has no actions of its own.
-        expect(await check([act("accounts", "setAuthServ")], { shell: "home", page: "accounts", opener: "accounts" }, { home: "alice" })).toMatch(/sent from its own page only, not from the dock/);
+        // An account-control service's own page there sends its own actions, as from its own address, under the
+        // dock's session (and only its own). The dock has no actions of its own.
+        const guarded: string[] = [];
+        expect(await check([act("accounts", "setAuthServ")], { shell: "home", page: "accounts", opener: "accounts" }, { home: "alice" }, guarded)).toBe("own");
+        expect(guarded).toEqual(["home"]);
+        expect(await check([act("accounts", "setAuthServ")], { shell: "home", page: "tokens", opener: "tokens" }, { home: "alice" })).toMatch(/an action of another service is not signed for a page of tokens unasked/);
         expect(await check([act("home")], { shell: "home", page: "home", opener: "home" }, { home: "alice" })).toMatch(/has no actions of its own/);
     });
     it("THE TERMINAL PAGE stays narrower than the dock: no joined transaction, no standing permission, no evidence", async () => {

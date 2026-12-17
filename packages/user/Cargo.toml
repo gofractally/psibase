@@ -113,6 +113,10 @@ members = [
     "../system/MultiAuth/cli-view",
     "../system/Roles/client-plugin",
     "../system/Roles/client-plugin/api",
+    # accounts' client plugin (packages/system/Accounts): the front of setcode.
+    "../system/Accounts/client-plugin",
+    "../system/Accounts/client-plugin/api",
+    "../system/Accounts/cli-view",
     # auth-delg's client plugin (packages/system/AuthDelegate): an account owned by the person in use.
     "../system/AuthDelegate/client-plugin",
     "../system/AuthDelegate/client-plugin/api",

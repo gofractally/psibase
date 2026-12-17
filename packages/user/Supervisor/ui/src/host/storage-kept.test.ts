@@ -11,25 +11,25 @@ const parts = () => {
     const removed: string[] = [];
     const now = (name: string) => () => void removed.push(name);
     const later = (name: string) => async () => void removed.push(name);
-    const kept: HostKept = { identity: now("identity"), floors: now("floors"), habits: later("habits"), outside: later("outside"), rows: later("rows"), vouches: later("vouches"), tables: later("tables") };
+    const kept: HostKept = { identity: now("identity"), floors: now("floors"), habits: later("habits"), outside: later("outside"), rows: later("rows"), tables: later("tables") };
     return { kept, removed };
 };
 
 describe("signing out of the browser, and erasing what it kept, are two acts", () => {
-    it("SIGN OUT LEAVES WHAT THE APPS SAVED: the plugins' rows, the record of standing permissions and the tables' database are not touched; the host's own records go", async () => {
+    it("SIGN OUT LEAVES WHAT THE APPS SAVED: the plugins' rows (the standing permissions among them) and the tables' database are not touched; the host's own records go", async () => {
         const { kept, removed } = parts();
         await forgetHostSession(kept);
         expect(removed).toEqual(["identity", "floors", "habits"]);
     });
-    it("ERASE LEAVES NO TABLE: the rows first, then the record of standing permissions, then the database itself; and nothing of the sign-out's", async () => {
+    it("ERASE LEAVES NO TABLE: the rows first, then the list of outside hosts, then the database itself; and nothing of the sign-out's", async () => {
         const { kept, removed } = parts();
         await eraseHostKept(kept);
-        expect(removed).toEqual(["rows", "vouches", "outside", "tables"]);
+        expect(removed).toEqual(["rows", "outside", "tables"]);
     });
     it("a network that is another chain now: everything, both groups", async () => {
         const { kept, removed } = parts();
         await clearHostState(undefined, kept);
-        expect([...removed].sort()).toEqual(["floors", "habits", "identity", "outside", "rows", "tables", "vouches"]);
+        expect([...removed].sort()).toEqual(["floors", "habits", "identity", "outside", "rows", "tables"]);
     });
 });
 
