@@ -113,6 +113,19 @@ pub const STRICT: &str = "PSIBASE_RUSTC_WRAPPER_STRICT";
 /// The target of the builds whose compiler calls are rewritten.
 pub const SERVICE_TARGET: &str = "wasm32-wasip1";
 
+/// Set for a wrapped build of something that is not a service (`cargo
+/// psibase module`): the target whose crates get a value, in place of
+/// `SERVICE_TARGET`. A build wraps one target.
+pub const TARGET: &str = "PSIBASE_RUSTC_WRAPPER_TARGET";
+
+/// The target the build this call belongs to is wrapped for.
+fn wrapped_target() -> String {
+    env::var(TARGET)
+        .ok()
+        .filter(|target| !target.is_empty())
+        .unwrap_or_else(|| SERVICE_TARGET.to_string())
+}
+
 /// Goes into every key, and into the flags of every service build (as
 /// `--cfg`, see `service_rustflags`), so that a change of how the value is
 /// made, or a target directory that was filled before there was a wrapper,
@@ -593,11 +606,16 @@ pub enum Rewrite {
 /// Decides the `-C metadata` of one compiler call. `args` are the
 /// compiler's arguments, without the compiler.
 pub fn rewrite(args: &[OsString], crate_env: &CrateEnv) -> Rewrite {
+    rewrite_for(args, crate_env, &wrapped_target())
+}
+
+/// `rewrite` in a build wrapped for the target `wrapped`.
+pub fn rewrite_for(args: &[OsString], crate_env: &CrateEnv, wrapped: &str) -> Rewrite {
     // Requirement of scope: only what is compiled for the service target.
     // Cargo gives `--target` to those calls and not to the ones for the
     // host (build scripts, proc-macros and their dependencies).
     let target = match option_values(args, "--target").first() {
-        Some((_, target)) if *target == SERVICE_TARGET => target.to_string(),
+        Some((_, target)) if *target == wrapped => target.to_string(),
         _ => return Rewrite::Unchanged,
     };
     let codegen = option_values(args, "-C");
@@ -1127,6 +1145,22 @@ pub fn wrap_service_build(
         None => command.env_remove(PACKAGES),
     };
     command.env_remove(GENERATED_CRATE);
+    // A service build inside a module build (or the other way round) is a
+    // build of its own target.
+    command.env_remove(TARGET);
+    Ok(())
+}
+
+/// The same for a cargo that builds a plain wasm module for `target` (a
+/// signer module, a client plugin): every crate compiled for that target
+/// gets its value as a service's crates do.
+pub fn wrap_module_build(
+    command: &mut tokio::process::Command,
+    packages: Option<&Path>,
+    target: &str,
+) -> std::io::Result<()> {
+    wrap_service_build(command, packages)?;
+    command.env(TARGET, target);
     Ok(())
 }
 
@@ -1208,6 +1242,52 @@ mod tests {
             Rewrite::Unchanged => panic!("not rewritten"),
             Rewrite::Failed(why) | Rewrite::NotInTable(why) => panic!("not rewritten: {why}"),
         }
+    }
+
+    /// A build wrapped for a plain wasm module (`cargo psibase module`):
+    /// the crates of that target get a value, one that is not the value of
+    /// the same crate built for a service, and equal under another root;
+    /// the crates of any other target are left alone, the service target
+    /// included.
+    #[test]
+    fn a_module_build_keys_the_crates_of_its_own_target() {
+        const MODULE: &str = "wasm32-unknown-unknown";
+        let for_module = |args: &[OsString]| -> Vec<OsString> {
+            args.iter()
+                .map(|arg| match arg.to_str() {
+                    Some(SERVICE_TARGET) => MODULE.into(),
+                    _ => arg.clone(),
+                })
+                .collect()
+        };
+        let (root_a, dir_a) = tree("signer");
+        let (root_b, dir_b) = tree("signer");
+        let env_a = crate_env(root_a.path(), &dir_a, "signer", "0.1.0");
+        let env_b = crate_env(root_b.path(), &dir_b, "signer", "0.1.0");
+        let service_args = lib_args("signer", "1111111111111111", &[]);
+        let module_args = for_module(&service_args);
+
+        let module = value_of(rewrite_for(&module_args, &env_a, MODULE));
+        assert_eq!(
+            module,
+            value_of(rewrite_for(
+                &for_module(&lib_args("signer", "2222222222222222", &[])),
+                &env_b,
+                MODULE
+            ))
+        );
+        assert_ne!(
+            module,
+            value_of(rewrite_for(&service_args, &env_a, SERVICE_TARGET))
+        );
+        assert_eq!(
+            rewrite_for(&service_args, &env_a, MODULE),
+            Rewrite::Unchanged
+        );
+        assert_eq!(
+            rewrite_for(&module_args, &env_a, SERVICE_TARGET),
+            Rewrite::Unchanged
+        );
     }
 
     #[test]

@@ -150,6 +150,11 @@ namespace
       DefaultTestChain t;
       AccountNumber    alice = t.addAccount(AccountNumber("alice"));
 
+      Fixture() = default;
+      // A chain of its own with these packages (the default chain has
+      // DefaultTestChain::defaultPackages())
+      explicit Fixture(const std::vector<std::string>& packages) : t(packages) {}
+
       // A transaction from `sender` carrying one claim for `key` that names
       // `service`. Every proof is verified whether or not it is needed.
       Transaction transaction(const Bytes& key, AccountNumber service, AccountNumber sender)
@@ -814,37 +819,101 @@ TEST_CASE("auth-sig: only keys that have a verifier are stored")
       }
       CHECK(authSig.newAccount(AccountNumber{"carolcarol"}, ok, ok, std::nullopt).succeeded());
    }
-   SECTION("a P-384 key is an account key, with its own verifier only")
+}
+
+// P-384 is a key type a chain has only if it installs VerifyP384
+// (gofractally/psibase#2554): no package names that one as a dependency, and
+// the tester's default chain is without it.
+TEST_CASE("auth-sig: a P-384 key is an account key on a chain that has verify-384")
+{
+   using SystemService::AuthSig::AuthSig;
+   using SystemService::AuthSig::KeySpec;
+   auto packages = DefaultTestChain::defaultPackages();
+   packages.push_back("VerifyP384");
+   Fixture f{packages};
+   auto&   t       = f.t;
+   auto    authSig = t.from(f.alice).to<AuthSig>();
    {
-      // (gofractally/psibase#2554. The key is stored as it is given, in
-      // either form of its point; a claim must name it byte for byte.)
-      auto r1 = getSubjectPublicKeyInfo(PrivateKeyInfo::create("secp256r1")).data;
-      auto ok = KeySpec::of(SubjectPublicKeyInfo{r1});
-      int  n  = 0;
-      for (const Bytes& key : {p384Compressed(), p384Uncompressed()})
+      auto code = t.kvGet<CodeRow>(CodeRow::db, codeKey(verifier::p384));
+      REQUIRE(code.has_value());
+      REQUIRE((code->flags & CodeRow::isVerify) != 0);
+   }
+
+   // (The key is stored as it is given, in either form of its point; a
+   // claim must name it byte for byte.)
+   auto r1 = getSubjectPublicKeyInfo(PrivateKeyInfo::create("secp256r1")).data;
+   auto ok = KeySpec::of(SubjectPublicKeyInfo{r1});
+   int  n  = 0;
+   for (const Bytes& key : {p384Compressed(), p384Uncompressed()})
+   {
+      INFO("key size " << key.size());
+      auto p384 = KeySpec::of(SubjectPublicKeyInfo{key});
+      // Under a verifier of another curve it is refused where it is set
+      for (auto other : {VerifyK1::service, VerifyR1::service, VerifyBr1::service})
       {
-         INFO("key size " << key.size());
-         auto p384 = KeySpec::of(SubjectPublicKeyInfo{key});
-         // Under a verifier of another curve it is refused where it is set
-         for (auto other : {VerifyK1::service, VerifyR1::service, VerifyBr1::service})
-         {
-            CHECK(authSig.setKeys(KeySpec{SubjectPublicKeyInfo{key}, 0, other}, ok)
-                      .failed("verifier is not allowed for this type of key"));
-            t.startBlock(0);
-         }
-         // and a key of another curve under P-384's verifier
-         CHECK(authSig.setKeys(KeySpec{SubjectPublicKeyInfo{r1}, 0, verifier::p384}, ok)
+         CHECK(authSig.setKeys(KeySpec{SubjectPublicKeyInfo{key}, 0, other}, ok)
                    .failed("verifier is not allowed for this type of key"));
          t.startBlock(0);
-         // As the owner key, as the active key, and with the verifier named
-         auto name = AccountNumber{n++ == 0 ? "p384small1" : "p384large1"};
-         CHECK(authSig.newAccount(name, p384, ok, std::nullopt).succeeded());
-         t.startBlock(0);
-         CHECK(authSig.setKeys(p384, p384).succeeded());
-         t.startBlock(0);
-         CHECK(authSig.setKeys(ok, KeySpec{SubjectPublicKeyInfo{key}, 0, verifier::p384})
-                   .succeeded());
-         t.startBlock(0);
       }
+      // and a key of another curve under P-384's verifier
+      CHECK(authSig.setKeys(KeySpec{SubjectPublicKeyInfo{r1}, 0, verifier::p384}, ok)
+                .failed("verifier is not allowed for this type of key"));
+      t.startBlock(0);
+      // As the owner key, as the active key, and with the verifier named
+      auto name = AccountNumber{n++ == 0 ? "p384small1" : "p384large1"};
+      CHECK(authSig.newAccount(name, p384, ok, std::nullopt).succeeded());
+      t.startBlock(0);
+      CHECK(authSig.setKeys(p384, p384).succeeded());
+      t.startBlock(0);
+      CHECK(authSig.setKeys(ok, KeySpec{SubjectPublicKeyInfo{key}, 0, verifier::p384})
+                .succeeded());
+      t.startBlock(0);
    }
+}
+
+// FAULT: auth-sig storing a key by the table of verifiers alone, without
+// asking whether the chain has the verify service: the account could then
+// never sign. Also: a default chain that has verify-384 after all.
+TEST_CASE("auth-sig: a key whose verify service the chain does not have is refused")
+{
+   using SystemService::AuthSig::AuthSig;
+   using SystemService::AuthSig::KeySpec;
+   Fixture f;
+   auto&   t       = f.t;
+   auto    authSig = t.from(f.alice).to<AuthSig>();
+
+   // The tester's default chain: every verifier of the 256-bit curves, and
+   // no verify-384, neither code nor account.
+   for (auto service : {VerifyK1::service, VerifyR1::service, VerifyBr1::service})
+      CHECK(t.kvGet<CodeRow>(CodeRow::db, codeKey(service)).has_value());
+   CHECK(!t.kvGet<CodeRow>(CodeRow::db, codeKey(verifier::p384)).has_value());
+   CHECK(!t.from(f.alice).to<SystemService::Accounts>().exists(verifier::p384).returnVal());
+
+   const char* refusal = "this chain has no verify-384 service: P-384 keys cannot be used here";
+   auto        k1      = getSubjectPublicKeyInfo(PrivateKeyInfo::create("secp256k1")).data;
+   auto        ok      = KeySpec::of(SubjectPublicKeyInfo{k1});
+   for (const Bytes& key : {p384Compressed(), p384Uncompressed()})
+   {
+      INFO("key size " << key.size());
+      auto p384 = KeySpec::of(SubjectPublicKeyInfo{key});
+      // As the owner key, as the active key, with the verifier named, and
+      // for a new account
+      CHECK(authSig.setKeys(p384, ok).failed(refusal));
+      t.startBlock(0);
+      CHECK(authSig.setKeys(ok, p384).failed(refusal));
+      t.startBlock(0);
+      CHECK(authSig.setKeys(ok, KeySpec{SubjectPublicKeyInfo{key}, 0, verifier::p384})
+                .failed(refusal));
+      t.startBlock(0);
+      CHECK(authSig.newAccount(AccountNumber{"p384none1"}, p384, ok, std::nullopt)
+                .failed(refusal));
+      t.startBlock(0);
+      CHECK(authSig.newAccount(AccountNumber{"p384none1"}, ok, p384, std::nullopt)
+                .failed(refusal));
+      t.startBlock(0);
+   }
+   // A key of a type the chain verifies is stored as before
+   CHECK(authSig.setKeys(ok, ok).succeeded());
+   t.startBlock(0);
+   CHECK(authSig.newAccount(AccountNumber{"k1account1"}, ok, ok, std::nullopt).succeeded());
 }

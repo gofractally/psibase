@@ -1,0 +1,46 @@
+[package]
+name = "psibase-cli"
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+edition.workspace = true
+description = "The `psibase` command-line tool"
+license.workspace = true
+
+# The program's source is the `psibase` package's src/main.rs, where it has
+# always been. It is a package of its own for what it links: the loader of
+# signer modules (psibase_signer, a wasm engine), which the `psibase`
+# library, linked by the node and by every service, must not depend on.
+[[bin]]
+name = "psibase"
+path = "../psibase/src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+chrono = "0.4"
+clap = { version = "4.5", features = ["derive", "env", "string"] }
+dialoguer = "0.11.0"
+flate2 = "1.0"
+futures = "0.3"
+getrandom = { version = "0.2", features = ["std"] }
+hyper-util = "0.1"
+indicatif = "0.17"
+mime_guess = "2.0"
+psibase.workspace = true
+# A P-384 key file is used through verify-384's signer module, the one that
+# ships with the tools (gofractally/psibase#2554).
+psibase_signer = { path = "../psibase_signer" }
+psio = { workspace = true, features = ["chrono", "async-graphql"] }
+regex.workspace = true
+reqwest = { version = "0.13", default-features = false, features = [
+    "json",
+    "rustls",
+    "gzip",
+] }
+serde = { version = "1.0", features = ["derive", "rc"] }
+serde_json.workspace = true
+sha2 = "0.10"
+tokio = { version = "1", features = ["full"] }
+tower = "0.5"
+psibase-rust-workspace-hack.workspace = true

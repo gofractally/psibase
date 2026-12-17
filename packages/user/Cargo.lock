@@ -4323,6 +4323,7 @@ dependencies = [
  "num-traits",
  "once_cell",
  "p256",
+ "p384",
  "percent-encoding",
  "pkcs8",
  "portable-atomic",

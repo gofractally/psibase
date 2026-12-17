@@ -1349,6 +1349,32 @@ fn find_psitest() -> OsString {
     "psitest".to_string().into()
 }
 
+/// The signer module of a key type for a KEY FILE: the one that ships with
+/// these tools (`share/psibase/signers/<verify service>/`), checked against
+/// the vectors beside it before it is given the file's key
+/// (gofractally/psibase#2554). Loaded once for each type.
+fn shipped_signer_module(
+    verifier: AccountNumber,
+) -> Result<Arc<psibase::SignerModule>, anyhow::Error> {
+    static LOADED: std::sync::Mutex<Vec<(AccountNumber, Arc<psibase::SignerModule>)>> =
+        std::sync::Mutex::new(Vec::new());
+    let mut loaded = LOADED.lock().unwrap();
+    if let Some((_, module)) = loaded.iter().find(|(name, _)| *name == verifier) {
+        return Ok(module.clone());
+    }
+    let signer = Arc::new(
+        psibase_signer::shipped(&data_directory()?, &verifier.to_string())
+            .with_context(|| format!("the signer module of {verifier} that ships with psibase"))?,
+    );
+    let for_key = signer.clone();
+    let module = Arc::new(psibase::SignerModule {
+        public_key_of_secret: Box::new(move |secret| Ok(for_key.public_key_of_secret(secret)?)),
+        sign_with_secret: Box::new(move |secret, id| Ok(signer.sign_with_secret(secret, id)?)),
+    });
+    loaded.push((verifier, module.clone()));
+    Ok(module)
+}
+
 fn data_directory() -> Result<PathBuf, anyhow::Error> {
     let exe = std::env::current_exe()?.canonicalize()?;
     let Some(parent) = exe.parent() else {
@@ -4019,6 +4045,9 @@ pub fn parse_api_endpoint(api_str: &str) -> Result<Url, anyhow::Error> {
 
 #[tokio::main]
 async fn main() -> Result<(), anyhow::Error> {
+    // Before any argument is read: a key file named by `--sign` is loaded
+    // while the arguments are parsed.
+    psibase::set_signer_modules(Box::new(shipped_signer_module));
     let args = parse_args()?;
     if let Some(help) = &args.help {
         return print_help(help);

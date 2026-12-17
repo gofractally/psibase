@@ -524,6 +524,67 @@ enum Command {
         /// The folder: `site/<account>` of a package being put together
         dir: PathBuf,
     },
+
+    /// Build a plain wasm module that is not a service (a signer module, a
+    /// client plugin): `cargo build --release --target <TARGET>` with the
+    /// packages named by `-p`, run as a service build is, so that the
+    /// module's bytes do not depend on the directory or the machine it is
+    /// built on. A crate that cannot be built that way fails the build.
+    Module {
+        /// The target the module is built for
+        #[clap(long, value_name = "TRIPLE", default_value = "wasm32-unknown-unknown")]
+        target: String,
+
+        /// More arguments for `cargo build`
+        #[clap(last = true, value_name = "CARGO_ARGS")]
+        cargo_args: Vec<OsString>,
+    },
+}
+
+/// `module`: see `Command::Module`.
+async fn build_module(args: &Args, target: &str, cargo_args: &[OsString]) -> Result<(), Error> {
+    let mut command = tokio::process::Command::new(get_cargo());
+    // As for a service (`service_rustflags`): cargo must build a crate
+    // again when the rule for its value changes, and it reads RUSTFLAGS in
+    // preference to the per-target variable.
+    let target_variable = format!(
+        "CARGO_TARGET_{}_RUSTFLAGS",
+        target.to_uppercase().replace(['-', '.'], "_")
+    );
+    let variable = if env::var_os("RUSTFLAGS").is_some() {
+        "RUSTFLAGS".to_string()
+    } else {
+        target_variable
+    };
+    let mut flags = env::var(&variable).unwrap_or_default();
+    if !flags.is_empty() {
+        flags.push(' ');
+    }
+    flags.push_str("--cfg=");
+    flags.push_str(rustc_wrapper::KEY_VERSION);
+    command.env(&variable, flags);
+    rustc_wrapper::wrap_module_build(&mut command, package_table(), target)
+        .context("cannot set cargo-psibase as the rustc wrapper")?;
+    // What is published must be the same everywhere, or not built.
+    command.env(rustc_wrapper::STRICT, "1");
+    command
+        .arg("build")
+        .arg("--release")
+        .arg(format!("--target={target}"))
+        .args(get_manifest_path(args))
+        .args(get_target_dir(args));
+    for package in &args.package {
+        command.arg("-p").arg(package);
+    }
+    command.args(cargo_args);
+    let status = command.status().await?;
+    if !status.success() {
+        exit_with_notices(status.code().unwrap_or(1));
+    }
+    if settle_notices().is_err() {
+        exit(1);
+    }
+    Ok(())
 }
 
 /// `compress-site`: every file under `dir`, by the rule `package` uses.
@@ -1869,7 +1930,10 @@ async fn main2(jclient: jobserver::FromEnv) -> Result<(), Error> {
     let jobs = AsyncJobServer::new(jclient, args.jobs)?;
 
     let metadata = get_metadata(&args)?;
-    check_psibase_version(&metadata);
+    // (a module need not be built on the SDK at all)
+    if !matches!(args.command, Command::Module { .. }) {
+        check_psibase_version(&metadata);
+    }
     let inputs = package_table_inputs(
         &metadata,
         args.target_dir
@@ -1932,6 +1996,10 @@ async fn main2(jclient: jobserver::FromEnv) -> Result<(), Error> {
             pretty("Done", "All tests passed");
         }
         Command::CompressSite { .. } => unreachable!("answered above"),
+        Command::Module { target, cargo_args } => {
+            build_module(&args, target, cargo_args).await?;
+            pretty("Done", "");
+        }
         Command::Install(opts) => {
             install(&jobs, &args, opts, &MetadataIndex::new(&metadata)).await?;
         }

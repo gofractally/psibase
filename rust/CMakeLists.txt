@@ -163,7 +163,7 @@ if(LIBSOFTHSM2 AND SOFTHSM2_UTIL)
 endif()
 add_test(
     NAME rs-tests
-    COMMAND env PSIBASE_DATADIR=${CMAKE_BINARY_DIR}/share/psibase ${rs_tests_softhsm} cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase -p cargo-psibase -p psibase-macros-lib -p psibase-macros-derive -p psibase_plugin
+    COMMAND env PSIBASE_DATADIR=${CMAKE_BINARY_DIR}/share/psibase ${rs_tests_softhsm} cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase -p psibase-cli -p cargo-psibase -p psibase-macros-lib -p psibase-macros-derive -p psibase_plugin
 )
 
 # The signer module of the verify-384 key type (gofractally/psibase#2554)
@@ -857,12 +857,15 @@ set_tests_properties(rust-node-send-files PROPERTIES
 )
 
 # A P-384 key made by the command line signs a transaction that the
-# verify-384 service accepts, on psinode-rs (gofractally/psibase#2554;
-# programs/psinode/tests/test_psibase.py). About 45 s.
+# verify-384 service accepts, on psinode-rs, on a chain that names VerifyP384;
+# and a chain of the Minimal set has no verify-384 and refuses such a key as
+# an account's (gofractally/psibase#2554;
+# programs/psinode/tests/test_psibase.py). About 90 s.
 add_test(
     NAME rust-node-sign-p384
     COMMAND ${rust_node_python_test} --test test_psibase --time-limit 300
             TestPsibase.test_sign_p384
+            TestPsibase.test_p384_needs_its_verifier
 )
 set_tests_properties(rust-node-sign-p384 PROPERTIES
     FIXTURES_REQUIRED "rust-node-tools"
