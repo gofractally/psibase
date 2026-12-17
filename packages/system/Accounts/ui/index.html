@@ -1,0 +1,114 @@
+<!doctype html>
+<!--
+    The Accounts app's own page, served at accounts.<root>: an account, in
+    tabs. Profile, Security and Authority say where each is managed today;
+    Program is real: whether the account runs a program, replacing it from a
+    file of the device, the requests of other apps to replace it, and the
+    apps that are always trusted to.
+
+    It is a VIEW of the accounts service's client plugin
+    (/client/client-plugin.wasm, under the supervisor) through ONE contract,
+    src/hooks.ts. It makes no request of its own and names no service
+    (doc/src/specifications/app-architecture/client-plugins.md). The mock
+    (vite.mock.config.mts) is this same file with the dummy hooks; the lines
+    marked data-live are what only a node can answer, and the mock leaves
+    them out.
+
+    Sizes: every control is at least 44 px high; one column at any width,
+    full-width buttons at 700 px and narrower. Dark, light or the device's:
+    the person's setting (/common/preferences.js answers the media rules).
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="referrer" content="no-referrer" />
+        <meta name="color-scheme" content="light dark" />
+        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%233b5bdb'/%3E%3Ccircle cx='16' cy='13' r='5' fill='%23fff'/%3E%3Cpath d='M7 27a9 9 0 0 1 18 0z' fill='%23fff'/%3E%3C/svg%3E" />
+        <title>Accounts</title>
+        <script src="/common/preferences.js" data-live></script>
+        <link rel="modulepreload" href="/common/common-lib.js" data-live />
+        <style>
+            :root {
+                --bg: #f5f6f8;
+                --panel: #ffffff;
+                --ink: #151922;
+                --muted: #5b6474;
+                --line: #e2e5eb;
+                --accent: #3b5bdb;
+                --accent-ink: #ffffff;
+                --warn-bg: #fff4e5;
+                --warn-ink: #8a4b00;
+                --good: #1a7f4b;
+                --bad: #b42318;
+            }
+            @media (prefers-color-scheme: dark) {
+                :root {
+                    --bg: #0f1115;
+                    --panel: #181b21;
+                    --ink: #eceef2;
+                    --muted: #9aa3b2;
+                    --line: #272b33;
+                    --accent: #7c93ff;
+                    --accent-ink: #0f1115;
+                    --warn-bg: #3a2a10;
+                    --warn-ink: #ffcf8a;
+                    --good: #6fd39b;
+                    --bad: #ff8a7a;
+                }
+            }
+            * { box-sizing: border-box; }
+            body { margin: 0; background: var(--bg); color: var(--ink); font: 17px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+            main { max-width: 40rem; margin: 0 auto; padding: 1.25rem 1rem 4rem; }
+            h2 { font-size: 1.15rem; margin: 0 0 0.6rem; }
+            p { margin: 0 0 0.6rem; }
+            .path { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; color: var(--muted); font-size: 0.95rem; margin-bottom: 0.9rem; }
+            .path .here { color: var(--ink); font-weight: 650; }
+            .path .sep { opacity: 0.6; }
+            .banner { background: var(--warn-bg); color: var(--warn-ink); border-radius: 10px; padding: 0.6rem 0.9rem; margin-bottom: 1rem; }
+            section { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 1.1rem 1.1rem 1.2rem; margin-bottom: 1rem; }
+            section.request { border-color: var(--accent); }
+            .tabs { display: flex; gap: 0.25rem; overflow-x: auto; border-bottom: 1px solid var(--line); margin-bottom: 1rem; }
+            .tabs button { flex: none; min-height: 44px; min-width: 44px; padding: 0 0.9rem; border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: none; color: var(--muted); }
+            .tabs button[aria-selected="true"] { color: var(--ink); font-weight: 650; border-bottom-color: var(--accent); }
+            button, a.button { font: inherit; min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 10px; padding: 0 1rem; cursor: pointer; text-decoration: none; }
+            button.primary, a.button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+            button:disabled { opacity: 0.55; cursor: default; }
+            button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+            .actions { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; margin-top: 0.9rem; }
+            .row { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; min-height: 44px; padding: 0.5rem 0; border-top: 1px solid var(--line); }
+            .row small, .note { color: var(--muted); font-size: 0.9rem; }
+            .row small { display: block; }
+            .row button { flex: none; }
+            .check { display: flex; align-items: center; gap: 0.7rem; min-height: 44px; margin-top: 0.4rem; cursor: pointer; }
+            .check input { width: 22px; height: 22px; flex: none; accent-color: var(--accent); }
+            .notice { color: var(--good); }
+            .bad { color: var(--bad); }
+            .empty { color: var(--muted); }
+            .big { font-size: 1.35rem; }
+            .file { font-weight: 650; overflow-wrap: anywhere; }
+            .account-name { color: var(--accent); font-weight: 650; white-space: nowrap; }
+            details { margin-top: 0.9rem; border-top: 1px solid var(--line); }
+            summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: var(--muted); }
+            summary::before { content: "▸"; margin-right: 0.5rem; }
+            details[open] summary::before { content: "▾"; }
+            summary::-webkit-details-marker { display: none; }
+            dl { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 0.35rem 1rem; font-size: 0.9rem; }
+            dt { color: var(--muted); }
+            dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+            .mock-bar { max-width: 40rem; margin: 0 auto; padding: 0.5rem 1rem; display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; color: var(--muted); font-size: 0.85rem; border-bottom: 1px dashed var(--line); }
+            .mock-bar a { min-height: 44px; display: inline-flex; align-items: center; padding: 0 0.6rem; color: var(--accent); }
+            .mock-bar a[aria-current="true"] { color: var(--ink); font-weight: 650; text-decoration: none; }
+            [hidden] { display: none !important; }
+            @media (max-width: 700px) {
+                .actions { flex-direction: column; align-items: stretch; }
+                dl { grid-template-columns: 1fr; gap: 0.1rem; }
+                dd { margin-bottom: 0.5rem; }
+            }
+        </style>
+    </head>
+    <body>
+        <main id="page"></main>
+        <script type="module" src="/src/main.ts"></script>
+    </body>
+</html>
