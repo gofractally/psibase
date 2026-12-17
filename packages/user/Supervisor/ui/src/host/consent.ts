@@ -18,11 +18,14 @@
 //                service is `p`, or a service whose FRONT is `p` (below).
 //     STANDING   `confirm` false, `under` = s (an app's name, not `p`):
 //                every non-fuel action's service is s; s is not on the
-//                DENYLIST; the key store has s entered as `u` too (a kept
-//                grant needs its app's session); and the host's own record
-//                vouch[chain][u][s][p] exists (./vouches.ts: written by the
-//                host when s's plugin said, on a call from a page of s,
-//                that the user gave p a standing permission).
+//                DENYLIST; s is not the file store (its `under` is AN
+//                APP'S FOLDER, below, and nothing else); and the key store
+//                has s entered as `u` too (a kept grant needs its app's
+//                session). `under` is the broker's word that s's OWN
+//                plugin built every action and said, in the same call,
+//                that a standing permission the user gave it covers them;
+//                that word is the whole reason they are signed unasked
+//                (WHOSE THE DECISION IS, below).
 //     JOINED     `confirm` false, no `under`, `joined` = a list of
 //                (service s, how) that is not empty (gofractally/
 //                psibase#2463): a transaction SEVERAL APPS' PLUGINS BUILT.
@@ -33,21 +36,39 @@
 //                not on the DENYLIST, except the ONE guarded service that
 //                may join (`JOINABLE_GUARDED`: `accounts`); the key
 //                store has every listed s entered as `u` too (the user
-//                decided on s's own page as `u`); and where `how` is
-//                `standing`, the host's own record vouch[chain][u][s][p]
-//                exists, as for STANDING. A `how` this code does not know
-//                is refused. WHAT IS NOT CHECKED HERE, because nothing here
-//                could check it: that s's plugin really consulted the user's
-//                approval before it said so. `joined` is the broker's word
-//                that s's OWN plugin added each of s's actions and said, in
-//                the same call, that the user allowed it; for `once` that
-//                word is the whole reason the action is signed unasked.
+//                decided on s's own page as `u`). `how` is `once` or
+//                `standing`, and both are signed alike; a `how` this code
+//                does not know is refused. WHAT IS NOT CHECKED HERE,
+//                because nothing here could check it: that s's plugin
+//                really consulted the user's approval, or its own kept
+//                permission, before it said so. `joined` is the broker's
+//                word that s's OWN plugin added each of s's actions and
+//                said, in the same call, that the user allowed it; for
+//                `once` and for `standing` that word is the whole reason
+//                the action is signed unasked.
 //     CONFIRMED  `confirm` true: REFUSED. Nobody but the owning app asks
 //                about its actions: there is no host-drawn question, and an
 //                action another app's plugin added WITHOUT its word that
 //                the user allowed it is not signed here.
 //   The branches are exclusive on the broker's fields: `under` with
 //   `confirm` true, and `joined` with either, is refused, not resolved.
+//
+// WHOSE THE DECISION IS (the owner's ruling). A standing permission is the
+// CLIENT PLUGIN's that keeps it: the plugin of s wrote it down when the
+// user gave it, in its own saved rows, and the plugin of s decides, each
+// time, whether it covers what is asked. It reads and writes those rows
+// through this host (tables.ts), but the host keeps NO RECORD OF ITS OWN
+// that a permission was given, and none is read here: a second copy of
+// "there is a grant" outside the plugin would be a second place that
+// decides, and one that knows nothing of the grant's terms. So STANDING and
+// a JOINED `standing` are signed on the owning plugin's word, exactly as a
+// JOINED `once` is. WHAT THIS CHECK STILL HOLDS, and holds for every
+// branch, is everything that is not the plugin's to say: WHOSE plugin
+// built which action (the broker's `under` and `joined`: a plugin speaks
+// for its own service's actions, and those of a service it is the front
+// of, and for no other); that s is entered as `u`; which services may be
+// spoken for this way at all (the DENYLIST, FRONT, `JOINABLE_GUARDED`);
+// and the pinned shapes (fuel, an app's folder, the publication suffix).
 //
 // THE NETWORK'S TERMINAL PAGE (`shell`; ./shell.ts says why it alone may).
 // For a page of the account `cli`, and of no other origin, `p` is the app
@@ -138,9 +159,9 @@
 // setting on the chain bounds; nobody else gains, and a user who has not
 // turned auto-fill on is never refilled.
 //
-// AN APP'S FOLDER IN THE USER'S FILES (`under` = the file store, and no
-// record of the host's is needed): the one other case where another
-// service's actions are signed unasked with nothing kept on this device.
+// AN APP'S FOLDER IN THE USER'S FILES (`under` = the file store): the one
+// case where another service's actions are signed unasked with nothing kept
+// on this device, not even a row of a plugin's.
 // THE GRANT IS ON THE CHAIN (the user's own `grant(app, quota)` to the file
 // store, or the network's small default for a bundled app, which the user
 // ends like any other; packages/user/Ipfs/service/src/apps.rs), and THE
@@ -154,17 +175,15 @@
 //     (the file's bytes, stored in the same transaction: if the write is
 //     refused nothing of it stays, and the quota bounds all an app can make
 //     the user store).
-// It is tried only where the host holds no standing permission of the file
-// store's for `p` (STANDING stays what it was), never from the terminal
-// page, and the file store must be entered as `u` like any service that
-// keeps a permission. That the file store's own plugin built the
-// transaction is the broker's word (`under`); the check does not rest on
-// it: whatever is signed this way is these actions, whoever made them, and
-// the worst they do is write `p`'s own folder within the user's quota.
-// WHY NOT A VOUCH: a vouch is this device's record of a grant it saw pass.
-// A grant of storage is the account's, on the chain, and holds on every
-// device the account signs in on; asking again on each would teach the
-// person to press yes.
+// THIS IS ALL THAT `under` = THE FILE STORE SIGNS: its plugin keeps no
+// standing permission of the other kind, so a transaction under it that is
+// not in this shape is refused, whatever the plugin said. Never from the
+// terminal page. The file store need NOT be entered as `u`: nothing of the
+// grant is its session's (a device that never opened Files writes too).
+// That the file store's own plugin built the transaction is the broker's
+// word (`under`); the check does not rest on it: whatever is signed this
+// way is these actions, whoever made them, and the worst they do is write
+// `p`'s own folder within the user's quota.
 //
 // A FRONT (policy, by service; the owner's ruling): a service that names a
 // front has NO CLIENT PLUGIN OF ITS OWN, and no page: the front's plugin
@@ -176,7 +195,7 @@
 //   - on a page of `accounts`, accounts' actions and setcode's are OWN;
 //   - for a page of `setcode` itself NOTHING is signed: it has no page;
 //   - no other page has setcode's actions as its OWN, and `setcode` is
-//     never a joined service nor what vouches: `accounts` is.
+//     never a joined service nor named by `under`: `accounts` is.
 //
 // DENYLIST (policy, by service): the account-control services. Their
 // actions are sent from their own apps' pages (OWN; at the app's own
@@ -186,12 +205,11 @@
 // "the app store asks Home to ask Accounts to setCode; the Accounts client
 // plugin can cache a permission to always trust the app store"):
 // `accounts`, and only it, may be a JOINED service on another app's page,
-// `once` or `standing` as any joined service is (a `standing` needs the
-// host's record, so a vouch IS recorded for it: host.ts, `vouch`; that
-// record is still never what a STANDING transaction, `under`, is signed
-// by), and its joined actions may be its own and those of the services it
-// fronts (setcode's). (No vouch is recorded for any other DENYLIST
-// service: host.ts, `vouch`.) WHEN CONFIRMED IS BUILT it must ask
+// `once` or `standing` as any joined service is (on its plugin's word: the
+// "always trust" is a row of the accounts plugin's own, WHOSE THE DECISION
+// IS, above), and its joined actions may be its own and those of the
+// services it fronts (setcode's). Nothing is signed `under` it, as under
+// any DENYLIST service. WHEN CONFIRMED IS BUILT it must ask
 // `denied` of EVERY action's service, not of one name: a confirmed
 // transaction may hold actions of several services.
 //
@@ -301,15 +319,13 @@ export const ALLOWED_HOW = ["once", "standing"] as const;
 
 /** What the caller knows of the transaction beside its bytes. Each is somebody's word; whose is said. */
 export type Claims = {
-    /** The network (its chain id, hex). */
-    chain: string;
     /** Who signs: who the host that asks is running as. */
     user: string;
     /** The page's app `p`: from the ORIGIN the browser recorded for the page that asked, never from a message. */
     page: string;
     /** The plugin that submitted (the broker's word). Not decided on; kept for the consent page. */
     opener: string;
-    /** The broker's `under`: the service whose plugin vouched with a standing permission. */
+    /** The broker's `under`: the service whose own plugin built the actions and said its standing permission covers them. */
     under: string | undefined;
     /** The broker's `fuel`: how many leading actions it obtained from the fuel app's plugin. */
     fuel: number;
@@ -348,8 +364,6 @@ export type AutoFillRead = { ok: true; setting: AutoFill } | { ok: false; why: s
 export type ConsentStores = {
     /** Who the key store has `app` entered as, read now; undefined: nobody, or it cannot be read. */
     enteredAs(app: string): Promise<string | undefined>;
-    /** Whether the host's record vouch[chain][user][service][app] exists. */
-    vouched(chain: string, user: string, service: string, app: string): Promise<boolean>;
     /** The user's auto-fill setting, read from this device and the node now (`readAutoFill`), or why there is none. Asked only when there is a fuel prefix. */
     autoFill(user: string): Promise<AutoFillRead>;
     /**
@@ -594,7 +608,7 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         if (shell !== undefined && page === shell) return no("the terminal page has no actions of its own");
         const session = shell ?? page;
         if (typeof confirm !== "boolean") return no("whether the user is asked is not said");
-        if (under !== undefined && !isApp(under)) return no("what vouches is not an app");
+        if (under !== undefined && !isApp(under)) return no("what keeps the standing permission is not an app");
         // JOINED, copied before the first await as the evidence is: what is tested is what was handed in.
         const said: unknown = claims.joined ?? [];
         if (!Array.isArray(said)) return no("the joined services are not a list");
@@ -722,11 +736,9 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
                 if (!rest.some((a) => ownerNumber(a.service) === number(j.service))) return no(`${j.service} is said to have joined, and no action is its`);
                 if (denied(j.service) && !JOINABLE_GUARDED.has(j.service)) return no(`an action of ${j.service} is sent from its own page only, never from another app's`);
             }
-            for (const j of joined) {
+            // (`once` or `standing`: the plugin's word either way, WHOSE THE DECISION IS. No record of this host's is read.)
+            for (const j of joined)
                 if ((await stores.enteredAs(sessionOf(j.service))) !== user) return no(`not-signed-in: ${j.service}, whose plugin allowed its action, is not entered as ${user} in this browser`);
-                if (j.how === "standing" && !(await stores.vouched(claims.chain, user, j.service, page)))
-                    return no(`${j.service} holds no standing permission the host saw ${user} give ${page}`);
-            }
             const pieces = await checkedEvidence();
             if (typeof pieces === "string") return no(pieces);
             return signed({ branch: "joined", actions, evidence: pieces });
@@ -743,19 +755,23 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         if (evidence.length > 0) return no("evidence: a transaction with evidence is not signed under a standing permission");
 
         if (under === page) return no("a standing permission is another app's");
-        // (The DENYLIST first: an account-control service, or a service whose front is one, vouches for nothing, whatever the actions are.)
+        // (The DENYLIST first: nothing is signed under an account-control service, or a service whose front is one, whatever the actions are.)
         if (denied(under)) return no(`an action of ${under} is never signed under a standing permission`);
         if (rest.some((a) => ownerNumber(a.service) !== number(under))) return no(`an action of another service is not signed under a standing permission of ${under}`);
-        // AN APP'S FOLDER: the grant is on the chain and the chain checks it; the shape is the protection. (Nothing
-        // of it is kept on this device: neither a vouch, nor Files being entered as the user in this browser, which
-        // a standing permission needs because its keeper's own session gave it. Here the user's signature as
-        // themselves, for this app's own folder, is all there is, and a device that never opened Files writes too.)
-        const folder = under === FILES_APP && appFolderShape(rest, page) === undefined;
-        const entered = (await stores.enteredAs(sessionOf(under))) === user;
-        if (entered && (await stores.vouched(claims.chain, user, under, page))) return signed({ branch: "standing", actions, evidence: [] });
-        if (folder) return signed({ branch: "app-folder", actions, evidence: [] });
-        if (!entered) return no(`not-signed-in: ${under}, which keeps the permission, is not entered as ${user} in this browser`);
-        return no(`${under} holds no standing permission the host saw ${user} give ${page}`);
+        // AN APP'S FOLDER: the grant is on the chain and the chain checks it; the shape is the protection, and it is
+        // ALL that is signed under the file store. (Nothing of it is kept on this device: not Files being entered
+        // as the user in this browser, which a standing permission needs because its keeper's own session gave it.
+        // Here the user's signature as themselves, for this app's own folder, is all there is, and a device that
+        // never opened Files writes too.)
+        if (under === FILES_APP) {
+            const wrong = appFolderShape(rest, page);
+            if (wrong) return no(`app-folder: ${wrong}`);
+            return signed({ branch: "app-folder", actions, evidence: [] });
+        }
+        // STANDING: the plugin of `under` built these actions and said its permission covers them (the broker's
+        // word). The decision is that plugin's, from its own saved rows; no record of this host's is read.
+        if ((await stores.enteredAs(sessionOf(under))) !== user) return no(`not-signed-in: ${under}, which keeps the permission, is not entered as ${user} in this browser`);
+        return signed({ branch: "standing", actions, evidence: [] });
     } catch (e) {
         return no(`unexpected: ${(e as Error)?.message ?? e}`);
     }
@@ -987,7 +1003,7 @@ export type HostTransaction = {
     view?: string;
 };
 /** `shell`: see `Claims.shell`. */
-export const checkSubmit = async (request: HostTransaction, page: string, user: string, chain: string, stores: ConsentStores, shell?: string) => {
+export const checkSubmit = async (request: HostTransaction, page: string, user: string, stores: ConsentStores, shell?: string) => {
     let packed: Uint8Array;
     try {
         packed = packTransaction(request.actions.map((a) => ({ sender: user, ...a })));
@@ -997,7 +1013,6 @@ export const checkSubmit = async (request: HostTransaction, page: string, user: 
     const result = await checkHostTransaction(
         packed,
         {
-            chain,
             user,
             page,
             opener: request.opener,

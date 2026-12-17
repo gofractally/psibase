@@ -1576,9 +1576,8 @@ export class Supervisor implements AppInterface {
     // `own`: the user's keys as their vault said them ONCE, before the first round (`ownKeysOfSubmit`): a round is
     // inside the transaction's lock, where the vault is not waited for.
     private async checkHostSubmit(app: string, user: string, transaction: HostTransaction, shell?: string, own?: OwnKeys): Promise<Checked> {
-        const [{ checkSubmit, readAutoFill, FUEL_APP }, { idbVouches }, { readSession }, { browserEnv }, { readVerifiers }, { indexedDbBackend }, { AUTO_FILL_TABLE, AUTO_FILL_KEY }] = await Promise.all([
+        const [{ checkSubmit, readAutoFill, FUEL_APP }, { readSession }, { browserEnv }, { readVerifiers }, { indexedDbBackend }, { AUTO_FILL_TABLE, AUTO_FILL_KEY }] = await Promise.all([
             import("./host/consent"),
-            import("./host/vouches"),
             import("./host/session-reader"),
             import("./host/token-reader"),
             import("./host/verifiers"),
@@ -1596,7 +1595,7 @@ export class Supervisor implements AppInterface {
             });
             return answer.ok ? answer.text() : undefined;
         };
-        return checkSubmit(transaction, app, user, chain, {
+        return checkSubmit(transaction, app, user, {
             // Which verify services the page's app may name in evidence: the chain's word, read
             // here again (host/verifiers.ts). Asked only for a transaction that carries evidence.
             verifiers: (other) => readVerifiers(other, ask),
@@ -1608,7 +1607,6 @@ export class Supervisor implements AppInterface {
                 const read = await readSession(other, chain, browserEnv());
                 return read.ok ? (read.session.user ?? undefined) : undefined;
             },
-            vouched: (c, u, service, other) => idbVouches(window.indexedDB).has(c, u, service, other),
             // The vault's answer of before the first round, for this user and this page's app and nobody else.
             ownKeys: async (u, other) => (u === user && other === app ? own : undefined),
             // (The device's row: the host's tables for this user and network, where the resource app's plugin keeps it.)

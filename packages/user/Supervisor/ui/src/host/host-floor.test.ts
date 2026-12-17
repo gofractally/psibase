@@ -14,7 +14,6 @@ import { ASK_AGAIN, NEAR_BLOCKS, REREAD_EVERY_MS, askAgain, judge, wanted } from
 import { FLOOR_STATED_MS } from "./floor-record";
 import { type Channel, ClientHost, type HostDeps, type Payload, type Stamped, type SubmitRequest, type Submitted, toHex } from "./host";
 import { memorySubscribed } from "./subscribed";
-import { memoryVouches } from "./vouches";
 
 const turns = async (n = 6) => {
     for (let i = 0; i < n; ++i) await new Promise((r) => setTimeout(r, 0));
@@ -80,7 +79,6 @@ const made = (node: ReturnType<typeof playedNode>, user = "alice", submitted: Su
         chain: CHAIN,
         token: () => (user ? "the-token" : undefined),
         session: 1,
-        vouches: memoryVouches(),
         subscribed: memorySubscribed(),
         broker: () => new Promise(() => undefined),
         loadPlugin: () => new Promise(() => undefined),

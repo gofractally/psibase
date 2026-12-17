@@ -7,7 +7,7 @@ use accounts_client_plugin::__dispatcher as plugin;
 use accounts_client_plugin::{api, check_code};
 use psibase::services::setcode::action_structs::setCode;
 use psibase::{AccountNumber, ServiceWrapper};
-use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
+use psibase_client_plugin::envelope::{Envelope, HOST, OK};
 use psibase_client_plugin::host::api::args;
 use psibase_client_plugin::host::{Action, Applied};
 use psibase_client_plugin::rt::{self, testing as broker};
@@ -27,10 +27,6 @@ const OTHER_MODULE: &[u8] = b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0\0\x02\x01a";
 #[derive(Default)]
 struct Host {
     store: Store,
-    /// `vouch` and `unvouch` as they came: (method, app).
-    told: Vec<(String, String)>,
-    /// What `vouch` is answered with, if not ok.
-    refuses_vouch: Option<String>,
     /// `tx_add_allowed` as it came: (handle, actions, how).
     allowed: Vec<(u64, Vec<Action>, u8)>,
     /// `submit` as it came.
@@ -86,14 +82,6 @@ impl Host {
                     "table_apply" => {
                         let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
                         (OK, psio::to_pssz(&self.store.apply(&a.writes)))
-                    }
-                    "vouch" | "unvouch" => {
-                        let (app,): (String,) = psio::from_pssz(&envelope.body).unwrap();
-                        self.told.push((envelope.method.clone(), app));
-                        match (&self.refuses_vouch, envelope.method.as_str()) {
-                            (Some(why), "vouch") => (ERROR, psio::to_pssz(why)),
-                            _ => (OK, Vec::new()),
-                        }
                     }
                     "tx_add_allowed" => {
                         let a: args::tx_add_allowed = psio::from_pssz(&envelope.body).unwrap();
@@ -200,12 +188,11 @@ impl Host {
             .collect()
     }
 
-    /// Whether the plugin asked the host for anything that signs, shows or records a trust.
+    /// Whether the plugin asked the host for anything that signs or shows (or for anything beside its tables).
     fn quiet(&self) -> bool {
         self.allowed.is_empty()
             && self.submitted.is_empty()
             && self.presented.is_empty()
-            && self.told.is_empty()
             && self.other.is_empty()
     }
 }
@@ -359,7 +346,6 @@ fn only_the_signed_in_account_has_its_own_program_replaced() {
     let id = needed(&host.app_sets("appstore", "alice", MODULE).unwrap_err());
     host.answer(&id, true, true).unwrap();
     host.presented.clear();
-    host.told.clear();
     assert!(host.app_sets("appstore", "bob", MODULE).is_err());
     assert!(host.quiet());
 }
@@ -413,12 +399,10 @@ fn an_approval_is_used_once_for_exactly_the_program_that_was_asked_about() {
     let id = needed(&host.app_sets("appstore", "alice", MODULE).unwrap_err());
     host.answer(&id, true, false).unwrap();
     assert_eq!(host.dismissed, vec![id.clone()]);
-    assert_eq!(host.told, vec![], "this once is no standing trust");
     assert!(host.allowed.is_empty(), "the answer adds nothing by itself");
     // Decided is decided: it is not listed as waiting, and no second answer makes a once into an always.
     assert!(host.requests().is_empty());
     assert!(host.answer(&id, true, true).is_err());
-    assert_eq!(host.told, vec![]);
     assert_eq!(host.trusted(), vec![]);
 
     // The call, delivered once more: added to the app's transaction, with the word `once`.
@@ -477,7 +461,6 @@ fn a_refusal_is_heard_once_and_adds_nothing() {
     let mut host = Host::start();
     let id = needed(&host.app_sets("appstore", "alice", MODULE).unwrap_err());
     host.answer(&id, false, true).unwrap();
-    assert_eq!(host.told, vec![], "a no with `always` trusts nobody");
     assert_eq!(host.trusted(), vec![]);
     let refused = host.app_sets("appstore", "alice", MODULE).unwrap_err();
     assert_eq!(
@@ -499,8 +482,9 @@ fn an_app_that_is_always_trusted_for_the_account_is_not_asked_about() {
     let id = needed(&host.app_sets("appstore", "alice", MODULE).unwrap_err());
     host.answer(&id, true, true).unwrap();
     assert_eq!(
-        host.told,
-        vec![("vouch".to_string(), "appstore".to_string())]
+        host.other,
+        Vec::<String>::new(),
+        "the trust is accounts' own row: no host is told of it"
     );
     assert_eq!(
         host.trusted(),
@@ -533,35 +517,16 @@ fn an_app_that_is_always_trusted_for_the_account_is_not_asked_about() {
 }
 
 #[test]
-fn a_trust_the_host_refuses_is_not_kept_and_the_request_still_waits() {
-    let mut host = Host::start();
-    let id = needed(&host.app_sets("appstore", "alice", MODULE).unwrap_err());
-    host.refuses_vouch = Some("not here".to_string());
-    assert_eq!(host.answer(&id, true, true).unwrap_err(), "not here");
-    assert_eq!(host.trusted(), vec![]);
-    assert!(host.dismissed.is_empty());
-    assert_eq!(
-        needed(&host.app_sets("appstore", "alice", MODULE).unwrap_err()),
-        id
-    );
-    assert!(host.allowed.is_empty());
-}
-
-#[test]
-fn a_trust_taken_back_is_forgotten_by_the_host_and_the_app_is_asked_about_again() {
+fn a_trust_taken_back_is_gone_and_the_app_is_asked_about_again() {
     let mut host = Host::start();
     let id = needed(&host.app_sets("appstore", "alice", MODULE).unwrap_err());
     host.answer(&id, true, true).unwrap();
-    host.told.clear();
     host.view(
         "distrust",
         psio::to_pssz(&("alice".to_string(), "appstore".to_string())),
     )
     .unwrap();
-    assert_eq!(
-        host.told,
-        vec![("unvouch".to_string(), "appstore".to_string())]
-    );
+    assert_eq!(host.other, Vec::<String>::new(), "no host is told");
     assert_eq!(host.trusted(), vec![]);
     needed(&host.app_sets("appstore", "alice", MODULE).unwrap_err());
     assert!(host.allowed.is_empty());
@@ -604,7 +569,6 @@ fn nobody_but_accounts_own_view_decides_and_nobody_but_an_apps_own_plugin_on_its
 
     // Who has a program set. Trust appstore first, so that only WHO ASKS stands between a call and the action.
     host.answer(&id, true, true).unwrap();
-    host.told.clear();
     let who = "refused: An account's program is replaced from the Accounts app, or by an app's own plugin while you are on that app's page.";
     for (origin, from, tx) in [
         // another app's view, with or without a transaction's number

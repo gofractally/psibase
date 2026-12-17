@@ -11,7 +11,6 @@ import type { HostCall } from "./broker";
 import { ASK_AGAIN as READ_AGAIN } from "./floor";
 import { ASK_AGAIN, type Channel, ClientHost, type HostDeps, type Stamped, type SubmitRequest, type Submitted, UNKNOWN_METHOD, toHex } from "./host";
 import { memorySubscribed } from "./subscribed";
-import { memoryVouches } from "./vouches";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 const text = (s: string) => new TextEncoder().encode(s);
@@ -28,7 +27,6 @@ const made = (answers: Stamped[], submitted: Submitted = { id: "", block: 0 }) =
     const host = new ClientHost({
         user: "alice",
         chain: "c0ffee",
-        vouches: memoryVouches(),
         subscribed: memorySubscribed(),
         read: async (app: string, contentType: string, body: Uint8Array) => {
             reads.push(`${app} ${contentType} ${new TextDecoder().decode(body)}`);

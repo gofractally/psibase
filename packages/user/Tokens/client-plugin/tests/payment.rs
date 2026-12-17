@@ -100,7 +100,7 @@ thread_local! {
 }
 
 /// Answers what the plugin asks of the host (storage, presenting, the
-/// shared transaction, vouching) until it asks no more. Returns the rest.
+/// shared transaction) until it asks no more. Returns the rest.
 fn host_serves(store: &mut Store) -> Vec<Envelope> {
     let mut rest = Vec::new();
     loop {
@@ -161,8 +161,7 @@ fn host_serves(store: &mut Store) -> Vec<Envelope> {
                     broker::reply(plugin, e.request, ERROR, psio::to_pssz(&nobody_to_ask()));
                     rest.push(e);
                 }
-                "present" | "dismiss" | "dismiss_to" | "vouch" | "unvouch" | "tx_add"
-                | "tx_add_allowed" => {
+                "present" | "dismiss" | "dismiss_to" | "tx_add" | "tx_add_allowed" => {
                     broker::reply(plugin, e.request, OK, Vec::new());
                     rest.push(e);
                 }
@@ -551,9 +550,8 @@ fn an_approval_covers_exactly_the_recorded_request_once() {
         .iter()
         .any(|e| e.to == VIEWS && e.method == "decisions_changed"));
     assert!(
-        !out.iter()
-            .any(|e| e.method.starts_with("tx_add") || e.method == "vouch"),
-        "deciding adds nothing and vouches for nothing"
+        !out.iter().any(|e| e.method.starts_with("tx_add")),
+        "deciding adds nothing"
     );
     // Decided, it still answers (a page reloaded after Approve says so).
     let r = request(&mut store, &id).unwrap();
@@ -875,14 +873,6 @@ fn in_future_gives_a_permission_for_that_app_token_and_destination_with_the_user
     // The limits are the USER's: here more a payment than was asked, less in all.
     let (reply, out) = decide_standing(&mut store, &id, "3", "4", 10);
     reply.unwrap();
-    let vouch = out
-        .iter()
-        .find(|e| e.method == "vouch")
-        .expect("the host is told, as for any standing permission");
-    assert_eq!(
-        psio::from_pssz::<args::vouch>(&vouch.body).unwrap().app,
-        "shop"
-    );
     assert!(out.iter().any(|e| e.method == "dismiss"));
     assert_eq!(
         (rows(&store, "StandingTo"), rows(&store, "Standing")),
@@ -995,17 +985,13 @@ fn in_future_gives_a_permission_for_that_app_token_and_destination_with_the_user
     )
     .0
     .is_err());
-    let (reply, out) = asks(
+    let (reply, _) = asks(
         &mut store,
         VIEW,
         "revoke_payment",
         psio::to_pssz(&("shop".to_string(), 1u32, Address::own("bob"))),
     );
     reply.unwrap();
-    assert!(
-        out.iter().any(|e| e.method == "unvouch"),
-        "none remains for the shop: the host forgets"
-    );
     let (reply, _) = pays(&mut store, "shop", &buy("1", "bob"));
     needed(&reply.unwrap_err());
 }

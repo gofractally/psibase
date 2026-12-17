@@ -25,10 +25,11 @@
 //!       approval up and adds the action with the word `once`. It covers
 //!       that program only: other bytes are another request.
 //!     - allowed, and "always trust <app> for this" ([`always`]): a row of
-//!       the persistent table `Trusted` for (account, app), told to the
-//!       host (`vouch`). From then on that app's requests for that account
-//!       are added with the word `standing` and nobody is asked, until the
-//!       person takes it back (`distrust`).
+//!       the persistent table `Trusted` for (account, app). That row is
+//!       the whole permission: the plugin reads it each time and decides,
+//!       and no host keeps a record of it. From then on that app's requests
+//!       for that account are added with the word `standing` and nobody is
+//!       asked, until the person takes it back (`distrust`).
 //!     - refused: the call fails with the kind `declined`, once.
 //!   A request nobody decided, and an approval nobody used, are dropped
 //!   after [`REQUEST_KEPT_S`].

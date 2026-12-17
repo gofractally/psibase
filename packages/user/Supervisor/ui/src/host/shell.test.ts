@@ -46,11 +46,10 @@ const act = (service: string, method = "act") => ({ service, method, data: Uint8
 const packed = (actions: ReturnType<typeof act>[], user = "alice") => packTransaction(actions.map((a) => ({ sender: user, ...a })));
 const stores = (entered: Record<string, string | undefined>, asked: string[] = []): ConsentStores => ({
     enteredAs: async (app) => (asked.push(app), entered[app]),
-    vouched: async () => true,
     autoFill: async () => ({ ok: false, why: "not asked here" }),
     verifiers: async () => ["verify-x"],
 });
-const claims = (change: Partial<Claims> = {}): Claims => ({ chain: "c0ffee", user: "alice", page: "tokens", opener: "tokens", under: undefined, fuel: 0, confirm: false, ...change });
+const claims = (change: Partial<Claims> = {}): Claims => ({ user: "alice", page: "tokens", opener: "tokens", under: undefined, fuel: 0, confirm: false, ...change });
 const check = async (actions: ReturnType<typeof act>[], change: Partial<Claims>, entered: Record<string, string | undefined>, asked: string[] = []) => {
     const result = await checkHostTransaction(packed(actions), claims(change), stores(entered, asked));
     return result.ok ? result.checked.branch : result.why;

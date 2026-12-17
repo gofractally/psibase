@@ -9,10 +9,8 @@ import { type AutoFill, type AutoFillRead, type Claims, type ConsentStores, DENI
 import { fromHex } from "./host";
 import fixture from "./transaction.fixture.json";
 import { AUTO_FILL_KEY, AUTO_FILL_TABLE, KEY_EXTENDED, KEY_PLAIN, NO_ARGUMENTS, type Transfer, accountNumber, autoFillRowOf, actionsOf, packSetRoots, packPublishAccount, packPublishAppKey, packSetAppPath, packTransaction, packTransfer, setAppPathOf } from "./transaction";
-import { memoryVouches } from "./vouches";
 
 const n = (name: string) => accountNumber(name)!;
-const CHAIN = "c0ffee";
 type Act = { sender?: string; service: string; method: string; data: Uint8Array };
 const act = (service: string, method = "act", data: Uint8Array = Uint8Array.of(1, 2, 3)): Act => ({ service, method, data });
 
@@ -57,14 +55,11 @@ const PACKED_ROOTS = `0d00000000000000010d0000004e000000${"11".repeat(65)}${"22"
 const pubRoots = (user = "alice") => act("key-roots", "set", packSetRoots(rootsOf(user).enc, rootsOf(user).sig));
 const pubAccount = (user = "alice") => act("key-roots", "publishAccount", packPublishAccount(firstContactOf(user)));
 const pubKey = (app = "shop", kind: 1 | 2 = KEY_PLAIN, user = "alice", label = "enc") => act("key-roots", "publishAppKey", packPublishAppKey(n(app), kind, kind === KEY_PLAIN ? plainOf(user, app, label) : extendedOf(user, app, label)));
-/** The stores of a browser where alice is entered at every app named, with these vouches. */
-const world = async (options: { entered?: Record<string, string | undefined>; vouches?: [string, string, string][]; autoFill?: AutoFillRead | "throws"; ownKeys?: ((user: string, app: string) => OwnKeys | undefined) | "none" } = {}) => {
-    const vouches = memoryVouches();
-    for (const [user, service, app] of options.vouches ?? []) await vouches.put(CHAIN, user, service, app);
+/** The stores of a browser where alice is entered at every app named. */
+const world = async (options: { entered?: Record<string, string | undefined>; autoFill?: AutoFillRead | "throws"; ownKeys?: ((user: string, app: string) => OwnKeys | undefined) | "none" } = {}) => {
     const asked: string[] = [];
     const stores: ConsentStores = {
         enteredAs: async (app) => (asked.push(`entered ${app}`), options.entered ? options.entered[app] : "alice"),
-        vouched: (chain, user, service, app) => (asked.push(`vouched ${service} ${app}`), vouches.has(chain, user, service, app)),
         autoFill: async () => {
             asked.push("autoFill");
             if (options.autoFill === "throws") throw new Error("the node did not answer");
@@ -73,10 +68,9 @@ const world = async (options: { entered?: Record<string, string | undefined>; vo
         // The vault of this browser: alice's, with her keys in every app (below), unless a test says otherwise.
         ...(options.ownKeys === "none" ? {} : { ownKeys: async (user: string, app: string) => (asked.push(`ownKeys ${user} ${app}`), options.ownKeys ? (options.ownKeys as (user: string, app: string) => OwnKeys | undefined)(user, app) : vaultKeys(user, app)) }),
     };
-    return { stores, asked, vouches };
+    return { stores, asked };
 };
 const claims = (_actions: Act[], change: Partial<Claims> = {}): Claims => ({
-    chain: CHAIN,
     user: "alice",
     page: "shop",
     opener: "shop",
@@ -180,60 +174,41 @@ describe("A FRONT: a service that names a front has no client plugin and no page
         expect(await check([deploy], { page: "forum", shell: "cli" }, { entered: { cli: "alice" } })).toMatch(/an action of another service is not signed for a page of forum unasked/);
     });
     it("refused under a standing permission: of setcode, of accounts, and setcode's action under another service's", async () => {
-        expect(await check([deploy], { under: "setcode" }, { vouches: [["alice", "setcode", "shop"]] })).toBe("an action of setcode is never signed under a standing permission");
-        expect(await check([deploy], { under: "accounts" }, { vouches: [["alice", "accounts", "shop"]] })).toBe("an action of accounts is never signed under a standing permission");
-        expect(await check([act("accounts", "setAuthServ"), deploy], { under: "accounts" }, { vouches: [["alice", "accounts", "shop"]] })).toBe("an action of accounts is never signed under a standing permission");
-        expect(await check([deploy], { under: "tokens" }, { vouches: [["alice", "tokens", "shop"]] })).toMatch(/an action of another service is not signed under a standing permission of tokens/);
+        expect(await check([deploy], { under: "setcode" })).toBe("an action of setcode is never signed under a standing permission");
+        expect(await check([deploy], { under: "accounts" })).toBe("an action of accounts is never signed under a standing permission");
+        expect(await check([act("accounts", "setAuthServ"), deploy], { under: "accounts" })).toBe("an action of accounts is never signed under a standing permission");
+        expect(await check([deploy], { under: "tokens" })).toMatch(/an action of another service is not signed under a standing permission of tokens/);
     });
 });
 
-describe("STANDING: under a permission the host saw the user give", () => {
-    const VOUCHED: [string, string, string][] = [["alice", "tokens", "shop"]];
+describe("STANDING: under a permission its own plugin keeps and decides on", () => {
     const pay = [act("tokens", "transfer")];
-    it("is signed when the host's record vouch[user][s][p] exists and s is entered as the user", async () => {
-        expect(await check(pay, { under: "tokens", opener: "tokens" }, { vouches: VOUCHED })).toBe("standing");
+    it("is signed on the owning plugin's word (the broker's `under`), where s is entered as the user: no record of the host's is read", async () => {
+        const { stores, asked } = await world();
+        const result = await checkHostTransaction(packed(pay), claims(pay, { under: "tokens", opener: "tokens" }), stores);
+        expect(result.ok && result.checked.branch).toBe("standing");
+        // ALL the stores were asked: the two sessions. (A store that says a grant exists is not in `ConsentStores`.)
+        expect(asked).toEqual(["entered shop", "entered tokens"]);
+        expect(Object.keys(stores).sort()).toEqual(["autoFill", "enteredAs", "ownKeys"]);
     });
-    it("refused: no record (never given, given to another app, by another service, for another user, on another network)", async () => {
-        const rx = /tokens holds no standing permission the host saw alice give shop/;
-        expect(await check(pay, { under: "tokens" })).toMatch(rx);
-        expect(await check(pay, { under: "tokens" }, { vouches: [["alice", "tokens", "market"]] })).toMatch(rx);
-        expect(await check(pay, { under: "tokens" }, { vouches: [["alice", "symbol", "shop"]] })).toMatch(rx);
-        expect(await check(pay, { under: "tokens" }, { vouches: [["bob", "tokens", "shop"]] })).toMatch(rx);
-        expect(await check(pay, { under: "tokens", chain: "another" }, { vouches: VOUCHED })).toMatch(rx);
-    });
-    it("refused after the record is removed (revocation)", async () => {
-        const { stores, vouches } = await world({ vouches: VOUCHED });
-        const run = async () => {
-            const r = await checkHostTransaction(packed(pay), claims(pay, { under: "tokens" }), stores);
-            return r.ok ? r.checked.branch : r.why;
-        };
-        expect(await run()).toBe("standing");
-        await vouches.remove(CHAIN, "alice", "tokens", "shop");
-        expect(await run()).toMatch(/holds no standing permission/);
-        // Removed again, given again: as it says.
-        await vouches.remove(CHAIN, "alice", "tokens", "shop");
-        await vouches.put(CHAIN, "alice", "tokens", "shop");
-        await vouches.put(CHAIN, "alice", "tokens", "shop");
-        expect(await run()).toBe("standing");
-    });
-    it("refused: an action that is not the vouching service's, the page's own included", async () => {
+    it("refused: an action that is not the service's whose plugin spoke, the page's own included (a plugin speaks for its own service only)", async () => {
         const rx = /another service is not signed under a standing permission of tokens/;
-        expect(await check([act("tokens"), act("shop")], { under: "tokens" }, { vouches: VOUCHED })).toMatch(rx);
-        expect(await check([act("symbol")], { under: "tokens" }, { vouches: VOUCHED })).toMatch(rx);
+        expect(await check([act("tokens"), act("shop")], { under: "tokens" })).toMatch(rx);
+        expect(await check([act("symbol")], { under: "tokens" })).toMatch(rx);
     });
     it("refused: the service that keeps the permission is entered as another account, or as nobody (a kept grant needs its app's session)", async () => {
         const rx = /^not-signed-in: tokens, which keeps the permission, is not entered as alice/;
-        expect(await check(pay, { under: "tokens" }, { vouches: VOUCHED, entered: { shop: "alice", tokens: "bob" } })).toMatch(rx);
-        expect(await check(pay, { under: "tokens" }, { vouches: VOUCHED, entered: { shop: "alice" } })).toMatch(rx);
+        expect(await check(pay, { under: "tokens" }, { entered: { shop: "alice", tokens: "bob" } })).toMatch(rx);
+        expect(await check(pay, { under: "tokens" }, { entered: { shop: "alice" } })).toMatch(rx);
     });
     it("refused: under the page's own app, and under what is not an app", async () => {
-        expect(await check([act("shop")], { under: "shop" }, { vouches: [["alice", "shop", "shop"]] })).toMatch(/another app's/);
-        for (const under of ["", "Tokens", "tokens/view", "x-admin"]) expect(await check(pay, { under })).toMatch(/what vouches is not an app/);
+        expect(await check([act("shop")], { under: "shop" })).toMatch(/another app's/);
+        for (const under of ["", "Tokens", "tokens/view", "x-admin"]) expect(await check(pay, { under })).toMatch(/what keeps the standing permission is not an app/);
     });
-    it("DENYLIST: never for an account-control service, though the record exists", async () => {
+    it("DENYLIST: never for an account-control service, whatever its plugin said", async () => {
         for (const service of ["auth-sig", "auth-any", "auth-delg", "auth-dyn", "auth-none", "auth-rcovr", "auth-new", "accounts", "setcode", "staged-tx", "packages", "transact"]) {
             expect(denied(service)).toBe(true);
-            expect(await check([act(service, "setKey")], { under: service }, { vouches: [["alice", service, "shop"]] })).toMatch(
+            expect(await check([act(service, "setKey")], { under: service })).toMatch(
                 new RegExp(`an action of ${service} is never signed under a standing permission`),
             );
         }
@@ -246,30 +221,30 @@ describe("AN APP'S FOLDER: a write into the page's own app's folder of the user'
     const put = (app = "shop", path = "settings.dat", id = ID) => act("ipfs", "setAppPath", packSetAppPath({ app: n(app), path, id }));
     const chunk = act("ipfs", "putChunks", Uint8Array.of(9, 9, 9));
     const under = { under: "ipfs", opener: "ipfs" };
-    it("is signed with no record of the host's: the file's bytes and setAppPath, or setAppPath alone (also a removal)", async () => {
+    it("is signed: the file's bytes and setAppPath, or setAppPath alone (also a removal)", async () => {
         expect(await check([chunk, put()], under)).toBe("app-folder");
         expect(await check([put()], under)).toBe("app-folder");
         expect(await check([put("shop", "drafts/one", "")], under)).toBe("app-folder");
     });
-    it("no vouch is asked for a second time, and a standing permission of the file store's stays what it was", async () => {
+    it("THE SHAPE IS ALL THAT IS SIGNED UNDER THE FILE STORE: its plugin's word is no standing permission for anything else, and only the page's session is asked", async () => {
         const { stores, asked } = await world();
         expect((await checkHostTransaction(packed([chunk, put()]), claims([], under), stores)).ok).toBe(true);
-        expect(asked).toEqual(["entered shop", "entered ipfs", "vouched ipfs shop"]);
-        expect(await check([act("ipfs", "setPath")], under, { vouches: [["alice", "ipfs", "shop"]] })).toBe("standing");
+        expect(asked).toEqual(["entered shop"]);
+        expect(await check([act("ipfs", "setPath")], under)).toBe("app-folder: a write into an app's folder ends in setAppPath");
     });
     it("needs nothing of this device: Files was never entered as the user in this browser, and the write is still signed; any other action still is not", async () => {
         const entered = { shop: "alice", ipfs: undefined };
         expect(await check([chunk, put()], under, { entered })).toBe("app-folder");
-        expect(await check([act("ipfs", "setPath")], under, { entered })).toMatch(/not-signed-in: ipfs, which keeps the permission, is not entered as alice/);
-        expect(await check([put("home")], under, { entered })).toMatch(/not-signed-in: ipfs/);
+        expect(await check([act("ipfs", "setPath")], under, { entered })).toMatch(/^app-folder: /);
+        expect(await check([put("home")], under, { entered })).toMatch(/^app-folder: a page of shop writes shop's own folder, not another app's/);
     });
     it("refused: A PAGE NAMING ANOTHER APP's folder", async () => {
-        const rx = /ipfs holds no standing permission the host saw alice give shop/;
+        const rx = /^app-folder: a page of shop writes shop's own folder, not another app's$/;
         expect(await check([chunk, put("home")], under)).toMatch(rx);
         expect(await check([put("ipfs")], under)).toMatch(rx);
     });
     it("refused: any other action of the file store (the user's own files are not an app's to change), in any place", async () => {
-        const rx = /ipfs holds no standing permission the host saw alice give shop/;
+        const rx = /^app-folder: /;
         for (const method of ["setPath", "unpin", "grant", "revoke", "mkdir", "mv", "cp", "putFolder", "setDefault", "mkNode", "unhold"]) {
             expect(await check([act("ipfs", method)], under), method).toMatch(rx);
             expect(await check([act("ipfs", method), put()], under), method).toMatch(rx);
@@ -289,7 +264,8 @@ describe("AN APP'S FOLDER: a write into the page's own app's folder of the user'
     it("refused: an action of another service beside it, and the same shape under another service's name", async () => {
         expect(await check([put(), act("tokens", "transfer")], under)).toMatch(/an action of another service is not signed under a standing permission of ipfs/);
         expect(await check([act("shop", "act"), put()], under)).toMatch(/an action of another service is not signed under a standing permission of ipfs/);
-        expect(await check([act("tokens", "setAppPath", packSetAppPath({ app: n("shop"), path: "a", id: ID }))], { under: "tokens" })).toMatch(/tokens holds no standing permission/);
+        expect(await check([act("tokens", "setAppPath", packSetAppPath({ app: n("shop"), path: "a", id: ID }))], { under: "tokens" })).toBe("standing");
+        // (Under another service's name it is that service's own action, on its own plugin's word: STANDING, as any.)
     });
     it("refused: not `under` the file store (the broker's word is still needed), to be confirmed, or from the file store's own page as another's", async () => {
         expect(await check([put()], {})).toMatch(/an action of another service is not signed for a page of shop unasked/);
@@ -308,7 +284,7 @@ describe("AN APP'S FOLDER: a write into the page's own app's folder of the user'
         expect(await check([put()], { ...under, shell: "cli" })).toMatch(/a standing permission is not used from the terminal page/);
         expect(await check([put()], { ...under, shell: "home", terminal: true })).toMatch(/a standing permission is not used from the terminal page/);
         expect(await check([chunk, put()], { ...under, shell: "home" }, { entered: { home: "alice" } })).toBe("app-folder");
-        expect(await check([chunk, put("home")], { ...under, shell: "home" }, { entered: { home: "alice" } })).toMatch(/holds no standing permission/);
+        expect(await check([chunk, put("home")], { ...under, shell: "home" }, { entered: { home: "alice" } })).toMatch(/^app-folder: a page of shop writes shop's own folder, not another app's$/);
     });
     it("fuel leads it as it leads any transaction, and no evidence rides on it", async () => {
         expect(await check([...fuel(), chunk, put()], { ...under, fuel: 2 })).toBe("app-folder");
@@ -327,7 +303,6 @@ describe("JOINED: a transaction several apps' plugins built, each other app's pl
     const both = [act("shop", "order"), act("tokens", "transfer")];
     const once = [{ service: "tokens", how: "once" }];
     const standing = [{ service: "tokens", how: "standing" }];
-    const VOUCHED: [string, string, string][] = [["alice", "tokens", "shop"]];
     it("signed: the page's own action and the wallet's, allowed once on the wallet's word", async () => {
         expect(await check(both, { joined: once })).toBe("joined");
         // In any order, and with only the other app's action.
@@ -336,11 +311,13 @@ describe("JOINED: a transaction several apps' plugins built, each other app's pl
         // Two other apps, each by its own plugin's word.
         expect(await check([...both, act("nft", "debit")], { joined: [...once, { service: "nft", how: "once" }] })).toBe("joined");
     });
-    it("asks the key store for the page's session and for each joined service's, and no vouch for `once`", async () => {
-        const { stores, asked } = await world();
-        const result = await checkHostTransaction(packed(both), claims(both, { joined: once }), stores);
-        expect(result.ok).toBe(true);
-        expect(asked).toEqual(["entered shop", "entered tokens"]);
+    it("asks the key store for the page's session and for each joined service's, and nothing else, for `once` and for `standing` alike", async () => {
+        for (const joined of [once, standing]) {
+            const { stores, asked } = await world();
+            const result = await checkHostTransaction(packed(both), claims(both, { joined }), stores);
+            expect(result.ok).toBe(true);
+            expect(asked).toEqual(["entered shop", "entered tokens"]);
+        }
     });
     it("refused: an action of a service that is neither the page's nor a joined one", async () => {
         const rx = /neither shop nor one whose plugin said the user allowed it/;
@@ -365,7 +342,7 @@ describe("JOINED: a transaction several apps' plugins built, each other app's pl
         for (const service of ["auth-sig", "auth-any", "auth-delg", "staged-tx", "packages", "transact"]) {
             expect(denied(service)).toBe(true);
             for (const how of ["once", "standing"])
-                expect(await check([act("shop"), act(service, "setKey")], { joined: [{ service, how }] }, { vouches: [["alice", service, "shop"]] }), service).toMatch(
+                expect(await check([act("shop"), act(service, "setKey")], { joined: [{ service, how }] }), service).toMatch(
                     new RegExp(`an action of ${service} is sent from its own page only, never from another app's`),
                 );
         }
@@ -384,11 +361,9 @@ describe("JOINED: a transaction several apps' plugins built, each other app's pl
             // In the dock, under the dock's session.
             expect(await check([act("app-store", "publish"), deploy], { ...at, joined: once, shell: "home" }, { entered: { home: "alice" } })).toBe("joined");
         });
-        it("`standing` needs the host's record of what the user gave in accounts' own page, as for any joined service", async () => {
-            const rx = /accounts holds no standing permission the host saw alice give app-store/;
-            expect(await check([deploy], { ...at, joined: standing })).toMatch(rx);
-            expect(await check([deploy], { ...at, joined: standing }, { vouches: [["alice", "accounts", "shop"]] })).toMatch(rx);
-            expect(await check([deploy], { ...at, joined: standing }, { vouches: [["alice", "accounts", "app-store"]] })).toBe("joined");
+        it("signed, allowed `standing` on accounts' plugin's word (its own row of the apps the person always trusts), as `once` is", async () => {
+            expect(await check([deploy], { ...at, joined: standing })).toBe("joined");
+            expect(await check([act("app-store", "publish"), act("accounts", "newAccount"), deploy], { ...at, joined: standing })).toBe("joined");
         });
         it("accounts is entered as the user, as any joined service is", async () => {
             expect(await check([deploy], { ...at, joined: once }, { entered: { "app-store": "alice" } })).toMatch(/^not-signed-in: accounts, whose plugin allowed its action, is not entered as alice/);
@@ -396,7 +371,7 @@ describe("JOINED: a transaction several apps' plugins built, each other app's pl
         it("refused: `setcode` NAMED as the joined service (it has no plugin that could have joined), whatever else is said", async () => {
             const rx = /^setcode has no client plugin of its own: the plugin of accounts builds its actions, and it is accounts that joins$/;
             expect(await check([act("app-store", "publish"), deploy], { ...at, joined: [{ service: "setcode", how: "once" }] })).toMatch(rx);
-            expect(await check([deploy], { ...at, joined: [{ service: "setcode", how: "standing" }] }, { vouches: [["alice", "setcode", "app-store"]] })).toMatch(rx);
+            expect(await check([deploy], { ...at, joined: [{ service: "setcode", how: "standing" }] })).toMatch(rx);
             expect(await check([act("accounts", "newAccount"), deploy], { ...at, joined: [...once, { service: "setcode", how: "once" }] })).toMatch(rx);
         });
         it("refused: a setcode action with NOBODY's word, or with another joined service's and not accounts'", async () => {
@@ -406,10 +381,9 @@ describe("JOINED: a transaction several apps' plugins built, each other app's pl
         it("refused: accounts said to have joined, and no action is its or its fronted service's", async () => {
             expect(await check([act("app-store", "publish")], { ...at, joined: once })).toMatch(/accounts is said to have joined, and no action is its/);
         });
-        it("refused still: accounts as what vouches (`under`), with the very record that lets it join, and by confirmation", async () => {
-            const VOUCHED: [string, string, string][] = [["alice", "accounts", "app-store"]];
-            expect(await check([deploy], { ...at, under: "accounts" }, { vouches: VOUCHED })).toBe("an action of accounts is never signed under a standing permission");
-            expect(await check([act("accounts", "newAccount")], { ...at, under: "accounts" }, { vouches: VOUCHED })).toBe("an action of accounts is never signed under a standing permission");
+        it("refused still: accounts named by `under` (nothing is signed under a guarded service, though it may join), and by confirmation", async () => {
+            expect(await check([deploy], { ...at, under: "accounts" })).toBe("an action of accounts is never signed under a standing permission");
+            expect(await check([act("accounts", "newAccount")], { ...at, under: "accounts" })).toBe("an action of accounts is never signed under a standing permission");
             expect(await check([deploy], { ...at, confirm: true })).toMatch(/^declined: this needs your confirmation/);
             // And never from the terminal page.
             expect(await check([deploy], { ...at, joined: once, shell: "cli" }, { entered: { cli: "alice" } })).toMatch(/not from the terminal page/);
@@ -422,18 +396,14 @@ describe("JOINED: a transaction several apps' plugins built, each other app's pl
         // And the page's own session, as ever.
         expect(await check(both, { joined: once }, { entered: { tokens: "alice" } })).toMatch(/^not-signed-in: shop is not entered as alice/);
     });
-    it("`standing` needs the host's own record, as a standing permission does everywhere", async () => {
-        const rx = /tokens holds no standing permission the host saw alice give shop/;
-        expect(await check(both, { joined: standing })).toMatch(rx);
-        expect(await check(both, { joined: standing }, { vouches: [["alice", "tokens", "market"]] })).toMatch(rx);
-        expect(await check(both, { joined: standing }, { vouches: [["bob", "tokens", "shop"]] })).toMatch(rx);
-        expect(await check(both, { joined: standing, chain: "another" }, { vouches: VOUCHED })).toMatch(rx);
-        expect(await check(both, { joined: standing }, { vouches: VOUCHED })).toBe("joined");
+    it("`standing` is signed on the owning plugin's word, as `once` is; the joined service's session is still needed", async () => {
+        expect(await check(both, { joined: standing })).toBe("joined");
+        expect(await check(both, { joined: standing }, { entered: { shop: "alice" } })).toMatch(/^not-signed-in: tokens, whose plugin allowed its action, is not entered as alice/);
     });
     it("refused, not resolved: `joined` with confirm true, and with `under`", async () => {
         const rx = /allowed by the plugins that built it, or to be confirmed, or under a standing permission: one of them/;
         expect(await check(both, { joined: once, confirm: true })).toMatch(rx);
-        expect(await check(both, { joined: once, under: "tokens" }, { vouches: VOUCHED })).toMatch(rx);
+        expect(await check(both, { joined: once, under: "tokens" })).toMatch(rx);
     });
     it("fuel leads it as it leads any transaction, and is held to its shape", async () => {
         expect(await check([...fuel(), ...both], { joined: once, fuel: 2 })).toBe("joined");
@@ -458,8 +428,8 @@ describe("CONFIRMED and the exclusive branches", () => {
         expect(await check([act("shop")], { confirm: true })).toMatch(/^declined: this needs your confirmation/);
         expect(await check([act("tokens")], { confirm: true })).toMatch(/^declined/);
     });
-    it("refused, not resolved: `under` with confirm true, though the record exists", async () => {
-        expect(await check([act("tokens")], { confirm: true, under: "tokens" }, { vouches: [["alice", "tokens", "shop"]] })).toMatch(
+    it("refused, not resolved: `under` with confirm true", async () => {
+        expect(await check([act("tokens")], { confirm: true, under: "tokens" })).toMatch(
             /under a standing permission or to be confirmed, not both/,
         );
     });
@@ -471,7 +441,7 @@ describe("CONFIRMED and the exclusive branches", () => {
 describe("FUEL: the one case where another service's action is signed unasked", () => {
     it("is signed as a prefix of an own transaction, and of one under a standing permission", async () => {
         expect(await check([...fuel(), act("shop")], { fuel: 2 })).toBe("own");
-        expect(await check([...fuel(), act("tokens", "transfer")], { fuel: 2, under: "tokens" }, { vouches: [["alice", "tokens", "shop"]] })).toBe("standing");
+        expect(await check([...fuel(), act("tokens", "transfer")], { fuel: 2, under: "tokens" })).toBe("standing");
         // A page of the wallet itself: its own actions after its own refill.
         expect(await check([...fuel(), act("tokens", "transfer")], { fuel: 2, page: "tokens" })).toBe("own");
         // Up to the whole capacity.
@@ -484,7 +454,7 @@ describe("FUEL: the one case where another service's action is signed unasked", 
     });
     it("THE SHAPE IS THE ONLY PROTECTION: the claims carry no copy of the prefix to compare it with", async () => {
         // (A copy handed over with the request it is compared with would compare the prefix with itself.)
-        expect(Object.keys(claims([])).sort()).toEqual(["chain", "confirm", "fuel", "opener", "page", "under", "user"]);
+        expect(Object.keys(claims([])).sort()).toEqual(["confirm", "fuel", "opener", "page", "under", "user"]);
         // The two actions unmarked are another service's, unasked; marked, they are what the shape says or nothing.
         expect(await check([...fuel(), act("shop")], { fuel: 0 })).toMatch(/another service/);
     });
@@ -542,7 +512,8 @@ describe("FUEL: the one case where another service's action is signed unasked", 
     it("refused: a fuel prefix does not excuse what follows it", async () => {
         expect(await check([...fuel(), act("tokens", "transfer")], { fuel: 2 })).toMatch(/another service is not signed for a page of shop unasked/);
         expect(await check([...fuel(), act("shop")], { fuel: 2, confirm: true })).toMatch(/^declined/);
-        expect(await check([...fuel(), act("tokens")], { fuel: 2, under: "tokens" })).toMatch(/holds no standing permission/);
+        expect(await check([...fuel(), act("symbol")], { fuel: 2, under: "tokens" })).toMatch(/another service is not signed under a standing permission of tokens/);
+        expect(await check([...fuel(), act("tokens")], { fuel: 2, under: "tokens" }, { entered: { shop: "alice" } })).toMatch(/^not-signed-in: tokens, which keeps the permission/);
     });
 });
 
@@ -561,9 +532,8 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
         expect(await check([...own, act("shop", "ship"), pubAccount(), pubKey("shop", KEY_EXTENDED)])).toBe("own");
     });
     it("every branch keeps its rule for what the plugins built: standing, joined, an app's folder, fuel before it, evidence", async () => {
-        const VOUCHED: [string, string, string][] = [["alice", "tokens", "shop"]];
-        expect(await check([act("tokens", "transfer"), pubAccount(), pubKey()], { under: "tokens", opener: "tokens" }, { vouches: VOUCHED })).toBe("standing");
-        expect(await check([act("tokens", "transfer"), pubKey()], { under: "tokens", opener: "tokens" })).toMatch(/holds no standing permission/);
+        expect(await check([act("tokens", "transfer"), pubAccount(), pubKey()], { under: "tokens", opener: "tokens" })).toBe("standing");
+        expect(await check([act("tokens", "transfer"), pubKey()], { under: "tokens", opener: "tokens" }, { entered: { shop: "alice" } })).toMatch(/^not-signed-in: tokens, which keeps the permission/);
         expect(await check([act("shop", "order"), act("tokens", "transfer"), pubKey()], { joined: [{ service: "tokens", how: "once" }] })).toBe("joined");
         expect(await check([act("shop", "order"), act("symbol", "buy"), pubKey()], { joined: [{ service: "tokens", how: "once" }] })).toMatch(/said to have joined, and no action is its|neither shop nor one whose plugin/);
         const put = act("ipfs", "setAppPath", packSetAppPath({ app: n("shop"), path: "settings.dat", id: "" }));
@@ -588,7 +558,7 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
     it("THE VAULT IS ASKED LAST: a transaction its branch refuses anyway asks it nothing", async () => {
         const refusedFirst: [Act[], Partial<Claims>][] = [
             [[...own, act("tokens", "transfer"), pubKey()], {}],
-            [[act("tokens", "transfer"), pubKey()], { under: "tokens", opener: "tokens" }],
+            [[act("symbol", "buy"), pubKey()], { under: "tokens", opener: "tokens" }],
             [[act("shop", "order"), act("symbol", "buy"), pubKey()], { joined: [{ service: "tokens", how: "once" }] }],
             [[...own, pubKey()], { shell: "cli" }],
             [[...own, pubKey()], { confirm: true }],
@@ -788,12 +758,12 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
         const named = [{ service: "key-roots", how: "once" }];
         expect(await check([...own, pubKey()], { joined: named })).toMatch(/key-roots is said to have joined, and no action is its/);
         expect(await check([...own, pubAccount(), pubKey()], { joined: named })).toMatch(/key-roots is said to have joined, and no action is its/);
-        expect(await check([...own, pubKey()], { joined: [{ service: "key-roots", how: "standing" }] }, { vouches: [["alice", "key-roots", "shop"]] })).toMatch(/key-roots is said to have joined, and no action is its/);
+        expect(await check([...own, pubKey()], { joined: [{ service: "key-roots", how: "standing" }] })).toMatch(/key-roots is said to have joined, and no action is its/);
         // With an action of its own that is no publication, it is refused as the account-control service it is.
         expect(await check([...own, act("key-roots", "removeAppKey", Uint8Array.of(1)), pubKey()], { joined: named })).toMatch(/an action of key-roots is sent from its own page only/);
         expect(await check([...own, act("key-roots", "removeAppKey", Uint8Array.of(1))], { joined: named })).toMatch(/an action of key-roots is sent from its own page only/);
         // And never as a standing permission's service.
-        expect(await check([pubKey()], { under: "key-roots", opener: "key-roots" }, { vouches: [["alice", "key-roots", "shop"]] })).not.toMatch(/^(own|standing|joined|app-folder)$/);
+        expect(await check([pubKey()], { under: "key-roots", opener: "key-roots" })).not.toMatch(/^(own|standing|joined|app-folder)$/);
     });
     it("AN APP'S OWN publish-shaped tail is NOT taken for the host's: actions of the same NAMES in the page's own service are the page's own", async () => {
         // An app whose own service has actions called publishAccount / publishAppKey: they are its own, with any bytes,
@@ -876,15 +846,15 @@ describe("the check as each place that hands a transaction on makes it (`checkSu
     it("packs what the host was given, with the user as every sender, and rejects with a failure's text", async () => {
         const { stores } = await world();
         const tx = { actions: [act("shop")], confirm: false, under: undefined, fuel: 0, opener: "shop" };
-        const checked = await checkSubmit(tx, "shop", "alice", CHAIN, stores);
+        const checked = await checkSubmit(tx, "shop", "alice", stores);
         expect(checked.branch).toBe("own");
         expect(checked.actions.every((a) => a.sender === n("alice"))).toBe(true);
-        await expect(checkSubmit({ ...tx, actions: [act("tokens")] }, "shop", "alice", CHAIN, stores)).rejects.toThrow(/^host: an action of another service/);
-        await expect(checkSubmit({ ...tx, confirm: true }, "shop", "alice", CHAIN, stores)).rejects.toThrow(/^declined: /);
-        await expect(checkSubmit({ ...tx, actions: [act("Not An App")] }, "shop", "alice", CHAIN, stores)).rejects.toThrow(/^host: the transaction cannot be packed/);
+        await expect(checkSubmit({ ...tx, actions: [act("tokens")] }, "shop", "alice", stores)).rejects.toThrow(/^host: an action of another service/);
+        await expect(checkSubmit({ ...tx, confirm: true }, "shop", "alice", stores)).rejects.toThrow(/^declined: /);
+        await expect(checkSubmit({ ...tx, actions: [act("Not An App")] }, "shop", "alice", stores)).rejects.toThrow(/^host: the transaction cannot be packed/);
         // The fuel prefix is what leads the list the broker handed out.
         const fuelled = { ...tx, actions: [...fuel(), act("shop")], fuel: 2 };
-        expect((await checkSubmit(fuelled, "shop", "alice", CHAIN, stores)).actions).toHaveLength(3);
+        expect((await checkSubmit(fuelled, "shop", "alice", stores)).actions).toHaveLength(3);
     });
 });
 

@@ -279,8 +279,10 @@ crate::interface! {
         /// this plugin (a standing permission the plugin keeps): signed
         /// and pushed without a question whoever started it. `permission`
         /// says, for the user's eyes, under what. Its actions are the
-        /// calling plugin's own service's, as always: a plugin vouches for
-        /// what its own service does and for nothing else.
+        /// calling plugin's own service's, as always: a plugin speaks for
+        /// what its own service does and for nothing else. The permission
+        /// is the plugin's own saved row and the decision is the plugin's:
+        /// no host keeps a record of one, and a host signs on this word.
         fn submit_under(actions: Vec<Action>, permission: String) -> Applied;
         /// `submit`, with evidence ([`Evidence`]): one transaction of the
         /// calling plugin's own service's actions that also carries claims
@@ -299,13 +301,6 @@ crate::interface! {
         fn dismiss(request: String);
         /// See [`dismiss_to`]. A host without it answers "no such method".
         fn dismiss_to(request: String, asker: String, back: String);
-        /// A plugin that keeps standing permissions tells the host: "the
-        /// user, in my own app's view, gave `app` a standing permission
-        /// with me" (see [`vouch`]).
-        fn vouch(app: String);
-        /// "No standing permission of mine for `app` remains" (see
-        /// [`unvouch`]).
-        fn unvouch(app: String);
         fn table_get(table: String, key: Vec<u8>) -> Option<Vec<u8>>;
         fn table_range(table: String, page: Page) -> Connection<Vec<u8>>;
         fn table_apply(writes: Vec<Write>) -> bool;
@@ -1204,37 +1199,6 @@ pub fn dismiss(request: impl Into<String>) -> Call<()> {
     proxy().dismiss(request.into())
 }
 
-/// "The user, in my own app's view, gave `app` a standing permission with
-/// me": what a plugin that keeps standing permissions (payments another
-/// app may take without a question, say) tells the host right after it
-/// wrote one down, and ONLY while it serves a request its own app's view
-/// started (`origin() == service()`): the user gives a permission in the
-/// app that keeps it, nowhere else.
-///
-/// A host that signs a transaction under a standing permission
-/// ([`Transaction::submit_under`]) without asking keeps its own record of
-/// these and signs only while the record exists: the plugin's word at the
-/// time of the transaction is not enough, the host must have seen the
-/// grant pass. The record holds nothing of the permission's terms; those
-/// stay in the plugin's table. A host that keeps no such record (it asks
-/// the user in its own way) answers ok and records nothing.
-///
-/// Refused: from a view; for the plugin's own app; for a name that is not
-/// an account's; on a chain of requests another app's view started. It
-/// may be said again: saying what is already so changes nothing. A plugin
-/// cannot say it from its table when it starts: only when the user gives.
-pub fn vouch(app: impl Into<String>) -> Call<()> {
-    proxy().vouch(app.into())
-}
-
-/// "No standing permission of mine for `app` remains": said when the last
-/// one was taken back, given up, ran out or was used up. It only lowers
-/// what is allowed, so it is taken on any chain of requests, or none, and
-/// may be said again. See [`vouch`].
-pub fn unvouch(app: impl Into<String>) -> Call<()> {
-    proxy().unvouch(app.into())
-}
-
 /// Asks the user; a person takes as long as they take.
 ///
 /// For the CLIENT's own questions only (a plugin's simple confirmation).
@@ -1371,8 +1335,9 @@ pub enum Allowed {
     Once = 1,
     /// A standing permission the user gave this plugin's app for the
     /// asking app, which covers this request and against which it was just
-    /// counted. A host that keeps a record of such permissions
-    /// ([`vouch`]) signs only while its record exists.
+    /// counted. The permission is this plugin's own saved row and nothing
+    /// else: no host keeps a record of it, and a host signs on this word
+    /// as it does on [`Allowed::Once`].
     Standing = 2,
 }
 

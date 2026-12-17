@@ -198,15 +198,6 @@ fn waits(row: &Asked) -> bool {
     row.status == decision::WAITING && !past(row, now_seconds())
 }
 
-/// Whether a row of `Trusted` for `app` remains, for any account.
-async fn any_trust(app: &str) -> Result<bool> {
-    let rows = Table::<Trusted>::new()
-        .range(Page::first(pcp::page::MAX_PAGE))
-        .await?;
-    let found = rows.nodes().any(|row| row.app == app);
-    Ok(found)
-}
-
 /// `setCode` of `account` with `code`, for the transaction `tx` that the
 /// plugin of `app` opened: added only on the person's word.
 async fn add_for_app(
@@ -274,7 +265,8 @@ async fn add_for_app(
             emit().requests_changed();
         }
         // ACCOUNTS' WORD: a standing trust of the person's, for this app and this account, is on record.
-        // (A host that keeps a record of standing permissions signs only while its record stands.)
+        // (That row is the whole permission: the decision is this plugin's, read from its own table each
+        // time, and no host keeps a record of it.)
         return host::join_transaction(tx)
             .add_allowed(method, data, host::Allowed::Standing)
             .await;
@@ -417,18 +409,8 @@ impl ApiHandler for Accounts {
                 app: row.app.clone(),
                 since: now_seconds(),
             };
-            let before = trusted.get(&written.key).await?;
+            // The row is the trust, all of it: nobody else is told.
             trusted.put(&written).await?;
-            // The host is told that the person gave it here. A host that
-            // refuses: the trust is taken out again and the request stays
-            // as it was, waiting; the failure is the host's.
-            if let Err(refused) = host::vouch(row.app.clone()).await {
-                match &before {
-                    Some(old) => trusted.put_if(old, Some(&written)).await?,
-                    None => trusted.erase_if(&written.key, &written).await?,
-                };
-                return Err(refused);
-            }
             emit().trust_changed(row.app.clone());
             // The call that waits is covered by the trust: no approval is left behind.
             table.erase(&id).await?;
@@ -469,17 +451,7 @@ impl ApiHandler for Accounts {
         Table::<Trusted>::new()
             .erase(&trusted_key(&account, &app))
             .await?;
-        emit().trust_changed(app.clone());
-        // The host's record is by app: it is forgotten when no account
-        // trusts the app any more.
-        if envelope::valid_app(&app) && !any_trust(&app).await? {
-            host::unvouch(app.clone()).await.map_err(|error| {
-                Error::of(
-                    kind::UNVOUCH_FAILED,
-                    format!("{app} is not trusted here any more, but the host could not be told to forget it ({}): take it back again", error.text()),
-                )
-            })?;
-        }
+        emit().trust_changed(app);
         Ok(())
     }
 }

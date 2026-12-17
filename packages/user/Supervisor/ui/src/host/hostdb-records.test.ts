@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 
 import { fakeHostDb } from "./hostdb-fake";
 import { type RowsAnswer, type RowsAsk, remoteRows, serveRows } from "./hostdb-port";
-import { CAS_ROUNDS, MOST_TABLES_PER_APP, MOST_VOUCHES_PER_USER, clearEverywhere, decodeTable, encodeTable, hostRecords, sealerOf } from "./hostdb-records";
+import { CAS_ROUNDS, MOST_TABLES_PER_APP, clearEverywhere, decodeTable, encodeTable, hostRecords, sealerOf } from "./hostdb-records";
 import { MOST_PLAIN_BYTES, type RowStore, nodeRows } from "./hostdb-rows";
 import { subtle, writer } from "./reader-test-stores";
 import type { Port } from "./remote";
@@ -16,7 +16,6 @@ import type { Write } from "./tables";
 const KEY = () => new Uint8Array(32).fill(7);
 const KEY_TEXT = Buffer.alloc(32, 7).toString("base64url");
 const random = (bytes: Uint8Array) => webcrypto.getRandomValues(bytes);
-const CHAIN = "CHAIN";
 const put = (table: string, key: string, value: string | null, check?: string | null): Write => ({ table, key, value, check: check !== undefined, expect: check ?? null });
 
 /** A started browser (device minted), the node, and the host's records in it. `via`: wraps the store (to make it fail, or to count). */
@@ -27,7 +26,7 @@ const world = async (via: (rows: RowStore) => RowStore = (rows) => rows) => {
     node.seen.length = 0;
     const rows = nodeRows(browser.fetch, node.url);
     const sealer = await sealerOf(KEY(), subtle, random);
-    const host = () => hostRecords(via(rows), sealer, () => 1_700_000_000_000);
+    const host = () => hostRecords(via(rows), sealer);
     return { node, browser, rows, sealer, host, records: host(), device: browser.device()!, held: () => node.rowsOf(browser.device()) };
 };
 const rejects = async (run: Promise<unknown>) => {
@@ -75,103 +74,6 @@ describe("the sealing is the legacy store's", () => {
         expect(decodeTable(Uint8Array.from([1, 1, 0, 0, 0, 0xaa, 0, 0, 0, 0, 1, 0, 0, 0, 0xaa, 0, 0, 0, 0]))).toBeUndefined();
         expect(() => encodeTable([["xyz", "00"]])).toThrow(/not bytes as hex/);
     });
-});
-
-describe("standing permissions as rows: a record missing or unopenable is never a grant", () => {
-    it("put, has, remove; said again, nothing changes; another user, service or app is another record", async () => {
-        const { records, held } = await world();
-        const v = records.vouches;
-        expect(await v.has(CHAIN, "alice", "tokens", "shop")).toBe(false);
-        await v.put(CHAIN, "alice", "tokens", "shop");
-        expect(await v.has(CHAIN, "alice", "tokens", "shop")).toBe(true);
-        expect(await v.has(CHAIN, "bob", "tokens", "shop")).toBe(false);
-        expect(await v.has(CHAIN, "alice", "shop", "tokens")).toBe(false);
-        expect(await v.has(CHAIN, "alice", "tokens", "other")).toBe(false);
-        // The vouch and the index: two rows, written in one batch.
-        expect(held().size).toBe(2);
-        const before = [...held()].map(([k, value]) => [k, [...value]]);
-        await v.put(CHAIN, "alice", "tokens", "shop");
-        expect([...held()].map(([k, value]) => [k, [...value]])).toEqual(before);
-        await v.remove(CHAIN, "alice", "tokens", "shop");
-        expect(await v.has(CHAIN, "alice", "tokens", "shop")).toBe(false);
-        // The last row gone, the index goes too: nothing of the host is left.
-        expect(held().size).toBe(0);
-        await v.remove(CHAIN, "alice", "tokens", "shop");
-    });
-    it("the row is sealed under its own name: 44 bytes, opens to the marker, and nothing in it or its name is readable", async () => {
-        const { records, held, sealer } = await world();
-        await records.vouches.put(CHAIN, "alice", "tokens", "shop");
-        const name = await sealer.nameOf("non-trx:host:host-vouch:alice:tokens:shop");
-        const sealed = held().get(name)!;
-        expect(sealed.length).toBe(16 + 28);
-        expect(Buffer.from((await sealer.open(name, sealed))!.subarray(0, 6)).toString()).toBe("hvouch");
-        expect(Buffer.from(sealed).toString("latin1")).not.toMatch(/alice|tokens|shop|hvouch/);
-    });
-    it("NOT standing: 401, any status, a failed request, a deferred row, a row that does not open, a row moved from another name, another content", async () => {
-        const { node, records, held, sealer, device, browser } = await world();
-        const v = records.vouches;
-        await v.put(CHAIN, "alice", "tokens", "shop");
-        await v.put(CHAIN, "alice", "tokens", "other");
-        const has = () => v.has(CHAIN, "alice", "tokens", "shop");
-        expect(await has()).toBe(true);
-        for (const fault of [401, 403, 404, 500, "network"] as const) {
-            node.fail(fault);
-            expect(await has()).toBe(false);
-        }
-        const name = await sealer.nameOf("non-trx:host:host-vouch:alice:tokens:shop");
-        const good = held().get(name)!;
-        // The vouch for another app, put under this one's name (a copy by whoever can write the device's rows).
-        node.put(device, name, held().get(await sealer.nameOf("non-trx:host:host-vouch:alice:tokens:other"))!);
-        expect(await has()).toBe(false);
-        node.put(device, name, good.map((b, i) => (i === 30 ? b ^ 1 : b)));
-        expect(await has()).toBe(false);
-        node.put(device, name, new Uint8Array(0));
-        expect(await has()).toBe(false);
-        // Sealed rightly, under the right name, and not a vouch.
-        node.put(device, name, await sealer.seal(name, new Uint8Array(16)));
-        expect(await has()).toBe(false);
-        node.put(device, name, good);
-        expect(await has()).toBe(true);
-        // The device cookie gone (cleared, or lapsed): not standing.
-        browser.jar.clear();
-        expect(await has()).toBe(false);
-        // A deferred row.
-        const deferring = hostRecords({ kind: "node", read: async (keys) => ({ ok: true, device: "known", rows: keys.map(() => ({ state: "unanswered", why: "deferred" })) }), batch: async () => ({ ok: true }) }, sealer);
-        expect(await deferring.vouches.has(CHAIN, "alice", "tokens", "shop")).toBe(false);
-    });
-    it("a vouch that cannot be stored FAILS, and nothing is granted; a failed unvouch fails and the vouch is still there", async () => {
-        const { node, records, held } = await world();
-        const v = records.vouches;
-        for (const fault of [500, "network", 401] as const) {
-            node.fail(fault);
-            expect(await rejects(v.put(CHAIN, "alice", "tokens", "shop"))).toMatch(/^unavailable: /);
-            expect(held().size).toBe(0);
-            expect(await v.has(CHAIN, "alice", "tokens", "shop")).toBe(false);
-        }
-        await v.put(CHAIN, "alice", "tokens", "shop");
-        node.fail(500);
-        expect(await rejects(v.remove(CHAIN, "alice", "tokens", "shop"))).toMatch(/^unavailable: /);
-        expect(await v.has(CHAIN, "alice", "tokens", "shop")).toBe(true);
-    });
-    it("a write whose BATCH is refused says `not-stored`, and is not tried again", async () => {
-        let batches = 0;
-        const { records, held } = await world((rows) => ({ ...rows, batch: async () => (++batches, { ok: false, conflict: false, why: "the node answered 500", status: 500 }) }));
-        expect(await rejects(records.vouches.put(CHAIN, "alice", "tokens", "shop"))).toBe("not-stored: the device's records could not be written: the node answered 500");
-        expect(batches).toBe(1);
-        expect(held().size).toBe(0);
-    });
-    it(`at most ${MOST_VOUCHES_PER_USER} for one user: one more is refused, another user's is not, and saying one again is not`, async () => {
-        const { records } = await world();
-        const v = records.vouches;
-        for (let i = 0; i < MOST_VOUCHES_PER_USER; ++i) await v.put(CHAIN, "alice", "tokens", `app${i}`);
-        expect(await rejects(v.put(CHAIN, "alice", "tokens", "onemore"))).toMatch(/^refused: more than 64 standing permissions/);
-        expect(await v.has(CHAIN, "alice", "tokens", "onemore")).toBe(false);
-        await v.put(CHAIN, "alice", "tokens", "app3");
-        await v.put(CHAIN, "bob", "tokens", "onemore");
-        await v.remove(CHAIN, "alice", "tokens", "app0");
-        await v.put(CHAIN, "alice", "tokens", "onemore");
-        expect(await v.has(CHAIN, "alice", "tokens", "onemore")).toBe(true);
-    }, 30_000);
 });
 
 describe("a plugin's tables as rows: one row for each table", () => {
@@ -324,8 +226,6 @@ describe("compare-and-swap is the only exclusion", () => {
         expect(await rejects(mine.tables("alice").apply("tokens", [put("Standing", "aa", "01")]))).toMatch(/^busy: /);
         expect(store.batches).toBe(CAS_ROUNDS);
         expect(await other.get("tokens", "Standing", "aa")).toBeNull();
-        expect(await rejects(mine.vouches.put(CHAIN, "alice", "tokens", "shop"))).toMatch(/^busy: /);
-        expect(store.batches).toBe(2 * CAS_ROUNDS);
     });
     it("two hosts apply at once to one table with the same check: exactly one wins the first round, and only one in the end", async () => {
         const { rows, sealer } = await world();
@@ -360,13 +260,13 @@ describe("compare-and-swap is the only exclusion", () => {
 describe("the index, and signing out of the browser", () => {
     it("no row without its name in the index, written in the SAME batch as the row's first write", async () => {
         const { node, records, held, sealer } = await world();
-        await records.vouches.put(CHAIN, "alice", "tokens", "shop");
+        await records.tables("alice").apply("tokens", [put("Standing", "01", "aa")]);
         const batches = node.seen.filter((s) => s.method === "POST");
         expect(batches.length).toBe(1);
         const index = held().get(await sealer.nameOf("non-trx:host:host-index"))!;
         const plain = (await sealer.open(await sealer.nameOf("non-trx:host:host-index"), index))!;
         expect(plain[0]).toBe(1);
-        expect(JSON.parse(Buffer.from(plain.subarray(1)).toString())).toEqual(["host-vouch:alice:tokens:shop"]);
+        expect(JSON.parse(Buffer.from(plain.subarray(1)).toString())).toEqual(["host-table:alice:tokens:Standing"]);
         // A later write of the same table does not touch the index.
         await records.tables("alice").apply("tokens", [put("A", "01", "aa")]);
         const again = held().get(await sealer.nameOf("non-trx:host:host-index"))!;
@@ -375,28 +275,24 @@ describe("the index, and signing out of the browser", () => {
     });
     it("an index that does not open is not an empty index: nothing is written past it, and clear says the rows remain", async () => {
         const { node, records, held, sealer, device } = await world();
-        await records.vouches.put(CHAIN, "alice", "tokens", "shop");
+        await records.tables("alice").apply("tokens", [put("Standing", "01", "aa")]);
         const name = await sealer.nameOf("non-trx:host:host-index");
         node.put(device, name, held().get(name)!.map((b, i) => (i === 13 ? b ^ 1 : b)));
-        expect(await rejects(records.vouches.put(CHAIN, "alice", "tokens", "other"))).toMatch(/^unavailable: .*list of the host's records does not read/);
-        expect(await rejects(records.tables("alice").apply("tokens", [put("A", "01", "aa")]))).toMatch(/^unavailable: /);
+        expect(await rejects(records.tables("alice").apply("tokens", [put("A", "01", "aa")]))).toMatch(/^unavailable: .*list of the host's records does not read/);
         expect(await records.clear()).toEqual({ ok: false, why: "the device's list of the host's records does not read" });
         expect(held().size).toBe(2);
-        // The vouch itself still reads (it is found by its own name, not by the index).
-        expect(await records.vouches.has(CHAIN, "alice", "tokens", "shop")).toBe(true);
+        // The table itself still reads (it is found by its own name, not by the index).
+        expect(await records.tables("alice").get("tokens", "Standing", "01")).toBe("aa");
     });
-    it("clear removes every row the index names and the index: vouches and tables of every user and app; the legacy path's rows stay", async () => {
+    it("clear removes every row the index names and the index: the tables of every user and app; the legacy path's rows stay", async () => {
         const { node, records, held, device } = await world();
         const legacy = "c".repeat(64);
         node.put(device, legacy, new Uint8Array(40));
-        await records.vouches.put(CHAIN, "alice", "tokens", "shop");
-        await records.vouches.put(CHAIN, "bob", "tokens", "shop");
         await records.tables("alice").apply("tokens", [put("Standing", "01", "aa"), put("Watched", "01", "bb")]);
         await records.tables("bob").apply("profiles", [put("Permission", "01", "aa")]);
-        expect(held().size).toBe(1 + 5 + 1);
-        expect(await records.clear()).toEqual({ ok: true, removed: 5 });
+        expect(held().size).toBe(1 + 3 + 1);
+        expect(await records.clear()).toEqual({ ok: true, removed: 3 });
         expect([...held().keys()]).toEqual([legacy]);
-        expect(await records.vouches.has(CHAIN, "alice", "tokens", "shop")).toBe(false);
         expect(await records.tables("alice").get("tokens", "Standing", "01")).toBeNull();
         expect(await records.clear()).toEqual({ ok: true, removed: 0 });
     });
@@ -411,7 +307,7 @@ describe("the index, and signing out of the browser", () => {
     }, 30_000);
     it("a host writes a row while the browser is being signed out: the index it added to is read again and that row goes too", async () => {
         const { rows, sealer, records, held } = await world();
-        await records.vouches.put(CHAIN, "alice", "tokens", "shop");
+        await records.tables("alice").apply("tokens", [put("Standing", "01", "aa")]);
         let raced = false;
         const store: RowStore = {
             kind: "node",
@@ -429,7 +325,7 @@ describe("the index, and signing out of the browser", () => {
     });
     it("a node that fails: clear never throws and says the rows remain; `clearEverywhere` still clears this browser and says so", async () => {
         const { node, records, held, rows, sealer } = await world();
-        await records.vouches.put(CHAIN, "alice", "tokens", "shop");
+        await records.tables("alice").apply("tokens", [put("Standing", "01", "aa")]);
         for (const fault of [500, 401, "network"] as const) {
             node.fail(fault);
             expect(await records.clear()).toMatchObject({ ok: false });
@@ -462,18 +358,16 @@ describe("the store over a port (a host in a worker asks a frame)", () => {
         const asker: Port<RowsAnswer, RowsAsk> = { post: (m) => void Promise.resolve().then(() => (crossed.push(structuredClone(m)), toServer?.(m))), onMessage: (h) => (toAsker = h) };
         return { server, asker, crossed, cut: () => (toServer = undefined) };
     };
-    it("vouches and tables work through it as they do directly, and only sealed rows and names cross", async () => {
+    it("tables work through it as they do directly, and only sealed rows and names cross", async () => {
         const { rows, sealer, held } = await world();
         const { server, asker, crossed } = ports();
         serveRows(server, rows);
         const records = hostRecords(remoteRows(asker), sealer);
-        await records.vouches.put(CHAIN, "alice", "tokens", "shop");
-        expect(await records.vouches.has(CHAIN, "alice", "tokens", "shop")).toBe(true);
         expect(await records.tables("alice").apply("tokens", [put("Standing", "01", "aa")])).toBe(true);
         expect(await records.tables("alice").get("tokens", "Standing", "01")).toBe("aa");
-        expect(held().size).toBe(3);
+        expect(held().size).toBe(2);
         const text = Buffer.from(JSON.stringify(crossed, (_, v) => (v instanceof Uint8Array ? Buffer.from(v).toString("latin1") : v))).toString("latin1");
-        expect(text).not.toMatch(/alice|tokens|shop|Standing|hvouch|host-index/);
+        expect(text).not.toMatch(/alice|tokens|Standing|host-table|host-index/);
         expect(crossed.every((m) => ["rows-read", "rows-batch", "rows-read-done", "rows-batch-done"].includes(m.t))).toBe(true);
     });
     it("a store that fails or throws behind the port is no answer / not stored on this side", async () => {
@@ -488,7 +382,7 @@ describe("the store over a port (a host in a worker asks a frame)", () => {
         const thrown = remoteRows(thrower.asker);
         expect(await thrown.read([])).toEqual({ ok: false, why: "the store failed: boom" });
         expect(await thrown.batch([])).toEqual({ ok: false, conflict: false, why: "the store failed: boom" });
-        expect(await hostRecords(thrown, sealer).vouches.has(CHAIN, "alice", "tokens", "shop")).toBe(false);
+        expect(await rejects(hostRecords(thrown, sealer).tables("alice").get("tokens", "Standing", "01"))).toMatch(/^unavailable: /);
     });
     it("the frame goes: what was asked is answered as NOT answered (never absent, never a conflict), and so is what is asked after", async () => {
         const { rows, sealer } = await world();
@@ -496,15 +390,16 @@ describe("the store over a port (a host in a worker asks a frame)", () => {
         serveRows(server, rows);
         const remote = remoteRows(asker);
         const records = hostRecords(remote, sealer);
-        await records.vouches.put(CHAIN, "alice", "tokens", "shop");
+        await records.tables("alice").apply("tokens", [put("Standing", "01", "aa")]);
         cut();
         const pending = [remote.read(["a".repeat(64)]), remote.batch([{ key: "a".repeat(64), value: null }])] as const;
-        const has = records.vouches.has(CHAIN, "alice", "tokens", "shop");
+        const kept = rejects(records.tables("alice").get("tokens", "Standing", "01"));
         remote.gone();
         expect(await pending[0]).toMatchObject({ ok: false });
         expect(await pending[1]).toMatchObject({ ok: false, conflict: false });
-        expect(await has).toBe(false);
-        expect(await records.vouches.has(CHAIN, "alice", "tokens", "shop")).toBe(false);
+        // (Never "no row": a plugin does not take what it could not read for no permission, nor for one.)
+        expect(await kept).toMatch(/^unavailable: /);
+        expect(await rejects(records.tables("alice").get("tokens", "Standing", "01"))).toMatch(/^unavailable: /);
         expect(await rejects(records.tables("alice").apply("tokens", [put("A", "01", "aa")]))).toMatch(/^unavailable: /);
     });
 });

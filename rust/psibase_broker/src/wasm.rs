@@ -59,14 +59,13 @@
 //! `hostCalls` is what the host must do (query, subscribe, submit, ask,
 //! sleep, the table calls; `json` is the arguments by name; for `submit`,
 //! `{"actions":[{"service","method","data"}]}` and `confirm` says whether
-//! the user is asked first; `under` is the service whose plugin vouched
-//! with a standing permission when that is why the user is not asked, and
+//! the user is asked first; `under` is the service whose plugin said its
+//! standing permission covers it, when that is why the user is not asked, and
 //! `fuel` how many leading actions the broker itself obtained from the fuel
 //! app's plugin: a host that reads neither takes them as none and 0; a
 //! submit's json has `"evidence"`: null, or `[{"verify_service","claim",
 //! "proof"}]`, the bytes as the actions' `data` are written, which the host
-//! adds after the signer's own claim and proof, in this order; for
-//! `vouch` and `unvouch`, `{"service","app"}`, answered "ok" with `null`).
+//! adds after the signer's own claim and proof, in this order).
 //! `outside` is what goes to a page: a reply
 //! (`method` "ok" with the result as JSON, or "error" with the text) or an
 //! event (`inReplyTo` null; `method` its name; `json` its arguments).
@@ -217,10 +216,6 @@ impl State {
             psio::from_pssz::<String>(&call.body)
                 .map(|app| format!("{{\"app\":{}}}", quoted(&app)))
                 .map_err(|e| e.to_string())
-        } else if call.method == crate::broker::VOUCH || call.method == crate::broker::UNVOUCH {
-            psio::from_pssz::<crate::broker::Vouch>(&call.body)
-                .map(|v| psio::to_json(&v))
-                .map_err(|e| e.to_string())
         } else if call.method == crate::broker::PRESENT || call.method == crate::broker::DISMISS {
             psio::from_pssz::<crate::broker::Presentation>(&call.body)
                 .map(|p| {
@@ -357,9 +352,7 @@ pub unsafe extern "C" fn start(
         unsafe { log(text.as_ptr(), text.len()) };
     }));
     let mut broker = Broker::new(&text(user, user_len), &text(chain, chain_len));
-    // The host this module runs in keeps the record of who vouched for which app, and answers.
-    broker.set_vouching(true);
-    // And it adds plugins itself, in its own time.
+    // The host this module runs in adds plugins itself, in its own time.
     broker.set_host_loads(true);
     // And it shows an app's view only to the user who is in that app (a
     // page cannot bring another app's page to the front): a request made
@@ -650,11 +643,6 @@ pub unsafe extern "C" fn host_reply(
             }
             let why = psio::from_json::<String>(&json).unwrap_or(json);
             state.broker.host_fail(id, &why);
-            return state.settle(now, Outcome::default());
-        }
-        // Answered with nothing: the record was made (or removed).
-        if asked == crate::broker::VOUCH || asked == crate::broker::UNVOUCH {
-            state.broker.host_reply(id, &method, Vec::new());
             return state.settle(now, Outcome::default());
         }
         // `submit` is the broker's word for the plugin's `submit` or `tx_submit`: both give `Applied`.

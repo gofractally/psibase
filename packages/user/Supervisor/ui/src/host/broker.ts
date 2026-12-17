@@ -29,7 +29,7 @@ export type HostCall = {
     notification: boolean;
     /** `submit` only: the user is asked first. */
     confirm: boolean;
-    /** `submit` only: the service whose plugin vouched with a standing permission, when that is why nobody is asked. An older broker says none. */
+    /** `submit` only: the service whose own plugin built the actions and said its standing permission covers them, when that is why nobody is asked. An older broker says none. */
     under?: string | null;
     /** `submit` only: the services whose own plugins added actions and said the user allowed them (`HostCall::joined`), when that is why nobody is asked. */
     joined?: { service: string; how: string }[] | null;

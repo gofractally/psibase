@@ -1,9 +1,11 @@
 // THE HOST'S OWN RECORDS AS ROWS OF A `RowStore` (./hostdb-rows.ts): the
-// standing permissions it saw given (vouches.ts) and the client plugins'
-// persistent tables (tables.ts), in the form they take when their home is
-// the node's `hostdb` (gofractally/psibase#2376; PLAN-HOSTDB-HOST-SIDE C).
+// client plugins' persistent tables (tables.ts), in the form they take when
+// their home is the node's `hostdb` (gofractally/psibase#2376;
+// PLAN-HOSTDB-HOST-SIDE C). (A standing permission is a row of its plugin's
+// own table, like any other: the host keeps no record of one. consent.ts,
+// WHOSE THE DECISION IS.)
 //
-// NOT USED ON THIS LINE. On bytemaster/head both stay in IndexedDB
+// NOT USED ON THIS LINE. On bytemaster/head they stay in IndexedDB
 // (deps.ts is unchanged); this file is run by tests only, against the fake
 // node (hostdb-fake.ts), until the team's PR #2134 and the stage after it
 // are here. Nothing is migrated from IndexedDB when that happens: a plugin
@@ -16,17 +18,15 @@
 // to another name does not open. The plaintext names (no chain id: a node
 // is of one chain) are in a bucket of the `host` service that no legacy
 // plugin can name (a plugin's bucket carries its OWN service):
-//   non-trx:host:host-vouch:<user>:<service>:<app>    a marker and the time written
 //   non-trx:host:host-table:<user>:<app>:<table>      the WHOLE table (`encodeTable`), at most 100 KB
 //   non-trx:host:host-index                           every name above this device has written
 //
 // THE RULES (each has a test in hostdb-records.test.ts)
-//   1. A RECORD THAT IS MISSING OR DOES NOT OPEN IS NEVER A GRANT. A vouch
-//      is there only if its row is held, opens under its own name and is
-//      the marker; not found, not opening, 401, a deferred row, a failure:
-//      NOT standing. A table that could not be read FAILS the call: it is
-//      never "empty" for a write (a plugin must not overwrite what it could
-//      not read) nor for a read.
+//   1. A TABLE THAT COULD NOT BE READ FAILS THE CALL (not found is empty;
+//      not opening, 401, a deferred row, a failure are not): it is never
+//      "empty" for a write (a plugin must not overwrite what it could not
+//      read) nor for a read, so a plugin never decides from rows it did
+//      not get.
 //   2. COMPARE-AND-SWAP IS THE ONLY EXCLUSION. A write sends, for every row
 //      it read, the SHA-256 of the sealed bytes it read (`null` if absent),
 //      in ONE batch that the node applies whole or not at all. 409: another
@@ -38,8 +38,7 @@
 //      its name to the index row IN THE SAME BATCH, so that signing out of
 //      the browser can remove the host's rows (`clear`) without running any
 //      plugin to learn its tables.
-//   5. BOUNDED: at most 8 tables per (user, app) and 64 vouches per user; a
-//      ninth table or a sixty-fifth vouch is refused.
+//   5. BOUNDED: at most 8 tables per (user, app); a ninth is refused.
 //   6. No cache: every call reads what the store holds now. (Answering
 //      `get` and `range` from one copy for the length of ONE plugin call is
 //      the host's to add where a call is known; nothing here outlives a call.)
@@ -47,10 +46,8 @@ import { failure } from "./failure";
 import { type BatchOp, MOST_KEYS, MOST_PLAIN_BYTES, type RowStore, toHex } from "./hostdb-rows";
 import { type Connection, type Page, type TableStore, type Write, pageOf } from "./tables";
 import { AES_INFO, HMAC_INFO, MODE_NON_TRANSACTIONAL, NONCE_BYTES, PLUGIN_SERVICE, TAG_BYTES } from "./token-reader";
-import type { VouchStore } from "./vouches";
 
 export const MOST_TABLES_PER_APP = 8;
-export const MOST_VOUCHES_PER_USER = 64;
 /** How often a write is decided again after another host wrote first. */
 export const CAS_ROUNDS = 3;
 /** Rows removed by one batch of `clear`. */
@@ -58,7 +55,6 @@ const CLEAR_BATCH = 64;
 
 const HOST_PREFIX = `${MODE_NON_TRANSACTIONAL}:${PLUGIN_SERVICE}:`;
 const INDEX = "host-index";
-const vouchSuffix = (user: string, service: string, app: string) => `host-vouch:${user}:${service}:${app}`;
 const tableSuffix = (user: string, app: string, table: string) => `host-table:${user}:${app}:${table}`;
 
 // ---------------------------------------------------------------------
@@ -130,16 +126,6 @@ const utf8 = (bytes: Uint8Array): string | undefined => {
 const HEX_BYTES = /^(?:[0-9a-f]{2})*$/;
 const unhex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16));
 
-/** A vouch's value: the eight bytes "hvouch", 0, the version; then the time written, ms, as a little-endian f64. */
-const VOUCH_MARK = Uint8Array.from([...text.encode("hvouch"), 0, VERSION]);
-const encodeVouch = (at: number) => {
-    const bytes = new Uint8Array(16);
-    bytes.set(VOUCH_MARK);
-    new DataView(bytes.buffer).setFloat64(8, at, true);
-    return bytes;
-};
-const isVouch = (bytes: Uint8Array | undefined) => bytes?.length === 16 && VOUCH_MARK.every((b, i) => bytes[i] === b);
-
 /**
  * A table's value: the version byte, then for each row, in the order of the
  * keys' bytes: u32 key length, the key, u32 row length, the row (lengths
@@ -188,7 +174,7 @@ const decodeIndex = (bytes: Uint8Array): Set<string> | undefined => {
     if (bytes.length < 1 || bytes[0] !== VERSION) return undefined;
     try {
         const list: unknown = JSON.parse(utf8(bytes.subarray(1)) ?? "");
-        if (!Array.isArray(list) || list.some((name) => typeof name !== "string" || !/^host-(?:vouch|table):/.test(name))) return undefined;
+        if (!Array.isArray(list) || list.some((name) => typeof name !== "string" || !/^host-table:/.test(name))) return undefined;
         return new Set(list as string[]);
     } catch {
         return undefined;
@@ -205,7 +191,7 @@ type Held = { key: string; sealed: Uint8Array | null; plain: Uint8Array | null |
 /** What one round decides from what it read. `done`: nothing is to be written, this is the answer. */
 type Decision<T> = { done: T } | { write: Map<string, Uint8Array | null>; answer: T };
 
-export const hostRecords = (rows: RowStore, sealer: Sealer, now: () => number = Date.now) => {
+export const hostRecords = (rows: RowStore, sealer: Sealer) => {
     const keyOf = (suffix: string) => sealer.nameOf(HOST_PREFIX + suffix);
 
     /** The rows under `suffixes`, read in one read; throws if the store did not answer for every one. */
@@ -265,35 +251,6 @@ export const hostRecords = (rows: RowStore, sealer: Sealer, now: () => number = 
             if (!result.conflict) throw new Error(failure("not-stored", `the device's records could not be written: ${result.why}`));
         }
         throw new Error(failure("busy", "the device's records are being changed elsewhere; nothing was stored"));
-    };
-
-    const vouches: VouchStore = {
-        // (`chain` is not in a name: a node is of one chain, and its rows are that chain's.)
-        has: async (_chain, user, service, app) => {
-            try {
-                const row = (await readAll([vouchSuffix(user, service, app)])).get(vouchSuffix(user, service, app))!;
-                return isVouch(row.plain ?? undefined);
-            } catch {
-                // Could not be read: NOT standing. Never a grant.
-                return false;
-            }
-        },
-        put: (_chain, user, service, app) =>
-            change<void>([vouchSuffix(user, service, app)], (held, index) => {
-                const suffix = vouchSuffix(user, service, app);
-                // Said again, nothing changes.
-                if (isVouch(held.get(suffix)!.plain ?? undefined) && index.has(suffix)) return { done: undefined };
-                const others = [...index].filter((name) => name.startsWith(`host-vouch:${user}:`) && name !== suffix).length;
-                if (others >= MOST_VOUCHES_PER_USER) throw new Error(failure("refused", `more than ${MOST_VOUCHES_PER_USER} standing permissions on this device`));
-                // (A row there that does not open is replaced: nothing is read out of it.)
-                return { write: new Map([[suffix, encodeVouch(now())]]), answer: undefined };
-            }),
-        remove: (_chain, user, service, app) =>
-            change<void>([vouchSuffix(user, service, app)], (held, index) => {
-                const suffix = vouchSuffix(user, service, app);
-                if (held.get(suffix)!.sealed === null && !index.has(suffix)) return { done: undefined };
-                return { write: new Map([[suffix, null]]), answer: undefined };
-            }),
     };
 
     /** A table's rows from what was read of it; throws if it is held and does not read. Absent: empty. */
@@ -377,7 +334,7 @@ export const hostRecords = (rows: RowStore, sealer: Sealer, now: () => number = 
         }
     };
 
-    return { vouches, tables, clear };
+    return { tables, clear };
 };
 
 /**
