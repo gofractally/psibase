@@ -409,34 +409,6 @@ These aren't factual errors. Each needs a decision before the spec can say one t
   - OBSERVATION: the CLI/terminal uses vault.wasm, but the browser vault is TypeScript rather than vault.wasm.
   - EXPLORATION NEEDED: exploring using vault.wasm in the browser for parallel architecture.
 
-### Q2. Should the host bound refills beyond the shape?
-
-- **Conflicting passages:** line 268 ("if … their fuel is low") versus `consent.ts`'s "THE SHAPE IS THE PROTECTION, and the
-  only one".
-- **Code:** see item 5. The host checks only `amount <= level`. It doesn't check that the balance is below the
-  threshold, and nothing limits how often a refill is added. A faulty or compromised resource-app plugin, which also
-  writes the device row, could move up to the level on every transaction. The tokens only go into the user's own
-  fuel, and fuel can't be withdrawn back to the balance.
-- **Auto-fill is on by default when the device keeps no row.**
-- **Options:**
-  - (a) Accept, and say so in the spec.
-  - (b) Have the host also read the fuel balance and refuse a refill above `level - balance`.
-  - (c) Add a per-session or per-time cap on refills in the broker or host.
-  - (d) Make auto-fill off by default until the user turns it on.
-
-### Q3. Terminal hand-off: vault secret, paste fallback, revocation
-
-- **Passages:** lines 1036–1067 (the vault secret P is handed over; the owner's ruling "a terminal is trusted like a
-  browser"); 1105–1111 and 1189–1190 (the paste fallback; "what would remove the risk … having no paste at all");
-  1116 (revocation open).
-- **Code:** `terminal-secret.ts` hands P itself. `signin.rs` offers paste when the listener can't bind or times
-  out (`Stage::Paste`). There is no remote revocation.
-- **Options:**
-  - (a) Keep as decided.
-  - (b) Hand a terminal-scoped key, derived and revocable, instead of P.
-  - (c) Remove the paste path.
-  - (d) Add a way to revoke a terminal's copy, for example a rotation of P's derivation epoch.
-
 ### Q4. Safari: where should session and grant records live, and is permanent STANDING refusal acceptable meanwhile?
 
 - **Passages:** lines 469–509 (Safari keeps storage apart; "Where these records should live … is open",
@@ -498,3 +470,33 @@ These aren't factual errors. Each needs a decision before the spec can say one t
   side branches in items 3 and 13. Every `clpsi` subcommand the spec names is in `rust/clpsi/src/main.rs`
   (`open`, `login`, `logout`, `whoami`, `send`, `sign-in`, `key`, `call`, `session`, `describe`, `apps`,
   `vault` and `broker`).
+
+## Observations for later handling
+
+### Q2. Should the host bound refills beyond the shape?
+
+- **Conflicting passages:** line 268 ("if … their fuel is low") versus `consent.ts`'s "THE SHAPE IS THE PROTECTION, and the
+  only one".
+- **Code:** see item 5. The host checks only `amount <= level`. It doesn't check that the balance is below the
+  threshold, and nothing limits how often a refill is added. A faulty or compromised resource-app plugin, which also
+  writes the device row, could move up to the level on every transaction. The tokens only go into the user's own
+  fuel, and fuel can't be withdrawn back to the balance.
+- **Auto-fill is on by default when the device keeps no row.**
+- **Options:**
+  - (a) Accept, and say so in the spec.
+  - (b) Have the host also read the fuel balance and refuse a refill above `level - balance`.
+  - (c) Add a per-session or per-time cap on refills in the broker or host.
+  - (d) Make auto-fill off by default until the user turns it on.
+
+### Q3. Terminal hand-off: vault secret, paste fallback, revocation
+
+- **Passages:** lines 1036–1067 (the vault secret P is handed over; the owner's ruling "a terminal is trusted like a
+  browser"); 1105–1111 and 1189–1190 (the paste fallback; "what would remove the risk … having no paste at all");
+  1116 (revocation open).
+- **Code:** `terminal-secret.ts` hands P itself. `signin.rs` offers paste when the listener can't bind or times
+  out (`Stage::Paste`). There is no remote revocation.
+- **Options:**
+  - (a) Keep as decided.
+  - (b) Hand a terminal-scoped key, derived and revocable, instead of P.
+  - (c) Remove the paste path.
+  - (d) Add a way to revoke a terminal's copy, for example a rotation of P's derivation epoch.
