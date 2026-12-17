@@ -36,7 +36,7 @@ export const KEPT_FOR_MS = 10 * 60 * 1000;
 
 /**
  * WHAT ANOTHER APP'S LINK HANDS THE FORM (the wallet's "send it with the
- * bridge"): `/?to=<name@network>&token=<number or symbol>&amount=<amount>`.
+ * bridge"): `/?to=<name@network>&token=<number or name>&amount=<amount>`.
  * It only fills the form; nothing is sent without the person's press.
  * Null: the address carries none of it.
  */
@@ -51,7 +51,7 @@ export const handedOver = (where: { pathname: string; search: string }): { to: s
 // ---- the draft: what the person had entered, kept across the visit ----
 
 /** What was being sent (`provider`: where its chain was checked). `again`: it was already tried by itself once after a return. */
-export type Draft = { token: string; amount: string; chain: string; provider: string; receiver: string; days: string; from: { trustee: string; kind: number; tag: string }; /** The token as it was shown ("PSI"), for what is said after the send. */ label: string; again?: boolean };
+export type Draft = { token: string; amount: string; chain: string; provider: string; receiver: string; days: string; from: { trustee: string; kind: number; tag: string }; /** The token as it was shown ("psi"), for what is said after the send. */ label: string; again?: boolean };
 
 const draftKey = (user: string) => `bridge:send-draft:${user}`;
 const takeKey = (user: string) => `bridge:take:${user}`;

@@ -109,7 +109,7 @@ describe("the sentences of a waiting transfer", () => {
         expect(said(STATE.unknown, "no provider of that chain is entered")).toBe("Not known: no provider of that chain is entered");
     });
     it("say what the link says, or why it says nothing", () => {
-        expect(waitingWhat(waiting(1, STATE.ready))).toBe("10.00 CFE for bob");
+        expect(waitingWhat(waiting(1, STATE.ready))).toBe("10.00 cfe for bob");
         expect(waitingAbout(waiting(1, STATE.ready))).toBeNull();
         const bare = waiting(1, STATE.ready, { has_body: false, receiver: "", amount: "", token_name: "" });
         expect(waitingWhat(bare)).toBeNull();
@@ -152,7 +152,7 @@ describe("the sentences of a transfer sent", () => {
         expect(untilWhen(progress(0, STATE.takenBack, { expires: 1_797_000_000, expired: true }))).toBeNull();
     });
     it("say a token of the send form by its name and what the person has", () => {
-        expect(youHave("CFE", "120.00")).toBe("CFE   you have 120.00");
+        expect(youHave("cfe", "120.00")).toBe("cfe   you have 120.00");
     });
     it("say when it can be taken back", () => {
         expect(takeBackAfter("7")).toBe("If it does not arrive in 7 days you can take it back.");
@@ -198,7 +198,7 @@ describe("when the wallet needs the person", () => {
     it("what was entered is kept for the account, and read back once", () => {
         const held = new Map<string, string>();
         const kept = { getItem: (k: string) => held.get(k) ?? null, setItem: (k: string, v: string) => void held.set(k, v), removeItem: (k: string) => void held.delete(k) };
-        const draft = { token: "cfe", amount: "10", chain: "bb".repeat(32), provider: "chain-b.example", receiver: "bob", days: "3", from: { trustee: "alice", kind: 16, tag: "72656e74000000000000000000000000" }, label: "CFE" };
+        const draft = { token: "cfe", amount: "10", chain: "bb".repeat(32), provider: "chain-b.example", receiver: "bob", days: "3", from: { trustee: "alice", kind: 16, tag: "72656e74000000000000000000000000" }, label: "cfe" };
         keepDraft("alice", draft, 1000, kept);
         expect(takeDraft("bob", 2000, kept)).toBeNull();
         expect(takeDraft("alice", 2000, kept)).toEqual({ draft: { ...draft, again: false }, fresh: true });

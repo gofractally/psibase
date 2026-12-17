@@ -631,7 +631,7 @@ export const App = ({
             const body = await plugin.call("preview", { token: form.token, amount: form.amount, receiver: to.receiver });
             const kept = used.find((row) => row.provider === to.provider)?.chain ?? "";
             if (kept) bridge.name(kept);
-            const next: Going = { ...to, token: form.token, label: chosen?.token_name ?? (/^[0-9]+$/.test(form.token.trim()) ? `#${form.token.trim()}` : form.token.trim().toUpperCase()), amount: form.amount, days, from: form.from, body, stage: "confirm", chain: kept, home: chosen?.home_chain ?? "" };
+            const next: Going = { ...to, token: form.token, label: chosen?.token_name ?? (/^[0-9]+$/.test(form.token.trim()) ? `#${form.token.trim()}` : form.token.trim().toLowerCase()), amount: form.amount, days, from: form.from, body, stage: "confirm", chain: kept, home: chosen?.home_chain ?? "" };
             setGoing(next);
             // A NETWORK SENT TO BEFORE: its window is opened by this very press, and asked.
             if (kept) await check(next);
@@ -899,7 +899,7 @@ export const App = ({
                                 {!(tokens && tokens.length > 0) && (
                                     <div className="space-y-1">
                                         <Label htmlFor="send-token">Token</Label>
-                                        <Input id="send-token" data-testid="send-token" value={form.token} onChange={(event) => setForm({ ...form, token: event.target.value })} placeholder="its symbol or its number" autoComplete="off" />
+                                        <Input id="send-token" data-testid="send-token" value={form.token} onChange={(event) => setForm({ ...form, token: event.target.value })} placeholder="its name or its number" autoComplete="off" />
                                         {/* THE TOKEN FIELD'S OWN WAY TO A LIST: the wallet is asked, once, to let the bridge list what the person holds. */}
                                     {bridge.tokensNotGranted && (
                                         <div className="flex flex-wrap items-center gap-3 pt-1 text-sm" data-testid="balances-not-seen">

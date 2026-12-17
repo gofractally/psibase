@@ -88,7 +88,7 @@ export type About = {
     bridged: boolean;
     home: ChainSeen;
     home_token: number;
-    home_symbol: string;
+    home_name: string;
     home_issuer: string;
     /** Another bridge token here has the name this one would have (same name, same network): that token, as shown. Empty: none. */
     same_name: string;
@@ -196,7 +196,7 @@ export type Methods = {
     logo: { args: { chain: string }; result: { image: Carried; content_type: string } };
     /** The other networks relay knows, each with the tokens that crossed: for anybody. */
     networks: { args: Record<string, never>; result: Network[] };
-    /** What the bridge says of a token, named by its number or its symbol. Anyone may ask. */
+    /** What the bridge says of a token, named by its number or its name. Anyone may ask. */
     about: { args: { token: string }; result: About };
     /** The sending chain: the transfer with its whole proof, from where the other chain is (`changes`). */
     export: { args: { to_chain: string; seq: number; changes: number }; result: Carried };

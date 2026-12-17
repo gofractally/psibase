@@ -334,7 +334,7 @@ fn decimal(units: u64, precision: u8) -> String {
 }
 
 /// A token as it is shown: THE WALLET'S OWN LABEL for it, as is (its
-/// symbol here, else its issuer's name of it: "bridge.open.PSI").
+/// issuer's name of it: "bridge.open-psi").
 fn name_of(info: &TokenInfo) -> String {
     info.label.clone()
 }
@@ -418,13 +418,13 @@ fn first_arrival(body: &[u8], units: u64) -> String {
 }
 
 /// What a token that has no form here yet is called: what its home
-/// network calls it, as the transfer itself says ("PSI"); "unnamed token"
+/// network calls it, as the transfer itself says ("psi"); "unnamed token"
 /// where the transfer names none (it reads after an amount).
 fn first_name(body: &[u8]) -> String {
     const UNNAMED: &str = "unnamed token";
     match bridge_core::payload::unpack(body) {
         Some(bridge_core::BridgePayload::Lock(lock)) => {
-            bridge_core::payload::name_text(&lock.name).unwrap_or_else(|| UNNAMED.to_string())
+            bridge_core::payload::name_text(lock.name).unwrap_or_else(|| UNNAMED.to_string())
         }
         _ => UNNAMED.to_string(),
     }
@@ -1415,7 +1415,7 @@ impl ApiHandler for Bridge {
                         maxIssued: most,
                         amount: units,
                         receiver: to.value,
-                        name: bridge_core::payload::name_bytes(&name),
+                        name: bridge_core::payload::name_number(&name),
                         issuer,
                         sender: Some(user.value),
                     })
@@ -1650,11 +1650,12 @@ impl ApiHandler for Bridge {
 
     async fn about(&self, token: String) -> Result<About> {
         own()?;
-        let named = token.trim().to_lowercase();
-        if named.is_empty() || named.len() > 32 {
+        // As typed: the wallet reads a number or a name (the longest
+        // name is `issuer.name`: 18 + 1 + 18 characters).
+        let named = token.trim().to_string();
+        if named.is_empty() || named.len() > 37 {
             return Ok(About::default());
         }
-        // The wallet's own answer for a number or a symbol.
         let Some(info) = the_wallet().find_token(named).await? else {
             return Ok(About::default());
         };
@@ -1670,7 +1671,7 @@ impl ApiHandler for Bridge {
             about.bridged = true;
             about.home = chain_seen(&logic::hex(&home.chain)).await?;
             about.home_token = home.home_token;
-            about.home_symbol = home.home_name.clone();
+            about.home_name = home.home_name.clone();
             about.home_issuer = home.home_issuer.clone();
             if home.same_name != 0 {
                 about.same_name = shown(home.same_name, 0).await?.0;

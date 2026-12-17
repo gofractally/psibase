@@ -105,9 +105,10 @@ pub struct Home {
     /// not said.
     pub home_name: String,
     pub home_issuer: String,
-    /// ANOTHER TOKEN OF THE BRIDGE'S HERE HAS THE NAME THIS ONE WOULD
-    /// HAVE (the same name, from the same network): that token's number,
-    /// and this one stays without a name in the ledger. 0: none.
+    /// THIS TOKEN HAS NO NAME IN THE LEDGER BECAUSE EVERY NAME IT COULD
+    /// BE GIVEN IS ANOTHER TOKEN'S (`<network>-<home name>`, and that
+    /// with a digit 2 to 9 after the network): the number of the bridge's
+    /// token that has the first of them. 0: not so.
     pub same_name: u32,
 }
 
@@ -323,43 +324,55 @@ mod service {
         WrappedTable::with_service(bridge::SERVICE)
     }
 
-    /// The bridge's other token here that has the ledger name this one
-    /// would have (its network's group, its home name); 0: none.
-    fn same_name(row: &bridge::tables::WrappedRow, home_name: &str) -> u32 {
-        if home_name.is_empty() {
+    /// A name's text, for a page: empty for 0 and for a number that is
+    /// no name's code.
+    fn name_shown(number: u64) -> String {
+        bridge_core::payload::name_text(number).unwrap_or_default()
+    }
+
+    /// WHY A WRAPPED TOKEN HAS NO NAME where every name it could be given
+    /// is another token's: the bridge's token that has the first of them
+    /// (`<network>-<home name>`); 0: it is named, or it can be named now
+    /// (`bridge.name`), or there is no name to give it (the network's
+    /// name is not proven, its home chain gave none, or its home name
+    /// leaves no room). THE RULE'S OWN ANSWER: the same names
+    /// (`bridge_core::wrapped_names`, from the network's name as proven
+    /// now on the endorsed channel) and the same lookups as `bridge.name`
+    /// would make in this state.
+    fn same_name(row: &bridge::tables::WrappedRow, home_name: u64) -> u32 {
+        use bridge_core::Chain;
+        use psibase::services::token_types::TokenName;
+        let ledger = psibase::services::tokens::Wrapper::call();
+        if ledger.getName(row.token).is_some() {
             return 0;
         }
-        let Some(group) = bridge::tables::GroupTable::with_service(bridge::SERVICE)
-            .get_index_pk()
-            .get(&row.homeChain)
-        else {
+        let mut chain = bridge::chain::OnChain::new();
+        let Some(channel) = chain.endorsed(&row.homeChain) else {
             return 0;
         };
-        psibase::services::tokens::Wrapper::call()
-            .getNamed(bridge::SERVICE, group.group, home_name.to_string())
-            .filter(|other| *other != row.token)
-            .unwrap_or(0)
+        let network = chain.network_name(&channel);
+        let mut first = 0;
+        for name in bridge_core::wrapped_names(&network, home_name) {
+            match ledger.getNamed(bridge::SERVICE, TokenName::new(name)) {
+                None => return 0,
+                Some(other) if first == 0 => first = other,
+                Some(_) => {}
+            }
+        }
+        first
     }
 
     fn home_row(row: &bridge::tables::WrappedRow) -> Home {
         let heard = bridge::tables::HeardTable::with_service(bridge::SERVICE)
             .get_index_pk()
             .get(&row.token);
+        let home_name = heard.as_ref().map_or(0, |heard| heard.homeName);
         Home {
             home_chain: hex(&row.homeChain),
             home_token: row.homeToken,
             token: row.token,
-            home_name: heard
-                .as_ref()
-                .map(|heard| heard.homeName.clone())
-                .unwrap_or_default(),
-            same_name: same_name(
-                row,
-                heard
-                    .as_ref()
-                    .map(|heard| heard.homeName.as_str())
-                    .unwrap_or_default(),
-            ),
+            home_name: name_shown(home_name),
+            same_name: same_name(row, home_name),
             home_issuer: heard
                 .filter(|heard| heard.homeIssuer.value != 0)
                 .map(|heard| heard.homeIssuer.to_string())
@@ -414,7 +427,7 @@ mod service {
         async fn named(&self, token: u32) -> Option<Named> {
             let record = psibase::services::tokens::Wrapper::call().getToken(token)?;
             Some(Named {
-                name: bridge::chain::home_name(token).unwrap_or_default(),
+                name: name_shown(bridge::chain::home_name(token)),
                 issuer: record.issuer.to_string(),
             })
         }
@@ -580,10 +593,9 @@ mod service {
                             token: totals.token,
                             wrapped: home.is_some(),
                             home_token: home.as_ref().map_or(0, |home| home.homeToken),
-                            home_name: heard
-                                .as_ref()
-                                .map(|heard| heard.homeName.clone())
-                                .unwrap_or_default(),
+                            home_name: name_shown(
+                                heard.as_ref().map_or(0, |heard| heard.homeName),
+                            ),
                             home_issuer: heard
                                 .filter(|heard| heard.homeIssuer.value != 0)
                                 .map(|heard| heard.homeIssuer.to_string())

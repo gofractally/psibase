@@ -3,7 +3,7 @@
 # (gofractally/psibase#2449):
 #
 #     send.sh <amount> <token> <name@network> [days]
-#     send.sh 10 PSI bob@closed.localhost
+#     send.sh 10 psi bob@closed.localhost
 #
 # It sends on the network you are signed in on, and then RECEIVES IT ON
 # THE OTHER NETWORK AS YOU, with your account there: no carrier program

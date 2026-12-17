@@ -49,8 +49,10 @@ pub mod tables {
     }
 
     /// WHAT A WRAPPED TOKEN'S HOME CHAIN SAYS OF IT, as the last `Lock`
-    /// of it carried: its name there (empty: none) and its issuer there.
-    /// The home bridge reads both itself; no sender says them.
+    /// of it carried: the number of its name there (the token ledger's
+    /// `TokenName`; 0: none; a number that is no name's code is read as
+    /// none) and its issuer there. The home bridge reads both itself; no
+    /// sender says them.
     #[table(name = "HeardTable", index = 4)]
     #[derive(
         Debug,
@@ -68,37 +70,8 @@ pub mod tables {
         /// The local (wrapped) token.
         #[primary_key]
         pub token: u32,
-        pub homeName: String,
+        pub homeName: u64,
         pub homeIssuer: psibase::AccountNumber,
-    }
-
-    /// THE GROUP OF A NETWORK'S TOKENS HERE: the middle part of their
-    /// names in the token ledger ("open" in bridge.open.PSI). Given once
-    /// to a chain, from the name it has proven here; no two chains have
-    /// one group.
-    #[table(name = "GroupTable", index = 5)]
-    #[derive(
-        Debug,
-        Clone,
-        PartialEq,
-        Eq,
-        psio::PsszPack,
-        psio::PsszUnpack,
-        psio::PsszView,
-        psio::ToPsszSchema,
-        psio::JsonText,
-        psio::Serde,
-    )]
-    pub struct GroupRow {
-        #[primary_key]
-        pub chain: Checksum256,
-        pub group: String,
-    }
-    impl GroupRow {
-        #[secondary_key(1)]
-        fn by_group(&self) -> String {
-            self.group.clone()
-        }
     }
 
     /// A TOKEN OF THIS CHAIN OPENED TO DEPOSITS at the bridge (`open`).
@@ -196,7 +169,7 @@ pub mod tables {
     /// token), written in place by every crossing; no row and no event is
     /// added for a transfer. For display only: no rule reads it. An amount
     /// is 128 bits, as two halves.
-    #[table(name = "TotalsTable", index = 6)]
+    #[table(name = "TotalsTable", index = 5)]
     #[derive(
         Debug,
         Clone,

@@ -8,7 +8,7 @@ const store = () => {
     return { held, getItem: (key: string) => held.get(key) ?? null, setItem: (key: string, value: string) => void held.set(key, value), removeItem: (key: string) => void held.delete(key) };
 };
 const T0 = 1_800_000_000_000;
-const DRAFT: Draft = { token: "cfe", amount: "10", chain: "bb", provider: "chain-b.example", receiver: "bob", days: "3", from: { trustee: "", kind: 0, tag: "" }, label: "CFE" };
+const DRAFT: Draft = { token: "cfe", amount: "10", chain: "bb", provider: "chain-b.example", receiver: "bob", days: "3", from: { trustee: "", kind: 0, tag: "" }, label: "cfe" };
 
 describe("a take the wallet asked about", () => {
     // THE FAULT: the token of a take was read from the address (`/?back=take-<token>`), so an address alone named a take.

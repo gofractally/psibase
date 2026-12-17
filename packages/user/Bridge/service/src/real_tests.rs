@@ -23,7 +23,7 @@ use crate::Wrapper;
 use bridge_core::payload::{self, BridgePayload, Lock, Return, TokenRef};
 use bridge_core::{reason, KIND_DEPOSIT};
 use psibase::services::producers::PRODUCER_ACCOUNT_STRONG;
-use psibase::services::token_types::Precision;
+use psibase::services::token_types::{Precision, TokenName};
 use psibase::*;
 use relay_core::{ChannelId, Record};
 use relay_testing::{receivable, register, Receivable, TestChain};
@@ -1210,19 +1210,19 @@ impl Net {
         assert_eq!(to.post(&proof.proofs, vec![naming]).error_text(), None);
     }
     /// The token's issuer on chain `on` names it, in the token ledger.
-    fn issuer_names(&self, on: usize, token: u32, group: &str, name: &str) {
+    fn issuer_names(&self, on: usize, token: u32, name: &str) {
         tokens::Wrapper::push_from(&self.chains[on].chain, issuer())
-            .setName(token, group.to_string(), name.to_string())
+            .setName(token, TokenName::from_exact(name).expect("a name"))
             .get()
             .unwrap();
     }
-    /// What the token ledger of chain `on` calls a token: (issuer, group, name), or nothing.
-    fn ledger_name(&self, on: usize, token: u32) -> Option<(AccountNumber, String, String)> {
+    /// What the token ledger of chain `on` calls a token: (issuer, name), or nothing.
+    fn ledger_name(&self, on: usize, token: u32) -> Option<(AccountNumber, String)> {
         tokens::Wrapper::push_from(&self.chains[on].chain, alice())
             .getName(token)
             .get()
             .unwrap()
-            .map(|n| (n.issuer, n.group, n.name))
+            .map(|n| (n.issuer, n.name.text().expect("a name's code")))
     }
     /// The bridge's `name(token)` on chain `on`, by anybody: whether the token has a name after it.
     fn name(&self, on: usize, token: u32) -> Result<bool, String> {
@@ -1233,26 +1233,27 @@ impl Net {
     }
 }
 
-/// A WRAPPED TOKEN IS CALLED `bridge.<group>.<name>` IN THE TOKEN LEDGER:
-/// the group from what the source network calls itself, PROVEN here; the
-/// name from what its home chain calls it (a `Lock` carries it). Given at
-/// the first receive where both are known; else later, by anybody's
-/// `name(token)`; never where the bridge already has a token of that
-/// group and name; and a second network of the same first word gets a
-/// digit. Against the real token ledger and the real relay.
+/// A WRAPPED TOKEN IS CALLED `bridge.<network>-<home name>` IN THE TOKEN
+/// LEDGER, one name: the network part from what the source network calls
+/// itself, PROVEN here; the rest what its home chain calls it (a `Lock`
+/// carries the name's number). Given at the first receive where both are
+/// known; else later, by anybody's `name(token)`; where the bridge
+/// already has a token of that name, with a digit after the network
+/// part; where no such name is free, never. Against the real token
+/// ledger and the real relay.
 #[psibase::test_case(packages("Merkle", "Relay", "Tokens", "Bridge", "Branding"))]
 fn a_wrapped_token_is_named_in_the_ledger_after_its_network_and_its_home_name(
     _chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
     let mut net = Net::with(3, &["Tokens", "Bridge", "Branding"])?;
-    let named = |group: &str, name: &str| Some((BRIDGE, group.to_string(), name.to_string()));
+    let named = |name: &str| Some((BRIDGE, name.to_string()));
 
     // 1. UNNAMED, THEN NAMED BY `name(token)`. On A the issuer calls its
-    // token GOLD (no symbol is registered: the issuer's own name for it is
+    // token gold (the issuer's own name for it is
     // what the Lock carries). It arrives on B before B knows what A calls
     // itself: the wrapped token has no name, and `name` gives it none.
     let gold = net.home_token(A);
-    net.issuer_names(A, gold, "", "GOLD");
+    net.issuer_names(A, gold, "gold");
     net.call_itself(A, "open-net");
     let seq = net
         .deposit_and_send(A, alice(), gold, (A, gold), 1000, B, bob())
@@ -1269,12 +1270,12 @@ fn a_wrapped_token_is_named_in_the_ledger_after_its_network_and_its_home_name(
     // What its home chain said of it is kept: the bridge's own query.
     assert_eq!(
         net.query(B, "wrappedTokens { token homeName homeIssuer }")["wrappedTokens"][0],
-        serde_json::json!({ "token": w_gold, "homeName": "GOLD", "homeIssuer": issuer().to_string() })
+        serde_json::json!({ "token": w_gold, "homeName": "gold", "homeIssuer": issuer().to_string() })
     );
     // A's name is proven on B: anybody's `name` now names it, ONCE AND FOR GOOD.
     net.prove_name(A, B);
     assert_eq!(net.name(B, w_gold), Ok(true));
-    assert_eq!(net.ledger_name(B, w_gold), named("open", "GOLD"));
+    assert_eq!(net.ledger_name(B, w_gold), named("open-gold"));
     assert_eq!(
         net.name(B, w_gold),
         Ok(true),
@@ -1285,48 +1286,36 @@ fn a_wrapped_token_is_named_in_the_ledger_after_its_network_and_its_home_name(
     refused(net.name(B, own), "that is not a token of another network");
     net.check();
 
-    // 2. A SECOND TOKEN OF THE SAME NAME FROM THE SAME NETWORK STAYS
-    // UNNAMED: the bridge has `open.GOLD` already. (On A the issuer has two
-    // tokens it calls GOLD, in two groups of its own; a Lock carries the
-    // name alone.) Its transfer is received all the same.
-    let other_gold = net.home_token(A);
-    net.issuer_names(A, other_gold, "old", "GOLD");
+    // 2. A SECOND TOKEN OF THE SAME NETWORK, NAMED AT ITS FIRST RECEIVE
+    // (the network's name is proven already): the same network part.
+    let silver = net.home_token(A);
+    net.issuer_names(A, silver, "silver");
     let seq = net
-        .deposit_and_send(A, alice(), other_gold, (A, other_gold), 700, B, bob())
+        .deposit_and_send(A, alice(), silver, (A, silver), 700, B, bob())
         .unwrap();
     assert_eq!(net.carry(A, seq, B), Ok(true));
-    let w_other = net.wrapped(B, A, other_gold).unwrap();
-    assert_eq!(net.in_deposit(B, bob(), w_other), 700);
-    assert_eq!(net.ledger_name(B, w_other), None);
-    assert_eq!(net.name(B, w_other), Ok(false));
+    let w_silver = net.wrapped(B, A, silver).unwrap();
+    assert_eq!(net.in_deposit(B, bob(), w_silver), 700);
+    assert_eq!(net.ledger_name(B, w_silver), named("open-silver"));
     assert_eq!(
         net.ledger_name(B, w_gold),
-        named("open", "GOLD"),
+        named("open-gold"),
         "the first keeps its name"
     );
-    // The bridge's own query says which token has the name this one would have; the first has none such.
-    let same = |token: u32| {
-        net.query(B, &format!("home(localToken: {token}) {{ sameName }}"))["home"]["sameName"]
-            .as_u64()
-    };
-    assert_eq!(
-        (same(w_other), same(w_gold)),
-        (Some(w_gold as u64), Some(0))
-    );
 
-    // 3. NAMED AT THE FIRST RECEIVE, where the network's name is proven
-    // before anything arrives; and A SECOND NETWORK OF THE SAME FIRST WORD
-    // gets a digit: C calls itself open-two, and B already has "open".
+    // 3. THE SAME HOME NAME FROM A SECOND NETWORK OF THE SAME FIRST WORD
+    // gets a digit: C calls itself open-two, and the bridge on B has
+    // `open-gold` already. Its other tokens have the plain part.
     net.call_itself(C, "open-two");
     net.prove_name(C, B);
     let c_gold = net.home_token(C);
-    net.issuer_names(C, c_gold, "", "GOLD");
+    net.issuer_names(C, c_gold, "gold");
     let seq = net
         .deposit_and_send(C, alice(), c_gold, (C, c_gold), 500, B, bob())
         .unwrap();
     assert_eq!(net.carry(C, seq, B), Ok(true));
     let w_c = net.wrapped(B, C, c_gold).unwrap();
-    assert_eq!(net.ledger_name(B, w_c), named("open2", "GOLD"));
+    assert_eq!(net.ledger_name(B, w_c), named("open2-gold"));
     // A token its home chain gives no name stays unnamed there too.
     let plain = net.home_token(C);
     let seq = net
@@ -1336,16 +1325,56 @@ fn a_wrapped_token_is_named_in_the_ledger_after_its_network_and_its_home_name(
     let w_plain = net.wrapped(B, C, plain).unwrap();
     assert_eq!(net.ledger_name(B, w_plain), None);
     assert_eq!(net.name(B, w_plain), Ok(false));
+
+    // 4. NO NAME FREE: `usd-savings` is so long that the network part is
+    // one letter and no digit has room (`o-usd-savings` only). A's has
+    // it; C's, of the same home name, is received all the same and
+    // stays unnamed.
+    let (a_savings, c_savings) = (net.home_token(A), net.home_token(C));
+    net.issuer_names(A, a_savings, "usd-savings");
+    net.issuer_names(C, c_savings, "usd-savings");
+    let seq = net
+        .deposit_and_send(A, alice(), a_savings, (A, a_savings), 40, B, bob())
+        .unwrap();
+    assert_eq!(net.carry(A, seq, B), Ok(true));
+    let seq = net
+        .deposit_and_send(C, alice(), c_savings, (C, c_savings), 60, B, bob())
+        .unwrap();
+    assert_eq!(net.carry(C, seq, B), Ok(true));
+    let (w_a_savings, w_c_savings) = (
+        net.wrapped(B, A, a_savings).unwrap(),
+        net.wrapped(B, C, c_savings).unwrap(),
+    );
+    assert_eq!(net.ledger_name(B, w_a_savings), named("o-usd-savings"));
+    assert_eq!(net.in_deposit(B, bob(), w_c_savings), 60);
+    assert_eq!(net.ledger_name(B, w_c_savings), None);
+    assert_eq!(net.name(B, w_c_savings), Ok(false));
+    // The bridge's own query says which token has the name this one
+    // would have; a named token, and one with no home name, have none such.
+    let same = |token: u32| {
+        net.query(B, &format!("home(localToken: {token}) {{ sameName }}"))["home"]["sameName"]
+            .as_u64()
+    };
+    assert_eq!(
+        (same(w_c_savings), same(w_a_savings), same(w_c), same(w_plain)),
+        (Some(w_a_savings as u64), Some(0), Some(0), Some(0))
+    );
     // The ledger finds each by its name, as the bridge's.
-    let find = |group: &str| {
+    let find = |name: &str| {
         tokens::Wrapper::push_from(&net.chains[B].chain, alice())
-            .getNamed(BRIDGE, group.to_string(), "GOLD".to_string())
+            .getNamed(BRIDGE, TokenName::from_exact(name).expect("a name"))
             .get()
             .unwrap()
     };
     assert_eq!(
-        (find("open"), find("open2"), find("old")),
-        (Some(w_gold), Some(w_c), None)
+        (
+            find("open-gold"),
+            find("open2-gold"),
+            find("open-silver"),
+            find("o-usd-savings"),
+            find("gold")
+        ),
+        (Some(w_gold), Some(w_c), Some(w_silver), Some(w_a_savings), None)
     );
     net.check();
     Ok(())
