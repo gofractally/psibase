@@ -68,8 +68,6 @@ import { type Opened, OPENED_BACK, OPENED_CLOSE, backOf, openedAfter, openedStil
 import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, accountWays, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
 import { websiteRow } from "./website";
 import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
-import { OWNED_APP, connectNewAccount, newAccount } from "./new-account-hooks";
-import { mount as mountNewAccount } from "./new-account";
 import "./dock.css";
 import { sheetHeight } from "./ask-sheet";
 import "./roles.css";
@@ -483,13 +481,6 @@ const tell = (app: string, message: object) => frames.get(app)?.contentWindow?.p
 let carry: Carrier | undefined;
 // (The hooks of roles ask the registry's own client plugin, as its view, through the one supervisor.)
 connectRoles((app, method, args) => (carry ? carry.ask(app, method, args) : Promise.reject(new Error("no supervisor yet"))), () => knownWho(answered, who));
-// ("New account": the making is asked of the owning service's client plugin as every question of the dock's is; whether
-// a name exists is the accounts service's answer, as roles-hooks.ts asks it. new-account-hooks.ts.)
-connectNewAccount(
-    (app, method, args) => (carry ? carry.ask(app, method, args) : Promise.reject(new Error("no supervisor yet"))),
-    () => knownWho(answered, who),
-    (name) => roles.authServiceOf(name).then((service) => service !== undefined),
-);
 connectRolesSend((action, payload) => (carry && who ? carry.roles(action, who, payload) : Promise.reject(new Error("no supervisor yet"))));
 
 // ---------------------------------------------------------------------
@@ -851,7 +842,6 @@ const keyboardTo = (app: string) => {
 };
 
 const showDesktop = (push: boolean) => {
-    newAccountPage.take();
     active = undefined;
     carried = undefined;
     pending = undefined;
@@ -989,11 +979,6 @@ const draw = () => {
     document.body.dataset.signed = who ? "in" : "out";
     document.body.dataset.view = active ? "app" : "desktop";
     document.body.dataset.device = who && apart !== undefined ? "apart" : "";
-    // ("New account" is the dock's own page of the person signed in, in front of nothing: an app in front, nobody
-    // signed in, or this device apart, and it is taken down, whichever way that came about.)
-    // (Nor beside Settings: the address says Settings, and one page of the dock's own is up at a time.)
-    if (newAccountPage.up && (active || !who || apart !== undefined || rolePath.length || settingsWanted())) newAccountPage.take();
-    newAccountPage.show();
     pwa.seen({ who, active, network: networkLabel() });
     // SETTINGS (settings.ts): up while the dock's own address says so, for somebody signed in with no app in front.
     if (settingsWanted() && !settingsPage.up) {
@@ -1011,7 +996,7 @@ const draw = () => {
     // that moment, not the landing page. If the store does not answer at the first asking, the landing page says so.)
     // (Nor while it is not known whether a welcome's step comes next, a new account's arrival: the plain ground, and
     // then the right page, never the landing page for a moment first. desk.ts `ownPagePaints`.)
-    $("desktop").hidden = !!active || !who || apart !== undefined || (!!pending && appsRead && !dockRead && dockTries === 0) || ownPagePaints({ welcome: welcomeKnown, storeSilent: dockTries > 0 }) === "ground" || settingsPage.up || newAccountPage.up;
+    $("desktop").hidden = !!active || !who || apart !== undefined || (!!pending && appsRead && !dockRead && dockTries === 0) || ownPagePaints({ welcome: welcomeKnown, storeSilent: dockTries > 0 }) === "ground" || settingsPage.up;
     $("tiles").hidden = !!stray;
     // (A visitor with an app in front: the app's place, not the welcome.)
     // (And only for somebody KNOWN to be a visitor: not while who is signed in is still being asked.)
@@ -2068,27 +2053,6 @@ const drawTop = () => {
     );
 };
 
-const openNewAccount = () => {
-    const as = who;
-    if (!as || apart !== undefined || rolePath.length) return;
-    closePanel();
-    endWelcome();
-    showDesktop(true);
-    newAccountPage.put((root) =>
-        mountNewAccount(root, el, {
-            hooks: newAccount,
-            owner: as,
-            // "Use <name>": the dock's one way into a role (`enterRole`), which enters only what the registry lists NOW.
-            enter: (account) => (who === as ? enterRole(account, true) : Promise.resolve(false)),
-            done: () => {
-                newAccountPage.take();
-                draw();
-            },
-        }),
-    );
-    draw();
-};
-
 type Panel = "net" | "me" | "intro";
 /** What the bar has open, and which of its views. */
 let panel: Panel | undefined;
@@ -2638,34 +2602,26 @@ const roleChanged = () => {
         if (front && !active) show(front, at, false);
     });
 };
-/**
- * One role deeper: only one the registry lists for the account in use, at the level it gives NOW. Answers whether it
- * was entered. (`justMade`: asked for by "New account" for the account it just made, which no row drawn before can
- * show: the row's having been drawn is not required, and the registry's answer NOW still is.)
- */
-const enterRole = (account: string, justMade = false): Promise<boolean> => {
+/** One role deeper: only one the registry lists for the account in use, at the level it gives NOW. */
+const enterRole = (account: string) => {
     const as = who;
-    if (!as) return Promise.resolve(false);
+    if (!as) return;
     const of = inUse(as, rolePath);
     const drawn = rolesDrawn(roleRows.known(of));
-    if (!justMade && (drawn.draw !== "rows" || !drawn.rows.some((r) => r.account === account))) return Promise.resolve(false);
+    if (drawn.draw !== "rows" || !drawn.rows.some((r) => r.account === account)) return;
     // (The registry's level is the lowest along the way to it; asked again NOW, so that a row drawn a while ago
     // does not enter a role the person has since lost.)
-    return roles.rolesOf(of).then(
-        (now) => {
-            if (who !== as || inUse(as, rolePath) !== of) return false;
-            const fresh = now.find((r) => r.account === account);
-            if (!fresh) return readRoles(), false;
-            // (An owned account is marked owned from the row's own word, `via` or none: roles-core.ts `enteredFrom`.)
-            const next = entered(as, rolePath, enteredFrom(fresh, of, roles.nameOf(account)));
-            if (next.length === rolePath.length) return false;
-            rolePath = [...next];
-            roleSaid = "";
-            roleChanged();
-            return true;
-        },
-        () => false,
-    );
+    void roles.rolesOf(of).then((now) => {
+        if (who !== as || inUse(as, rolePath) !== of) return;
+        const fresh = now.find((r) => r.account === account);
+        if (!fresh) return readRoles();
+        // (An owned account is marked owned from the row's own word, `via` or none: roles-core.ts `enteredFrom`.)
+        const next = entered(as, rolePath, enteredFrom(fresh, of, roles.nameOf(account)));
+        if (next.length === rolePath.length) return;
+        rolePath = [...next];
+        roleSaid = "";
+        roleChanged();
+    });
 };
 /** Back to a point on the path: the person (every role is left), or a role entered. */
 const returnRole = (account: string) => {
@@ -2784,14 +2740,14 @@ const mePanel = (): (Node | string)[] => {
         ...(fuel === "none" && !isListed(WALLET_APP) ? [] : [el("div", { class: "rule" })]),
         ...(rest.length ? [el("div", { class: "head" }, el("span", {}, "Switch account"))] : []),
         ...rest.map((name) => el("button", { class: "item", type: "button", "data-switch": name }, mark(name, name, "avatar"), acct(name))),
-        // LOGGING IN to an account that exists, and under a rule of its own MAKING a new one, owned by this one: the
-        // dock's own page "New account" (`openNewAccount`). The words and the order are desk.ts `accountWays`.
-        ...accountWays().map((row) =>
+        // LOGGING IN to an account that exists, and under a rule of its own MAKING a new one: by an invite, which the
+        // Invite app makes at its first page. The words and the order are desk.ts `accountWays`.
+        ...accountWays(isListed(INVITE_APP)).map((row) =>
             row.way === "rule"
                 ? el("div", { class: "rule" })
                 : row.way === "log-in"
                   ? el("button", { class: "item dim", type: "button", "data-do": "switch" }, row.label)
-                  : el("button", { class: "item dim", type: "button", id: "me-new-account", "data-do": "new-account" }, row.label),
+                  : el("button", { class: "item dim", type: "button", id: "me-new-account", "data-open": INVITE_APP, "data-path": "/" }, row.label),
         ),
         el("div", { class: "rule" }),
         // THE ROLES: the accounts this one may adopt (none, and "could not be read", are each said: `rolesSection`). And why a role was left, once.
@@ -3002,7 +2958,7 @@ document.addEventListener("click", (event) => {
     // THE ONE PRESS that enters this device's supervisor as the account (the dock's note, `apart`): a round at the
     // network's sign-in page as that account, at the top, which comes back to this address. For the account the node
     // already names it is the account's own confirmation (its passkey) and no more; nothing here signs anybody in.
-    if (t.dataset.roleEnter) return void enterRole(t.dataset.roleEnter);
+    if (t.dataset.roleEnter) return enterRole(t.dataset.roleEnter);
     if (t.dataset.roleReturn) return returnRole(t.dataset.roleReturn);
     if (t.dataset.continue) {
         const name = t.dataset.continue;
@@ -3115,8 +3071,6 @@ document.addEventListener("click", (event) => {
         }
         case "close-panel":
             return closePanel();
-        case "new-account":
-            return openNewAccount();
         case "net-all":
             return openPanel("net", "all");
         case "net-main":
@@ -4542,7 +4496,7 @@ const start = (account_: string | null) => {
             apart === undefined &&
             // (An auth service on the stack in use: listened to for a change of members, `hearMembers`.)
             // (And the role registry's, for the Roles section: it is the network's, listed or not. roles-hooks.ts.)
-            (isListed(app) || app === DOCK_APP || app === HOSTS_APP || app === KEY_ROOTS_APP || app === INVITE_APP || app === REGISTRY_APP || app === OWNED_APP || (rolePath.length > 0 && roleAuth.includes(app))),
+            (isListed(app) || app === DOCK_APP || app === HOSTS_APP || app === KEY_ROOTS_APP || app === INVITE_APP || app === REGISTRY_APP || (rolePath.length > 0 && roleAuth.includes(app))),
         device: onDevice,
     });
     // (A stack kept from before this page was loaded: the frame is told it, and confirms it or it is left.)
