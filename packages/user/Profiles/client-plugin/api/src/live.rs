@@ -7,6 +7,12 @@
 //! answer with the reader made for that query. Nothing is compiled when it
 //! runs, by anybody.
 //!
+//! The schema's bytes carry no descriptions. What each type and field is,
+//! who may select it and how it fails is published as text beside them,
+//! `schema.graphql` (the schema definition language, written from the `///`
+//! lines of the types here and of the plugin's resolvers): a reader gives
+//! it to the loaded schema (`GqlSchema::describe`, psio's `describeSchema`).
+//!
 //! ```graphql
 //! type Query {
 //!   # ---- this app's own view, and another app's plugin that was let read ----
