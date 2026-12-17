@@ -1,7 +1,7 @@
 //! THE TERMS PAGE OF A TOKEN, the one piece every issuer uses
 //! (gofractally/psibase#2404, decision 33): "Every issuer serves its
-//! token's terms at one address: `https://<issuer>.<network>/token/<symbol
-//! or number>/terms`, a page with the contract in words and Accept and
+//! token's terms at one address: `https://<issuer>.<network>/token/<name or
+//! number>/terms`, a page with the contract in words and Accept and
 //! Reject buttons."
 //!
 //! An issuer adds the page by answering its host's requests with
@@ -72,16 +72,22 @@ pub const RUN_BY_ISSUER: &str =
 // ---------------------------------------------------------------------
 // The address
 
-/// How a request names a token: by its number or by its symbol.
+/// A token's name, as the token service holds it.
+pub use psibase::services::token_types::TokenName as Name;
+
+/// How a request names a token: by its number, or by the name its
+/// issuer gave it (the issuer is the account of the host that is asked,
+/// so the name alone says which token: `/token/usd-savings/terms` on
+/// `mybank`'s host, `/token/psi/terms` on `psi`'s).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenName {
     Number(u32),
-    Symbol(AccountNumber),
+    Named(Name),
 }
 
 /// The name in a terms address: `Some` for a path of the form
 /// `/token/<name>/terms`, and inside it the token's name, or `None` where
-/// what stands there is neither a number nor a symbol.
+/// what stands there is neither a token's number nor a name.
 pub fn name_in_path(path: &str) -> Option<Option<TokenName>> {
     let name = path.strip_prefix("/token/")?.strip_suffix("/terms")?;
     if name.is_empty() || name.contains('/') {
@@ -90,8 +96,8 @@ pub fn name_in_path(path: &str) -> Option<Option<TokenName>> {
     Some(token_name(name))
 }
 
-/// A token as a person names it: digits are its number, anything else its
-/// symbol, in either case of letters.
+/// A token as an address names it: digits are its number, anything else
+/// the name its issuer gave it, exactly as it is written (small letters).
 pub fn token_name(name: &str) -> Option<TokenName> {
     if name.bytes().all(|b| b.is_ascii_digit()) {
         // (`parse` alone would take a sign; ten digits hold any u32.)
@@ -100,33 +106,22 @@ pub fn token_name(name: &str) -> Option<TokenName> {
             _ => None,
         };
     }
-    let name = name.to_ascii_lowercase();
-    // A symbol is an account's name that begins with a letter.
-    if !name.starts_with(|c: char| c.is_ascii_lowercase())
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    {
-        return None;
-    }
-    let symbol = AccountNumber::from_exact(&name).ok()?;
-    (symbol.value != 0).then_some(TokenName::Symbol(symbol))
+    Name::from_exact(name).map(TokenName::Named)
 }
 
-/// The name a terms address is written with: the symbol where the token
-/// has one, else its number.
-pub fn address_name(token: u32, symbol: AccountNumber) -> String {
-    if symbol.value != 0 {
-        symbol.to_string()
-    } else {
-        token.to_string()
+/// The name a terms address is written with: the name the token's issuer
+/// gave it (which never changes), else its number.
+pub fn address_name(token: u32, named: Option<&Name>) -> String {
+    match named.and_then(|name| name.text()) {
+        Some(name) => name,
+        None => token.to_string(),
     }
 }
 
 /// The terms address of a token, without its scheme (`//host/path`: a
 /// link written so keeps the scheme of the page it is on). `root` is the
 /// network's host with its port where it has one; `name` is the token's
-/// symbol or number. THE ONE SPELLING of the convention in Rust; the
+/// name or number ([`address_name`]). THE ONE SPELLING of the convention in Rust; the
 /// wallet's is `termsUrl` (`ui/src/lib/issuer.ts`).
 pub fn terms_address(root: &str, issuer: AccountNumber, name: &str) -> String {
     format!("//{issuer}.{root}/token/{name}/terms")
@@ -273,18 +268,12 @@ pub fn amount(units: u64, precision: u8) -> String {
 }
 
 /// What a token is called on the page, by the one rule
-/// (`tokens_core::name::label`): the symbol this network registered for
-/// it, in capitals, or else its issuer's name of it ("bridge.open.PSI",
-/// "alice.GOLD"; "alice.#7" while its issuer has not named it). `named`:
-/// the group and the name its issuer gave it (`tokens.getName`).
-pub fn display_name(token: &TokenRow, named: Option<&(String, String)>) -> String {
-    let symbol = if token.symbol.value != 0 {
-        token.symbol.to_string()
-    } else {
-        String::new()
-    };
-    let name = named.and_then(|(group, name)| tokens_core::name::TokenName::parse(group, name));
-    tokens_core::name::label(&symbol, &token.issuer.to_string(), name.as_ref(), token.id)
+/// (`psibase::services::token_types::label`): its name alone where that
+/// is its issuer's account name ("psi"), else "mybank.usd-savings", and
+/// "alice.#7" while its issuer has not named it. `named`: the name its
+/// issuer gave it (`tokens.getName`).
+pub fn display_name(token: &TokenRow, named: Option<&Name>) -> String {
+    psibase::services::token_types::label(token.issuer, named.copied(), token.id)
 }
 
 /// The supply, as label and value, in the order the page lists it.
@@ -364,7 +353,7 @@ fn document(title: &str, body_attributes: &str, main: &str, script: bool) -> Str
 /// own, if its site has one. `root`: the network's host, with its port.
 pub fn terms_page(
     token: &TokenRow,
-    named: Option<&(String, String)>,
+    named: Option<&Name>,
     text: Option<&str>,
     root: &str,
 ) -> String {
@@ -463,7 +452,7 @@ pub fn terms_page(
 /// which issuer, and the token's terms address there.
 pub fn other_issuer_page(
     token: &TokenRow,
-    named: Option<&(String, String)>,
+    named: Option<&Name>,
     asked: AccountNumber,
     name: &str,
     root: &str,
@@ -487,7 +476,7 @@ pub fn other_issuer_page(
 pub fn no_token_page(issuer: AccountNumber, why: &str) -> String {
     let main = format!(
         "<p class=\"eyebrow\">Token terms</p><h1 data-testid=\"terms-title\">No such token</h1>\
-         <p data-testid=\"terms-none\">{} Token terms are at <code>/token/&lt;symbol or number&gt;/terms</code> on the host of the token's issuer; this is <b>{}</b>'s.</p>",
+         <p data-testid=\"terms-none\">{} Token terms are at <code>/token/&lt;name or number&gt;/terms</code> on the host of the token's issuer; this is <b>{}</b>'s.</p>",
         escape(why),
         escape(&issuer.to_string()),
     );
@@ -504,12 +493,10 @@ pub trait Chain {
     fn root_host(&self, host: &str) -> String;
     /// A token's record.
     fn token(&self, id: u32) -> Option<TokenRow>;
-    /// The group and the name the token's issuer gave it, if it has.
-    fn token_name(&self, _id: u32) -> Option<(String, String)> {
-        None
-    }
-    /// The token a symbol is on.
-    fn token_of(&self, symbol: AccountNumber) -> Option<u32>;
+    /// The name the token's issuer gave it, if it has.
+    fn token_name(&self, id: u32) -> Option<Name>;
+    /// The token `issuer` gave this name to.
+    fn token_named(&self, issuer: AccountNumber, name: Name) -> Option<u32>;
     /// A text file of `site`, decoded; nothing where there is none.
     fn site_text(&self, site: AccountNumber, path: &str) -> Option<String>;
 }
@@ -527,18 +514,13 @@ impl Chain for OnChain {
     fn token(&self, id: u32) -> Option<TokenRow> {
         psibase::services::tokens::Wrapper::call().getToken(id)
     }
-    fn token_name(&self, id: u32) -> Option<(String, String)> {
+    fn token_name(&self, id: u32) -> Option<Name> {
         psibase::services::tokens::Wrapper::call()
             .getName(id)
-            .map(|n| (n.group, n.name))
+            .map(|n| n.name)
     }
-    fn token_of(&self, symbol: AccountNumber) -> Option<u32> {
-        use psibase::services::{accounts, symbol as symbols};
-        // A network without the symbol service has no symbols.
-        if !accounts::Wrapper::call().exists(symbols::Wrapper::SERVICE) {
-            return None;
-        }
-        symbols::Wrapper::call().getTokenOf(symbol)
+    fn token_named(&self, issuer: AccountNumber, name: Name) -> Option<u32> {
+        psibase::services::tokens::Wrapper::call().getNamed(issuer, name)
     }
     fn site_text(&self, site: AccountNumber, path: &str) -> Option<String> {
         use psibase::services::sites;
@@ -637,26 +619,24 @@ pub fn answer(chain: &impl Chain, request: &HttpRequest) -> Option<HttpReply> {
 
     let none = |why: &str| Some(html(404, no_token_page(issuer, why), &root));
     let Some(name) = name else {
-        return none("That is neither a token's number nor a symbol.");
+        return none("That is neither a token's number nor a token's name.");
     };
     let id = match name {
         TokenName::Number(id) => Some(id),
-        TokenName::Symbol(symbol) => chain.token_of(symbol),
+        // (This issuer's token of that name: the host says whose.)
+        TokenName::Named(name) => chain.token_named(issuer, name),
     };
     let Some(token) = id.and_then(|id| chain.token(id)) else {
         return none(match name {
             TokenName::Number(_) => "There is no token with that number. (The record of a cancelled token goes when nothing of it is left.)",
-            TokenName::Symbol(_) => "That symbol is on no token.",
+            TokenName::Named(_) => "This issuer has no token of that name.",
         });
     };
     // (What its issuer named it: for what the page calls the token.)
     let named = chain.token_name(token.id);
     if token.issuer != issuer {
-        // By the name it was asked for with: a symbol stays a symbol.
-        let asked = match name {
-            TokenName::Number(id) => id.to_string(),
-            TokenName::Symbol(symbol) => symbol.to_string(),
-        };
+        // (Only a number reaches here: a name finds this issuer's own.)
+        let asked = address_name(token.id, named.as_ref());
         return Some(html(
             404,
             other_issuer_page(&token, named.as_ref(), issuer, &asked, &root),

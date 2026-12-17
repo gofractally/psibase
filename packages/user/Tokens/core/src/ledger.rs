@@ -54,10 +54,6 @@ pub struct Token {
     pub issuer: Account,
     /// What is authorized: the most that may ever be issued.
     pub max_issued: Amount,
-    /// The symbol the symbol service has put on the token, as an account
-    /// number; 0 for none. This service keeps what it is told and decides
-    /// nothing about symbols.
-    pub symbol: Account,
     /// 0: the token is live. Otherwise THE ISSUANCE IS CANCELLED, for
     /// good, and this is the time (seconds) from which anyone may sweep
     /// what is left of it; until then only its issuer.
@@ -323,8 +319,6 @@ impl IconType {
 
 pub trait Ledger {
     // The service's tables.
-    /// The account of the service that says which symbol a token has.
-    fn symbol_service(&self) -> Account;
     fn config(&self) -> Config;
     fn set_config(&mut self, config: &Config);
     fn token(&self, id: Tid) -> Option<Token>;

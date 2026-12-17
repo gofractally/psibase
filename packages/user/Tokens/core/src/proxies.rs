@@ -19,7 +19,7 @@
 use crate::actions::{Action, SweepItem};
 use crate::events::{Audience, Event};
 use crate::ledger::{Addr, Ask, Ledger, Reply, Row, Token, Totals};
-use crate::model::{Handler, MemLedger, MAX_DEPTH, SERVICE, SYMBOLS};
+use crate::model::{Handler, MemLedger, MAX_DEPTH, SERVICE, OTHER_SERVICE};
 use crate::view::snapshot;
 use crate::{
     flag, kind, orders, proxy, terms, token_flag, Account, Amount, Error, Holder, Result, State,
@@ -44,7 +44,7 @@ const LOCKED: u8 = 30;
 fn ledger() -> MemLedger {
     let mut l = MemLedger::default();
     l.accounts
-        .extend([ISSUER, ALICE, BOB, STRANGER, OTHER, CAROL, SERVICE, SYMBOLS]);
+        .extend([ISSUER, ALICE, BOB, STRANGER, OTHER, CAROL, SERVICE, OTHER_SERVICE]);
     l
 }
 
@@ -573,14 +573,6 @@ fn the_acts_that_are_never_proxied_ask_nobody() {
     )
     .unwrap();
     l.push(ISSUER, &Action::RemoveIcon { token: t }).unwrap();
-    l.push(
-        SYMBOLS,
-        &Action::SetSymbol {
-            token: t,
-            symbol: 700,
-        },
-    )
-    .unwrap();
     // The base actions and the issuer's own event.
     l.push(ISSUER, &base(t, own(BOB), own(ISSUER), 1)).unwrap();
     l.push(
@@ -1831,12 +1823,12 @@ fn accepting_a_proxied_token_asks_only_where_the_issuer_recorded_nothing() {
     // issuer keeps its own record of who holds).
     l.push(STRANGER, &accept).unwrap();
     assert_eq!(l.row(t, &own(STRANGER)), Some(Row::own()));
-    assert_eq!(l.push(SYMBOLS, &accept), Err(Error::NotApproved));
+    assert_eq!(l.push(OTHER_SERVICE, &accept), Err(Error::NotApproved));
     l.events.clear();
     l.push(CAROL, &accept).unwrap();
     assert_eq!(l.row(t, &own(CAROL)), None);
     assert!(l.events.is_empty());
-    assert_eq!(*asked.borrow(), vec![STRANGER, SYMBOLS, CAROL]);
+    assert_eq!(*asked.borrow(), vec![STRANGER, OTHER_SERVICE, CAROL]);
     // One that holds the token is not asked about again.
     l.push(STRANGER, &accept).unwrap();
     assert_eq!(asked.borrow().len(), 3);

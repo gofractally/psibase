@@ -6,6 +6,7 @@
 pub mod chain;
 pub mod tables;
 
+use psibase::services::token_types::TokenName;
 use psibase::AccountNumber;
 use tokens_core::ledger::Addr;
 
@@ -195,9 +196,9 @@ impl From<psibase::services::tokens::Escrow> for Escrow {
     }
 }
 
-/// A TOKEN'S NAME as `getName` answers it: its issuer, and the group and
-/// the name the issuer gave it. Shown as `issuer.group.name`, or
-/// `issuer.name` where the group is empty.
+/// A TOKEN'S WHOLE NAME as `getName` answers it: its issuer, and the name
+/// the issuer gave it. Shown as `issuer.name`, and as the name alone
+/// where the name is its issuer's account name (`psi.psi` is `psi`).
 #[derive(
     Debug,
     Clone,
@@ -210,16 +211,11 @@ impl From<psibase::services::tokens::Escrow> for Escrow {
     psio::JsonText,
     psio::Serde,
 )]
-pub struct TokenName {
+pub struct IssuerName {
     /// The token's issuer: the account that created it.
     pub issuer: AccountNumber,
-    /// The qualifier the issuer chose: empty, or 1 to 12 characters of
-    /// `a-z` and `0-9`, a letter first. (A bridge writes the network a
-    /// token came from here.)
-    pub group: String,
-    /// The name: 1 to 6 characters of `A-Z` and `0-9`, a letter first.
-    /// Unique for the issuer together with `group`.
-    pub name: String,
+    /// The name: unique for the issuer.
+    pub name: TokenName,
 }
 
 /// The key of one offer of a token (`setOffer`), as `sweep` takes it to
@@ -450,7 +446,7 @@ pub mod service {
     ///
     /// - `precision`, `max_issued`, `settings`, `may_proxy`: as in
     ///   `createWith`.
-    /// - `group`, `name`: the token's name, as in `setName`.
+    /// - `name`: the token's name, as in `setName`.
     ///
     /// Emits: the events of `createWith`, then `NameSet` (public).
     ///
@@ -462,10 +458,9 @@ pub mod service {
         max_issued: Quantity,
         settings: u8,
         may_proxy: u8,
-        group: String,
-        name: String,
+        name: crate::TokenName,
     ) -> u32 {
-        let Some(name) = tokens_core::name::TokenName::parse(&group, &name) else {
+        let Some(name) = tokens_core::name::TokenName::from_number(name.value) else {
             abort_message(Error::BadName.message());
         };
         run_create(Action::CreateNamed {
@@ -844,8 +839,7 @@ pub mod service {
     ///   seconds (the deadline; never 0).
     ///
     /// After: `getToken`, `getBalance` and `getEscrow` still answer;
-    /// `setSymbol(token, none)` is still taken; every other action of the
-    /// token says "this token is cancelled".
+    /// every other action of the token says "this token is cancelled".
     ///
     /// Emits: `Cancelled` with the deadline (public; stored as `tokenLog`
     /// kind 13).
@@ -1207,52 +1201,35 @@ pub mod service {
         run(Action::RemoveIcon { token: token_id });
     }
 
-    /// Says which symbol a token has; none takes it off. The `symbol`
-    /// service only: it owns symbols, sells them, and decides which token
-    /// each is on. This service keeps what it is told, so that a token's
-    /// symbol is read with the token and reported like every other change.
+    /// THE ISSUER NAMES ITS TOKEN, ONCE: a name is never changed. Issuer
+    /// only, at any time after the token is created. Never proxied.
     ///
-    /// - `symbol`: the symbol, which is written as an account name (the
-    ///   symbol service's rule: lower-case letters); none takes it off.
+    /// - `name`: the name, one 64-bit number: the code of a text of at
+    ///   most 18 characters `a`-`z`, `0`-`9` and `-`, a letter first
+    ///   (`TokenName`; in JSON, the text). Unique for the issuer. An
+    ///   issuer groups its tokens with a hyphen inside the name
+    ///   (`btc-main`, `usd-savings`).
     ///
-    /// Who: the account `symbol` and nobody else. This service does not
-    /// check that the symbol is free or on one token only: that is the
-    /// symbol service's own business.
+    /// The token is then called `issuer.name`, and by the name alone
+    /// where it is the issuer's account name (`psi.psi` is `psi`); until
+    /// its issuer names it, `issuer.#number`.
     ///
-    /// Emits: `SymbolSet` (public) where it changed; its `symbol` is 0
-    /// for none.
-    ///
-    /// Refused: "not authorized"; "token not found"; "this token is
-    /// cancelled" (setting one; taking it off a cancelled token is
-    /// allowed).
-    #[action]
-    fn setSymbol(token_id: u32, symbol: Option<AccountNumber>) {
-        run(Action::SetSymbol {
-            token: token_id,
-            symbol: symbol.map_or(0, |s| s.value),
-        });
-    }
-
-    /// THE ISSUER NAMES ITS TOKEN. `name`: 1 to 6 characters, `A-Z` and
-    /// `0-9`, a letter first ("PSI"). `group`: empty, or 1 to 12
-    /// characters, `a-z` and `0-9`, a letter first: a qualifier of the
-    /// issuer's own choosing (a bridge puts the network a token came
-    /// from there). The pair is unique for the issuer. Issuer only, at
-    /// any time after the token is created, ONCE: a name is never
-    /// changed. Never proxied.
-    ///
-    /// The token is then called `issuer.group.name` (`issuer.name` with
-    /// no group) wherever no symbol of this chain is on it; until its
-    /// issuer names it, `issuer.#number`.
+    /// THIS SERVICE CHECKS ONLY THAT THE NUMBER IS NOT 0: the coder's
+    /// tables are not in it (its memory is limited). A number that is
+    /// the code of no text is kept as given, can be named no other way
+    /// afterwards, and is shown by every reader as an unnamed token.
+    /// Whoever sends this action makes the number from text with the
+    /// coder (`TokenName::from_exact`), which gives only exact codes.
     ///
     /// Emits: `NameSet` (public).
     ///
-    /// Refused: "not a token name"; "token not found"; "this token is
-    /// cancelled"; "only the token's owner may do this"; "the token is
-    /// named already"; "the issuer has a token of this name".
+    /// Refused: "not a token name" (the number 0); "token not found";
+    /// "this token is cancelled"; "only the token's owner may do this";
+    /// "the token is named already"; "the issuer has a token of this
+    /// name".
     #[action]
-    fn setName(token_id: u32, group: String, name: String) {
-        let Some(name) = tokens_core::name::TokenName::parse(&group, &name) else {
+    fn setName(token_id: u32, name: crate::TokenName) {
+        let Some(name) = tokens_core::name::TokenName::from_number(name.value) else {
             abort_message(Error::BadName.message());
         };
         run(Action::SetName {
@@ -1265,23 +1242,22 @@ pub mod service {
     /// not named). Public: anyone may ask. Changes nothing; never
     /// proxied.
     #[action]
-    fn getName(token_id: u32) -> Option<crate::TokenName> {
+    fn getName(token_id: u32) -> Option<crate::IssuerName> {
         let chain = reading();
         let name = chain.name(token_id)?;
         let issuer = chain.token(token_id)?.issuer;
-        Some(crate::TokenName {
+        Some(crate::IssuerName {
             issuer: AccountNumber::new(issuer),
-            group: name.group().to_string(),
-            name: name.name().to_string(),
+            name: crate::TokenName::new(name.number()),
         })
     }
 
-    /// The number of the token `issuer` gave this `group` and `name` to,
-    /// or nothing (also where the two are not a name an issuer could
-    /// give). Public: anyone may ask. Changes nothing; never proxied.
+    /// The number of the token `issuer` gave this `name` to, or nothing
+    /// (also for the number 0, which is no name). Public: anyone may
+    /// ask. Changes nothing; never proxied.
     #[action]
-    fn getNamed(issuer: AccountNumber, group: String, name: String) -> Option<u32> {
-        let name = tokens_core::name::TokenName::parse(&group, &name)?;
+    fn getNamed(issuer: AccountNumber, name: crate::TokenName) -> Option<u32> {
+        let name = tokens_core::name::TokenName::from_number(name.value)?;
         reading().named(issuer.value, &name)
     }
 
@@ -1310,7 +1286,6 @@ pub mod service {
             issued: totals.issued,
             retired: totals.retired,
             max_issued: t.max_issued,
-            symbol: AccountNumber::new(t.symbol),
             cancelled: t.cancelled,
         })
     }

@@ -143,15 +143,6 @@ pub enum Event {
         /// Ask (they wait), accept (they land) or reject (refused).
         state: State,
     },
-    // UI, public
-    /// The symbol on a token, as an account number; 0: it has none now.
-    /// Emitted when the `symbol` service puts one on or takes it off
-    /// (`setSymbol`), only where it changed.
-    SymbolSet {
-        token: Tid,
-        /// The symbol, read as an account name; 0 for none.
-        symbol: Account,
-    },
     // UI, to the account and the token's issuer
     /// What the token's issuer has recorded for `account`, in advance of
     /// its accepting the token: 0 nothing, 1 approved, 2 rejected.
@@ -236,8 +227,8 @@ pub enum Event {
     /// The token's issuer named it: its name from now on, for good.
     NameSet {
         token: Tid,
-        /// The group and the name; with the issuer (known from the
-        /// token) the token is called `issuer.group.name`.
+        /// The name; with the issuer (known from the token) the token
+        /// is called `issuer.name` (`crate::name::label`).
         name: TokenName,
     },
     // History, public
@@ -296,7 +287,7 @@ impl Event {
             Event::IconRemoved { .. } => 5,
             Event::OfferSet { .. } => 6,
             Event::StateSet { .. } => 7,
-            Event::SymbolSet { .. } => 8,
+            // (8 is not used.)
             Event::HolderSet { .. } => 9,
             Event::OrdersSet { .. } => 10,
             Event::Accepted { .. } => 11,
@@ -392,9 +383,6 @@ impl Event {
             } => {
                 w.u64(*account).u32(*token).u8(*state as u8);
             }
-            Event::SymbolSet { token, symbol } => {
-                w.u32(*token).u64(*symbol);
-            }
             Event::HolderSet {
                 token,
                 account,
@@ -438,8 +426,7 @@ impl Event {
                 w.u32(*token);
             }
             Event::NameSet { token, name } => {
-                let (group, name) = name.numbers();
-                w.u32(*token).u128(group).u64(name);
+                w.u32(*token).u64(name.number());
             }
             Event::DayClosed {
                 token,
@@ -518,10 +505,6 @@ impl Event {
                 token: r.u32()?,
                 state: State::from_u8(r.u8()?)?,
             },
-            8 => Event::SymbolSet {
-                token: r.u32()?,
-                symbol: r.u64()?,
-            },
             9 => Event::HolderSet {
                 token: r.u32()?,
                 account: r.u64()?,
@@ -555,7 +538,7 @@ impl Event {
             15 => Event::TokenRemoved { token: r.u32()? },
             16 => Event::NameSet {
                 token: r.u32()?,
-                name: TokenName::from_numbers(r.u128()?, r.u64()?)?,
+                name: TokenName::from_number(r.u64()?)?,
             },
             17 => Event::DayClosed {
                 token: r.u32()?,

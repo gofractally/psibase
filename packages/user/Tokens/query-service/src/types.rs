@@ -66,20 +66,17 @@ pub struct Token {
     /// (Null: the token has no icon. The image itself is the file at
     /// `/icon/<token's number>` of this service's host.)
     pub icon_hash: Option<String>,
-    /// The symbol the `symbol` service has put on this token; empty for
-    /// none.
-    pub symbol: String,
-    /// The name the token's issuer gave it ("PSI"), and the group the
-    /// issuer put it in ("open"); each empty for none.
-    pub name: String,
-    /// The group of the issuer's name of the token (see `name`); empty
-    /// for a token with no name and for a name with no group.
-    pub group: String,
-    /// THE ISSUER'S NAME OF THE TOKEN, whole (`tokens_core::name`):
-    /// "bridge.open.PSI", "alice.GOLD", or "alice.#7" while its issuer
-    /// has not named it. What a token is called where no symbol of this
-    /// chain is on it.
-    pub issuer_name: String,
+    /// The name the token's issuer gave it ("usd-savings"). Null: its
+    /// issuer has not named it (or named it with a number that is the
+    /// code of no text).
+    pub name: Option<psibase::services::token_types::TokenName>,
+    /// WHAT THE TOKEN IS CALLED (`tokens_core::name::label`), which is
+    /// what every page shows and what a person types for it: its name
+    /// alone where that is its issuer's account name ("psi" for the
+    /// token `psi` of the account `psi`); else `issuer.name`
+    /// ("mybank.usd-savings"); and "alice.#7" while its issuer has not
+    /// named it.
+    pub label: String,
 }
 
 impl Token {
@@ -96,14 +93,11 @@ impl Token {
             retired: info.retired.to_string(),
             max_issued: info.max_issued.to_string(),
             icon_hash: info.icon.as_ref().map(|hash| psio::to_hex(hash)),
-            symbol: if info.symbol == 0 {
-                String::new()
-            } else {
-                name(info.symbol)
-            },
-            name: info.name.map(|n| n.name().to_string()).unwrap_or_default(),
-            group: info.name.map(|n| n.group().to_string()).unwrap_or_default(),
-            issuer_name: tokens_core::name::issuer_name(&name(info.issuer), info.name.as_ref(), id),
+            name: info
+                .name
+                .filter(|n| n.text().is_some())
+                .map(|n| psibase::services::token_types::TokenName::new(n.number())),
+            label: tokens_core::name::label(&name(info.issuer), info.name.as_ref(), id),
         }
     }
 }

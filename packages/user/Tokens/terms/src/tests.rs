@@ -2,10 +2,11 @@ use super::*;
 use psibase::account;
 use std::collections::BTreeMap;
 
-/// A chain in memory: tokens, symbols and site files.
+/// A chain in memory: tokens, their names and site files.
 #[derive(Default)]
 struct Mock {
     tokens: BTreeMap<u32, TokenRow>,
+    names: BTreeMap<u32, Name>,
     files: BTreeMap<(AccountNumber, String), String>,
 }
 
@@ -18,19 +19,23 @@ impl Chain for Mock {
     fn token(&self, id: u32) -> Option<TokenRow> {
         self.tokens.get(&id).cloned()
     }
-    fn token_of(&self, symbol: AccountNumber) -> Option<u32> {
-        self.tokens
-            .values()
-            .find(|t| t.symbol == symbol)
-            .map(|t| t.id)
+    fn token_name(&self, id: u32) -> Option<Name> {
+        self.names.get(&id).copied()
+    }
+    fn token_named(&self, issuer: AccountNumber, name: Name) -> Option<u32> {
+        self.names
+            .iter()
+            .find(|(id, named)| **named == name && self.tokens[*id].issuer == issuer)
+            .map(|(id, _)| *id)
     }
     fn site_text(&self, site: AccountNumber, path: &str) -> Option<String> {
         self.files.get(&(site, path.to_string())).cloned()
     }
 }
 
-/// The network token as `genesis` makes it: every power given up, never
-/// proxied, all of it minted.
+/// The network token as the boot makes it: issued by the account `psi`
+/// and named `psi`, every power given up, never proxied, all of it
+/// minted.
 fn psi() -> TokenRow {
     TokenRow {
         id: 1,
@@ -38,11 +43,10 @@ fn psi() -> TokenRow {
         flags: TOKEN_UNRECALLABLE | TOKEN_UNFREEZABLE | TOKEN_UNCANCELLABLE,
         proxies: 0,
         may_proxy: 0,
-        issuer: account!("genesis"),
+        issuer: account!("psi"),
         issued: 1_000_000_000_0000,
         retired: 0,
         max_issued: 1_000_000_000_0000,
-        symbol: account!("psi"),
         cancelled: 0,
     }
 }
@@ -59,7 +63,6 @@ fn fee() -> TokenRow {
         issued: 150_050,
         retired: 50,
         max_issued: 100_000_000,
-        symbol: AccountNumber::new(0),
         cancelled: 0,
     }
 }
@@ -67,6 +70,7 @@ fn fee() -> TokenRow {
 fn chain() -> Mock {
     let mut chain = Mock::default();
     chain.tokens.insert(1, psi());
+    chain.names.insert(1, Name::from_exact("psi").unwrap());
     chain.tokens.insert(7, fee());
     chain
 }
@@ -97,20 +101,14 @@ fn header<'a>(reply: &'a HttpReply, name: &str) -> &'a str {
 }
 
 #[test]
-fn a_terms_address_names_a_token_by_its_number_or_its_symbol() {
+fn a_terms_address_names_a_token_by_its_number_or_its_issuers_name_of_it() {
     assert_eq!(
         name_in_path("/token/7/terms"),
         Some(Some(TokenName::Number(7)))
     );
-    assert_eq!(
-        name_in_path("/token/psi/terms"),
-        Some(Some(TokenName::Symbol(account!("psi"))))
-    );
-    // A symbol in either case of letters.
-    assert_eq!(
-        name_in_path("/token/PSI/terms"),
-        Some(Some(TokenName::Symbol(account!("psi"))))
-    );
+    let named = |text: &str| Some(Some(TokenName::Named(Name::from_exact(text).unwrap())));
+    assert_eq!(name_in_path("/token/psi/terms"), named("psi"));
+    assert_eq!(name_in_path("/token/usd-savings/terms"), named("usd-savings"));
     assert_eq!(
         name_in_path("/token/4294967295/terms"),
         Some(Some(TokenName::Number(u32::MAX)))
@@ -124,17 +122,21 @@ fn a_terms_address_names_a_token_by_its_number_or_its_symbol() {
         "/token/-1/terms",
         "/token/+1/terms",
         "/token/no such/terms",
+        // A name is written in small letters, as it is stored.
+        "/token/PSI/terms",
+        "/token/p--si/terms",
+        "/token/abcdefghijklmnopqrs/terms",
     ] {
         assert_eq!(name_in_path(bad), Some(None), "{bad}");
     }
     // Not a terms address at all: the request is somebody else's.
     for other in [
         "/",
-        "/token/psi",
-        "/token/psi/terms/",
+        "/token/1",
+        "/token/1/terms/",
         "/token//terms",
         "/token/a/b/terms",
-        "/tokens/psi/terms",
+        "/tokens/1/terms",
         "/token/terms",
         "/token/terms.js",
         "/graphql",
@@ -146,15 +148,17 @@ fn a_terms_address_names_a_token_by_its_number_or_its_symbol() {
 #[test]
 fn the_terms_address_is_spelled_in_one_place() {
     assert_eq!(
-        terms_address("psibase.io", account!("genesis"), "psi"),
-        "//genesis.psibase.io/token/psi/terms"
+        terms_address("psibase.io", account!("psi"), "psi"),
+        "//psi.psibase.io/token/psi/terms"
     );
     assert_eq!(
         terms_address("net.localhost:8080", account!("fee-issuer"), "7"),
         "//fee-issuer.net.localhost:8080/token/7/terms"
     );
-    assert_eq!(address_name(1, account!("psi")), "psi");
-    assert_eq!(address_name(7, AccountNumber::new(0)), "7");
+    // By the name its issuer gave it, which never changes; by its number
+    // while it has none.
+    assert_eq!(address_name(1, Name::from_exact("psi").as_ref()), "psi");
+    assert_eq!(address_name(7, None), "7");
 }
 
 #[test]
@@ -249,27 +253,26 @@ fn the_issuers_text_is_shown_as_text() {
 }
 
 #[test]
-fn an_issuer_serves_the_terms_of_its_own_token_by_symbol_and_by_number() {
+fn an_issuer_serves_the_terms_of_its_own_token_by_name_and_by_number() {
     let mut chain = chain();
     chain.files.insert(
-        (account!("genesis"), TEXT_PATH.to_string()),
+        (account!("psi"), TEXT_PATH.to_string()),
         "PSI is the network's token.\n\nSecond paragraph.".to_string(),
     );
     for target in [
         "/token/psi/terms",
-        "/token/PSI/terms",
         "/token/1/terms",
         "/token/psi/terms?return=https%3A%2F%2Fexchange.net.test%2F",
     ] {
-        let reply = get(&chain, "genesis.net.test", target).expect(target);
+        let reply = get(&chain, "psi.net.test", target).expect(target);
         assert_eq!(reply.status, 200, "{target}");
         assert_eq!(reply.contentType, "text/html");
         let page = text(&reply);
         assert!(
-            page.contains("<h1 data-testid=\"terms-title\">PSI</h1>"),
+            page.contains("<h1 data-testid=\"terms-title\">psi</h1>"),
             "{target}"
         );
-        assert!(page.contains("Token #1, issued by <b>genesis</b>"));
+        assert!(page.contains("Token #1, issued by <b>psi</b>"));
         // The six rights, each marked held or given up.
         for key in ["proxies", "take", "freeze", "cancel", "holders", "sees"] {
             assert!(
@@ -282,7 +285,7 @@ fn an_issuer_serves_the_terms_of_its_own_token_by_symbol_and_by_number() {
         assert!(page.contains("All that can ever be minted has been minted."));
         assert!(page.contains("<div data-testid=\"terms-text\"><p>PSI is the network&#39;s token.</p><p>Second paragraph.</p></div>"));
         // What the script reads, the two buttons, and the script itself.
-        assert!(page.contains("<body data-token=\"1\" data-name=\"PSI\" data-issuer=\"genesis\" data-cancelled=\"false\" data-approves=\"false\">"));
+        assert!(page.contains("<body data-token=\"1\" data-name=\"psi\" data-issuer=\"psi\" data-cancelled=\"false\" data-approves=\"false\">"));
         assert!(page.contains("id=\"accept\"") && page.contains("id=\"reject\""));
         assert!(page.contains("<script type=\"module\" src=\"/token/terms.js\"></script>"));
         assert!(page.contains("href=\"//tokens.net.test/token/1\""));
@@ -294,7 +297,7 @@ fn an_issuer_serves_the_terms_of_its_own_token_by_symbol_and_by_number() {
 
 #[test]
 fn the_page_is_served_under_a_strict_policy_and_is_never_kept() {
-    let reply = get(&chain(), "genesis.net.test:8080", "/token/psi/terms").unwrap();
+    let reply = get(&chain(), "psi.net.test:8080", "/token/1/terms").unwrap();
     let policy = header(&reply, "Content-Security-Policy");
     assert_eq!(policy, content_policy("net.test:8080"));
     for part in [
@@ -340,14 +343,9 @@ fn the_page_is_served_under_a_strict_policy_and_is_never_kept() {
 #[test]
 fn another_issuers_token_is_answered_with_the_right_issuers_address() {
     let chain = chain();
-    // By symbol and by number: the link keeps the name it was asked with.
-    for (target, link) in [
-        (
-            "/token/psi/terms",
-            "//genesis.net.test:8080/token/psi/terms",
-        ),
-        ("/token/1/terms", "//genesis.net.test:8080/token/1/terms"),
-    ] {
+    // (Asked by number: a name on this host is this issuer's own token of
+    // that name, or none. The link is by the token's name.)
+    for (target, link) in [("/token/1/terms", "//psi.net.test:8080/token/psi/terms")] {
         let reply = get(&chain, "fee-issuer.net.test:8080", target).unwrap();
         assert_eq!(reply.status, 404, "{target}");
         let page = text(&reply);
@@ -356,7 +354,7 @@ fn another_issuers_token_is_answered_with_the_right_issuers_address() {
                 || page.contains("Not this issuer&#39;s token")
         );
         assert!(
-            page.contains("PSI (token #1) is issued by <b>genesis</b>, not by <b>fee-issuer</b>.")
+            page.contains("psi (token #1) is issued by <b>psi</b>, not by <b>fee-issuer</b>.")
         );
         assert!(
             page.contains(&format!(
@@ -368,9 +366,9 @@ fn another_issuers_token_is_answered_with_the_right_issuers_address() {
         assert!(!page.contains("<script") && !page.contains("<button"));
     }
     // And the other way round.
-    let page = text(&get(&chain, "genesis.net.test", "/token/7/terms").unwrap());
+    let page = text(&get(&chain, "psi.net.test", "/token/7/terms").unwrap());
     assert!(page.contains(
-        "fee-issuer.#7 (token #7) is issued by <b>fee-issuer</b>, not by <b>genesis</b>."
+        "fee-issuer.#7 (token #7) is issued by <b>fee-issuer</b>, not by <b>psi</b>."
     ));
     assert!(page.contains("href=\"//fee-issuer.net.test/token/7/terms\""));
 }
@@ -378,15 +376,19 @@ fn another_issuers_token_is_answered_with_the_right_issuers_address() {
 #[test]
 fn a_name_that_is_no_tokens_is_answered_so() {
     let chain = chain();
-    for (target, why) in [
-        ("/token/99/terms", "There is no token with that number."),
-        ("/token/dog/terms", "That symbol is on no token."),
+    for (host, target, why) in [
+        ("psi.net.test", "/token/99/terms", "There is no token with that number."),
+        ("psi.net.test", "/token/dog/terms", "This issuer has no token of that name."),
+        // Another issuer's name for its token is not this issuer's: a
+        // name says a token only together with the host's account.
+        ("fee-issuer.net.test", "/token/psi/terms", "This issuer has no token of that name."),
         (
+            "psi.net.test",
             "/token/0/terms",
-            "That is neither a token&#39;s number nor a symbol.",
+            "That is neither a token&#39;s number nor a token&#39;s name.",
         ),
     ] {
-        let reply = get(&chain, "genesis.net.test", target).unwrap();
+        let reply = get(&chain, host, target).unwrap();
         assert_eq!(reply.status, 404, "{target}");
         let page = text(&reply);
         assert!(
@@ -438,7 +440,7 @@ fn a_token_with_powers_says_so_and_has_its_own_text_or_says_there_is_none() {
         "Not mine.".to_string(),
     );
     assert!(
-        !text(&get(&chain, "genesis.net.test", "/token/psi/terms").unwrap()).contains("Not mine.")
+        !text(&get(&chain, "psi.net.test", "/token/1/terms").unwrap()).contains("Not mine.")
     );
 
     // A cancelled token: the page says so to its script too.
@@ -459,14 +461,14 @@ fn the_pages_files_are_served_and_every_other_request_is_left_alone() {
         (LOGIC_PATH, "text/javascript", "export const view"),
         (STYLE_PATH, "text/css", "color-scheme"),
     ] {
-        let reply = get(&chain, "genesis.net.test", target).expect(target);
+        let reply = get(&chain, "psi.net.test", target).expect(target);
         assert_eq!((reply.status, reply.contentType.as_str()), (200, kind));
         assert!(text(&reply).contains(part), "{target}");
         assert_eq!(header(&reply, "Cache-Control"), "no-cache");
         assert_eq!(header(&reply, "X-Content-Type-Options"), "nosniff");
     }
     // The script asks for nothing but this host's files and the node's shared ones.
-    let script = text(&get(&chain, "genesis.net.test", SCRIPT_PATH).unwrap());
+    let script = text(&get(&chain, "psi.net.test", SCRIPT_PATH).unwrap());
     for import in script
         .lines()
         .filter(|l| l.contains("import"))
@@ -489,19 +491,19 @@ fn the_pages_files_are_served_and_every_other_request_is_left_alone() {
         "/token/terms.txt",
         "/token/7/terms.txt",
         "/graphql",
-        "/token/psi",
+        "/token/1",
         "/common/enter",
     ] {
         assert!(
-            get(&chain, "genesis.net.test", target).is_none(),
+            get(&chain, "psi.net.test", target).is_none(),
             "{target}"
         );
     }
     // Only a read; and only on a host of an account of the network.
     let mut post = HttpRequest {
-        host: "genesis.net.test".into(),
+        host: "psi.net.test".into(),
         method: "POST".into(),
-        target: "/token/psi/terms".into(),
+        target: "/token/1/terms".into(),
         contentType: String::new(),
         headers: vec![],
         body: Vec::new().into(),
@@ -509,5 +511,5 @@ fn the_pages_files_are_served_and_every_other_request_is_left_alone() {
     assert!(answer(&chain, &post).is_none());
     post.method = "HEAD".into();
     assert!(answer(&chain, &post).is_some());
-    assert!(get(&chain, "net.test", "/token/psi/terms").is_none());
+    assert!(get(&chain, "net.test", "/token/1/terms").is_none());
 }

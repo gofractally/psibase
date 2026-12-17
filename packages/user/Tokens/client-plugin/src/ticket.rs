@@ -22,8 +22,6 @@ pub struct Context {
     /// A keeper's terms for the account the draft names (`deposit`,
     /// `withdraw`): read from the chain, or why they could not be.
     pub custody: Option<Result<api::CustodyTerms, String>>,
-    /// A symbol's price now (`buy-symbol` without a most to pay).
-    pub price: Option<Result<api::Price, String>>,
     /// What is in the account a `move` takes from, where that is not the
     /// balance and the plugin holds it.
     pub from_amount: Option<String>,
@@ -133,7 +131,7 @@ pub fn claimable_words(c: &Claimable) -> String {
 
 pub const SIGN_IN: &str = "Sign in to use your wallet: this is done as your account.";
 pub const NO_SUCH_TOKEN: &str = "There is no such token.";
-pub const NOT_A_TOKEN: &str = "A token is its symbol or its number.";
+pub const NOT_A_TOKEN: &str = "A token is its number, or its issuer's name of it.";
 pub const NOT_AN_ACCOUNT: &str = "That is not an account name.";
 pub const OWN_ACCOUNT: &str = "That is your own account.";
 pub const OWN_KEEPER: &str =
@@ -266,34 +264,6 @@ fn words(kind_: &str) -> [&'static str; 5] {
             "You accepted the token",
             "Could not accept the token",
         ],
-        kind::UNNAME_TOKEN => [
-            "Take the symbol off",
-            "Take the symbol off",
-            "Taking the symbol off",
-            "The symbol is off the token; you hold it again",
-            "Could not take the symbol off",
-        ],
-        kind::PRICE => [
-            "A symbol's price",
-            "Look it up",
-            "Looking it up",
-            "Looked up",
-            "Its price could not be looked up",
-        ],
-        kind::BUY_SYMBOL => [
-            "Buy a symbol",
-            "Buy",
-            "Buying",
-            "The symbol is on the token",
-            "Could not buy the symbol",
-        ],
-        kind::NAME_TOKEN => [
-            "Put a symbol you hold on a token",
-            "Put the symbol on",
-            "Putting the symbol on",
-            "The token has its symbol",
-            "Could not put the symbol on",
-        ],
         kind::NEW_ACCOUNT => [
             "A new sub-account",
             "Create account",
@@ -373,7 +343,7 @@ pub fn issuers_address(draft: &api::Draft) -> api::Address {
 }
 
 /// The kinds a form exists for.
-pub const KINDS: [&str; 34] = [
+pub const KINDS: [&str; 30] = [
     kind::SEND,
     kind::BURN,
     kind::DEPOSIT,
@@ -393,10 +363,6 @@ pub const KINDS: [&str; 34] = [
     kind::ICON,
     kind::REMOVE_ICON,
     kind::ACCEPT_TOKEN,
-    kind::UNNAME_TOKEN,
-    kind::PRICE,
-    kind::BUY_SYMBOL,
-    kind::NAME_TOKEN,
     kind::NEW_ACCOUNT,
     kind::PUT_IN,
     kind::TAKE_OUT,
@@ -432,13 +398,11 @@ pub fn token_chosen(draft: &Draft, spendable: &[(api::TokenInfo, String)]) -> St
     }
 }
 
-/// How a person writes a token in a field: its symbol, or else its
-/// issuer's name of it ("alice.GOLD"; "alice.#7" for one not named).
+/// How a person writes a token in a field: its issuer's name of it
+/// ("alice.GOLD"; "alice.#7" for one not named).
 fn written(token: &api::TokenInfo) -> String {
-    if !token.symbol.is_empty() {
-        token.symbol.clone()
-    } else if !token.issuer_name.is_empty() {
-        token.issuer_name.clone()
+    if !token.label.is_empty() {
+        token.label.clone()
     } else {
         token.id.to_string()
     }
@@ -497,25 +461,6 @@ pub fn keeps(terms: &api::CustodyTerms, keeper: &str) -> String {
         format!(
             "It stays yours while {keeper} holds it, and {keeper} can move it as its own rules say. What it still holds you can take back here, {}.",
             if terms.whole_only { "all at once" } else { "in part or in full" }
-        )
-    }
-}
-
-/// What a symbol costs, in words.
-pub fn price_words(price: &api::Price) -> String {
-    let name = price.symbol.to_uppercase();
-    if price.taken {
-        format!("{name} is taken")
-    } else if !price.for_sale {
-        format!(
-            "symbols of {} letters are not for sale now",
-            price.symbol.len()
-        )
-    } else {
-        format!(
-            "{name} costs {} {} now",
-            show::grouped(&price.price),
-            price.token
         )
     }
 }
@@ -611,7 +556,7 @@ impl<'a> Build<'a> {
             })
             .collect();
         let field = self.push("token", "Token", false, problem);
-        field.placeholder = "Symbol or number".to_string();
+        field.placeholder = "Name or number".to_string();
         if spends {
             field.choices = choices;
         }
@@ -765,7 +710,7 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
         form.problem = format!("There is no form called {:?}.", draft.kind);
         return form;
     }
-    if ctx.user.is_empty() && draft.kind != kind::PRICE {
+    if ctx.user.is_empty() {
         form.problem = SIGN_IN.to_string();
         return form;
     }
@@ -1121,12 +1066,16 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
             needs_token = false;
             // What the issuer calls it: there from the start, for good.
             let typed = draft.name.trim();
-            let problem = (!typed.is_empty() && show::issuer_token_name(typed).is_none())
-                .then(|| show::NOT_A_TOKEN_NAME.to_string());
-            if let Some(name) = show::issuer_token_name(typed) {
+            let named = show::issuer_token_name(typed);
+            let problem = match &named {
+                Err(why) if !typed.is_empty() => Some(why.to_string()),
+                _ => None,
+            };
+            // (As it will be stored: small letters.)
+            if let Some(name) = named.ok().and_then(|name| name.text()) {
                 form.draft.name = name;
             }
-            b.plain("name", "Name", problem).placeholder = "GOLD".to_string();
+            b.plain("name", "Name", problem).placeholder = "gold".to_string();
             let decimals = draft.option.trim();
             let places = decimals
                 .parse::<u8>()
@@ -1186,49 +1135,7 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
             b.plain("second", "File", problem);
             form.note = "A .png, .jpg or .webp file, at most 32 KiB.".to_string();
         }
-        kind::REMOVE_ICON | kind::ACCEPT_TOKEN | kind::UNNAME_TOKEN => b.token(),
-        kind::PRICE => {
-            needs_token = false;
-            b.plain("option", "Symbol", None).placeholder = "3 to 7 letters".to_string();
-        }
-        kind::BUY_SYMBOL => {
-            b.plain("option", "Symbol", None).placeholder = "3 to 7 letters".to_string();
-            b.token();
-            // (The most to pay is not asked: the price is shown, to confirm.)
-            let most = draft.second.trim().to_string();
-            form.note = "3 to 7 letters. The price is shown before anything is bought.".to_string();
-            // The price first: what is confirmed is the most to pay.
-            if most.is_empty() && !draft.option.trim().is_empty() {
-                match &ctx.price {
-                    Some(Ok(price)) if price.for_sale => {
-                        let name = price.symbol.to_uppercase();
-                        let costs = format!("{} {}", show::grouped(&price.price), price.token);
-                        form.title = format!("Buy the symbol {name}");
-                        form.confirm = vec![
-                            format!("{name} costs {costs} now."),
-                            "The price moves with demand: you pay the price of the moment,"
-                                .to_string(),
-                            format!("and never more than {costs}."),
-                            format!("It is put on {token_name}."),
-                            String::new(),
-                            "One transaction: the payment and the purchase, or neither."
-                                .to_string(),
-                        ];
-                        form.draft.second = price.price.clone();
-                    }
-                    Some(Ok(price)) => form.problem = price_words(price),
-                    Some(Err(why)) => {
-                        form.problem = format!("Its price could not be looked up: {why}")
-                    }
-                    None => {}
-                }
-            }
-        }
-        kind::NAME_TOKEN => {
-            b.token();
-            b.plain("option", "Symbol", None);
-            form.note = "A symbol of yours that is on no token.".to_string();
-        }
+        kind::REMOVE_ICON | kind::ACCEPT_TOKEN => b.token(),
         kind::NEW_ACCOUNT => {
             b.sub_name("name", "Name", false);
             b.token();

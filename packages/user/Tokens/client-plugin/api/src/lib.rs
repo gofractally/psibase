@@ -89,22 +89,13 @@ pub struct TokenInfo {
     /// How many decimal places an amount of the token has (0 to 8). The
     /// smallest unit is 10^-precision.
     pub precision: u8,
-    /// Its symbol, lower case; empty for none.
-    pub symbol: String,
-    /// The name its issuer gave it ("PSI"); empty for none.
+    /// The name its issuer gave it ("usd-savings"); empty for none.
     pub name: String,
-    /// The group its issuer put the name in ("open" in "bridge.open.PSI");
-    /// empty for none.
-    pub group: String,
-    /// THE ISSUER'S NAME OF THE TOKEN, whole: "bridge.open.PSI",
-    /// "alice.GOLD", or "alice.#7" while its issuer has not named it.
-    /// Shown as the token's name where it has no symbol, and beside the
-    /// symbol on request where it has one.
-    pub issuer_name: String,
-    /// WHAT THE TOKEN IS CALLED, as the plugin worked it out by the one
-    /// rule ([`TokenInfo::label`]): a view shows this and decides
-    /// nothing. Where it is a symbol, `issuer_name` stands beside it on
-    /// request.
+    /// WHAT THE TOKEN IS CALLED, and what a person types for it: its
+    /// name alone where that is its issuer's account name ("psi": the
+    /// token `psi` of the account `psi`); else `issuer.name`
+    /// ("mybank.usd-savings"); and "alice.#7" while its issuer has not
+    /// named it. A view shows this and decides nothing.
     pub label: String,
     /// The issuer gave up its right to transfer from any address.
     pub unrecallable: bool,
@@ -170,35 +161,6 @@ pub struct TokenStats {
     pub retired: String,
     /// The day these are the totals of: days since 1 January 1970.
     pub day: u32,
-}
-
-impl TokenInfo {
-    /// HOW THE TOKEN IS CALLED, the one rule for every view: the symbol
-    /// this chain registered for it ("PSI"), or else its issuer's name
-    /// of it ("bridge.open.PSI"; "alice.#7" for a token its issuer has
-    /// not named). "#7" only where this record has no issuer's name at
-    /// all. (A token the plugin has no record of is written "Token #7" by
-    /// the plugin, not by this rule.)
-    pub fn label(&self) -> String {
-        if !self.symbol.is_empty() {
-            self.symbol.to_ascii_uppercase()
-        } else if !self.issuer_name.is_empty() {
-            self.issuer_name.clone()
-        } else {
-            format!("#{}", self.id)
-        }
-    }
-
-    /// What stands beside the label on request (the (i)): the issuer's
-    /// name of the token where the label is a symbol; nothing where the
-    /// label already is that name.
-    pub fn label_note(&self) -> &str {
-        if self.symbol.is_empty() {
-            ""
-        } else {
-            &self.issuer_name
-        }
-    }
 }
 
 /// What the user does with deposits of a token to their balance: the
@@ -1002,36 +964,6 @@ pub struct BalanceReader {
     pub allowed: bool,
 }
 
-/// A symbol the user holds that is on no token yet.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct HeldSymbol {
-    /// The symbol, as the symbol service's plugin gives it.
-    pub symbol: String,
-    /// Offered to the user and not yet accepted: putting it on a token
-    /// accepts it.
-    pub offered: bool,
-}
-
-/// What a symbol costs now.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Price {
-    /// The symbol asked about, as the symbol service wrote it.
-    pub symbol: String,
-    /// It exists already: it cannot be bought.
-    pub taken: bool,
-    /// It can be bought now: not taken, and symbols of its length are on
-    /// sale and open.
-    pub for_sale: bool,
-    /// The number of the token symbols are sold for; 0 where the symbol
-    /// service named none (`token` and `price` are then empty).
-    pub token_id: u32,
-    /// That token's label.
-    pub token: String,
-    /// The price of the moment in that token, as a decimal amount
-    /// ("5.0000"). It moves with demand.
-    pub price: String,
-}
-
 /// One line of the user's balance table, as another app is told it: one
 /// per token the plugin holds a balance line for, including lines whose
 /// amount is zero (a token only held for the user, or only waiting).
@@ -1039,8 +971,8 @@ pub struct Price {
 pub struct UserBalance {
     /// The token's number.
     pub token_id: u32,
-    /// The token's symbol, lower case; empty for none.
-    pub symbol: String,
+    /// What the token is called ([`TokenInfo::label`]).
+    pub label: String,
     /// The token's decimal places.
     pub precision: u8,
     /// What the user can spend of it (their own balance), as decimal text
@@ -1219,8 +1151,8 @@ pub const RUN_BY_ISSUER: &str =
 // every view (a page, a terminal) shows the same words for the same
 // state and computes none of them. Rules:
 // - An amount text is grouped in thousands and has exactly the token's
-//   places ("1,204.5000"); with its token: "1,204.5000 PSI", and a token
-//   without a symbol is "Token #3".
+//   places ("1,204.5000"); with its token: "1,204.5000 alice.GOLD", and a
+//   token the plugin has no record of is "Token #3".
 // - An ACCOUNT NAME inside a sentence is written `@name`, and the record
 //   lists those names (`names`): a view marks `@<name>` for the names
 //   listed, in that text only. A MEMO is a member of its own, shown as it
@@ -1237,10 +1169,10 @@ pub struct Draft {
     /// "deposit", "accept", ...). It decides which other members are read.
     pub kind: String,
     /// The token by number, where a row gave it; 0: `token_text` is read
-    /// ("psi", "3", "#3").
+    /// ("alice.GOLD", "3", "#3").
     pub token: u32,
-    /// The token as typed: its symbol, its number ("3", "#3") or its
-    /// issuer's name of it ("alice.GOLD"). Read only while `token` is 0.
+    /// The token as typed: its number ("3", "#3") or its issuer's name
+    /// of it ("alice.GOLD"). Read only while `token` is 0.
     pub token_text: String,
     /// The other account, as typed: who is sent to, the keeper (custodian),
     /// the app, who is recalled from, a waiting transfer's other party.
@@ -1268,7 +1200,7 @@ pub struct Draft {
     /// A standing permission's days, as typed ("30": 1 to 366).
     pub days: String,
     /// One more word, by kind: keep (`y`/`n`), a token's state, on/off, a
-    /// symbol, a number of decimals, a flag's name, an offer's settings.
+    /// name, a number of decimals, a flag's name, an offer's settings.
     pub option: String,
     /// And another: the most that may exist, the most to pay, a file, on/off.
     pub second: String,
@@ -1413,16 +1345,6 @@ pub mod draft {
     pub const REMOVE_ICON: &str = "remove-icon";
     /// token. The user accepts the token: agrees to its issuer's terms.
     pub const ACCEPT_TOKEN: &str = "accept-token";
-    /// token. Takes the symbol off the token (`unname_token`).
-    pub const UNNAME_TOKEN: &str = "unname-token";
-    /// option (the symbol). A read: the receipt's text is the answer.
-    pub const PRICE: &str = "price";
-    /// option (the symbol), token. `second` is the most to pay: not a
-    /// field (empty: the form says the price, and what is confirmed
-    /// becomes it in the form's draft).
-    pub const BUY_SYMBOL: &str = "buy-symbol";
-    /// token, option (the symbol).
-    pub const NAME_TOKEN: &str = "name-token";
     /// A new sub-account: name, token, amount, option (keep: `y`/`n`).
     pub const NEW_ACCOUNT: &str = "new-account";
     /// From the balance into a sub-account: name, token, amount.
@@ -1534,8 +1456,8 @@ pub struct Form {
     /// Why this cannot be done at all (nobody is signed in, there is no
     /// such token); empty: it can. Shown in place of the fields.
     pub problem: String,
-    /// What is said first and confirmed, where a price is only known now
-    /// (buying a symbol); empty: nothing to confirm.
+    /// What is said first and confirmed, where a command needs it;
+    /// empty: nothing to confirm.
     pub confirm: Vec<String>,
     /// The button's word: "Send".
     pub action: String,
@@ -1775,9 +1697,7 @@ pub struct Groups {
     /// The token as it is called (`TokenInfo::label`): "PSI",
     /// "alice.GOLD", "alice.#3".
     pub token_name: String,
-    /// The screen's title: `token_name`, and where the token has a symbol
-    /// also its issuer's name of it: "PSI · genesis.PSI". Without a
-    /// symbol, `token_name` alone.
+    /// The screen's title: `token_name`.
     pub title: String,
     /// The user has accepted the token (it has a balance of it, which may
     /// be empty).
@@ -2098,8 +2018,8 @@ interface! {
     ///   other apps' plugins", `cancel_request` and `card`, each then by
     ///   its own rule (the person's grant, a question put to the person,
     ///   a named app);
-    /// - ANYONE: `token`, `token_stats`, `find_token`, `symbol_price`,
-    ///   `to_units`, `to_decimal` (what is public).
+    /// - ANYONE: `token`, `token_stats`, `find_token`, `to_units`,
+    ///   `to_decimal` (what is public).
     /// The list is `callers::CALLERS` of the plugin.
     ///
     /// AMOUNTS are decimal text. An amount a command moves must be more
@@ -2170,10 +2090,12 @@ interface! {
         /// used. `id`: the token's number. Nothing for a token that is
         /// not there. One query of the node. Anyone may call.
         fn token_stats(id: u32) -> Option<TokenStats>;
-        /// A token by what a person types (`name`): its number ("3",
-        /// "#3"), its symbol ("psi"), or its issuer's name of it
-        /// ("alice.GOLD", "bridge.open.PSI"). Nothing where no token has
-        /// that name. Text that has none of the three forms is refused
+        /// A token by what a person types (`name`): what it is called
+        /// ([`TokenInfo::label`]: "psi", "mybank.usd-savings",
+        /// "alice.#3") or its number ("3", "#3"); letters in either
+        /// case. One word is the token of that name issued by the
+        /// account of that name. Nothing where no token has that name.
+        /// Text that has neither form is refused
         /// with `Not an account name: <text>`; the number 0 with `There
         /// is no token 0`. Anyone may call.
         fn find_token(name: String) -> Option<TokenInfo>;
@@ -2217,17 +2139,6 @@ interface! {
         /// Commands, newest first: every [`Request`] this instance of the
         /// plugin recorded. `page`: any page. Anyone may call.
         fn requests(page: Page) -> Connection<Request>;
-        /// The user's symbols that are on no token (from symbol's plugin):
-        /// the symbol service's own connection, a page of at most 100, in
-        /// ITS order: what the user owns first, then what they were
-        /// offered, each by the symbol's number (its order
-        /// need not be the alphabet's). `page`: passed on as it is. Fails
-        /// with the symbol service's sentence where that cannot list
-        /// them. Own view.
-        fn symbols(page: Page) -> Connection<HeldSymbol>;
-        /// What the symbol `name` costs now (from symbol's plugin), as an
-        /// amount of the token symbols are sold for. Anyone may call.
-        fn symbol_price(name: String) -> Price;
         /// The display name and picture of an account, for showing beside
         /// its name. Asked of PROFILES' plugin, which decides whether the
         /// wallet may read profiles and asks the user the first time (the
@@ -2329,14 +2240,12 @@ interface! {
         /// <problem>`, a missing field as `<label> is missing.`), and
         /// otherwise gives the command of the draft's kind with the draft
         /// as the form completed it. The receipt is that command's; for a
-        /// kind that needs no transaction (`watch`, `price`,
+        /// kind that needs no transaction (`watch`,
         /// `name-account`, `allow`, `revoke`, `revoke-payment`) it has
         /// only `text` and `names`. A kind it does not know is refused
         /// with `There is no form called "<kind>".`; `icon` with `An
         /// icon's file is the view's to read: it calls set_icon with the
-        /// form's token and type.`; `buy-symbol` without `second` with
-        /// `Say the most you will pay: the form shows the price to
-        /// confirm.` Own view.
+        /// form's token and type.`. Own view.
         fn place(draft: Draft) -> Receipt;
         /// An amount as typed: ".1" and "0.1" are the same, a comma only
         /// groups thousands. `text`: what was typed. `token` 0: the
@@ -2505,22 +2414,27 @@ interface! {
         /// max_issued)`. Own view, signed in.
         fn create_with(precision: u8, max_issued: String, issuer_sees_all: bool) -> Receipt;
         /// A NEW TOKEN WITH ITS NAME: `name` is what the user, its issuer,
-        /// calls it (1 to 6 letters and digits, a letter first; written
-        /// in capitals, and unlike the name of every other token the
-        /// user issues). The token is then called `<user>.<name>`
-        /// wherever no symbol of this chain is on it. Given here it is
-        /// there from the start; it is never changed. `precision`,
+        /// calls it (1 to 18 small letters, digits and hyphens, a letter
+        /// first, no two hyphens together; capitals typed are read as
+        /// small letters; unlike the name of every other token the user
+        /// issues). The token is then called `<user>.<name>`, and
+        /// `<name>` alone where it is the user's own account name. Given
+        /// here it is there from the start; it is never changed. `precision`,
         /// `max_issued`, `issuer_sees_all`: as `create_with`. `may_proxy`
         /// as `create_proxied` (0: the token is never run by its issuer's
         /// contract; not 0: the issuer sees all whatever
         /// `issuer_sees_all` says). One action: `createNamed(precision,
-        /// max_issued, settings, may_proxy, no group, name)`. A name of
-        /// another form is refused with `A token's name is 1 to 6 letters
-        /// and digits, starting with a letter.` Own view, signed in.
+        /// max_issued, settings, may_proxy, name)`. A name of another form
+        /// is refused with `A token's name is 1 to 18 letters, digits
+        /// and hyphens, starting with a letter, with no two hyphens
+        /// together.`, and one of that form whose code does not fit 64
+        /// bits with `That name is too long to store: a name is kept in
+        /// 64 bits, and this one needs more. Try a shorter one.` Own
+        /// view, signed in.
         fn create_named(name: String, precision: u8, max_issued: String, issuer_sees_all: bool, may_proxy: u8) -> Receipt;
         /// The user, a token's issuer, names a token it created without
         /// one: once, never changed (`create_named` for what a `name`
-        /// is). One action: `setName(token, no group, name)`. Own view,
+        /// is). One action: `setName(token, name)`. Own view,
         /// signed in.
         fn set_issuer_name(token: u32, name: String) -> Receipt;
         /// `create`, for a token its issuer's own service may come to
@@ -2610,27 +2524,6 @@ interface! {
         /// Removes the token's icon. One action: `removeIcon(token)`. Own
         /// view, signed in.
         fn remove_icon(token: u32) -> Receipt;
-        /// Buys the symbol `name` for a token the user owns, for at most
-        /// `max_price` (an amount of the token symbols are sold for). ONE
-        /// transaction: the payment into the symbol service's escrow
-        /// (`transfer(sale token, {user, user, 0}, {symbol, user, the
-        /// symbol service's payment type}, max_price, memo "symbol
-        /// <name>", no data, 0, 0)`), and the purchase, which symbol's
-        /// plugin adds. Refused before anything is sent where the symbol
-        /// is taken (`<name> is taken`), not on sale (`symbols of <n>
-        /// letters are not for sale now`), or costs more than `max_price`
-        /// now (`<name> costs <price> <token> now, more than the
-        /// <max_price> you allowed`). Own view, signed in.
-        fn buy_symbol(token: u32, name: String, max_price: String) -> Receipt;
-        /// Puts a symbol the user holds on a token the user owns. One
-        /// transaction, which the symbol service's plugin fills (its
-        /// `assign`); this service's own action is none. Own view, signed
-        /// in.
-        fn name_token(token: u32, symbol: String) -> Receipt;
-        /// Takes the symbol off a token; the user holds the symbol again.
-        /// One transaction, which the symbol service's plugin fills (its
-        /// `unassign`). Own view, signed in.
-        fn unname_token(token: u32) -> Receipt;
 
         // ---- sub-accounts: the user's own, under names ----
         /// The user's sub-accounts. The service has no list of them alone:
@@ -3061,7 +2954,7 @@ pub mod events {
             fn escrow_changed(token_id: u32);
             /// The details of a token the wallet mentions appeared or
             /// changed (`token`: as they are now): its totals, its
-            /// symbol, its icon, a setting.
+            /// name, its icon, a setting.
             fn token_changed(token: TokenInfo);
             /// A command was recorded, or its outcome is known
             /// (`request`: the row as it is now). Twice for every

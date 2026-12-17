@@ -71,8 +71,10 @@ fn block_seconds() -> u32 {
     (i64::from_le_bytes(micros) / 1_000_000) as u32
 }
 
-/// The service that owns symbols and says which token each is on.
-pub const SYMBOL_SERVICE: AccountNumber = psibase::account!("symbol");
+/// A name as the rows and the actions hold it.
+fn stored(name: &TokenName) -> psibase::services::token_types::TokenName {
+    psibase::services::token_types::TokenName::new(name.number())
+}
 
 impl Chain {
     /// This service's own tables, inside an action.
@@ -98,9 +100,6 @@ impl Chain {
 }
 
 impl Ledger for Chain {
-    fn symbol_service(&self) -> Account {
-        SYMBOL_SERVICE.value
-    }
     fn config(&self) -> Config {
         let row = table!(self, SettingsTable)
             .get_index_pk()
@@ -128,7 +127,6 @@ impl Ledger for Chain {
                 may_proxy: r.may_proxy,
                 issuer: r.issuer.value,
                 max_issued: r.max_issued,
-                symbol: r.symbol.value,
                 cancelled: r.cancelled,
                 stats: Stats {
                     transfers: r.transfers,
@@ -149,7 +147,6 @@ impl Ledger for Chain {
             may_proxy: t.may_proxy,
             issuer: AccountNumber::new(t.issuer),
             max_issued: t.max_issued,
-            symbol: AccountNumber::new(t.symbol),
             cancelled: t.cancelled,
             transfers: t.stats.transfers,
             volume_hi: halves(t.stats.volume).0,
@@ -202,16 +199,12 @@ impl Ledger for Chain {
     }
     fn name(&self, token: Tid) -> Option<TokenName> {
         let row = table!(self, NameTable).get_index_pk().get(&token)?;
-        TokenName::parse(&row.group, &row.name)
+        TokenName::from_number(row.name.value)
     }
     fn named(&self, issuer: Account, name: &TokenName) -> Option<Tid> {
         table!(self, NameTable)
             .get_index_by_name()
-            .get(&(
-                acct(issuer),
-                name.group().to_string(),
-                name.name().to_string(),
-            ))
+            .get(&(acct(issuer), stored(name)))
             .map(|r| r.token)
     }
     fn set_name(&mut self, token: Tid, issuer: Account, name: Option<&TokenName>) {
@@ -221,8 +214,7 @@ impl Ledger for Chain {
                 .put(&NameRow {
                     token,
                     issuer: acct(issuer),
-                    group: n.group().to_string(),
-                    name: n.name().to_string(),
+                    name: stored(n),
                 })
                 .unwrap(),
             None => table.erase(&token),

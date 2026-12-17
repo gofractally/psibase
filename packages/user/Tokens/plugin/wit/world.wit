@@ -6,18 +6,12 @@ interface types {
     record token-info {
         id: u32,
         precision: u8,
-        /// The symbol the `symbol` service has on the token ("cfe");
-        /// empty for none, in which case it is known by its number.
-        symbol: string,
-        /// What its issuer named it ("PSI") and the group the issuer put
-        /// it in ("open"), each empty for none; and the issuer's name of
-        /// it, whole: "bridge.open.PSI", "alice.GOLD", or "alice.#7"
-        /// while its issuer has not named it.
+        /// What its issuer named it ("usd-savings"); empty for none.
         name: string,
-        group: string,
-        issuer-name: string,
-        /// WHAT THE TOKEN IS CALLED: its symbol on this network in
-        /// capitals, or else `issuer-name`. A page shows this.
+        /// WHAT THE TOKEN IS CALLED: its name alone where that is its
+        /// issuer's account name ("psi"), else "mybank.usd-savings", or
+        /// "alice.#7" while its issuer has not named it. A page shows
+        /// this, and a person types it.
         label: string,
         /// The token's issuer: the account that created it, for good. Its
         /// service and its site (`https://<issuer>.<network>/`) are the
@@ -232,8 +226,8 @@ interface types {
         token-id: u32,
         /// What the user can spend, as a decimal with the token's places.
         balance: string,
-        /// The token's symbol ("cfe"); empty if it has none.
-        symbol: string,
+        /// What the token is called (`token-info.label`).
+        label: string,
         precision: u8,
         /// Hex sha-256 of the icon, served at /icon/<id> on the tokens
         /// site; empty for none.
@@ -254,8 +248,8 @@ interface types {
     record standing-permission {
         app: string,
         token-id: u32,
-        /// The token's symbol; empty if it has none.
-        symbol: string,
+        /// What the token is called (`token-info.label`).
+        label: string,
         precision: u8,
         /// The most one payment may be.
         each: string,
@@ -678,8 +672,9 @@ interface queries {
 
     /// A token's public details.
     token: func(token-id: u32) -> result<option<token-info>, error>;
-    /// The token a person named: by its number ("3", "#3") or by its
-    /// symbol ("cfe"). Nothing if there is no such token.
+    /// The token a person named: by its number ("3", "#3") or by what
+    /// it is called (`token-info.label`: "psi", "alice.gold"). Nothing
+    /// if there is no such token.
     find-token: func(name: string) -> result<option<token-info>, error>;
     /// The tokens the signed-in user issues (those it created), by
     /// number: the first hundred, and whether there are more than those.
@@ -736,7 +731,7 @@ interface queries {
 }
 
 /// For other apps: what an app that shows or moves tokens needs without
-/// keeping a live view of its own. A token by its number or symbol is
+/// keeping a live view of its own. A token by its number or name is
 /// `queries.token` and `queries.find-token`.
 interface helpers {
     use host:types/types.{error};
@@ -752,7 +747,7 @@ interface helpers {
     /// told (token numbers can be tried one after another).
     ///
     /// The flow: the app asks; on `none` it shows the token's terms
-    /// address (`https://<issuer>.<network>/token/<symbol or
+    /// address (`https://<issuer>.<network>/token/<name or
     /// number>/terms?return=<the app's page>`); the user accepts there and
     /// comes back; the app asks again. The answer is no proof of anything:
     /// it is the user's own browser speaking, and the token service
@@ -790,7 +785,7 @@ interface helpers {
 ///
 /// An app that wants one sends the visitor to the wallet's own page,
 /// `https://tokens.<network>/permission-request?app=<the app>&token=<its
-/// number, or symbol=...>&each=<the most one payment may be>&total=<the
+/// number>&each=<the most one payment may be>&total=<the
 /// most in any stretch>&days=<how many days a stretch is>&user=<who the
 /// app shows as signed in>&return=<a page of the app>`. The wallet shows
 /// that to the user, who allows or declines there; the visitor comes back

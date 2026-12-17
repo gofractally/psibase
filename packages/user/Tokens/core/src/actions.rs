@@ -177,12 +177,6 @@ pub enum Action {
     RemoveIcon {
         token: Tid,
     },
-    /// The symbol on a token; 0 for none. The symbol service only: it
-    /// owns symbols and says which token each is on.
-    SetSymbol {
-        token: Tid,
-        symbol: Account,
-    },
     /// THE ISSUER'S NAME OF ITS TOKEN (`crate::name`): given once, by
     /// the issuer, at any time after the token is created; unique for
     /// the issuer; never changed. Never proxied.
@@ -385,7 +379,6 @@ pub fn execute<L: Ledger>(
         } => set_token_conf(l, sender, *token, *index, *enabled),
         Action::SetIcon { token, hash, kind } => set_icon(l, sender, *token, hash, *kind),
         Action::RemoveIcon { token } => remove_icon(l, sender, *token),
-        Action::SetSymbol { token, symbol } => set_symbol(l, sender, *token, *symbol),
         Action::SetName { token, name } => set_name(l, sender, *token, name),
         Action::CreateNamed {
             precision,
@@ -728,7 +721,6 @@ fn create<L: Ledger>(
         may_proxy,
         issuer: sender,
         max_issued,
-        symbol: 0,
         cancelled: 0,
         stats: Stats::default(),
     });
@@ -1649,24 +1641,6 @@ fn remove_icon<L: Ledger>(l: &mut L, sender: Account, token: Tid) -> Result<Opti
     l.unlink_icon(token);
     l.set_icon(token, None);
     l.emit(Audience::Public, Event::IconRemoved { token });
-    Ok(None)
-}
-
-fn set_symbol<L: Ledger>(
-    l: &mut L,
-    sender: Account,
-    token: Tid,
-    symbol: Account,
-) -> Result<Option<Tid>> {
-    require(sender == l.symbol_service(), Error::Unauthorized)?;
-    // (A cancelled token takes no symbol; the one it has may be taken off.)
-    let mut t = l.token(token).ok_or(Error::TokenNotFound)?;
-    require(t.live() || symbol == 0, Error::Cancelled)?;
-    if t.symbol != symbol {
-        t.symbol = symbol;
-        l.set_token(&t);
-        l.emit(Audience::Public, Event::SymbolSet { token, symbol });
-    }
     Ok(None)
 }
 

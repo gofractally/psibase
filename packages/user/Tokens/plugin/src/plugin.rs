@@ -138,15 +138,8 @@ fn token_info(details: logic::TokenDetails) -> types::TokenInfo {
     types::TokenInfo {
         id: details.id,
         precision: details.precision,
-        label: if details.symbol.is_empty() {
-            details.issuer_name.clone()
-        } else {
-            details.symbol.to_ascii_uppercase()
-        },
-        symbol: details.symbol,
+        label: details.label,
         name: details.name,
-        group: details.group,
-        issuer_name: details.issuer_name,
         issuer: details.issuer,
         unrecallable: details.unrecallable,
         unfreezable: details.unfreezable,
@@ -1097,33 +1090,10 @@ impl Queries for TokensPlugin {
                 let json = server::post_graphql_get_json(&logic::token_query(id))?;
                 logic::token_from_json(&json)?
             }
-            logic::TokenName::Symbol(symbol) => {
-                let json = server::post_graphql_get_json(&logic::token_by_symbol_query(&symbol))?;
-                logic::token_by_symbol_from_json(&json)?
-            }
-            named => {
-                let mut found = None;
-                for reading in [Some(named.clone()), logic::other_reading(&named)]
-                    .into_iter()
-                    .flatten()
-                {
-                    let logic::TokenName::Issued {
-                        issuer,
-                        group,
-                        name,
-                    } = reading
-                    else {
-                        continue;
-                    };
-                    let json = server::post_graphql_get_json(&logic::token_by_name_query(
-                        &issuer, &group, &name,
-                    ))?;
-                    found = logic::token_by_name_from_json(&json)?;
-                    if found.is_some() {
-                        break;
-                    }
-                }
-                found
+            logic::TokenName::Named { issuer, name } => {
+                let json =
+                    server::post_graphql_get_json(&logic::token_by_name_query(&issuer, &name))?;
+                logic::token_by_name_from_json(&json)?
             }
         };
         Ok(found.map(|(id, info)| token_info(logic::token_details(id, &info))))
@@ -1338,7 +1308,7 @@ impl Helpers for TokensPlugin {
             .map(|line| types::UserBalance {
                 token_id: line.token_id,
                 balance: line.balance,
-                symbol: line.symbol,
+                label: line.label,
                 precision: line.precision,
                 icon_hash: line.icon_hash,
             })
@@ -1355,7 +1325,7 @@ impl Helpers for TokensPlugin {
             logic::user_balance_from_json(&json)?.map(|line| types::UserBalance {
                 token_id: line.token_id,
                 balance: line.balance,
-                symbol: line.symbol,
+                label: line.label,
                 precision: line.precision,
                 icon_hash: line.icon_hash,
             }),
@@ -1462,7 +1432,7 @@ fn standing_permission(
     types::StandingPermission {
         app: permission.app.clone(),
         token_id: permission.token_id,
-        symbol: logic::account_name(info.symbol),
+        label: logic::token_label(permission.token_id, info),
         precision: info.precision,
         each: text(permission.each),
         total: text(permission.total),

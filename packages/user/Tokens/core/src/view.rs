@@ -52,8 +52,6 @@ pub struct TokenInfo {
     pub retired: Amount,
     pub max_issued: Amount,
     pub icon: Option<Hash>,
-    /// The symbol on the token, as an account number; 0 for none.
-    pub symbol: Account,
     /// The name the token's issuer gave it, if it has.
     pub name: Option<TokenName>,
 }
@@ -138,7 +136,6 @@ fn token_info<L: LedgerRead>(l: &L, id: Tid) -> Option<TokenInfo> {
         retired: totals.retired,
         max_issued: t.max_issued,
         icon: l.icon(id),
-        symbol: t.symbol,
         name: l.name(id),
     })
 }
@@ -452,11 +449,6 @@ impl View {
                     t.icon = None;
                 }
             }
-            Event::SymbolSet { token, symbol } => {
-                if let Some(t) = self.tokens.get_mut(token) {
-                    t.symbol = *symbol;
-                }
-            }
             Event::NameSet { token, name } => {
                 if let Some(t) = self.tokens.get_mut(token) {
                     t.name = Some(*name);
@@ -576,9 +568,7 @@ impl View {
                 Some(hash) => w.u8(1).hash(hash),
                 None => w.u8(0),
             };
-            w.u64(t.symbol);
-            let (group, name) = t.name.map_or((0, 0), |n| n.numbers());
-            w.u128(group).u64(name);
+            w.u64(t.name.map_or(0, |n| n.number()));
         }
         w.u32(self.watched.len() as u32);
         for id in &self.watched {
@@ -635,11 +625,7 @@ impl View {
                     1 => Some(r.hash()?),
                     _ => return None,
                 },
-                symbol: r.u64()?,
-                name: match (r.u128()?, r.u64()?) {
-                    (0, 0) => None,
-                    (group, name) => Some(TokenName::from_numbers(group, name)?),
-                },
+                name: TokenName::from_number(r.u64()?),
             };
             v.tokens.insert(id, info);
         }

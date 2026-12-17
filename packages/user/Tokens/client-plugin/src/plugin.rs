@@ -227,7 +227,7 @@ async fn known_token(id: u32) -> Result<api::TokenInfo> {
 fn label(tokens: &BTreeMap<u32, api::TokenInfo>, id: u32) -> String {
     tokens
         .get(&id)
-        .map(|t| t.label())
+        .map(|t| t.label.clone())
         .unwrap_or_else(|| show::unknown_token(id))
 }
 
@@ -419,10 +419,6 @@ async fn add_allowed(
 async fn add(tx: &host::SharedTransaction, action: psibase::Action) -> Result<()> {
     tx.add(action.method.to_string(), action.rawData.to_vec())
         .await
-}
-
-fn symbol() -> symbol_client_api::api::Proxy<Remote> {
-    symbol_client_api::api::Proxy(Remote::new(symbol_client_api::SERVICE))
 }
 
 /// The other app whose plugin is calling, for its own page
@@ -1147,7 +1143,7 @@ fn standing_permission(
     api::StandingPermission {
         app: permission.app.clone(),
         token_id: permission.token_id,
-        token: info.label(),
+        token: info.label.clone(),
         each: text(permission.each),
         total: text(permission.total),
         days: permission.days,
@@ -1359,7 +1355,7 @@ async fn settle(
     };
     commands(
         did,
-        format!("{what} {} {}", row.amount, info.label()),
+        format!("{what} {} {}", row.amount, info.label.clone()),
         actions,
     )
     .await
@@ -1594,8 +1590,8 @@ async fn history_page_of(
 }
 
 /// What a form is said from: gathered from the tables and, where the
-/// draft names something the plugin does not hold (a token by its symbol,
-/// a keeper's terms, a price), read.
+/// draft names something the plugin does not hold (a token by its name,
+/// a keeper's terms), read.
 async fn context(draft: &api::Draft) -> Result<ticket::Context> {
     use api::draft as kind;
     let user = host::user();
@@ -1679,14 +1675,6 @@ async fn context(draft: &api::Draft) -> Result<ticket::Context> {
                         .map_err(|e| e.text().to_string()),
                 );
             }
-        }
-        kind::BUY_SYMBOL if draft.second.trim().is_empty() && !draft.option.trim().is_empty() => {
-            ctx.price = Some(
-                Tokens
-                    .symbol_price(draft.option.trim().to_string())
-                    .await
-                    .map_err(|e| e.text().to_string()),
-            );
         }
         kind::MOVE if !draft.from.trustee.is_empty() && !draft.from.is_own() => {
             ctx.from_amount = shown
@@ -1944,7 +1932,7 @@ impl Tokens {
                 own_place(&from),
                 own_place(&to),
                 amount.trim(),
-                info.label()
+                info.label.clone()
             ),
             action,
         )
@@ -2202,33 +2190,10 @@ impl ApiHandler for Tokens {
     async fn find_token(&self, name: String) -> Result<Option<api::TokenInfo>> {
         match logic::token_name(&name)? {
             logic::TokenName::Number(id) => token(id).await,
-            logic::TokenName::Symbol(symbol) => {
-                let answer = host::query(logic::token_by_symbol_query(&symbol)).await?;
-                Ok(logic::token_by_symbol_from_json(&answer)?
+            logic::TokenName::Named { issuer, name } => {
+                let answer = host::query(logic::token_by_name_query(&issuer, &name)).await?;
+                Ok(logic::token_by_name_from_json(&answer)?
                     .map(|(id, info)| state::token_info(&logic::token_details(id, &info))))
-            }
-            named => {
-                // (The issuer's name of it; `a.b.NAME` is tried as a's
-                // token b/NAME and then as the account a.b's NAME.)
-                for reading in [Some(named.clone()), logic::other_reading(&named)]
-                    .into_iter()
-                    .flatten()
-                {
-                    let logic::TokenName::Issued {
-                        issuer,
-                        group,
-                        name,
-                    } = reading
-                    else {
-                        continue;
-                    };
-                    let answer =
-                        host::query(logic::token_by_name_query(&issuer, &group, &name)).await?;
-                    if let Some((id, info)) = logic::token_by_name_from_json(&answer)? {
-                        return Ok(Some(state::token_info(&logic::token_details(id, &info))));
-                    }
-                }
-                Ok(None)
             }
         }
     }
@@ -2658,12 +2623,6 @@ impl ApiHandler for Tokens {
     async fn place(&self, draft: api::Draft) -> Result<Receipt> {
         use api::draft as kind;
         own_view_only()?;
-        // A price is confirmed by whoever saw it: never bought unseen.
-        if draft.kind == kind::BUY_SYMBOL && draft.second.trim().is_empty() {
-            return Err(Error::new(
-                "Say the most you will pay: the form shows the price to confirm.",
-            ));
-        }
         let form = self.form(draft).await?;
         if let Some(why) = ticket::refusal(&form) {
             return Err(Error::new(why));
@@ -2707,10 +2666,6 @@ impl ApiHandler for Tokens {
             kind::ICON => Err(Error::new("An icon's file is the view's to read: it calls set_icon with the form's token and type.")),
             kind::REMOVE_ICON => self.remove_icon(d.token).await,
             kind::ACCEPT_TOKEN => self.accept_token(d.token).await,
-            kind::UNNAME_TOKEN => self.unname_token(d.token).await,
-            kind::PRICE => Ok(said(ticket::price_words(&self.symbol_price(d.option.trim().to_string()).await?), &[])),
-            kind::BUY_SYMBOL => self.buy_symbol(d.token, d.option.trim().to_string(), d.second).await,
-            kind::NAME_TOKEN => self.name_token(d.token, d.option.trim().to_string()).await,
             kind::NEW_ACCOUNT => self.create_sub_account(d.token, d.name, d.amount, ticket::keep_typed(&d.option)).await,
             kind::PUT_IN => self.sub_deposit(d.token, d.name, d.amount).await,
             kind::TAKE_OUT => self.sub_withdraw(d.token, d.name, d.amount).await,
@@ -2820,7 +2775,7 @@ impl ApiHandler for Tokens {
                 Err(_) => api::StandingPermission {
                     app: row.app,
                     token_id: row.token_id,
-                    token: info.label(),
+                    token: info.label.clone(),
                     ..Default::default()
                 },
             }
@@ -2840,42 +2795,6 @@ impl ApiHandler for Tokens {
             display_name: p.display_name,
             avatar: p.avatar,
         }))
-    }
-
-    async fn symbols(&self, page: Page) -> Result<Connection<api::HeldSymbol>> {
-        own_view_only()?;
-        Ok(symbol()
-            .free_symbols(page)
-            .await?
-            .map(|held| api::HeldSymbol {
-                symbol: held.symbol,
-                offered: held.offered,
-            }))
-    }
-
-    async fn symbol_price(&self, name: String) -> Result<api::Price> {
-        let quote = symbol().quote(name).await?;
-        let units: u64 = quote
-            .price
-            .parse()
-            .map_err(|_| Error::new("the symbol service gave a price that is not a number"))?;
-        let (token, price) = if quote.token_id == 0 {
-            (String::new(), String::new())
-        } else {
-            let info = known_token(quote.token_id).await?;
-            (
-                info.label(),
-                tokens_core::decimal::format(units, info.precision),
-            )
-        };
-        Ok(api::Price {
-            symbol: quote.symbol,
-            taken: quote.taken,
-            for_sale: !quote.taken && quote.on_sale && quote.open,
-            token_id: quote.token_id,
-            token,
-            price,
-        })
     }
 
     async fn requests(&self, page: Page) -> Result<Connection<api::Request>> {
@@ -2921,7 +2840,7 @@ impl ApiHandler for Tokens {
         .of_a_send();
         command(
             did,
-            format!("send {} {} to {to}", amount.trim(), info.label()),
+            format!("send {} {} to {to}", amount.trim(), info.label.clone()),
             action,
         )
         .await
@@ -3099,7 +3018,7 @@ impl ApiHandler for Tokens {
             format!(
                 "withdraw {} {} from {custodian}",
                 amount.trim(),
-                info.label()
+                info.label.clone()
             ),
             action,
         )
@@ -3160,7 +3079,7 @@ impl ApiHandler for Tokens {
             format!(
                 "deposit {} {} with {custodian}",
                 amount.trim(),
-                info.label()
+                info.label.clone()
             ),
             action,
         )
@@ -3344,7 +3263,7 @@ impl ApiHandler for Tokens {
         let request = state::request_asked(format!(
             "sub-account {name}: {} {}",
             amount.trim(),
-            info.label()
+            info.label.clone()
         ))
         .await?;
         let mut transaction = host::transaction();
@@ -3386,7 +3305,7 @@ impl ApiHandler for Tokens {
         let did = done(format!("Put {} into {name}", amt(units, &info)), &[]);
         command(
             did,
-            format!("into {name}: {} {}", amount.trim(), info.label()),
+            format!("into {name}: {} {}", amount.trim(), info.label.clone()),
             action,
         )
         .await
@@ -3411,7 +3330,7 @@ impl ApiHandler for Tokens {
         let did = done(format!("Took {} out of {name}", amt(units, &info)), &[]);
         command(
             did,
-            format!("out of {name}: {} {}", amount.trim(), info.label()),
+            format!("out of {name}: {} {}", amount.trim(), info.label.clone()),
             action,
         )
         .await
@@ -3452,7 +3371,7 @@ impl ApiHandler for Tokens {
             format!(
                 "{from_name} to {to_name}: {} {}",
                 amount.trim(),
-                info.label()
+                info.label.clone()
             ),
             action,
         )
@@ -3502,7 +3421,7 @@ impl ApiHandler for Tokens {
         );
         command(
             did,
-            format!("offer for type {kind} of {}", info.label()),
+            format!("offer for type {kind} of {}", info.label.clone()),
             action,
         )
         .await
@@ -3551,7 +3470,7 @@ impl ApiHandler for Tokens {
                 from.words(),
                 to.words(),
                 amount.trim(),
-                info.label()
+                info.label.clone()
             ),
             action,
         )
@@ -3582,7 +3501,7 @@ impl ApiHandler for Tokens {
                 "{} a standing order: {} of {}",
                 if on { "place" } else { "withdraw" },
                 address.words(),
-                info.label()
+                info.label.clone()
             ),
             action,
         )
@@ -3614,7 +3533,7 @@ impl ApiHandler for Tokens {
         let open = Service::pack().setOrder(token, Address::of(&addr), true, Some(bits));
         let request = state::request_asked(format!(
             "set up an escrow for {beneficiary}: kind {kind} of {}",
-            info.label()
+            info.label.clone()
         ))
         .await?;
         let mut transaction = host::transaction();
@@ -3677,7 +3596,7 @@ impl ApiHandler for Tokens {
         let did = done(format!("Burned {}", amt(units, &info)), &[]);
         command(
             did,
-            format!("burn {} {}", amount.trim(), info.label()),
+            format!("burn {} {}", amount.trim(), info.label.clone()),
             action,
         )
         .await
@@ -3695,7 +3614,7 @@ impl ApiHandler for Tokens {
             ),
             &[],
         );
-        command(did, format!("accept {}", info.label()), action).await
+        command(did, format!("accept {}", info.label.clone()), action).await
     }
 
     async fn set_token_state(&self, token: u32, state: String) -> Result<Receipt> {
@@ -3725,7 +3644,7 @@ impl ApiHandler for Tokens {
             },
             &[],
         );
-        command(did, format!("{state} deposits of {}", info.label()), action).await
+        command(did, format!("{state} deposits of {}", info.label.clone()), action).await
     }
 
     async fn deposit_for(
@@ -3770,7 +3689,7 @@ impl ApiHandler for Tokens {
             format!(
                 "deposit {} {} with {custodian} for {beneficiary}",
                 amount.trim(),
-                info.label()
+                info.label.clone()
             ),
             action,
         )
@@ -3840,8 +3759,7 @@ impl ApiHandler for Tokens {
     ) -> Result<Receipt> {
         own_view_only()?;
         let me = signed_in()?;
-        let name =
-            show::issuer_token_name(&name).ok_or_else(|| Error::new(show::NOT_A_TOKEN_NAME))?;
+        let name = show::issuer_token_name(&name).map_err(Error::new)?;
         logic::check_precision(precision)?;
         if may_proxy & !15 != 0 {
             return Err(Error::new("what a token may route to its issuer is some of: transfers, who may hold it, set-up, balances"));
@@ -3861,10 +3779,9 @@ impl ApiHandler for Tokens {
             Quantity::new(units),
             settings,
             may_proxy,
-            String::new(),
-            name.clone(),
+            psibase::services::token_types::TokenName::new(name.number()),
         );
-        let called = format!("{me}.{name}");
+        let called = tokens_core::name::label(&me.to_string(), Some(&name), 0);
         let sees = if settings != 0 {
             "; you can see every balance and transfer of it"
         } else {
@@ -3892,14 +3809,16 @@ impl ApiHandler for Tokens {
         own_view_only()?;
         let me = signed_in()?;
         let info = known_token(token).await?;
-        let name =
-            show::issuer_token_name(&name).ok_or_else(|| Error::new(show::NOT_A_TOKEN_NAME))?;
-        let called = format!("{me}.{name}");
-        let did = done(format!("{} is now called {called}", info.issuer_name), &[]);
+        let name = show::issuer_token_name(&name).map_err(Error::new)?;
+        let called = tokens_core::name::label(&me.to_string(), Some(&name), token);
+        let did = done(format!("{} is now called {called}", info.label), &[]);
         command(
             did,
-            format!("name {} {called}, for good", info.label()),
-            Service::pack().setName(token, String::new(), name),
+            format!("name {} {called}, for good", info.label.clone()),
+            Service::pack().setName(
+                token,
+                psibase::services::token_types::TokenName::new(name.number()),
+            ),
         )
         .await
     }
@@ -4009,7 +3928,7 @@ impl ApiHandler for Tokens {
             format!(
                 "route {} of {} to its issuer",
                 api::proxy::words(proxies),
-                info.label()
+                info.label.clone()
             ),
             action,
         )
@@ -4034,7 +3953,7 @@ impl ApiHandler for Tokens {
             format!(
                 "give up routing {} of {}",
                 api::proxy::words(groups),
-                info.label()
+                info.label.clone()
             ),
             action,
         )
@@ -4060,7 +3979,7 @@ impl ApiHandler for Tokens {
             did,
             format!(
                 "cancel {} for good; its holders lose their balances",
-                info.label()
+                info.label.clone()
             ),
             action,
         )
@@ -4096,7 +4015,7 @@ impl ApiHandler for Tokens {
         );
         command(
             did,
-            format!("record {standing} for {holder} on {}", info.label()),
+            format!("record {standing} for {holder} on {}", info.label.clone()),
             action,
         )
         .await
@@ -4115,7 +4034,7 @@ impl ApiHandler for Tokens {
         );
         let receipt = command(
             did,
-            format!("mint {} {}", amount.trim(), info.label()),
+            format!("mint {} {}", amount.trim(), info.label.clone()),
             action,
         )
         .await;
@@ -4172,7 +4091,7 @@ impl ApiHandler for Tokens {
             format!(
                 "take {} {} from {}",
                 amount.trim(),
-                info.label(),
+                info.label.clone(),
                 from.words()
             ),
             action,
@@ -4216,7 +4135,7 @@ impl ApiHandler for Tokens {
                 "{} {} of {}",
                 if frozen { "freeze" } else { "unfreeze" },
                 address.words(),
-                info.label()
+                info.label.clone()
             ),
             action,
         )
@@ -4274,7 +4193,7 @@ impl ApiHandler for Tokens {
             format!(
                 "{} {flag} on {}",
                 if enabled { "set" } else { "clear" },
-                info.label()
+                info.label.clone()
             ),
             action,
         )
@@ -4310,7 +4229,7 @@ impl ApiHandler for Tokens {
         );
         let receipt = command_across(
             did,
-            format!("set the icon of {}", info.label()),
+            format!("set the icon of {}", info.label.clone()),
             |tx| async move {
                 sites()
                     .store(tx.handle(), path.clone(), content_type, image)
@@ -4331,124 +4250,8 @@ impl ApiHandler for Tokens {
         let did = done(format!("Icon removed from {}", show::name_of(&info)), &[]);
         let receipt = command(
             did,
-            format!("remove the icon of {}", info.label()),
+            format!("remove the icon of {}", info.label.clone()),
             Service::pack().removeIcon(token),
-        )
-        .await;
-        receipt
-    }
-
-    async fn buy_symbol(&self, token: u32, name: String, max_price: String) -> Result<Receipt> {
-        own_view_only()?;
-        let me = signed_in()?;
-        let info = known_token(token).await?;
-        let quote = symbol().quote(name.clone()).await?;
-        if quote.taken {
-            return Err(Error::new(format!("{} is taken", quote.symbol)));
-        }
-        if !quote.on_sale || !quote.open || quote.token_id == 0 {
-            return Err(Error::new(format!(
-                "symbols of {} letters are not for sale now",
-                quote.symbol.len()
-            )));
-        }
-        let sold_for = known_token(quote.token_id).await?;
-        let max = units_of(&max_price, sold_for.precision)?;
-        let price: u64 = quote
-            .price
-            .parse()
-            .map_err(|_| Error::new("the symbol service gave a price that is not a number"))?;
-        if price > max {
-            return Err(Error::new(format!(
-                "{} costs {} {} now, more than the {} you allowed",
-                quote.symbol,
-                tokens_core::decimal::format(price, sold_for.precision),
-                sold_for.label(),
-                max_price.trim()
-            )));
-        }
-        // ONE transaction: the payment into what the symbol service holds
-        // for the user (this service's action), then the purchase (the
-        // symbol service's, added by its plugin). Both or neither.
-        let custodian = logic::account(symbol_client_api::SERVICE)?;
-        let escrow = Address {
-            trustee: custodian,
-            beneficiary: me,
-            kind: symbol_client_api::PAYMENT,
-            tag: String::new(),
-        };
-        let pay = Service::pack().transfer(
-            quote.token_id,
-            Address::own(me),
-            escrow,
-            Quantity::new(max),
-            memo(&format!("symbol {}", quote.symbol))?,
-            vec![],
-            0,
-            0,
-        );
-        let what = format!(
-            "buy the symbol {} for {}, for at most {} {}",
-            quote.symbol,
-            info.label(),
-            max_price.trim(),
-            sold_for.label()
-        );
-        let symbol_name = quote.symbol.clone();
-        let did = done(
-            format!("{} is on {}", symbol_name.to_uppercase(), info.issuer_name),
-            &[],
-        );
-        let receipt = command_across(did, what, |tx| async move {
-            add(&tx, pay).await?;
-            symbol()
-                .buy_for(tx.handle(), token, symbol_name, max.to_string())
-                .await?;
-            Ok(tx)
-        })
-        .await;
-        receipt
-    }
-
-    async fn name_token(&self, token: u32, symbol_name: String) -> Result<Receipt> {
-        own_view_only()?;
-        signed_in()?;
-        let info = known_token(token).await?;
-        let did = done(
-            format!(
-                "The token has its symbol, {} is now {}",
-                info.issuer_name,
-                symbol_name.trim().to_uppercase()
-            ),
-            &[],
-        );
-        let receipt = command_across(
-            did,
-            format!("put the symbol {} on {}", symbol_name.trim(), info.label()),
-            |tx| async move {
-                symbol().assign(tx.handle(), token, symbol_name).await?;
-                Ok(tx)
-            },
-        )
-        .await;
-        receipt
-    }
-
-    async fn unname_token(&self, token: u32) -> Result<Receipt> {
-        own_view_only()?;
-        signed_in()?;
-        let info = known_token(token).await?;
-        let did = done(
-            format!("The symbol is off {}; you hold it again", info.issuer_name),
-            &[],
-        );
-        let receipt = command_across(
-            did,
-            format!("take the symbol off {}", info.label()),
-            |tx| async move {
-                symbol().unassign(tx.handle(), token).await?;
-                Ok(tx)
-            },
         )
         .await;
         receipt
@@ -4652,7 +4455,7 @@ impl ApiHandler for Tokens {
                 let info = tokens.get(&balance.token_id).cloned().unwrap_or_default();
                 api::UserBalance {
                     token_id: balance.token_id,
-                    symbol: info.symbol,
+                    label: info.label,
                     precision: info.precision,
                     balance: balance.amount,
                 }
@@ -4712,7 +4515,7 @@ impl ApiHandler for Tokens {
         let what = format!(
             "pay {} {} to {app} (standing permission)",
             amount.trim(),
-            info.label()
+            info.label.clone()
         );
         let request = state::request_asked(what.clone()).await?;
         let mut transaction = host::transaction();
@@ -4953,7 +4756,7 @@ impl ApiHandler for Tokens {
                 Err(_) => api::StandingPermission {
                     app: row.app,
                     token_id: row.token_id,
-                    token: info.label(),
+                    token: info.label.clone(),
                     ..Default::default()
                 },
             };
@@ -5163,7 +4966,7 @@ impl ApiHandler for Tokens {
         }
 
         // 3. The user decides, in the wallet's own view.
-        let about = format!("to move {} {}", asked.amount, info.label());
+        let about = format!("to move {} {}", asked.amount, info.label.clone());
         if let Some(id) = waiting_id {
             return Err(shown_to_the_user(&id, &sender, &about).await);
         }
@@ -5342,7 +5145,7 @@ impl ApiHandler for Tokens {
         match acceptance_of(token).await?.answer() {
             logic::Accepted::Accepted => return Ok(api::accepting::HELD.to_string()),
             logic::Accepted::Rejected => {
-                return Err(Error::new(format!("you have rejected {}: nothing asks you to hold it again. You can accept it yourself in your wallet.", info.label())))
+                return Err(Error::new(format!("you have rejected {}: nothing asks you to hold it again. You can accept it yourself in your wallet.", info.label.clone())))
             }
             logic::Accepted::None => {}
         }
@@ -5397,7 +5200,7 @@ impl ApiHandler for Tokens {
                 _ => {}
             }
         }
-        let about = format!("to have you hold {}", info.label());
+        let about = format!("to have you hold {}", info.label.clone());
         if let Some(id) = waiting_id {
             return Err(shown_to_the_user(&id, &sender, &about).await);
         }

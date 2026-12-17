@@ -1,8 +1,0 @@
-{
-    "name": "Symbols",
-    "summary": "Buy a short name for a token you made.",
-    "category": "money",
-    "links": {
-        "source": "https://github.com/gofractally/psibase/tree/main/packages/user/Symbol"
-    }
-}

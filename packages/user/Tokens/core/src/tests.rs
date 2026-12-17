@@ -14,7 +14,7 @@ use crate::model::fuzz::{
     handler, likely_action, random_action, Cast, Rng, EXCHANGE_TERMS, FUEL, FUEL_TERMS, SAVINGS,
     TRADING,
 };
-use crate::model::{MemLedger, SERVICE, SYMBOLS};
+use crate::model::{MemLedger, SERVICE, OTHER_SERVICE};
 use crate::view::{read_token, snapshot, snapshot_first, snapshot_within, Reach, View};
 use crate::{flag, kind, orders, terms, Account, Amount, Error, State, Tid};
 use crate::{proxy, token_flag};
@@ -33,7 +33,7 @@ const NOBODY: Account = 99; // does not exist
 const CAST: Cast = Cast {
     users: USERS,
     service: SERVICE,
-    symbols: SYMBOLS,
+    other: OTHER_SERVICE,
     exchange: EXCHANGE,
     vserver: VSERVER,
     nobody: NOBODY,
@@ -43,7 +43,7 @@ const CAST: Cast = Cast {
 fn ledger() -> MemLedger {
     let mut l = MemLedger::default();
     l.accounts.extend(USERS);
-    l.accounts.extend([SERVICE, SYMBOLS, EXCHANGE, VSERVER]);
+    l.accounts.extend([SERVICE, OTHER_SERVICE, EXCHANGE, VSERVER]);
     l.files.insert([1; 32], 1000);
     l.files.insert([2; 32], 32 * 1024);
     l.files.insert([3; 32], 32 * 1024 + 1);
@@ -254,110 +254,6 @@ fn packed_events_carry_their_readers_and_read_back() {
         "{} bytes",
         largest.data().len()
     );
-}
-
-#[test]
-fn a_tokens_symbol_is_what_the_symbol_service_says_and_everybody_is_told() {
-    let (mut l, t) = world();
-    let cfe = 0xCFE;
-    // Nobody else names a token: not its owner, not this service.
-    for sender in [ALICE, BOB, SERVICE] {
-        assert_eq!(
-            l.push(
-                sender,
-                &Action::SetSymbol {
-                    token: t,
-                    symbol: cfe
-                }
-            ),
-            Err(Error::Unauthorized)
-        );
-    }
-    assert_eq!(
-        l.push(
-            SYMBOLS,
-            &Action::SetSymbol {
-                token: 99,
-                symbol: cfe
-            }
-        ),
-        Err(Error::TokenNotFound)
-    );
-    l.take_events();
-
-    // A reader who holds the token, and one who is not signed in and
-    // watches it, both follow.
-    let mut holder = snapshot(&l, ALICE, 0, &BTreeSet::new());
-    let mut public = snapshot(&l, 0, 0, &BTreeSet::from([t]));
-    assert_eq!(holder.tokens[&t].symbol, 0);
-
-    l.push(
-        SYMBOLS,
-        &Action::SetSymbol {
-            token: t,
-            symbol: cfe,
-        },
-    )
-    .unwrap();
-    assert_eq!(l.token(t).unwrap().symbol, cfe);
-    let emitted = l.take_events();
-    assert_eq!(
-        emitted,
-        vec![(
-            Audience::Public,
-            Event::SymbolSet {
-                token: t,
-                symbol: cfe
-            }
-        )]
-    );
-    for view in [&mut holder, &mut public] {
-        deliver(view, 1, &emitted, &l);
-        assert_eq!(view.tokens[&t].symbol, cfe);
-        assert_eq!(
-            *view,
-            View {
-                since: view.since,
-                moves: view.moves,
-                ..snapshot(&l, view.me, 1, &view.watched)
-            }
-        );
-    }
-
-    // Saying the same again changes nothing and tells nobody.
-    l.push(
-        SYMBOLS,
-        &Action::SetSymbol {
-            token: t,
-            symbol: cfe,
-        },
-    )
-    .unwrap();
-    assert!(l.take_events().is_empty());
-
-    // Taken off: the token is known by its number again.
-    l.push(
-        SYMBOLS,
-        &Action::SetSymbol {
-            token: t,
-            symbol: 0,
-        },
-    )
-    .unwrap();
-    let emitted = l.take_events();
-    assert_eq!(
-        emitted,
-        vec![(
-            Audience::Public,
-            Event::SymbolSet {
-                token: t,
-                symbol: 0
-            }
-        )]
-    );
-    deliver(&mut holder, 2, &emitted, &l);
-    assert_eq!(holder.tokens[&t].symbol, 0);
-    l.check(t);
 }
 
 #[test]
@@ -1118,7 +1014,6 @@ fn query_plus_events_is_the_next_query() {
         "SetTokenConf",
         "SetIcon",
         "RemoveIcon",
-        "SetSymbol",
         "Freeze",
         "SetOrder",
         "Accept",
@@ -1169,10 +1064,10 @@ fn an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike() {
     use crate::actions::SweepItem;
     use crate::name::TokenName;
     let (mut l, t) = world();
-    let name = |group: &str, name: &str| TokenName::parse(group, name).unwrap();
-    let psi = name("", "PSI");
+    let name = |text: &str| TokenName::parse(text).unwrap();
+    let psi = name("psi");
     // Only the token's issuer names it; a token that is not there has none.
-    for sender in [BOB, SERVICE, SYMBOLS] {
+    for sender in [BOB, SERVICE, OTHER_SERVICE] {
         assert_eq!(
             l.push(
                 sender,
@@ -1234,7 +1129,7 @@ fn an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike() {
     }
 
     // Given once: not changed, not given again, the same or another.
-    for again in [psi, name("", "GOLD"), name("open", "PSI")] {
+    for again in [psi, name("gold"), name("open-psi")] {
         assert_eq!(
             l.push(
                 ALICE,
@@ -1247,9 +1142,9 @@ fn an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike() {
         );
     }
 
-    // No two tokens of one issuer alike; the group tells them apart (a
-    // bridge's PSI of one network and its PSI of another); another
-    // issuer's names are its own.
+    // No two tokens of one issuer alike; a part before a hyphen tells
+    // them apart (a bridge's psi of one network and its psi of another);
+    // another issuer's names are its own.
     let second = token(&mut l, ALICE, 0);
     let third = token(&mut l, ALICE, 0);
     let bobs = token(&mut l, BOB, 0);
@@ -1267,7 +1162,7 @@ fn an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike() {
         ALICE,
         &Action::SetName {
             token: second,
-            name: name("open", "PSI"),
+            name: name("open-psi"),
         },
     )
     .unwrap();
@@ -1276,7 +1171,7 @@ fn an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike() {
             ALICE,
             &Action::SetName {
                 token: third,
-                name: name("open", "PSI")
+                name: name("open-psi")
             }
         ),
         Err(Error::NameTaken)
@@ -1285,7 +1180,7 @@ fn an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike() {
         ALICE,
         &Action::SetName {
             token: third,
-            name: name("closed", "PSI"),
+            name: name("closed-psi"),
         },
     )
     .unwrap();
@@ -1301,7 +1196,7 @@ fn an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike() {
         (l.named(ALICE, &psi), l.named(BOB, &psi)),
         (Some(t), Some(bobs))
     );
-    assert_eq!(l.named(ALICE, &name("closed", "PSI")), Some(third));
+    assert_eq!(l.named(ALICE, &name("closed-psi")), Some(third));
 
     // Created with its name: all of it or none.
     let born = |name| Action::CreateNamed {
@@ -1314,10 +1209,10 @@ fn an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike() {
     let before = l.config().last_token;
     assert_eq!(l.push(ALICE, &born(psi)), Err(Error::NameTaken));
     assert_eq!(l.config().last_token, before);
-    let gold = l.push(ALICE, &born(name("", "GOLD"))).unwrap().unwrap();
+    let gold = l.push(ALICE, &born(name("gold"))).unwrap().unwrap();
     assert_eq!(
-        (l.name(gold), l.named(ALICE, &name("", "GOLD"))),
-        (Some(name("", "GOLD")), Some(gold))
+        (l.name(gold), l.named(ALICE, &name("gold"))),
+        (Some(name("gold")), Some(gold))
     );
 
     // A cancelled token is not named; swept, its name is the issuer's to
@@ -1336,7 +1231,7 @@ fn an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike() {
             BOB,
             &Action::SetName {
                 token: fourth,
-                name: name("", "GOLD")
+                name: name("gold")
             }
         ),
         Err(Error::Cancelled)

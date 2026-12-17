@@ -288,7 +288,6 @@ mod service {
     use psibase::*;
     use psio::graphql::Connection;
     use tokens::chain::Chain;
-    use tokens::tables::tables::TokenTable;
     use tokens_core::ledger::{Addr, Ledger, LedgerRead};
     use tokens_core::view;
 
@@ -605,26 +604,6 @@ mod service {
             read_token(&ledger(), tokenId)
         }
 
-        /// The token a symbol is on, if it is on one. Public.
-        ///
-        /// A symbol is the short name the `symbol` service has put on a
-        /// token (`setSymbol`); it is written as an account name, in
-        /// small letters ("psi"). The answer is that token's public
-        /// details, or null where the symbol is on no token. Read from
-        /// the token table's index by symbol: nothing is searched.
-        fn tokenBySymbol(&self, symbol: AccountNumber) -> Option<Token> {
-            // No symbol is the account number 0, which every token
-            // without one has: it finds nothing.
-            if symbol.value == 0 {
-                return None;
-            }
-            let row = TokenTable::with_service(tokens::SERVICE)
-                .get_index_by_symbol()
-                .range((symbol, 0)..=(symbol, u32::MAX))
-                .next()?;
-            read_token(&ledger(), row.id)
-        }
-
         /// A TOKEN'S PUBLIC TOTALS, as of now: transfers and their
         /// volume, custody moves and theirs, the accounts holding some,
         /// what was issued and retired. Public. One read of the
@@ -676,17 +655,19 @@ mod service {
         }
 
         /// The token an issuer gave this name to (`setName`), if there
-        /// is one; `group` empty for a name with none. Public. One read
-        /// by key.
+        /// is one. Public. One read by key.
         ///
-        /// A name is 1 to 6 characters of `A-Z` and `0-9`, a letter
-        /// first ("PSI"); a group is empty or 1 to 12 characters of
-        /// `a-z` and `0-9`, a letter first ("open"). The pair is unique
-        /// for the issuer. Null where the issuer has no token of that
-        /// name, and also where `group` or `name` is not written that
-        /// way: that is not refused.
-        fn tokenByName(&self, issuer: AccountNumber, group: String, name: String) -> Option<Token> {
-            let named = tokens_core::name::TokenName::parse(&group, &name)?;
+        /// `name` is the name alone ("usd-savings"), not the token's
+        /// label: a text of at most 18 characters `a`-`z`, `0`-`9` and
+        /// `-`, a letter first; any other text is not a `TokenName` and
+        /// the query is refused. Null where the issuer has no token of
+        /// that name.
+        fn tokenByName(
+            &self,
+            issuer: AccountNumber,
+            name: psibase::services::token_types::TokenName,
+        ) -> Option<Token> {
+            let named = tokens_core::name::TokenName::from_number(name.value)?;
             let id = ledger().named(issuer.value, &named)?;
             read_token(&ledger(), id)
         }

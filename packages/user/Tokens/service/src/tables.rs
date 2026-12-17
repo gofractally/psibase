@@ -5,6 +5,7 @@
 
 #[psibase::service_tables]
 pub mod tables {
+    use psibase::services::token_types::TokenName;
     use psibase::{AccountNumber, Checksum256};
 
     /// Service-wide settings: one row.
@@ -74,9 +75,6 @@ pub mod tables {
         pub issuer: AccountNumber,
         /// What is authorized: the most that may ever be issued.
         pub max_issued: u64,
-        /// The symbol the symbol service has put on the token; the
-        /// account number 0 for none.
-        pub symbol: AccountNumber,
         /// 0, or the issuance is cancelled and this is the time
         /// (seconds) from which anyone may sweep what is left of it.
         pub cancelled: u32,
@@ -107,14 +105,6 @@ pub mod tables {
         /// The day (days since 1970) of the last movement that counted.
         pub day: u16,
     }
-    impl TokenRecord {
-        /// From a symbol to the token it is on.
-        #[secondary_key(1)]
-        fn by_symbol(&self) -> (AccountNumber, u32) {
-            (self.symbol, self.id)
-        }
-    }
-
     /// A token as `getToken` answers it: its record and its totals, read
     /// from `TokenTable` and `TotalsTable`. Not a table.
     #[derive(
@@ -161,9 +151,6 @@ pub mod tables {
         pub retired: u64,
         /// The most that may ever be issued. Fixed at creation.
         pub max_issued: u64,
-        /// The symbol the `symbol` service put on the token; the account
-        /// number 0 for none.
-        pub symbol: AccountNumber,
         /// 0: the token is live. Otherwise its issuance is cancelled and
         /// this is the time, in seconds since 1970, from which anyone
         /// may `sweep` it.
@@ -422,11 +409,12 @@ pub mod tables {
         }
     }
 
-    /// THE NAME A TOKEN'S ISSUER GAVE IT (`tokens_core::name`): at most
-    /// 6 characters, with a group of at most 12 that the issuer chose
-    /// (empty for none). Public. A row of its own, so that the record
-    /// every transfer reads is no larger for it: `setName` reads and
-    /// writes it, queries read it, and no other action touches it.
+    /// THE NAME A TOKEN'S ISSUER GAVE IT (`tokens_core::name`): one
+    /// 64-bit number, the code of a text of at most 18 characters.
+    /// Public. A row of its own, so that the record every transfer reads
+    /// is no larger for it: `setName` reads and writes it, queries read
+    /// it, and no other action touches it. Every member has a fixed
+    /// size, in the row and in both keys.
     #[table(name = "NameTable", index = 10)]
     #[derive(
         Debug,
@@ -444,17 +432,14 @@ pub mod tables {
         pub token: u32,
         /// The token's issuer, repeated here for the second key.
         pub issuer: AccountNumber,
-        /// Empty, or 1 to 12 characters of `a-z` and `0-9`, a letter
-        /// first.
-        pub group: String,
-        /// 1 to 6 characters of `A-Z` and `0-9`, a letter first.
-        pub name: String,
+        /// The name: the code of its text (`TokenName`). Never 0.
+        pub name: TokenName,
     }
     impl NameRow {
         /// Unique for the issuer: from a name to its token.
         #[secondary_key(1)]
-        fn by_name(&self) -> (AccountNumber, String, String) {
-            (self.issuer, self.group.clone(), self.name.clone())
+        fn by_name(&self) -> (AccountNumber, TokenName) {
+            (self.issuer, self.name)
         }
     }
 

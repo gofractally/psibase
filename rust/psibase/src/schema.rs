@@ -434,8 +434,8 @@ pub trait ToServiceSchema {
 }
 
 /// The text forms of psibase's custom types for schema-driven JSON
-/// (`psio::pssz::dynamic`): `AccountNumber` and `MethodNumber` as their
-/// names.
+/// (`psio::pssz::dynamic`): `AccountNumber`, `MethodNumber` and a token's
+/// `TokenName` as their names.
 pub fn schema_handlers() -> CustomHandlers {
     let mut handlers = CustomHandlers::new();
     handlers
@@ -444,6 +444,9 @@ pub fn schema_handlers() -> CustomHandlers {
     handlers
         .add_type::<MethodNumber>()
         .expect("MethodNumber is a custom type");
+    handlers
+        .add_type::<crate::services::token_types::TokenName>()
+        .expect("TokenName is a custom type");
     handlers
 }
 

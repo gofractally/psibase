@@ -169,10 +169,8 @@ pub struct Token {
     pub retired: String,
     pub max_issued: String,
     pub icon_hash: Option<String>,
-    pub symbol: String,
-    pub name: String,
-    pub group: String,
-    pub issuer_name: String,
+    pub name: Option<psibase::services::token_types::TokenName>,
+    pub label: String,
 }
 
 impl Token {
@@ -189,14 +187,11 @@ impl Token {
             retired: info.retired.to_string(),
             max_issued: info.max_issued.to_string(),
             icon_hash: info.icon.as_ref().map(|hash| psio::to_hex(hash)),
-            symbol: if info.symbol == 0 {
-                String::new()
-            } else {
-                name(info.symbol)
-            },
-            name: info.name.map(|n| n.name().to_string()).unwrap_or_default(),
-            group: info.name.map(|n| n.group().to_string()).unwrap_or_default(),
-            issuer_name: tokens_core::name::issuer_name(&name(info.issuer), info.name.as_ref(), id),
+            name: info
+                .name
+                .filter(|n| n.text().is_some())
+                .map(|n| psibase::services::token_types::TokenName::new(n.number())),
+            label: tokens_core::name::label(&name(info.issuer), info.name.as_ref(), id),
         }
     }
 
@@ -219,7 +214,6 @@ impl Token {
                     retired: 0,
                     max_issued: 0,
                     icon: None,
-                    symbol: 0,
                     name: None,
                 },
             ));

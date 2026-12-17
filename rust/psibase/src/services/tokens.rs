@@ -19,6 +19,7 @@
 //! no token of the network's here: a service that takes payment names the
 //! token it takes in its own settings.
 
+use crate::services::token_types::TokenName;
 use crate::AccountNumber;
 
 /// Where funds are: `trustee.beneficiary[.kind[.tag]]`. The trustee holds
@@ -93,9 +94,6 @@ pub struct TokenRow {
     pub issued: u64,
     pub retired: u64,
     pub max_issued: u64,
-    /// The symbol the symbol service has put on the token; the account
-    /// number 0 for none.
-    pub symbol: AccountNumber,
     /// 0, or the issuance is cancelled and this is the time (seconds)
     /// from which anyone may sweep what is left of it.
     pub cancelled: u32,
@@ -123,8 +121,19 @@ pub struct Escrow {
     pub exists: bool,
 }
 
-/// A token's name as `getName` answers it: its issuer, and the group and
-/// the name the issuer gave it.
+/// WHAT A TOKEN IS CALLED, read from the token service by a service that
+/// shows one (one call of `getName`): the rule is
+/// [`label`](crate::services::token_types::label). `issuer` is the
+/// token's issuer, which the caller has from `getToken`.
+pub fn label_of(token: u32, issuer: AccountNumber) -> String {
+    use crate::ServiceWrapper;
+    let name = Wrapper::call().getName(token).map(|named| named.name);
+    crate::services::token_types::label(issuer, name, token)
+}
+
+/// A token's whole name as `getName` answers it: its issuer, and the name
+/// the issuer gave it. Shown as `issuer.name`, and as the name alone
+/// where the name is the issuer's account name.
 #[derive(
     Debug,
     Clone,
@@ -137,10 +146,9 @@ pub struct Escrow {
     psio::JsonText,
     psio::Serde,
 )]
-pub struct TokenName {
+pub struct IssuerName {
     pub issuer: AccountNumber,
-    pub group: String,
-    pub name: String,
+    pub name: TokenName,
 }
 
 /// The key of an offer, as `sweep` takes it.
@@ -307,7 +315,7 @@ pub fn address_key(token_id: u32, address: &Address) -> Option<Vec<u8>> {
 #[crate::service(name = "tokens", dispatch = false, psibase_mod = "crate")]
 #[allow(unused_variables)]
 pub mod Service {
-    use super::{Address, Escrow, OfferKey, TokenName, TokenRow};
+    use super::{Address, Escrow, IssuerName, OfferKey, TokenName, TokenRow};
     use crate::services::token_types::{Precision, Quantity};
     use crate::{AccountNumber, Checksum256, Memo};
 
@@ -342,8 +350,7 @@ pub mod Service {
         max_issued: Quantity,
         settings: u8,
         may_proxy: u8,
-        group: String,
-        name: String,
+        name: TokenName,
     ) -> u32 {
         unimplemented!()
     }
@@ -536,33 +543,22 @@ pub mod Service {
         unimplemented!()
     }
 
-    /// Says which symbol a token has; none takes it off. The `symbol`
-    /// service only: it owns symbols, sells them, and decides which token
-    /// each is on. This service keeps what it is told, so that a token's
-    /// symbol is read with the token and reported like every other change.
+    /// The issuer names its token, once and for good: `name` is unique
+    /// for the issuer. The token is called `issuer.name`.
     #[action]
-    fn setSymbol(token_id: u32, symbol: Option<AccountNumber>) {
-        unimplemented!()
-    }
-
-    /// The issuer names its token, once: `name` 1 to 6 of `A-Z` and
-    /// `0-9`, a letter first; `group` empty or 1 to 12 of `a-z` and
-    /// `0-9`, a letter first. Unique for the issuer. The token is called
-    /// `issuer.group.name`, or `issuer.name` with no group.
-    #[action]
-    fn setName(token_id: u32, group: String, name: String) {
+    fn setName(token_id: u32, name: TokenName) {
         unimplemented!()
     }
 
     /// The name a token's issuer gave it, or nothing.
     #[action]
-    fn getName(token_id: u32) -> Option<TokenName> {
+    fn getName(token_id: u32) -> Option<IssuerName> {
         unimplemented!()
     }
 
     /// The token an issuer gave this name to, or nothing.
     #[action]
-    fn getNamed(issuer: AccountNumber, group: String, name: String) -> Option<u32> {
+    fn getNamed(issuer: AccountNumber, name: TokenName) -> Option<u32> {
         unimplemented!()
     }
 

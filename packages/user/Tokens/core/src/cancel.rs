@@ -8,7 +8,7 @@
 use crate::actions::{Action, SweepItem};
 use crate::events::{Audience, Event};
 use crate::ledger::{Addr, IconType, Ledger};
-use crate::model::{MemLedger, SERVICE, SYMBOLS};
+use crate::model::{MemLedger, SERVICE, OTHER_SERVICE};
 use crate::view::snapshot;
 use crate::{
     proxy, terms, token_flag, Account, Amount, Error, Holder, State, Tid, MAX_CANCEL_DAYS,
@@ -43,11 +43,11 @@ fn transfer(token: Tid, from: Addr, to: Addr, amount: Amount) -> Action {
 
 /// A token of ISSUER's with rows of every sort: balances (one empty),
 /// an escrow, a transfer that waits, an offer, a holder record, an icon,
-/// a symbol, and something retired.
+/// and something retired.
 fn world(flags: u8, may_proxy: u8) -> (MemLedger, Tid) {
     let mut l = MemLedger::default();
     l.accounts
-        .extend([ISSUER, ALICE, BOB, STRANGER, SERVICE, SYMBOLS]);
+        .extend([ISSUER, ALICE, BOB, STRANGER, SERVICE, OTHER_SERVICE]);
     l.files.insert([1; 32], 100);
     let t = l
         .push(
@@ -125,14 +125,6 @@ fn world(flags: u8, may_proxy: u8) -> (MemLedger, Tid) {
             token: t,
             hash: [1; 32],
             kind: IconType::Png,
-        },
-    )
-    .unwrap();
-    l.push(
-        SYMBOLS,
-        &Action::SetSymbol {
-            token: t,
-            symbol: 700,
         },
     )
     .unwrap();
@@ -444,29 +436,8 @@ fn after_the_cancel_every_action_of_the_token_is_refused_for_everybody_the_issue
                 );
             }
         }
-        // The symbol service puts no symbol on it, and may take off the
-        // one it has (the symbol is the symbol service's to free).
-        assert_eq!(
-            l.push(
-                SYMBOLS,
-                &Action::SetSymbol {
-                    token: t,
-                    symbol: 701
-                }
-            ),
-            Err(Error::Cancelled)
-        );
         assert_eq!(l.state, before);
         assert!(l.events.is_empty() && l.asked.is_empty());
-        l.push(
-            SYMBOLS,
-            &Action::SetSymbol {
-                token: t,
-                symbol: 0,
-            },
-        )
-        .unwrap();
-        assert_eq!(l.token(t).unwrap().symbol, 0);
         // READS STILL ANSWER: what was held is shown until it is swept.
         // (Where reads were proxied the issuer's service would be asked;
         // not here.)

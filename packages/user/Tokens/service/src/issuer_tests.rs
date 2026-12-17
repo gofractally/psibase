@@ -2286,8 +2286,7 @@ fn example_issuers_serve_their_tokens_terms_at_the_one_address(
     assert!(text.contains(&format!("bk-issuer.#{own_books} (token #{own_books}) is issued by <b>bk-issuer</b>, not by <b>fee-issuer</b>.")), "{text}");
     assert!(text.contains(&format!("<a data-testid=\"terms-right-issuer\" href=\"//bk-issuer.psibase.io/token/{own_books}/terms\">")), "{text}");
     assert!(!text.contains("<button") && !text.contains("<script"));
-    // No such token; and a symbol that is on no token (this chain has no
-    // symbol service at all).
+    // No such token; and a name that is no token's number.
     let (status, text, _) = page(fee_issuer, 9_999)?;
     assert!(
         status == 404 && text.contains("There is no token with that number."),
@@ -2295,7 +2294,7 @@ fn example_issuers_serve_their_tokens_terms_at_the_one_address(
     );
     let reply = chain.get(fee_issuer, "/token/nosuch/terms")?;
     assert_eq!(reply.status, 404);
-    assert!(String::from_utf8(reply.body.to_vec())?.contains("That symbol is on no token."));
+    assert!(String::from_utf8(reply.body.to_vec())?.contains("That is not a token&#39;s number."));
 
     // The page's files, from every issuer the same.
     let file = |host: AccountNumber, path: &str| -> Result<Vec<u8>, psibase::Error> {

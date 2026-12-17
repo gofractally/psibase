@@ -60,8 +60,6 @@ pub const CALLERS: &[(&str, Caller)] = &[
     ("history", OwnView),
     ("permissions", OwnView),
     ("requests", OwnView),
-    ("symbols", OwnView),
-    ("symbol_price", Anyone),
     ("profile_of", OwnView),
     // ---- display-ready ----
     ("home", OwnView),
@@ -112,9 +110,6 @@ pub const CALLERS: &[(&str, Caller)] = &[
     ("set_flag", OwnView),
     ("set_icon", OwnView),
     ("remove_icon", OwnView),
-    ("buy_symbol", OwnView),
-    ("name_token", OwnView),
-    ("unname_token", OwnView),
     // ---- sub-accounts, escrows ----
     ("sub_accounts", OwnView),
     ("sub_accounts_of", OwnView),

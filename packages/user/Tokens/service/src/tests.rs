@@ -193,9 +193,6 @@ fn push(chain: &Chain, sender: Account, action: &Action) -> Result<Option<Tid>, 
         } => done(w.setTokenConf(token, index, enabled)),
         Action::SetIcon { token, hash, kind } => done(w.setIcon(token, hash, kind as u8)),
         Action::RemoveIcon { token } => done(w.removeIcon(token)),
-        Action::SetSymbol { token, symbol } => {
-            done(w.setSymbol(token, (symbol != 0).then(|| AccountNumber::new(symbol))))
-        }
         Action::CreateNamed {
             precision,
             max_issued,
@@ -209,8 +206,7 @@ fn push(chain: &Chain, sender: Account, action: &Action) -> Result<Option<Tid>, 
                 Quantity::new(max_issued),
                 flags,
                 may_proxy,
-                name.group().to_string(),
-                name.name().to_string(),
+                crate::TokenName::new(name.number()),
             );
             match r.trace.error_text() {
                 Some(error) => Err(error),
@@ -218,7 +214,7 @@ fn push(chain: &Chain, sender: Account, action: &Action) -> Result<Option<Tid>, 
             }
         }
         Action::SetName { token, name } => {
-            done(w.setName(token, name.group().to_string(), name.name().to_string()))
+            done(w.setName(token, crate::TokenName::new(name.number())))
         }
         Action::Accept { token } => done(w.accept(token)),
         Action::SetHolder {
@@ -330,7 +326,6 @@ fn assert_same_rows(chain: &Chain, model: &MemLedger, at: usize) {
                 row.may_proxy,
                 row.issuer.value,
                 row.max_issued,
-                row.symbol.value,
                 row.cancelled
             ),
             (
@@ -340,7 +335,6 @@ fn assert_same_rows(chain: &Chain, model: &MemLedger, at: usize) {
                 t.may_proxy,
                 t.issuer,
                 t.max_issued,
-                t.symbol,
                 t.cancelled
             ),
             "token {} at {at}",
@@ -490,7 +484,7 @@ fn assert_same_rows(chain: &Chain, model: &MemLedger, at: usize) {
         .map(|r| {
             (
                 r.token,
-                tokens_core::name::TokenName::parse(&r.group, &r.name).unwrap(),
+                tokens_core::name::TokenName::from_number(r.name.value).unwrap(),
             )
         })
         .collect();
@@ -546,15 +540,15 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
     ];
     let exchange = account!("exchange");
     let vserver = account!("vserver");
-    // Stands for the symbol service: the account that may name tokens.
-    let symbols = crate::chain::SYMBOL_SERVICE;
-    for account in users.into_iter().chain([exchange, vserver, symbols]) {
+    // Another service's account, with no part in any token.
+    let other = account!("market");
+    for account in users.into_iter().chain([exchange, vserver, other]) {
         chain.new_account(account)?;
     }
     let cast = Cast {
         users: users.map(|a| a.value),
         service: Wrapper::SERVICE.value,
-        symbols: symbols.value,
+        other: other.value,
         exchange: exchange.value,
         vserver: vserver.value,
         nobody: account!("nobody").value,
@@ -565,14 +559,13 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
 
     let mut model = MemLedger {
         service: cast.service,
-        symbols: cast.symbols,
         valid_data: |data| psio::pjson::lazy::validate(data).is_ok(),
         ..MemLedger::default()
     };
     model.accounts.extend(cast.users);
     model
         .accounts
-        .extend([cast.service, cast.symbols, cast.exchange, cast.vserver]);
+        .extend([cast.service, cast.other, cast.exchange, cast.vserver]);
 
     // PROXIED TOKENS: EVERY ACCOUNT THAT MAY ISSUE A TOKEN IN THE SEQUENCE
     // IS A SERVICE that answers what the model's handler answers
@@ -583,7 +576,7 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
     // account that has no handler, which is a refusal on both sides, in
     // each side's own words.
     let fuzz_code = wasm_of(&chain, account!("ti-fuzz"));
-    for account in users.into_iter().chain([exchange, symbols]) {
+    for account in users.into_iter().chain([exchange, other]) {
         chain.deploy_service(account, &fuzz_code)?;
         model.issuer_services.insert(account.value, handler());
     }
@@ -2060,7 +2053,7 @@ fn a_query_sent_as_pql_is_answered_as_the_same_query_sent_as_text(
     // argument, a token that does not exist, a list with a hole in it, a
     // record with a computed field, and a connection.
     for (user, query) in [
-        (alice, format!("{{ token(tokenId: {token}) {{ id precision flags issuer issued retired maxIssued iconHash symbol }} }}")),
+        (alice, format!("{{ token(tokenId: {token}) {{ id precision flags issuer issued retired maxIssued iconHash label }} }}")),
         (alice, "{ token(tokenId: 999) { id precision } }".to_string()),
         (alice, format!("{{ tokens(ids: [{token}, 999]) {{ id maxIssued }} headBlock }}")),
         (alice, format!("{{ address(tokenId: {token}, trustee: \"alice\", beneficiary: \"alice\", kind: 0, tag: \"\") {{ amount terms orders }} offer(tokenId: {token}, account: \"alice\", kind: 16) }}")),
@@ -3760,15 +3753,17 @@ fn the_declared_layout_of_an_address_row_is_this_services(
     Ok(())
 }
 
-/// THE ISSUER'S NAME OF A TOKEN, on a chain: given once by the issuer,
-/// unique for the issuer by group and name, read by other services
-/// (`getName`, `getNamed`) and by pages (the query's `name`, `group`,
-/// `issuerName` and `tokenByName`). One issuer holds PSI of two networks
-/// as `bridge.open.PSI` and `bridge.closed.PSI`.
+/// THE ISSUER'S NAME OF A TOKEN, on a chain: one 64-bit number, given
+/// once by the issuer, unique for the issuer, read by other services
+/// (`getName`, `getNamed`) and by pages (the query's `name`, `label` and
+/// `tokenByName`). One issuer holds psi of two networks as
+/// `bridge.open-psi` and `bridge.closed-psi`; a token named as its
+/// issuer's account is called by that name alone.
 #[psibase::test_case(packages("Tokens"))]
-fn an_issuer_names_its_token_and_a_page_reads_the_whole_name(
+fn an_issuer_names_its_token_and_a_page_reads_what_it_is_called(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
+    use psibase::services::token_types::{label, TokenName};
     let bridge = account!("bridge");
     let alice = account!("alice");
     for account in [bridge, alice] {
@@ -3782,103 +3777,106 @@ fn an_issuer_names_its_token_and_a_page_reads_the_whole_name(
             .get()
     };
     let (from_open, from_closed, unnamed) = (create(bridge)?, create(bridge)?, create(bridge)?);
-    let alices = create(alice)?;
+    let (alices, own, stray) = (create(alice)?, create(alice)?, create(alice)?);
     let refused = |r: ChainEmptyResult, why: &str| {
         let error = r.trace.error_text().unwrap_or_default();
         assert!(error.contains(why), "{error:?} is not {why:?}");
     };
-    let set = |who: AccountNumber, token: u32, group: &str, name: &str| {
-        Wrapper::push_from(&chain, who).setName(token, group.into(), name.into())
+    let name = |text: &str| TokenName::from_exact(text).unwrap();
+    let set = |who: AccountNumber, token: u32, name: TokenName| {
+        Wrapper::push_from(&chain, who).setName(token, name)
     };
 
-    // Not a name: too long, the wrong letters, a group with a dot.
-    for (group, name) in [
-        ("", ""),
-        ("", "TOOLONG"),
-        ("", "psi"),
-        ("", "1A"),
-        ("Open", "PSI"),
-        ("open.x", "PSI"),
-        ("abcdefghijklm", "PSI"),
-    ] {
-        refused(set(bridge, from_open, group, name), "not a token name");
+    // No text that is not a name has a code: capitals, a digit first, two
+    // hyphens together, a dot, 19 characters.
+    for text in ["", "PSI", "1a", "open--psi", "open.psi", "abcdefghijklmnopqrs"] {
+        assert_eq!(TokenName::from_exact(text), None, "{text:?}");
     }
+    // 0 is no name.
+    refused(set(bridge, from_open, TokenName::new(0)), "not a token name");
     // Only the issuer.
-    refused(set(alice, from_open, "open", "PSI"), "owner");
+    refused(set(alice, from_open, name("open-psi")), "owner");
     assert_eq!(b.getName(from_open).get()?, None);
 
-    set(bridge, from_open, "open", "PSI").get()?;
+    set(bridge, from_open, name("open-psi")).get()?;
     // Once: never changed, never given again.
-    refused(set(bridge, from_open, "open", "PSI"), "named already");
-    refused(set(bridge, from_open, "", "GOLD"), "named already");
-    // The same name in another group; not the same pair twice.
+    refused(set(bridge, from_open, name("open-psi")), "named already");
+    refused(set(bridge, from_open, name("gold")), "named already");
+    // Another name for another token; not the same name twice.
     refused(
-        set(bridge, from_closed, "open", "PSI"),
+        set(bridge, from_closed, name("open-psi")),
         "has a token of this name",
     );
-    set(bridge, from_closed, "closed", "PSI").get()?;
+    set(bridge, from_closed, name("closed-psi")).get()?;
     // Another issuer's names are its own.
-    set(alice, alices, "", "PSI").get()?;
+    set(alice, alices, name("open-psi")).get()?;
+    // Named as its issuer's account.
+    set(alice, own, name("alice")).get()?;
     // Created with its name: all of it or none.
-    let born = |who: AccountNumber, group: &str, name: &str| {
+    let born = |who: AccountNumber, name: TokenName| {
         Wrapper::push_from(&chain, who).createNamed(
             Precision::new(2).unwrap(),
             500.into(),
             0,
             0,
-            group.into(),
-            name.into(),
+            name,
         )
     };
-    assert!(born(alice, "", "PSI")
+    assert!(born(alice, name("open-psi"))
         .trace
         .error_text()
         .is_some_and(|e| e.contains("has a token of this name")));
-    assert!(born(alice, "", "toolong")
+    assert!(born(alice, TokenName::new(0))
         .trace
         .error_text()
         .is_some_and(|e| e.contains("not a token name")));
-    let gold = born(alice, "", "GOLD").get()?;
-    assert_eq!(gold, alices + 1, "a refused creation makes no token");
-    assert_eq!(
-        a.getNamed(alice, "".into(), "GOLD".into()).get()?,
-        Some(gold)
-    );
+    let gold = born(alice, name("usd-savings")).get()?;
+    assert_eq!(gold, stray + 1, "a refused creation makes no token");
+    assert_eq!(a.getNamed(alice, name("usd-savings")).get()?, Some(gold));
 
-    let named = |issuer: AccountNumber, group: &str, name: &str| crate::TokenName {
+    // A NUMBER THAT IS NO NAME'S CODE is kept as it is given (the service
+    // checks only that it is not 0) and is shown as an unnamed token is.
+    let odd = (1..10_000u64)
+        .map(|n| name("gold").value ^ (n << 40))
+        .map(TokenName::new)
+        .find(|n| n.text().is_none())
+        .expect("some number near a name's is no name's");
+    set(alice, stray, odd).get()?;
+    assert_eq!(a.getName(stray).get()?.map(|n| n.name), Some(odd));
+    assert_eq!(a.getNamed(alice, odd).get()?, Some(stray));
+    refused(set(alice, stray, name("silver")), "named already");
+
+    let named = |issuer: AccountNumber, text: &str| crate::IssuerName {
         issuer,
-        group: group.into(),
-        name: name.into(),
+        name: name(text),
     };
-    assert_eq!(
-        a.getName(from_open).get()?,
-        Some(named(bridge, "open", "PSI"))
-    );
+    assert_eq!(a.getName(from_open).get()?, Some(named(bridge, "open-psi")));
     assert_eq!(
         a.getName(from_closed).get()?,
-        Some(named(bridge, "closed", "PSI"))
+        Some(named(bridge, "closed-psi"))
     );
-    assert_eq!(a.getName(alices).get()?, Some(named(alice, "", "PSI")));
+    assert_eq!(a.getName(alices).get()?, Some(named(alice, "open-psi")));
     assert_eq!(a.getName(unnamed).get()?, None);
+    assert_eq!(a.getNamed(bridge, name("open-psi")).get()?, Some(from_open));
     assert_eq!(
-        a.getNamed(bridge, "open".into(), "PSI".into()).get()?,
-        Some(from_open)
-    );
-    assert_eq!(
-        a.getNamed(bridge, "closed".into(), "PSI".into()).get()?,
+        a.getNamed(bridge, name("closed-psi")).get()?,
         Some(from_closed)
     );
-    assert_eq!(
-        a.getNamed(alice, "".into(), "PSI".into()).get()?,
-        Some(alices)
-    );
-    assert_eq!(a.getNamed(bridge, "".into(), "PSI".into()).get()?, None);
-    assert_eq!(
-        a.getNamed(bridge, "not a group".into(), "PSI".into())
-            .get()?,
-        None
-    );
+    assert_eq!(a.getNamed(alice, name("open-psi")).get()?, Some(alices));
+    assert_eq!(a.getNamed(bridge, name("psi")).get()?, None);
+    assert_eq!(a.getNamed(bridge, TokenName::new(0)).get()?, None);
     chain.finish_block();
+
+    // A NAME ROW HAS A FIXED SIZE: the token, the issuer and the name's
+    // number (and the one byte every row's value begins with), and its
+    // second key the issuer and the number (the name was two texts: a
+    // row and a key of any length).
+    let rows = chain.open::<_, NameTable>();
+    let stored: Vec<_> = rows.get_index_pk().iter().collect();
+    assert_eq!(stored.len(), 6);
+    for row in &stored {
+        assert_eq!(psio::to_pssz(row).len(), 1 + 4 + 8 + 8, "{row:?}");
+    }
 
     // What a page reads, signed in or not.
     let login = chain.login(alice, Wrapper::SERVICE)?;
@@ -3887,41 +3885,60 @@ fn an_issuer_names_its_token_and_a_page_reads_the_whole_name(
             .graphql_auth(Wrapper::SERVICE, &format!("query {{ {query} }}"), &login)
             .unwrap()
     };
-    let reply = ask(&format!(
-        "tokens(ids: [{from_open}, {from_closed}, {unnamed}, {alices}]) {{ id issuer name group issuerName symbol }}"
-    ));
-    let whole: Vec<(String, String, String)> = reply["data"]["tokens"]
+    let ids = [from_open, from_closed, unnamed, alices, own, stray, gold];
+    let reply = ask(&format!("tokens(ids: {ids:?}) {{ id issuer name label }}"));
+    let shown: Vec<(Option<String>, String)> = reply["data"]["tokens"]
         .as_array()
         .unwrap()
         .iter()
         .map(|t| {
-            let text = |field: &str| t[field].as_str().unwrap().to_string();
-            (text("group"), text("name"), text("issuerName"))
+            (
+                t["name"].as_str().map(str::to_string),
+                t["label"].as_str().unwrap().to_string(),
+            )
         })
         .collect();
-    let line = |group: &str, name: &str, whole: &str| {
-        (group.to_string(), name.to_string(), whole.to_string())
-    };
+    let line = |name: Option<&str>, label: &str| (name.map(str::to_string), label.to_string());
     assert_eq!(
-        whole,
+        shown,
         vec![
-            line("open", "PSI", "bridge.open.PSI"),
-            line("closed", "PSI", "bridge.closed.PSI"),
-            line("", "", &format!("bridge.#{unnamed}")),
-            line("", "PSI", "alice.PSI"),
+            line(Some("open-psi"), "bridge.open-psi"),
+            line(Some("closed-psi"), "bridge.closed-psi"),
+            line(None, &format!("bridge.#{unnamed}")),
+            line(Some("open-psi"), "alice.open-psi"),
+            // Named as its issuer's account: the name alone.
+            line(Some("alice"), "alice"),
+            // A number that is no name's code: as an unnamed token.
+            line(None, &format!("alice.#{stray}")),
+            line(Some("usd-savings"), "alice.usd-savings"),
         ]
     );
-    let by_name = |issuer: &str, group: &str, name: &str| {
-        ask(&format!(r#"tokenByName(issuer: "{issuer}", group: "{group}", name: "{name}") {{ id issuerName }}"#))["data"]["tokenByName"].clone()
+    // THE RULE IS ONE RULE: what the query says is what the shared
+    // declaration says (`psibase::services::token_types::label`, which
+    // every other service uses) and what this package's own says.
+    for (id, (_, shown)) in ids.iter().zip(&shown) {
+        let row = a.getToken(*id).get()?.unwrap();
+        let name = a.getName(*id).get()?.map(|n| n.name);
+        assert_eq!(&label(row.issuer, name, *id), shown);
+        let own_rule = tokens_core::name::label(
+            &row.issuer.to_string(),
+            name.and_then(|n| tokens_core::name::TokenName::from_number(n.value))
+                .as_ref(),
+            *id,
+        );
+        assert_eq!(&own_rule, shown);
+    }
+    let by_name = |issuer: &str, name: &str| {
+        ask(&format!(r#"tokenByName(issuer: "{issuer}", name: "{name}") {{ id label }}"#))
     };
-    assert_eq!(by_name("bridge", "closed", "PSI")["id"], from_closed);
-    assert_eq!(
-        by_name("bridge", "closed", "PSI")["issuerName"],
-        "bridge.closed.PSI"
-    );
-    assert_eq!(by_name("alice", "", "PSI")["id"], alices);
-    assert!(by_name("bridge", "", "PSI").is_null());
-    assert!(by_name("bridge", "", "not a name").is_null());
+    let found = |issuer: &str, name: &str| by_name(issuer, name)["data"]["tokenByName"].clone();
+    assert_eq!(found("bridge", "closed-psi")["id"], from_closed);
+    assert_eq!(found("bridge", "closed-psi")["label"], "bridge.closed-psi");
+    assert_eq!(found("alice", "open-psi")["id"], alices);
+    assert_eq!(found("alice", "alice")["label"], "alice");
+    assert!(found("bridge", "psi").is_null());
+    // Text that is no name is not a `TokenName`: the query is refused.
+    assert!(by_name("bridge", "Not A Name").get("errors").is_some());
     Ok(())
 }
 

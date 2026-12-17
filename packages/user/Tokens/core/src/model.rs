@@ -14,8 +14,9 @@ use std::rc::Rc;
 
 /// The token service's own account in the model.
 pub const SERVICE: Account = 1;
-/// The account of the service that names tokens, in the model.
-pub const SYMBOLS: Account = 2;
+/// The account of another service, which has no part in any token, in
+/// the model.
+pub const OTHER_SERVICE: Account = 2;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct State {
@@ -51,8 +52,6 @@ pub struct MemLedger {
     /// The token service's own account: what `push` runs actions as the
     /// service of. `SERVICE` unless a test plays against a real chain.
     pub service: Account,
-    /// The account of the service that says which symbol a token has.
-    pub symbols: Account,
     pub state: State,
     pub accounts: BTreeSet<Account>,
     pub files: BTreeMap<Hash, u32>,
@@ -122,7 +121,6 @@ impl Default for MemLedger {
     fn default() -> Self {
         MemLedger {
             service: SERVICE,
-            symbols: SYMBOLS,
             state: State::default(),
             accounts: BTreeSet::new(),
             files: BTreeMap::new(),
@@ -389,9 +387,6 @@ impl MemLedger {
 }
 
 impl Ledger for MemLedger {
-    fn symbol_service(&self) -> Account {
-        self.symbols
-    }
     fn config(&self) -> Config {
         self.state.config
     }
@@ -695,8 +690,8 @@ pub mod fuzz {
     pub struct Cast {
         pub users: [Account; 4],
         pub service: Account,
-        /// The service that names tokens.
-        pub symbols: Account,
+        /// Another service, with no part in any token.
+        pub other: Account,
         /// Plays an exchange: offers two-way escrows of type `TRADING`.
         pub exchange: Account,
         /// Plays the resource service: offers fuel.
@@ -813,8 +808,8 @@ pub mod fuzz {
 
     /// An action that may well be refused.
     pub fn random_action(r: &mut Rng, c: &Cast, tokens: &[Tid]) -> (Account, Action) {
-        let mut sender = if r.below(10) == 0 {
-            r.pick(&[c.service, c.exchange, c.vserver, c.symbols])
+        let sender = if r.below(10) == 0 {
+            r.pick(&[c.service, c.exchange, c.vserver, c.other])
         } else {
             r.pick(&c.users)
         };
@@ -954,23 +949,12 @@ pub mod fuzz {
             },
             11 if r.below(5) == 0 => Action::SetName {
                 token,
-                name: crate::name::TokenName::parse(
-                    r.pick(&["", "open"]),
-                    r.pick(&["PSI", "GOLD", "A1"]),
-                )
+                name: crate::name::TokenName::parse(r.pick(&[
+                    "psi", "gold", "a1", "open-psi", "open-gold", "open-a1",
+                ]))
                 .unwrap(),
             },
-            10 => Action::RemoveIcon { token },
-            11 => {
-                // Mostly by the one service that may; 0 takes it off.
-                if r.below(4) != 0 {
-                    sender = c.symbols;
-                }
-                Action::SetSymbol {
-                    token,
-                    symbol: if r.below(4) == 0 { 0 } else { 500 + r.below(4) },
-                }
-            }
+            10 | 11 => Action::RemoveIcon { token },
             _ => Action::Transfer {
                 token,
                 from: if r.below(3) == 0 {

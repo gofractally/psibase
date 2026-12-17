@@ -208,7 +208,7 @@ fn queries(user: AccountNumber) -> Vec<Subsets> {
         full: rows(
             user,
             "tokenId trustee beneficiary kind tag amount terms orders \
-             token { id precision flags issuer issued retired maxIssued symbol issuerName }",
+             token { id precision flags issuer issued retired maxIssued label }",
         ),
         subsets: vec![
             rows(user, "amount terms"),

@@ -73,49 +73,56 @@ pub fn unknown_token(id: u32) -> String {
     format!("Token #{id}")
 }
 
-/// HOW A TOKEN IS CALLED: `api::TokenInfo::label`, the one rule (its
-/// symbol on this chain, or else its issuer's name of it).
+/// HOW A TOKEN IS CALLED: `api::TokenInfo::label` (its issuer's name of
+/// it, whole).
 pub fn name_of(token: &api::TokenInfo) -> String {
-    if token.symbol.is_empty() && token.issuer_name.is_empty() {
+    if token.label.is_empty() {
         return unknown_token(token.id);
     }
-    token.label()
+    token.label.clone()
 }
 
 /// The same for a token as the wallet's tables hold it.
 pub fn name_of_details(token: &crate::logic::TokenDetails) -> String {
-    if token.symbol.is_empty() {
-        token.issuer_name.clone()
-    } else {
-        token.symbol.to_ascii_uppercase()
-    }
+    token.label.clone()
 }
 
-/// What an issuer may call its token, as a person typed it: put in
-/// capitals; `None` where it is not 1 to 6 letters and digits with a
-/// letter first.
-pub fn issuer_token_name(typed: &str) -> Option<String> {
-    let name = typed.trim().to_ascii_uppercase();
-    tokens_core::name::TokenName::parse("", &name).map(|_| name)
+/// What an issuer may call its token, as a person typed it (letters in
+/// either case: a name has small letters only, so capitals are read as
+/// small). `Err`: why it is not a name, in words.
+pub fn issuer_token_name(
+    typed: &str,
+) -> std::result::Result<tokens_core::name::TokenName, &'static str> {
+    let name = typed.trim().to_ascii_lowercase();
+    if let Some(name) = tokens_core::name::TokenName::parse(&name) {
+        return Ok(name);
+    }
+    let well_formed = !name.is_empty()
+        && name.len() <= tokens_core::name::MAX_NAME
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !name.contains("--");
+    Err(if well_formed {
+        NAME_DOES_NOT_FIT
+    } else {
+        NOT_A_TOKEN_NAME
+    })
 }
 
 pub const NOT_A_TOKEN_NAME: &str =
-    "A token's name is 1 to 6 letters and digits, starting with a letter.";
+    "A token's name is 1 to 18 letters, digits and hyphens, starting with a letter, with no two hyphens together.";
+/// A name is stored as one 64-bit number; most names of 12 characters or
+/// fewer fit, and a longer one fits where its letters are common ones.
+pub const NAME_DOES_NOT_FIT: &str =
+    "That name is too long to store: a name is kept in 64 bits, and this one needs more. Try a shorter one.";
 
-/// What a person may type for a token: its symbol (3 to 7 letters), its
-/// number ("3", "#3"), or its issuer's name of it ("alice.GOLD",
-/// "bridge.open.PSI").
+/// What a person may type for a token: what it is called
+/// (`tokens_core::name::label`: "psi", "mybank.usd-savings",
+/// "alice.#3") or its number ("3", "#3").
 pub fn is_token_name(text: &str) -> bool {
-    if text.contains('.') {
-        return crate::logic::token_name(text).is_ok();
-    }
-    let digits = text.strip_prefix('#').unwrap_or(text);
-    let number = !digits.is_empty()
-        && digits.len() <= 10
-        && digits.bytes().all(|b| b.is_ascii_digit())
-        && !digits.starts_with('0');
-    let symbol = (3..=7).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphabetic());
-    number || symbol
+    crate::logic::token_name(text).is_ok()
 }
 
 /// An account name as a person may type it.
@@ -1373,17 +1380,13 @@ pub fn link_amount(text: &str) -> Option<String> {
     })
 }
 
-/// A token as a link names it: its number (kept as a number), or its
-/// symbol (three to seven letters, kept in lower case); else nothing.
+/// A token as a link names it: its number; else nothing.
 fn link_token(text: &str) -> (u32, String) {
     if all_digits(text) && text.len() <= 10 && !text.starts_with('0') {
         if let Ok(id) = text.parse::<u32>() {
             return (id, id.to_string());
         }
         return (0, String::new());
-    }
-    if (3..=7).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphabetic()) {
-        return (0, text.to_ascii_lowercase());
     }
     (0, String::new())
 }
@@ -1651,16 +1654,7 @@ fn read_link(route: &str, query: &str, root: &str) -> api::Linked {
             if !is_account(app) {
                 return problem(what, "It does not say which app asks.");
             }
-            let (mut token, mut token_text) = link_token(params.get("token"));
-            if token == 0 && token_text.is_empty() {
-                // Either way of naming it by symbol.
-                let symbol = params.get("symbol");
-                if (3..=7).contains(&symbol.len())
-                    && symbol.bytes().all(|b| b.is_ascii_alphabetic())
-                {
-                    (token, token_text) = (0, symbol.to_ascii_lowercase());
-                }
-            }
+            let (token, token_text) = link_token(params.get("token"));
             if token == 0 && token_text.is_empty() {
                 return problem(what, "It does not say which token.");
             }
@@ -2678,12 +2672,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
         notes.push(format!("Note: {}.", api::RUN_BY_ISSUER));
     }
     api::Groups {
-        // (Beside a symbol, the issuer's name of the token.)
-        title: if token.symbol.is_empty() || token.issuer_name.is_empty() {
-            token_name.clone()
-        } else {
-            format!("{token_name} · {}", token.issuer_name)
-        },
+        title: token_name.clone(),
         token: token.clone(),
         token_name,
         accepted: f.accepted,
