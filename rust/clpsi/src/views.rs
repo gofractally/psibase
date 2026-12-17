@@ -9,7 +9,14 @@
 //!   the plugin's events for its views      Broker::listen(app): to every terminal's view of the app
 //!   a view's calls to the host (its screen) answered by the process, per terminal: never in the broker
 //!   `held` (the user decides elsewhere)    given by the process: the broker tells members only
+//!   a request a view lets go of, and what  Broker::cancel_as("<app>/view", n): whoever serves it
+//!   a view that ended had asked            is told
 //! ```
+//!
+//! A plugin's further answers to one request (`next`) are handed to a view
+//! only if the view is of contract 2, as the broker hands them to a member
+//! only then: a view of contract 1 is answered the refusal, and the request
+//! is let go of.
 //!
 //! The broker stamps such a request exactly as a member view's: the sender
 //! `<app>/view`, the origin the app, and "a view talks only to its own
@@ -24,6 +31,7 @@ use psibase_broker::broker::{Broker, ModuleIo, Outside};
 use psibase_client_plugin::envelope::{
     self, view_address, Envelope, CANCEL, ERROR, HELD, HOST, LOGIN, NEXT, OK,
 };
+use psibase_client_plugin::{failure, kind, CONTRACT_STREAMS};
 use std::collections::{HashMap, VecDeque};
 
 /// A terminal attached to this process (0: the one terminal of a clpsi
@@ -33,6 +41,8 @@ pub type SeatId = u64;
 struct Instance {
     number: u64,
     module: Box<dyn ModuleIo>,
+    /// The contract it declared.
+    contract: u32,
     /// Stopped (it trapped): nothing more is delivered to this start of it.
     dead: bool,
 }
@@ -66,6 +76,10 @@ pub struct Views {
     told: HashMap<u64, SeatId>,
     /// What views sent and nobody has routed yet.
     queue: VecDeque<(SeatId, String, Envelope)>,
+    /// Requests of views (the app, the broker's number) that are nobody's
+    /// any more and that the broker has not been told of yet
+    /// ([`Views::route`] tells it).
+    let_go: Vec<(String, u64)>,
     pub log: Vec<String>,
 }
 
@@ -84,11 +98,13 @@ impl Views {
         self.end(seat, app);
         self.next_instance += 1;
         let number = self.next_instance;
+        let contract = module.contract();
         self.running.insert(
             (seat, app.to_string()),
             Instance {
                 number,
                 module,
+                contract,
                 dead: false,
             },
         );
@@ -109,22 +125,38 @@ impl Views {
             .map_or(false, |instance| !instance.dead)
     }
 
-    /// The view is over: its instance is dropped, and what it asked is forgotten.
+    /// Forgets the requests of views that `gone` says are over. The broker
+    /// is told of each with the next [`Views::route`], and so is whoever
+    /// serves it.
+    fn let_go_of(&mut self, gone: impl Fn(&Asked) -> bool) {
+        let mut numbers: Vec<u64> = self
+            .asked
+            .iter()
+            .filter(|(_, asked)| gone(asked))
+            .map(|(number, _)| *number)
+            .collect();
+        numbers.sort_unstable();
+        for number in numbers {
+            if let Some(asked) = self.asked.remove(&number) {
+                self.let_go.push((asked.app, number));
+            }
+        }
+    }
+
+    /// The view is over: its instance is dropped, and what it asked is let go of.
     fn end(&mut self, seat: SeatId, app: &str) {
         if self.running.remove(&(seat, app.to_string())).is_some() {
-            self.asked
-                .retain(|_, asked| !(asked.seat == seat && asked.app == app));
+            self.let_go_of(|asked| asked.seat == seat && asked.app == app);
             self.queue.retain(|(s, a, _)| !(*s == seat && a == app));
         }
     }
 
-    /// The terminal has gone: its views are over. (There is no way to
-    /// withdraw a request made of a plugin: its reply, when it comes, is
-    /// nobody's and is dropped; the broker forgets the request when it is
-    /// answered or times out.)
+    /// The terminal has gone: its views are over, and what they asked of
+    /// plugins is let go of (a reply that still comes is nobody's and is
+    /// dropped).
     pub fn end_seat(&mut self, seat: SeatId) {
         self.running.retain(|(s, _), _| *s != seat);
-        self.asked.retain(|_, asked| asked.seat != seat);
+        self.let_go_of(|asked| asked.seat == seat);
         self.told.retain(|_, s| *s != seat);
         self.queue.retain(|(s, _, _)| *s != seat);
     }
@@ -156,8 +188,7 @@ impl Views {
                 instance.dead = true;
                 self.log
                     .push(format!("{} stopped: {error:#}", view_address(app)));
-                self.asked
-                    .retain(|_, asked| !(asked.seat == seat && asked.app == app));
+                self.let_go_of(|asked| asked.seat == seat && asked.app == app);
             }
         }
     }
@@ -248,7 +279,32 @@ impl Views {
                     };
                     let (seat, app, instance, local) =
                         (asked.seat, asked.app.clone(), asked.instance, asked.local);
-                    if message.method != NEXT {
+                    let mut message = message;
+                    if message.method == NEXT {
+                        // More than one answer: only to a view of contract 2.
+                        let contract = self
+                            .running
+                            .get(&(seat, app.clone()))
+                            .map_or(CONTRACT_STREAMS, |instance| instance.contract);
+                        if contract < CONTRACT_STREAMS {
+                            let why = failure(
+                                kind::HOST,
+                                format!(
+                                    "{} answers this more than once, which only a module of contract {CONTRACT_STREAMS} is answered: {} is of contract {contract}",
+                                    message.from, message.to
+                                ),
+                            );
+                            self.let_go_of(|asked| {
+                                asked.seat == seat
+                                    && asked.app == app
+                                    && asked.instance == instance
+                                    && asked.local == local
+                            });
+                            message.from = HOST.to_string();
+                            message.method = ERROR.to_string();
+                            message.body = psio::to_pssz(&why);
+                        }
+                    } else {
                         self.asked.remove(&number);
                     }
                     let envelope = Envelope {
@@ -299,6 +355,11 @@ impl Views {
     pub fn route(&mut self, broker: &mut Broker) -> (Vec<(ScreenCall, u64)>, bool) {
         let mut calls = Vec::new();
         let mut routed = false;
+        // What views no longer want, or views that are over had asked.
+        for (app, number) in std::mem::take(&mut self.let_go) {
+            broker.cancel_as(&view_address(&app), number);
+            routed = true;
+        }
         while let Some((seat, app, envelope)) = self.queue.pop_front() {
             // Only what the current start of the view says counts.
             let Some(number) = self
@@ -320,14 +381,18 @@ impl Views {
             if envelope.to == HOST {
                 if envelope.request == 0 && envelope.method == CANCEL {
                     // A request of its own the view no longer wants (a
-                    // stream it let go of): what still comes for it is dropped.
+                    // stream it let go of): what still comes for it is
+                    // dropped, and whoever serves it is told.
                     if let Ok(local) = psio::from_pssz::<u64>(&envelope.body) {
-                        self.asked.retain(|_, asked| {
-                            !(asked.seat == seat
+                        self.let_go_of(|asked| {
+                            asked.seat == seat
                                 && asked.app == app
                                 && asked.instance == number
-                                && asked.local == local)
+                                && asked.local == local
                         });
+                        for (app, number) in std::mem::take(&mut self.let_go) {
+                            broker.cancel_as(&view_address(&app), number);
+                        }
                     }
                     continue;
                 }
@@ -385,9 +450,25 @@ pub(crate) mod tests {
         got: Rc<RefCell<Vec<Envelope>>>,
         next: Rc<RefCell<Vec<Envelope>>>,
         trap: Rc<RefCell<bool>>,
+        /// The contract it declares (0: it names none).
+        contract: Rc<RefCell<u32>>,
     }
 
     impl Fake {
+        /// A module that declares contract 2.
+        pub(crate) fn streams() -> Fake {
+            let fake = Fake::default();
+            *fake.contract.borrow_mut() = CONTRACT_STREAMS;
+            fake
+        }
+        /// The requests the host told it were withdrawn.
+        fn withdrawn(&self) -> Vec<u64> {
+            self.got()
+                .into_iter()
+                .filter(|e| e.in_reply_to.is_none() && e.method == CANCEL && e.from == HOST)
+                .map(|e| psio::from_pssz::<u64>(&e.body).unwrap())
+                .collect()
+        }
         /// Sent with the next delivery, as written.
         pub(crate) fn will_say(&self, envelope: Envelope) {
             self.next.borrow_mut().push(envelope);
@@ -448,17 +529,23 @@ pub(crate) mod tests {
             self.got.borrow_mut().push(envelope.clone());
             Ok(self.next.borrow_mut().drain(..).collect())
         }
+        fn contract(&self) -> u32 {
+            match *self.contract.borrow() {
+                0 => psibase_client_plugin::CONTRACT,
+                contract => contract,
+            }
+        }
     }
 
     /// A broker of alice's with the plugin of `shop`, and the views of
-    /// `shop` of two terminals (1 and 2), run outside it.
+    /// `shop` of two terminals (1 and 2), run outside it. All of contract 2.
     fn two_terminals() -> (Broker, Fake, Views, Fake, Fake) {
         let mut broker = Broker::new("alice", "c0ffee");
-        let plugin = Fake::default();
+        let plugin = Fake::streams();
         assert!(broker.add_plugin("shop", Box::new(plugin.clone())));
         broker.listen("shop");
         let mut views = Views::default();
-        let (one, two) = (Fake::default(), Fake::default());
+        let (one, two) = (Fake::streams(), Fake::streams());
         views.start(1, "shop", Box::new(one.clone()), "alice", "c0ffee");
         views.start(2, "shop", Box::new(two.clone()), "alice", "c0ffee");
         assert!(broker.pump().is_empty());
@@ -769,12 +856,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_stream_a_view_let_go_of_is_no_longer_delivered() {
-        let (mut broker, plugin, mut views, one, _two) = two_terminals();
+    fn a_stream_a_view_let_go_of_is_no_longer_delivered_and_is_withdrawn_at_the_plugin() {
+        let (mut broker, plugin, mut views, one, two) = two_terminals();
+        // Both terminals' views number theirs 9.
         one.will_send("shop", 9, "watch", b"");
+        two.will_send("shop", 9, "watch", b"");
         poke(&mut broker, &mut views, 1);
+        poke(&mut broker, &mut views, 2);
         carry(&mut broker, &mut views);
-        let number = asked_of(&plugin)[0].0;
+        let (number, other) = (asked_of(&plugin)[0].0, asked_of(&plugin)[1].0);
         one.will_send(HOST, 0, CANCEL, &psio::to_pssz(&9u64));
         poke(&mut broker, &mut views, 1);
         let (calls, _) = carry(&mut broker, &mut views);
@@ -782,10 +872,90 @@ pub(crate) mod tests {
             calls.is_empty(),
             "letting go is not a call about the screen"
         );
+        assert_eq!(
+            plugin.withdrawn(),
+            [number],
+            "the plugin is told, of that terminal's request only"
+        );
+        assert_eq!(broker.open_requests(), 1);
         plugin.will_reply(number, NEXT, b"more");
+        plugin.will_reply(other, NEXT, b"more");
         poke(&mut broker, &mut views, 0);
         carry(&mut broker, &mut views);
         assert!(one.replies(9).is_empty());
+        assert_eq!(two.replies(9).len(), 1);
+    }
+
+    #[test]
+    fn what_a_view_that_ended_had_asked_is_withdrawn_at_the_plugin() {
+        // Started again; its terminal left; it trapped.
+        for how in 0..3 {
+            let (mut broker, plugin, mut views, one, two) = two_terminals();
+            one.will_send("shop", 9, "watch", b"");
+            two.will_send("shop", 9, "watch", b"");
+            poke(&mut broker, &mut views, 1);
+            poke(&mut broker, &mut views, 2);
+            carry(&mut broker, &mut views);
+            let (number, other) = (asked_of(&plugin)[0].0, asked_of(&plugin)[1].0);
+            match how {
+                0 => views.start(1, "shop", Box::new(Fake::streams()), "alice", "c0ffee"),
+                1 => views.end_seat(1),
+                _ => {
+                    *one.trap.borrow_mut() = true;
+                    poke(&mut broker, &mut views, 1);
+                }
+            }
+            carry(&mut broker, &mut views);
+            assert_eq!(plugin.withdrawn(), [number], "case {how}");
+            assert_eq!(broker.open_requests(), 1, "case {how}");
+            plugin.will_reply(other, NEXT, b"more");
+            poke(&mut broker, &mut views, 0);
+            carry(&mut broker, &mut views);
+            assert_eq!(
+                two.replies(9).len(),
+                1,
+                "case {how}: the other terminal's goes on"
+            );
+        }
+    }
+
+    #[test]
+    fn a_view_of_contract_1_is_not_handed_more_than_one_answer() {
+        let (mut broker, plugin, mut views, _one, two) = two_terminals();
+        let old = Fake::default();
+        views.start(1, "shop", Box::new(old.clone()), "alice", "c0ffee");
+        old.will_send("shop", 9, "watch", b"");
+        two.will_send("shop", 9, "watch", b"");
+        poke(&mut broker, &mut views, 1);
+        poke(&mut broker, &mut views, 2);
+        carry(&mut broker, &mut views);
+        let (number, other) = (asked_of(&plugin)[0].0, asked_of(&plugin)[1].0);
+        plugin.will_reply(number, NEXT, b"a");
+        plugin.will_reply(number, NEXT, b"b");
+        plugin.will_reply(other, NEXT, b"a");
+        poke(&mut broker, &mut views, 0);
+        carry(&mut broker, &mut views);
+        let replies = old.replies(9);
+        assert_eq!(replies.len(), 1, "{replies:?}");
+        assert_eq!(replies[0].0, ERROR);
+        let why = psio::from_pssz::<String>(&replies[0].1).unwrap();
+        assert!(
+            why.starts_with("host: shop answers this more than once")
+                && why.ends_with("shop/view is of contract 1"),
+            "{why}"
+        );
+        assert_eq!(plugin.withdrawn(), [number]);
+        // The view of contract 2 on the other terminal is handed its item.
+        assert_eq!(two.replies(9), [(NEXT.to_string(), b"a".to_vec())]);
+        // One answer is handed to it as it always was.
+        old.will_send("shop", 10, "list", b"");
+        poke(&mut broker, &mut views, 1);
+        carry(&mut broker, &mut views);
+        let number = asked_of(&plugin).last().unwrap().0;
+        plugin.will_reply(number, OK, b"all");
+        poke(&mut broker, &mut views, 0);
+        carry(&mut broker, &mut views);
+        assert_eq!(old.replies(10), [(OK.to_string(), b"all".to_vec())]);
     }
 
     #[test]
