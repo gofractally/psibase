@@ -1,0 +1,199 @@
+// OWNED ACCOUNTS IN THE DOCK, and the dock's own approval before a key is used (roles-core.ts, roles-hooks.ts).
+// Each test names the fault it was written against.
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { MAX_SHOWN_BYTES, MORE_WORDS, approvalOf, entered, enteredFrom, keysAfterApproval, mustApprove, ranOrWaits, relayAnswerAsked, relayOn, relayStart, roleRowLabel, roleRowWords, rowsListed, type Entered, type Relay, type WorkingState } from "./roles-core";
+import { type Action, connectRoles, connectRolesSend, roles } from "./roles-hooks";
+
+const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
+const shop: Entered = { account: "shop-2026", name: "shop-2026", level: "approve", ownedBy: "alice" };
+const act = (service: string, method: string, data = "0a0b"): Action => ({ sender: "", service, method, data });
+/** alice > shop: the app asked for two actions; the shop's service answered one action for alice. */
+const asked = [act("profiles", "setProfile", "01"), act("tokens", "credit", "")];
+const top = relayStart("alice", [shop], asked) as Relay;
+const unwound = relayOn(top, [act("auth-delg", "actAs", "ffee")]) as Relay;
+const name = (account: string) => account;
+
+describe("1. the dock's own approval before a key is used", () => {
+    it("is due where no layer on the way showed the person a page of its own", () => {
+        expect(mustApprove(unwound, { shown: [], pageUp: false, approved: false })).toBe(true);
+        // (A layer that ends it at once on the first turn, a shared account whose keys this device holds: the same.)
+        expect(mustApprove(top, { shown: [], pageUp: false, approved: false })).toBe(true);
+    });
+    it("is not due where a layer's own page was shown: an earlier layer's, or the one that answers the keys", () => {
+        expect(mustApprove(unwound, { shown: [0], pageUp: false, approved: false })).toBe(false);
+        expect(mustApprove(unwound, { shown: [], pageUp: true, approved: false })).toBe(false);
+    });
+    it("is not asked twice of one send, and never of a send that is not in a role", () => {
+        expect(mustApprove(unwound, { shown: [], pageUp: false, approved: true })).toBe(false);
+        expect(mustApprove({ order: ["alice"], at: 0, handed: [asked] }, { shown: [], pageUp: false, approved: false })).toBe(false);
+    });
+    it("no key is asked for before “Approve”, and none at all after anything else", async () => {
+        const done: string[] = [];
+        let press: (yes: boolean) => void = () => undefined;
+        const going = keysAfterApproval(true, () => new Promise<boolean>((answer) => (done.push("sheet"), (press = answer))), () => (done.push("keys"), Promise.resolve(["k1"])));
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(done).toEqual(["sheet"]);
+        press(true);
+        expect(await going).toEqual({ approved: true, keys: ["k1"] });
+        expect(done).toEqual(["sheet", "keys"]);
+        // (Cancel, or an answer that is no yes.)
+        let keys = 0;
+        expect(await keysAfterApproval(true, () => Promise.resolve(false), () => (keys++, Promise.resolve([])))).toEqual({ approved: false });
+        expect(await keysAfterApproval(true, () => Promise.resolve(undefined as unknown as boolean), () => (keys++, Promise.resolve([])))).toEqual({ approved: false });
+        expect(keys).toBe(0);
+    });
+    it("where it is not due the person is not asked, and the keys are", async () => {
+        let sheets = 0;
+        expect(await keysAfterApproval(false, () => (sheets++, Promise.resolve(false)), () => Promise.resolve(["k1"]))).toEqual({ approved: true, keys: ["k1"] });
+        expect(sheets).toBe(0);
+    });
+    it("the sheet lists WHAT THE APP ASKED FOR, every action in order, never what a layer made of it", () => {
+        const sheet = approvalOf(unwound, name);
+        expect(sheet.title).toBe("As shop-2026");
+        expect(sheet.actions.map((a) => a.line)).toEqual(["profiles · setProfile", "tokens · credit"]);
+        expect(sheet.actions.map((a) => a.line).join(" ")).not.toContain("actAs");
+        expect([sheet.approve, sheet.cancel]).toEqual(["Approve", "Cancel"]);
+    });
+    it("an argument is behind Details: its size, and its bytes up to a bound", () => {
+        const long = "ab".repeat(MAX_SHOWN_BYTES + 10);
+        const sheet = approvalOf(relayStart("alice", [shop], [act("a", "one", "01"), act("a", "none", ""), act("a", "long", long), { ...act("a", "odd"), data: { not: "hex" } }]) as Relay, name);
+        expect(sheet.actions.map((a) => a.details)).toEqual(["1 byte: 01", "Nothing more is sent with it", `${MAX_SHOWN_BYTES + 10} bytes: ${"ab".repeat(MAX_SHOWN_BYTES)}…`, "Its contents cannot be shown"]);
+        // (Nothing of an argument is on the line in front.)
+        expect(sheet.actions[2].line).toBe("a · long");
+    });
+    it("the dock's send path asks the vault only through that gate, and takes only the person's own press", () => {
+        expect(main).toMatch(/const went = await keysAfterApproval\(\s*mustApprove\(relay, \{ shown: mine\.shown \?\? \[\], pageUp: !!mine\.pageUp, approved: !!mine\.approved \}\),/);
+        // (The one place the vault is asked which keys it holds in a send: the gate's last argument.)
+        expect(main.match(/roles\.vaultHolds\(/g)).toHaveLength(1);
+        expect(main).toMatch(/\(\) => roles\.vaultHolds\(answer\.keys, account, person\),\s*\);\s*delete mine\.approval;\s*if \(!still\(\) \|\| !went\.approved\) return;/);
+        expect(main).toMatch(/case "role-approve":\s*(?:\/\/[^\n]*\n\s*)*return void \(event\.isTrusted === true && asking\?\.approval\?\.answer\(true\)\);/);
+        expect(main).toContain("mine.approval = { sheet: approvalOf(relay, roles.nameOf), answer };");
+    });
+});
+
+describe("2. sent or proposed, asked after the send", () => {
+    const says = (states: Record<string, WorkingState | undefined>) => {
+        const heard: [string, string][] = [];
+        return { heard, ask: (account: string, action: Action) => (heard.push([account, `${action.service}.${action.method}`]), Promise.resolve(states[account])) };
+    };
+    it("an owned account's actions ran in the owner's transaction: “sent”", async () => {
+        const { heard, ask } = says({ "shop-2026": "none" });
+        expect(await relayAnswerAsked(unwound, ask)).toBe("sent");
+        // (Asked of the layer above the one that signed, about the first action IT was handed.)
+        expect(heard).toEqual([["shop-2026", "profiles.setProfile"]]);
+    });
+    it("each of the hook's four words is read as what it means: ran, waits, or neither", async () => {
+        expect((["none", "sent", "deciding", "declined", undefined] as const).map(ranOrWaits)).toEqual(["ran", "ran", "waits", undefined, undefined]);
+        // (A shared account whose proposal ran at once says `sent`: the app is told "sent".)
+        expect(await relayAnswerAsked(unwound, says({ "shop-2026": "sent" }).ask)).toBe("sent");
+        expect(await relayAnswerAsked(unwound, says({ "shop-2026": "deciding" }).ask)).toBe("proposed");
+        // (`declined` says nothing of this send: by position.)
+        expect(await relayAnswerAsked(unwound, says({ "shop-2026": "declined" }).ask)).toBe("proposed");
+    });
+    it("every layer above the signer is asked: one that waits under an owned account is still a proposal", async () => {
+        const kiosk: Entered = { account: "kiosk-777", name: "kiosk-777", level: "approve", ownedBy: "acme" };
+        const acme: Entered = { account: "acme", name: "Acme", level: "approve" };
+        const deep = relayOn(relayOn(relayStart("alice", [acme, kiosk], asked) as Relay, [act("auth-delg", "actAs")]) as Relay, [act("auth-multi", "propose")]) as Relay;
+        expect(await relayAnswerAsked(deep, says({ "kiosk-777": "none", acme: "deciding" }).ask)).toBe("proposed");
+        expect(await relayAnswerAsked(deep, says({ "kiosk-777": "none", acme: "none" }).ask)).toBe("sent");
+        expect(await relayAnswerAsked(deep, says({ "kiosk-777": "none", acme: "sent" }).ask)).toBe("sent");
+        // (One that waits is a proposal, whatever a layer that could not be asked would have said.)
+        expect(await relayAnswerAsked(deep, says({ acme: "deciding" }).ask)).toBe("proposed");
+    });
+    it("where it cannot be asked, or the asking fails: by position, as before", async () => {
+        expect(await relayAnswerAsked(unwound, says({}).ask)).toBe("proposed");
+        expect(await relayAnswerAsked(unwound, () => Promise.reject(new Error("no")))).toBe("proposed");
+    });
+    it("the account in use's own keys signed: “sent”, and nobody is asked", async () => {
+        const { heard, ask } = says({ "shop-2026": "deciding" });
+        expect(await relayAnswerAsked(top, ask)).toBe("sent");
+        expect(heard).toEqual([]);
+    });
+    it("the hook asks the account's own auth plugin through the supervisor's frame, and only one of its four words is an answer", async () => {
+        const sent: unknown[] = [];
+        let reply: unknown = { service: "auth-delg", state: "none", headline: "", link: null };
+        connectRolesSend((action, payload) => (sent.push([action, payload]), reply instanceof Error ? Promise.reject(reply) : Promise.resolve(reply)));
+        expect(await roles.workingState("shop-2026", { sender: "shop-2026", service: "profiles", method: "setProfile", data: "01" })).toBe("none");
+        expect(sent).toEqual([["roles-working", { account: "shop-2026", actions: [{ sender: "shop-2026", service: "profiles", method: "setProfile", data: "01" }] }]]);
+        reply = { service: "auth-multi", state: "deciding", headline: "1 of 2 approved", link: "/?proposal=4" };
+        expect(await roles.workingState("acme", act("a", "b"))).toBe("deciding");
+        expect(await roles.workingOn("acme", act("a", "b"))).toEqual({ state: "waiting", line: "1 of 2 approved", link: { app: "auth-multi", path: "/?proposal=4" } });
+        // (Could not be asked: null, a word that is none of the four, a failure. Never “none”.)
+        for (const bad of [null, { service: "auth-multi", state: "maybe" }, { state: "none" }, new Error("only the dock")]) {
+            reply = bad;
+            expect(await roles.workingState("acme", act("a", "b"))).toBeUndefined();
+        }
+        // (A service that keeps nothing waiting has no line for a page that asks.)
+        reply = { service: "auth-delg", state: "none", headline: "", link: null };
+        expect(await roles.workingOn("shop-2026", act("a", "b"))).toBeUndefined();
+    });
+    it("the dock answers the app with what was asked after the send", () => {
+        expect(main).toMatch(/const result = await relayAnswerAsked\(relay, roles\.workingState\)\.catch\(\(\) => relayAnswer\(relay\)\);/);
+        expect(main).toContain("mine.roleSend.reply({ result });");
+        expect(main).toContain('if (result === "proposed") roleNote("proposed"');
+    });
+});
+
+describe("3. a person's own owned account is marked owned", () => {
+    it("from the row's own word, with no `via`: owned by the account it was asked for", () => {
+        expect(enteredFrom({ account: "shop-2026", level: "approve", owned: true }, "alice", "shop-2026")).toEqual({ account: "shop-2026", name: "shop-2026", level: "approve", ownedBy: "alice" });
+        expect(enteredFrom({ account: "payroll", level: "approve", owned: true, via: "acme" }, "acme", "Payroll").ownedBy).toBe("acme");
+    });
+    it("a shared account is not: reached through another or not", () => {
+        expect(enteredFrom({ account: "acme", level: "propose", owned: false }, "alice", "Acme")).toEqual({ account: "acme", name: "Acme", level: "propose" });
+        expect("ownedBy" in enteredFrom({ account: "union", level: "approve", owned: false, via: "acme" }, "acme", "Union")).toBe(false);
+    });
+    it("the dock steps into a role by that rule", () => {
+        expect(main).toContain("const next = entered(as, rolePath, enteredFrom(fresh, of, roles.nameOf(account)));");
+        expect(entered("alice", [], enteredFrom({ account: "shop-2026", level: "approve", owned: true }, "alice", "shop-2026"))).toEqual([shop]);
+    });
+});
+
+describe("4. an owned account's row", () => {
+    it("says whose it is and no level", () => {
+        expect(roleRowWords({ name: "shop-2026", level: "approve", public: false, owned: true }, "", 0)).toEqual({ name: "shop-2026", small: "Owned by you", level: "", waits: "" });
+        expect(roleRowWords({ name: "Payroll", level: "approve", public: false, owned: true, via: "acme" }, "Acme", 0)).toEqual({ name: "Payroll", small: "Owned by Acme", level: "", waits: "" });
+    });
+    it("a shared account's row is as it was", () => {
+        expect(roleRowWords({ name: "Acme", level: "approve", public: false, owned: false }, "", 1)).toEqual({ name: "Acme", small: "as yourself", level: "Approve", waits: "1 waiting" });
+        expect(roleRowWords({ name: "Union", level: "propose", public: false, owned: false, via: "acme" }, "Acme", 0)).toMatchObject({ small: "via Acme", level: "Propose" });
+    });
+    it("a screen reader is told the same, and never an empty level", () => {
+        expect(roleRowLabel(roleRowWords({ name: "shop-2026", level: "approve", public: false, owned: true }, "", 0))).toBe("Act as shop-2026: Owned by you");
+        expect(roleRowLabel(roleRowWords({ name: "Acme", level: "approve", public: false, owned: false }, "", 2))).toBe("Act as Acme: Approve, 2 waiting");
+    });
+    it("no chip is drawn where there is no level", () => {
+        expect(main).toContain("...(words.level ? [el(\"span\", { class: `lvl ${r.level}` }, words.level)] : []),");
+    });
+});
+
+describe("5. a list that was cut off, and the order of the rows", () => {
+    const row = (account: string, owned: boolean, more?: boolean) => ({ account, owned, ...(more ? { more } : {}) });
+    it("the registry's rows first, as given; the owned accounts after, by name", () => {
+        const listed = rowsListed([row("zeta-team", false), row("pear-9", true), row("acme", false), row("apple-7", true)]);
+        expect(listed.rows.map((r) => r.account)).toEqual(["zeta-team", "acme", "apple-7", "pear-9"]);
+        expect(listed.more).toBe(false);
+        // (By the name a person reads, where an account has one.)
+        expect(rowsListed([row("b-1", true), row("a-1", true)], (a) => (a === "b-1" ? "Aardvark" : "Zebra")).rows.map((r) => r.account)).toEqual(["b-1", "a-1"]);
+    });
+    it("`more` on the last row says the list was cut off, in a plain line; on no other row, and never of an empty list", () => {
+        expect(rowsListed([row("acme", false), row("pear-9", true, true)]).more).toBe(true);
+        expect(rowsListed([row("pear-9", true, true), row("acme", false)]).more).toBe(false);
+        expect(rowsListed([]).more).toBe(false);
+        expect(MORE_WORDS).toBe("More accounts are not shown");
+        expect(main).toContain('...(listed.more ? [el("p", { class: "said", id: "roles-more" }, MORE_WORDS)] : []),');
+    });
+    it("the registry's `more` is read from its last row, whichever account that row is of", async () => {
+        const base = { auth_service: "auth-delg", level: "approve", owned: true };
+        connectRoles(async () => [{ account: "union", auth_service: "auth-multi", level: "approve" }, { ...base, account: "shop-2026" }, { ...base, account: "kiosk-777", via: "shop-2026", more: true }], () => "alice");
+        const rows = await roles.rolesOf("alice");
+        expect(rows.map((r) => [r.account, r.more])).toEqual([["union", undefined], ["shop-2026", true]]);
+        // (Not cut off: no row says so. A `more` that is not on the last row is not the registry's word.)
+        connectRoles(async () => [{ ...base, account: "shop-2026", more: true }, { ...base, account: "pear-9" }], () => "alice");
+        expect((await roles.rolesOf("alice")).some((r) => r.more)).toBe(false);
+        connectRoles(async () => [{ ...base, account: "shop-2026", more: null }], () => "alice");
+        expect((await roles.rolesOf("alice"))[0].more).toBeUndefined();
+    });
+});

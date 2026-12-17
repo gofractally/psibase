@@ -140,7 +140,7 @@ export interface Carrier {
      * the frame finds from the chain) and `roles-send` (what the bottom layer signs, sent as the person `as`).
      * Resolves with the frame's answer; rejects with its words.
      */
-    roles(action: "roles-wrap" | "roles-send" | "roles-use" | "roles-render", as: string, payload: object): Promise<unknown>;
+    roles(action: "roles-wrap" | "roles-send" | "roles-use" | "roles-render" | "roles-working", as: string, payload: object): Promise<unknown>;
     /** The network's name, as the supervisor says it (its own question of the network, on a channel of the dock's own); undefined: it has none, or could not say. */
     networkName(): Promise<string | undefined>;
     /** Asks the supervisor's frame who the dock is entered as on this device, now. The answer comes to `device`; none comes where the frame cannot say. */

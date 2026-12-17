@@ -7,6 +7,9 @@
 //   roles-send { account, actions }  what the layer at the bottom is to sign, sent as the signed-in person. Only
 //       actions of `account`'s own auth service (the layer that answered them) are sent this way.
 //
+//   roles-working { account, actions: [one] }  after a send: the auth plugin of `account` is asked its `working-on`
+//       for that action (does it keep it waiting). Null: it could not be asked.
+//
 // Bytes cross as lowercase hex. Only the dock's own channel may ask either.
 
 export interface WireAction {
@@ -27,6 +30,32 @@ const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
 const METHOD = /^[A-Za-z][A-Za-z0-9_]{0,31}$/;
 const HEX = /^(?:[0-9a-f]{2})*$/;
 export const MAX_ACTIONS = 16;
+
+/** The dock's four requests about a send in a role. */
+export type RolesAsk = "roles-wrap" | "roles-send" | "roles-render" | "roles-working";
+/**
+ * WHO MAY ASK ANY OF THEM: the dock's own page, on its own channel (the view of no app, and not the terminal's), for
+ * the account it is signed in as. `app`: the app of the page's origin; `channel`: the channel the request came on;
+ * `user`: who the page's host is signed in as (none: nobody); `as`: who the request says it is for. Undefined: it
+ * may; else the refusal's words, which the dock is answered (`{ ok: false, message }`) and nothing is asked of any plugin.
+ */
+export const whyNotTheDocks = (dock: string, from: { app: string; channel: { app: string; shell?: string; terminal?: boolean }; user: string | undefined }, as: unknown): string | undefined => {
+    if (from.app !== dock || from.channel.app !== dock || from.channel.shell !== undefined || from.channel.terminal === true) return "only the dock unwinds a send";
+    if (!from.user || as !== from.user) return "this page is not signed in as that account";
+    return undefined;
+};
+/** `roles-render` and `roles-working` are about ONE action. Undefined: the count is right for the request. */
+export const whyNotCounted = (ask: RolesAsk, actions: number): string | undefined => ((ask === "roles-render" || ask === "roles-working") && actions !== 1 ? "one action is described at a time" : undefined);
+/**
+ * WHAT AN AUTH PLUGIN'S `working-on` SAID, as the dock is told it: one of the hook's four states, with the service
+ * asked. Undefined: no word of the four (the dock then concludes nothing; never "none").
+ */
+export const workingOf = (service: string, said: unknown, headline: (said: unknown) => string, sitePath: (said: unknown) => string | undefined): { service: string; state: "none" | "deciding" | "sent" | "declined"; headline: string; link: string | null } | undefined => {
+    const of = said as { state?: unknown; headline?: unknown; link?: unknown } | null | undefined;
+    const state = of?.state;
+    if (state !== "none" && state !== "deciding" && state !== "sent" && state !== "declined") return undefined;
+    return { service, state, headline: headline(of?.headline), link: sitePath(of?.link) ?? null };
+};
 export const MAX_DATA = 256 * 1024;
 export const MAX_SAID = 64 * 1024;
 
