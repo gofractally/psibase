@@ -100,6 +100,11 @@ namespace
    {
       return command('g');
    }
+   // getSequence (gofractally/psibase#2580)
+   std::vector<char> sequence()
+   {
+      return command('s');
+   }
    std::vector<char> setRoot(std::uint32_t ptr, std::uint32_t len)
    {
       auto result = command('r');
@@ -1315,4 +1320,255 @@ TEST_CASE("An index service's code is what the block before left", "[index-reque
    // ends; every block has a new instance)
    CHECK(!oneEvent().failedEvents);
    CHECK(!oneEvent().failedEvents);
+}
+
+// getSequence (gofractally/psibase#2580, "Interface"): the number of the
+// block in the high half, a byte for the database root, and in the low 24
+// bits how many calls the block answered before this one. The cases are the
+// issue's shared cases, which the Rust node's tests hold too; the fixture is
+// the chain's transaction service, so the block-start call is its own and
+// takes no number here: every case is still written against what the block
+// has given so far, as the issue asks.
+namespace
+{
+   // The high half is the block's time in whole seconds
+   constexpr std::uint64_t sequenceOf(std::uint64_t seconds, std::uint64_t root, std::uint64_t count)
+   {
+      return (seconds << 32) | (root << 24) | count;
+   }
+   std::uint64_t secondsOf(const psibase::BlockContext& block)
+   {
+      return static_cast<std::uint32_t>(std::chrono::duration_cast<psibase::Seconds>(
+                                            block.current.header.time.time_since_epoch())
+                                            .count());
+   }
+   const std::string_view sequenceRefused  = "getSequence can only be called by a transaction";
+   const std::string_view sequenceOverflow = "getSequence: the block has no more sequence numbers";
+}  // namespace
+
+TEST_CASE("A sequence number is the block's second, the root and the block's count so far", "[sequence]")
+{
+   REQUIRE(registered);
+   // Not privileged: any service may call it
+   Chain               chain{0};
+   const std::uint64_t b = secondsOf(*chain.block);
+   const std::uint64_t n = chain.block->sequenceCount;
+
+   // One action calls twice
+   auto ran = chain.push({sequence(), sequence()});
+   INFO(ran.error.value_or(""));
+   REQUIRE(!ran.error);
+   REQUIRE(ran.results.size() == 2);
+   CHECK(ran.results[0] == sequenceOf(b, 0, n));
+   CHECK(ran.results[1] == sequenceOf(b, 0, n + 1));
+   CHECK(chain.block->sequenceCount == n + 2);
+
+   // The next transaction goes on from there
+   ran = chain.push({sequence()});
+   REQUIRE(!ran.error);
+   REQUIRE(ran.results.size() == 1);
+   CHECK(ran.results[0] == sequenceOf(b, 0, n + 2));
+
+   // The next block: its own number, and the count begins again (after
+   // whatever its block-start transaction called)
+   chain.nextBlock();
+   // A later whole second: no value of this block can equal one of the last
+   const std::uint64_t next = secondsOf(*chain.block);
+   REQUIRE(next > b);
+   const std::uint64_t m = chain.block->sequenceCount;
+   CHECK(m < n + 3);
+   ran = chain.push({sequence()});
+   REQUIRE(!ran.error);
+   REQUIRE(ran.results.size() == 1);
+   CHECK(ran.results[0] == sequenceOf(b + 1, 0, m));
+}
+
+TEST_CASE("A transaction that is not in the block takes no sequence number", "[sequence]")
+{
+   REQUIRE(registered);
+   // What the block gives T1 and T3 when T2, between them, calls three
+   // times and fails; and what it gives them on a node that never ran T2
+   // (a chain made the same way, which is what a node that applies the
+   // block has: T2 is not in it).
+   auto values = [](bool withFailed)
+   {
+      Chain                      chain{0};
+      const std::uint64_t        b = secondsOf(*chain.block);
+      const std::uint64_t        n = chain.block->sequenceCount;
+      std::vector<std::uint64_t> given;
+      auto                       ran = chain.push({sequence()});
+      REQUIRE(!ran.error);
+      REQUIRE(ran.results.size() == 1);
+      CHECK(ran.results[0] == sequenceOf(b, 0, n));
+      given.push_back(ran.results[0]);
+      if (withFailed)
+      {
+         ran = chain.push({sequence(), sequence(), sequence(), aborts()});
+         CHECK(contains(ran.error, "index fixture abort"));
+         CHECK(chain.block->sequenceCount == n + 1);
+      }
+      ran = chain.push({sequence()});
+      REQUIRE(!ran.error);
+      REQUIRE(ran.results.size() == 1);
+      CHECK(ran.results[0] == sequenceOf(b, 0, n + 1));
+      given.push_back(ran.results[0]);
+      return given;
+   };
+   const auto produced = values(true);
+   const auto applied  = values(false);
+   CHECK(produced == applied);
+
+   // A transaction a node tries and does not keep is given numbers and
+   // leaves the count where it was
+   Chain               chain{0};
+   const std::uint64_t b = secondsOf(*chain.block);
+   const std::uint64_t n = chain.block->sequenceCount;
+   auto                ran = chain.push({sequence(), sequence()}, false);
+   INFO(ran.error.value_or(""));
+   REQUIRE(!ran.error);
+   REQUIRE(ran.results.size() == 2);
+   CHECK(ran.results[1] == sequenceOf(b, 0, n + 1));
+   CHECK(chain.block->sequenceCount == n);
+}
+
+TEST_CASE("Sequence numbers are a transaction's", "[sequence]")
+{
+   REQUIRE(registered);
+   Chain               chain{0};
+   const std::uint64_t b = secondsOf(*chain.block);
+   const std::uint64_t n = chain.block->sequenceCount;
+
+   // A query and a subjective callback get none
+   for (auto mode : {DbMode::rpc(), DbMode::callback()})
+   {
+      auto ran = chain.runAs(mode, {sequence()});
+      INFO(ran.error.value_or("(no error)"));
+      CHECK(contains(ran.error, sequenceRefused));
+   }
+   // Nor does the checking of a proof
+   {
+      Chain verifying{CodeRow::isVerify};
+      auto  ran = verifying.runAs(DbMode::verify(), {sequence()});
+      INFO(ran.error.value_or("(no error)"));
+      CHECK(contains(ran.error, sequenceRefused));
+      // By the mode, not by the flag: a verify service that a transaction
+      // calls is given one like any other
+      const std::uint64_t vb = secondsOf(*verifying.block);
+      const std::uint64_t vn = verifying.block->sequenceCount;
+      ran                    = verifying.push({sequence()});
+      INFO(ran.error.value_or(""));
+      REQUIRE(!ran.error);
+      REQUIRE(ran.results.size() == 1);
+      CHECK(ran.results[0] == sequenceOf(vb, 0, vn));
+   }
+   CHECK(chain.block->sequenceCount == n);
+   // A trial is given one
+   {
+      auto ran = chain.runAs(DbMode::speculative(), {sequence()});
+      INFO(ran.error.value_or(""));
+      REQUIRE(!ran.error);
+      REQUIRE(ran.results.size() == 1);
+      CHECK(ran.results[0] == sequenceOf(b, 0, n));
+   }
+}
+
+TEST_CASE("A block has 2^24 sequence numbers and no more", "[sequence]")
+{
+   REQUIRE(registered);
+   Chain               chain{0};
+   const std::uint64_t b = secondsOf(*chain.block);
+   // All but the last are given
+   chain.block->sequenceCount = maxSequenceCount;
+   auto ran                   = chain.push({sequence()});
+   INFO(ran.error.value_or(""));
+   REQUIRE(!ran.error);
+   REQUIRE(ran.results.size() == 1);
+   CHECK(ran.results[0] == sequenceOf(b, 0, 0xffffff));
+   // The call after it fails its transaction, and the transaction after
+   // that one too: nothing is deferred to the next block
+   for (int i = 0; i < 2; ++i)
+   {
+      ran = chain.push({sequence()});
+      INFO(ran.error.value_or("(no error)"));
+      CHECK(contains(ran.error, sequenceOverflow));
+      CHECK(!ran.postponed);
+      CHECK(chain.block->sequenceCount == std::uint32_t{maxSequenceCount} + 1);
+   }
+   // The next block has its own
+   chain.nextBlock();
+   const std::uint64_t m = chain.block->sequenceCount;
+   ran                   = chain.push({sequence()});
+   REQUIRE(!ran.error);
+   REQUIRE(ran.results.size() == 1);
+   CHECK(ran.results[0] == sequenceOf(b + 1, 0, m));
+}
+
+TEST_CASE("On an index thread a sequence number has the thread's root and the indexed block's second",
+          "[sequence]")
+{
+   REQUIRE(registered);
+   Chain chain{0};
+   // What IndexPartition::runRequests sets for the thread's block context
+   chain.block->current.header.time = psibase::BlockTime{psibase::Seconds{77}};
+   chain.block->sequenceCount       = 0;
+   for (std::uint8_t thread : {std::uint8_t{1}, std::uint8_t{2}, std::uint8_t{3}})
+   {
+      const std::uint64_t n   = chain.block->sequenceCount;
+      auto                ran = chain.runAs(DbMode::index(thread), {sequence(), sequence()});
+      INFO(ran.error.value_or(""));
+      REQUIRE(!ran.error);
+      REQUIRE(ran.results.size() == 2);
+      CHECK(ran.results[0] == sequenceOf(77, thread, n));
+      CHECK(ran.results[1] == sequenceOf(77, thread, n + 1));
+   }
+}
+
+// The rule a sequence number's uniqueness rests on (issue 2580): a block's
+// time is a whole number of seconds, and later than its parent's. So two
+// blocks never share a second, and the count that begins again in every
+// block never meets the same high half twice.
+TEST_CASE("A block's time is a whole second later than its parent's", "[sequence]")
+{
+   REQUIRE(registered);
+   Chain chain{0};
+   // The block under way becomes the head; the cases start blocks on it
+   auto [revision, id] = chain.block->writeRevision(NullProver{}, Claim{});
+   const auto head     = chain.block->current.header.time;
+   chain.database.setHead(*chain.writer, revision);
+   chain.block.reset();
+
+   auto start = [&](psibase::BlockTime time) -> std::optional<std::string>
+   {
+      psibase::BlockContext block{chain.system, chain.database.getHead(), chain.writer, true};
+      try
+      {
+         block.start(time);
+      }
+      catch (std::exception& e)
+      {
+         return e.what();
+      }
+      return std::nullopt;
+   };
+
+   // Not a whole second: refused, however small the part
+   for (auto part : {psibase::MicroSeconds{1}, psibase::MicroSeconds{500'000},
+                     psibase::MicroSeconds{999'999}})
+   {
+      auto error = start(head + psibase::Seconds{1} + part);
+      REQUIRE(error);
+      CHECK(contains(error, "a block's time must be a whole number of seconds"));
+   }
+   // A whole second that is not later than the parent's: refused as before
+   for (auto back : {psibase::Seconds{0}, psibase::Seconds{1}})
+   {
+      auto error = start(head - back);
+      REQUIRE(error);
+      CHECK(contains(error, "block is in the past"));
+   }
+   // The next whole second, and a later one
+   CHECK(!start(head + psibase::Seconds{1}));
+   CHECK(!start(head + psibase::Seconds{3600}));
+
+   chain.startBlock();
 }

@@ -167,12 +167,13 @@ fn set_up(chain: &mut Chain) -> Vault {
     // x-files is not one of a node's default services: its owner installs it.
     chain.install_local(&["XFiles"]);
     // The service reads the wall clock and refuses when the head block is
-    // old, so the simulated chain is brought to now.
+    // old, so the simulated chain is brought to now (a block's time is a
+    // whole number of seconds: the second that has begun).
     let wall = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
-        .as_micros() as i64;
-    chain.start_block_at(TimePointUSec::from_ticks(wall));
+        .as_secs() as i64;
+    chain.start_block_at(TimePointUSec::from_ticks(wall * 1_000_000));
     for who in [HOSTA, HOSTB, ALICE, BOB, CAROL] {
         chain.new_account(who).unwrap();
     }

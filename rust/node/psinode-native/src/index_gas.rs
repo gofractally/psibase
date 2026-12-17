@@ -91,6 +91,8 @@ pub const RULES: &[(&str, Rule)] = &[
     ("emitEvent", Rule::Refused),
     ("indexEvent", Rule::Refused),
     ("indexGasStated", Rule::Refused),
+    // A number of the thread's own for the block: nothing is read
+    ("getSequence", Rule::Charged(HOST_CALL)),
     ("eventsRegion", Rule::Refused),
     ("eventsWait", Rule::Refused),
     ("vault", Rule::Refused),

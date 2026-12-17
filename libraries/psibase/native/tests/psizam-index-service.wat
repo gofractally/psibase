@@ -9,6 +9,7 @@
 ;;        indexEvent with exactly these arguments (the pointers are into this
 ;;        module's memory, one page). Its result is kept.
 ;;   'g'  indexGasStated. Its result is kept.
+;;   's'  getSequence. Its result is kept.
 ;;   'r'  pointer u32, length u32: indexSetRoot.
 ;;   'a'  abortMessage.
 ;;   'k'  length u32, then that many bytes: the key the commands after it
@@ -30,6 +31,7 @@
     (func $indexEvent (param i64 i32 i64 i32 i32 i32 i32 i32) (result i32)))
   (import "env" "indexSetRoot" (func $indexSetRoot (param i32 i32)))
   (import "env" "indexGasStated" (func $indexGasStated (result i64)))
+  (import "env" "getSequence" (func $getSequence (result i64)))
   (import "env" "kvOpen" (func $kvOpen (param i32 i32 i32 i32) (result i32)))
   (import "env" "kvGet" (func $kvGet (param i32 i32 i32 i32 i32 i32) (result i64)))
   (import "env" "kvScan"
@@ -73,6 +75,8 @@
     end
     local.get $kind i32.const 0x67 i32.eq
     if call $indexGasStated call $keep return end
+    local.get $kind i32.const 0x73 i32.eq
+    if call $getSequence call $keep return end
     local.get $kind i32.const 0x72 i32.eq
     if
       local.get $p i32.load align=1

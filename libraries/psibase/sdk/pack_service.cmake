@@ -682,6 +682,9 @@ function(psibase_schema target)
     target_compile_definitions(${target}-schema-gen PRIVATE $<TARGET_PROPERTY:${target},COMPILE_DEFINITIONS> PSIBASE_GENERATE_SCHEMA)
     target_compile_options(${target}-schema-gen PRIVATE $<TARGET_PROPERTY:${target},COMPILE_OPTIONS>)
     target_include_directories(${target}-schema-gen PRIVATE $<TARGET_PROPERTY:${target},INCLUDE_DIRECTORIES>)
+    # The generator runs once, at build time, and only its output is kept:
+    # optimizing it costs more than running it as the linker leaves it.
+    target_link_options(${target}-schema-gen PRIVATE --no-wasm-opt)
     if (TARGET psitestlib)
         target_link_libraries(${target}-schema-gen PRIVATE "$<FILTER:$<TARGET_PROPERTY:${target},LINK_LIBRARIES>,EXCLUDE,.*(psibase-service).*>" psitestlib)
     else()
@@ -705,7 +708,7 @@ function(psibase_schema target)
     add_custom_command(
         OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${target}-schema.json.stamp
         BYPRODUCTS ${_OUTFILE}
-        DEPENDS ${target} ${PSIBASE_TESTER_EXECUTABLE}
+        DEPENDS ${target} ${target}-schema-gen ${PSIBASE_TESTER_EXECUTABLE}
         COMMAND ${PSIBASE_TESTER_EXECUTABLE} $<TARGET_FILE:${target}-schema-gen> --schema > ${_OUTFILE}
         COMMAND touch ${CMAKE_CURRENT_BINARY_DIR}/${target}-schema.json.stamp
     )

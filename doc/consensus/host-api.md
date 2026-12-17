@@ -308,6 +308,29 @@ The subjective set (`call`'s run-mode flags, checkout / commit / abort of subjec
 sockets, files, `emitEvent` and the index calls, `clockTimeGet` / `getRandom` (with their run
 modes), `setMaxCpuTime`. Where one of them answers with bytes it follows section 1.
 
+### `getSequence` (gofractally/psibase#2580)
+`env.getSequence () -> i64`: a number no other call returns for the life of the chain, and a
+time stamp. `(seconds << 32) | (root << 24) | count`. `seconds`: the time of the block the run
+belongs to, `header.time / 1,000,000`, its low 32 bits (in an index request the `blockTime` it
+is handed; in a trial run the head's time and one second). `root`: 0 on the main state, and in
+an index request the number of the `events` database it writes (1, 2, 3). `count`: the calls
+answered before this one under that root in that block; 0 when the block starts, before its
+block-start transaction.
+- THE BLOCK-TIME RULE it rests on: a block is valid only if its time is later than its
+  parent's (`block is in the past`) and a whole number of seconds
+  (`a block's time must be a whole number of seconds`), a block made and a block received
+  alike, the first block too. So no two blocks share a second. A tester refuses such a start
+  the same way; nothing is rounded.
+- Allowed where the run is objective and synchronous: a transaction, a trial run, an index
+  request. Refused everywhere else (a query, every subjective callback, proof verification,
+  after a switch to a subjective run mode): `getSequence can only be called by a transaction`.
+  Not privileged. After the transaction was told of an abort the call fails as `emitEvent` does.
+- The call after count `0xffffff` fails the transaction:
+  `getSequence: the block has no more sequence numbers`.
+- A transaction that is not included, an index request that fails and a block-end call of the
+  root service that fails put the count back to what it was before them. Nothing is stored.
+- Index gas: `HOST_CALL`.
+
 ## 11. Guest SDKs (C++ and Rust)
 `kvGet`, `kvScan` (a view of `ScanResult`), `first` / `last` over one-row scans; table
 iterators hold a batch and refill; `get`, `lower_bound`, range-for, `put`, `erase` keep their
