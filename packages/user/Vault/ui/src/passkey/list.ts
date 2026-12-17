@@ -1,8 +1,8 @@
 // The list of a passkey's accounts, sealed and opened (gofractally/
 // psibase#2275, section 4.2). The node keeps it as one opaque blob:
 //
-//   locator = H(5, root)     where it is stored; only the passkey holder can compute it
-//   key     = H(6, root)     AES-256-GCM key; never leaves the vault's origin
+//   locator = H(5, root)[0..32]     where it is stored; only the passkey holder can compute it
+//   key     = H(6, root)[0..32]     AES-256-GCM key; never leaves the vault's origin
 //   blob    = nonce[12] || AES-GCM(key, nonce, plaintext[4068])      always 4096 bytes
 //   plaintext = u32le(length) || utf8(JSON) || zero padding
 //

@@ -53,7 +53,7 @@ export const handoverKeys = (
     const digest = handoverDigest(kept.chainId, account, state);
     const n = accountNumber(account);
     const owner = ownerSecret(kept.chainId, kept.root, n, 0n);
-    const active = activeSecret(kept.chainId, owner, n, 0n);
+    const active = activeSecret(kept.chainId, kept.root, n, 0n, 0n);
     try {
         return {
             owner: { key: publicKeyHex(owner), seq: "0" },

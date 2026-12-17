@@ -2562,17 +2562,17 @@ namespace
       const std::string state   = "0123456789abcdefghijklmnopqrstuvwxyzABCDEF_-";
       const std::string digest  = "700a2eebece945db634380d5baca0731eaf28a1f3be50a7bd185a39ae8463d48";
       const std::string owner =
-          "3036301006072a8648ce3d020106052b8104000a03220003ac89a8bec13d6c38aeb8697ae1a1b469665596a04"
-          "7ca75ac650ea9493b3966df";
+          "3036301006072a8648ce3d020106052b8104000a03220003091241b11d94fff76a474b5dc0e450e9836412d74"
+          "a88a0fd437bf88d177423be";
       const std::string active =
-          "3036301006072a8648ce3d020106052b8104000a03220003c687f3209e29b17b76689a7023e5c279c3188d92b"
-          "5c5e6169f143baea9d1961e";
+          "3036301006072a8648ce3d020106052b8104000a03220002a11cd60f5d85b0fe1996635ab989c1dd1f892315f"
+          "405d4156f3a093b97684d17";
       const std::string ownerProof =
-          "2598e193a3ad20171d6949b3b19ffdd49c1729752bed9ccf646dc065475bd97626ffda0d6f7fc714090160c82"
-          "98b5e2934194fdcbea8e45d2cdc39948c18be5d";
+          "b577a377f7e17c30e539e91179e903c86dca6e9155e9b53c0360cc49bd62d21a08cea1b772a9200f7a60e2d73"
+          "6e662974b04d2c3662d1cec41d4b230cecb64c9";
       const std::string activeProof =
-          "e29a4cf52ed67e10583820a15cc5681395a2d2653071edea2f6f0a80c0fe7e0b41d8f8f554f01de723ca7aaa0"
-          "aa1e796667dd839648d70f90abdf8e09aebf529";
+          "1513429fb1e9892ee13b43688c0267edff4061ee0eab5703e004eed14498b5531506d98f38b87a1be43e095c4"
+          "b42eca9b3c68c7f3a1825a9388831053fcaa675";
    }  // namespace vector
 }  // namespace
 
