@@ -107,6 +107,21 @@ export const tokenName = (tokenId: number) =>
 export const TOKEN_NAME_PATTERN =
     /^(#?[1-9]\d{0,9}|[a-z][a-z0-9-]{0,17}|[a-z0-9][a-z0-9-]{0,17}\.([a-z][a-z0-9-]{0,17}|#[1-9]\d{0,9}))$/i;
 
+/**
+ * THE TOKEN AN ADDRESS OF A TOKEN'S SCREEN NAMES BY WHAT IT IS CALLED:
+ * `/token?token=alice.gold` (`asked`: the query's `token`). Empty where
+ * the path has a name after `/token/` (`id`: a path names a token by its
+ * NUMBER and by nothing else: a label has a dot wherever it is
+ * `issuer.name`, and the site answers a path whose last name has a dot as
+ * a file's, so such an address could never be opened), and where the
+ * query's text has none of a token's forms.
+ */
+export const tokenCalled = (id: string, asked: string): string => {
+    if (id !== "") return "";
+    const text = asked.trim();
+    return TOKEN_NAME_PATTERN.test(text) ? text : "";
+};
+
 const nonZero = (amount: string) => /[1-9]/.test(amount);
 
 /**

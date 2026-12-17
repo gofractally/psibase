@@ -2,7 +2,7 @@ import type { Draft, GroupRow } from "@/lib/groups";
 
 import { Info } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { Link, Navigate, useParams } from "react-router-dom";
+import { Link, Navigate, useParams, useSearchParams } from "react-router-dom";
 
 import { AcceptToken, IssuerTerms } from "@/components/accept-token";
 import { Actions } from "@/components/actions";
@@ -35,9 +35,9 @@ import { rowsOf } from "@/lib/groups";
 import { balancesKeptByIssuer, cancellation } from "@/lib/issuer";
 import { type TokenInfo } from "@/lib/schemas";
 import {
-    TOKEN_NAME_PATTERN,
     acceptedIn,
     stateOf,
+    tokenCalled,
     tokenName,
     tokenOf,
 } from "@/lib/wallet";
@@ -129,14 +129,21 @@ const CancelledToken = ({
 };
 
 /**
- * /token/<number>, or /token/<what the token is called> ("psi",
+ * /token/<number>, or /token?token=<what the token is called> ("psi",
  * "alice.gold", "alice.#7"), which goes on to the number: the address
  * of a token's screen is its number, which never changes.
+ *
+ * WHAT A TOKEN IS CALLED IS NEVER IN THE PATH: a label has a dot wherever
+ * it is `issuer.name`, and the site answers a path whose last name has a
+ * dot as a file's ("Not found"), so `/token/alice.gold` could not be
+ * opened as a document. It is read from the query, as `/send` reads it.
  */
 export const TokenPage = () => {
     const { id = "" } = useParams();
-    const byName = !/^#?\d+$/.test(id) && TOKEN_NAME_PATTERN.test(id);
-    const found = useFoundToken(byName ? id : "");
+    const [query] = useSearchParams();
+    const called = tokenCalled(id, query.get("token") ?? "");
+    const byName = called !== "";
+    const found = useFoundToken(called);
     if (!byName) {
         // A screen of its own for each token: what was opened on one
         // (its details) is not open on the next.

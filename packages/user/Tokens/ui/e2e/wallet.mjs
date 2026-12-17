@@ -1520,8 +1520,11 @@ const cliAccount = (name) => cli.account(name);
     });
     // (Two steps where there was one, each asserting what its half did: the address by name is refused by the
     // wallet's site before the page is ever loaded, and the payment link is not about that.)
-    await step("3s.5", "an address with a token's name in it goes on to the token's number: /token/<issuer>.<name>", b, async (page) => {
-        await page.goto(`${APP}/token/${encodeURIComponent(tn(token))}`);
+    await step("3s.5", "an address that names a token by what it is called goes on to the token's number: /token?token=<issuer>.<name> (a path names a token by its number: the site answers a dotted name in a path as a file's)", b, async (page) => {
+        // The label is in the QUERY: opened as a document (a link from
+        // anywhere), the site serves the page and the page goes on.
+        const opened = await page.goto(`${APP}/token?token=${encodeURIComponent(tn(token))}`);
+        if (opened?.status() !== 200) throw new Error(`/token?token=${tn(token)} was answered ${opened?.status()}`);
         await page.waitForURL(`${APP}/token/${token}`, { timeout: 60000 });
         await main(page).locator('[data-testid="token-title"]', { hasText: tn(token) }).waitFor({ timeout: T });
         b.loads = 0;

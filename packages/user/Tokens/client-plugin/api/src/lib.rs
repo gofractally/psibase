@@ -2077,8 +2077,8 @@ pub mod link {
     /// The wallet's other pages, which open no form: `/` (the first
     /// screen: what the user holds), `/receive` (the account name to give
     /// to whoever pays), `/request` (making a `/send` link: `link_to`),
-    /// `/history` (the activity of every token), `/token/<id>` (one token:
-    /// `draft.token`), `/settings` (the permissions given to apps),
+    /// `/history` (the activity of every token), `/token/<id>` (one token;
+    /// by its label `/token?token=`), `/settings` (permissions given to apps),
     /// `/issuer` (the tokens the user owns).
     pub const HOME: &str = "home";
     /// `/receive`: see [`HOME`].
@@ -2087,7 +2087,7 @@ pub mod link {
     pub const REQUEST: &str = "request";
     /// `/history`: see [`HOME`].
     pub const HISTORY: &str = "history";
-    /// `/token/<id>`: see [`HOME`].
+    /// `/token/<id>`, `/token?token=`: see [`HOME`].
     pub const TOKEN: &str = "token";
     /// `/settings`: see [`HOME`].
     pub const SETTINGS: &str = "settings";

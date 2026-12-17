@@ -5632,7 +5632,10 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2309`;
 Reads an address of the wallet's.
 
 The addresses are the web page's routes: `/`, `/send`, `/receive`, `/request`, `/invoice`,
-`/deposit`, `/withdraw`, `/permission-request`, `/history`, `/token/<id>`, `/settings`, `/issuer`.
+`/deposit`, `/withdraw`, `/permission-request`, `/history`, `/token/<id>`, `/token?token=`,
+`/settings`, `/issuer`. A token is named in a path by its number only, and by what it is called
+only in a query (`/token?token=mybank.usd-savings`): a label has a dot wherever it is
+`issuer.name`, and a site answers a path whose last name has a dot as a file's.
 The answer says which it is (`what`), the draft it opens, and `problem` where the address is not
 what it claims to be. A link that asks for a payment (`invoice`, `permission`, `deposit`,
 `withdraw`) marks the members the user does not edit (`Draft::fixed`) and says where the user is
@@ -9797,7 +9800,7 @@ The values of `Linked.what`, each with the address it stands for, and two limits
 | `RECEIVE` | `"receive"` | `/receive`: the account name to give to whoever pays |
 | `REQUEST` | `"request"` | `/request`: making a `/send` link (`link_to`) |
 | `HISTORY` | `"history"` | `/history`: the activity of every token |
-| `TOKEN` | `"token"` | `/token/<id>`: one token |
+| `TOKEN` | `"token"` | `/token/<id>`, or `/token?token=<what it is called>`: one token |
 | `SETTINGS` | `"settings"` | `/settings`: the permissions given to apps |
 | `ISSUER` | `"issuer"` | `/issuer`: the tokens the user issues |
 

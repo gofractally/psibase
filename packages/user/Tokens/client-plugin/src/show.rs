@@ -1522,9 +1522,15 @@ fn fixed(names: &[&str]) -> Option<Vec<String>> {
 /// Reads an address of the wallet's. THE ROUTES ARE THE PAGE'S
 /// (ui/src/router.tsx): `/`, `/send`, `/receive`, `/request`, `/invoice`,
 /// `/deposit`, `/withdraw`, `/permission-request`, `/history`,
-/// `/token/<id>`, `/settings`, `/issuer`. Anything else is not an address
-/// the wallet reads (the page's router shows its first screen for one; a
-/// view that was GIVEN an address says that it is none).
+/// `/token/<id>`, `/token?token=`, `/settings`, `/issuer`. Anything else
+/// is not an address the wallet reads (the page's router shows its first
+/// screen for one; a view that was GIVEN an address says that it is none).
+///
+/// A TOKEN IS NAMED IN A PATH BY ITS NUMBER ONLY, and by what it is called
+/// only in a query (`/token?token=alice.gold`, `/send?token=alice.gold`):
+/// a label has a dot in it wherever it is `issuer.name`, and a site
+/// answers a path whose last name has a dot as a file's (404 where there
+/// is none), so `/token/alice.gold` could never be opened as a document.
 fn read_link(route: &str, query: &str, root: &str) -> api::Linked {
     let params = Params::parse(query);
     let problem = |what: &str, problem: &str| api::Linked {
@@ -1538,11 +1544,11 @@ fn read_link(route: &str, query: &str, root: &str) -> api::Linked {
     };
     let route = route.trim_end_matches('/');
     if let Some(id) = route.strip_prefix("/token/") {
-        // One token's own screen, by its number or by what it is called.
-        // (An account's own route, `/token/<id>/<trustee>/<type>[/<tag>]`,
-        // which the page has no screen for yet, is its token's.)
+        // One token's own screen, by its number. (An account's own
+        // route, `/token/<id>/<trustee>/<type>[/<tag>]`, which the page
+        // has no screen for yet, is its token's.)
         let (token, token_text) = link_token(id.split('/').next().unwrap_or_default());
-        if token == 0 && token_text.is_empty() {
+        if token == 0 {
             return problem(api::link::TOKEN, "It does not say which token.");
         }
         return api::Linked {
@@ -1556,6 +1562,22 @@ fn read_link(route: &str, query: &str, root: &str) -> api::Linked {
     }
     match route {
         "" => page(api::link::HOME),
+        "/token" => {
+            // One token's own screen, by what it is called (or by its
+            // number): `/token?token=mybank.usd-savings`.
+            let (token, token_text) = link_token(params.get("token"));
+            if token == 0 && token_text.is_empty() {
+                return problem(api::link::TOKEN, "It does not say which token.");
+            }
+            api::Linked {
+                draft: api::Draft {
+                    token,
+                    token_text,
+                    ..api::Draft::default()
+                },
+                ..page(api::link::TOKEN)
+            }
+        }
         "/receive" => page(api::link::RECEIVE),
         "/request" => page(api::link::REQUEST),
         "/history" => page(api::link::HISTORY),

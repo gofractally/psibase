@@ -905,22 +905,18 @@ fn every_page_of_the_wallets_is_an_address_it_reads() {
     // `accounts` answers as `route`) is its token's screen.
     assert_eq!(show::link("/token/3", "", ROOT).draft.token, 3);
     assert_eq!(show::link("/token/3/exchange/16", "", ROOT).draft.token, 3);
-    // Or by what it is called: a label, in either case, kept as its text
-    // in small letters with no number (the form finds the token by it).
-    for (route, text) in [
-        ("/token/psi", "psi"),
-        ("/token/PSI", "psi"),
-        ("/token/mybank.usd-savings", "mybank.usd-savings"),
-        ("/token/alice.%233", ""),
-        ("/token/alice.#3", "alice.#3"),
-        ("/token/#3", "#3"),
+    // Or by what it is called, IN THE QUERY (`/token?token=`): a label, in
+    // either case, kept as its text in small letters with no number (the
+    // form finds the token by it). A number there is the number.
+    assert_eq!(show::link("/token", "token=3", ROOT).draft.token, 3);
+    for (query, text) in [
+        ("token=psi", "psi"),
+        ("token=PSI", "psi"),
+        ("token=mybank.usd-savings", "mybank.usd-savings"),
+        ("token=alice.%233", "alice.#3"),
+        ("token=%233", "#3"),
     ] {
-        let got = show::link(route, "", ROOT);
-        if text.is_empty() {
-            // (A route is read as it is: the page decodes it first.)
-            assert_eq!(got.problem, "It does not say which token.", "{route}");
-            continue;
-        }
+        let got = show::link("/token", query, ROOT);
         assert_eq!(
             (
                 got.what.as_str(),
@@ -929,6 +925,24 @@ fn every_page_of_the_wallets_is_an_address_it_reads() {
                 got.draft.token_text.as_str()
             ),
             (api::link::TOKEN, "", 0, text),
+            "{query}"
+        );
+    }
+    // NEVER IN THE PATH: a label has a dot wherever it is `issuer.name`,
+    // and a site answers such a path as a file's, so the address could
+    // not be opened. A path names a token by its number.
+    for route in [
+        "/token/psi",
+        "/token/mybank.usd-savings",
+        "/token/alice.#3",
+        "/token/#3",
+    ] {
+        assert_eq!(
+            what(route),
+            (
+                api::link::TOKEN.to_string(),
+                "It does not say which token.".to_string()
+            ),
             "{route}"
         );
     }
@@ -961,10 +975,14 @@ fn every_page_of_the_wallets_is_an_address_it_reads() {
             "{route}"
         );
     }
-    assert_eq!(
-        what("/token"),
-        (String::new(), show::NOT_A_LINK.to_string())
-    );
+    for query in ["", "token=", "token=a--b", "token=007", "name=psi"] {
+        let got = show::link("/token", query, ROOT);
+        assert_eq!(
+            (got.what.as_str(), got.problem.as_str()),
+            (api::link::TOKEN, "It does not say which token."),
+            "{query}"
+        );
+    }
     // Not a page (the page's router shows its first screen for these).
     for route in ["/nowhere", "/sendx", "/receive/more", "send"] {
         assert_eq!(

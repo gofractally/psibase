@@ -44,6 +44,7 @@ import {
     listedBalances,
     noteTokens,
     noteWalletTokens,
+    tokenCalled,
     spendable,
     stateOf,
     tokenInitial,
@@ -863,6 +864,24 @@ describe("the wallet a plugin answers with", () => {
         ]) {
             expect(TOKEN_NAME_PATTERN.test(bad), bad).toBe(false);
         }
+    });
+
+    it("an address names a token by what it is called in the query only: a path names it by its number", () => {
+        // /token?token=<label>: the label, as written.
+        expect(tokenCalled("", "alice.gold")).toBe("alice.gold");
+        expect(tokenCalled("", " psi ")).toBe("psi");
+        expect(tokenCalled("", "alice.#7")).toBe("alice.#7");
+        // (A number there is found like a label, and goes on to its screen.)
+        expect(tokenCalled("", "3")).toBe("3");
+        // /token/<anything>: the path is a number's place. A label there
+        // is not read (the site would answer "Not found" for a dotted one
+        // opened as a document, so no address is made that way).
+        expect(tokenCalled("alice.gold", "")).toBe("");
+        expect(tokenCalled("psi", "")).toBe("");
+        expect(tokenCalled("3", "alice.gold")).toBe("");
+        // Nothing named, or no token's form.
+        expect(tokenCalled("", "")).toBe("");
+        expect(tokenCalled("", "not a name")).toBe("");
     });
 });
 

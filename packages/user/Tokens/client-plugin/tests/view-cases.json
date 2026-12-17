@@ -28064,8 +28064,8 @@
       "says": []
     },
     {
-      "route": "/token/psi",
-      "query": "",
+      "route": "/token",
+      "query": "token=psi",
       "root": "psibase.localhost:8080",
       "linked": {
         "what": "token",
@@ -28115,8 +28115,8 @@
       "says": []
     },
     {
-      "route": "/token/mybank.usd-savings",
-      "query": "",
+      "route": "/token",
+      "query": "token=mybank.usd-savings",
       "root": "psibase.localhost:8080",
       "linked": {
         "what": "token",
@@ -28166,7 +28166,60 @@
       "says": []
     },
     {
-      "route": "/token/a--b",
+      "route": "/token",
+      "query": "token=a--b",
+      "root": "psibase.localhost:8080",
+      "linked": {
+        "what": "token",
+        "draft": {
+          "kind": "",
+          "token": 0,
+          "token_text": "",
+          "account": "",
+          "beneficiary": "",
+          "amount": "",
+          "memo": "",
+          "name": "",
+          "other": "",
+          "type_text": "",
+          "tag": "",
+          "each": "",
+          "total": "",
+          "days": "",
+          "option": "",
+          "second": "",
+          "from": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": 0,
+            "name": ""
+          },
+          "to": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": 0,
+            "name": ""
+          },
+          "require_ack": false,
+          "from_now_on": false,
+          "fixed": null
+        },
+        "problem": "It does not say which token.",
+        "user": "",
+        "back": "",
+        "back_refused": false,
+        "back_note": "",
+        "user_note": "",
+        "names": []
+      },
+      "says": [
+        "It does not say which token."
+      ]
+    },
+    {
+      "route": "/token/mybank.usd-savings",
       "query": "",
       "root": "psibase.localhost:8080",
       "linked": {

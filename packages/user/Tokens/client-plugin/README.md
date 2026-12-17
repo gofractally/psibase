@@ -306,7 +306,7 @@ SAYS is answered here, so that no view computes a word. Pure functions in
 | `form(draft)` | what a command asks: fields (label, unit, value, placeholder, problem, choices, `fixed`), note, caution, problem, the button's words, `ready`; for a draft a link fixed, what is asked (`asks`) and the word of the button that does not do it (`decline`) |
 | `place(draft)` | does it: the form's refusal, or the existing command of that kind; a `Receipt` with `text` |
 | `amount_typed(text, token)` | an amount as typed: ".1" is "0.1", a comma only groups thousands; THE one refusal |
-| `link(route, query, root)`, `link_to(draft)`, `link_back(back, status)` | the wallet's addresses, which are the page's routes: `/`, `/send`, `/receive`, `/request`, `/invoice`, `/deposit`, `/withdraw`, `/permission-request`, `/history`, `/token/<id>`, `/settings`, `/issuer`; and the return-address rule |
+| `link(route, query, root)`, `link_to(draft)`, `link_back(back, status)` | the wallet's addresses, which are the page's routes: `/`, `/send`, `/receive`, `/request`, `/invoice`, `/deposit`, `/withdraw`, `/permission-request`, `/history`, `/token/<id>` (by number; by what the token is called it is `/token?token=<label>`, never in the path), `/settings`, `/issuer`; and the return-address rule |
 | `liveness()`, event `liveness_changed` | head block, when heard, live / silent / ended / snapshot, in words |
 
 - An account inside a sentence is written `@name`, and the record lists
