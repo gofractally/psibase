@@ -337,10 +337,19 @@ a handle the broker holds; they go first in the transaction. *Which app is asked
 setting (the resource service's name, `vserver`; `clpsi`: `$CLPSI_FUEL_APP`), not something a
 plugin or a view can say. *The user is not asked about what is added:* their auto-fill setting
 on the device is their word for it, and whether a transaction needs their approval is decided
-by what was asked for before anything was added. The plugin has a few seconds; if it fails, is
+by what was asked for before anything was added. The plugin has 8 seconds; if it fails, is
 late or does not exist, the transaction goes on as it was: keeping fuel up never fails the
 transaction it travels with. A transaction the chain refuses for want of fuel fails with the
 kind `out-of-fuel`.
+
+*What the host holds a refill to* (`host/consent.ts`, `fuelShape`, `readAutoFill`): exactly
+`tokens.transfer` then `vserver.refresh_res()`. The transfer goes from the user's own balance
+into the user's own fuel, in the billing token, of more than 0 and at most the top-up level,
+with the memo `REFILL_MEMO` and nothing else. The setting is the device's row of the resource
+app's plugin (`AutoFill`). With no row it is on, below 20 percent, up to the account's first
+fuel. The host does not check that the fuel was low, and nothing bounds how often a refill
+rides a transaction: the plugin decides that (`refill`). The plugin has 8 seconds
+(`FUEL_TIMEOUT_MS`).
 
 ### Asking the user
 
@@ -548,7 +557,10 @@ design, to be decided once for both.
 as is read from the key store's sealed record, which a frame cannot read there (the client
 key is in a cookie). For the page's own app the legacy key store is asked instead, so OWN
 works; for the app that keeps a standing permission nothing can establish its session, so
-STANDING is REFUSED on WebKit until signing and these records are at the vault's origin.
+STANDING is refused on WebKit: the check finds no session for `s` (`host/frame.ts`,
+`enteredAs`) and fails closed. There is no browser test; it follows from the record not being
+readable. What lifts it is open (gofractally/psibase#2376); the vault's origin is apart under
+each site in Safari too.
 
 *What Safari keeps apart, as checked on Safari itself* (26.3.1, macOS, HTTPS on a registered
 domain; gofractally/psibase#2376 has the table; iOS, a private window and the removal of
@@ -564,12 +576,10 @@ only thing in the browser that is one for all apps' pages.** What follows for wh
 described on this page, each a FAULT against the rule that the supervisor's origin is one
 store for every app's page, not a limit to accept:
 
-- the host's record of a standing permission (IndexedDB) written under the page of the app
-  that keeps it is not there under the asking app's page: a second reason STANDING is
-  refused there. A record that is not found is never a permission, and no other top-level
-  page's copy is trusted: this refusal is the interim, fail-closed behaviour;
-- a client plugin's persistent tables (IndexedDB) and the lock that makes a table's
-  read-modify-write exclusive hold within one app's pages only;
+- a client plugin's persistent tables (IndexedDB), including the rows that hold its
+  standing permissions, and the lock that makes a table's read-modify-write exclusive hold
+  within one app's pages only; together with the session (above) this is why STANDING is
+  refused there;
 - the floor record and every `storage` event (`localStorage`) stay within one app's pages:
   a reload of the same app's page is covered, another app's page is not, and nothing in the
   browser tells one app's frame that the user signed out under another's;
@@ -577,7 +587,7 @@ store for every app's page, not a limit to accept:
   event socket per app the user has open, a floor per host, each app's transactions
   serialised only among themselves, and a plugin that another app addresses is NOT loaded
   because its own app's tab happens to be open;
-- the sealed records of the legacy key store are in that same `localStorage`: a frame reads
+- the legacy key store's sealed session records are in that same `localStorage`: a frame reads
   only what a supervisor frame under the same app's page wrote.
 
 Where these records should live so that they are one on every engine is open
@@ -648,8 +658,10 @@ changed the setting on the chain.)
 *The denylist* (policy, by service, in the check): STANDING is refused for, and CONFIRMED
 will never approve, actions of the account-control services: every service whose name
 begins `auth-` (`auth-sig`, `auth-any`, `auth-delg`, `auth-dyn`, `auth-none`, `auth-rcovr`),
-`accounts`, `setcode`, `staged-tx`, `packages`, `transact`. Their actions are sent only from
-their own apps' pages (OWN). The `auth-` rule is a match on the name's beginning: an account
+`accounts` (and `setcode`, whose actions are `accounts`'s: it names it as its front and has
+no page), `staged-tx`, `packages`, `transact`, `key-roots`. Their actions are sent only from
+their own apps' pages (OWN). `key-roots`'s actions are never an app's: the host adds them
+itself (the publication suffix, and the person's remove in the dock). The `auth-` rule is a match on the name's beginning: an account
 anybody creates with such a name (`auth-foo`) is denied STANDING too, whatever it is. That
 errs on the safe side: its own pages still send its own actions, and nothing is signed for it
 under another app's page without the user.
@@ -931,13 +943,16 @@ Every host follows the same rule: the browser host checks the same export.
     says `CLIENT_HOST_READY` with the version of the messages it speaks, and a page that
     hears another version or nothing removes it and uses the legacy frame. It never fails
     for it. The host-only frame has a content policy of its own (`default-src 'none'`,
-    scripts and connections as the legacy frame's, no styles, images, fonts, frames or
-    forms): the legacy path may still be loaded INTO it, see the next two points. For that
+    scripts and connections as the legacy frame's, `worker-src 'self'`, no styles, images,
+    fonts or forms; frames: only the vault's (`vault.<network>`) and
+    `supervisor.<network>/outside.html`): the legacy path may still be loaded INTO it, see
+    the next two points. For that
     one reason its `script-src` and `connect-src` are as wide as the legacy frame's,
     `blob:` included (the legacy loader imports transpiled plugin modules from `blob:`
-    URLs). They narrow (no `blob:`, connections to this origin and the event socket only)
-    when signing moves to the vault's origin, or to a nested legacy frame of its own (then
-    `frame-src 'self'`).
+    URLs). Signing keys are in the vault now, yet the policy stays wide, because the legacy
+    supervisor runtime is still loaded into the frame on the first transaction; every
+    transaction is packed and submitted through the legacy path. When the policy narrows is
+    not decided.
     Both frames take messages only from this network's origins IN THEIR OWN SCHEME AND PORT
     (`host/origin.ts`): on an https network an `http://<app>.<root>` page, the one origin
     somebody on the path can produce, is not the app.
@@ -953,12 +968,13 @@ Every host follows the same rule: the browser host checks the same export.
     not that user's, WebKit, where the client key is in a cookie). The format is stated
     once, as named constants beside the names of the Rust items they mirror, and those
     items point back. This lasts until the vault has its own origin.
-  - *Signing in the browser stays where it is for now:* the user's keys are in the legacy key
-    store, and a client plugin's transaction is handed to it (`Supervisor.hostSubmit`). The
-    vault as its own origin (`vault.<network>`, running `vault.wasm`) is the design and is
-    not built. In the host-only frame the legacy supervisor is imported at the FIRST
-    transaction (`src/legacy-start.ts`): that one transaction pays for the legacy plugin
-    loader and `transact`'s plugins, the next ones do not.
+  - *Signing in the browser:* the user's keys are in the vault, on its own origin
+    (`vault.<network>`, `packages/user/Vault`), and nothing else holds them. A client plugin's
+    transaction is still packed by the legacy `transact` plugin (`Supervisor.hostSubmit`).
+    The vault signs its digest (`ks/sign`), and the frame compares the bytes with the checked
+    list before the push. In the host-only frame the legacy supervisor is imported at the
+    first transaction (`src/legacy-start.ts`). The vault being shown the transaction itself
+    (`ks/sign-tx`) is not built.
   - *The token is the user's on every app's host.* The node accepts a login token whose
     audience is the network's ROOT host (`RTransact.cpp`, `decoded.aud == rootHost`), not an
     app's; which account an app is entered as is the device's record, not something the node
@@ -1083,7 +1099,10 @@ supplies the key, the port, the nonce and the machine's claimed name.
    terminal whose code you type will be able to act as `<account>` until you replace the
    account's signing key. It will also be able to read everything sealed to `<account>` on
    this network, in every app, including apps you have not opened yet … Replacing the signing
-   key does not take that back. There is no way yet to take this back.* A code that is not
+   key does not take that back. The terminal's vault keeps that secret in its memory only,
+   never in a file: it is gone when that vault stops or you sign the terminal out.* Only
+   that terminal can forget it, by stopping its vault or signing out. Nothing yet takes it
+   back from another device (`APP-KEYS-DESIGN.md`, revocation). A code that is not
    the link's for that account is refused THERE: no passkey is asked, nothing is sealed,
    nothing is sent. Then the page checks that this browser holds a passkey for the account and
    has the user approve with it. (Two kinds of account cannot be handed off, and the page says
@@ -1485,13 +1504,14 @@ plugin first.
 
 (Decided. STAGE 1 IS BUILT: the process, and one terminal attached to it; STAGES 2a AND 2b
 are built: every attended terminal of a user in the one process; see "What is built" for
-exactly what, and for the one place the built thing departs from this text: the socket's
-path.)
+exactly what.)
 
 The broker is a process of its own, as the vault is: `clpsi broker serve`, one per (home,
 chain, user). It is started on demand by the first clpsi that finds none; it takes the
 user's lock (`<home>/<chain>/<user>/broker.lock`) and listens on
-`<home>/<chain>/<user>/broker.sock`; a start race is settled by the lock. It runs the
+`<home>/broker/<digest of chain and user>.sock` (a socket's path is bounded: 104 bytes on
+macOS), where `<home>` is `~/.clpsi` or `$CLPSI_HOME`; a start race is settled by the
+lock. It runs the
 broker, every plugin instance, and every terminal's view instances. EVERY attended clpsi,
 the first included, is a thin terminal attached to it: it sends keys, pointer presses and
 its size, receives composed frames, and runs no wasm. The process exits when its last
@@ -1537,7 +1557,7 @@ fail as `instance-ended`).
 
 ## What is built (keep this current)
 
-On `bytemaster/head` as of 2 December 2026:
+Status is as of the `bytemaster/head` revision this branch was cut from.
 
 - **The interface as a schema and live queries (#2583, 2026-12-17).**
   *Built, on head since `66c491e06c`:* the transport. A module of contract 2
@@ -1572,24 +1592,24 @@ On `bytemaster/head` as of 2 December 2026:
   plugin); a field resolved from another app's plugin; typed cursors in the pinned PSIO (gofractally/psio#31: not
   established); any app but Profiles. Most plugins still send
   query text and read JSON (`host.query`).
-- **Evidence in a transaction (a candidate, not on head when this was written):**
+- **Evidence in a transaction:**
   `host.submit_with` and its bounds in the runtime; the broker's rules (the host's list of
   an app's verify services, the key verifiers refused, the app's own transaction only) with
   tests; `clpsi` reads the list from `packages` and `auth-delg`, puts the claims after
   the key's claim and the proofs after the signature, and says what a transaction carried;
   `packages/deprecated/EthBridge/tests/evidence_test.py` (out of the build with the bridge) publishes an ETH bridge deposit with its proof from a
-  client plugin against a node. *The browser host's side (a candidate):* `supervisor.wasm`
+  client plugin against a node. *The browser host's side:* `supervisor.wasm`
   exports `host_lists_verifiers` and `set_verifiers` and hands the host call `verifiers`
   (`{"app"}`) and a submit's `evidence` to the host as JSON; the host reads the list from
   the chain with nothing of the plugin's (`host/verifiers.ts`, the terminal's rule and
   requests: `accounts` `getAccount`, `auth-delg` `owner`, `packages` `installed`, the auth
   services and the owners now), answers the
   broker, and THE CHECK reads it again at each of its three places (the host, the frame of
-  the page that asked, the key store's side) and treats a transaction with evidence as a
+  the page that asked, the signing frame's side) and treats a transaction with evidence as a
   case of its own (own actions only, never under a standing permission, never asked about,
-  the bounds again). The key store's side adds each checked piece through the legacy
+  the bounds again). The signing frame's side adds each checked piece through the legacy
   `transact` plugin's `add-evidence` and compares what is pushed with what was checked,
-  claims and proofs included; the key claim in front must be the key the key store signed
+  claims and proofs included; the key claim in front must be the key the vault signed
   with and its proof the signature it made, and a transaction with evidence always has it.
   *Limits there:* the legacy plugin takes a proof of at most 262,144 bytes and claims and
   proofs of at most 1,048,576 bytes together (the contract allows more: what is over is
@@ -1614,12 +1634,11 @@ On `bytemaster/head` as of 2 December 2026:
 In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, and by
 `src/host/*.test.ts`):
 
-- `packages/user/Supervisor/ui/src/host/`: `supervisor.wasm` driven as wasm (it had only been
-  linked natively before), a client plugin over the plain boundary with the six inert WASI
+- `packages/user/Supervisor/ui/src/host/`: `supervisor.wasm` driven as wasm, a client plugin over the plain boundary with the six inert WASI
   imports, the one event socket (packed, not JSON), persistent tables in IndexedDB with
   binding to an adapter, and the frame's side: who is signed in from the device's record and
-  their token from the legacy key store each time a host starts, a transaction signed by the
-  legacy key store.
+  their token from the legacy key store each time a host starts, a transaction packed by the
+  legacy supervisor runtime and signed by the vault.
 - **Nothing of a credential is kept at rest by the host.** The token is read from the legacy
   store when a host starts and held in memory. What the host does keep is named in
   `host/storage-keys.ts` (the plugins' persistent tables, in IndexedDB, keyed by chain, user
@@ -1632,8 +1651,8 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   on: tokens' standing permissions, profiles' Permission table. That is safe only because
   a grant is honoured only while the user is signed in to the app that keeps it. For a
   TRANSACTION under a kept grant that is enforced where it is signed (the check, STANDING:
-  the granting app must be entered as the same user, and the host must hold its own record
-  of the grant), with tests. For a READ under a kept grant (profiles' Permission) it is not
+  the granting app must be entered as the same user; the grant itself is the owning
+  plugin's row and its word (`under`); the host keeps no record of it), with tests. For a READ under a kept grant (profiles' Permission) it is not
   yet enforced by the host: a plugin no page opened is not loaded in the browser host, so
   nothing can exercise one; it MUST be enforced (a check of the granting app's session
   before any cross-app delivery, with a test) in the same change that builds loading such a
@@ -1646,9 +1665,7 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   `read_at` at its own block where that is higher), and an answer below it is judged by
   `host/floor.ts` as "Everything read is tagged with its block" says: asked again at most 3
   times 350 ms apart (once, at once, after an answer the node parked), then given as it is
-  with its stamp; more than 3 blocks short drops the floor. (Before #2425 a read was held
-  for up to 34 asks 300 ms apart under the session's floor alone, and a read made because
-  of ANOTHER account's event was not held at all.) Tests: `host/host-floor.test.ts` (a
+  with its stamp; more than 3 blocks short drops the floor. Tests: `host/host-floor.test.ts` (a
   played node that ignores the header and one that honours it), `host/deps.test.ts`,
   `host/host-read.test.ts`. *The floor of the user's own transaction holds for a write too:* a receipt
   names the block its transaction is in while that block is still being produced, and the
@@ -1692,14 +1709,12 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   A host service this host does not have is refused
   as `no such method: <name>`, the one form a plugin recognises
   (`Error::is_unknown_method`), in the browser host and in the broker's own arm.
-- **Consent step one (on head since 806d30335, 2 December 2026; the plugins' side and the standing-permission steps since dbf0298eb):** the check above in
+- **Consent step one:** the check above in
   host.ts, frame.ts and `Supervisor.hostSubmit`; the broker's
   `under`, `fuel`; in the browser the broker asks the fuel app's plugin,
   having the host load `vserver`'s and `tokens`'s plugins when a transaction first needs
-  them. *Since that commit, what is signed for a client plugin through the browser host is
-  what was checked, on a network that bills too.* (Before it, the legacy `finish-tx` asked
-  the legacy resource plugin for a refill, `auto-fill-gas-tank`, and appended its actions
-  AFTER every check: the gap this closes.) The refill is in the checked list, the legacy
+  them. *What is signed for a client plugin through the browser host is
+  what was checked, on a network that bills too.* The refill is in the checked list, the legacy
   refill is answered "nothing" for a host transaction, and the pushed transaction is compared
   with the checked list; `e2e/client-host.mjs` holds it to a billed chain (its FUEL steps
   read the pushed transaction's actions: a page's own transaction with a refill due is
@@ -1715,8 +1730,8 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   The plugins' side: a standing permission is a row of the plugin's own table and nothing
   else (tokens' `Standing` and `StandingTo`, Profiles' `Permission`, accounts' `Trusted`):
   written on a request the plugin's own view started, removed when it is taken back or
-  given up, and read by the plugin each time it decides. No host is told of one (the host's
-  record of them, and `host::vouch` / `host::unvouch`, were removed on 16 December 2026).
+  given up, and read by the plugin each time it decides. No host is told of one (the host keeps no
+  record of them, and has no `host::vouch` / `host::unvouch`).
 - **What step two owes for a standing permission to work without a tab of the app that
   keeps it: loading a plugin no page has opened.** Today the shop's payment starts only
   while a page of the wallet is open in the same browser (`e2e/client-host.mjs` keeps one
@@ -1728,22 +1743,21 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   fetches it by version with the user's token, starts it under the SAME user's host, and
   answers `loaded(app, added)`; the broker then delivers the parked request, or fails it
   "no client plugin <app>". The condition that comes in the same change: before another
-  app's request is delivered to a plugin loaded this way, the host checks that the key
+  app's request is delivered to a plugin loaded this way, the host checks that the legacy key
   store has that app entered as the same user ("a kept grant needs its app's session"),
   and loads nothing otherwise.
 - The shared worker (plan A): two tabs of one user are one host and one session; a
   transaction is signed by the frame of a tab that has a page of the app that started it.
-- **Not built in the browser:** the elected tab (plan B); the vault as its own origin; the question to the user for a transaction that crosses
+- **Not built in the browser:** the elected tab (plan B); the vault signing the transaction it is shown (`ks/sign-tx`); the question to the user for a transaction that crosses
   apps (such a transaction is refused, not sent unasked), and with it its NAMED CONDITION,
   "a kept grant needs its app's session": before any request of one app is delivered to
   another app's plugin, the host checks that the user is signed in to that other app in
   this browser, with a test (see the point on logging one app out, above) and `host.ask`; bringing another
   app's page to the front for `present`; loading a plugin that another plugin addresses and no
   page has opened; a query in a form
-  other than GraphQL text on the socket (a pql request is carried on `claude/forum`: see
-  "pql" below).
+  other than GraphQL text on the socket (pql: see below).
 
-Also on head, terminal only (every item is covered by `wallet_test.py` against a node):
+Also on `bytemaster/head`, terminal only (every item is covered by `wallet_test.py` against a node):
 
 - **The user's own files, in the terminal** (gofractally/psibase#2430; see "The user's own
   files" and "An app's commands"): the six host services (`pick_files`, `file_info`,
@@ -1780,16 +1794,16 @@ Also on head, terminal only (every item is covered by `wallet_test.py` against a
 - A decision about another app's data is shown by that app's own view: `host.present` /
   `host.dismiss`, the failure kind `needs-user`, the broker holding the caller's request and
   delivering the call once more. Built for profiles (the wallet asking for a display name).
-  *Profiles asks once (2026-12-10, Forum in the dock):* its approval page is `/approve.html` (the
+  *Profiles asks once:* its approval page is `/approve.html` (the
   question and two buttons, one press; `packages/user/Profiles/ui/approve.html`); both answers are
   kept by its plugin in persistent tables (`Permission`, `Declined`) and neither is asked for
   again; the calls an app makes together are ONE request, each joining the one presentation; a
   question the user put off ("Not now": the host ended the presentation undecided) is not raised
   again by the app's next calls, the request waits in Profiles and comes up by itself no sooner
   than a day later (`Raised`, `RAISE_AGAIN_MS`). The dock joins a `present` said again for the
-  request it is showing (it used to answer it `undecided`, which released every waiting call).
+  request it is showing.
   NOT DECIDED: whether reading what `profiles+1` answers anybody should need a permission at all.
-- **The dock is one bar (2026-12-10; `packages/user/Home`, its README decisions 3, 4, 17 to 20).**
+- **The dock is one bar (`packages/user/Home`, its README decisions 3, 4, 17 to 20).**
   The dock's bar is the only bar around an app: the network (a button that opens the account's
   favourite apps), which app is open, the account with its fuel as a line under the name. It shows
   only what the dock and the supervisor know; an app has no way to put anything in it, and draws no
@@ -1804,8 +1818,8 @@ Also on head, terminal only (every item is covered by `wallet_test.py` against a
   same address. NOT BUILT: the notifications bell (its data is undecided); favourites kept
   anywhere but on the device; Files, Contacts, Exchange and Resources dropping their own header in
   a frame.
-- **Contacts (a candidate, gofractally/psibase#2436; not on head, not covered by
-  `wallet_test.py`, in no default package set):** `packages/user/Contacts`: a client plugin
+- **Contacts (gofractally/psibase#2436; not covered by
+  `wallet_test.py`; in the default package sets DevDefault, ProdDefault and PrivDefault):** `packages/user/Contacts`: a client plugin
   whose state is NOT a mirror of the chain: the user's contacts are a persistent table kept
   by the host (this device, this user), never on chain; the list moves to another device as
   a text (`export_list` / `import_list`). Its service has no table and no action: it
@@ -1816,8 +1830,9 @@ Also on head, terminal only (every item is covered by `wallet_test.py` against a
   asked once, as profiles'). A terminal view. Tested against a played host and a played
   plugin only (`client-plugin/tests`, `cli-view/tests`): NOT yet run under `clpsi` or the
   browser host against a node (`packages/user/Contacts/test/contacts_clpsi_test.py` is
-  written for that and has not been run). *Not built:* the page (a layout to review:
-  `packages/user/Contacts/ui/MOCK.md`); a way for an app's page in a browser to send the
+  written for that and has not been run). The page (`packages/user/Contacts/ui`, a view of the client plugin through
+  `clientPlugin()`) is built, with `/approve.html` and `/welcome.html`; the layout mock is
+  `packages/user/Contacts/ui/MOCK.md`. *Not built:* a way for an app's page in a browser to send the
   user to Contacts for a `pick` and back (the general gap of `present` across apps'
   pages, above); carrying over the legacy Profiles plugin's list (a client plugin cannot
   read the legacy store).
@@ -1825,7 +1840,7 @@ Also on head, terminal only (every item is covered by `wallet_test.py` against a
   `host.subscribe` take a content type and bytes and give the answer's bytes (today GraphQL
   text and JSON; a compiled query with a packed answer is another content type). Query text
   and answer parsing are in one module per plugin.
-- **pql (a candidate on `claude/forum`, 10 December 2026; not on head).** A service that
+- **pql.** A service that
   answers pql (a GraphQL query compiled against the schema it publishes: `POST /pql`,
   answered in pssz; `GET /pql-schema`) parses no GraphQL text. All conversion is in two
   places, and neither a service nor a plugin has any:
@@ -1846,13 +1861,11 @@ Also on head, terminal only (every item is covered by `wallet_test.py` against a
 
   A published schema is not a promise that it holds every field: a service that answers both
   doors itself (one on its way from text to pql) may have at its own `/graphql` fields its pql
-  schema lacks (Tokens before it was pql only: `history`, `tokenHistory`, `accepted`). So a
+  schema lacks (for example Tokens' `history`, `tokenHistory`, `accepted`). So a
   text that does not compile against the schema the service publishes now is not refused by a
   host: it is sent as text to `/graphql` (a subscription likewise), and the node's virtual
   door, when the text does not compile there either, asks the service's OWN `/graphql` before
-  it answers with the compiler's words (only a service with no text door gets those). Both
-  hosts and `http` did refuse such a text until 10 December 2026, which made every account's
-  history unreadable in the Wallet on a chain with such a Tokens.
+  it answers with the compiler's words (only a service with no text door gets those).
   A query compiled before it reaches the host is carried as it is: `application/x-pql` to
   `/pql`, `application/x-pql-schema` (an empty body) is the service's `GET /pql-schema`
   (`host::door` in `rust/psibase_client_plugin`, `host/door.ts` in the Supervisor; the same
@@ -1872,7 +1885,7 @@ Also on head, terminal only (every item is covered by `wallet_test.py` against a
   terminal host's word for "nobody is there to be asked", which is not `declined`); a subscription's end too (`no-place`,
   `lost`, `too-slow`, `reset`), and the wait before a full node is asked again is the host's.
 
-On the branch `claude/clpsi-next` (terminal only; each covered by `wallet_test.py` and native
+In the terminal (each covered by `wallet_test.py` and native
 tests):
 
 - tokens' `request_permission` and `balances_of_user` are redirects to the wallet's own view
@@ -1910,8 +1923,8 @@ tests):
   checks, the key into the vault, "this account's key was replaced; sign in again" when the
   node no longer takes the terminal's key; with a stand-in for the page
   (`rust/clpsi/tests/cli_login_page.py`) and a test mode of the real listener for the page's
-  own tests (`clpsi sign-in --test-key`). NOT built: the page itself
-  (`supervisor`'s `cli-login.html`, its owners'), and creating an account from the terminal:
+  own tests (`clpsi sign-in --test-key`). The page
+  is the vault's `/cli-login.html` (`packages/user/Vault/ui/src/cli-login`). NOT built: creating an account from the terminal:
   accounts are made in the browser with a passkey, and the landing page says so. Where a chain's `www` has no client plugin
   and terminal view yet, clpsi shows its own list of apps as before.
 - A caller's wait while a presentation is open: held, as said under "Asking the user".
@@ -1923,8 +1936,7 @@ tests):
 - The vault takes both curves the chain's signature service accepts: P-256 (PEM) and secp256k1
   (PEM or WIF), keeping a secp256k1 public key's point in the form the key says; `clpsi key
   import` / `export [--pem|--wif]`. Signing in is signed through the broker like everything
-  else (`Broker::sign_in`: for the broker's user, once). The exception had been made because
-  no module is part of signing in; that is no reason for the vault to be reached any other way.
+  else (`Broker::sign_in`: for the broker's user, once).
 - Fuel: `packages/system/VirtualServer/client-plugin` (`fuel()`, `top_up(tx)`), tokens'
   `refuel`, the broker's question to the fuel app before a transaction is signed
   (`Broker::set_fuel_app`), and the failure kind `out-of-fuel`. On a chain with billing an
@@ -1936,7 +1948,7 @@ tests):
   as a new instance that rebuilds from the node, its view is started again, and the frame
   says so.
 
-- tokens' node queries are connections (landed in e74e0cce0 and 6dc0f9d60): `mine`,
+- tokens' node queries are connections: `mine`,
   `heldByMe` and `ownedTokens`, with stored keys token-first;
   a view holds the first page of each list and knows how far it reaches. The client plugin's
   subscription is that first page, kept current by events; what is beyond it is read with
@@ -2000,10 +2012,10 @@ tests):
 - The exchange (`packages/user/Exchange/client-plugin`, `cli-view`, and its web page
   `ui/`, a view of the same plugin through the host-only frame; covered by
   `rust/clpsi/tests/exchange_test.py` against a node, by native tests and, for the page, by
-  `packages/user/Exchange/e2e/page.mjs` in a browser; a CANDIDATE stack with the service's
-  port to `tokens`, not on head). The build makes `Exchange.psi` with the page and both
+  `packages/user/Exchange/e2e/page.mjs` in a browser; its service uses the `tokens` ledger). The build makes `Exchange.psi` with the page and both
   modules (`/client/client-plugin.wasm`, `/cli/cli.wasm`) on the exchange's site; the package is
-  in the index, so it can be installed, and in none of the sets a chain boots with. What
+  in the index, so it can be installed; it is in the development default set (DevDefault)
+  and in no production set. What
   the plugin does: an opened market followed by
   the service's events (relay, book, the user's trading balances), every action a command,
   and tickets: a command as a person fills it in, with the plugin's estimate before it is
@@ -2017,14 +2029,15 @@ tests):
   units (the plugin's README says what would). Deposits and withdrawals are one
   transaction the wallet's plugin adds its transfer to, asked of the user by the client.
 
-Built but not exercised by any host: `supervisor.wasm`'s interface for a host that is not Rust
-(`rust/psibase_broker/src/wasm.rs`); it does not yet carry `Broker::sign` or
-`end_presentation`. Written and not wired to anything: the view API for a web page
-(`client-plugin.ts`, on the side branch `claude/web-view-api`).
+`supervisor.wasm`'s interface for a host that is not Rust (`rust/psibase_broker/src/wasm.rs`)
+is what the browser host drives (`host/broker.ts`); it does not carry `Broker::sign` or
+`end_presentation`.
 
-Not started: the browser host; moving the web wallet onto the client plugin; serving the
-modules from packages (a script uploads them to a test chain: `tools/clpsi-demo`); the passkey
-hand-off; `gupsi`.
+The web wallet's pages (`packages/user/Tokens/ui`) use the wallet's client plugin through
+`clientPlugin()`.
+
+Not started: serving every app's modules from its package (some packages ship
+`/client/client-plugin.wasm` already; others are uploaded by `tools/clpsi-demo`); `gupsi`.
 
 Known shortcuts and gaps in the prototype:
 
@@ -2032,8 +2045,7 @@ Known shortcuts and gaps in the prototype:
   for `transact` and `auth-sig`).
 - A refill takes up to what is missing from the user's balance of the billing token, as the
   legacy path does: the transaction it travels with can then find less than it meant to spend.
-  Nothing serves `vserver`'s `/client/client-plugin.wasm` from a package yet (`--dev vserver=<dir>`
-  meanwhile; without it clpsi says once that fuel is not kept up).
+  The `VirtualServer` package serves `vserver`'s `/client/client-plugin.wasm`.
 - The client plugins that pack a service's actions are built for `wasm32-wasip1` with six
   inert WASI imports because the `psibase` crate needs them.
 - Standing permissions have two stores while both kinds of plugin exist: the legacy plugin's (the
@@ -2069,9 +2081,7 @@ Known shortcuts and gaps in the prototype:
   *The process is no terminal's:* it is started in a session of its own (`setsid`), with no
   controlling terminal, its input nothing, its error stream (and its output, once it has
   said that its socket is bound) its log, `<home>/broker/<digest>.log` (0600). A hang-up
-  of the terminal that started it is not its to hear. (Before this, the process was a
-  child in that terminal's session: closing that terminal's window ended the process
-  under whoever was attached, and left its socket behind.) *An app that does not open*
+  of the terminal that started it is not its to hear. *An app that does not open*
   inside the process is said to the terminal that asked, in the words a private clpsi
   says; the process and its plugins stay for the next terminal.
   *The interactive terminal is tested in a real pseudo-terminal*
@@ -2083,23 +2093,20 @@ Known shortcuts and gaps in the prototype:
   equal, the alternate screen left, the cursor shown, the mouse let go of) and that after
   the last terminal and the grace there is no process, no socket, and the lock is free.
   *What the pty test found besides:* a clpsi that runs wasm in the terminal's own process
-  (`--private`, a guest; every clpsi before stage 1) ended at a resize of its window in
+  (`--private`, a guest) ended at a resize of its window in
   one run of ten, on macOS, with `mach_msg failed with 268451845`: wasmtime's thread for
   traps there waits in `mach_msg` and aborts the process when a signal (here SIGWINCH)
   interrupts that wait. Every engine of clpsi is now made without that thread
   (`wasm::config`: traps by signal handlers, as on every other unix).
-  *The vault process is NOT detached this way* (unchanged here): where a terminal's own
-  process starts it (`--private`, a guest, `clpsi login`, `clpsi key`, `clpsi call`), it
-  is a child in that terminal's session and a hang-up of that terminal ends it (seen in a
-  pty with `--private` and with `clpsi key list`: its keys are locked again; nothing is
-  lost). Started by the broker process, it is
-  in the broker process's session and a terminal's hang-up does not reach it.
-  *What a plugin keeps in memory now outlives a terminal* (it lasts as long as the process:
+  *The vault process is detached the same way*: whichever clpsi starts it (the broker
+  process, `--private`, a guest, `clpsi login`, `clpsi key`, `clpsi call`), it runs in a
+  session of its own, and closing that terminal or its Ctrl-C does not end the vault or
+  lock the keys under the other clpsi of the home.
+  *What a plugin keeps in memory outlives a terminal* (it lasts as long as the process:
   "declined, not again in this session" holds for the next terminal within the grace).
-  NOT built (stages 2 to 4): a second terminal attached (today it runs a broker of its own,
-  as below), views per terminal outside the broker, `clpsi call` and `session` attached, a
-  host question routed to the terminal whose input caused it, and the tests with several
-  processes. A connection from another uid is refused by one comparison that a unit test
+  NOT built (stages 2c and later): `clpsi call` and `session` attached (stage 2d), the
+  cross-terminal display tests with two real terminals (stage 2c), and the tests with
+  several processes. A connection from another uid is refused by one comparison that a unit test
   holds; no test makes such a connection (it needs a second account on the machine).
 - **The terminal's host as a process of its own, stage 2a and 2b: every terminal of a user in
   ONE process** (`rust/clpsi/src/views.rs`, `driver.rs` `Terminal`, `brokerd.rs` `serve`).
@@ -2129,8 +2136,7 @@ Known shortcuts and gaps in the prototype:
   answered `needs-user` "no view can be shown now". Nobody-to-ask consumes nothing (no
   question shown, nothing approved or signed, the transaction forgotten whole) and
   leaves the request askable: the same call for a terminal that is there is asked there.
-  (Before, with no terminal attached, such a question waited for the next terminal that
-  came.) *Told to
+  *Told to
   every terminal:* a plugin's events (each terminal's views of the app, and its notice),
   a module that changed on the network (each starts its own view again), a replaced key,
   a decision made (`host.dismiss`: each looks whether it is the one it shows), and the
@@ -2203,8 +2209,7 @@ Known shortcuts and gaps in the prototype:
   `clpsi key import`); a carry in a browser host (the web page finishes a transfer in the other
   network's own window).
 
-- **Forum's terminal view (a candidate on `claude/forum`, 10 December 2026; not on head, not
-  yet run under `clpsi` against a node).** `packages/user/Forum/cli-view`, built as
+- **Forum's terminal view** (not yet run under `clpsi` against a node). `packages/user/Forum/cli-view`, built as
   `/cli/cli.wasm` beside Forum's client plugin (`CLI_VIEW_APPS`). It calls only
   `forum-client-api`: the directory, the user's communities and invitations, a community's
   front page (for a members-only community seen from outside: its name, description, member
@@ -2225,7 +2230,86 @@ Known shortcuts and gaps in the prototype:
 
 Recorded so that new work does not copy it: pages calling other apps' plugins and fetching
 other services (principle 2 is a convention in legacy code, not enforced); supervisor
-JavaScript calling non-host plugins by the name `"supervisor"`; keys held in the supervisor's
-own origin; raw events relayed to a page; prompts as web pages reached by a redirect that
+JavaScript calling non-host plugins by the name `"supervisor"`; who an app is entered as, and the query token,
+kept in the supervisor's own origin (the legacy key store's sealed records); raw events relayed to a page; prompts as web pages reached by a redirect that
 abandons the call; sessions as cookies; sign-in logic in TypeScript; synchronous XHR under
 every legacy plugin call.
+
+## Open questions
+
+- **Plugin memory management and eviction.** The architecture keeps one plugin instance per app
+  alive for the entire signed-in user session, with no eviction policy, no unloading of idle
+  plugins, no per-plugin or per-broker memory limits, and no out-of-memory handling. Because
+  linear memory is finite and a user may touch dozens of apps over a session, the absence of
+  any memory-pressure reclamation mechanism means normal use can eventually exhaust memory and
+  hit an out-of-memory condition. Plugins are already designed to be disposable and rebuildable
+  (linear memory is a cache, and a plugin rebuilds from the node after a trap, a wasm upgrade,
+  or a host restart), so an eviction path is feasible, but none is specified. **Question:**
+  should the architecture define an eviction or unloading policy for loaded plugins under
+  memory pressure, and if so, what should the criteria be?
+- **First-time load latency for serial, on-demand plugin loading.** Because plugins are loaded
+  strictly on demand and the next needed plugin is only discovered when the previous one
+  reaches its call, the first call through a deep multi-plugin call path pays a serial
+  download latency at each hop. In the legacy architecture, the component loader determined
+  the set of plugins to download ahead of time by parsing WIT import declarations baked into
+  each component binary: each plugin's `world.wit` and `impl.wit` files declared its imports
+  of other plugins' interfaces, which were compiled into the binary, and the loader
+  recursively walked that static import graph level by level before executing anything,
+  fetching every declared dependency including untaken branches. The new architecture has no
+  equivalent mechanism: `psio` schema exports only describe a plugin's own surface (methods,
+  types, events, tables) with no outbound callee references, and there are no manifests or
+  dependency lists, no broker-learned call history, and no pre-warming lists—the only
+  discovery path is at runtime when a running plugin emits a `psi.send` message. As a result,
+  there is no way to determine even a superset of plugins needed for a call before execution
+  begins, which is the root cause of this serial first-load latency. This first-time load
+  cost has not been sufficiently measured or benchmarked. **Question:** what is the actual
+  first-time load latency for a realistic multi-plugin call path under this serial download
+  model, how does it compare to the legacy upfront dependency-tree download, and should
+  measurements be taken before committing to the architecture?
+
+## Open tasks
+
+- **Replace the legacy browser signing bridge (`hostSubmit` and `ks/sign-tx`).** In the
+  browser, client-plugin transactions are still packed and submitted through the legacy
+  `transact` plugin (`Supervisor.hostSubmit`), which pulls the legacy supervisor runtime into
+  the host-only iframe on the first transaction and imposes the legacy 256 KiB per-proof cap.
+  The intended end state is for the vault on its own origin (`vault.<network>`) to receive
+  and sign transactions directly (`ks/sign-tx`), addressed only by the broker, removing the
+  legacy `transact` plugin and the browser-only proof cap. However, vault-side transaction
+  signing is not built, there is no roadmap or schedule for replacing `hostSubmit`, and it is
+  undecided what the host-only iframe's content security policy should become once the legacy
+  runtime is dropped.
+- **Research permission granting.** The "Asking the user" permission-granting flow needs
+  deeper research and raises open questions—including how standing grants interact with the
+  owning plugin on every call, how the broker tags standing transactions, denylist checks,
+  and the boundary between interactive grants and standing permissions—before the design can
+  be considered settled.
+- **Review app commands for auto-generation.** The `cmd_`-prefixed command methods are
+  currently hand-written, independently declared methods on top of the generically callable
+  typed methods. They appear to break the client-agnostic symmetry the architecture aims for—
+  that it should not matter whether the client is a web view, a terminal, or a script—because
+  these commands make the client matter and require extra hand-written work that should be
+  unnecessary. Review whether these command additions can be made generic and auto-generated
+  from the plugin's schema reflection data instead of requiring hand-written `cmd_`-prefixed
+  methods, to reduce author burden and keep commands consistent with the typed interface.
+- **Research cross-device preference sharing.** The mechanism by which account-wide
+  preferences (such as dark/light mode) are shared across devices via a network-domain cookie
+  set from the dock's Settings needs deeper research—including how the cookie is scoped,
+  secured, and kept consistent across devices and sessions, and whether this approach is
+  sound or should be replaced.
+- **Build cross-network carry for the browser.** Cross-network bridge carry currently exists
+  only for the CLI via `clpsi`, which completes the receive on the destination network after a
+  one-time user confirmation. The browser host has no carry implementation—the web page is
+  expected to finish the transfer in the other network's own window, which is not a real
+  solution. Research and design a browser-native carry flow so cross-network transfers work
+  seamlessly in web views without opening a separate network window.
+- **Define legacy migration rules.** Apps migrate one at a time by shipping both the legacy
+  `/plugin.wasm` and the new `/client/client-plugin.wasm` side by side. The one-way rule is
+  that legacy plugins may call new client plugins, but a new client plugin must never call a
+  legacy plugin because legacy plugins block. New work must not copy legacy anti-patterns,
+  including synchronous XHR, raw events relayed to pages, cookie sessions, and redirects for
+  prompts.
+- **Explore the WebSocket authentication situation and determine whether auth is required.**
+  Referencing Steven's review comment on PR #2110 (websocket auth mechanism) about keeping the
+  session token away from app JavaScript via websocket tickets, determine whether WebSocket
+  authentication is required and how it should be handled.
