@@ -405,7 +405,17 @@ add_test(
     NAME rust-node-build-difftest-tools
     COMMAND cargo build -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target} -p psinode-difftest --bins
 )
-set_tests_properties(rust-node-build-node rust-node-build-difftest-tools PROPERTIES
+# The C++ psitest, which the captures and the snapshot tests run from
+# PSINODE_CPP_BUILD. With PSIBASE_TESTER=rust it is not part of `all`
+# (programs/psitest/CMakeLists.txt), so a build directory can hold one that is
+# days older than the tree: its host functions are then not the tree's, and
+# what it runs is refused ("native WASM imports env.kvPut with a signature
+# that is not the host function's"). Built here, it is the tree's.
+add_test(
+    NAME rust-node-build-cpp-tester
+    COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target psitest
+)
+set_tests_properties(rust-node-build-node rust-node-build-difftest-tools rust-node-build-cpp-tester PROPERTIES
     FIXTURES_SETUP rust-node-tools
     RESOURCE_LOCK rust-node-target
     LABELS rust-node
