@@ -303,5 +303,29 @@
   "path": "packages/user/Sites/include/services/user/Sites.hpp",
   "line": 43,
   "symbol": "struct SiteFileChanged"
+ },
+ {
+  "service": "auth-multi",
+  "what": "the emit site: every UI event of the service leaves here; the readers are the caller's argument",
+  "path": "packages/system/MultiAuth/service/src/events.rs",
+  "line": 161,
+  "symbol": "pub fn emit(event: &Event, readers: &[Account])",
+  "calls": "events::emit\\("
+ },
+ {
+  "service": "auth-multi",
+  "what": "the events (one variant each, with its fields)",
+  "path": "packages/system/MultiAuth/service/src/events.rs",
+  "line": 19,
+  "symbol": "pub enum Event {",
+  "max": 140
+ },
+ {
+  "service": "union-vote",
+  "what": "the emit site of the one UI event (the members of a union changed); the readers are the caller's argument",
+  "path": "packages/user/UnionVote/service/src/events.rs",
+  "line": 52,
+  "symbol": "pub fn emit_members_changed(account: AccountNumber, readers: Vec<Account>)",
+  "calls": "emit_members_changed\\("
  }
 ]
