@@ -501,7 +501,9 @@ fn another_apps_request_is_the_plugins_question_and_takes_the_screen() {
         "{text}"
     );
     assert!(
-        !text.contains("[Services]") && !text.contains("Apps you always trust") && !text.contains("2048"),
+        !text.contains("[Services]")
+            && !text.contains("Apps you always trust")
+            && !text.contains("2048"),
         "{text}"
     );
     assert!(open.press("i").text().contains("2.0 KB (2048 bytes)"));

@@ -607,8 +607,9 @@ pub fn lines(model: &Model) -> Vec<String> {
             }
             lines.push(String::new());
             lines.push("Apps you always trust".to_string());
-            lines
-                .push("  These apps update a service of yours without asking you each time.".to_string());
+            lines.push(
+                "  These apps update a service of yours without asking you each time.".to_string(),
+            );
             if model.trusted.is_empty() {
                 lines.push("  No app is trusted.".to_string());
             }
