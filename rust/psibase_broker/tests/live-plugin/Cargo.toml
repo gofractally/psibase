@@ -1,0 +1,25 @@
+[package]
+name = "live-plugin"
+description = "A client plugin of contract 2 with a live query, for the tests that run supervisor.wasm with a real module (packages/user/Supervisor/ui/src/host/live-wasm.test.ts)"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+psio = { path = "../../../../external/psio/rust/psio" }
+psibase_client_plugin = { path = "../../../psibase_client_plugin" }
+
+[features]
+# Exported without a contract: a module of contract 1.
+contract-1 = []
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+
+# Not a member of rust/'s workspace: it is built for wasm32-unknown-unknown.
+[workspace]

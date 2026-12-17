@@ -571,6 +571,64 @@ pub unsafe fn schema_raw(out: *mut u8, schema: &[u8]) -> usize {
 }
 
 // ---------------------------------------------------------------------
+// Answering more than once (see `live`)
+
+/// Sends the next item of a stream: one more answer to the request the
+/// running task is serving, with more to follow. The request ends as any
+/// other does, when the task that serves it returns.
+///
+/// Only a module exported with `contract: 2` is carried more than one
+/// answer of.
+#[inline]
+pub fn next(body: Vec<u8>) -> Result<()> {
+    if body.len() > crate::live::MAX_ITEM_BYTES {
+        return Err(Error::new(format!(
+            "an item of {} bytes is more than a stream carries ({} bytes)",
+            body.len(),
+            crate::live::MAX_ITEM_BYTES
+        )));
+    }
+    let serving = CURRENT.with(|c| c.borrow().clone()).unwrap_or_default();
+    if serving.request == 0 {
+        return Err(Error::new("no request is being served: nobody to answer"));
+    }
+    send(&Envelope {
+        instance: instance(),
+        in_reply_to: Some(serving.request),
+        to: serving.sender,
+        method: NEXT.to_string(),
+        body,
+        ..Envelope::default()
+    });
+    Ok(())
+}
+
+/// The request `request`, which this module was serving, is withdrawn: the
+/// tasks that serve it are dropped where they wait, and nothing more is
+/// answered to it. Whether any was.
+#[inline]
+pub fn stop_serving(request: u64) -> bool {
+    if request == 0 {
+        return false;
+    }
+    // Out of the table first: what a dropped task held (a stream of its
+    // own) says so to the runtime as it goes.
+    let dropped: Vec<Task> = RT.with(|rt| {
+        let mut rt = rt.borrow_mut();
+        let ids: Vec<u64> = rt
+            .tasks
+            .iter()
+            .filter(|(_, task)| task.context.request == request)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| rt.tasks.remove(&id))
+            .collect()
+    });
+    !dropped.is_empty()
+}
+
+// ---------------------------------------------------------------------
 
 /// The host, for a module built natively: what it sent, and the clock.
 /// (And on wasm32 with the feature `test-host`, which is for tests that run

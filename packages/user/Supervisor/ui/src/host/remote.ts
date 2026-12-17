@@ -60,6 +60,9 @@ export type ToHost =
     | { t: "answer"; ch: string; id: number; ok: boolean; json: string }
     | { t: "detach"; ch: string }
     | { t: "call"; ch: string; id: number; method: string; args: string }
+    /** The page `ch` opens a live query on its app's plugin (`query`: bytes, as the page gave them), and lets go of one (host.ts `live`, `liveStop`). */
+    | { t: "live"; ch: string; id: number; query: Uint8Array }
+    | { t: "live-stop"; ch: string; id: number }
     /** The network's name, for the page `ch` (answered as a payload). */
     | { t: "network-name"; ch: string; id: number }
     /**
@@ -99,6 +102,9 @@ export type FromHost =
     /** The node no longer takes the token: read it again and say it (`token`). */
     | { t: "renew" }
     | { t: "refused"; reason: string };
+
+/** What of a message to a frame is handed over and not copied: the bytes of a live query's answer. */
+export const transferOf = (message: FromHost): Transferable[] => (message.t === "payload" && message.payload.kind === "live" ? [message.payload.answer.buffer as ArrayBuffer] : []);
 
 /** Either end's port: a MessagePort, or anything that carries these messages. */
 export type Port<In, Out> = {
@@ -382,7 +388,7 @@ export const serveHost = (
             const run = held;
             held = [];
             run.forEach((r) => r());
-        });
+        }, () => undefined);
     };
 
     /** A token a frame states: taken if it is new and not the one the node refused. */
@@ -516,6 +522,22 @@ export const serveHost = (
                 const go = () => (!host && !signedOut ? void held.push(run) : run());
                 if (doubt) void doubt.then(go);
                 else go();
+            } else if (message.t === "live" || message.t === "live-stop") {
+                const channel = frame.channels.get(message.ch);
+                if (!channel || typeof message.id !== "number") return;
+                const m = message;
+                const fail = (text: string) => void (m.t === "live" && channel.send({ kind: "live-end", id: m.id, message: text }));
+                const run = () => {
+                    if (signedOut || !host) return fail(signedOut ? SIGNED_OUT : "the host could not start");
+                    host.then(
+                        (h) => frame.channels.get(m.ch) === channel && (m.t === "live" ? h.live(channel, m.id, m.query) : h.liveStop(channel, m.id)),
+                        (e) => fail(`the host could not start: ${(e as Error)?.message ?? e}`),
+                    );
+                };
+                // (As a call: it waits for the host, or for the session's end; a stop waits its turn behind the query it stops.)
+                const go = () => (!host && !signedOut ? void held.push(run) : run());
+                if (doubt) void doubt.then(go);
+                else go();
             } else if (message.t === "view-module" || message.t === "views") {
                 const channel = frame.channels.get(message.ch);
                 if (!channel || typeof message.id !== "number") return;
@@ -573,7 +595,7 @@ export const memoryPorts = (): { host: Port<ToHost, FromHost>; frame: Port<FromH
 // ----------------------------------------------------------- a frame's end
 
 /** What a frame uses of a host, wherever the host is. */
-export type HostLike = Pick<ClientHost, "attach" | "detach" | "call" | "networkName" | "pageSaw" | "answered" | "viewModule" | "views" | "undecided" | "proceed" | "end">;
+export type HostLike = Pick<ClientHost, "attach" | "detach" | "call" | "live" | "liveStop" | "networkName" | "pageSaw" | "answered" | "viewModule" | "views" | "undecided" | "proceed" | "end">;
 
 /** The host behind `port`, for this frame. `sign` has a transaction signed here. */
 export const remoteHost = (
@@ -647,6 +669,15 @@ export const remoteHost = (
             const ch = names.get(channel);
             if (ch === undefined) return;
             port.post({ t: "call", ch, id, method, args });
+        },
+        live(channel, id, query) {
+            const ch = names.get(channel);
+            if (ch === undefined) return;
+            port.post({ t: "live", ch, id, query });
+        },
+        liveStop(channel, id) {
+            const ch = names.get(channel);
+            if (ch !== undefined) port.post({ t: "live-stop", ch, id });
         },
         networkName(channel, id) {
             const ch = names.get(channel);

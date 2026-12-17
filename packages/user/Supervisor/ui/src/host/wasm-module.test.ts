@@ -44,12 +44,17 @@ const moduleSaying = (said: number | undefined): Uint8Array => {
 const start = async (said: number | undefined) => startPlugin("app", await compilePlugin("app", moduleSaying(said) as BufferSource), () => undefined);
 
 describe("the contract's version", () => {
-    it("this host runs the contract the runtime is at", () => expect(CONTRACT).toBe(1));
+    it("this host runs the contracts up to the one a module answers more than once from", () => expect(CONTRACT).toBe(2));
     it("a module that says nothing is of version 1 and is run", async () => {
-        expect((await start(undefined)).name).toBe("app");
+        const running = await start(undefined);
+        expect(running.name).toBe("app");
+        expect(running.contract).toBe(1);
     });
-    it("a module of this host's version is run", async () => {
-        expect((await start(CONTRACT)).name).toBe("app");
+    it("a module of this host's version is run, and what it said is kept for the broker", async () => {
+        const running = await start(CONTRACT);
+        expect(running.name).toBe("app");
+        expect(running.contract).toBe(2);
+        expect((await start(1)).contract).toBe(1);
     });
     it("a module built for a newer contract is refused in words, before it runs", async () => {
         const refused = await start(CONTRACT + 1).then(

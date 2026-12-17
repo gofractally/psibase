@@ -30,7 +30,9 @@ export class ModuleRefused extends Error {}
  * which says what makes it change). A module says the one it was built for
  * with its export `contract() -> u32`; a module without one is of version 1.
  */
-export const CONTRACT = 1;
+export const CONTRACT = 2;
+/** The contract from which a module answers a request more than once (`psibase_client_plugin::CONTRACT_STREAMS`): a live query is opened only on such a one. */
+export const CONTRACT_STREAMS = 2;
 /** The oldest contract this host still runs. */
 const OLDEST_CONTRACT = 1;
 // The words of rust/clpsi/src/wasm.rs (`BUILT_FOR_NEWER`, `BUILT_FOR_OLDER`), for this host.
@@ -46,6 +48,8 @@ export type Delivered = { sent: Uint8Array[]; trapped: boolean };
 
 export interface PluginModule {
     readonly name: string;
+    /** The contract the module said it was built for (its export `contract`; none: 1). The broker is told before the module is added. */
+    readonly contract: number;
     /** The module's packed schema: its methods, events and tables. */
     schema(): Uint8Array;
     /** One packed envelope in; what the module sent meanwhile. */
@@ -167,6 +171,7 @@ export const startPlugin = async (
 
     return {
         name,
+        contract,
         schema() {
             const len = exports.schema(0);
             const ptr = exports.alloc(len);
