@@ -481,8 +481,17 @@ namespace psibase::zip
             {
                check(false, "Split archives not supported");
             }
-            check(locator.endOfCentralDirectoryOffset < buf.size(), "bad end of central directory");
-            if (read(buf.subspan(locator.endOfCentralDirectoryOffset), endRecord64) &&
+            // The zip64 record ends where its locator begins. Reading it from a span that runs
+            // on to the end of the archive could never use it up, so the record was never taken
+            // and an archive that needs it (more than 65535 files, or a central directory past
+            // 4 GiB) could not be read.
+            const std::size_t locatorPos = endOfCentralDirectory.data() - buf.data() -
+                                           Zip64EndOfCentralDirectoryLocator::fixedSize;
+            check(locator.endOfCentralDirectoryOffset <= locatorPos,
+                  "bad end of central directory");
+            if (read(buf.subspan(locator.endOfCentralDirectoryOffset,
+                                 locatorPos - locator.endOfCentralDirectoryOffset),
+                     endRecord64) &&
                 endRecord64.signature == Zip64EndOfCentralDirectoryRecord{}.signature)
             {
                auto overwrite = [](auto val, auto& val64)
