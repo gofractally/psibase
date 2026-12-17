@@ -1246,7 +1246,7 @@ mod tests {
             152 + 8,
             "two places after the fixed members"
         );
-        let mut longer = (156u32 + 8 + 12).to_le_bytes().to_vec();
+        let mut longer = (152u32 + 8 + 12).to_le_bytes().to_vec();
         longer.extend_from_slice(&plain[4..4 + 152]);
         for place in 0..2 {
             let at = 4 + 152 + 4 * place;
