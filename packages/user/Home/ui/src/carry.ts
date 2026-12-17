@@ -85,13 +85,21 @@ export const PROTOCOL = 1;
 /** The id the page library gives its frame of the supervisor's host, and looks for (common-lib client-plugin.ts `HOST_FRAME`). */
 export const HOST_FRAME_ID = "iframe-client-host";
 
-const CARRIED: ReadonlySet<string> = new Set(["open", "call", "close", "network-name", "seal", "unseal"]);
-const BACK: ReadonlySet<string> = new Set(["state", "reply", "event", "network-name", "seal"]);
+const CARRIED: ReadonlySet<string> = new Set(["open", "call", "close", "network-name", "seal", "unseal", "live", "live-stop"]);
+const BACK: ReadonlySet<string> = new Set(["state", "reply", "event", "network-name", "seal", "live-end"]);
+/**
+ * A PAGE'S LIVE QUERY (common-lib client-plugin.ts `live`) is carried as a call is: on the page's own channel, to the
+ * app the dock made its frame for. The query and every answer are BYTES (`Uint8Array`) and go on as they came: the
+ * dock reads neither and makes neither text. The most a query and one answer may be (common-lib messaging).
+ */
+export const LIVE_QUERY_MAX_BYTES = 64 * 1024;
+export const LIVE_ITEM_MAX_BYTES = 8 * 1024 * 1024;
+const isBytes = (value: unknown, most: number): value is Uint8Array => Object.prototype.toString.call(value) === "[object Uint8Array]" && (value as Uint8Array).byteLength <= most;
 /**
  * What the dock does for a page beside calls, as its hello says it (common-lib dock.ts `DockHello.carries`): `seal`
  * (carried to the supervisor's frame) and `peer` (the introducer, which the dock itself is the router of: peer.ts).
  */
-export const CARRIES: readonly string[] = ["seal", "peer"];
+export const CARRIES: readonly string[] = ["seal", "peer", "live"];
 /** The most hex a `seal` / `unseal` carries: what the supervisor takes (host/seal.ts `SEALED_CAP`), as hex. */
 const SEAL_HEX = 2 * (2 * 262_144 + 256);
 /** Not done by the vault: `code` is the supervisor's word for why ("locked", "another-account", "refused", "unavailable"). */
@@ -238,8 +246,8 @@ export const userOfState = (payload: unknown): string | undefined => {
 export const carrier = (deps: {
     /** To the supervisor's frame. */
     post(message: object): void;
-    /** To a page's window, at its app's origin. */
-    tell(page: PageId, message: object): void;
+    /** To a page's window, at its app's origin. `transfer`: what of the message is handed over, not copied (a live answer's bytes). */
+    tell(page: PageId, message: object, transfer?: Transferable[]): void;
     /** Who the dock is signed in as. */
     who(): string | null;
     /**
@@ -294,6 +302,8 @@ export const carrier = (deps: {
                 ? { kind: "reply", id, ok: false, source: "host", code: "unavailable", message }
                 : m.action === "seal" || m.action === "unseal"
                   ? { kind: "seal", id, ok: false, code: "unavailable", message }
+                  : m.action === "live"
+                    ? { kind: "live-end", id, message }
                   : m.action === "network-name"
                     ? { kind: "network-name", id, ok: false, message }
                     : m.action === "session"
@@ -518,6 +528,14 @@ export const carrier = (deps: {
             else if (m.action === "call") {
                 if (typeof m.id !== "number" || typeof m.method !== "string" || typeof m.args !== "string") return true;
                 deps.post({ type: REQUEST, channel, action: "call", id: m.id, method: m.method, args: m.args, ...(typeof m.as === "string" ? { as: m.as } : {}) });
+            } else if (m.action === "live") {
+                // (Its bytes as they came; what is not bytes, or is more than a query may be, is not carried, and the page is told.)
+                const query = (data as { query?: unknown }).query;
+                if (typeof m.id !== "number") return true;
+                if (!isBytes(query, LIVE_QUERY_MAX_BYTES)) return deps.tell(page, { type: MESSAGE, channel: m.channel, payload: { kind: "live-end", id: m.id, message: `a live query is bytes, at most ${LIVE_QUERY_MAX_BYTES} of them` } }), true;
+                deps.post({ type: REQUEST, channel, action: "live", id: m.id, query });
+            } else if (m.action === "live-stop") {
+                if (typeof m.id === "number") deps.post({ type: REQUEST, channel, action: "live-stop", id: m.id });
             } else if (m.action === "network-name") {
                 if (typeof m.id === "number") deps.post({ type: REQUEST, channel, action: "network-name", id: m.id });
             } else if (m.action === "seal" || m.action === "unseal") {
@@ -664,6 +682,18 @@ export const carrier = (deps: {
                 roleAnswers.delete(m.channel);
                 const id = (m.payload as { id?: unknown }).id;
                 return deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: "result" in role ? { kind: "reply", id, ok: true, json: JSON.stringify(role.result) } : { kind: "reply", id, ok: false, message: role.refused.slice(0, 200) } });
+            }
+            if (kind === "live") {
+                // ONE ANSWER OF A PAGE'S LIVE QUERY: its bytes go on as they came, handed over to the page's window.
+                // What is not an answer as it is carried, or is more than one may be, ends the query: the page is
+                // told in words, and the supervisor that nobody waits.
+                const item = m.payload as { id?: unknown; block?: unknown; pending?: unknown; answer?: unknown };
+                if (typeof item.id !== "number") return;
+                if (!Number.isInteger(item.block) || (item.block as number) < 0 || typeof item.pending !== "boolean" || !isBytes(item.answer, LIVE_ITEM_MAX_BYTES)) {
+                    deps.post({ type: REQUEST, channel: m.channel, action: "live-stop", id: item.id });
+                    return deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: { kind: "live-end", id: item.id, message: "what came for the live query is not an answer of one (or is more than 8 MiB)" } });
+                }
+                return deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: { kind: "live", id: item.id, block: item.block, pending: item.pending, answer: item.answer } }, [item.answer.buffer as ArrayBuffer]);
             }
             if (BACK.has(kind) || (channel.terminal && BACK_TO_TERMINAL.has(kind))) deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: m.payload });
         },
