@@ -272,10 +272,19 @@ a handle the broker holds; they go first in the transaction. *Which app is asked
 setting (the resource service's name, `vserver`; `clpsi`: `$CLPSI_FUEL_APP`), not something a
 plugin or a view can say. *The user is not asked about what is added:* their auto-fill setting
 on the device is their word for it, and whether a transaction needs their approval is decided
-by what was asked for before anything was added. The plugin has a few seconds; if it fails, is
+by what was asked for before anything was added. The plugin has 8 seconds; if it fails, is
 late or does not exist, the transaction goes on as it was: keeping fuel up never fails the
 transaction it travels with. A transaction the chain refuses for want of fuel fails with the
 kind `out-of-fuel`.
+
+*What the host holds a refill to* (`host/consent.ts`, `fuelShape`, `readAutoFill`): exactly
+`tokens.transfer` then `vserver.refresh_res()`. The transfer goes from the user's own balance
+into the user's own fuel, in the billing token, of more than 0 and at most the top-up level,
+with the memo `REFILL_MEMO` and nothing else. The setting is the device's row of the resource
+app's plugin (`AutoFill`). With no row it is on, below 20 percent, up to the account's first
+fuel. The host does not check that the fuel was low, and nothing bounds how often a refill
+rides a transaction: the plugin decides that (`refill`). The plugin has 8 seconds
+(`FUEL_TIMEOUT_MS`).
 
 ### Asking the user
 
@@ -470,7 +479,10 @@ design, to be decided once for both.
 as is read from the key store's sealed record, which a frame cannot read there (the client
 key is in a cookie). For the page's own app the legacy key store is asked instead, so OWN
 works; for the app that keeps a standing permission nothing can establish its session, so
-STANDING is REFUSED on WebKit until signing and these records are at the vault's origin.
+STANDING is refused on WebKit: the check finds no session for `s` (`host/frame.ts`,
+`enteredAs`) and fails closed. There is no browser test; it follows from the record not being
+readable. What lifts it is open (gofractally/psibase#2376); the vault's origin is apart under
+each site in Safari too.
 
 *What Safari keeps apart, as checked on Safari itself* (26.3.1, macOS, HTTPS on a registered
 domain; gofractally/psibase#2376 has the table; iOS, a private window and the removal of
@@ -486,12 +498,10 @@ only thing in the browser that is one for all apps' pages.** What follows for wh
 described on this page, each a FAULT against the rule that the supervisor's origin is one
 store for every app's page, not a limit to accept:
 
-- the host's record of a standing permission (IndexedDB) written under the page of the app
-  that keeps it is not there under the asking app's page: a second reason STANDING is
-  refused there. A record that is not found is never a permission, and no other top-level
-  page's copy is trusted: this refusal is the interim, fail-closed behaviour;
-- a client plugin's persistent tables (IndexedDB) and the lock that makes a table's
-  read-modify-write exclusive hold within one app's pages only;
+- a client plugin's persistent tables (IndexedDB), including the rows that hold its
+  standing permissions, and the lock that makes a table's read-modify-write exclusive hold
+  within one app's pages only; together with the session (above) this is why STANDING is
+  refused there;
 - the floor record and every `storage` event (`localStorage`) stay within one app's pages:
   a reload of the same app's page is covered, another app's page is not, and nothing in the
   browser tells one app's frame that the user signed out under another's;
@@ -499,7 +509,7 @@ store for every app's page, not a limit to accept:
   event socket per app the user has open, a floor per host, each app's transactions
   serialised only among themselves, and a plugin that another app addresses is NOT loaded
   because its own app's tab happens to be open;
-- the sealed records of the legacy key store are in that same `localStorage`: a frame reads
+- the legacy key store's sealed session records are in that same `localStorage`: a frame reads
   only what a supervisor frame under the same app's page wrote.
 
 Where these records should live so that they are one on every engine is open
@@ -570,8 +580,10 @@ changed the setting on the chain.)
 *The denylist* (policy, by service, in the check): STANDING is refused for, and CONFIRMED
 will never approve, actions of the account-control services: every service whose name
 begins `auth-` (`auth-sig`, `auth-any`, `auth-delg`, `auth-dyn`, `auth-none`, `auth-rcovr`),
-`accounts`, `setcode`, `staged-tx`, `packages`, `transact`. Their actions are sent only from
-their own apps' pages (OWN). The `auth-` rule is a match on the name's beginning: an account
+`accounts` (and `setcode`, whose actions are `accounts`'s: it names it as its front and has
+no page), `staged-tx`, `packages`, `transact`, `key-roots`. Their actions are sent only from
+their own apps' pages (OWN). `key-roots`'s actions are never an app's: the host adds them
+itself (the publication suffix, and the person's remove in the dock). The `auth-` rule is a match on the name's beginning: an account
 anybody creates with such a name (`auth-foo`) is denied STANDING too, whatever it is. That
 errs on the safe side: its own pages still send its own actions, and nothing is signed for it
 under another app's page without the user.
@@ -850,13 +862,16 @@ Every host follows the same rule: the browser host checks the same export.
     says `CLIENT_HOST_READY` with the version of the messages it speaks, and a page that
     hears another version or nothing removes it and uses the legacy frame. It never fails
     for it. The host-only frame has a content policy of its own (`default-src 'none'`,
-    scripts and connections as the legacy frame's, no styles, images, fonts, frames or
-    forms): the legacy path may still be loaded INTO it, see the next two points. For that
+    scripts and connections as the legacy frame's, `worker-src 'self'`, no styles, images,
+    fonts or forms; frames: only the vault's (`vault.<network>`) and
+    `supervisor.<network>/outside.html`): the legacy path may still be loaded INTO it, see
+    the next two points. For that
     one reason its `script-src` and `connect-src` are as wide as the legacy frame's,
     `blob:` included (the legacy loader imports transpiled plugin modules from `blob:`
-    URLs). They narrow (no `blob:`, connections to this origin and the event socket only)
-    when signing moves to the vault's origin, or to a nested legacy frame of its own (then
-    `frame-src 'self'`).
+    URLs). Signing keys are in the vault now, yet the policy stays wide, because the legacy
+    supervisor runtime is still loaded into the frame on the first transaction; every
+    transaction is packed and submitted through the legacy path. When the policy narrows is
+    not decided.
     Both frames take messages only from this network's origins IN THEIR OWN SCHEME AND PORT
     (`host/origin.ts`): on an https network an `http://<app>.<root>` page, the one origin
     somebody on the path can produce, is not the app.
@@ -872,12 +887,13 @@ Every host follows the same rule: the browser host checks the same export.
     not that user's, WebKit, where the client key is in a cookie). The format is stated
     once, as named constants beside the names of the Rust items they mirror, and those
     items point back. This lasts until the vault has its own origin.
-  - *Signing in the browser stays where it is for now:* the user's keys are in the legacy key
-    store, and a client plugin's transaction is handed to it (`Supervisor.hostSubmit`). The
-    vault as its own origin (`vault.<network>`, running `vault.wasm`) is the design and is
-    not built. In the host-only frame the legacy supervisor is imported at the FIRST
-    transaction (`src/legacy-start.ts`): that one transaction pays for the legacy plugin
-    loader and `transact`'s plugins, the next ones do not.
+  - *Signing in the browser:* the user's keys are in the vault, on its own origin
+    (`vault.<network>`, `packages/user/Vault`), and nothing else holds them. A client plugin's
+    transaction is still packed by the legacy `transact` plugin (`Supervisor.hostSubmit`).
+    The vault signs its digest (`ks/sign`), and the frame compares the bytes with the checked
+    list before the push. In the host-only frame the legacy supervisor is imported at the
+    first transaction (`src/legacy-start.ts`). The vault being shown the transaction itself
+    (`ks/sign-tx`) is not built.
   - *The token is the user's on every app's host.* The node accepts a login token whose
     audience is the network's ROOT host (`RTransact.cpp`, `decoded.aud == rootHost`), not an
     app's; which account an app is entered as is the device's record, not something the node
@@ -1002,7 +1018,10 @@ supplies the key, the port, the nonce and the machine's claimed name.
    terminal whose code you type will be able to act as `<account>` until you replace the
    account's signing key. It will also be able to read everything sealed to `<account>` on
    this network, in every app, including apps you have not opened yet … Replacing the signing
-   key does not take that back. There is no way yet to take this back.* A code that is not
+   key does not take that back. The terminal's vault keeps that secret in its memory only,
+   never in a file: it is gone when that vault stops or you sign the terminal out.* Only
+   that terminal can forget it, by stopping its vault or signing out. Nothing yet takes it
+   back from another device (`APP-KEYS-DESIGN.md`, revocation). A code that is not
    the link's for that account is refused THERE: no passkey is asked, nothing is sealed,
    nothing is sent. Then the page checks that this browser holds a passkey for the account and
    has the user approve with it. (Two kinds of account cannot be handed off, and the page says
@@ -1389,13 +1408,14 @@ plugin first.
 
 (Decided. STAGE 1 IS BUILT: the process, and one terminal attached to it; STAGES 2a AND 2b
 are built: every attended terminal of a user in the one process; see "What is built" for
-exactly what, and for the one place the built thing departs from this text: the socket's
-path.)
+exactly what.)
 
 The broker is a process of its own, as the vault is: `clpsi broker serve`, one per (home,
 chain, user). It is started on demand by the first clpsi that finds none; it takes the
 user's lock (`<home>/<chain>/<user>/broker.lock`) and listens on
-`<home>/<chain>/<user>/broker.sock`; a start race is settled by the lock. It runs the
+`<home>/broker/<digest of chain and user>.sock` (a socket's path is bounded: 104 bytes on
+macOS), where `<home>` is `~/.clpsi` or `$CLPSI_HOME`; a start race is settled by the
+lock. It runs the
 broker, every plugin instance, and every terminal's view instances. EVERY attended clpsi,
 the first included, is a thin terminal attached to it: it sends keys, pointer presses and
 its size, receives composed frames, and runs no wasm. The process exits when its last
@@ -1502,8 +1522,8 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   on: tokens' standing permissions, profiles' Permission table. That is safe only because
   a grant is honoured only while the user is signed in to the app that keeps it. For a
   TRANSACTION under a kept grant that is enforced where it is signed (the check, STANDING:
-  the granting app must be entered as the same user, and the host must hold its own record
-  of the grant), with tests. For a READ under a kept grant (profiles' Permission) it is not
+  the granting app must be entered as the same user; the grant itself is the owning
+  plugin's row and its word (`under`); the host keeps no record of it), with tests. For a READ under a kept grant (profiles' Permission) it is not
   yet enforced by the host: a plugin no page opened is not loaded in the browser host, so
   nothing can exercise one; it MUST be enforced (a check of the granting app's session
   before any cross-app delivery, with a test) in the same change that builds loading such a
@@ -1606,8 +1626,7 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   this browser, with a test (see the point on logging one app out, above) and `host.ask`; bringing another
   app's page to the front for `present`; loading a plugin that another plugin addresses and no
   page has opened; a query in a form
-  other than GraphQL text on the socket (a compiled pql request is carried: see
-  "pql" below).
+  other than GraphQL text on the socket (pql: see below).
 
 Also on `bytemaster/head`, terminal only (every item is covered by `wallet_test.py` against a node):
 
@@ -1957,7 +1976,8 @@ Known shortcuts and gaps in the prototype:
   lock the keys under the other clpsi of the home.
   *What a plugin keeps in memory outlives a terminal* (it lasts as long as the process:
   "declined, not again in this session" holds for the next terminal within the grace).
-  NOT built (stages 2d and later): `clpsi call` and `session` attached, and the tests with
+  NOT built (stages 2c and later): `clpsi call` and `session` attached (stage 2d), the
+  cross-terminal display tests with two real terminals (stage 2c), and the tests with
   several processes. A connection from another uid is refused by one comparison that a unit test
   holds; no test makes such a connection (it needs a second account on the machine).
 - **The terminal's host as a process of its own, stage 2a and 2b: every terminal of a user in
@@ -2082,7 +2102,7 @@ Known shortcuts and gaps in the prototype:
 
 Recorded so that new work does not copy it: pages calling other apps' plugins and fetching
 other services (principle 2 is a convention in legacy code, not enforced); supervisor
-JavaScript calling non-host plugins by the name `"supervisor"`; keys held in the supervisor's
-own origin; raw events relayed to a page; prompts as web pages reached by a redirect that
+JavaScript calling non-host plugins by the name `"supervisor"`; who an app is entered as, and the query token,
+kept in the supervisor's own origin (the legacy key store's sealed records); raw events relayed to a page; prompts as web pages reached by a redirect that
 abandons the call; sessions as cookies; sign-in logic in TypeScript; synchronous XHR under
 every legacy plugin call.
