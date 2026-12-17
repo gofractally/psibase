@@ -288,3 +288,36 @@ fn random_is_filled_on_demand() {
         Err(Error::Stopped(_))
     ));
 }
+
+/// The module that ships with the tools: `signers/<verify service>/` under
+/// the share directory, and only if its vectors are of that service.
+#[test]
+fn the_shipped_module_is_found_by_its_verify_service() {
+    let share = std::env::temp_dir().join(format!("psibase-signer-shipped-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&share);
+    let directory = share.join("signers").join("verify-384");
+    std::fs::create_dir_all(&directory).unwrap();
+    assert!(matches!(
+        psibase_signer::shipped(&share, "verify-384"),
+        Err(Error::Missing(_))
+    ));
+    std::fs::write(directory.join("signer.wasm"), p384_wasm()).unwrap();
+    assert!(matches!(
+        psibase_signer::shipped(&share, "verify-384"),
+        Err(Error::Missing(_))
+    ));
+    std::fs::write(directory.join("signer-vectors.json"), VECTORS).unwrap();
+    let signer = psibase_signer::shipped(&share, "verify-384").unwrap();
+    assert_eq!(signer.public_key_of_secret(&[1u8; 48]).unwrap().len(), 72);
+    // the same files under another service's name are not that service's
+    let other = share.join("signers").join("verify-r1");
+    std::fs::create_dir_all(&other).unwrap();
+    for name in ["signer.wasm", "signer-vectors.json"] {
+        std::fs::copy(directory.join(name), other.join(name)).unwrap();
+    }
+    assert!(matches!(
+        psibase_signer::shipped(&share, "verify-r1"),
+        Err(Error::Vectors(_))
+    ));
+    std::fs::remove_dir_all(&share).unwrap();
+}

@@ -18,6 +18,13 @@
 //!
 //! Before a module is given a real seed it is run against the first entry
 //! of the vectors file that was published with it ([`Signer::load`]).
+//!
+//! Where a module comes from is the caller's matter, under one rule of the
+//! design: a key derived from a person's root secret is given only to the
+//! module the network's store publishes for the verify service that the
+//! account's key record names. A key FILE, which already hands this
+//! machine's tools the raw key, may be used with the module that ships
+//! with the tools ([`shipped`]).
 
 use std::fmt;
 use wasmtime::{
@@ -53,6 +60,8 @@ const EXPORTS: [&str; 6] = [
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
+    /// A file of a module that ships with the tools cannot be read
+    Missing(String),
     /// The file is not a signer module this loader runs
     Module(String),
     /// The module answered with a refusal code
@@ -67,6 +76,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Error::Missing(why) => write!(f, "no signer module: {why}"),
             Error::Module(why) => write!(f, "not a signer module: {why}"),
             Error::Refused(code) => {
                 let text = match code {
@@ -411,6 +421,30 @@ impl Signer {
         }
         Ok(())
     }
+}
+
+/// The module of the verify service `verifier` that ships with the tools:
+/// `signers/<verifier>/signer.wasm` under `data` (the tools' share
+/// directory), load-checked against the `signer-vectors.json` beside it,
+/// which must name the same verify service. For key files only (see the
+/// top of this file).
+pub fn shipped(data: &std::path::Path, verifier: &str) -> Result<Signer, Error> {
+    let directory = data.join("signers").join(verifier);
+    let read = |name: &str| {
+        let path = directory.join(name);
+        std::fs::read(&path).map_err(|e| Error::Missing(format!("{}: {e}", path.display())))
+    };
+    let wasm = read("signer.wasm")?;
+    let vectors = String::from_utf8(read("signer-vectors.json")?)
+        .map_err(|_| Error::Vectors("not text".into()))?;
+    let named = Vectors::parse(&vectors)?.verifier;
+    if named != verifier {
+        return Err(Error::Vectors(format!(
+            "the file in {} is of {named}, not of {verifier}",
+            directory.display()
+        )));
+    }
+    Signer::load(&wasm, &vectors)
 }
 
 /// One entry of a signer-vectors.json

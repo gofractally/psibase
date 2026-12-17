@@ -213,12 +213,64 @@ impl Signer for EcdsaPrivateKey {
 #[cfg(not(target_family = "wasm"))]
 const OID_SECP384R1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.132.0.34");
 
-/// A P-384 private key held in memory (gofractally/psibase#2554).
+/// A key type's signer module, as a program holds it
+/// (gofractally/psibase#2554): the one program that makes the type's public
+/// keys and proofs, the same file in a browser and on the command line.
+/// This library does not load modules (it is also linked by programs that
+/// sign nothing); a program that signs gives it a way to get one with
+/// [`set_signer_modules`]. `rust/psibase_signer` is the loader.
+#[cfg(not(target_family = "wasm"))]
+pub struct SignerModule {
+    /// The public key of a raw private key of the type, as a claim carries
+    /// it
+    pub public_key_of_secret: Box<dyn Fn(&[u8]) -> Result<Vec<u8>, anyhow::Error> + Send + Sync>,
+    /// The proof of a raw private key over a transaction id, as the verify
+    /// service accepts it
+    pub sign_with_secret:
+        Box<dyn Fn(&[u8], &[u8; 32]) -> Result<Vec<u8>, anyhow::Error> + Send + Sync>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl std::fmt::Debug for SignerModule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SignerModule")
+    }
+}
+
+/// How this program gets the signer module of a verify service
+#[cfg(not(target_family = "wasm"))]
+pub type SignerModules =
+    Box<dyn Fn(crate::AccountNumber) -> Result<Arc<SignerModule>, anyhow::Error> + Send + Sync>;
+
+#[cfg(not(target_family = "wasm"))]
+static SIGNER_MODULES: std::sync::OnceLock<SignerModules> = std::sync::OnceLock::new();
+
+/// Gives the library the program's way to get signer modules. Once, at the
+/// start of the program; a second call changes nothing and returns false.
+#[cfg(not(target_family = "wasm"))]
+pub fn set_signer_modules(modules: SignerModules) -> bool {
+    SIGNER_MODULES.set(modules).is_ok()
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn signer_module(verifier: crate::AccountNumber) -> Result<Arc<SignerModule>, anyhow::Error> {
+    match SIGNER_MODULES.get() {
+        Some(modules) => modules(verifier),
+        None => Err(anyhow::anyhow!(
+            "a key of {verifier} is used through its signer module, and this program loads none"
+        )),
+    }
+}
+
+/// A P-384 private key held in memory (gofractally/psibase#2554). What is
+/// done with the secret (its public key, a proof) is done by verify-384's
+/// signer module, not here.
 #[cfg(not(target_family = "wasm"))]
 #[derive(Debug, Clone)]
 struct P384PrivateKey {
-    key: p384::ecdsa::SigningKey,
+    secret: Vec<u8>,
     pubkey: Vec<u8>,
+    module: Arc<SignerModule>,
 }
 
 /// The DER SubjectPublicKeyInfo of a P-384 key with its point as given:
@@ -245,37 +297,31 @@ fn p384_public_key_info(point: &[u8]) -> Result<Vec<u8>, anyhow::Error> {
     })?)
 }
 
-/// The key whose secret scalar is `secret`: exactly 48 bytes, big-endian,
-/// in [1, n-1]. (The library would take a shorter slice as a number.)
+/// The point of the public key of the private key `secret` (48 bytes,
+/// big-endian, in [1, n-1]: the module refuses anything else), compressed
+/// (49 bytes) or not (97). The module gives the compressed point; the other
+/// form of the same point is arithmetic on a public value.
 #[cfg(not(target_family = "wasm"))]
-fn p384_signing_key(secret: &[u8]) -> Result<p384::ecdsa::SigningKey, Error> {
-    if secret.len() != 48 {
-        return Err(Error::InvalidKey);
-    }
-    p384::ecdsa::SigningKey::from_slice(secret).map_err(|_| Error::InvalidKey)
-}
-
-/// The point of `key`'s public key, compressed (49 bytes) or not (97).
-#[cfg(not(target_family = "wasm"))]
-fn p384_point(key: &p384::ecdsa::SigningKey, compressed: bool) -> Vec<u8> {
-    key.verifying_key()
-        .to_encoded_point(compressed)
-        .as_bytes()
-        .to_vec()
+fn p384_point(
+    module: &SignerModule,
+    secret: &[u8],
+    compressed: bool,
+) -> Result<Vec<u8>, anyhow::Error> {
+    use p384::elliptic_curve::sec1::ToEncodedPoint;
+    let spki = (module.public_key_of_secret)(secret)?;
+    let point = crate::ec_point(&spki, crate::KeyType::Secp384r1)
+        .filter(|point| point.len() == 49)
+        .ok_or_else(|| anyhow::anyhow!("the signer module gave what is not a P-384 key"))?;
+    let key = p384::PublicKey::from_sec1_bytes(point)
+        .map_err(|_| anyhow::anyhow!("the signer module gave what is not a P-384 key"))?;
+    Ok(key.to_encoded_point(compressed).as_bytes().to_vec())
 }
 
 /// What a P-384 key signs and how (the rule of the verify-384 service): the
 /// message is the 32-byte transaction id, SHA-256 of the packed
 /// transaction; the signature is ECDSA with SHA-384 over that id, as
-/// r || s, 96 bytes, in the low-S form. Deterministic (RFC 6979).
-#[cfg(not(target_family = "wasm"))]
-fn p384_sign_id(key: &p384::ecdsa::SigningKey, id: &[u8; 32]) -> Vec<u8> {
-    use p384::ecdsa::signature::Signer as _;
-    let signature: p384::ecdsa::Signature = key.sign(id);
-    let signature = signature.normalize_s().unwrap_or(signature);
-    signature.to_bytes().to_vec()
-}
-
+/// r || s, 96 bytes, in the low-S form. Deterministic (RFC 6979). Made by
+/// the signer module.
 #[cfg(not(target_family = "wasm"))]
 impl Signer for P384PrivateKey {
     fn get_claim(&self) -> crate::Claim {
@@ -286,7 +332,7 @@ impl Signer for P384PrivateKey {
     }
     fn sign(&self, data: &[u8]) -> Vec<u8> {
         let id: [u8; 32] = Sha256::digest(data).into();
-        p384_sign_id(&self.key, &id)
+        (self.module.sign_with_secret)(&self.secret, &id).expect("Failed to sign")
     }
 }
 
@@ -800,19 +846,21 @@ pub fn load_private_key(key: &str) -> Result<Arc<dyn Signer>, anyhow::Error> {
                 // has it, which must be the form the account stores; a file
                 // without one signs for the compressed key.
                 let ec_key = sec1::EcPrivateKey::from_der(pkcs8_key.private_key)?;
-                let key = p384_signing_key(ec_key.private_key)?;
+                let module = signer_module(crate::VERIFY_384)?;
+                let secret = ec_key.private_key;
                 let point = match ec_key.public_key {
                     Some(point) => {
-                        if point != &p384_point(&key, point.len() == 49)[..] {
+                        if point != &p384_point(&module, secret, point.len() == 49)?[..] {
                             return Err(Error::InvalidKey.into());
                         }
                         point.to_vec()
                     }
-                    None => p384_point(&key, true),
+                    None => p384_point(&module, secret, true)?,
                 };
                 return Ok(Arc::new(P384PrivateKey {
                     pubkey: p384_public_key_info(&point)?,
-                    key,
+                    secret: secret.to_vec(),
+                    module,
                 }));
             }
             let pubkey = sec1::EcPrivateKey::from_der(pkcs8_key.private_key)?.public_key;
@@ -1168,16 +1216,29 @@ pub fn k1_private_key_pem(key: &crate::WifKey) -> Result<String, anyhow::Error> 
 /// that key, and it is the smaller of the two forms an account can store.
 #[cfg(not(target_family = "wasm"))]
 pub fn generate_p384_private_key_pem() -> Result<String, anyhow::Error> {
-    let key = p384::ecdsa::SigningKey::random(&mut OsRng);
-    p384_private_key_pem(&key.to_bytes(), true)
+    use rand_core::RngCore;
+    let module = signer_module(crate::VERIFY_384)?;
+    // 48 random bytes are a private key unless they are zero or not below
+    // the group order (about one draw in 2^190): then the module refuses
+    // them and others are drawn.
+    for _ in 0..8 {
+        let mut secret = [0u8; 48];
+        OsRng.fill_bytes(&mut secret);
+        if (module.public_key_of_secret)(&secret).is_ok() {
+            return p384_private_key_pem(&secret, true);
+        }
+    }
+    Err(anyhow::anyhow!(
+        "the signer module of verify-384 takes no key"
+    ))
 }
 
 /// The PKCS #8 PEM document of the P-384 private key `secret` (48 bytes,
 /// big-endian), with its public key in the form asked for.
 #[cfg(not(target_family = "wasm"))]
 pub fn p384_private_key_pem(secret: &[u8], compressed: bool) -> Result<String, anyhow::Error> {
-    let key = p384_signing_key(secret)?;
-    let point = p384_point(&key, compressed);
+    let module = signer_module(crate::VERIFY_384)?;
+    let point = p384_point(&module, secret, compressed)?;
     let ec_key = Encode::to_der(&sec1::EcPrivateKey {
         private_key: secret,
         parameters: None,

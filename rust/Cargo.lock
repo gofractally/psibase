@@ -3757,6 +3757,7 @@ dependencies = [
  "psibase-rust-workspace-hack",
  "psibase_macros",
  "psibase_names",
+ "psibase_signer",
  "psio",
  "rand_core 0.6.4",
  "regex",
@@ -3780,6 +3781,33 @@ dependencies = [
  "url",
  "varisat",
  "zip",
+]
+
+[[package]]
+name = "psibase-cli"
+version = "0.29.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "clap",
+ "dialoguer",
+ "flate2",
+ "futures",
+ "getrandom 0.2.15",
+ "hyper-util",
+ "indicatif",
+ "mime_guess",
+ "psibase",
+ "psibase-rust-workspace-hack",
+ "psibase_signer",
+ "psio",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tower",
 ]
 
 [[package]]
@@ -3869,6 +3897,7 @@ dependencies = [
  "num-traits",
  "once_cell",
  "p256",
+ "p384",
  "pbkdf2",
  "percent-encoding",
  "phf_shared 0.10.0",
