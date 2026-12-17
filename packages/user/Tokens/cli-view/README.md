@@ -93,8 +93,9 @@ back: on a token that has, it says so and asks nothing);
 `approves-holders` alone is turned `on` and `off`. What an issuer records
 for an account is `:holder allow|deny|forget <token> <account>`. A token's
 facts (`i`) say its icon as the content id's text of the image in the
-Files app, or `none`; a tag is shown as the name it is the code of, else
-as its decimal number. There is no screen here for setting what a token
+Files app, or `none`; a tag is shown as its decimal number, and as a name
+only where it is a sub-account of the user's own that has one (the
+plugin writes that name: the view never reads a number as a name). There is no screen here for setting what a token
 proxies, for cancelling one or for removing a cancelled one: the wallet's
 pages have them.
 

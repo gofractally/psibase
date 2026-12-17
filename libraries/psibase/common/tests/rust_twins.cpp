@@ -699,19 +699,37 @@ namespace
       CALL(Producers, "producers", setProducers, std::vector{producer});
       CALL(HttpServer, "http", registerServer, AccountNumber{"r-tokens"});
       // ... and for services implemented in Rust, through their C++ headers.
-      // `transfer` holds two addresses (each with an unbounded string), a
-      // memo (a bounded string) and bytes; `setOrder` ends in an optional;
-      // `nft.mint` in a bounded one.
+      // `transfer` holds two addresses (fixed, 25 bytes each: two accounts,
+      // a kind and a 64-bit tag), a memo (a bounded string), bytes and two
+      // named bytes; `setOrder` and `setOffer` end in an optional named
+      // byte; `createNamed` in a token's name (8 bytes); `setIcon` in a
+      // content id's 36 bytes; `nft.mint` ends in a bounded optional.
+      const auto escrow = TokensAddress::held(alice, bob, Tokens::Kind::firstFree);
       CALL(Tokens, "tokens", transfer, 1, TokensAddress::own(alice), TokensAddress::own(bob),
-           quantity(5), Memo{"thanks"}, std::vector<std::uint8_t>{}, std::uint8_t{0},
-           std::uint8_t{0});
-      CALL(Tokens, "tokens", transfer, 1, TokensAddress::held(alice, bob, 16),
-           TokensAddress{bob, bob, 1, "0123456789abcdef0123456789abcdef"}, quantity(5), Memo{},
-           std::vector<std::uint8_t>{1, 2, 3}, std::uint8_t{3}, std::uint8_t{0x42});
-      CALL(Tokens, "tokens", setOrder, 1, TokensAddress::held(alice, bob, 16), true,
-           std::optional<std::uint8_t>{});
-      CALL(Tokens, "tokens", setOrder, 1, TokensAddress::held(alice, bob, 16), false,
-           std::optional<std::uint8_t>{3});
+           quantity(5), Memo{"thanks"}, std::vector<std::uint8_t>{}, Tokens::TransferFlags{},
+           Tokens::Terms{});
+      CALL(Tokens, "tokens", transfer, 1, escrow,
+           TokensAddress::tagged(bob, bob, Tokens::Kind::waiting,
+                                 Tokens::Tag{0x0123'4567'89ab'cdefull}),
+           quantity(5), Memo{}, std::vector<std::uint8_t>{1, 2, 3},
+           Tokens::TransferFlags::prove | Tokens::TransferFlags::wait,
+           Tokens::Terms::beneficiaryWithdraws | Tokens::Terms::allOrNothing);
+      CALL(Tokens, "tokens", setOrder, 1, escrow, true, std::optional<Tokens::Terms>{});
+      CALL(Tokens, "tokens", setOrder, 1, escrow, false,
+           std::optional{Tokens::Terms::trusteeWithdraws | Tokens::Terms::beneficiaryWithdraws});
+      CALL(Tokens, "tokens", setOffer, 1, Tokens::Kind::own(1), std::optional<Tokens::Terms>{});
+      CALL(Tokens, "tokens", setOffer, 1, Tokens::Kind::firstFree,
+           std::optional{Tokens::Terms::trusteeWithdraws | Tokens::Terms::keepZero});
+      CALL(Tokens, "tokens", setTokenConf, 1,
+           Tokens::TokenSettings::unrecallable | Tokens::TokenSettings::uncancellable);
+      CALL(Tokens, "tokens", allowHolder, 1, alice);
+      CALL(Tokens, "tokens", denyHolder, 1, bob);
+      CALL(Tokens, "tokens", forgetHolder, 1, alice);
+      CALL(Tokens, "tokens", setIcon, 1, packageHandle);
+      CALL(Tokens, "tokens", createNamed, UserService::Precision{4}, quantity(1'0000),
+           Tokens::TokenSettings::issuerSeesAll,
+           Tokens::Proxies::transfer | Tokens::Proxies::accept,
+           *psibase::TokenName::fromExact("usd-savings"));
       CALL(Nft, "nft", mint, std::optional<UserService::NID>{});
       CALL(Nft, "nft", mint, std::optional<UserService::NID>{7});
       // The two callbacks whose argument list declares a cap.

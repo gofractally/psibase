@@ -72,7 +72,7 @@ exchange's page, the exchange asks, is not answered, and holds nothing back (ste
 
 ## The recourse rule, on a market whose tokens' issuer kept its rights
 14. With a partly filled order open: as the issuer, FREEZE the book's row (the wallet's
-    issuer page, address `exchange / exchange / 17 / <market as 32 hex digits>`). The
+    issuer page, address `exchange / exchange / 17 / <the market's number>`). The
     market says it takes nothing new; a trade is refused in words; cancelling the order
     pays the other token; the history has "Payout kept"; Funds says "... kept for you by a
     market". Unfreeze: "Collect proceeds" pays it ("Kept payout collected").

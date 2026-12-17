@@ -649,11 +649,19 @@ class Issuer extends PluginInterface {
         >("sweep");
     }
 
-    /** What the issuer records for an account before it accepts the token. */
-    get setHolder() {
-        return this._call<
-            [tokenId: TID, account: Account, standing: HolderStanding]
-        >("setHolder");
+    /** The issuer approves an account before it accepts the token. */
+    get allowHolder() {
+        return this._call<[tokenId: TID, account: Account]>("allowHolder");
+    }
+
+    /** The issuer rejects an account: its accepting the token will fail. */
+    get denyHolder() {
+        return this._call<[tokenId: TID, account: Account]>("denyHolder");
+    }
+
+    /** Takes away what the issuer recorded for an account. */
+    get forgetHolder() {
+        return this._call<[tokenId: TID, account: Account]>("forgetHolder");
     }
 
     get mint() {

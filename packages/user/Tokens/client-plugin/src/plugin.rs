@@ -502,12 +502,14 @@ fn typed_tag(text: &str) -> Result<u64> {
     api::typed_tag(text).map_err(Error::new)
 }
 
-/// How a sub-account is called: the name its tag is the code of; else
-/// the tag's number in decimal digits, and `false`.
-fn sub_name(tag: u64) -> (String, bool) {
-    match api::name_of_tag(tag) {
+/// How a pocket of the user's own, of type `kind`, is called
+/// (`api::tag_name`, the one rule): the name its tag is the code of where
+/// it is a sub-account with one; else the tag's number in decimal digits,
+/// and `false`.
+fn sub_name(tag: u64, kind: u8) -> (String, bool) {
+    match api::tag_name(tag, kind, true) {
         Some(name) => (name, true),
-        None => (api::tag_text(tag), false),
+        None => (tag.to_string(), false),
     }
 }
 
@@ -896,14 +898,17 @@ fn back_on_the_askers_origin(back: &str, asker: &str) -> Result<()> {
     }
 }
 
-fn place_address(place: &Place) -> api::Address {
+/// A place as `user` is shown it: its tag's name written only where it is
+/// a sub-account of that user's own (`api::tag_name`).
+fn place_address(place: &Place, user: &str) -> api::Address {
     api::Address {
         trustee: place.trustee.clone(),
         beneficiary: place.beneficiary.clone(),
         kind: place.kind,
         tag: place.tag,
-        name: api::name_of_tag(place.tag).unwrap_or_default(),
+        name: String::new(),
     }
+    .named_for(user)
 }
 
 fn chain_address(place: &Place) -> Result<Address> {
@@ -916,8 +921,12 @@ fn chain_address(place: &Place) -> Result<Address> {
 }
 
 /// An address an app gave, as the chain writes it: both accounts are
-/// account names.
+/// account names, and it is an address a transfer can name
+/// (`logic::address`, whose refusal this is: a tag needs a type, so type 0
+/// with a tag is `not an address`, as are the token's own unissued and
+/// retired). Refused here, before anything is kept or the user is asked.
 fn place_of(address: &api::Address) -> Result<Place> {
+    logic::address(&address.trustee, &address.beneficiary, address.kind, address.tag)?;
     Ok(Place {
         trustee: logic::account(&address.trustee)?.to_string(),
         beneficiary: logic::account(&address.beneficiary)?.to_string(),
@@ -964,11 +973,14 @@ async fn requested(row: Asked) -> Result<api::Requested> {
         api::request_state::PENDING => payment.standing.clone().or(limits),
         _ => row.given.clone(),
     };
+    let user = row.user.unwrap_or_else(host::user);
     Ok(api::Requested {
         id: row.id,
         asker: row.origin,
         sender: row.app,
-        user: row.user.unwrap_or_else(host::user),
+        from: place_address(&payment.from, &user),
+        to: place_address(&payment.to, &user),
+        user,
         what: row.what,
         token: row.token_id,
         units: if row.payment.is_some() {
@@ -977,8 +989,6 @@ async fn requested(row: Asked) -> Result<api::Requested> {
             String::new()
         },
         amount: payment.amount,
-        from: place_address(&payment.from),
-        to: place_address(&payment.to),
         memo: payment.memo,
         standing,
         made: row.asked_at,
@@ -1642,11 +1652,12 @@ const GROUP_PAGE: u32 = 100;
 const MAX_GROUP_ROWS: u32 = 1000;
 
 /// One of the user's own places as a `move` says it.
-fn own_place(address: &api::Address) -> String {
+fn own_place(address: &api::Address, me: &str) -> String {
     if address.is_own() {
         "your balance".to_string()
     } else {
-        api::name_of_tag(address.tag)
+        address
+            .tag_name(me)
             .unwrap_or_else(|| format!("the account with the tag {}", address.tag))
     }
 }
@@ -1666,9 +1677,9 @@ fn account_key(me: &str, token: u32, address: &api::Address) -> Vec<u8> {
         key.extend_from_slice(&token.to_be_bytes());
     }
     key.push(address.kind);
-    // (As it is shown: its name where it is one, so that named ones are
-    // in the order of their names.)
-    key.extend_from_slice(api::tag_text(address.tag).as_bytes());
+    // (As it is shown: a sub-account's name where it has one, so that
+    // named ones are in the order of their names.)
+    key.extend_from_slice(address.tag_text(me).as_bytes());
     key
 }
 
@@ -1759,7 +1770,6 @@ impl Tokens {
                 waiting: &waits,
                 held_for_others: balance.map_or("", |b| &b.held_for_others),
                 name: "",
-                named: false,
                 withdrawable: false,
                 whole_only: false,
                 frozen: balance.is_some_and(|b| b.frozen),
@@ -1775,11 +1785,12 @@ impl Tokens {
                     beneficiary: me.clone(),
                     kind: h.kind,
                     tag: h.tag,
-                    name: api::name_of_tag(h.tag).unwrap_or_default(),
-                };
-                let (name, named) = match mine && h.tag != 0 {
-                    true => sub_name(h.tag),
-                    false => (format!("account type {}", h.kind), true),
+                    name: String::new(),
+                }
+                .named_for(&me);
+                let name = match mine && h.tag != 0 {
+                    true => sub_name(h.tag, h.kind).0,
+                    false => format!("account type {}", h.kind),
                 };
                 let row = show::account_row(show::AccountFacts {
                     me: &me,
@@ -1790,7 +1801,6 @@ impl Tokens {
                     waiting: "",
                     held_for_others: "",
                     name: &name,
-                    named,
                     withdrawable: h.withdrawable,
                     whole_only: h.whole_only,
                     frozen: h.frozen,
@@ -1860,8 +1870,8 @@ impl Tokens {
             format!(
                 "Moved {} from {} to {}",
                 amt(units, &info),
-                own_place(&from),
-                own_place(&to)
+                own_place(&from, &user),
+                own_place(&to, &user)
             ),
             &[],
         );
@@ -1869,8 +1879,8 @@ impl Tokens {
             did,
             format!(
                 "{} to {}: {} {}",
-                own_place(&from),
-                own_place(&to),
+                own_place(&from, &user),
+                own_place(&to, &user),
                 amount.trim(),
                 info.label.clone()
             ),
@@ -2607,10 +2617,6 @@ impl ApiHandler for Tokens {
                     (false, false) => self.sub_move(d.token, d.name, d.other, d.amount).await,
                 }
             }
-            kind::NAME_ACCOUNT => match self.name_sub_account(d.token, d.name.clone()).await? {
-                true => Ok(said(format!("That is {}", d.name), &[])),
-                false => Err(Error::new(format!("No sub-account of yours of {token_name} has the name {}.", d.name))),
-            },
             kind::OFFER => {
                 let terms = match d.option.trim() {
                     "none" | "-" | "" => None,
@@ -2647,7 +2653,7 @@ impl ApiHandler for Tokens {
             }
             kind::ORDER => self.set_order(d.token, d.from, d.option.trim() == "on").await,
             kind::REVOKE_PAYMENT => {
-                let to = api::Address { name: api::name_of_tag(d.to.tag).unwrap_or_default(), ..d.to.clone() };
+                let to = d.to.clone().named_for(&host::user());
                 self.revoke_payment(account.clone(), d.token, d.to).await?;
                 Ok(said(format!("@{account} may no longer pay {token_name} to {} without asking", to.words()), &[&account]))
             }
@@ -3077,7 +3083,7 @@ impl ApiHandler for Tokens {
             if !is_sub(&h, &me) {
                 continue;
             }
-            let (name, named) = sub_name(h.tag);
+            let (name, named) = sub_name(h.tag, h.kind);
             out.edges.push(psibase_client_plugin::page::Edge {
                 cursor,
                 node: api::SubAccount {
@@ -3129,7 +3135,7 @@ impl ApiHandler for Tokens {
             if !is_sub(&h, &user) {
                 continue;
             }
-            let (name, named) = sub_name(h.tag);
+            let (name, named) = sub_name(h.tag, h.kind);
             edges.push(api::SubAccount {
                 token: label(&tokens, h.token_id),
                 token_id: h.token_id,
@@ -3303,15 +3309,6 @@ impl ApiHandler for Tokens {
         .await
     }
 
-    async fn name_sub_account(&self, token: u32, name: String) -> Result<bool> {
-        own_view_only()?;
-        let me = signed_in()?;
-        let (_, tag) = sub_tag(&name)?;
-        // Its address follows from the name: asked for by that address.
-        // There is nothing to keep: the name is read back from the tag.
-        Ok(sub_kind(me, token, tag).await?.is_some())
-    }
-
     async fn set_offer(&self, token: u32, kind: u8, terms: Option<u8>) -> Result<Receipt> {
         own_view_only()?;
         signed_in()?;
@@ -3346,7 +3343,10 @@ impl ApiHandler for Tokens {
         memo_text: String,
     ) -> Result<Receipt> {
         own_view_only()?;
-        signed_in()?;
+        let me = signed_in()?.to_string();
+        // (Their tags' names as this user is shown them, whatever the
+        // view wrote in `name`.)
+        let (from, to) = (from.named_for(&me), to.named_for(&me));
         let memo = memo(&memo_text)?;
         let (source, target) = (
             logic::address(&from.trustee, &from.beneficiary, from.kind, from.tag)?,
@@ -3389,7 +3389,7 @@ impl ApiHandler for Tokens {
 
     async fn set_order(&self, token: u32, address: api::Address, on: bool) -> Result<Receipt> {
         own_view_only()?;
-        signed_in()?;
+        let address = address.named_for(&signed_in()?.to_string());
         let at = logic::address(
             &address.trustee,
             &address.beneficiary,
@@ -3941,6 +3941,7 @@ impl ApiHandler for Tokens {
     ) -> Result<Receipt> {
         own_view_only()?;
         let me = signed_in()?;
+        let from = from.named_for(&me.to_string());
         let memo = memo(&memo_text)?;
         let source = logic::address(&from.trustee, &from.beneficiary, from.kind, from.tag)?;
         let info = known_token(token).await?;
@@ -3988,7 +3989,7 @@ impl ApiHandler for Tokens {
 
     async fn freeze(&self, token: u32, address: api::Address, frozen: bool) -> Result<Receipt> {
         own_view_only()?;
-        signed_in()?;
+        let address = address.named_for(&signed_in()?.to_string());
         let at = logic::address(
             &address.trustee,
             &address.beneficiary,
@@ -4306,7 +4307,7 @@ impl ApiHandler for Tokens {
             }
             let sub = is_sub(&row, &user);
             let name = if sub {
-                sub_name(row.tag).0
+                sub_name(row.tag, row.kind).0
             } else {
                 String::new()
             };
@@ -4631,6 +4632,7 @@ impl ApiHandler for Tokens {
     async fn payment_permissions(&self, page: Page) -> Result<Connection<api::StandingPermission>> {
         own_view_only()?;
         let rows = Table::<StandingTo>::new().range(page).await?;
+        let user = host::user();
         let tokens = tokens_of(rows.nodes().map(|row| row.token_id)).await?;
         let now = now_seconds();
         Ok(rows.map(|row| {
@@ -4652,7 +4654,7 @@ impl ApiHandler for Tokens {
                     ..Default::default()
                 },
             };
-            shown.to = Some(place_address(&row.place));
+            shown.to = Some(place_address(&row.place, &user));
             shown
         }))
     }

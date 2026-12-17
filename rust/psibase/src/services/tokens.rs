@@ -675,14 +675,16 @@ pub const HOLDER_NONE: u8 = 0;
 pub const HOLDER_APPROVED: u8 = 1;
 pub const HOLDER_REJECTED: u8 = 2;
 
-/// What happens to strangers' deposits of a token into an account's
-/// balance (`setState`).
 /// What `canReceive` answers: the transfer would fail on arriving, land,
 /// or wait for the receiver to take it.
 pub const RECEIVE_FAILS: u8 = 0;
 pub const RECEIVE_LANDS: u8 = 1;
 pub const RECEIVE_WAITS: u8 = 2;
 
+/// What happens to strangers' deposits of a token into an account's
+/// balance, as the account set it (`setState`'s `state`): they wait, held
+/// under their sender, until the account takes them ([`STATE_ASK`]); they
+/// land ([`STATE_ACCEPT`]); they fail ([`STATE_REJECT`]).
 pub const STATE_ASK: u8 = 0;
 pub const STATE_ACCEPT: u8 = 1;
 pub const STATE_REJECT: u8 = 2;
@@ -1563,8 +1565,11 @@ mod address_tests {
         text.parse().unwrap()
     }
 
-    /// The bytes every twin of `Address` must pack to (the service's own
-    /// type and the wallet's client API hold theirs to the same vector).
+    /// The bytes every twin of `Address` must pack to: this type, and the
+    /// service's own (held to the same vector in the service's tests,
+    /// `an_address_packs_to_its_25_bytes_and_the_final_records_to_theirs`).
+    /// (The wallet's client API has no such twin: its `Address` is what a
+    /// view is shown, with its accounts as text, and is not these bytes.)
     pub const VECTOR: [u8; 25] = [
         0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, // trustee
         0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, // beneficiary
@@ -1660,7 +1665,9 @@ mod address_tests {
 
     #[test]
     fn the_key_of_an_address_row_ends_with_the_tag() {
-        let address = Address::tagged(account("vserver"), account("alice"), Kind::own(16), Tag(9));
+        // (What `vserver` holds for `alice` under its type 16, the first
+        // a trustee gives a meaning of its own, with the tag 9.)
+        let address = Address::tagged(account("vserver"), account("alice"), Kind::FIRST_FREE, Tag(9));
         let key = address_key(3, &address);
         // table index, beneficiary, token, trustee, kind, tag.
         assert_eq!(key.len(), 1 + 8 + 4 + 8 + 1 + 8);

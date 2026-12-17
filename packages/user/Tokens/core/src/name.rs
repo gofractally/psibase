@@ -21,11 +21,19 @@
 //!
 //! THE CHAIN KEEPS THE NUMBER AS IT IS GIVEN and checks only that it is
 //! not 0: the coder's tables (3 KB) are not in the action service, whose
-//! memory is limited. Whoever makes a name from text makes it with
-//! [`TokenName::parse`], which gives a name's exact code or nothing; and
-//! whoever shows one shows [`TokenName::text`], which is nothing for a
-//! number that is no name's code: such a token is called as an unnamed
-//! one.
+//! memory is limited. Whoever makes a name from text makes it with the
+//! coder, which gives a name's exact code or nothing; and whoever shows
+//! one shows its text, which is nothing for a number that is no name's
+//! code: such a token is called as an unnamed one.
+//!
+//! TWO TYPES ARE CALLED `TokenName`, with one coder and one number. THIS
+//! crate's [`TokenName`] (`tokens_core::name::TokenName`) is the rules'
+//! and the wallet's, inside the Tokens package: made from text with
+//! [`TokenName::parse`], shown with [`TokenName::text`]. The SDK's
+//! `psibase::services::token_types::TokenName` is what an action, a row
+//! and a query carry, and what every other service has: made from text
+//! with its `from_exact`, shown with its `text`. Neither is the other;
+//! what passes between them is the number.
 
 /// The longest name, in characters.
 pub const MAX_NAME: usize = 18;

@@ -545,7 +545,7 @@ arguments, whoever made them:
 
 | # | service | method | arguments (pssz) | what is required |
 |---|---|---|---|---|
-| 1 | `tokens` | `transfer` | `token_id: u32, from: Address, to: Address, amount: Quantity { value: u64 }, memo: String (max 80), data: bytes, flags: u8` (1 a merkle event is asked for, 2 the transfer waits), with `Address { trustee: Account, beneficiary: Account, kind: u8, tag: String }` | `from` = `{ u, u, 0, "" }` (the user's own balance); `to` = `{ vserver, u, 31, "" }` (the user's OWN fuel: the billing service's kind for it); `0 < amount <= bufferCapacity` of the user's own auto-fill setting on the chain, which must be ON (`autoFillThresholdPercent` not 0); `token_id` = the network's billing token; `memo` EXACTLY `Refilling resource buffer` (the text the resource app's plugin writes: no text a page chose); `data` empty; `flags` 0; the bytes are the canonical packing of those arguments |
+| 1 | `tokens` | `transfer` | `token_id: u32, from: Address, to: Address, amount: Quantity { value: u64 }, memo: String (max 80), data: bytes, flags: TransferFlags, terms: Terms` (each one byte; flags: 1 a merkle event is asked for, 2 the transfer waits; terms: the terms the sender expects of the escrow it pays into, 0 for nothing stated), with `Address { trustee: Account, beneficiary: Account, kind: Kind (one byte), tag: Tag (a 64-bit number, 0 for none) }`, 25 bytes | `from` = `{ u, u, 0, 0 }` (the user's own balance); `to` = `{ vserver, u, 31, 0 }` (the user's OWN fuel: the billing service's kind for it); `0 < amount <= bufferCapacity` of the user's own auto-fill setting on the chain, which must be ON (`autoFillThresholdPercent` not 0); `token_id` = the network's billing token; `memo` EXACTLY `Refilling resource buffer` (the text the resource app's plugin writes: no text a page chose); `data` empty; `flags` 0; `terms` 0; the bytes are the canonical packing of those arguments |
 | 2 | `vserver` | `refresh_res` | none: the one byte `00` that packing no arguments gives | exactly that byte |
 
 Exactly these two, in this order, each sent by `u`; and no other action of `vserver` later
@@ -1639,7 +1639,7 @@ Also on head, terminal only (every item is covered by `wallet_test.py` against a
   a folder kept on the device whole; a clipboard.
 - Client plugins for nft, sites and profiles, each in `packages/user/<App>/client-plugin`
   (interface in `api/`), and a terminal view for profiles (`cli-view`).
-- The tokens client plugin complete: the issuer's commands, an icon (through sites'), ownership (through
+- The tokens client plugin complete: the issuer's commands, an icon (stored through the Files app, `ipfs`), ownership (through
   nft's), deposits and withdrawals, standing permissions for other apps with payments under
   them, another app's read of balances; and its terminal view with a screen or a command for
   each. `clpsi` shows a transaction that crosses apps with its arguments decoded by the

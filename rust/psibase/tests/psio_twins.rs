@@ -861,7 +861,8 @@ fn rust_and_cpp_declare_the_same_services() {
     arguments!(sites: storeSys);
     arguments!(producers: setProducers);
     arguments!(http_server: registerServer);
-    arguments!(tokens: transfer, setOrder);
+    arguments!(tokens: transfer, setOrder, setOffer, setTokenConf, allowHolder, denyHolder,
+               forgetHolder, setIcon, createNamed);
     arguments!(nft: mint);
     arguments!(x_proxy: onError);
     arguments!(x_peers: errP2P);

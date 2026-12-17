@@ -75,9 +75,12 @@ pub struct Token {
     /// routed to its issuer, and anyone may accept it.
     pub may_proxy: Proxies,
     /// Null, or the issuance is cancelled and this is the time from
-    /// which anyone may sweep what is left of it (`DateTime`: in
-    /// text an RFC 3339 time, `"2027-01-31T12:00:00Z"`; in binary the
-    /// seconds since 1970, 8 bytes).
+    /// which anyone may sweep what is left of it. In this service's
+    /// published schema the type is the scalar `DateTime` (psio's name for
+    /// a time point; the Rust type is the SDK's `TimePointSec`, which an
+    /// async-graphql schema would call `DateTimeSeconds`: not this one):
+    /// in text an RFC 3339 time, `"2027-01-31T12:00:00Z"`; in binary the
+    /// seconds since 1970, 8 bytes.
     pub cancelled: Option<TimePointSec>,
     /// The token's issuer: the account that created it, for good. Its
     /// service and its site are the token's terms.

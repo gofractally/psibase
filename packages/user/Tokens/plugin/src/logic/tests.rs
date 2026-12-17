@@ -1,5 +1,12 @@
-use super::*;
-use std::collections::BTreeSet;
+//! The tests of `logic` (declared in `lib.rs` as `logic_tests`).
+
+use crate::errors::ErrorType;
+use crate::logic::*;
+use std::collections::{BTreeMap, BTreeSet};
+use tokens_core::events::{self, Event};
+use tokens_core::ledger::{Addr, RowKey};
+use tokens_core::view::{TokenInfo, View};
+use tokens_core::{kind, orders, terms, token_flag, State};
 use tokens_core::actions::Action;
 use tokens_core::model::fuzz::{EXCHANGE_TERMS, FUEL_TERMS, TRADING};
 use tokens_core::model::{MemLedger, SERVICE};
@@ -721,8 +728,19 @@ fn a_token_is_typed_as_its_number_or_what_it_is_called_and_one_word_is_the_token
         // (The issuer is no account's name.)
         "not_an_account.gold",
     ] {
-        assert!(token_name(bad).is_err(), "{bad}");
+        // In a token's words: the number 0 names no token, anything
+        // else is not a token (never "Not an account name").
+        let zero = matches!(bad, "0" | "#0");
+        assert_eq!(
+            token_name(bad).unwrap_err(),
+            if zero { ErrorType::TokenNotFound(0) } else { ErrorType::NotAToken },
+            "{bad}"
+        );
     }
+    assert_eq!(
+        ErrorType::NotAToken.to_string(),
+        "That is not a token. Write what it is called, like psi or alice.gold, or its number."
+    );
     // The node is asked by the two texts.
     assert!(token_by_name_query("mybank", &code("usd-savings"))
         .contains(r#"tokenByName(issuer: "mybank", name: "usd-savings")"#));
@@ -1098,7 +1116,7 @@ fn history_names_each_movement_by_where_it_went() {
         BILLING_SERVICE,
         psibase::services::virtual_server::SERVICE.to_string()
     );
-    assert_eq!(FUEL_KIND, psibase::services::virtual_server::KIND_FUEL);
+    assert_eq!(FUEL_KIND, psibase::services::virtual_server::KIND_FUEL.value());
 }
 
 #[test]
@@ -2182,24 +2200,24 @@ fn a_tokens_settings_read_as_what_its_issuer_may_do() {
             "{refused}"
         );
     }
-    // What an issuer records, as the service numbers it.
-    for (standing, number) in [
-        (Standing::None, 0),
-        (Standing::Approved, 1),
-        (Standing::Rejected, 2),
+    // What an issuer records, as an answer says it: a word, never a
+    // number (the number is the stored row's and the event's byte only).
+    for (word, standing) in [
+        ("none", Standing::None),
+        ("approved", Standing::Approved),
+        ("rejected", Standing::Rejected),
     ] {
-        assert_eq!(standing.number(), number);
-        assert_eq!(Standing::of(number).unwrap(), standing);
         assert_eq!(
-            tokens_core::Holder::to_u8(tokens_core::Holder::from_u8(number).unwrap()),
-            number
+            holder_from_json(&format!(r#"{{"data":{{"holder":"{word}"}}}}"#)).unwrap(),
+            standing
         );
     }
-    assert!(Standing::of(3).is_err());
-    assert_eq!(
-        holder_from_json(r#"{"data":{"holder":"rejected"}}"#).unwrap(),
-        Standing::Rejected
-    );
+    for not_a_word in [r#""2""#, "2", r#""Rejected""#] {
+        assert!(
+            holder_from_json(&format!(r#"{{"data":{{"holder":{not_a_word}}}}}"#)).is_err(),
+            "{not_a_word}"
+        );
+    }
     assert!(holder_query(3, "bob")
         .unwrap()
         .contains(r#"holder(tokenId: 3, account: "bob")"#));

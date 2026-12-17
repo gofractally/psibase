@@ -114,7 +114,7 @@ fn prepare_new_invite_impl(
             tokens::transfer::deposit(
                 sys.unwrap(),
                 &service_name,
-                Invite::KIND_DEPOSIT,
+                Invite::KIND_DEPOSIT.value(),
                 &min_cost,
                 "Create an invite",
             )?;

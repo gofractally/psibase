@@ -50,10 +50,10 @@ pub const COMMISSION_TERMS: Terms = Terms::BENEFICIARY_WITHDRAWS.with(Terms::KEE
 /// Every kind of escrow this service offers, with its terms.
 pub fn offers() -> Vec<(Kind, Terms)> {
     vec![
-        (Kind(KIND_FUEL), FUEL_TERMS),
-        (Kind(KIND_RESERVE), RESERVE_TERMS),
-        (Kind(KIND_FEES), FEES_TERMS),
-        (Kind(KIND_COMMISSION), COMMISSION_TERMS),
+        (KIND_FUEL, FUEL_TERMS),
+        (KIND_RESERVE, RESERVE_TERMS),
+        (KIND_FEES, FEES_TERMS),
+        (KIND_COMMISSION, COMMISSION_TERMS),
     ]
 }
 

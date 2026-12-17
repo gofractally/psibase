@@ -783,7 +783,7 @@ fn word(text: &str) -> String {
 /// it is (`api::draft::*`), and what the command itself says of it
 /// (`Draft::option`). A command's other words are its form's fields, in
 /// the form's order; `-` leaves one empty and the last takes the rest.
-const COMMANDS: [(&str, &str, &str); 28] = [
+const COMMANDS: [(&str, &str, &str); 27] = [
     ("send", api::draft::SEND, ""),
     ("burn", api::draft::BURN, ""),
     ("deposit", api::draft::DEPOSIT, ""),
@@ -808,7 +808,6 @@ const COMMANDS: [(&str, &str, &str); 28] = [
     ("sub in", api::draft::PUT_IN, ""),
     ("sub out", api::draft::TAKE_OUT, ""),
     ("sub move", api::draft::MOVE, ""),
-    ("sub name", api::draft::NAME_ACCOUNT, ""),
     ("offer", api::draft::OFFER, ""),
     ("allow", api::draft::ALLOW, ""),
     ("revoke", api::draft::REVOKE, ""),
@@ -1798,6 +1797,16 @@ impl Wallet {
                             ..api::Draft::of(kind)
                         };
                         let named = |row: &api::AccountRow| !row.address.name.is_empty();
+                        // One called by its number (its tag is no name's
+                        // code) is put into and taken out of by its row's
+                        // own action, which goes by its address.
+                        let by_row = |label: &str, row: &api::AccountRow| {
+                            row.shown
+                                .actions
+                                .iter()
+                                .find(|a| a.label == label)
+                                .map(|a| a.draft.clone())
+                        };
                         match (code, current) {
                             ("n", _) => Act::Form(api::Draft::of(api::draft::NEW_ACCOUNT)),
                             ("d", Some(row)) if named(&row) => {
@@ -1809,17 +1818,18 @@ impl Wallet {
                             ("m", Some(row)) if named(&row) => {
                                 Act::Form(of(api::draft::MOVE, &row))
                             }
-                            ("r", Some(row)) if !named(&row) => Act::Form(api::Draft {
-                                token: row.token.id,
-                                ..api::Draft::of(api::draft::NAME_ACCOUNT)
-                            }),
-                            ("r", Some(_)) => {
-                                self.refuse("This one has its name: it is read from the chain")
-                            }
-                            ("d" | "w" | "m", Some(_)) => self.refuse(
-                                "Its tag is a number, not a name: it is moved by name only",
+                            ("d", Some(row)) => match by_row("Put in", &row) {
+                                Some(draft) => Act::Form(draft),
+                                None => self.refuse("Nothing can be put into this one now"),
+                            },
+                            ("w", Some(row)) => match by_row("Take out", &row) {
+                                Some(draft) => Act::Form(draft),
+                                None => self.refuse("There is nothing in it to take out"),
+                            },
+                            ("m", Some(_)) => self.refuse(
+                                "It is called by a number, not a name: take it out (w) into your balance, then put that where you want it",
                             ),
-                            ("d" | "w" | "m" | "r", None) => {
+                            ("d" | "w" | "m", None) => {
                                 self.refuse("You have no sub-account yet: n makes one")
                             }
                             _ => Act::Nothing,
@@ -1937,7 +1947,7 @@ impl Wallet {
             (_, Tab::Waiting) => "1-7 screens   ↑↓ move   a accept   d decline   c take back   q quit",
             (_, Tab::Activity) => "1-7 screens   ↑↓ move (more is loaded as you go)   f with or without fuel use   s send   : command   q quit",
             (_, Tab::Issuer) => "n new  m mint  r take+destroy  t take  z freeze  v unfreeze  f give up taking back  i icon  x no icon  o own",
-            (_, Tab::Subs) => "1-7 screens   ↑↓ move   n new   d put in   w take out   m move to another   r name it   Esc leave",
+            (_, Tab::Subs) => "1-7 screens   ↑↓ move   n new   d put in   w take out   m move to another   Esc leave",
             (_, Tab::Permissions) => "1-7 screens   ↑↓ move   a allow an app   x take it back   r decide a request   q quit",
             _ => "1-7 screens   ↑↓ move (more is loaded as you go)   s send   : command   q quit",
         }

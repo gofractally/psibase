@@ -25,14 +25,16 @@ pub fn name(account: &str) -> Span<'static> {
     Span::styled(format!("@{account}"), NAME)
 }
 
-/// A tag in an address's words, by the API's one rule (`api::tag_text`):
-/// nothing for no tag, the name the number is the code of (in quotes),
-/// else the number in decimal digits.
-fn tag_words(tag: u64) -> String {
-    match (tag, api::name_of_tag(tag)) {
+/// A tag in an address's words, as the plugin wrote the address (the
+/// rule is the API's, `api::tag_name`, and the plugin applies it: `name`
+/// is written only for a sub-account of the user's own): nothing for no
+/// tag, that name in quotes, else the tag's number in decimal digits.
+/// The view never reads a number as a name itself.
+fn tag_words(address: &api::Address) -> String {
+    match (address.tag, address.name.as_str()) {
         (0, _) => String::new(),
-        (_, Some(name)) => format!(" \"{name}\""),
-        (_, None) => format!(" tag {}", api::tag_text(tag)),
+        (tag, "") => format!(" tag {tag}"),
+        (_, name) => format!(" \"{name}\""),
     }
 }
 
@@ -65,7 +67,7 @@ pub fn icon_text(handle: &[u8]) -> String {
 /// A tokens address in words, its accounts as names: "@bob", or "what
 /// @exchange holds for @alice (type 16)".
 fn place(address: &api::Address) -> Vec<Span<'static>> {
-    let tag = tag_words(address.tag);
+    let tag = tag_words(address);
     if address.is_own() {
         vec![name(&address.trustee)]
     } else if address.trustee == address.beneficiary {

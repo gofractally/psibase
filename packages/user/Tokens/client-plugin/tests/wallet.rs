@@ -5367,9 +5367,18 @@ fn what_is_typed_for_a_token_is_its_label_or_its_number_and_one_word_is_the_toke
         );
     }
     // Not a token's name: refused, and the node is not asked.
-    for (request, typed) in [(710, "0"), (711, ""), (712, "alice."), (713, "not a name")] {
-        let refused = find(request, typed).expect_err(typed);
-        assert!(!refused.is_empty(), "{typed}");
+    // In words that fit a token (never "Not an account name"); the number
+    // 0 is a number, of no token.
+    const NOT_A_TOKEN: &str =
+        "That is not a token. Write what it is called, like psi or alice.gold, or its number.";
+    for (request, typed, said) in [
+        (710, "0", "There is no token 0"),
+        (711, "", NOT_A_TOKEN),
+        (712, "alice.", NOT_A_TOKEN),
+        (713, "not a name", NOT_A_TOKEN),
+        (714, "not_an_account.gold", NOT_A_TOKEN),
+    ] {
+        assert_eq!(find(request, typed).expect_err(typed), said, "{typed}");
     }
 
     // THE TOKEN FIELD OF A FORM takes the same.
@@ -5433,10 +5442,8 @@ fn what_is_typed_for_a_token_is_its_label_or_its_number_and_one_word_is_the_toke
         let shown: api::Form = psio::from_pssz(&reply.body).unwrap();
         assert_eq!(
             field(&shown),
-            (
-                0,
-                "A token is its number, or its issuer's name of it.".to_string()
-            ),
+            // (The refusal's own words: one sentence for both.)
+            (0, NOT_A_TOKEN.to_string()),
             "{typed}"
         );
         assert!(!shown.ready, "{typed}");

@@ -1280,7 +1280,11 @@ pub mod service {
     /// the code of no text is kept as given, can be named no other way
     /// afterwards, and is shown by every reader as an unnamed token.
     /// Whoever sends this action makes the number from text with the
-    /// coder (`TokenName::from_exact`), which gives only exact codes.
+    /// coder, which gives only exact codes: `from_exact` of the SDK's
+    /// `psibase::services::token_types::TokenName`, the type of this
+    /// argument (inside this package the rules' own type of the same
+    /// name, `tokens_core::name::TokenName`, makes the same number with
+    /// its `parse`).
     ///
     /// Emits: `NameSet` (public).
     ///

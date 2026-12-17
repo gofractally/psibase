@@ -1569,39 +1569,58 @@ fn a_permission_asked_about_another_account_opens_no_form() {
 // ---------------------------------------------------------------------
 // Tags, the icon, holders and the settings given up for good.
 
-/// A TAG IS A NUMBER, SHOWN BY THE API'S ONE RULE (`api::tag_text`): the
-/// name it is the code of, else its decimal digits, whole (a tag past
-/// what a JSON number holds exactly too); never hex, and nothing for none.
+/// A TAG IS A NUMBER, SHOWN AS THE PLUGIN WROTE THE ADDRESS (the API's one
+/// rule, `api::tag_name`, is the plugin's to apply): its decimal digits,
+/// whole (a tag past what a JSON number holds exactly too), never hex,
+/// nothing for none; a name only where the plugin wrote one, which is a
+/// sub-account of the user's own. THE VIEW NEVER READS A NUMBER AS A
+/// NAME: an app's tag 3 is "tag 3", though 3 is the code of a word.
 #[test]
-fn a_tag_is_shown_as_the_name_it_is_or_as_its_decimal_number() {
-    let to = |tag: u64| {
+fn a_tag_is_shown_as_its_decimal_number_and_as_a_name_only_where_the_plugin_wrote_one() {
+    let to = |address: api::Address| {
         let mut request = payment(None, "");
-        request.to = api::Address {
-            tag,
-            // (What an app gave beside the tag is not what is shown.)
-            name: "not-this".into(),
-            ..api::Address::held("shop", "alice", 16)
-        };
+        request.to = address;
         fresh(|| words(&presented(&request)))
     };
+    let held = |tag: u64| api::Address {
+        tag,
+        ..api::Address::held("shop", "alice", 16)
+    };
+    // An app's number that is some word's code (a market 3, a ticket 8;
+    // a name's whole code too): the plugin wrote no name, the number is
+    // shown.
     let savings = api::tag_of_name("savings").unwrap();
-    let screen = to(savings);
-    assert!(
-        screen.contains(r#"what @shop holds for @alice (type 16 "savings")"#),
-        "{screen}"
-    );
-    // Above 2^53, and no name's code.
-    let large: u64 = 0xf000_0000_0000_0007;
-    assert_eq!(api::name_of_tag(large), None);
-    let screen = to(large);
+    for tag in [3, 8, savings] {
+        let screen = to(held(tag));
+        assert!(
+            screen.contains(&format!("what @shop holds for @alice (type 16 tag {tag})")),
+            "{screen}"
+        );
+    }
+    // Above 2^53.
+    let screen = to(held(0xf000_0000_0000_0007));
     assert!(
         screen.contains("what @shop holds for @alice (type 16 tag 17293822569102704647)"),
         "{screen}"
     );
     assert!(!screen.contains("f000000000000007"), "{screen}");
-    let screen = to(0);
+    let screen = to(held(0));
     assert!(
         screen.contains("what @shop holds for @alice (type 16)"),
+        "{screen}"
+    );
+    // The user's own sub-account, as the plugin names it.
+    let rent = api::Address {
+        trustee: "alice".into(),
+        beneficiary: "alice".into(),
+        kind: api::sub_account::KEPT,
+        tag: api::tag_of_name("rent").unwrap(),
+        name: String::new(),
+    }
+    .named_for("alice");
+    let screen = to(rent);
+    assert!(
+        screen.contains(r#"@alice's own holding of type 16 "rent""#),
         "{screen}"
     );
 }

@@ -942,15 +942,16 @@ pub fn arrival_sentence(state: &str, token: &str) -> String {
     }
 }
 
-/// `/token/<id>/<trustee>/<type>[/<tag>]`: the tag as it is shown
-/// (`api::tag_text`: the name it is, else its decimal digits), and no
-/// segment where there is none. `api::tag_of_text` reads the segment back.
-pub fn route(token: u32, address: &api::Address) -> String {
+/// `/token/<id>/<trustee>/<type>[/<tag>]`: the tag as it is shown to
+/// `me` (`api::tag_text`: its decimal digits, or the name of a
+/// sub-account of the user's own), and no segment where there is none.
+/// `api::tag_of_text` reads the segment back.
+pub fn route(me: &str, token: u32, address: &api::Address) -> String {
     let mut route = format!("/token/{token}/{}/{}", address.trustee, address.kind);
     if address.tag != 0 {
         route.push('/');
         // (A name is letters, digits and hyphens: nothing to encode.)
-        route.push_str(&api::tag_text(address.tag));
+        route.push_str(&address.tag_text(me));
     }
     route
 }
@@ -972,9 +973,9 @@ pub struct AccountFacts<'a> {
     pub state: &'a str,
     pub waiting: &'a str,
     pub held_for_others: &'a str,
-    /// A sub-account's name, and whether its tag is one.
+    /// What a sub-account is called: its name, or its tag's number where
+    /// the tag is no name's code.
     pub name: &'a str,
-    pub named: bool,
     /// A keeper's terms.
     pub withdrawable: bool,
     pub whole_only: bool,
@@ -1053,11 +1054,10 @@ pub fn account_row(f: AccountFacts) -> api::AccountRow {
             String::new(),
         )
     } else if mine {
-        let what = if f.named {
-            f.name.to_string()
-        } else {
-            format!("{} (its tag is not a name)", f.name)
-        };
+        // (One whose tag is no name's code is called by its number, and
+        // is put into and taken out of like any other: its row's actions
+        // go by its address.)
+        let what = f.name.to_string();
         let kept = f.address.kind == api::sub_account::KEPT;
         let detail = if kept {
             "stays when empty"
@@ -1065,23 +1065,14 @@ pub fn account_row(f: AccountFacts) -> api::AccountRow {
             "gone when empty"
         };
         let mut actions = Vec::new();
-        if f.named {
-            let between = |from: &api::Address, to: &api::Address| api::Draft {
-                from: from.clone(),
-                to: to.clone(),
-                ..of(api::draft::MOVE)
-            };
-            actions.push(action("Put in", false, true, between(&own, &f.address)));
-            if !is_zero(f.amount) {
-                actions.push(action("Take out", true, true, between(&f.address, &own)));
-            }
-        } else {
-            actions.push(action(
-                "Say its name",
-                false,
-                true,
-                of(api::draft::NAME_ACCOUNT),
-            ));
+        let between = |from: &api::Address, to: &api::Address| api::Draft {
+            from: from.clone(),
+            to: to.clone(),
+            ..of(api::draft::MOVE)
+        };
+        actions.push(action("Put in", false, true, between(&own, &f.address)));
+        if !is_zero(f.amount) {
+            actions.push(action("Take out", true, true, between(&f.address, &own)));
         }
         (
             what,
@@ -1113,7 +1104,7 @@ pub fn account_row(f: AccountFacts) -> api::AccountRow {
         let custody = |kind: &str| api::Draft {
             account: keeper.clone(),
             type_text: f.address.kind.to_string(),
-            tag: api::tag_text(f.address.tag),
+            tag: f.address.tag_text(f.me),
             ..of(kind)
         };
         let mut actions = Vec::new();
@@ -1165,7 +1156,7 @@ pub fn account_row(f: AccountFacts) -> api::AccountRow {
         };
     }
     api::AccountRow {
-        route: route(f.token.id, &f.address),
+        route: route(f.me, f.token.id, &f.address),
         token: f.token.clone(),
         token_name,
         address: f.address,
@@ -1201,7 +1192,8 @@ pub fn waiting_shown(
         token: t.token_id,
         token_text: t.token_id.to_string(),
         account: other.to_string(),
-        tag: api::tag_text(t.tag),
+        // (A waiting transfer's tag is the service's number for it.)
+        tag: api::tag_text(t.tag, tokens_core::kind::WAITING, false),
         ..api::Draft::of(kind)
     };
     let action = |label: &str, primary: bool, draft: api::Draft| api::RowAction {
@@ -1859,20 +1851,21 @@ pub fn waiting_name(memo: &str) -> String {
     format!("{what} · waiting")
 }
 
-/// What an escrow that is neither fuel nor a waiting payment is called:
-/// its tag where that is a name, and the type its trustee gave it. (The
-/// wallet knows no app's types: what an exchange calls its trading
-/// balance is "Holding · type 16" here.)
+/// What an escrow that is neither fuel nor a waiting payment nor a
+/// sub-account of the user's own is called: "Holding", its tag's number
+/// where it has a tag, and the type its trustee gave it. (The wallet
+/// knows no app's types or tags: what an exchange calls its trading
+/// balance in market 3 is "Holding 3 · type 16" here. The tag is the
+/// app's number, never read as a name: `api::tag_name`.)
 pub fn holding_name(address: &api::Address) -> String {
     let kind = if address.kind == 0 {
         String::new()
     } else {
         format!("type {}", address.kind)
     };
-    let tagged = match (address.tag == 0, api::name_of_tag(address.tag)) {
-        (true, _) => "Holding".to_string(),
-        (false, Some(name)) => name,
-        (false, None) => format!("Holding {}", address.tag),
+    let tagged = match address.tag {
+        0 => "Holding".to_string(),
+        tag => format!("Holding {tag}"),
     };
     if kind.is_empty() {
         tagged
@@ -2073,15 +2066,13 @@ pub fn groups(f: GroupFacts) -> api::Groups {
         draft,
     };
 
-    // The lines, each with its tag's name written.
+    // The lines, each with its tag's name written where it has one: a
+    // sub-account of the user's own (`api::tag_name`).
     let lines: Vec<GroupLine> = f
         .lines
         .iter()
         .map(|line| GroupLine {
-            address: api::Address {
-                name: api::name_of_tag(line.address.tag).unwrap_or_default(),
-                ..line.address.clone()
-            },
+            address: line.address.clone().named_for(me),
             ..line.clone()
         })
         .collect();
@@ -2269,7 +2260,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
             row.memo = line.memo.clone();
             let settle = |kind: &str, option: &str| api::Draft {
                 account: party.clone(),
-                tag: api::tag_text(at.tag),
+                tag: at.tag_text(me),
                 amount: line.amount.clone(),
                 option: option.to_string(),
                 ..of(kind)
@@ -2315,10 +2306,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
         } else if mine {
             // A sub-account of the user's own: the words and actions of
             // the list of accounts (`account_row`).
-            let (name, named) = match api::name_of_tag(at.tag) {
-                Some(name) => (name, true),
-                None => (api::tag_text(at.tag), false),
-            };
+            let name = at.tag_text(me);
             let shown = account_row(AccountFacts {
                 me,
                 token,
@@ -2328,7 +2316,6 @@ pub fn groups(f: GroupFacts) -> api::Groups {
                 waiting: "",
                 held_for_others: "",
                 name: &name,
-                named,
                 withdrawable: true,
                 whole_only: line.terms.all_or_nothing,
                 frozen: line.frozen,
@@ -2414,7 +2401,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
                 let custody = |kind: &str| api::Draft {
                     account: at.trustee.clone(),
                     type_text: at.kind.to_string(),
-                    tag: api::tag_text(at.tag),
+                    tag: at.tag_text(me),
                     ..of(kind)
                 };
                 let between = |option: &str, from: &api::Address, to: &api::Address| api::Draft {
@@ -2593,7 +2580,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
         )
     };
     // (The user's own by kind and then as they are called: by name.)
-    subs.sort_by_key(|row| (row.address.kind, api::tag_text(row.address.tag)));
+    subs.sort_by_key(|row| (row.address.kind, row.address.tag_text(me)));
     for_you.sort_by_key(order);
     by_you.sort_by_key(order);
 

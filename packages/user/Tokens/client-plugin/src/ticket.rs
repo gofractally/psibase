@@ -134,7 +134,11 @@ pub const NO_SUCH_TOKEN: &str = "There is no such token.";
 /// What a form says of a tag that is neither a number nor a name.
 pub const NOT_A_TAG: &str =
     "Not an escrow's tag: a tag is a number, or a name of lower-case letters, digits and hyphens.";
-pub const NOT_A_TOKEN: &str = "A token is its number, or its issuer's name of it.";
+/// What a form says of text that has none of a token's forms: the words
+/// of the refusal itself (`ErrorType::NotAToken`, the one place they are).
+pub fn not_a_token() -> String {
+    crate::errors::ErrorType::NotAToken.to_string()
+}
 pub const NOT_AN_ACCOUNT: &str = "That is not an account name.";
 pub const OWN_ACCOUNT: &str = "That is your own account.";
 pub const OWN_KEEPER: &str =
@@ -295,7 +299,6 @@ fn words(kind_: &str) -> [&'static str; 5] {
             "Moved",
             "Could not move",
         ],
-        kind::NAME_ACCOUNT => ["Its name", "Save", "Saving", "Saved", "Could not save"],
         kind::OFFER => [
             "What you offer as a keeper",
             "Save",
@@ -346,7 +349,7 @@ pub fn issuers_address(draft: &api::Draft) -> api::Address {
 }
 
 /// The kinds a form exists for.
-pub const KINDS: [&str; 30] = [
+pub const KINDS: [&str; 29] = [
     kind::SEND,
     kind::BURN,
     kind::DEPOSIT,
@@ -370,7 +373,6 @@ pub const KINDS: [&str; 30] = [
     kind::PUT_IN,
     kind::TAKE_OUT,
     kind::MOVE,
-    kind::NAME_ACCOUNT,
     kind::OFFER,
     kind::ALLOW,
     kind::REVOKE,
@@ -527,7 +529,7 @@ impl<'a> Build<'a> {
         let problem = if asked.is_empty() {
             None
         } else if !show::is_token_name(&asked) {
-            Some(NOT_A_TOKEN.to_string())
+            Some(not_a_token())
         } else if self.ctx.token.is_none() {
             Some(NO_SUCH_TOKEN.to_string())
         } else {
@@ -1184,7 +1186,7 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
                     if address.is_own() {
                         "your balance".to_string()
                     } else if address.trustee == ctx.user {
-                        match api::name_of_tag(address.tag) {
+                        match address.tag_name(&ctx.user) {
                             Some(name) => format!("your account \"{name}\""),
                             None => format!("your account with the tag {}", address.tag),
                         }
@@ -1235,11 +1237,6 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
             if let Some(amount) = b.amount_of("amount", "Amount", most) {
                 form.draft.amount = amount;
             }
-        }
-        kind::NAME_ACCOUNT => {
-            b.sub_name("name", "Name", false);
-            b.token();
-            form.note = "Made by an older wallet, which kept names on the device: say the name it was given.".to_string();
         }
         kind::OFFER => {
             b.token();

@@ -4,10 +4,8 @@ import {
     NAME_TOO_LONG,
     NOT_A_NAME,
     NO_TAG,
-    nameOfTag,
     tagArg,
     tagOf,
-    tagText,
     typedTag,
 } from "./addresses";
 import { zTag } from "./schemas";
@@ -71,24 +69,14 @@ describe("a tag is a number of 64 bits, kept exactly", () => {
         expect(JSON.stringify({ tag: tagArg(one) })).toBe(`{"tag":"${one}"}`);
     });
 
-    it("is shown as nothing, as the name it is the code of, or as its decimal digits", () => {
-        expect(tagText(NO_TAG)).toBe("");
+    it("is its decimal digits here, whatever it is the code of: a name is typed, never read back by the page", () => {
         expect(SAVINGS).toBe("2218435412");
-        expect(nameOfTag(SAVINGS)).toBe("savings");
-        expect(tagText(SAVINGS)).toBe("savings");
         expect(HOLIDAY).toBe("27225663367996035");
         expect(BigInt(HOLIDAY) > BigInt(Number.MAX_SAFE_INTEGER)).toBe(true);
-        expect(tagText(HOLIDAY)).toBe("holiday-fund");
         expect(tagArg(HOLIDAY)).toBe(HOLIDAY);
-        // A number that is no name's code: its digits, never hex.
-        expect(nameOfTag("1")).toBeUndefined();
-        expect(tagText("1")).toBe("1");
-        // One past a name's code is not that name.
-        const beside = (BigInt(SAVINGS) + 1n).toString();
-        expect(tagText(beside)).not.toBe("savings");
-        // Every tag is shown one way and typed back to itself.
-        for (const tag of ["1", "7", "255", SAVINGS, HOLIDAY, beside, "18446744073709551615"])
-            expect(typedTag(tagText(tag)).tag, tag).toBe(tag);
+        // A tag as digits is typed back to itself, the code of a name too.
+        for (const tag of ["1", "3", "8", "167", "255", SAVINGS, HOLIDAY, "18446744073709551615"])
+            expect(typedTag(tag).tag, tag).toBe(tag);
     });
 });
 

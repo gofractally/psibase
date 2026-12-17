@@ -58,18 +58,21 @@ pub mod tables {
         /// stored as whole numbers of the smallest unit. Fixed at
         /// creation.
         pub precision: u8,
-        /// The token's settings (`tokens_core::token_flag`), as bits: 1
+        /// The token's settings, as the stored byte of the interface's
+        /// `TokenSettings` (`psibase::services::tokens`; the rules'
+        /// constants are `tokens_core::token_flag`), as bits: 1
         /// unrecallable, 2 unfreezable, 4 uncancellable (each a right the
         /// issuer gave up, for good), 16 the issuer sees all (fixed at
         /// creation).
         pub flags: u8,
         /// The groups of actions routed to the issuer's service now
-        /// (`setProxies`), as bits: 1 transfer and burn, 2 accept, 4
+        /// (`setProxies`), as the stored byte of the interface's
+        /// `Proxies`, as bits: 1 transfer and burn, 2 accept, 4
         /// `setOrder` and `setOffer`, 8 `getBalance` and `getEscrow`.
         /// Always within `may_proxy`.
         pub proxies: u8,
         /// The groups the issuer may still come to route (the same
-        /// bits). Given at creation; it only loses bits (`giveUpProxy`).
+        /// bits: a `Proxies` byte too). Given at creation; it only loses bits (`giveUpProxy`).
         /// Without bit 2 the token is open to all.
         pub may_proxy: u8,
         /// The issuer: the account that created the token, for good.
@@ -209,9 +212,9 @@ pub mod tables {
         pub beneficiary: AccountNumber,
         /// The account that keeps them.
         pub trustee: AccountNumber,
-        /// The address type: 0 none, 1 a transfer that waits, 16 to 255
-        /// the trustee's own. (2 and 3, unissued and retired, are never
-        /// rows.)
+        /// The address type, as the stored byte of the interface's `Kind`:
+        /// 0 none, 1 a transfer that waits, 16 to 255 the trustee's own.
+        /// (2 and 3, unissued and retired, are never rows.)
         pub kind: u8,
         /// The token the amount is of.
         pub token: u32,
@@ -220,15 +223,17 @@ pub mod tables {
         /// What is at the address, in the token's smallest unit. The sum
         /// of this over a token's rows is its `issued - retired`.
         pub amount: u64,
-        /// `tokens_core::terms` bits: what the address is, fixed when the
-        /// row opens: 1 the trustee may withdraw, 2 the beneficiary may
+        /// The stored byte of the interface's `Terms` (the rules'
+        /// constants are `tokens_core::terms`): what the address is, fixed
+        /// when the row opens: 1 the trustee may withdraw, 2 the beneficiary may
         /// withdraw, 4 others may deposit (own balance: "accept"), 16
         /// own balance only: others' deposits are refused ("reject"), 32
         /// kept when empty, 64 all or nothing. Only bits 4 and 16 of an
         /// own balance ever change (`setState`). Never 0.
         pub terms: u8,
-        /// `tokens_core::orders` bits, which change during the row's
-        /// life: 1 the trustee's standing order for merkle events, 2 the
+        /// The stored byte of the interface's `Orders` (the rules'
+        /// constants are `tokens_core::orders`), whose bits change during
+        /// the row's life: 1 the trustee's standing order for merkle events, 2 the
         /// beneficiary's (`setOrder`), 4 frozen by the issuer (`freeze`).
         pub orders: u8,
     }

@@ -144,7 +144,6 @@ pub const CALLERS: &[(&str, Caller)] = &[
     ("sub_deposit", OwnView),
     ("sub_withdraw", OwnView),
     ("sub_move", OwnView),
-    ("name_sub_account", OwnView),
     ("set_offer", OwnView),
     ("transfer", OwnView),
     ("set_order", OwnView),

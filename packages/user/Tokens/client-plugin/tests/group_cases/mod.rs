@@ -12,10 +12,17 @@ use tokens_client_plugin::show::{self, GroupFacts, GroupLine};
 pub const ME: &str = "alice";
 
 /// The tag of the payments that wait in these cases: a number the ledger
-/// gave, and no name's code (many small numbers are one: 167 is "ck").
+/// gave, shown as that number (161).
 pub const WAITS_TAG: u64 = 0xa1;
-/// A tag that is no name's code: shown by its decimal digits.
+/// A tag that is no name's code: a sub-account under it is called by its
+/// decimal digits.
 pub const NO_NAME_TAG: u64 = 0x9f86_d081_884c_7d65;
+/// AN APP'S OWN NUMBERS AS TAGS: an exchange's market 3 and an escrow's
+/// ticket 8. Each happens to be some word's code (3 is "ends5"'s, 8 is
+/// "arerd"'s), and is shown as its number all the same: a tag is a name
+/// only at a sub-account of the user's own (`api::tag_name`).
+pub const MARKET_TAG: u64 = 3;
+pub const TICKET_TAG: u64 = 8;
 
 pub struct Case {
     pub name: &'static str,
@@ -188,6 +195,7 @@ pub fn cases() -> Vec<Case> {
             vec![
                 own("1204.5000"),
                 sub("savings", api::sub_account::KEPT, "250.0000"),
+                sub("rent", api::sub_account::KEPT, "0.0000"),
                 sub("spare", api::sub_account::PASSING, "0.5000"),
                 // A tag that is no name's code (something other than the
                 // wallet made it): listed by its number.
@@ -242,14 +250,7 @@ pub fn cases() -> Vec<Case> {
             vec![
                 own("10.0000"),
                 line("exchange", ME, 16, 0, "12.5000", 0x23),
-                line(
-                    "escrowapp",
-                    ME,
-                    20,
-                    api::tag_of_name("deal-7").unwrap(),
-                    "9.0000",
-                    0x01,
-                ),
+                line("escrowapp", ME, 20, TICKET_TAG, "9.0000", 0x01),
                 line("bridge", ME, 17, 0, "3.0000", 0x42),
             ],
         ),
@@ -262,14 +263,7 @@ pub fn cases() -> Vec<Case> {
                 line(ME, "carol", 16, 0, "2.0000", 0x02),
                 line(ME, "dave", 16, 0, "3.0000", 0x03),
                 line(ME, "erin", 17, 0, "4.0000", 0x41),
-                line(
-                    ME,
-                    "frank",
-                    18,
-                    api::tag_of_name("rent").unwrap(),
-                    "0.0000",
-                    0x27,
-                ),
+                line(ME, "frank", 18, MARKET_TAG, "0.0000", 0x27),
                 GroupLine {
                     trustee_proves: true,
                     beneficiary_proves: true,

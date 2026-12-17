@@ -11,13 +11,12 @@
 // bare number and a larger one as its decimal digits in a string (and
 // either is taken back). The page keeps EVERY tag as its decimal digits,
 // "0" for none (`tagOf`), compares tags as those texts, and hands one back
-// as it came (`tagArg`): nothing in between is a float. A tag is shown to
-// a person as the plugin's `tag_text` shows it (`tagText`): nothing for
-// none, the name it is the code of, else its digits. Never hex.
-import {
-    nameToNumber,
-    numberToName,
-} from "../../../../../../external/psio/js/src/compress-name";
+// as it came (`tagArg`): nothing in between is a float. HOW A TAG IS
+// SHOWN TO A PERSON IS THE PLUGIN'S TO SAY (`tag_name` / `tag_text` of its
+// API: a name only at a sub-account of the user's own, else the decimal
+// number): the page shows the plugin's words and never reads a number as
+// a name itself.
+import { nameToNumber } from "../../../../../../external/psio/js/src/compress-name";
 
 /** From here up a trustee gives the kinds of its escrows their meaning. */
 export const FIRST_TRUSTEE_KIND = 16;
@@ -55,21 +54,6 @@ export const tagOf = (written: unknown): Tag | undefined => {
  */
 export const tagArg = (tag: Tag): number | string =>
     BigInt(tag) <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(tag) : tag;
-
-/** The name a tag is the code of; `undefined`: it is no name's (or none). */
-export const nameOfTag = (tag: Tag): string | undefined => {
-    const number = BigInt(tag);
-    if (number === 0n) return undefined;
-    const name = numberToName(number);
-    return nameToNumber(name) === number ? name : undefined;
-};
-
-/**
- * A tag as it is shown to a person (the plugin's `tag_text`): nothing for
- * none, the name it is the code of, else its decimal digits.
- */
-export const tagText = (tag: Tag): string =>
-    tag === NO_TAG ? "" : (nameOfTag(tag) ?? tag);
 
 /** What a name that is a tag may be: the plugin's sentence (`NOT_A_NAME`). */
 export const NOT_A_NAME =

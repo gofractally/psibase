@@ -26,7 +26,7 @@ pub const DEFAULT_PAGE: u32 = 50;
 pub const BILLING_SERVICE: &str = "vserver";
 /// The kind the billing service holds an account's fuel under: its own
 /// declaration's, and no kind of the token service.
-pub const FUEL_KIND: u8 = psibase::services::virtual_server::KIND_FUEL;
+pub const FUEL_KIND: u8 = psibase::services::virtual_server::KIND_FUEL.value();
 
 /// Whether an address is the fuel the billing service holds for an
 /// account.
@@ -612,27 +612,6 @@ pub enum Standing {
     Rejected,
 }
 
-impl Standing {
-    /// As the service's `holder` query and its `HolderSet` event give it:
-    /// 0 nothing, 1 approved, 2 rejected.
-    pub fn number(self) -> u8 {
-        match self {
-            Standing::None => 0,
-            Standing::Approved => 1,
-            Standing::Rejected => 2,
-        }
-    }
-    pub fn of(number: u8) -> Result<Standing> {
-        match number {
-            0 => Ok(Standing::None),
-            1 => Ok(Standing::Approved),
-            2 => Ok(Standing::Rejected),
-            other => Err(query_error(format!(
-                "not what an issuer records for an account: {other}"
-            ))),
-        }
-    }
-}
 
 /// Where `user` stands with one token: whether it has accepted it (its own
 /// balance row exists, whatever it holds), what the issuer recorded for it
@@ -892,7 +871,9 @@ pub fn setting_to_turn_on(bit: u8, enabled: bool) -> Result<u8> {
 /// ("mybank.usd-savings"), or one word ("psi": the token of that name
 /// issued by the account of that name). The issuer has to be an
 /// account's name. Letters are read in either case: names have small
-/// letters only.
+/// letters only. Text of none of these forms is refused as
+/// `ErrorType::NotAToken` ("That is not a token. ..."); the number 0 as
+/// `There is no token 0`.
 pub use tokens_core::name::Typed as TokenName;
 
 pub fn token_name(text: &str) -> Result<TokenName> {
@@ -906,7 +887,7 @@ pub fn token_name(text: &str) -> Result<TokenName> {
         _ if text.trim_start_matches('#').bytes().all(|b| b == b'0') && text.contains('0') => {
             Err(ErrorType::TokenNotFound(0))
         }
-        _ => Err(ErrorType::InvalidAccount(text.to_string())),
+        _ => Err(ErrorType::NotAToken),
     }
 }
 
@@ -2682,5 +2663,7 @@ impl ActivityPageData {
     }
 }
 
-#[cfg(test)]
-mod tests;
+// (Its tests are `logic/tests.rs`, a module of the legacy plugin's crate
+// (`lib.rs`: `logic_tests`), not of this file: this file is also included
+// by path from the client plugin's crate, which has not the test model
+// they run on and must not compile them.)

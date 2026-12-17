@@ -6,7 +6,10 @@
 //!   never does arithmetic on precision.
 //! - Accounts are text (their names). A tag is its number, a `u64`, 0
 //!   for none: it is text only where it is shown to a person or typed by
-//!   one ([`tag_text`], [`tag_of_text`]).
+//!   one ([`tag_text`], [`tag_of_text`]). It is shown as a NAME only at
+//!   the user's own sub-accounts, which the wallet makes under names;
+//!   every other tag (an app's market, a ticket, a waiting transfer) is
+//!   shown as its decimal number.
 //! - **Every list is a connection**: a [`Page`] in (`first` + `after`, or
 //!   `last` + `before`), a [`Connection`] out. No method returns "all".
 //! - A command replies when its transaction was applied, or with the
@@ -321,7 +324,8 @@ pub struct EscrowTerms {
 /// name, the same code a token's name has. So the name is read back
 /// from the ledger on any device (`named` true). A tag that is no
 /// name's code (made by something other than the wallet) is listed by
-/// its number (`named` false).
+/// its number (`named` false), and is put into and taken out of by its
+/// row like any other.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct SubAccount {
     /// The token's number.
@@ -329,8 +333,8 @@ pub struct SubAccount {
     /// The token's label ("psi", "alice.gold", "alice.#7"; "Token #7"
     /// for a token the plugin has no record of).
     pub token: String,
-    /// What it is called: the name its tag is the code of; else the
-    /// tag's number in decimal digits ([`tag_text`]).
+    /// What it is called ([`tag_text`] of a sub-account): the name its
+    /// tag is the code of; else the tag's number in decimal digits.
     pub name: String,
     /// `name` is a real name (true), or only the tag's digits (false).
     pub named: bool,
@@ -401,20 +405,40 @@ pub fn tag_of_name(name: &str) -> std::result::Result<u64, String> {
     }
 }
 
-/// The name a tag is, if it is one: the text the number decodes to, where
-/// that text's code is the number again. `None`: 0, and every number
-/// that is no name's code (shown as its digits: [`tag_text`]).
-pub fn name_of_tag(tag: u64) -> Option<String> {
+/// The text a number is the code of, if it is a name's code: the text the
+/// number decodes to, where that text's code is the number again. `None`:
+/// 0, and every number that is no name's code. NOT how a tag is shown:
+/// many small numbers are some word's code (3 is "ends5", 8 is "arerd",
+/// 167 is "ck"), and whether a tag is a name at all is [`tag_name`]'s to
+/// say, by whose address it is.
+fn name_of_code(tag: u64) -> Option<String> {
     let name = psio::compress_name::number_to_name(tag);
     (tag != 0 && psio::compress_name::name_to_number(&name) == tag).then_some(name)
 }
 
-/// A TAG AS IT IS SHOWN TO A PERSON, the one rule for every page, link
-/// and terminal: nothing for no tag (0); the name it is the code of
-/// where it is one ("savings"); else its number in DECIMAL digits
-/// ("18369338455114121223"). Never hex. [`tag_of_text`] reads it back.
-pub fn tag_text(tag: u64) -> String {
-    match (tag, name_of_tag(tag)) {
+/// WHETHER A TAG IS SHOWN AS A NAME, AND WHICH: the one rule, for every
+/// row, form, link and sentence. A tag is a name only at an address the
+/// wallet itself makes under a name: one of the USER'S OWN SUB-ACCOUNTS,
+/// which is `own_pocket` (the address's trustee and beneficiary are both
+/// the user) and `kind` one of the wallet's two types
+/// ([`sub_account::KEPT`], [`sub_account::PASSING`]), where the tag is
+/// the code of a name. `None` everywhere else: an app's tag (an
+/// exchange's market 3, an escrow's ticket 8, a waiting transfer's
+/// number) is that app's number and is shown as a number, whatever word
+/// it happens to be the code of; and a sub-account whose tag is no name's
+/// code has no name either.
+pub fn tag_name(tag: u64, kind: u8, own_pocket: bool) -> Option<String> {
+    let sub_account = own_pocket && matches!(kind, sub_account::KEPT | sub_account::PASSING);
+    sub_account.then(|| name_of_code(tag)).flatten()
+}
+
+/// A TAG AS IT IS SHOWN TO A PERSON: nothing for no tag (0); the name of
+/// the user's own sub-account where [`tag_name`] says it is one
+/// ("savings"); else its number in DECIMAL digits ("3",
+/// "18369338455114121223"). Never hex. [`tag_of_text`] reads either
+/// form back to the tag.
+pub fn tag_text(tag: u64, kind: u8, own_pocket: bool) -> String {
+    match (tag, tag_name(tag, kind, own_pocket)) {
         (0, _) => String::new(),
         (_, Some(name)) => name,
         (_, None) => tag.to_string(),
@@ -424,8 +448,9 @@ pub fn tag_text(tag: u64) -> String {
 /// A TAG AS A PERSON TYPED IT, or as a link has it ([`tag_text`] back):
 /// nothing is no tag (0); digits are the tag's number (written the one
 /// way: no sign, no leading zero, at most what 64 bits hold); anything
-/// else is a name, and the tag is its code. `Err`: why it is neither, in
-/// words.
+/// else is a name, and the tag is its code (a person types the name of a
+/// sub-account of their own; a number is never read as a name, since a
+/// name begins with a letter). `Err`: why it is neither, in words.
 pub fn tag_of_text(text: &str) -> std::result::Result<u64, String> {
     if text.is_empty() {
         return Ok(0);
@@ -474,8 +499,9 @@ pub struct Address {
     /// The tag; 0 for none. A tag needs a type: an address of type 0
     /// has none.
     pub tag: u64,
-    /// The tag as the name it is ([`name_of_tag`]); empty when it is not
-    /// one. Written by the wallet's plugin; ignored where an app gives an
+    /// The tag as the name it is, where the address is one of the user's
+    /// own sub-accounts ([`Address::tag_name`]); empty everywhere else.
+    /// Written by the wallet's plugin; ignored where an app gives an
     /// address.
     pub name: String,
 }
@@ -504,11 +530,31 @@ impl Address {
     pub fn is_own(&self) -> bool {
         self.trustee == self.beneficiary && self.kind == 0 && self.tag == 0
     }
+    /// Whether both of its accounts are `user`: a pocket of the user's
+    /// own (their balance, or what they hold for themselves).
+    pub fn is_pocket_of(&self, user: &str) -> bool {
+        self.trustee == user && self.beneficiary == user
+    }
+    /// The name its tag is shown as, to `user` ([`tag_name`]): `Some`
+    /// only for one of that user's own sub-accounts.
+    pub fn tag_name(&self, user: &str) -> Option<String> {
+        tag_name(self.tag, self.kind, self.is_pocket_of(user))
+    }
+    /// Its tag as it is shown to `user` ([`tag_text`]).
+    pub fn tag_text(&self, user: &str) -> String {
+        tag_text(self.tag, self.kind, self.is_pocket_of(user))
+    }
+    /// The same address with `name` written as `user` is shown it
+    /// ([`Address::tag_name`]; empty where the tag is shown as a number).
+    pub fn named_for(mut self, user: &str) -> Address {
+        self.name = self.tag_name(user).unwrap_or_default();
+        self
+    }
     /// In words. An own balance: `alice`. The same account as both, with
-    /// a type: `alice's own holding of type 16 "savings"` (the tag as the
-    /// name it is, or ` tag <number>` where it is no name, or nothing
+    /// a type: `alice's own holding of type 16 "savings"` (the tag as
+    /// `name` has it, or ` tag <number>` where `name` is empty, or nothing
     /// where there is no tag). Two accounts: `what exchange holds for alice
-    /// (type 16)`.
+    /// (type 16 tag 3)`.
     pub fn words(&self) -> String {
         let tag = match (self.tag == 0, self.name.is_empty()) {
             (true, _) => String::new(),
@@ -1241,8 +1287,9 @@ pub struct Draft {
     pub type_text: String,
     /// An escrow's or a waiting transfer's tag, AS TEXT: a form's member
     /// is what a person typed or a row gave ([`tag_text`] of the row's
-    /// tag: nothing, a name, or the number's decimal digits), and is read
-    /// with [`tag_of_text`].
+    /// tag: nothing, or the number's decimal digits; the name where the
+    /// row is a sub-account of the user's own), and is read with
+    /// [`tag_of_text`].
     pub tag: String,
     /// A standing permission's limit for one payment, as typed.
     pub each: String,
@@ -1408,8 +1455,6 @@ pub mod draft {
     /// either may be the balance, a sub-account, or what a keeper holds
     /// for the user (then it is that keeper's deposit or withdrawal).
     pub const MOVE: &str = "move";
-    /// name, token.
-    pub const NAME_ACCOUNT: &str = "name-account";
     /// token, type, option (settings, or `none`).
     pub const OFFER: &str = "offer";
     /// account (the app), token, each, total, days. No transaction.
@@ -1593,8 +1638,9 @@ pub struct AccountRow {
     /// heading where it changes.
     pub group: String,
     /// `/token/<id>/<trustee>/<type>[/<tag>]`: the account's fixed address
-    /// within the wallet (the tag as [`tag_text`] writes it: its name
-    /// where it is one, else its decimal digits; no segment for none).
+    /// within the wallet (the tag as [`tag_text`] writes it: its decimal
+    /// digits, or the name of a sub-account of the user's own; no segment
+    /// for none).
     pub route: String,
     /// The amount as the token writes it, ungrouped ("1204.5000").
     pub amount: String,
@@ -2145,9 +2191,10 @@ interface! {
         /// "alice.#3") or its number ("3", "#3"); letters in either
         /// case. One word is the token of that name issued by the
         /// account of that name. Nothing where no token has that name.
-        /// Text that has neither form is refused
-        /// with `Not an account name: <text>`; the number 0 with `There
-        /// is no token 0`. Anyone may call.
+        /// Text that has neither form is refused with `That is not a
+        /// token. Write what it is called, like psi or alice.gold, or its
+        /// number.`; the number 0 with `There is no token 0`. Anyone may
+        /// call.
         fn find_token(name: String) -> Option<TokenInfo>;
         /// A COMPILED QUERY of the token service (pql: the body a client
         /// would post to the service's `/pql`), answered with the bytes
@@ -2290,8 +2337,8 @@ interface! {
         /// <problem>`, a missing field as `<label> is missing.`), and
         /// otherwise gives the command of the draft's kind with the draft
         /// as the form completed it. The receipt is that command's; for a
-        /// kind that needs no transaction (`watch`,
-        /// `name-account`, `allow`, `revoke`, `revoke-payment`) it has
+        /// kind that needs no transaction (`watch`, `allow`, `revoke`,
+        /// `revoke-payment`) it has
         /// only `text` and `names`. A kind it does not know is refused
         /// with `There is no form called "<kind>".`; `icon` with `An
         /// icon's file is the view's to read: it calls set_icon with the
@@ -2639,11 +2686,6 @@ interface! {
         /// is refused with `from a sub-account to itself is no movement`;
         /// otherwise as `sub_deposit`. Own view, signed in.
         fn sub_move(token: u32, from: String, to: String, amount: String) -> Receipt;
-        /// Says the name of a sub-account of `token` made elsewhere: true
-        /// if the user has one whose tag is that name's (looked up by its
-        /// address). False: the user has none under `name`. No
-        /// transaction. Own view, signed in.
-        fn name_sub_account(token: u32, name: String) -> bool;
         /// What the user, as a trustee, offers for escrows of a type of
         /// their own (tokens's `setOffer`). `kind`: the type, 16 or more
         /// (less is `a type of your own is 16 or more: the types below
@@ -3096,10 +3138,10 @@ mod tag_tests {
         // The code of a token's name: one coder for both.
         assert_eq!(savings, psio::compress_name::name_to_number("savings"));
         assert_ne!(savings, 0);
-        assert_eq!(name_of_tag(savings).as_deref(), Some("savings"));
+        assert_eq!(name_of_code(savings).as_deref(), Some("savings"));
         for name in ["a", "rent-2027", "holiday-fund", "x9"] {
             let tag = tag_of_name(name).unwrap();
-            assert_eq!(name_of_tag(tag).as_deref(), Some(name), "{name}");
+            assert_eq!(name_of_code(tag).as_deref(), Some(name), "{name}");
         }
         // Two names are two tags.
         assert_ne!(tag_of_name("savings").unwrap(), tag_of_name("saving").unwrap());
@@ -3131,24 +3173,66 @@ mod tag_tests {
         assert_eq!(name_refusal("savings"), None);
     }
 
+    /// THE RULE OF HOW A TAG IS SHOWN. Many small numbers are some
+    /// word's code; an app's numeric tag is never shown as that word.
     #[test]
-    fn a_tag_is_shown_as_its_name_or_its_decimal_number_and_typed_back() {
+    fn a_tag_is_a_name_only_at_the_users_own_sub_account_and_a_number_everywhere_else() {
+        use sub_account::{KEPT, PASSING};
+        // (The fault this guards: 3, 8 and 167 ARE names' codes.)
+        assert_eq!(name_of_code(3).as_deref(), Some("ends5"));
+        assert_eq!(name_of_code(8).as_deref(), Some("arerd"));
+        assert_eq!(name_of_code(167).as_deref(), Some("ck"));
+        // An exchange's market 3 (its own type 16, held for the user), an
+        // escrow's ticket 8 (another's type), a waiting transfer's 167:
+        // their numbers.
+        assert_eq!(tag_text(3, 16, false), "3");
+        assert_eq!(tag_text(8, 20, false), "8");
+        assert_eq!(tag_text(167, 1, false), "167");
+        assert_eq!(tag_name(3, 16, false), None);
+        // The user's own pocket of a type that is not the wallet's: a number.
+        assert_eq!(tag_text(8, 20, true), "8");
+        assert_eq!(tag_text(8, 0, true), "8");
+        // The user's own sub-account `rent`, of either of the wallet's types.
+        let rent = tag_of_name("rent").unwrap();
+        assert_eq!(tag_text(rent, KEPT, true), "rent");
+        assert_eq!(tag_text(rent, PASSING, true), "rent");
+        assert_eq!(tag_name(rent, KEPT, true).as_deref(), Some("rent"));
+        // The same number at somebody else's address: a number.
+        assert_eq!(tag_text(rent, KEPT, false), rent.to_string());
+        // A sub-account whose tag is no name's code: its number.
+        assert_eq!(name_of_code(1), None);
+        assert_eq!(tag_text(1, KEPT, true), "1");
+        assert_eq!(tag_name(1, KEPT, true), None);
+        assert_eq!(tag_text(0xfeed_0000_0000_0007, KEPT, true), "18369338455114121223");
+        // No tag is shown as nothing, wherever.
+        assert_eq!(tag_text(0, KEPT, true), "");
+        assert_eq!(tag_text(0, 16, false), "");
+
+        // By the address and who looks at it.
+        let pocket = Address { trustee: "alice".into(), beneficiary: "alice".into(), kind: KEPT, tag: rent, name: String::new() };
+        assert_eq!(pocket.tag_text("alice"), "rent");
+        assert_eq!(pocket.tag_text("bob"), rent.to_string());
+        assert_eq!(pocket.clone().named_for("alice").name, "rent");
+        assert_eq!(pocket.clone().named_for("bob").name, "");
+        let market = Address { trustee: "exchange".into(), beneficiary: "alice".into(), kind: 16, tag: 3, name: String::new() };
+        assert_eq!(market.tag_text("alice"), "3");
+        assert_eq!(market.tag_text("exchange"), "3");
+        assert_eq!(market.clone().named_for("alice").words(), "what exchange holds for alice (type 16 tag 3)");
+    }
+
+    #[test]
+    fn a_tag_shown_is_typed_back_to_itself_as_a_name_or_as_a_number() {
         // No tag is 0 and is shown as nothing.
-        assert_eq!(tag_text(0), "");
         assert_eq!(tag_of_text(""), Ok(0));
-        // A name's code is shown as the name.
         let savings = tag_of_name("savings").unwrap();
-        assert_eq!(tag_text(savings), "savings");
         assert_eq!(tag_of_text("savings"), Ok(savings));
-        // A number that is no name's code: its decimal digits, never hex.
-        assert_eq!(name_of_tag(1), None);
-        assert_eq!(tag_text(1), "1");
         assert_eq!(tag_of_text("1"), Ok(1));
-        // Every tag is shown one way and read back to itself.
-        for tag in [1, 7, 255, savings, 0xfeed_0000_0000_0007, u64::MAX - 1, u64::MAX] {
-            assert_eq!(tag_of_text(&tag_text(tag)), Ok(tag), "{tag}");
+        // Every tag, shown either way, is read back to itself.
+        for tag in [1, 3, 7, 8, 167, 255, savings, 0xfeed_0000_0000_0007, u64::MAX - 1, u64::MAX] {
+            for (kind, own) in [(sub_account::KEPT, true), (16, false), (1, false)] {
+                assert_eq!(tag_of_text(&tag_text(tag, kind, own)), Ok(tag), "{tag}");
+            }
         }
-        assert_eq!(name_of_tag(0), None);
         // Not a tag: more than 64 bits hold, a leading zero, a sign, hex,
         // capitals.
         for bad in ["18446744073709551616", "007", "+1", "-1", "0x10", "Savings", "ff ff"] {
@@ -3178,7 +3262,8 @@ mod tag_tests {
         assert_eq!(typed_tag(" 17293822569102704647 "), Ok(0xf000_0000_0000_0007));
         assert_eq!(typed_tag("Savings"), Ok(savings));
         for tag in [0, 7, savings, u64::MAX] {
-            assert_eq!(typed_tag(&tag_text(tag)), Ok(tag));
+            assert_eq!(typed_tag(&tag_text(tag, sub_account::KEPT, true)), Ok(tag));
+            assert_eq!(typed_tag(&tag_text(tag, 16, false)), Ok(tag));
         }
         assert!(typed_tag("0xff").is_err() && typed_tag("ff ff").is_err());
     }

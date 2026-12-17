@@ -40,9 +40,9 @@ fn psi() -> TokenRow {
     TokenRow {
         id: 1,
         precision: 4,
-        flags: TOKEN_UNRECALLABLE | TOKEN_UNFREEZABLE | TOKEN_UNCANCELLABLE,
-        proxies: 0,
-        may_proxy: 0,
+        flags: TokenSettings::UNRECALLABLE | TokenSettings::UNFREEZABLE | TokenSettings::UNCANCELLABLE,
+        proxies: Proxies::NONE,
+        may_proxy: Proxies::NONE,
         issuer: account!("psi"),
         issued: 1_000_000_000_0000,
         retired: 0,
@@ -56,9 +56,9 @@ fn fee() -> TokenRow {
     TokenRow {
         id: 7,
         precision: 2,
-        flags: TOKEN_ISSUER_SEES_ALL,
-        proxies: PROXY_TRANSFER | PROXY_ACCEPT,
-        may_proxy: PROXY_TRANSFER | PROXY_ACCEPT | PROXY_READ,
+        flags: TokenSettings::ISSUER_SEES_ALL,
+        proxies: Proxies::TRANSFER | Proxies::ACCEPT,
+        may_proxy: Proxies::TRANSFER | Proxies::ACCEPT | Proxies::READ,
         issuer: account!("fee-issuer"),
         issued: 150_050,
         retired: 50,
@@ -220,15 +220,15 @@ fn each_right_of_the_issuer_is_said_as_it_is_set() {
 
     // A say over holders kept but not used; and a cancelled token.
     let mut token = fee();
-    token.proxies = PROXY_TRANSFER;
+    token.proxies = Proxies::TRANSFER;
     assert!(rights(&token)[4]
         .text
         .contains("unless the issuer rejects their account first"));
     token.cancelled = 1_800_000_000;
     assert!(rights(&token)[3].text.contains("has cancelled this token"));
-    assert_eq!(proxy_words(0), "nothing");
+    assert_eq!(proxy_words(Proxies::NONE), "nothing");
     assert_eq!(
-        proxy_words(PROXY_SET_UP | PROXY_READ),
+        proxy_words(Proxies::SET_UP | Proxies::READ),
         "setting up escrows and offers, balances"
     );
 }

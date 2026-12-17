@@ -53,8 +53,11 @@ pub(crate) fn bytes_of(value: &serde_json::Value) -> Vec<u8> {
     }
 }
 
-/// A tag as an answer written as text has it: bare where a JSON number
-/// holds it exactly, else its decimal digits in quotes.
+/// A tag as an answer has it. In an answer written as text (the `Tag`
+/// scalar's JSON form) it is ALWAYS its decimal digits in a string, "0"
+/// for none, whatever its size (`psibase::services::tokens::Tag`). A
+/// bare JSON number is read here too: a node door that does not know the
+/// scalar's text form writes the bare number, with every digit.
 fn tag_of(value: &serde_json::Value) -> Tag {
     Tag(match value {
         serde_json::Value::String(digits) => digits.parse().expect("a tag's digits"),
@@ -2326,7 +2329,7 @@ fn a_query_sent_as_pql_is_answered_as_the_same_query_sent_as_text(
 /// A PUBLISHED PQL SCHEMA IS NO PROMISE THAT IT HOLDS EVERY FIELD. A
 /// service on its way from text to pql answers both doors itself, and its
 /// own `/graphql` may have fields its schema lacks (this service's query
-/// service was one: `history`, `tokenHistory` and `accepted` were text
+/// service was one: its queries `history` and `tokenHistory` were text
 /// only). The node's virtual `/graphql` (`http`), which compiles text for
 /// any service that publishes a schema, must not hide those: a text that
 /// does not compile against the schema is the service's own door's to
@@ -3909,7 +3912,10 @@ fn the_declared_layout_of_an_address_row_is_this_services(
 /// THE BYTES OF AN ADDRESS, fixed for good: trustee, beneficiary, kind,
 /// tag, 25 bytes with nothing before or between them. This service's
 /// type and the one every caller has (`psibase::services::tokens`) pack
-/// to the same bytes as the vector there and in the wallet's API.
+/// to the same bytes: the vector here is the one of that module's own
+/// test (`address_tests::VECTOR`). (The wallet's client API is no third
+/// twin: its `Address` is what a view is shown, with its accounts as
+/// text and the tag's name beside it, and never these bytes.)
 #[test]
 fn an_address_packs_to_its_25_bytes_and_the_final_records_to_theirs() {
     use psibase::services::tokens as declared;
@@ -5565,10 +5571,14 @@ fn the_schemas_values_have_named_types_and_their_text_forms(
     ] {
         assert!(squeezed.contains(typed), "{typed}: {sdl}");
     }
-    // A time is a time (null while the token is not cancelled).
+    // A time is a time: the schema's scalar `DateTime`, the whole name
+    // (psio's own naming of a time point; NOT `DateTimeSeconds`, which is
+    // what the SDK's `TimePointSec` is called in an async-graphql schema),
+    // and nullable: null while the token is not cancelled.
+    assert!(squeezed.contains("scalar DateTime "), "scalar DateTime: {sdl}");
     assert!(
-        squeezed.contains("cancelled: DateTime"),
-        "cancelled is a time: {sdl}"
+        squeezed.contains("cancelled: DateTime ") || squeezed.contains("cancelled: DateTime}"),
+        "cancelled is a nullable time, `DateTime`: {sdl}"
     );
     // NOTHING WITH A MEANING IS A BARE STRING OR NUMBER: of the members
     // named here, none is declared `String` or `Int`.

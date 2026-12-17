@@ -601,7 +601,7 @@ interface settings {
 /// For a token's issuer: the account that created it, for good.
 interface issuer {
     use host:types/types.{error};
-    use types.{token-flag, address, holder-standing};
+    use types.{token-flag, address};
 
     /// Creates a token: the user is its issuer, for good. `max-issued` is
     /// a decimal string with at most `precision` places. The token starts
@@ -638,10 +638,17 @@ interface issuer {
     /// anyone once the deadline has passed.
     sweep: func(token-id: u32, rows: list<address>, offers: list<tuple<string, u8>>, holders: list<string>, with-record: bool) -> result<_, error>;
     /// Records, in advance of `account` accepting the token, that the
-    /// issuer approves it or rejects it, or (`none`) takes the record
-    /// away. It does nothing to what an account already holds. Refused
-    /// once the token is open to all, except to take a record away.
-    set-holder: func(token-id: u32, account: string, standing: holder-standing) -> result<_, error>;
+    /// issuer approves it (the service's `allowHolder`). It does nothing
+    /// to what an account already holds. Refused once the token is open
+    /// to all.
+    allow-holder: func(token-id: u32, account: string) -> result<_, error>;
+    /// Records, in advance, that the issuer rejects `account`
+    /// (`denyHolder`): its accepting the token will fail. Refused once
+    /// the token is open to all.
+    deny-holder: func(token-id: u32, account: string) -> result<_, error>;
+    /// Takes away what the issuer recorded for `account`
+    /// (`forgetHolder`). Never refused for an open token.
+    forget-holder: func(token-id: u32, account: string) -> result<_, error>;
     mint: func(token-id: u32, amount: string, memo: string) -> result<_, error>;
     /// The issuer's right to transfer from any address of its token (what
     /// was "recall"): takes `amount` out of `from`. With `destroy` it goes

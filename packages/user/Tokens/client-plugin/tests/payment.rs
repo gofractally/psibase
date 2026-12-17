@@ -1199,6 +1199,18 @@ fn only_the_users_own_tokens_are_asked_for_and_what_cannot_be_paid_is_refused_be
         refused(&mut store, buy(amount, "bob"));
     }
     refused(&mut store, buy("1", "Not An Account"));
+    // An address of no type with a tag (a tag needs a type), as where it
+    // goes and as where it comes from: the logic's own refusal.
+    let tagged = |account: &str| Address {
+        tag: 7,
+        ..Address::own(account)
+    };
+    for buy in [
+        Buy { to: tagged("bob"), ..buy("1", "bob") },
+        Buy { from: tagged("alice"), ..buy("1", "bob") },
+    ] {
+        assert_eq!(refused(&mut store, buy), "Query failed: not an address");
+    }
     // To where it comes from.
     refused(&mut store, buy("1", "alice"));
     // Limits that could not be given.
@@ -1223,6 +1235,29 @@ fn only_the_users_own_tokens_are_asked_for_and_what_cannot_be_paid_is_refused_be
             ..buy("1", "alice")
         },
     );
+}
+
+/// WHAT THE USER IS ASKED ABOUT SAYS AN APP'S TAG AS ITS NUMBER: an
+/// exchange's market 3 is "tag 3" on the approval screen, though 3 is
+/// the code of a word, and whatever name the app wrote beside it.
+#[test]
+fn a_request_says_an_apps_tag_as_its_number_whatever_name_the_app_gave() {
+    let mut store = wallet_of_alice();
+    let id = recorded(
+        &mut store,
+        "shop",
+        &Buy {
+            to: Address {
+                tag: 3,
+                name: "savings".into(),
+                ..Address::held("shop", "alice", 16)
+            },
+            ..buy("1", "shop")
+        },
+    );
+    let asked = request(&mut store, &id).unwrap();
+    assert_eq!((asked.to.tag, asked.to.name.as_str()), (3, ""));
+    assert_eq!(asked.to.words(), "what shop holds for alice (type 16 tag 3)");
 }
 
 /// OUT OF WHAT AN APP HOLDS FOR THE USER: the app that holds it may ask to
@@ -1317,8 +1352,13 @@ fn a_name_is_a_tag_as_its_64_bit_code() {
     for name in ["savings", "rent-2027", "a", "rainy-day"] {
         assert_ne!(code(name), 0, "{name}: the coder knows it");
         assert_eq!(api::tag_of_name(name), Ok(code(name)), "{name}");
-        assert_eq!(api::name_of_tag(code(name)).as_deref(), Some(name));
-        assert_eq!(api::tag_text(code(name)), name);
+        // Shown as the name at the user's own sub-account, of either of
+        // the wallet's types; as its number anywhere else.
+        for kind in [api::sub_account::KEPT, api::sub_account::PASSING] {
+            assert_eq!(api::tag_name(code(name), kind, true).as_deref(), Some(name));
+            assert_eq!(api::tag_text(code(name), kind, true), name);
+        }
+        assert_eq!(api::tag_text(code(name), 16, false), code(name).to_string());
     }
     // Not a name: a capital, a space, another script, 19 characters,
     // nothing, a space at an end, a digit first, two hyphens together.
@@ -1351,13 +1391,18 @@ fn a_name_is_a_tag_as_its_64_bit_code() {
         (0xa1, "161"),
         (0, ""),
     ] {
-        assert_eq!(api::name_of_tag(tag), None, "{tag}");
-        assert_eq!(api::tag_text(tag), text);
+        assert_eq!(api::tag_name(tag, api::sub_account::KEPT, true), None, "{tag}");
+        assert_eq!(api::tag_text(tag, api::sub_account::KEPT, true), text);
         assert_eq!(api::tag_of_text(text), Ok(tag));
     }
-    // (A small number may be a name's code too, and is then shown as it.)
-    assert_eq!(api::tag_text(0xa7), "ck");
+    // A small number may be a name's code too (167 is "ck"'s): it is that
+    // name only as the tag of a sub-account of the user's own. An app's
+    // tag 167, and a waiting transfer's, is the number 167.
+    assert_eq!(api::tag_text(0xa7, api::sub_account::KEPT, true), "ck");
+    assert_eq!(api::tag_text(0xa7, 16, false), "167");
+    assert_eq!(api::tag_text(0xa7, tokens_core::kind::WAITING, false), "167");
     assert_eq!(api::tag_of_text("ck"), Ok(0xa7));
+    assert_eq!(api::tag_of_text("167"), Ok(0xa7));
     // 18 characters is the most a name has, and most that long do not fit.
     assert_eq!(
         api::tag_of_name("abcdefghijklmnopqr"),

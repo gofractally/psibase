@@ -1445,25 +1445,25 @@ pub struct Candle {
 /// (`vserver.<account>.<KIND_FUEL>`): what the account has prepaid for
 /// resources. The token service knows nothing of fuel: this is a kind in
 /// this service's own range like any other trustee's.
-pub const KIND_FUEL: u8 = crate::services::tokens::Kind::FIRST_FREE.0 + 15;
+pub const KIND_FUEL: crate::services::tokens::Kind = crate::services::tokens::Kind::own(15);
 
 /// The escrow kind, of this service's own, of a named reserve of fuel
 /// (`vserver.<owner>.<KIND_RESERVE>.<tag>`). Unlike an account's main fuel
 /// ([`KIND_FUEL`]), a reserve is not kept when it is empty: there is one
 /// per credential, and an emptied one leaves no row behind.
-pub const KIND_RESERVE: u8 = crate::services::tokens::Kind::FIRST_FREE.0 + 16;
+pub const KIND_RESERVE: crate::services::tokens::Kind = crate::services::tokens::Kind::own(16);
 
 /// The escrow type, of this service's own, in which it holds the fees it has
 /// collected for the fee receiver (`vserver.<fee_receiver>.<KIND_FEES>`). The
 /// receiver withdraws from it to its own balance when it likes.
-pub const KIND_FEES: u8 = crate::services::tokens::Kind::FIRST_FREE.0 + 17;
+pub const KIND_FEES: crate::services::tokens::Kind = crate::services::tokens::Kind::own(17);
 
 /// The escrow type, of this service's own, in which it holds the half of
 /// an inviter's commission that is paid in tokens the inviter can spend,
 /// where the inviter's balance would not take the payment at once
 /// (`vserver.<inviter>.<KIND_COMMISSION>`). Only this service pays in; the
 /// inviter withdraws, any part, when it likes.
-pub const KIND_COMMISSION: u8 = crate::services::tokens::Kind::FIRST_FREE.0 + 18;
+pub const KIND_COMMISSION: crate::services::tokens::Kind = crate::services::tokens::Kind::own(18);
 
 /// The tag of the named reserve `sub_account`: the first 8 bytes of the
 /// sha-256 of the name, as a little-endian number; 1 where that is 0 (the
@@ -1495,7 +1495,7 @@ pub fn fuel_address(
         Some(name) => crate::services::tokens::Address {
             trustee: SERVICE,
             beneficiary: account,
-            kind: KIND_RESERVE.into(),
+            kind: KIND_RESERVE,
             tag: res_sub_tag(name),
         },
     }
@@ -1549,7 +1549,7 @@ mod reserve_tag_tests {
         let games = fuel_address(alice, Some("games"));
         assert_eq!(
             (games.trustee, games.beneficiary, games.kind, games.tag),
-            (SERVICE, alice, Kind(KIND_RESERVE), res_sub_tag("games"))
+            (SERVICE, alice, KIND_RESERVE, res_sub_tag("games"))
         );
         assert_eq!(fuel_address(alice, None).tag, Tag::NONE);
         assert_ne!(games, fuel_address(alice, Some("other")));

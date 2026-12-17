@@ -136,8 +136,8 @@
 // SHAPE, checked from the bytes alone:
 //   exactly two actions, in this order, each sent by `u`:
 //     1. tokens `transfer(token_id, from, to, amount, memo, data,
-//        flags, terms)` with from = { u, u, kind 0, tag "" } (the user's
-//        own balance), to = { vserver, u, kind 31, tag "" } (the user's
+//        flags, terms)` with from = { u, u, kind 0, tag 0 } (the user's
+//        own balance), to = { vserver, u, kind 31, tag 0 } (the user's
 //        OWN fuel escrow), 0 < amount <= the capacity of the user's own
 //        auto-fill setting on the chain, which must be ON (threshold
 //        percent not 0), token_id = the network's billing token,

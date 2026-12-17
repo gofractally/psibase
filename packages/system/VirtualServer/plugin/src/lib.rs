@@ -162,7 +162,7 @@ fn refill_to_capacity(capacity: Option<u64>) -> Result<(), Error> {
     TokensPlugin::transfer::deposit(
         token_id,
         &host::client::get_receiver(),
-        KIND_FUEL,
+        KIND_FUEL.value(),
         &amount_str,
         "Refilling resource buffer",
     )?;
@@ -266,7 +266,7 @@ impl Billing for VirtualServerPlugin {
             token_id,
             &receiver,
             &account,
-            KIND_FUEL,
+            KIND_FUEL.value(),
             &amount.to_string(),
             &format!("Fuel for the new account {}", account),
         )
@@ -282,7 +282,7 @@ impl Billing for VirtualServerPlugin {
             token_id,
             &host::client::get_receiver(),
             &user,
-            KIND_FUEL,
+            KIND_FUEL.value(),
             &amount,
             &format!("Subsidizing resources for {}", user),
         )

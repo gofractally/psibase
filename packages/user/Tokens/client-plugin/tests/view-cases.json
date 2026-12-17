@@ -768,18 +768,18 @@
         "amount": "1.0000",
         "spendable": false,
         "shown": {
-          "what": "11495104353665842533 (its tag is not a name)",
+          "what": "11495104353665842533",
           "detail": "gone when empty",
           "amount": "1.0000 psi",
           "figure": "1.0000",
           "status": "",
           "actions": [
             {
-              "label": "Say its name",
+              "label": "Put in",
               "primary": false,
               "form": true,
               "draft": {
-                "kind": "name-account",
+                "kind": "move",
                 "token": 1,
                 "token_text": "1",
                 "account": "",
@@ -796,15 +796,55 @@
                 "option": "",
                 "second": "",
                 "from": {
-                  "trustee": "",
-                  "beneficiary": "",
+                  "trustee": "alice",
+                  "beneficiary": "alice",
                   "kind": 0,
                   "tag": 0,
                   "name": ""
                 },
                 "to": {
-                  "trustee": "",
-                  "beneficiary": "",
+                  "trustee": "alice",
+                  "beneficiary": "alice",
+                  "kind": 17,
+                  "tag": 11495104353665842533,
+                  "name": ""
+                },
+                "require_ack": false,
+                "from_now_on": false,
+                "fixed": null
+              }
+            },
+            {
+              "label": "Take out",
+              "primary": true,
+              "form": true,
+              "draft": {
+                "kind": "move",
+                "token": 1,
+                "token_text": "1",
+                "account": "",
+                "beneficiary": "",
+                "amount": "",
+                "memo": "",
+                "name": "",
+                "other": "",
+                "type_text": "",
+                "tag": "",
+                "each": "",
+                "total": "",
+                "days": "",
+                "option": "",
+                "second": "",
+                "from": {
+                  "trustee": "alice",
+                  "beneficiary": "alice",
+                  "kind": 17,
+                  "tag": 11495104353665842533,
+                  "name": ""
+                },
+                "to": {
+                  "trustee": "alice",
+                  "beneficiary": "alice",
                   "kind": 0,
                   "tag": 0,
                   "name": ""
@@ -821,10 +861,11 @@
       "group": "Yours",
       "route": "/token/1/alice/17/11495104353665842533",
       "says": [
-        "11495104353665842533 (its tag is not a name)",
+        "11495104353665842533",
         "gone when empty",
         "1.0000",
-        "Say its name"
+        "Put in",
+        "Take out"
       ],
       "says_among_tokens": [
         "psi"
@@ -16404,128 +16445,6 @@
       ]
     },
     {
-      "name": "the name of a sub-account made elsewhere",
-      "asked": {
-        "kind": "name-account",
-        "token": 0,
-        "token_text": "psi",
-        "account": "",
-        "beneficiary": "",
-        "amount": "",
-        "memo": "",
-        "name": "old-savings",
-        "other": "",
-        "type_text": "",
-        "tag": "",
-        "each": "",
-        "total": "",
-        "days": "",
-        "option": "",
-        "second": "",
-        "from": {
-          "trustee": "",
-          "beneficiary": "",
-          "kind": 0,
-          "tag": 0,
-          "name": ""
-        },
-        "to": {
-          "trustee": "",
-          "beneficiary": "",
-          "kind": 0,
-          "tag": 0,
-          "name": ""
-        },
-        "require_ack": false,
-        "from_now_on": false,
-        "fixed": null
-      },
-      "form": {
-        "kind": "name-account",
-        "title": "Its name",
-        "fields": [
-          {
-            "name": "name",
-            "label": "Name",
-            "unit": "",
-            "value": "old-savings",
-            "placeholder": "",
-            "problem": "",
-            "optional": false,
-            "choices": [],
-            "fixed": null
-          },
-          {
-            "name": "token",
-            "label": "Token",
-            "unit": "",
-            "value": "psi",
-            "placeholder": "Name or number",
-            "problem": "",
-            "optional": false,
-            "choices": [],
-            "fixed": null
-          }
-        ],
-        "note": "Made by an older wallet, which kept names on the device: say the name it was given.",
-        "caution": "",
-        "problem": "",
-        "action": "Save",
-        "doing": "Saving",
-        "done": "Saved",
-        "failed": "Could not save",
-        "ready": true,
-        "draft": {
-          "kind": "name-account",
-          "token": 1,
-          "token_text": "psi",
-          "account": "",
-          "beneficiary": "",
-          "amount": "",
-          "memo": "",
-          "name": "old-savings",
-          "other": "",
-          "type_text": "",
-          "tag": "",
-          "each": "",
-          "total": "",
-          "days": "",
-          "option": "",
-          "second": "",
-          "from": {
-            "trustee": "",
-            "beneficiary": "",
-            "kind": 0,
-            "tag": 0,
-            "name": ""
-          },
-          "to": {
-            "trustee": "",
-            "beneficiary": "",
-            "kind": 0,
-            "tag": 0,
-            "name": ""
-          },
-          "require_ack": false,
-          "from_now_on": false,
-          "fixed": null
-        },
-        "offers": [],
-        "names": [],
-        "asks": null,
-        "decline": null
-      },
-      "says": [
-        "Its name",
-        "Name",
-        "old-savings",
-        "Token",
-        "psi",
-        "Made by an older wallet, which kept names on the device: say the name it was given.",
-        "Save"
-      ]
-    },
-    {
       "name": "accepting a transfer",
       "asked": {
         "kind": "accept",
@@ -24742,7 +24661,7 @@
       ]
     },
     {
-      "name": "a row's action: Deposit more (deal-7 · type 20, what apps hold for the account: one it may withdraw from, one only the app moves)",
+      "name": "a row's action: Deposit more (Holding 8 · type 20, what apps hold for the account: one it may withdraw from, one only the app moves)",
       "asked": {
         "kind": "between",
         "token": 1,
@@ -24771,8 +24690,8 @@
           "trustee": "escrowapp",
           "beneficiary": "alice",
           "kind": 20,
-          "tag": 3363652978,
-          "name": "deal-7"
+          "tag": 8,
+          "name": ""
         },
         "require_ack": false,
         "from_now_on": false,
@@ -24841,8 +24760,8 @@
             "trustee": "escrowapp",
             "beneficiary": "alice",
             "kind": 20,
-            "tag": 3363652978,
-            "name": "deal-7"
+            "tag": 8,
+            "name": ""
           },
           "require_ack": false,
           "from_now_on": false,
@@ -31969,6 +31888,119 @@
                 "trustee": "alice",
                 "beneficiary": "alice",
                 "kind": 16,
+                "tag": 12590877,
+                "name": "rent"
+              },
+              "key": "alice/alice/16/12590877",
+              "what": "sub",
+              "party": "",
+              "name": "rent",
+              "memo": "",
+              "amount": "0.0000",
+              "figure": "0.0000",
+              "note": "",
+              "detail": [],
+              "marks": [
+                {
+                  "text": "You may withdraw",
+                  "tone": "plain"
+                },
+                {
+                  "text": "Kept when empty",
+                  "tone": "plain"
+                }
+              ],
+              "actions": [
+                {
+                  "label": "Put in",
+                  "primary": false,
+                  "form": true,
+                  "draft": {
+                    "kind": "move",
+                    "token": 1,
+                    "token_text": "1",
+                    "account": "",
+                    "beneficiary": "",
+                    "amount": "",
+                    "memo": "",
+                    "name": "",
+                    "other": "",
+                    "type_text": "",
+                    "tag": "",
+                    "each": "",
+                    "total": "",
+                    "days": "",
+                    "option": "",
+                    "second": "",
+                    "from": {
+                      "trustee": "alice",
+                      "beneficiary": "alice",
+                      "kind": 0,
+                      "tag": 0,
+                      "name": ""
+                    },
+                    "to": {
+                      "trustee": "alice",
+                      "beneficiary": "alice",
+                      "kind": 16,
+                      "tag": 12590877,
+                      "name": "rent"
+                    },
+                    "require_ack": false,
+                    "from_now_on": false,
+                    "fixed": null
+                  }
+                }
+              ],
+              "more": [
+                {
+                  "label": "Place a standing order",
+                  "primary": false,
+                  "form": false,
+                  "draft": {
+                    "kind": "order",
+                    "token": 1,
+                    "token_text": "1",
+                    "account": "",
+                    "beneficiary": "",
+                    "amount": "",
+                    "memo": "",
+                    "name": "",
+                    "other": "",
+                    "type_text": "",
+                    "tag": "",
+                    "each": "",
+                    "total": "",
+                    "days": "",
+                    "option": "on",
+                    "second": "",
+                    "from": {
+                      "trustee": "alice",
+                      "beneficiary": "alice",
+                      "kind": 16,
+                      "tag": 12590877,
+                      "name": "rent"
+                    },
+                    "to": {
+                      "trustee": "",
+                      "beneficiary": "",
+                      "kind": 0,
+                      "tag": 0,
+                      "name": ""
+                    },
+                    "require_ack": false,
+                    "from_now_on": false,
+                    "fixed": null
+                  }
+                }
+              ],
+              "names": []
+            },
+            {
+              "address": {
+                "trustee": "alice",
+                "beneficiary": "alice",
+                "kind": 16,
                 "tag": 2218435412,
                 "name": "savings"
               },
@@ -32128,7 +32160,7 @@
               "key": "alice/alice/17/11495104353665842533",
               "what": "sub",
               "party": "",
-              "name": "11495104353665842533 (its tag is not a name)",
+              "name": "11495104353665842533",
               "memo": "",
               "amount": "1.0000",
               "figure": "1.0000",
@@ -32142,11 +32174,11 @@
               ],
               "actions": [
                 {
-                  "label": "Say its name",
+                  "label": "Put in",
                   "primary": false,
                   "form": true,
                   "draft": {
-                    "kind": "name-account",
+                    "kind": "move",
                     "token": 1,
                     "token_text": "1",
                     "account": "",
@@ -32163,15 +32195,55 @@
                     "option": "",
                     "second": "",
                     "from": {
-                      "trustee": "",
-                      "beneficiary": "",
+                      "trustee": "alice",
+                      "beneficiary": "alice",
                       "kind": 0,
                       "tag": 0,
                       "name": ""
                     },
                     "to": {
-                      "trustee": "",
-                      "beneficiary": "",
+                      "trustee": "alice",
+                      "beneficiary": "alice",
+                      "kind": 17,
+                      "tag": 11495104353665842533,
+                      "name": ""
+                    },
+                    "require_ack": false,
+                    "from_now_on": false,
+                    "fixed": null
+                  }
+                },
+                {
+                  "label": "Take out",
+                  "primary": true,
+                  "form": true,
+                  "draft": {
+                    "kind": "move",
+                    "token": 1,
+                    "token_text": "1",
+                    "account": "",
+                    "beneficiary": "",
+                    "amount": "",
+                    "memo": "",
+                    "name": "",
+                    "other": "",
+                    "type_text": "",
+                    "tag": "",
+                    "each": "",
+                    "total": "",
+                    "days": "",
+                    "option": "",
+                    "second": "",
+                    "from": {
+                      "trustee": "alice",
+                      "beneficiary": "alice",
+                      "kind": 17,
+                      "tag": 11495104353665842533,
+                      "name": ""
+                    },
+                    "to": {
+                      "trustee": "alice",
+                      "beneficiary": "alice",
                       "kind": 0,
                       "tag": 0,
                       "name": ""
@@ -32415,13 +32487,17 @@
         "Amount",
         "Balance",
         "1,204.5000",
+        "rent",
+        "0.0000",
+        "Put in",
         "savings",
         "250.0000",
         "Put in",
         "Take out",
-        "11495104353665842533 (its tag is not a name)",
+        "11495104353665842533",
         "1.0000",
-        "Say its name",
+        "Put in",
+        "Take out",
         "spare",
         "0.5000",
         "Put in",
@@ -32439,6 +32515,11 @@
       "says_when_open": {
         "alice/alice/0/0": [
           "What others send waits for you"
+        ],
+        "alice/alice/16/12590877": [
+          "You may withdraw",
+          "Kept when empty",
+          "Place a standing order"
         ],
         "alice/alice/16/2218435412": [
           "You may withdraw",
@@ -33938,13 +34019,13 @@
                 "trustee": "escrowapp",
                 "beneficiary": "alice",
                 "kind": 20,
-                "tag": 3363652978,
-                "name": "deal-7"
+                "tag": 8,
+                "name": ""
               },
-              "key": "escrowapp/alice/20/3363652978",
+              "key": "escrowapp/alice/20/8",
               "what": "holding",
               "party": "escrowapp",
-              "name": "deal-7 · type 20",
+              "name": "Holding 8 · type 20",
               "memo": "",
               "amount": "9.0000",
               "figure": "9.0000",
@@ -33984,8 +34065,8 @@
                       "trustee": "escrowapp",
                       "beneficiary": "alice",
                       "kind": 20,
-                      "tag": 3363652978,
-                      "name": "deal-7"
+                      "tag": 8,
+                      "name": ""
                     },
                     "require_ack": false,
                     "from_now_on": false,
@@ -34019,8 +34100,8 @@
                       "trustee": "escrowapp",
                       "beneficiary": "alice",
                       "kind": 20,
-                      "tag": 3363652978,
-                      "name": "deal-7"
+                      "tag": 8,
+                      "name": ""
                     },
                     "to": {
                       "trustee": "",
@@ -34270,7 +34351,7 @@
         "Withdraw",
         "Deposit more",
         "escrowapp",
-        "deal-7 · type 20",
+        "Holding 8 · type 20",
         "9.0000",
         "only @escrowapp moves it",
         "Deposit more",
@@ -34292,7 +34373,7 @@
           "All or nothing",
           "Place a standing order"
         ],
-        "escrowapp/alice/20/3363652978": [
+        "escrowapp/alice/20/8": [
           "Place a standing order"
         ],
         "exchange/alice/16/0": [
@@ -34965,13 +35046,13 @@
                 "trustee": "alice",
                 "beneficiary": "frank",
                 "kind": 18,
-                "tag": 12590877,
-                "name": "rent"
+                "tag": 3,
+                "name": ""
               },
-              "key": "alice/frank/18/12590877",
+              "key": "alice/frank/18/3",
               "what": "holding",
               "party": "frank",
-              "name": "rent · type 18",
+              "name": "Holding 3 · type 18",
               "memo": "",
               "amount": "0.0000",
               "figure": "0.0000",
@@ -35024,8 +35105,8 @@
                       "trustee": "alice",
                       "beneficiary": "frank",
                       "kind": 18,
-                      "tag": 12590877,
-                      "name": "rent"
+                      "tag": 3,
+                      "name": ""
                     },
                     "require_ack": false,
                     "from_now_on": false,
@@ -35059,8 +35140,8 @@
                       "trustee": "alice",
                       "beneficiary": "frank",
                       "kind": 18,
-                      "tag": 12590877,
-                      "name": "rent"
+                      "tag": 3,
+                      "name": ""
                     },
                     "to": {
                       "trustee": "",
@@ -35281,7 +35362,7 @@
         "Take back all",
         "Deposit more",
         "frank",
-        "rent · type 18",
+        "Holding 3 · type 18",
         "0.0000",
         "Deposit more",
         "gina",
@@ -35308,7 +35389,7 @@
           "All or nothing",
           "Place a standing order"
         ],
-        "alice/frank/18/12590877": [
+        "alice/frank/18/3": [
           "You and @frank may withdraw",
           "Anyone may deposit",
           "Kept when empty",

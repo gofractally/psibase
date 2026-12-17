@@ -190,7 +190,6 @@ fn account(address: Address, t: &api::TokenInfo, amount: &str) -> AccountFacts<'
         waiting: "",
         held_for_others: "",
         name: "",
-        named: false,
         withdrawable: false,
         whole_only: false,
         frozen: false,
@@ -245,7 +244,6 @@ fn rows() -> Vec<Value> {
         "a sub-account that stays when empty",
         show::account_row(AccountFacts {
             name: "savings",
-            named: true,
             ..account(sub("savings", api::sub_account::KEPT), &psi(), "250.0000")
         }),
     );
@@ -253,7 +251,6 @@ fn rows() -> Vec<Value> {
         "an empty sub-account",
         show::account_row(AccountFacts {
             name: "spare",
-            named: true,
             ..account(sub("spare", api::sub_account::KEPT), &psi(), "0.0000")
         }),
     );
@@ -261,7 +258,6 @@ fn rows() -> Vec<Value> {
         "a sub-account whose tag is not a name",
         show::account_row(AccountFacts {
             name: "11495104353665842533",
-            named: false,
             ..account(
                 Address {
                     tag: group_cases::NO_NAME_TAG,
@@ -1474,11 +1470,6 @@ fn forms() -> Vec<Value> {
     add(
         "a move to somebody else's account is not a move",
         between(Address::own("alice"), Address::own("bob")),
-        &a,
-    );
-    add(
-        "the name of a sub-account made elsewhere",
-        named(kind::NAME_ACCOUNT, "old-savings", ""),
         &a,
     );
     // A waiting transfer's own, and what may be offered beside it.

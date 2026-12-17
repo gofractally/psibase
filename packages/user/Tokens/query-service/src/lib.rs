@@ -694,7 +694,7 @@ mod service {
         /// signed in or not. Null where there is no token of that number
         /// (never created, or cancelled and its record swept); a token
         /// that is cancelled and not yet swept is still answered, with
-        /// `cancelled` not 0.
+        /// `cancelled` not null (a time: from when anyone may sweep it).
         fn token(&self, tokenId: TokenId) -> Option<Token> {
             read_token(&ledger(), tokenId.0)
         }

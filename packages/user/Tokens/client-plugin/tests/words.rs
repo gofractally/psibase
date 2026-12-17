@@ -635,17 +635,31 @@ fn a_deposit_or_withdrawal_link_says_which_holding_and_nothing_else_is_read() {
 #[test]
 fn an_account_has_one_fixed_route() {
     let own = api::Address::own("alice");
-    assert_eq!(show::route(3, &own), "/token/3/alice/0");
+    assert_eq!(show::route("alice", 3, &own), "/token/3/alice/0");
     assert_eq!(
-        show::route(3, &api::Address::held("exchange", "alice", 16)),
+        show::route("alice", 3, &api::Address::held("exchange", "alice", 16)),
         "/token/3/exchange/16"
     );
+    // An app's tag is its number, whatever word it is the code of (3 is
+    // "ends5"'s code, 8 is "arerd"'s): an exchange's market 3, an
+    // escrow's ticket 8.
+    let market = api::Address {
+        tag: 3,
+        ..api::Address::held("exchange", "alice", 16)
+    };
+    assert_eq!(show::route("alice", 3, &market), "/token/3/exchange/16/3");
+    let ticket = api::Address {
+        tag: 8,
+        ..api::Address::held("escrow", "alice", 20)
+    };
+    assert_eq!(show::route("alice", 3, &ticket), "/token/3/escrow/20/8");
+    assert_eq!(show::holding_name(&market), "Holding 3 · type 16");
     let named = api::Address {
         tag: api::tag_of_name("rainy-day").unwrap(),
         kind: 16,
         ..own.clone()
     };
-    assert_eq!(show::route(1, &named), "/token/1/alice/16/rainy-day");
+    assert_eq!(show::route("alice", 1, &named), "/token/1/alice/16/rainy-day");
     // A tag that is no name's code: its decimal digits, never hex. One above
     // 2^53 (a number a page must not round).
     let numbered = api::Address {
@@ -654,7 +668,7 @@ fn an_account_has_one_fixed_route() {
         ..own
     };
     assert_eq!(
-        show::route(1, &numbered),
+        show::route("alice", 1, &numbered),
         "/token/1/alice/17/11495104353665842533"
     );
 }

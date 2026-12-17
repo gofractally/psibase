@@ -200,22 +200,29 @@ fn own_sub_accounts_are_rows_under_yours_and_in_its_total() {
         rows,
         [
             (row::BALANCE, "Balance", "1,204.5000"),
+            // The user's own sub-accounts by their names.
+            (row::SUB, "rent", "0.0000"),
             (row::SUB, "savings", "250.0000"),
             // (Within a type by the tag as it is shown: digits before letters.)
-            (
-                row::SUB,
-                "11495104353665842533 (its tag is not a name)",
-                "1.0000"
-            ),
+            // One whose tag is no name's code: called by its number.
+            (row::SUB, "11495104353665842533", "1.0000"),
             (row::SUB, "spare", "0.5000"),
         ]
     );
     assert!(g.yours.rows.iter().all(|r| r.party.is_empty()));
-    let savings = &g.yours.rows[1];
+    let savings = &g.yours.rows[2];
     assert_eq!(labels(&savings.actions), ["Put in", "Take out"]);
     assert_eq!(savings.actions[1].draft.kind, kind::MOVE);
     assert_eq!(marks(savings), ["You may withdraw", "Kept when empty"]);
-    assert_eq!(labels(&g.yours.rows[2].actions), ["Say its name"]);
+    // The one called by its number is put into and taken out of by its
+    // row, by its address: there is nothing to name.
+    assert_eq!(g.yours.rows[1].address.name, "rent");
+    let numbered = &g.yours.rows[3];
+    assert_eq!(labels(&numbered.actions), ["Put in", "Take out"]);
+    assert_eq!(numbered.actions[1].draft.kind, kind::MOVE);
+    assert_eq!(numbered.actions[1].draft.from, numbered.address);
+    assert_eq!(numbered.actions[1].draft.from.name, "");
+    assert!(numbered.actions[1].draft.to.is_own());
     assert_eq!(labels(&savings.more), ["Place a standing order"]);
     assert!(
         g.held_for_you.rows.is_empty() && g.held_by_you.rows.is_empty(),
@@ -338,12 +345,19 @@ fn an_apps_holding_offers_what_its_terms_allow_this_user() {
             .collect::<Vec<_>>(),
         [
             ("bridge", "Holding · type 17"),
-            ("escrowapp", "deal-7 · type 20"),
+            // An app's tag is its number: the escrow's ticket 8, never the
+            // word 8 is the code of.
+            ("escrowapp", "Holding 8 · type 20"),
             ("exchange", "Holding · type 16")
         ]
     );
     // The beneficiary may withdraw: all of it at once by the row's own
     // button; adding to it and taking a part are the keeper's forms.
+    let ticket = row_of(h, "escrowapp");
+    assert_eq!(
+        (ticket.address.tag, ticket.address.name.as_str()),
+        (group_cases::TICKET_TAG, "")
+    );
     let exchange = row_of(h, "exchange");
     assert_eq!(
         labels(&exchange.actions),
@@ -402,14 +416,8 @@ fn an_apps_holding_offers_what_its_terms_allow_this_user() {
     let plain = Case {
         lines: vec![
             group_cases::own("1.0000"),
-            group_cases::line(
-                "carol",
-                ME,
-                0,
-                api::tag_of_name("gift").unwrap(),
-                "2.0000",
-                0x03,
-            ),
+            // (No type, so no tag: a tag needs a type.)
+            group_cases::line("carol", ME, 0, 0, "2.0000", 0x03),
         ],
         ..the("a balance and nothing else")
     };
@@ -417,7 +425,7 @@ fn an_apps_holding_offers_what_its_terms_allow_this_user() {
     let gift = row_of(&g2.held_for_you, "carol");
     assert_eq!(
         (gift.name.as_str(), labels(&gift.actions)),
-        ("gift", vec!["Withdraw", "Deposit more", "Withdraw part"])
+        ("Holding", vec!["Withdraw", "Deposit more", "Withdraw part"])
     );
     let whole = &gift.actions[0].draft;
     assert_eq!(
@@ -478,7 +486,8 @@ fn what_is_held_for_others_offers_what_each_rows_terms_allow_the_trustee() {
     let frank = row_of(b, "frank");
     assert_eq!(
         (frank.name.as_str(), labels(&frank.actions)),
-        ("rent · type 18", vec!["Deposit more"])
+        // (Its tag is the user's own number for it, 3: shown as 3.)
+        ("Holding 3 · type 18", vec!["Deposit more"])
     );
     assert_eq!(
         marks(frank),

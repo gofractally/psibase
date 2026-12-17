@@ -949,22 +949,20 @@ impl Issuer for TokensPlugin {
     }
 
     #[psibase_plugin::authorized(High)]
-    fn set_holder(
-        token_id: u32,
-        holder: String,
-        recorded: types::HolderStanding,
-    ) -> Result<(), Error> {
-        let recorded = match recorded {
-            types::HolderStanding::None => logic::Standing::None,
-            types::HolderStanding::Approved => logic::Standing::Approved,
-            types::HolderStanding::Rejected => logic::Standing::Rejected,
-        };
-        let (tokens, holder) = (Tokens::add_to_tx(), account(&holder)?);
-        match recorded {
-            logic::Standing::Approved => tokens.allowHolder(token_id, holder),
-            logic::Standing::Rejected => tokens.denyHolder(token_id, holder),
-            logic::Standing::None => tokens.forgetHolder(token_id, holder),
-        };
+    fn allow_holder(token_id: u32, holder: String) -> Result<(), Error> {
+        Tokens::add_to_tx().allowHolder(token_id, account(&holder)?);
+        Ok(())
+    }
+
+    #[psibase_plugin::authorized(High)]
+    fn deny_holder(token_id: u32, holder: String) -> Result<(), Error> {
+        Tokens::add_to_tx().denyHolder(token_id, account(&holder)?);
+        Ok(())
+    }
+
+    #[psibase_plugin::authorized(High)]
+    fn forget_holder(token_id: u32, holder: String) -> Result<(), Error> {
+        Tokens::add_to_tx().forgetHolder(token_id, account(&holder)?);
         Ok(())
     }
 
