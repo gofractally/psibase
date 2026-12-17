@@ -125,6 +125,8 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
     let rule: NameRule | null = null;
     let ruleProblem = "";
     let groups: Group[] = [];
+    /** Changes made elsewhere arrive by themselves, as the last answer said. */
+    let followed = true;
     /** Why an approval was not taken, by proposal: said at its row until the next answer. */
     const approveProblem = new Map<number, string>();
     const approving = new Set<number>();
@@ -397,7 +399,7 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
             el(
                 "section",
                 { class: "shared", "aria-labelledby": "shared-title" },
-                el("h2", { id: "shared-title" }, "Your shared accounts"),
+                el("div", { class: "line" }, el("h2", { id: "shared-title", class: "grow" }, "Your shared accounts"), followed ? null : el("small", { class: "state", id: "not-live" }, "Not live")),
                 ...groups.map((group) =>
                     el(
                         "div",
@@ -438,6 +440,7 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
         hooks.watchShared?.((item) => {
             // (An answer that could not be read leaves the last one that could.)
             if (item.data) groups = item.data;
+            followed = item.followed;
             drawShared();
         }),
     ];

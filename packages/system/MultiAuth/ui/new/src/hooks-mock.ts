@@ -19,9 +19,8 @@ const dummy = makeDummy({
             ? []
             : [{ account: "treasury", people: ["alice", "bob", "carol"], needed: 2, approvers: 3, waiting: [{ id: 7, proposer: "bob", reason: "Pay the hosting bill", approvals: 1, needed: 2, actions: [{ service: "tokens", method: "credit" }] }] }],
     sendFails: show === "fails" ? () => "The network did not take it: alice has too little to pay for it." : undefined,
-    // (Today's plugin can make none, has no live list of them, and a page cannot ask the dock to switch.)
+    // (Today's plugin can make none, and a page cannot ask the dock to switch. The list and Approve are the plugin's.)
     canMake: show !== "today",
-    listsShared: show !== "today",
     canSwitch: show !== "today",
 });
 

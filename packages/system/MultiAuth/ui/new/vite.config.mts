@@ -6,6 +6,7 @@ import {
     createSharedViteConfig,
     verifyViteCache,
 } from "../../../../vite.shared";
+import { pqlPrepared } from "./pql-prepared.vite";
 
 const appDirectory = path.resolve(__dirname);
 verifyViteCache(appDirectory);
@@ -16,9 +17,11 @@ verifyViteCache(appDirectory);
 //
 // THE HOOKS ARE THE BUILD'S CHOICE: `#hooks` is src/hooks-live.ts here (the
 // client plugin) and src/hooks-dummy.ts in vite.mock.config.mts. Nothing in
-// the page asks which.
+// the page asks which. THE QUERIES ARE PREPARED HERE (pql-prepared.vite.ts):
+// a `*.graphql` file is imported as the prepared query.
 export default defineConfig((config) => ({
     plugins: [
+        pqlPrepared(),
         createSharedViteConfig({ manualChunks: {} }),
         createPsibaseConfig(config, { appDirectory }),
     ],

@@ -68,9 +68,10 @@ for (const [width, height] of [[390, 844], [1280, 800]]) {
         await page.locator('[data-waiting="7"] button.small').click();
         await page.waitForSelector('[data-waiting="7"]:not(:has(button.small))');
         await shot("approved");
-        // (As the network answers today: none can be made, and none is listed.)
+        // (As the network answers today: none can be made; the person's are listed, with Approve.)
         await page.goto(`${pathToFileURL(mock).href}?show=today`);
         await page.waitForSelector("#none");
+        await page.waitForSelector('[data-group="treasury"]');
         await shot("today");
         await page.goto(`${pathToFileURL(mock).href}?show=out`);
         await page.waitForSelector("#sign-in");

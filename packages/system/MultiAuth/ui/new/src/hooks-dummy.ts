@@ -48,6 +48,8 @@ export type Dummy = SharedHooks & {
     refuse(words: string): void;
     /** Somebody else changed an account: every watcher is answered again. */
     elsewhere(change: (groups: SampleGroup[]) => void): void;
+    /** Changes made elsewhere arrive by themselves (true), or no longer do: every watcher is answered again, saying so. */
+    follows(on: boolean): void;
     /** How many watches are open. */
     watching(): number;
 };
@@ -66,13 +68,14 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
     const ruleWatchers = new Set<(item: Live<NameRule>) => void>();
     const sharedWatchers = new Set<(item: Live<Group[]>) => void>();
     const calls: string[] = [];
+    let followed = true;
 
     const shared = (): Live<Group[]> => {
         const me = session.user;
         const mine = unconfirmed.filter((sent) => sent.owner === me);
         return {
             pending: mine.length > 0,
-            followed: true,
+            followed,
             data: [
                 ...groups
                     .filter((group) => group.people.includes(me))
@@ -82,7 +85,8 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
                         people: [...group.people],
                         waiting: (group.waiting ?? []).map((one) => {
                             const sending = mine.some((sent) => sent.kind === "approve" && sent.id === one.id);
-                            return { ...one, approvals: one.approvals + (sending ? 1 : 0), yours: !approved.get(one.id)?.has(me) && !sending, pending: sending };
+                            // (As the plugin says it: the approval on its way is marked, and counted only once the network has it.)
+                            return { ...one, yours: !approved.get(one.id)?.has(me), pending: sending };
                         }),
                     })),
                 ...mine.flatMap((sent) => (sent.kind === "create" && sent.draft.people.includes(me) ? [{ account: sent.draft.name, pending: true, people: [...sent.draft.people], needed: sent.draft.needed, approvers: sent.draft.people.length, waiting: [] }] : [])),
@@ -136,6 +140,10 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
         refuse: (words) => settle(words),
         elsewhere: (change) => {
             change(groups);
+            tell();
+        },
+        follows: (on) => {
+            followed = on;
             tell();
         },
         watching: () => ruleWatchers.size + sharedWatchers.size,

@@ -1,0 +1,123 @@
+// THE AUTH-MULTI PLUGIN'S LIVE QUERY, for this page (as packages/user/Profiles/ui/src/plugin-live.ts).
+//
+// The query was prepared when the page was built (queries/shared.graphql, pql-prepared.vite.ts): at run time it is
+// constant bytes handed to `clientPlugin().live`, and each answer's bytes are read with the reader made for that
+// query (psio's `loadPrepared`). Nothing here is compiled, and nothing is asked twice: the watch is answered now and
+// again whenever the plugin says what it selects changed.
+//
+// The watch follows the session: it is open while somebody is signed in, and opened anew when the account changes
+// or the plugin is started again (what was read is void then).
+import { type ClientPluginState, clientPlugin } from "@psibase/common-lib";
+
+import { PqlPrepared, loadPrepared } from "../../../../../../external/psio/js/src/pql-prepared";
+import type { Group, Live } from "./hooks";
+import sharedQuery from "./queries/shared.graphql";
+
+export type Methods = {
+    approve: { args: { id: number }; result: boolean };
+};
+
+export const plugin = clientPlugin<Methods>();
+
+/** The answer's data, as the query's reader hands it over (the names are the schema's). */
+export type SharedData = {
+    followed: boolean;
+    shared:
+        | {
+              account: string;
+              people: { account: string; level: number }[];
+              needed: number;
+              waiting: {
+                  id: number | bigint | string;
+                  proposer: string;
+                  reason: string;
+                  approved: string[];
+                  needed: number;
+                  yours: boolean;
+                  pending: boolean;
+                  sends: { service: string; method: string }[];
+              }[];
+          }[]
+        | null;
+};
+
+/** The level of a member that approves (auth_multi_client_api::live::APPROVE). */
+const APPROVE = 3;
+
+/** What the page lists, out of the plugin's answer; undefined: the answer does not have it. */
+export const groupsOf = (data: SharedData): Group[] | undefined =>
+    data.shared?.map((group) => {
+        const people = group.people.filter((person) => person.level === APPROVE).map((person) => person.account);
+        return {
+            account: group.account,
+            // (One that is being made is not in the plugin's answer: nothing here makes one yet.)
+            pending: false,
+            people,
+            needed: group.needed,
+            approvers: people.length,
+            waiting: group.waiting.map((waiting) => ({
+                id: Number(waiting.id),
+                proposer: waiting.proposer,
+                reason: waiting.reason,
+                approvals: waiting.approved.length,
+                needed: waiting.needed,
+                yours: waiting.yours,
+                pending: waiting.pending,
+                actions: waiting.sends,
+            })),
+        };
+    });
+
+const UPDATED = "Shared accounts was updated. Reload this page.";
+
+/** In the plugin's words, what a person can be told. */
+const said = (message: string | undefined) =>
+    message === "not-signed-in" ? "Sign in first." : message === undefined || message === "" ? "It could not be read." : message;
+
+/** The person's shared accounts: now, and whenever any of it changes. Open for as long as somebody is signed in. */
+export const watchShared = (onItem: (item: Live<Group[]>) => void): (() => void) => {
+    const prepared = loadPrepared<Record<string, never>, SharedData>(sharedQuery);
+    let stop: (() => void) | undefined;
+    let user: string | undefined;
+    const open = () => {
+        stop?.();
+        stop = plugin.live(
+            prepared.request({}),
+            (item) => {
+                let answer;
+                try {
+                    answer = prepared.read(item.answer);
+                } catch (e) {
+                    return onItem({ pending: item.pending, followed: false, error: (e as Error)?.message ?? String(e) });
+                }
+                // (Whether it is followed is the plugin's to say: a field of its answer.)
+                const followed = answer.data?.followed === true;
+                const groups = answer.data ? groupsOf(answer.data) : undefined;
+                if (groups !== undefined) return onItem({ pending: item.pending, followed, data: groups });
+                // (A field that failed is null in the data, and its reason is the answer's first error.)
+                onItem({ pending: item.pending, followed, error: PqlPrepared.otherDefinitions(item.answer) ? UPDATED : said(answer.errors?.[0]?.message) });
+            },
+            (error) => onItem({ pending: false, followed: false, error: said(error ?? "It ended.") }),
+        );
+    };
+    const follow = (state: ClientPluginState) => {
+        const now = state.status === "starting" ? undefined : state.user;
+        if (now === user) return;
+        user = now;
+        stop?.();
+        stop = undefined;
+        if (user) open();
+    };
+    const stops = [
+        plugin.onState(follow),
+        // The plugin was started again, or the account changed: what was read is void, and it is asked anew.
+        plugin.onSession((state) => {
+            user = undefined;
+            follow(state);
+        }),
+    ];
+    return () => {
+        for (const end of stops) end();
+        stop?.();
+    };
+};

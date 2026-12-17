@@ -212,10 +212,12 @@ describe("the person's shared accounts", () => {
         expect(page.hooks.calls).toEqual(["approve 7"]);
         expect(approve()).toBeUndefined();
         expect(page.q('[data-waiting="7"]')!.dataset.pending).toBe("true");
-        expect(said(page.q('[data-waiting="7"]')!)).toContain("2 of 2 approved");
+        expect(said(page.q('[data-waiting="7"]')!)).toContain("Approving…");
+        expect(said(page.q('[data-waiting="7"]')!)).toContain("1 of 2 approved");
         page.hooks.confirm();
         await settle();
         expect(page.q('[data-waiting="7"]')!.dataset.pending).toBe("false");
+        expect(said(page.q('[data-waiting="7"]')!)).toContain("2 of 2 approved");
         expect(approve()).toBeUndefined();
         expect(page.hooks.calls).toEqual(["approve 7"]);
     });
@@ -239,7 +241,27 @@ describe("the person's shared accounts", () => {
     });
 });
 
+describe("when changes no longer arrive by themselves", () => {
+    it("says so at the list, and no longer once they do again", async () => {
+        const page = await open({ groups: [TREASURY] });
+        expect(page.q("#not-live")).toBeNull();
+        page.hooks.follows(false);
+        expect(page.q("#not-live")!.textContent).toBe("Not live");
+        expect(page.q('[data-group="treasury"]')).not.toBeNull();
+        page.hooks.follows(true);
+        expect(page.q("#not-live")).toBeNull();
+    });
+});
+
 describe("where the hooks can say less", () => {
+    it("lists the person's shared accounts and offers Approve where none can be made: as the plugin answers today", async () => {
+        const page = await open({ canMake: false, canSwitch: false, groups: [TREASURY] });
+        expect(page.q("#name")).toBeNull();
+        expect(page.q("#create")).toBeNull();
+        expect(page.q('[data-group="treasury"]')).not.toBeNull();
+        expect([...page.root.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Approve"]);
+        expect(page.hooks.watching()).toBe(1);
+    });
     it("has no form where none can be made, and lists none where none is watched", async () => {
         const page = await open({ canMake: false, listsShared: false, groups: [TREASURY] });
         expect(page.q("#name")).toBeNull();
