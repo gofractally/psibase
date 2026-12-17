@@ -140,6 +140,42 @@ add_test(
     COMMAND env PSIBASE_DATADIR=${CMAKE_BINARY_DIR}/share/psibase ${rs_tests_softhsm} cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase -p cargo-psibase -p psibase-macros-lib -p psibase-macros-derive -p psibase_plugin
 )
 
+# The signer module of the verify-384 key type (gofractally/psibase#2554)
+# and the loader of signer modules outside a browser:
+# - the module's code against its published vectors, natively;
+# - verify-384's own code accepts every proof of those vectors;
+# - the loader runs the module as the build made it (signer.wasm) against
+#   the same vectors, and refuses modules that are not signer modules.
+execute_process(COMMAND rustc -vV OUTPUT_VARIABLE SIGNER_RUSTC_VERSION ERROR_QUIET)
+string(REGEX MATCH "host: ([^\n]+)" _signer_rust_host "${SIGNER_RUSTC_VERSION}")
+set(SIGNER_HOST_TRIPLE "${CMAKE_MATCH_1}")
+set(P384_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/../packages/system/VerifyP384)
+if(SIGNER_HOST_TRIPLE)
+    add_test(
+        NAME rs-test-p384-signer-module
+        COMMAND cargo test -r --locked --manifest-path ${P384_SOURCE}/signer/Cargo.toml --target-dir ${CMAKE_BINARY_DIR}/verify-p384-signer --target ${SIGNER_HOST_TRIPLE}
+    )
+    add_test(
+        NAME rs-test-p384-signer-vectors
+        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/system/Cargo.toml --target-dir ${CMAKE_BINARY_DIR}/packages/system/target --target ${SIGNER_HOST_TRIPLE} -p verify-p384-core --test signer_vectors
+    )
+    set_tests_properties(rs-test-p384-signer-module rs-test-p384-signer-vectors PROPERTIES TIMEOUT 1200)
+endif()
+add_test(
+    NAME rs-test-signer-loader
+    COMMAND env PSIBASE_P384_SIGNER=${P384_SOURCE}/signer/dist/signer.wasm cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase_signer
+)
+set_tests_properties(rs-test-signer-loader PROPERTIES TIMEOUT 1200)
+
+# The broker's own tests (rust/psibase_broker), natively: no other entry
+# runs them, and a list they loop over (the key verifiers) is another
+# crate's.
+add_test(
+    NAME rs-test-broker
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase_broker --lib
+)
+set_tests_properties(rs-test-broker PROPERTIES TIMEOUT 1200)
+
 # Unit tests of the browser signing plugin, run natively.
 add_test(
     NAME plugin-web-crypto-tests

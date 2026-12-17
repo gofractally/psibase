@@ -1,0 +1,36 @@
+# The signer module of the `verify-384` key type (gofractally/psibase#2554):
+# the one program that makes a P-384 public key and a proof, loaded by the
+# Vault in a browser and by the command line (the same file).
+#
+# A workspace of its own, on purpose: it is built for wasm32-unknown-unknown
+# with no import at all, and nothing of the system workspace (its
+# workspace-hack crate least of all) may reach it. Built by
+# `cargo build --release --target wasm32-unknown-unknown`; the build copies
+# the result to dist/signer.wasm (not committed).
+[package]
+name = "verify-p384-signer"
+description = "Signer module for secp384r1 (P-384) keys: the public key and the proof the verify-384 service accepts"
+version = "0.29.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# The version the verify-384 service verifies with.
+p384 = { version = "=0.13.1", default-features = false, features = ["ecdsa", "sha384"] }
+# SHA-512, for the stream the private key is taken from
+sha2 = { version = "0.10", default-features = false }
+
+[dev-dependencies]
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

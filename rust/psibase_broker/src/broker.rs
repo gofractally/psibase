@@ -3973,7 +3973,9 @@ mod tests {
         );
         assert_eq!(
             broker.counters.refused - before,
-            9,
+            // bridge's one, relay's two, each key verifier, the mixed
+            // call, the app with no list
+            (5 + psibase_client_plugin::host::KEY_VERIFIERS.len()) as u64,
             "each refusal is counted"
         );
         // Nothing of all that is in the transaction.

@@ -12,6 +12,7 @@ members = [
     "psibase_client_plugin",
     "psibase_broker",
     "psibase_vault",
+    "psibase_signer",
     "psibase_app_keys",
     "clpsi",
     "psibase_service",
@@ -45,6 +46,7 @@ default-members = [
     "psibase_client_plugin",
     "psibase_broker",
     "psibase_vault",
+    "psibase_signer",
     "clpsi",
     "reserved-names",
 ]
