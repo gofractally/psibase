@@ -14,9 +14,17 @@ pub const MAX_PAGE: u32 = 100;
 /// what an earlier answer handed out.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Page {
+    /// How many rows to return from the front of the list, or from after
+    /// the cursor `after`; at most 100. Not given together with `last`.
     pub first: Option<u32>,
+    /// A cursor an earlier answer handed out: the page asked with `first`
+    /// starts after that row. Absent: from the start of the list.
     pub after: Option<String>,
+    /// How many rows to return from the back of the list, or from before
+    /// the cursor `before`; at most 100. Not given together with `first`.
     pub last: Option<u32>,
+    /// A cursor an earlier answer handed out: the page asked with `last`
+    /// ends before that row. Absent: from the end of the list.
     pub before: Option<String>,
 }
 
@@ -61,18 +69,30 @@ impl Page {
     }
 }
 
+/// Where a page stands in its list: whether there are rows after it and
+/// before it, and the cursors of its first and last rows.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 #[psio(rename_all = "camelCase")]
 pub struct PageInfo {
+    /// Whether the list has rows after the last row of this page.
     pub has_next_page: bool,
+    /// Whether the list has rows before the first row of this page.
     pub has_previous_page: bool,
+    /// The cursor of the first row of this page; empty for a page with no
+    /// rows.
     pub start_cursor: String,
+    /// The cursor of the last row of this page; empty for a page with no
+    /// rows.
     pub end_cursor: String,
 }
 
+/// One row of a page, with the cursor that names its place in the list.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Edge<T> {
+    /// The row itself.
     pub node: T,
+    /// The cursor of this row: what `after` or `before` of a later call
+    /// takes to continue from it.
     pub cursor: String,
 }
 
@@ -81,8 +101,13 @@ pub struct Edge<T> {
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 #[psio(rename_all = "camelCase")]
 pub struct Connection<T> {
+    /// The rows of the page, in the list's order, each with its cursor.
     pub edges: Vec<Edge<T>>,
+    /// Whether there are rows after and before this page, and the cursors
+    /// of its two ends.
     pub page_info: PageInfo,
+    /// The block the page was read at where it comes from the chain; 0
+    /// where it does not.
     pub block: u32,
 }
 

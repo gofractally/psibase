@@ -41,6 +41,7 @@ pub enum Event {
     /// right up. A page that shows what the issuer may do replaces the
     /// settings it holds.
     TokenFlagsSet {
+        /// The number of the token whose settings changed.
         token: Tid,
         /// The whole settings byte from now on (`token_flag` bits), not
         /// the bit that changed.
@@ -102,6 +103,7 @@ pub enum Event {
     /// `Transferred` (or the `Swept` events) of the same action. In
     /// circulation: `issued - retired`.
     Supply {
+        /// The number of the token whose supply totals these are.
         token: Tid,
         /// Everything ever minted (less what sweeping removed), in the
         /// smallest unit: the new total, not the change.
@@ -114,6 +116,7 @@ pub enum Event {
     /// changed. A page loads the image from the content store by the
     /// handle (`https://ipfs.<network>/ipfs/<the handle as text>`).
     IconSet {
+        /// The number of the token that got the icon.
         token: Tid,
         /// The handle of the image file in the content store: 36 bytes
         /// (`crate::Handle`).
@@ -122,6 +125,7 @@ pub enum Event {
     /// THE TOKEN HAS NO ICON NOW (`removeIcon`). (Sweeping a cancelled
     /// token's record removes its icon too, and says `TokenRemoved`.)
     IconRemoved {
+        /// The number of the token that has no icon now.
         token: Tid,
     },
     /// What `trustee` offers for a kind of escrow in a token; `None`: the
@@ -129,6 +133,7 @@ pub enum Event {
     OfferSet {
         /// The account that offers to keep funds for others.
         trustee: Account,
+        /// The number of the token the offer is in.
         token: Tid,
         /// The address type the offer is for: 0, or 16 to 255.
         kind: u8,
@@ -142,6 +147,8 @@ pub enum Event {
     StateSet {
         /// The account whose balance it is; the event's only reader.
         account: Account,
+        /// The number of the token the setting is for (an account has one
+        /// setting per token).
         token: Tid,
         /// Ask (they wait), accept (they land) or reject (refused).
         state: State,
@@ -150,6 +157,7 @@ pub enum Event {
     /// What the token's issuer has recorded for `account`, in advance of
     /// its accepting the token: 0 nothing, 1 approved, 2 rejected.
     HolderSet {
+        /// The number of the token whose issuer made the record.
         token: Tid,
         /// The account the record is about.
         account: Account,
@@ -166,6 +174,7 @@ pub enum Event {
     /// `terms` are the row's terms (0 for an own balance): the row may
     /// have been opened by this very act, so a reader may not have it.
     OrdersSet {
+        /// The number of the token the address is in.
         token: Tid,
         /// The address whose row changed (or was opened, empty, by its
         /// trustee's `setOrder`).
@@ -183,6 +192,7 @@ pub enum Event {
     /// where the event is also for it (a token whose issuer sees all, or
     /// the issuer's own acceptance by creating the token); else 0.
     Accepted {
+        /// The number of the token that was accepted.
         token: Tid,
         /// The account that accepted: its own balance row exists from
         /// now on, empty, with deposits by others set to wait.
@@ -195,6 +205,7 @@ pub enum Event {
     /// routes to its issuer's service from now on, and those it may
     /// still come to route.
     ProxiesSet {
+        /// The number of the token whose routing changed.
         token: Tid,
         /// The whole `proxy` byte asked now: 1 transfer and burn, 2
         /// accept, 4 set-up, 8 read.
@@ -205,6 +216,7 @@ pub enum Event {
     /// The token's issuance is cancelled, for good: nothing of it moves
     /// again, and from `deadline` (seconds) anyone may sweep its rows.
     Cancelled {
+        /// The number of the token whose issuance is cancelled.
         token: Tid,
         /// Seconds since 1970: until then only the issuer sweeps. It is
         /// the token record's `cancelled` from now on.
@@ -214,6 +226,7 @@ pub enum Event {
     /// The row at `addr` of a cancelled token was removed, with whatever
     /// it held.
     Swept {
+        /// The number of the cancelled token the row was of.
         token: Tid,
         /// The address whose row is gone. A view removes the row and
         /// what it held from its sums.
@@ -230,6 +243,7 @@ pub enum Event {
     // UI, public
     /// The token's issuer named it: its name from now on, for good.
     NameSet {
+        /// The number of the token that was named.
         token: Tid,
         /// The name; with the issuer (known from the token) the token
         /// is called `issuer.name` (`crate::name::label`).
@@ -241,6 +255,7 @@ pub enum Event {
     /// a later day. Cumulative: a day's own figures are the difference
     /// from the event before.
     DayClosed {
+        /// The number of the token whose totals these are.
         token: Tid,
         /// The day that closed, in days since 1 January 1970.
         day: u16,
@@ -256,6 +271,8 @@ pub enum Event {
         holders: u32,
         /// What had been issued and what had been retired by then.
         issued: Amount,
+        /// Everything ever burned, at that close: the total, not the
+        /// day's own.
         retired: Amount,
     },
 }

@@ -483,6 +483,8 @@ pub mod service {
     /// else, the issuer calls `transfer` with the unissued address as
     /// `from`.
     ///
+    /// - `token_id`: the number of the token to issue; the sender must be
+    ///   its issuer.
     /// - `amount`: in the token's smallest unit; more than 0, and no more
     ///   than `max_issued` less what is issued already.
     /// - `memo`: text for people, at most 80 bytes; kept in the event only.
@@ -516,6 +518,7 @@ pub mod service {
     /// flags 0 and terms 0. PROXIED like `transfer` where the token
     /// routes transfers to its issuer's service.
     ///
+    /// - `token_id`: the number of the token whose amount is destroyed.
     /// - `amount`: in the token's smallest unit; more than 0.
     /// - `memo`: text for people, at most 80 bytes; kept in the event only.
     ///
@@ -658,6 +661,9 @@ pub mod service {
     /// from inside `onTransfer` or at any other time: a fee, a seizure,
     /// a movement it decided on.
     ///
+    /// - `token_id`, `from`, `to`, `amount`, `memo`, `data`, `flags`,
+    ///   `terms`: as in `transfer`.
+    ///
     /// Arguments, effects and events: those of `transfer`, run with the
     /// issuer as the sender (so by the issuer's right it takes from any
     /// address of the token; what arrives at an account's own balance
@@ -695,6 +701,8 @@ pub mod service {
     /// Arguments, effects and events: those of `setOrder`, with the
     /// issuer as the sender (it must still be a party of `address`).
     ///
+    /// - `token_id`, `address`, `on`, `terms`: as in `setOrder`.
+    ///
     /// Who: only the token's issuer, and only while the token proxies
     /// set-up (`proxies & 4`). Refused otherwise: "only the token's owner
     /// may do this"; "this action of the token is not proxied".
@@ -713,6 +721,8 @@ pub mod service {
     /// effects and events: those of `setOffer`, with the issuer as the
     /// sender.
     ///
+    /// - `token_id`, `kind`, `terms`: as in `setOffer`.
+    ///
     /// Who: only the token's issuer, and only while the token proxies
     /// set-up (`proxies & 4`). Refused otherwise: "only the token's owner
     /// may do this"; "this action of the token is not proxied".
@@ -730,6 +740,11 @@ pub mod service {
     /// without asking the issuer's `onRead`, and for any `address`, not
     /// only those the issuer is a party of. Changes nothing.
     ///
+    /// - `token_id`: the number of the token the address is read in; the
+    ///   sender must be its issuer.
+    /// - `address`: the address read: any address of the token, whoever its
+    ///   parties are.
+    ///
     /// Refused: "token not found"; "only the token's owner may do this";
     /// "this action of the token is not proxied" (`proxies & 8` is
     /// clear); "not an address".
@@ -745,6 +760,10 @@ pub mod service {
     /// the token proxies transfers. It changes nothing stored and is
     /// never a merkle event.
     ///
+    /// - `token_id`: the number of the token the movement is of; the sender
+    ///   must be its issuer.
+    /// - `data`: bytes for programs, as a transfer carries them: empty, or
+    ///   at most 256 bytes of well-formed pjson. Kept in the event only.
     /// - `from`, `to`: the two addresses of the movement as the issuer
     ///   tells it. They are checked for form only; no row is read.
     /// - `amount`: in the token's smallest unit; more than 0.
@@ -784,9 +803,10 @@ pub mod service {
     /// and setOffer, 8 getBalance and getEscrow), within what the token
     /// may proxy. Issuer only. Never proxied itself.
     ///
-    /// - `proxies` (`Proxies`): the whole new value of the token's
-    ///   `proxies` byte (not bits to add): every bit set must be in `may_proxy`; 0 stops
-    ///   all proxying for now.
+    /// - `token_id`: the number of the token whose routing is set.
+    /// - `proxies`: the whole new value of the token's `proxies` byte
+    ///   (`Proxies`; not bits to add): every bit set must be in
+    ///   `may_proxy`; 0 stops all proxying for now.
     ///
     /// A proxied action calls, on the issuer's account, `onTransfer`,
     /// `onAccept`, `onSetOrder`, `onSetOffer` or `onRead`
@@ -811,6 +831,7 @@ pub mod service {
     /// A token that may proxy nothing is never routed to its issuer's
     /// service, whatever that service becomes.
     ///
+    /// - `token_id`: the number of the token that gives the right up.
     /// - `bits`: the groups given up (the bits of `setProxies`). They are
     ///   taken out of `may_proxy` and out of `proxies`. Giving up 2
     ///   (accept) makes the token open to all: what `allowHolder` and
@@ -839,6 +860,7 @@ pub mod service {
     /// stored of it is removed by `sweep`: by the issuer at once, by
     /// anyone after `days` (0 to 30). Holders lose what they held.
     ///
+    /// - `token_id`: the number of the token whose issuance is cancelled.
     /// - `days`: how long only the issuer may sweep, 0 to 30. The token's
     ///   `cancelled` becomes the block's time plus `days` × 86,400
     ///   seconds (the deadline; never 0).
@@ -870,6 +892,7 @@ pub mod service {
     /// of the storage freed is the network's billing service's rule, not
     /// this service's.)
     ///
+    /// - `token_id`: the number of the cancelled token to clean up.
     /// - `rows`: addresses whose rows are removed, with whatever they
     ///   hold; each lowers the token's `issued` by its amount.
     /// - `offers`: offers (`setOffer`) to remove, by trustee and kind.
@@ -929,6 +952,7 @@ pub mod service {
     /// balance by `accept`, never here. On a row that exists, `terms` is
     /// left out.
     ///
+    /// - `token_id`: the number of the token the address is read in.
     /// - `address`: the address the order is on. The sender must be its
     ///   trustee or its beneficiary. Not the unissued or retired address.
     /// - `on`: true sets the sender's own order bit on the row (`orders`
@@ -976,6 +1000,8 @@ pub mod service {
     /// issuer. Freezing is refused once the token is unfreezable;
     /// unfreezing never is.
     ///
+    /// - `token_id`: the number of the token the address is frozen in; a
+    ///   freeze covers one token.
     /// - `address`: any address of the token that has a row (an own
     ///   balance, an escrow, a waiting transfer). Not unissued or retired.
     /// - `frozen`: true sets `orders` bit 4 on the row, false clears it.
@@ -1013,6 +1039,8 @@ pub mod service {
     /// accepted a token is paid nothing into its balance (what is sent
     /// to it is held under the sender) and claims nothing.
     ///
+    /// - `token_id`: the number of the token the sender accepts.
+    ///
     /// While the issuer keeps its say over who holds the token
     /// (`may_proxy & 2`): where it rejected the sender in advance
     /// (`denyHolder`) this fails; where it approved the sender
@@ -1045,6 +1073,7 @@ pub mod service {
     /// away. None of them does anything to what an account already
     /// holds.
     ///
+    /// - `token_id`: the number of the token the record is for.
     /// - `account`: the account the record is about; it must exist where
     ///   a record is first made.
     ///
@@ -1122,6 +1151,8 @@ pub mod service {
     /// the token (`accept`). What it holds and what already waits are
     /// untouched.
     ///
+    /// - `token_id`: the number of the token the setting is for; each token
+    ///   has its own.
     /// - `state`: 0 ASK (the default): a deposit by another account waits
     ///   in `{sender, receiver, 1, tag}` until the receiver takes it. 1
     ///   ACCEPT: it lands, unless the transfer asks to wait (`flags & 2`).
@@ -1154,6 +1185,7 @@ pub mod service {
     /// may deposit, 32 kept when empty, 64 all or nothing). No terms
     /// withdraws the offer. Escrows already open keep theirs.
     ///
+    /// - `token_id`: the number of the token the offer is in.
     /// - `kind`: the address type offered: 0, or 16 to 255.
     /// - `terms`: the terms every escrow `{sender, anyone, kind[, tag]}`
     ///   opens with from now on: at least one of bits 1 and 2, and no bit
@@ -1189,6 +1221,7 @@ pub mod service {
     /// from any address), 2 unfreezable (it gives up freezing), 4
     /// uncancellable (it gives up cancelling the issuance).
     ///
+    /// - `token_id`: the number of the token whose settings are turned on.
     /// - `setting`: the bits to turn ON: one of 1, 2, 4, or several
     ///   together (3, 5, 6, 7). A bit that is on already is nothing new.
     ///   NOTHING TURNS A SETTING OFF: there is no argument for it.
@@ -1220,6 +1253,7 @@ pub mod service {
     /// app, `ipfs`), in binary; the image itself is never given to this
     /// service.
     ///
+    /// - `token_id`: the number of the token the icon is for.
     /// - `handle`: the 36 bytes of the file's content id
     ///   (`psibase::PackageHandle`, `psibase::files_format::Cid::to_bytes`:
     ///   version 1, codec 0x55 or 0x70, 0x12, 0x20, then the sha-256).
@@ -1253,6 +1287,8 @@ pub mod service {
     /// Takes the token's icon away: the token then has none. (The file
     /// is the content store's and is not touched.)
     ///
+    /// - `token_id`: the number of the token whose icon is taken away.
+    ///
     /// Who: the token's issuer. Emits: `IconRemoved` (public).
     ///
     /// Refused: "token not found"; "this token is cancelled"; "only the
@@ -1265,6 +1301,7 @@ pub mod service {
     /// THE ISSUER NAMES ITS TOKEN, ONCE: a name is never changed. Issuer
     /// only, at any time after the token is created. Never proxied.
     ///
+    /// - `token_id`: the number of the token that is named.
     /// - `name`: the name, one 64-bit number: the code of a text of at
     ///   most 18 characters `a`-`z`, `0`-`9` and `-`, a letter first
     ///   (`TokenName`; in JSON, the text). Unique for the issuer. An
@@ -1306,6 +1343,8 @@ pub mod service {
     /// The name a token's issuer gave it, or nothing (no such token, or
     /// not named). Public: anyone may ask. Changes nothing; never
     /// proxied.
+    ///
+    /// - `token_id`: the number of the token asked about.
     #[action]
     fn getName(token_id: u32) -> Option<crate::IssuerName> {
         let chain = reading();
@@ -1320,6 +1359,10 @@ pub mod service {
     /// The number of the token `issuer` gave this `name` to, or nothing
     /// (also for the number 0, which is no name). Public: anyone may
     /// ask. Changes nothing; never proxied.
+    ///
+    /// - `issuer`: the account that issues the token and gave it the name.
+    /// - `name`: the name the issuer gave the token, as its 64-bit number
+    ///   (`TokenName`; in JSON, the text: "usd-savings").
     #[action]
     fn getNamed(issuer: AccountNumber, name: crate::TokenName) -> Option<u32> {
         let name = tokens_core::name::TokenName::from_number(name.value)?;
@@ -1336,6 +1379,8 @@ pub mod service {
     /// touching it. Nothing: there is no token of that number (never
     /// created, or cancelled and its record swept). A cancelled token is
     /// still answered, with `cancelled` not 0. Public: anyone may ask.
+    ///
+    /// - `token_id`: the number of the token asked about.
     #[action]
     fn getToken(token_id: u32) -> Option<TokenRow> {
         let chain = reading();
@@ -1359,6 +1404,9 @@ pub mod service {
     /// smallest unit; 0 where the account has no balance row. `getEscrow`
     /// for the address `{account, account, 0}`, the amount alone.
     ///
+    /// - `token_id`: the number of the token the balance is of.
+    /// - `account`: the account whose own balance is read.
+    ///
     /// Who is answered: `account` itself, a sub-account of it (its query
     /// service, `account+1`), and the issuer of a token whose issuer sees
     /// all. Anybody else: "not authorized". PROXIED like `getEscrow`.
@@ -1376,6 +1424,7 @@ pub mod service {
     /// 8`): the issuer's `onRead` answers with the same shape (the row
     /// as ITS books have it), or lets this service answer.
     ///
+    /// - `token_id`: the number of the token the address is read in.
     /// - `address`: any well-formed address. The unissued and the retired
     ///   address of the token answer the token's own numbers.
     ///
@@ -1396,6 +1445,8 @@ pub mod service {
     /// that a query about a token whose reads are proxied is answered by
     /// its issuer like any other read.
     ///
+    /// - `token_id`: the number of the token the address is read in.
+    /// - `address`: the address read, as in `getEscrow`.
     /// - `asker`: the account the answer is for; the read rule of
     ///   `getEscrow` is applied to it, not to the sender.
     ///
@@ -1415,6 +1466,8 @@ pub mod service {
     /// offers none. Public: anyone may ask. Changes nothing; never
     /// proxied.
     ///
+    /// - `token_id`: the number of the token the offer is in.
+    /// - `account`: the trustee that offers.
     /// - `kind`: the address type asked about (`Kind`): 0, or one of the
     ///   trustee's own (16 to 255). No offer is ever stored for 1 to 15.
     #[action]
@@ -1429,6 +1482,11 @@ pub mod service {
     /// wait. It says nothing of whether the funds may leave `from`. It
     /// changes nothing and never fails; anyone may ask. The built-in
     /// rule's answer: a token that proxies transfers is not asked.
+    ///
+    /// - `token_id`: the number of the token that would move.
+    /// - `from`: the address the funds would leave; its trustee is taken as
+    ///   the sender.
+    /// - `to`: the address the funds would be sent to.
     ///
     /// 0 is also the answer for an address that is not well formed, for
     /// `from` equal to `to`, for a `to` of kind 1 or 2, and for a token

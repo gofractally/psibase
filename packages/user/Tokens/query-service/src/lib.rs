@@ -464,6 +464,17 @@ mod service {
         /// itself as the trustee: its own balance and its own pockets).
         /// `trustee` needs `tokenId`. The user only.
         ///
+        /// - `first`: how many rows to return from the start of the list,
+        ///   or from after `after`; at most 100. With neither `first` nor
+        ///   `last`, the first 100.
+        /// - `last`: how many rows to return from the end of the list, or
+        ///   from before `before`; at most 100. Refused together with
+        ///   `first`.
+        /// - `before`: a cursor of this list: the page asked with `last`
+        ///   ends before that row.
+        /// - `after`: a cursor of this list: the page asked with `first`
+        ///   starts after that row.
+        ///
         /// This and `heldByMe` are the start of a live view: asked
         /// together in one query they are read at one block, which
         /// whoever runs the query knows (the node's event socket says,
@@ -537,6 +548,17 @@ mod service {
         /// only. Read from a display index outside the chain's objective
         /// state. The user only.
         ///
+        /// - `first`: how many rows to return from the start of the list,
+        ///   or from after `after`; at most 100. With neither `first` nor
+        ///   `last`, the first 100.
+        /// - `last`: how many rows to return from the end of the list, or
+        ///   from before `before`; at most 100. Refused together with
+        ///   `first`.
+        /// - `before`: a cursor of this list: the page asked with `last`
+        ///   ends before that row.
+        /// - `after`: a cursor of this list: the page asked with `first`
+        ///   starts after that row.
+        ///
         /// The account's own balances are not in it (their trustee and
         /// beneficiary are the same account): they are in `mine`.
         ///
@@ -595,6 +617,15 @@ mod service {
         /// of a token that was created letting its issuer see all, and
         /// of no other. As the service's own `getEscrow`; anybody else
         /// is refused. One read by key.
+        ///
+        /// - `tokenId`: the number of the token the address is read in.
+        /// - `trustee`: the account that holds the funds.
+        /// - `beneficiary`: the account the funds are held for; the same
+        ///   account as `trustee` for an own balance.
+        /// - `kind`: the address type: 0 none, 1 a transfer that waits, 2
+        ///   unissued, 3 retired; from 16 up, the trustee's own.
+        /// - `tag`: the tag of the address, a 64-bit number (`Tag`); 0 for
+        ///   none.
         ///
         /// Arguments, all required: `tokenId`; `trustee` and
         /// `beneficiary`, the two accounts of the address; `kind` (0
@@ -677,6 +708,10 @@ mod service {
         /// service's own `getOffer`: an offer is made to everybody. One
         /// read by key.
         ///
+        /// - `tokenId`: the number of the token the offer is in.
+        /// - `account`: the trustee that offers.
+        /// - `kind`: the kind of escrow asked about (0, or 16 to 255).
+        ///
         /// Arguments: `tokenId`; `account`, the trustee that offers;
         /// `kind`, the kind of escrow asked about. The answer is the
         /// offer's terms as a number (bits: 1 the trustee may withdraw, 2
@@ -695,12 +730,17 @@ mod service {
         /// (never created, or cancelled and its record swept); a token
         /// that is cancelled and not yet swept is still answered, with
         /// `cancelled` not null (a time: from when anyone may sweep it).
+        ///
+        /// - `tokenId`: the number of the token asked about.
         fn token(&self, tokenId: TokenId) -> Option<Token> {
             read_token(&ledger(), tokenId.0)
         }
 
         /// The public details of up to 100 tokens, in the order asked;
         /// null where there is no such token.
+        ///
+        /// - `ids`: the numbers of the tokens asked about, at most 100; the
+        ///   answer has one entry for each, in this order.
         ///
         /// Public. The answer has one entry for each number in `ids`, in
         /// the same order (a number given twice is answered twice). More
@@ -716,6 +756,8 @@ mod service {
         /// volume, custody moves and theirs, the accounts holding some,
         /// what was issued and retired. Public. One read of the
         /// token's record and one of its totals.
+        ///
+        /// - `tokenId`: the number of the token whose totals are asked.
         ///
         /// These are totals since the token was created, not of a day;
         /// `day` is the day of the last movement that was counted (0
@@ -745,6 +787,8 @@ mod service {
         /// Public. (A series by week or month, kept for good, is a later
         /// step with an indexer of its own: gofractally/psibase#2470.)
         ///
+        /// - `tokenId`: the number of the token whose days are asked.
+        ///
         /// `last`: how many of the newest closed days to return; absent,
         /// 100; a number below 1 is taken as 1 and one above 100 as 100.
         /// There is no cursor: the list cannot be read further back than
@@ -763,6 +807,9 @@ mod service {
 
         /// The token an issuer gave this name to (`setName`), if there
         /// is one. Public. One read by key.
+        ///
+        /// - `issuer`: the account that issues the token.
+        /// - `name`: the name the issuer gave the token ("usd-savings").
         ///
         /// `name` is the name alone ("usd-savings"), not the token's
         /// label: a text of at most 18 characters `a`-`z`, `0`-`9` and
@@ -802,6 +849,17 @@ mod service {
         /// never changes). A connection, by the token's number; a cursor
         /// is that number. The user only. Read from a list by issuer
         /// that is written when a token is created: nothing is searched.
+        ///
+        /// - `first`: how many rows to return from the start of the list,
+        ///   or from after `after`; at most 100. With neither `first` nor
+        ///   `last`, the first 100.
+        /// - `last`: how many rows to return from the end of the list, or
+        ///   from before `before`; at most 100. Refused together with
+        ///   `first`.
+        /// - `before`: a cursor of this list: the page asked with `last`
+        ///   ends before that row.
+        /// - `after`: a cursor of this list: the page asked with `first`
+        ///   starts after that row.
         ///
         /// Arguments. `user`: the issuer; it has to be the account that
         /// is asking. `first` with `after`, or `last` with `before`: the
@@ -856,6 +914,9 @@ mod service {
         /// `approved`, `rejected`). For the account itself and the
         /// token's issuer (who recorded it); anybody else is refused.
         ///
+        /// - `tokenId`: the number of the token the record is for.
+        /// - `account`: the account the issuer's record is about.
+        ///
         /// This is the issuer's record made with `allowHolder`
         /// (`approved`) and `denyHolder` (`rejected`) and removed with
         /// `forgetHolder`. Of the service's rules only `accept` is
@@ -901,6 +962,13 @@ mod service {
         /// `user` is the issuer. For any other token, and for anybody
         /// else, it is refused: a token's holders are nobody's to list
         /// unless the token said so when it was created.
+        ///
+        /// - `tokenId`: the number of the token whose holders are listed;
+        ///   `user` must be its issuer.
+        /// - `first`: how many rows to return, from the start of the list
+        ///   or from after `after`; at most 100, and 100 where absent.
+        /// - `after`: a cursor, an account's name: the page starts after
+        ///   that account.
         ///
         /// Each node is the row of one account's own balance (trustee
         /// and beneficiary that account, kind 0, no tag), with its
@@ -967,6 +1035,21 @@ mod service {
         /// not thereby anybody's to read. (An issuer that wants to follow
         /// its token's transfers as they happen asks this again.)
         ///
+        /// - `user`: the token's issuer; it has to be the account that is
+        ///   asking.
+        /// - `tokenId`: the number of the token whose history is asked.
+        /// - `first`: how many events to return, oldest first, from after
+        ///   `after`; at most 100. Refused together with `last`.
+        /// - `last`: how many of the newest events to return, from before
+        ///   `before`; at most 100. With neither `first` nor `last`, the
+        ///   newest 50.
+        /// - `before`: a cursor (an event's row number in the stored
+        ///   history, in decimal digits): the page asked with `last` ends
+        ///   before that event.
+        /// - `after`: a cursor (an event's row number in the stored
+        ///   history, in decimal digits): the page asked with `first`
+        ///   starts after that event.
+        ///
         /// Each node is one stored `transferred` event with the block it
         /// was in (`Activity`), in the order the events happened. Paging
         /// is that of `history`: `first` (oldest first) with `after`, or
@@ -1030,6 +1113,36 @@ mod service {
         /// the events happened; `last` and `before` page back from the
         /// newest, and with neither `first` nor `last` the newest 50 are
         /// returned. At most 100 a page. The user only.
+        ///
+        /// - `user`: the account whose history this is; it has to be the
+        ///   account that is asking.
+        /// - `tokenId`: absent, the events of every token. Required where
+        ///   an address is named.
+        /// - `withoutTrustee`: with `withoutKind`, leaves out what this
+        ///   trustee did by itself with what it holds for `user` under that
+        ///   kind. Not looked at where an address is named.
+        /// - `withoutKind`: the kind of the address `withoutTrustee` holds
+        ///   for `user`. It does something only together with
+        ///   `withoutTrustee`.
+        /// - `trustee`: names one address: the account that holds the
+        ///   funds. Absent where an address is named, `user`.
+        /// - `beneficiary`: names one address: the account the funds are
+        ///   held for. Absent where an address is named, `user`.
+        /// - `kind`: names one address: its type. Absent where an address
+        ///   is named, 0.
+        /// - `tag`: names one address: its tag, a 64-bit number (`Tag`).
+        ///   Absent where an address is named, 0 (no tag).
+        /// - `first`: how many events to return, oldest first, from after
+        ///   `after`; at most 100. Refused together with `last`.
+        /// - `last`: how many of the newest events to return, from before
+        ///   `before`; at most 100. With neither `first` nor `last`, the
+        ///   newest 50.
+        /// - `before`: a cursor (an event's row number in the stored
+        ///   history, in decimal digits): the page asked with `last` ends
+        ///   before that event.
+        /// - `after`: a cursor (an event's row number in the stored
+        ///   history, in decimal digits): the page asked with `first`
+        ///   starts after that event.
         ///
         /// With `withoutTrustee` and `withoutKind`, what that trustee
         /// did by itself with what it holds for `user` under that kind

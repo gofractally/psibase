@@ -73,7 +73,120 @@ try {
     page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
     const url = pathToFileURL(path.join(dir, "index.html")).href;
     await page.goto(url);
-    await page.waitForSelector("#tab-overview:not([hidden])");
+    await page.waitForSelector("#tab-schema:not([hidden])");
+
+    // ---- the Schema tab: the generated .graphql documents, drawn
+    const schemas = model.schemas || [];
+    const chain = schemas.find((s) => s.id === "tokens"), client = schemas.find((s) => s.id === "tokens-client");
+    check("schema: the model carries the chain schema and the client plugin's, each the text of its .graphql file",
+        !!chain && !!client && schemas.every((s) => fs.existsSync(path.join(dir, s.file)) && fs.readFileSync(path.join(dir, s.file), "utf8") === s.text),
+        schemas.map((s) => s.file).join(" "));
+    // graphql-js, where one can be loaded without installing anything: a second reader of the same text
+    let gjs = null;
+    for (const base of [process.env.GRAPHQL_JS, process.env.PLAYWRIGHT_CORE, process.cwd(), here, path.join(here, "../../..")].filter(Boolean)) {
+        try { gjs = createRequire(path.join(base, "/"))("graphql"); break; } catch { /* next */ }
+    }
+    if (gjs) {
+        for (const s of schemas) {
+            let err = "";
+            try { gjs.assertValidSchema(gjs.buildSchema(s.text)); } catch (e) { err = e.message; }
+            check(`schema: graphql-js builds ${s.file} as a valid schema`, !err, err);
+        }
+    } else {
+        console.log("note graphql-js was not found (GRAPHQL_JS, PLAYWRIGHT_CORE, the repository): the documents are parsed and validated by gql.py in test_sdl.py only");
+    }
+    const first = await page.evaluate(() => ({ tab: document.querySelector("#tabs a").textContent, sel: document.querySelector('#tabs [aria-selected="true"]').textContent,
+        shown: [...document.querySelectorAll(".schema:not([hidden])")].map((n) => n.id), lead: document.querySelector(".schema:not([hidden]) .lead").textContent,
+        open: document.querySelectorAll(".sd.open").length, rows: document.querySelectorAll("#schema-tokens .sroot > .sd").length }));
+    check("schema: Schema is the first tab and the page opens on it, on the chain schema, every definition folded",
+        first.tab === "Schema" && first.sel === "Schema" && first.shown.join() === "schema-tokens" && first.open === 0 && first.rows === 17 + 35 + 18, JSON.stringify(first).slice(0, 300));
+    check("schema: the note at the top says queries are sent compiled (pql) and actions in signed transactions",
+        /compiled \(pql/.test(first.lead) && /packed bytes/.test(first.lead) && /signed transaction/.test(first.lead) && /not a second way to call it/.test(first.lead), first.lead);
+    const folded = await page.evaluate(() => { const n = document.getElementById("s-tokens-Mutation.transfer");
+        return { sig: n.querySelector(".srow .sg").textContent, sum: n.querySelector(".srow .sum").textContent, body: n.querySelector(".sbody").hidden }; });
+    check("schema: a folded definition shows its signature and the first sentence of its description",
+        folded.body && /^transfer\(token_id: U32!, from: AddressInput!/.test(folded.sig) && /: Void$/.test(folded.sig) && /^THE ONE RULE THAT MOVES FUNDS/.test(folded.sum) && folded.sum.length < 200, JSON.stringify(folded));
+    // a Mutation, expanded: its description, its arguments, and its Emits as links that resolve both ways
+    await page.click('[id="s-tokens-Mutation.transfer"] > .srow .sum');
+    const tr = chain.defs.find((d) => d.name === "Mutation").fields.find((f) => f.name === "transfer");
+    const want = tr.directives.find((x) => x.name === "emits").args.events;
+    const ex = await page.evaluate(() => {
+        const n = document.getElementById("s-tokens-Mutation.transfer"), b = n.querySelector(".sbody");
+        const dts = [...b.querySelectorAll("dl.tr > dt")];
+        const dd = (k) => dts.find((d) => d.textContent === k)?.nextElementSibling;
+        const links = [...(dd("Emits")?.querySelectorAll("a") ?? [])].map((a) => a.getAttribute("href"));
+        return { vis: !b.hidden && b.offsetHeight > 100, hash: location.hash, args: [...b.querySelectorAll("dl.ar > dt")].map((d) => d.textContent),
+            links, resolve: links.map((h) => !!document.getElementById(decodeURIComponent(h.slice(1)))), who: dd("May call")?.textContent ?? "", refused: dd("Refused when")?.textContent ?? "",
+            entry: !!b.querySelector("details.entry .detail"), text: b.textContent.length };
+    });
+    check("schema: expanding a Mutation shows its description, its arguments and the fixed lines (May call, Emits, Refused when)",
+        ex.vis && ex.hash === "#s-tokens-Mutation.transfer" && ex.args.length === 8 && ex.args[0] === "token_id: U32!" && ex.who.length > 20 && /amount must be more than zero/.test(ex.refused) && ex.entry,
+        JSON.stringify(ex).slice(0, 500));
+    check(`schema: its Emits are links to the Subscription fields (${want.join(", ")}), and each resolves`,
+        want.length >= 3 && ex.links.join() === want.map((e) => "#s-tokens-Subscription." + e).join() && ex.resolve.every(Boolean), JSON.stringify([ex.links, ex.resolve]));
+    await page.click('[id="s-tokens-Mutation.transfer"] dl.tr a[href="#s-tokens-Subscription.Transferred"]');
+    await settle(page);
+    const ev = await page.evaluate(() => {
+        const n = document.getElementById("s-tokens-Subscription.Transferred");
+        const dts = [...n.querySelectorAll(".sbody dl.tr > dt")];
+        const by = dts.find((d) => d.textContent === "Emitted by")?.nextElementSibling;
+        return { hash: location.hash, open: n.classList.contains("open"), top: n.getBoundingClientRect().top,
+            back: [...(by?.querySelectorAll("a") ?? [])].map((a) => a.getAttribute("href")), readers: dts.some((d) => d.textContent === "Readers") };
+    });
+    check("schema: the link opens the Subscription field, whose Emitted by links back to the Mutation",
+        ev.hash === "#s-tokens-Subscription.Transferred" && ev.open && ev.top >= 0 && ev.top < 500 && ev.back.includes("#s-tokens-Mutation.transfer") && ev.readers, JSON.stringify(ev));
+    // a type name is a link to its definition, which opens with its fields
+    await page.click('[id="s-tokens-Mutation.transfer"] > .srow a.ty[href="#s-tokens-AddressInput"]');
+    await settle(page);
+    const ty = await page.evaluate(() => { const n = document.getElementById("s-tokens-AddressInput");
+        return { hash: location.hash, open: n.classList.contains("open"), fields: [...n.querySelectorAll(".tf .f .fn")].map((x) => x.textContent), kindLink: !!n.querySelector('.tf a.ty[href="#s-tokens-Kind"]') }; });
+    check("schema: a type name is a link to its definition, which opens with its members", ty.hash === "#s-tokens-AddressInput" && ty.open && ty.fields.join() === "trustee,beneficiary,kind,tag" && ty.kindLink, JSON.stringify(ty));
+    // a Query, expanded
+    await page.goto(url + "#s-tokens-Query.offer");
+    await settle(page);
+    const qo = await page.evaluate(() => { const n = document.getElementById("s-tokens-Query.offer"); return { open: n.classList.contains("open"), sig: n.querySelector(".srow .sg").textContent,
+        args: [...n.querySelectorAll(".sbody dl.ar > dt")].map((d) => d.textContent), dd: [...n.querySelectorAll(".sbody dl.ar > dd")].every((d) => d.textContent.trim().length > 8) }; });
+    check("schema: a URL of a Query field opens it; its signature is the published one and every argument is described",
+        qo.open && qo.sig === "offer(tokenId: Int!, account: AccountNumber!, kind: Int!): Int" && qo.args.length === 3 && qo.dd, JSON.stringify(qo));
+    // the switch, and the client plugin's schema with the source of each field
+    await page.click("#sw-tokens-client");
+    const sw = await page.evaluate(() => ({ shown: [...document.querySelectorAll(".schema:not([hidden])")].map((n) => n.id), file: document.getElementById("sfile").textContent,
+        lead: document.querySelector("#schema-tokens-client .lead").textContent, hash: location.hash }));
+    check("schema: the switch shows the client plugin's schema, with its note", sw.shown.join() === "schema-tokens-client" && sw.file === "tokens.client.schema.graphql" &&
+        /written in schema form/.test(sw.lead) && /is planned/.test(sw.lead) && sw.hash === "#s-tokens-client", JSON.stringify(sw).slice(0, 300));
+    await page.goto(url + "#s-tokens-client-BalanceLine.amount");
+    await settle(page);
+    const bl = await page.evaluate(() => { const f = document.getElementById("s-tokens-client-BalanceLine.amount"); return f ? { badge: f.querySelector(".src-k")?.textContent, title: f.querySelector(".src-k")?.title,
+        open: f.closest(".sd").classList.contains("open"), shown: !document.getElementById("schema-tokens-client").hidden, labels: [...f.closest(".tf").querySelectorAll(".src-k")].map((x) => x.textContent) } : null; });
+    check("schema: a field of a client plugin type has a label saying where its value comes from (BalanceLine.amount: derived; frozen: chain)",
+        !!bl && bl.open && bl.shown && bl.badge === "derived" && /precision/.test(bl.title) && bl.labels.includes("chain") && bl.labels.length === 7, JSON.stringify(bl));
+    const person = client.defs.find((d) => d.name === "Person").fields.map((f) => f.directives.find((x) => x.name === "source")?.args);
+    check("schema: Person's fields are resolved from the profiles app's plugin, in the document itself",
+        person.length === 3 && person.every((a) => a && a.kind === "resolved" && a.app === "profiles" && a.method === "profile"), JSON.stringify(person));
+    // copy and download hand over the file's text
+    await page.click("#sw-tokens");
+    await page.click("#scopy");
+    const copied = await page.evaluate(() => window.__copied);
+    const [download] = await Promise.all([page.waitForEvent("download"), page.click("#sdown")]);
+    const saved = fs.readFileSync(await download.path(), "utf8");
+    check("schema: Copy schema and Download .graphql give the text of tokens.schema.graphql", copied === chain.text && download.suggestedFilename() === "tokens.schema.graphql" && saved === chain.text,
+        `${copied?.length} ${saved.length} ${chain.text.length} ${download.suggestedFilename()}`);
+    // the Dependencies tab lists what other apps' plugins supply
+    const sup = await page.evaluate(() => [...document.querySelectorAll("#group-supplied tbody tr")].map((r) => ({ call: r.cells[0].textContent, links: [...r.cells[2].querySelectorAll("a")].map((a) => a.getAttribute("href")) })));
+    const prof = sup.find((r) => r.call === "profiles.profile");
+    check("dependencies: the table of other apps' plugins has profiles.profile with the fields it supplies, as links into the schema",
+        !!prof && prof.links.includes("#s-tokens-client-Person.display_name") && sup.length >= 5 && /calls no Contacts plugin/.test(await page.evaluate(() => document.getElementById("group-supplied").textContent)), JSON.stringify(sup).slice(0, 400));
+    await page.goto(url + "#s-tokens-client-Person.display_name");
+    await settle(page);
+    check("dependencies: such a link opens the type in the client plugin's schema, at the field",
+        await page.evaluate(() => { const f = document.getElementById("s-tokens-client-Person.display_name"); return !!f && !document.getElementById("schema-tokens-client").hidden && f.classList.contains("hit") && /resolved: profiles\.profile/.test(f.textContent); }));
+    // planned changes are a tab of their own, not among the open questions
+    const pl = await page.evaluate(() => ({ tab: [...document.querySelectorAll("#tabs a")].map((a) => a.textContent), inPlanned: [...document.querySelectorAll("#tab-planned .m")].map((n) => n.id),
+        inOpen: [...document.querySelectorAll("#tab-open .m")].map((n) => n.querySelector(".row").textContent).filter((t) => /Planned changes/.test(t)).length }));
+    check('page: "Planned" is its own tab with the planned changes, and Open questions has none of them',
+        pl.tab.includes("Planned") && pl.inPlanned.length === 1 && pl.inOpen === 0 && byId.get(pl.inPlanned[0])?.kind === "planned", JSON.stringify(pl).slice(0, 300));
+    await page.goto(url);
+    await page.waitForSelector("#tab-schema:not([hidden])");
 
     // every member has a row in a summary table, inside its own tab
     const rows = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll(".group > .m")].map((n) =>
@@ -140,6 +253,14 @@ try {
     check("page: a named type in a Type cell is a link to its definition", typeLink);
 
     // with everything drawn: every link in the page resolves to an element
+    const drawn = await page.evaluate(() => {
+        let n = 0;
+        for (let pass = 0; pass < 2; pass++) for (const d of document.querySelectorAll(".sd:not(.open) > .srow")) { d.click(); n++; }
+        const bad = [...document.querySelectorAll(".sd")].filter((d) => d.querySelector(":scope > .sbody").textContent.trim().length < 12).map((d) => d.id);
+        return { n, bad, none: document.querySelectorAll(".schema .nodesc, .schema .sum.none").length };
+    });
+    check(`schema: each of ${drawn.n} definitions of the two schemas expands to words, and none is without a description`,
+        drawn.n > 300 && drawn.bad.length === 0 && drawn.none === 0, `${drawn.none} undescribed; ` + drawn.bad.slice(0, 20).join(" "));
     const links = await page.evaluate(() => {
         const bad = [], all = document.querySelectorAll('a[href^="#"]');
         for (const a of all) {
@@ -148,7 +269,7 @@ try {
         }
         return { n: all.length, bad };
     });
-    check(`page: every one of ${links.n} links resolves to an element`, links.n > 2000 && links.bad.length === 0, links.bad.slice(0, 20).join("; "));
+    check(`page: every one of ${links.n} links resolves to an element`, links.n > 4000 && links.bad.length === 0, links.bad.slice(0, 20).join("; "));
 
     // a URL with a fragment opens the right tab, expands the member and brings it into view
     const p2 = await context.newPage();
@@ -214,6 +335,18 @@ try {
     check("search: a type's name finds the type first and the methods that return it",
         byType[0] === "#plugin-type-Receipt" && byType.includes("#plugin-method-send"), byType.slice(0, 6).join(" "));
 
+    await p2.fill("#q", "setOffer");
+    const sres = await p2.evaluate(() => [...document.querySelectorAll("#results a")].map((a) => a.getAttribute("href")));
+    await p2.fill("#q", "TransferFlags");
+    const sres2 = await p2.evaluate(() => [...document.querySelectorAll("#results a")].map((a) => a.getAttribute("href")));
+    check("search: covers the schema: setOffer finds the action and the Mutation field; a scalar's name finds the scalar and the fields that use it",
+        sres[0] === "#action-setOffer" && sres.includes("#s-tokens-Mutation.setOffer") && sres2[0] === "#s-tokens-TransferFlags" && sres2.includes("#s-tokens-Mutation.transfer"), sres.slice(0, 6).join(" ") + " | " + sres2.slice(0, 6).join(" "));
+    await p2.click('#results a[href="#s-tokens-TransferFlags"]');
+    await settle(p2);
+    check("search: a schema result opens the definition in the Schema tab",
+        await p2.evaluate(() => !document.getElementById("tab-schema").hidden && document.getElementById("s-tokens-TransferFlags").classList.contains("open") && /PROVE/.test(document.getElementById("s-tokens-TransferFlags").textContent)));
+    await p2.fill("#q", "");
+
     // the diagram is drawn from the data
     await p2.goto(url);
     const dia = await p2.evaluate(() => ({ nodes: document.querySelectorAll(".diagram g.nd[data-id]").length, edges: document.querySelectorAll(".diagram path.e[data-a]").length,
@@ -227,6 +360,14 @@ try {
     await p3.goto(url + "#action-transfer");
     const n = await p3.evaluate(() => ({ sw: document.documentElement.scrollWidth, side: getComputedStyle(document.getElementById("side")).display }));
     check("narrow (390 px): no sideways scroll of the page, and the index is folded away", n.sw <= 390 && n.side === "none", JSON.stringify(n));
+
+    await p3.goto(url + "#s-tokens-Mutation.transfer");
+    await settle(p3);
+    const n2 = await p3.evaluate(() => ({ sw: document.documentElement.scrollWidth, open: document.getElementById("s-tokens-Mutation.transfer").classList.contains("open") }));
+    await p3.goto(url + "#s-tokens-client-BalanceLine");
+    await settle(p3);
+    const n3 = await p3.evaluate(() => document.documentElement.scrollWidth);
+    check("narrow (390 px): the Schema tab with a Mutation open, and a client type open, have no sideways scroll", n2.sw <= 390 && n2.open && n3 <= 390, JSON.stringify([n2, n3]));
 
     // no network: only the page's own files, from disk
     const outside = requests.filter((u) => !u.startsWith(pathToFileURL(dir).href));
