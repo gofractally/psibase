@@ -151,13 +151,29 @@ pub fn page_size(asked: Option<i32>) -> Option<i32> {
     psio::Serde,
 )]
 pub struct HeldRow {
+    /// The token's number.
     pub token_id: u32,
+    /// The account the trustee holds the funds for. Never the trustee
+    /// itself: its own balances are not in this list.
     pub beneficiary: psibase::AccountNumber,
+    /// The address's kind: 0 none, 1 a transfer the trustee sent that
+    /// still waits for its receiver; from 16 up, what the trustee means
+    /// by it.
     pub kind: u8,
     /// Empty, or the 32 hex digits of the tag.
     pub tag: String,
+    /// What is at the address, in the token's smallest unit (a whole
+    /// number; the token's `precision` says where the decimal point is
+    /// shown). 0 for a row kept while it is empty.
     pub amount: u64,
+    /// The row's terms (`tokens_core::terms` bits): 1 the trustee may
+    /// withdraw, 2 the beneficiary may withdraw, 4 somebody other than
+    /// the two may deposit, 32 the row stays when it is empty, 64 funds
+    /// leave only as the whole amount.
     pub terms: u8,
+    /// The row's orders (`tokens_core::orders` bits): 1 the trustee's
+    /// standing order for a merkle event of every transfer out, 2 the
+    /// beneficiary's, 4 frozen by the token's issuer.
     pub orders: u8,
 }
 
@@ -175,9 +191,14 @@ pub struct HeldRow {
     psio::Serde,
 )]
 pub struct HeldKey {
+    /// The four parts of the list's key, in its order: the token's
+    /// number, the beneficiary, the kind, the tag. Those of the last row
+    /// of the page before.
     pub token_id: u32,
     pub beneficiary: psibase::AccountNumber,
     pub kind: u8,
+    /// Empty, or the 32 hex digits of the tag; anything else is refused
+    /// ("a tag is empty or 32 hex digits").
     pub tag: String,
 }
 
@@ -196,7 +217,10 @@ pub struct HeldKey {
     psio::Serde,
 )]
 pub struct HeldPage {
+    /// At most `limit` rows (100 at most), in the list's order.
     pub rows: Vec<HeldRow>,
+    /// Whether the list has rows after these: ask again with the last
+    /// row's key as `after`.
     pub more: bool,
 }
 
@@ -268,20 +292,26 @@ mod service {
     use tokens_core::ledger::{Addr, Ledger, LedgerRead};
     use tokens_core::view;
 
+    /// The token service's tables, opened to read. This service has no
+    /// tables of its own: every row it answers is a row of `tokens`.
     fn ledger() -> Chain {
         Chain::reader(tokens::SERVICE)
     }
 
-    /// The head block's number, as of this request: what every read made
-    /// while answering it sees.
     /// Whether `asker` is the issuer of a token that was created letting
-    /// its issuer read every balance and transfer of it.
+    /// its issuer read every balance and transfer of it (the setting
+    /// `tokens_core::token_flag::ISSUER_SEES_ALL`, 16, which is given when
+    /// the token is created or never). False for a token that does not
+    /// exist.
     fn sees_all(chain: &Chain, token: u32, asker: u64) -> bool {
         chain.token(token).is_some_and(|t| {
             t.issuer == asker && t.flags & tokens_core::token_flag::ISSUER_SEES_ALL != 0
         })
     }
 
+    /// The head block's number, as of this request: what every read made
+    /// while answering it sees. 0 where the chain's status row has no
+    /// head block.
     fn head_block() -> u32 {
         let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
         kv_get::<StatusRow, _>(&native, &status_key())
@@ -291,11 +321,23 @@ mod service {
             .map_or(0, |head| head.header.blockNum)
     }
 
+    /// A token's public details by its number, as of this request: its
+    /// record, its totals row, its icon's hash and its issuer's name of
+    /// it. `None`: there is no token of that number (never created, or
+    /// cancelled and its record swept).
     fn read_token(chain: &Chain, id: u32) -> Option<Token> {
         view::read_token(chain, id).map(|info| Token::new(id, &info))
     }
 
+    /// The root of the query schema, made once for each request.
     struct Query {
+        /// WHO IS ASKING: the account of the session the request came
+        /// with, taken only where the request was made to this service's
+        /// own host (`tokens.<network>`) and did not come through another
+        /// app's host (`serveSys` decides, once). `None` for everybody
+        /// else: such a request is answered what anybody is answered (the
+        /// public fields), and every field that names a `user` refuses
+        /// it.
         user: Option<AccountNumber>,
     }
 
@@ -304,6 +346,11 @@ mod service {
     type Answer<T> = Result<T, String>;
 
     impl Query {
+        /// "The user only": the field's `user` argument has to be the
+        /// account that is asking (`Query::user`). Anybody else, and a
+        /// request with no session, is refused with "permission denied:
+        /// '<user>' must authorize your app to make this query. Send it
+        /// through `tokens:plugin/authorized::graphql`."
         fn check_user_auth(&self, user: AccountNumber) -> Answer<()> {
             if self.user != Some(user) {
                 return Err(format!(
@@ -332,6 +379,24 @@ mod service {
         /// with the answer, and sends the events of the blocks after
         /// it). Each is in the order of its key and can be asked for in
         /// no other; a cursor is a row's key.
+        ///
+        /// Arguments. `user`: the account whose rows these are; it has to
+        /// be the account that is asking. `tokenId`: absent, the rows of
+        /// every token. `trustee`: absent, every trustee's rows; given
+        /// without `tokenId` it is refused ("`trustee` needs `tokenId`").
+        /// `first` with `after`, or `last` with `before`: the page (see
+        /// `pages`); with neither `first` nor `last`, the first 100 rows.
+        /// A cursor here is `token/trustee/kind/tag` (`7/alice/16/`: the
+        /// tag empty or 32 hex digits).
+        ///
+        /// Refusals: anybody but `user` ("permission denied: '<user>' must
+        /// authorize your app to make this query. ..."); "give `first` or
+        /// `last`, not both"; "not a cursor of this list".
+        ///
+        /// An account with no rows gets an empty page, not a refusal. A
+        /// token whose reads are routed to its issuer keeps its balances
+        /// in its issuer's books: this list has only the rows the token
+        /// service itself stores.
         fn mine(
             &self,
             user: AccountNumber,
@@ -380,6 +445,18 @@ mod service {
         /// by token, beneficiary, kind, tag. With `tokenId`, that token's
         /// only. Read from a display index outside the chain's objective
         /// state. The user only.
+        ///
+        /// The account's own balances are not in it (their trustee and
+        /// beneficiary are the same account): they are in `mine`.
+        ///
+        /// Arguments. `user`: the trustee; it has to be the account that
+        /// is asking. `tokenId`: absent, the rows of every token. `first`
+        /// with `after`, or `last` with `before`: the page; with neither
+        /// `first` nor `last`, the first 100 rows. A cursor here is
+        /// `token/beneficiary/kind/tag`.
+        ///
+        /// Refusals: as `mine` (anybody but `user`; both `first` and
+        /// `last`; a cursor that is not a key of the list).
         fn heldByMe(
             &self,
             user: AccountNumber,
@@ -427,6 +504,32 @@ mod service {
         /// of a token that was created letting its issuer see all, and
         /// of no other. As the service's own `getEscrow`; anybody else
         /// is refused. One read by key.
+        ///
+        /// Arguments, all required: `tokenId`; `trustee` and
+        /// `beneficiary`, the two accounts of the address; `kind` (0
+        /// none, 1 a transfer that waits, 2 unissued, 3 retired, from 16
+        /// up the trustee's own); `tag`, `""` for none. The unissued and
+        /// the retired address (the issuer as both accounts, no tag) are
+        /// answered with the token's own numbers: what may still be
+        /// issued, and what was destroyed.
+        ///
+        /// The answer is null where nothing is stored at the address;
+        /// that is not a refusal, and not the same as a row kept at
+        /// amount "0".
+        ///
+        /// Refusals: "a tag is empty or 32 hex digits"; "not an address"
+        /// (a tag with kind 0); and, for anybody who is not the trustee,
+        /// the beneficiary or the issuer that sees all (a request with
+        /// no session among them), "permission denied: an address is
+        /// read by its trustee and its beneficiary, and by the issuer of
+        /// a token created to let its issuer see all".
+        ///
+        /// A token that routes reads to its issuer's service (`proxies`
+        /// bit 8) is answered by the token service's `readAs`, made for
+        /// the account that is asking: the issuer's service answers, or
+        /// lets the built-in rule answer. A refusal there is in the words
+        /// of the service that refused (the built-in rule's are "not
+        /// authorized"), not in the words above.
         fn address(
             &self,
             tokenId: u32,
@@ -444,8 +547,9 @@ mod service {
             let asker = self.user.map(|user| user.value);
             // A TOKEN WHOSE READS ARE PROXIED keeps its balances where its
             // issuer says: the answer is the token service's own read,
-            // made for the asker (`readAs`), which asks the issuer. Such a
-            // row has no terms or orders here: only an amount.
+            // made for the asker (`readAs`), which asks the issuer. The
+            // row is the row as the issuer's books have it: its amount,
+            // terms and orders, and whether there is one (`exists`).
             if let (Some(asker), true) = (
                 asker,
                 chain
@@ -478,16 +582,36 @@ mod service {
         /// nothing if it takes none of that kind. Public, as the
         /// service's own `getOffer`: an offer is made to everybody. One
         /// read by key.
+        ///
+        /// Arguments: `tokenId`; `account`, the trustee that offers;
+        /// `kind`, the kind of escrow asked about. The answer is the
+        /// offer's terms as a number (bits: 1 the trustee may withdraw, 2
+        /// the beneficiary may withdraw, 4 somebody other than the two
+        /// may deposit, 32 the row stays when it is empty, 64 funds
+        /// leave only as the whole amount); null where the account
+        /// offers nothing for that kind in that token. Never refused.
         fn offer(&self, tokenId: u32, account: AccountNumber, kind: u8) -> Option<u8> {
             ledger().offer(account.value, tokenId, kind)
         }
 
-        /// A token's public details.
+        /// A token's public details, by its number: what kind of token it
+        /// is, who issues it, how much of it there is and how it is
+        /// called (the members of `Token`). Public: answered to anybody,
+        /// signed in or not. Null where there is no token of that number
+        /// (never created, or cancelled and its record swept); a token
+        /// that is cancelled and not yet swept is still answered, with
+        /// `cancelled` not 0.
         fn token(&self, tokenId: u32) -> Option<Token> {
             read_token(&ledger(), tokenId)
         }
 
         /// The token a symbol is on, if it is on one. Public.
+        ///
+        /// A symbol is the short name the `symbol` service has put on a
+        /// token (`setSymbol`); it is written as an account name, in
+        /// small letters ("psi"). The answer is that token's public
+        /// details, or null where the symbol is on no token. Read from
+        /// the token table's index by symbol: nothing is searched.
         fn tokenBySymbol(&self, symbol: AccountNumber) -> Option<Token> {
             // No symbol is the account number 0, which every token
             // without one has: it finds nothing.
@@ -505,6 +629,13 @@ mod service {
         /// volume, custody moves and theirs, the accounts holding some,
         /// what was issued and retired. Public. One read of the
         /// token's record and one of its totals.
+        ///
+        /// These are totals since the token was created, not of a day;
+        /// `day` is the day of the last movement that was counted (0
+        /// before the first). Amounts are in the token's smallest unit,
+        /// as decimal digits. Null where there is no token of that
+        /// number. What counts as a transfer and what as a custody move
+        /// is decided in `tokens_core::stats::counted`.
         fn tokenStats(&self, tokenId: u32) -> Option<crate::types::TokenStats> {
             let chain = ledger();
             let t = chain.token(tokenId)?;
@@ -528,6 +659,14 @@ mod service {
         /// totals of the day that is not closed yet are `tokenStats`.
         /// Public. (A series by week or month, kept for good, is a later
         /// step with an indexer of its own: gofractally/psibase#2470.)
+        ///
+        /// `last`: how many of the newest closed days to return; absent,
+        /// 100; a number below 1 is taken as 1 and one above 100 as 100.
+        /// There is no cursor: the list cannot be read further back than
+        /// its newest 100 points. A day on which the token did not move
+        /// has no point. The list is empty (not null) for a token none
+        /// of whose days is closed yet, and for a token that does not
+        /// exist. Each point's `day` is the day it is the close of.
         fn tokenDays(&self, tokenId: u32, last: Option<i32>) -> Vec<crate::types::TokenDay> {
             let limit = last.unwrap_or(MAX_IDS as i32).clamp(1, MAX_IDS as i32);
             // (Numbers only are written into the text: nothing a caller typed.)
@@ -539,6 +678,13 @@ mod service {
         /// The token an issuer gave this name to (`setName`), if there
         /// is one; `group` empty for a name with none. Public. One read
         /// by key.
+        ///
+        /// A name is 1 to 6 characters of `A-Z` and `0-9`, a letter
+        /// first ("PSI"); a group is empty or 1 to 12 characters of
+        /// `a-z` and `0-9`, a letter first ("open"). The pair is unique
+        /// for the issuer. Null where the issuer has no token of that
+        /// name, and also where `group` or `name` is not written that
+        /// way: that is not refused.
         fn tokenByName(&self, issuer: AccountNumber, group: String, name: String) -> Option<Token> {
             let named = tokens_core::name::TokenName::parse(&group, &name)?;
             let id = ledger().named(issuer.value, &named)?;
@@ -547,6 +693,11 @@ mod service {
 
         /// The public details of up to 100 tokens, in the order asked;
         /// null where there is no such token.
+        ///
+        /// Public. The answer has one entry for each number in `ids`, in
+        /// the same order (a number given twice is answered twice). More
+        /// than 100 numbers is refused: "at most 100 tokens per query".
+        /// An empty list is answered with an empty list.
         fn tokens(&self, ids: Vec<u32>) -> Answer<Vec<Option<Token>>> {
             if ids.len() > MAX_IDS {
                 return Err("at most 100 tokens per query".into());
@@ -559,6 +710,19 @@ mod service {
         /// never changes). A connection, by the token's number; a cursor
         /// is that number. The user only. Read from a list by issuer
         /// that is written when a token is created: nothing is searched.
+        ///
+        /// Arguments. `user`: the issuer; it has to be the account that
+        /// is asking. `first` with `after`, or `last` with `before`: the
+        /// page; with neither `first` nor `last`, the first 100. A
+        /// cursor is the token's number in decimal digits ("7").
+        ///
+        /// Each node is the token's public details as of now. A token
+        /// whose record is gone (cancelled and swept) is left out of the
+        /// page. An account that issues nothing gets an empty page.
+        ///
+        /// Refusals: anybody but `user` ("permission denied: '<user>' must
+        /// authorize your app to make this query. ..."); "give `first` or
+        /// `last`, not both"; "not a cursor of this list".
         fn issuedTokens(
             &self,
             user: AccountNumber,
@@ -599,6 +763,18 @@ mod service {
         /// advance of its accepting the token: 0 nothing, 1 approved, 2
         /// rejected. For the account itself and the token's issuer (who
         /// recorded it); anybody else is refused.
+        ///
+        /// This is the issuer's record made with `setHolder`, which is
+        /// read when the account accepts the token and by nothing else.
+        /// It does not say whether the account holds the token, nor
+        /// whether it has accepted it: 0 is also the answer for a token
+        /// that takes no such record, and for one that does not exist
+        /// when the account itself asks.
+        ///
+        /// Refused, for anybody but `account` and the token's issuer (a
+        /// request with no session among them): "permission denied: what
+        /// an issuer recorded for an account is told to that account and
+        /// to the issuer".
         fn holder(&self, tokenId: u32, account: AccountNumber) -> Answer<u8> {
             let chain = ledger();
             let asker = self.user.map(|user| user.value);
@@ -619,6 +795,27 @@ mod service {
         /// `user` is the issuer. For any other token, and for anybody
         /// else, it is refused: a token's holders are nobody's to list
         /// unless the token said so when it was created.
+        ///
+        /// Each node is the row of one account's own balance (trustee
+        /// and beneficiary that account, kind 0, no tag), with its
+        /// amount, which may be "0": an account that accepted the token
+        /// stays in the list when its balance is empty. What others hold
+        /// for an account is not in this list. The list is read from a
+        /// display index (`AcceptedTable`) written when an account
+        /// accepts a token whose issuer sees all.
+        ///
+        /// Arguments. `user`: the token's issuer; it has to be the
+        /// account that is asking. `first` and `after` only: the list is
+        /// read forward, 100 a page at most (and with no `first`).
+        /// `after` is an account's name.
+        ///
+        /// Refusals: anybody but `user` ("permission denied: '<user>' must
+        /// authorize your app to make this query. ..."); a `user` that is
+        /// not the issuer, or a token not created to let its issuer see
+        /// all, or no such token ("permission denied: a token's holders
+        /// and its whole history are read by its issuer, and only where
+        /// the token was created to let its issuer see all"); "not a
+        /// cursor of this list".
         fn holders(
             &self,
             user: AccountNumber,
@@ -662,6 +859,21 @@ mod service {
         /// refused, though the stored events exist: what is stored is
         /// not thereby anybody's to read. (An issuer that wants to follow
         /// its token's transfers as they happen asks this again.)
+        ///
+        /// Each node is one stored `transferred` event with the block it
+        /// was in (`Activity`), in the order the events happened. Paging
+        /// is that of `history`: `first` (oldest first) with `after`, or
+        /// `last` (newest) with `before`; with neither, the newest 50; at
+        /// most 100 a page; a cursor is the event's row number in the
+        /// stored history, in decimal digits.
+        ///
+        /// Refusals: anybody but `user` ("permission denied: '<user>' must
+        /// authorize your app to make this query. ..."); a `user` that is
+        /// not the issuer, a token not created to let its issuer see all,
+        /// or no such token ("permission denied: a token's holders and
+        /// its whole history are read by its issuer, and only where the
+        /// token was created to let its issuer see all"); "give `first`
+        /// or `last`, not both".
         fn tokenHistory(
             &self,
             user: AccountNumber,
@@ -697,6 +909,22 @@ mod service {
         /// issuer see all, every account that accepted it, in the order
         /// they did; for anybody else, `user`'s own acceptance of it and
         /// no other. Read from the index over the token.
+        ///
+        /// An account accepts a token once (`accept`: it agrees to the
+        /// issuer's terms, which is what lets it hold the token), so an
+        /// account that is not such an issuer gets one edge or none; the
+        /// edge's `block` says when. Creating a token is its issuer's
+        /// acceptance of it, and is stored like any other.
+        ///
+        /// Arguments. `user`: the account that is asking. `tokenId`.
+        /// Paging as `history`: `first` with `after`, or `last` with
+        /// `before`; with neither, the newest 50; at most 100 a page; a
+        /// cursor is the event's row number.
+        ///
+        /// Refusals: anybody but `user` ("permission denied: '<user>' must
+        /// authorize your app to make this query. ..."); "give `first` or
+        /// `last`, not both". A token `user` has not accepted, or one
+        /// that does not exist, is an empty page, not a refusal.
         fn accepted(
             &self,
             user: AccountNumber,
@@ -739,6 +967,8 @@ mod service {
         /// still being built. So a page that was told of a movement in
         /// block N asks for this beside `history`, and asks again while
         /// it is below N.
+        ///
+        /// Public; no arguments. 0 where the chain has no head block yet.
         fn headBlock(&self) -> u32 {
             head_block()
         }
@@ -769,6 +999,39 @@ mod service {
         /// `beneficiary`. It is read from an index of addresses, never by
         /// going through the account's other movements; while that index
         /// is being built the answer is a refusal that says so.
+        ///
+        /// WHAT AN EDGE IS. One stored `transferred` event (`Activity`:
+        /// the two addresses, the amount in the token's smallest unit,
+        /// the transfer's flags, its memo and data, the account whose
+        /// act it was) with the block it was in. An event "names the
+        /// account" when the account is the trustee or the beneficiary
+        /// of the address the funds left or of the address they are at.
+        ///
+        /// PAGING. `first` gives the oldest events first, after the
+        /// cursor `after`; `last` gives the newest, before the cursor
+        /// `before`; either way the edges of a page are oldest first. A
+        /// cursor is the event's row number in the stored history, in
+        /// decimal digits; one that is not a number is not refused: it
+        /// is left out, as if it had not been given. A page size above
+        /// 100 is taken as 100 and one below 0 as 0. `hasPreviousPage` is
+        /// told only for a page asked with `last` (or with neither), and
+        /// `hasNextPage` only for one asked with `first`; the other is
+        /// false whatever the list holds.
+        ///
+        /// `withoutTrustee` and `withoutKind` do something only when
+        /// both are given, and only for the whole history: with an
+        /// address named they are not looked at.
+        ///
+        /// Refusals: anybody but `user` ("permission denied: '<user>' must
+        /// authorize your app to make this query. ..."); "give `first` or
+        /// `last`, not both"; an address `user` is no party of
+        /// ("permission denied: an account's activity is told to its
+        /// trustee and to its beneficiary; `user` has to be one of the
+        /// two"); "a tag is empty or 32 hex digits"; an address with no
+        /// token ("an account's activity is of one token: give
+        /// `tokenId`"). The reader of the stored history stops a query
+        /// that would go through more than 5,000 stored rows: the query
+        /// is then refused in that reader's words, not in these.
         fn history(
             &self,
             user: AccountNumber,
@@ -847,6 +1110,9 @@ mod service {
     /// Only an account creates its sub-accounts (the accounts service
     /// refuses anybody else), which is also what lets a service's own
     /// sub-accounts read its stored events.
+    ///
+    /// A `trustee` that is itself a sub-account is refused whoever asks.
+    /// The refusal aborts the action with `NOT_THE_TRUSTEE`.
     fn asks_as(trustee: AccountNumber) {
         if get_sender().base() != trustee || trustee.is_subaccount() {
             abort_message(crate::NOT_THE_TRUSTEE);
@@ -861,6 +1127,22 @@ mod service {
     /// sub-accounts, and nobody else. (A token whose reads are proxied
     /// keeps its balances with its issuer: it has no rows here; ask
     /// `tokens.getEscrow` for one address of it.)
+    ///
+    /// Arguments. `trustee`: the account whose list is read. `after`:
+    /// nothing for the start of the list, or the key of the last row of
+    /// the page before (its token, beneficiary, kind and tag); the page
+    /// starts with the row after it, and the key need not be a row that
+    /// still exists. `limit`: the most rows wanted; above 100 it is 100,
+    /// and 0 gives no rows.
+    ///
+    /// The answer: `rows`, in the list's order, each with its amount in
+    /// the token's smallest unit, its terms and its orders; and `more`,
+    /// true where the list has rows after these.
+    ///
+    /// It reads a display index that only a query may read, so it is
+    /// called while a query is served (a trustee's query service
+    /// answering a request), not from a transaction. Refusals abort the
+    /// action: `NOT_THE_TRUSTEE`; "a tag is empty or 32 hex digits".
     #[action]
     fn heldBy(
         trustee: AccountNumber,
@@ -915,6 +1197,25 @@ mod service {
     /// `d`, `from_kind`, `to_kind`, `from_tag`, `to_tag`, `amount`,
     /// `flags`, `memo`, `data`, `by`). For a sender that is `trustee` or
     /// one of its sub-accounts, and nobody else.
+    ///
+    /// The columns: `a` and `b` are the trustee and the beneficiary of
+    /// the address the funds left, `c` and `d` of the address they are
+    /// at now; the kinds and tags are those two addresses'; `amount` is
+    /// in the token's smallest unit; `by` is the account whose act it
+    /// was. (`psibase::EventQuery` reads the row number of such a row
+    /// under the key `rowid`.)
+    ///
+    /// Arguments. `token_id`, `kind`, `tag`: each absent for "any"; a
+    /// kind and a tag are of the side on which `trustee` is the
+    /// trustee. `tag` is 32 hex digits (in either case; `""` is taken
+    /// and matches a side with no tag). `after`: a row number; the page
+    /// has only rows with a greater one. `limit`: above 100 it is 100.
+    /// There is no "more" in the answer: a page shorter than `limit` is
+    /// the last.
+    ///
+    /// Like `heldBy` it is called while a query is served, not from a
+    /// transaction. Refusals abort the action: `NOT_THE_TRUSTEE`; "a tag
+    /// is empty or 32 hex digits".
     #[action]
     fn eventsOf(
         trustee: AccountNumber,
@@ -941,6 +1242,29 @@ mod service {
         String::from_utf8(json).unwrap_or_default()
     }
 
+    /// THE HTTP REQUESTS THIS SERVICE ANSWERS, for the host
+    /// `tokens.<network>`. Called by `http-server` and by nobody else
+    /// ("permission denied: only 'http-server' may call serveSys").
+    ///
+    /// - `POST /pql`: a compiled query (pql: a GraphQL query in binary
+    ///   form, which a client compiles from query text against the
+    ///   published schema); the answer is PSSZ bytes (`psibase::serve_pql`).
+    /// - `GET /pql-schema`: the schema those queries are compiled
+    ///   against, as bytes.
+    /// - Any other path: a file of the folder `site` of this app's files
+    ///   (the wallet's pages), or no answer.
+    /// - A path under `/icon/`: never answered here (no answer), so that
+    ///   the file an issuer linked as `/icon/<token>` with the token
+    ///   service's `setIcon` is served by `sites`.
+    ///
+    /// There is no `/graphql` here: no query text is parsed by this
+    /// service.
+    ///
+    /// `user` is the account of the request's session, as `http-server`
+    /// gives it. It is kept as the asker only where the request's host
+    /// is `tokens.<root host>` and the request did not come through
+    /// another app's host (`VIA_HEADER`); otherwise the request is
+    /// answered as one with no session. `socket` is not used.
     #[action]
     #[allow(unused_variables)]
     fn serveSys(

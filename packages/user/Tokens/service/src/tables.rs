@@ -30,8 +30,12 @@ pub mod tables {
     }
 
     /// A token's record. Public. EVERY ACTION OF THE TOKEN READS IT,
-    /// once, first; it is written only when a setting changes, never by
-    /// a mint or a burn (the totals are `TotalsRow`).
+    /// once, first. It is written when a setting changes, and by a
+    /// movement that changes the public totals kept in it (`transfers`
+    /// to `day` below); what is issued and retired is not here
+    /// (`TotalsRow`), so a mint into the issuer's own balance writes
+    /// this row only where the number of holders or the day changes.
+    /// Removed by `sweep` of a cancelled token's record.
     #[table(name = "TokenTable", index = 1)]
     #[derive(
         Debug,
@@ -44,13 +48,27 @@ pub mod tables {
         psio::Serde,
     )]
     pub struct TokenRecord {
+        /// The token's number: from 1, in the order created, never used
+        /// twice.
         #[primary_key]
         pub id: u32,
+        /// Decimal places an amount is shown with, 0 to 8. Amounts are
+        /// stored as whole numbers of the smallest unit. Fixed at
+        /// creation.
         pub precision: u8,
+        /// The token's settings (`tokens_core::token_flag`), as bits: 1
+        /// unrecallable, 2 unfreezable, 4 uncancellable (each a right the
+        /// issuer gave up, for good), 16 the issuer sees all (fixed at
+        /// creation).
         pub flags: u8,
-        /// The groups of actions routed to the issuer's service now, and
-        /// those the issuer may still come to route (`setProxies`).
+        /// The groups of actions routed to the issuer's service now
+        /// (`setProxies`), as bits: 1 transfer and burn, 2 accept, 4
+        /// `setOrder` and `setOffer`, 8 `getBalance` and `getEscrow`.
+        /// Always within `may_proxy`.
         pub proxies: u8,
+        /// The groups the issuer may still come to route (the same
+        /// bits). Given at creation; it only loses bits (`giveUpProxy`).
+        /// Without bit 2 the token is open to all.
         pub may_proxy: u8,
         /// The issuer: the account that created the token, for good.
         pub issuer: AccountNumber,
@@ -67,12 +85,22 @@ pub mod tables {
         /// counts. Transfers (the funds became another account's) and
         /// their volume; custody moves (the same account's, into or out
         /// of another's keeping) and theirs; each volume as the two
-        /// halves of a 128-bit number.
+        /// halves of a 128-bit number. Lifetime totals; amounts in the
+        /// token's smallest unit.
+        ///
+        /// How many movements changed the beneficiary of the funds.
         pub transfers: u64,
+        /// The sum of those movements' amounts: the high 64 bits.
         pub volume_hi: u64,
+        /// The low 64 bits of the same sum.
         pub volume_lo: u64,
+        /// How many movements kept the beneficiary and changed the
+        /// trustee (custody moves). The claim of a waiting transfer is
+        /// not counted.
         pub moves: u64,
+        /// The sum of the custody moves' amounts: the high 64 bits.
         pub moved_hi: u64,
+        /// The low 64 bits of the same sum.
         pub moved_lo: u64,
         /// The accounts whose own balance of the token is not zero.
         pub holders: u32,
@@ -87,7 +115,8 @@ pub mod tables {
         }
     }
 
-    /// A token as `getToken` answers it: its record and its totals.
+    /// A token as `getToken` answers it: its record and its totals, read
+    /// from `TokenTable` and `TotalsTable`. Not a table.
     #[derive(
         Debug,
         Clone,
@@ -99,19 +128,45 @@ pub mod tables {
         psio::Serde,
     )]
     pub struct TokenRow {
+        /// The token's number.
         pub id: u32,
+        /// Decimal places an amount is shown with, 0 to 8; every amount
+        /// of the token is a whole number of 10^-precision.
         pub precision: u8,
+        /// The token's settings, as bits: 1 unrecallable (the issuer may
+        /// not take from others' addresses), 2 unfreezable, 4
+        /// uncancellable, 16 the issuer sees all.
         pub flags: u8,
+        /// The groups of actions that ask the issuer's service first,
+        /// now, as bits: 1 transfer and burn, 2 accept, 4 `setOrder` and
+        /// `setOffer`, 8 `getBalance` and `getEscrow`. 0: the built-in
+        /// rules alone run.
         pub proxies: u8,
+        /// The groups the issuer may still come to proxy (the same
+        /// bits). 0: the token is never proxied. Without bit 2 it is
+        /// open to all.
         pub may_proxy: u8,
+        /// The issuer: the account that created the token, for good.
         pub issuer: AccountNumber,
         /// The token's totals: issued, retired (what is at the retired
         /// address) and authorized (`max_issued`; less `issued`, what is
         /// at the unissued address).
+        ///
+        /// Everything ever minted, in the smallest unit (lowered only by
+        /// sweeping a cancelled token). In circulation: `issued -
+        /// retired`, which is the sum of every address row.
         pub issued: u64,
+        /// Everything ever burned, in the smallest unit: what is at
+        /// `{issuer, issuer, 3}`. It only grows.
         pub retired: u64,
+        /// The most that may ever be issued. Fixed at creation.
         pub max_issued: u64,
+        /// The symbol the `symbol` service put on the token; the account
+        /// number 0 for none.
         pub symbol: AccountNumber,
+        /// 0: the token is live. Otherwise its issuance is cancelled and
+        /// this is the time, in seconds since 1970, from which anyone
+        /// may `sweep` it.
         pub cancelled: u32,
     }
 
@@ -128,8 +183,11 @@ pub mod tables {
         psio::Serde,
     )]
     pub struct IconRow {
+        /// The token the icon is of. No row: the token has no icon.
         #[primary_key]
         pub token: u32,
+        /// The sha-256 of the image file, which `sites` stores and serves
+        /// at `/icon/<token>` on this service's site.
         pub hash: Checksum256,
     }
 
@@ -154,17 +212,35 @@ pub mod tables {
         psio::Serde,
     )]
     pub struct AddressRow {
+        /// The account the funds are kept for.
         pub beneficiary: AccountNumber,
+        /// The account that keeps them.
         pub trustee: AccountNumber,
+        /// The address type: 0 none, 1 a transfer that waits, 16 to 255
+        /// the trustee's own. (2 and 3, unissued and retired, are never
+        /// rows.)
         pub kind: u8,
+        /// The token the amount is of.
         pub token: u32,
         /// The 16 bytes of the tag as two numbers; both 0 for none.
+        ///
+        /// The high 64 bits.
         pub tag_hi: u64,
+        /// The low 64 bits.
         pub tag_lo: u64,
+        /// What is at the address, in the token's smallest unit. The sum
+        /// of this over a token's rows is its `issued - retired`.
         pub amount: u64,
-        /// `tokens_core::terms` bits.
+        /// `tokens_core::terms` bits: what the address is, fixed when the
+        /// row opens: 1 the trustee may withdraw, 2 the beneficiary may
+        /// withdraw, 4 others may deposit (own balance: "accept"), 16
+        /// own balance only: others' deposits are refused ("reject"), 32
+        /// kept when empty, 64 all or nothing. Only bits 4 and 16 of an
+        /// own balance ever change (`setState`). Never 0.
         pub terms: u8,
-        /// `tokens_core::orders` bits.
+        /// `tokens_core::orders` bits, which change during the row's
+        /// life: 1 the trustee's standing order for merkle events, 2 the
+        /// beneficiary's (`setOrder`), 4 frozen by the issuer (`freeze`).
         pub orders: u8,
     }
     impl AddressRow {
@@ -195,9 +271,14 @@ pub mod tables {
         psio::Serde,
     )]
     pub struct OfferRow {
+        /// The account that offers to keep funds for others.
         pub trustee: AccountNumber,
+        /// The token the offer is in.
         pub token: u32,
+        /// The address type offered: 0, or 16 to 255.
         pub kind: u8,
+        /// The terms an escrow of that kind opens with: at least one of
+        /// bits 1 and 2, and none but 1, 2, 4, 32, 64.
         pub terms: u8,
     }
     impl OfferRow {
@@ -225,11 +306,17 @@ pub mod tables {
         psio::Serde,
     )]
     pub struct ByTrusteeRow {
+        /// The account whose list the entry is in: the address's trustee.
         pub trustee: AccountNumber,
+        /// The token of the address row.
         pub token: u32,
+        /// The address's beneficiary (never the trustee itself).
         pub beneficiary: AccountNumber,
+        /// The address type.
         pub kind: u8,
+        /// The tag's high 64 bits; with `tag_lo`, both 0 for none.
         pub tag_hi: u64,
+        /// The tag's low 64 bits.
         pub tag_lo: u64,
     }
     impl ByTrusteeRow {
@@ -249,7 +336,9 @@ pub mod tables {
     /// THE ISSUER'S SAY, IN ADVANCE: what a token's issuer has recorded
     /// for an account that may come to accept the token: 1 approved, 2
     /// rejected (no row: nothing). Read when that account accepts the
-    /// token and by nothing else.
+    /// token (and by `setHolder` and `sweep`, to know what to change).
+    /// Written by `setHolder`; removed by `setHolder` with 0 and by
+    /// `sweep`.
     #[table(name = "HolderTable", index = 6)]
     #[derive(
         Debug,
@@ -262,8 +351,11 @@ pub mod tables {
         psio::Serde,
     )]
     pub struct HolderRow {
+        /// The token the record is for.
         pub token: u32,
+        /// The account the issuer approved or rejected.
         pub account: AccountNumber,
+        /// 1 approved, 2 rejected. (0, nothing recorded, is no row.)
         pub holder: u8,
     }
     impl HolderRow {
@@ -288,7 +380,10 @@ pub mod tables {
         psio::Serde,
     )]
     pub struct IssuedRow {
+        /// The account that created the token.
         pub issuer: AccountNumber,
+        /// The token it created. The entry is removed when the token's
+        /// record is swept.
         pub token: u32,
     }
     impl IssuedRow {
@@ -314,7 +409,10 @@ pub mod tables {
         psio::Serde,
     )]
     pub struct AcceptedRow {
+        /// A token whose issuer sees all.
         pub token: u32,
+        /// An account that accepted it (its issuer included, by creating
+        /// it). Removed when the account's balance row is swept.
         pub account: AccountNumber,
     }
     impl AcceptedRow {
@@ -341,10 +439,15 @@ pub mod tables {
         psio::Serde,
     )]
     pub struct NameRow {
+        /// The token that is named. No row: its issuer has not named it.
         #[primary_key]
         pub token: u32,
+        /// The token's issuer, repeated here for the second key.
         pub issuer: AccountNumber,
+        /// Empty, or 1 to 12 characters of `a-z` and `0-9`, a letter
+        /// first.
         pub group: String,
+        /// 1 to 6 characters of `A-Z` and `0-9`, a letter first.
         pub name: String,
     }
     impl NameRow {
@@ -371,9 +474,16 @@ pub mod tables {
         psio::Serde,
     )]
     pub struct TotalsRow {
+        /// The token. One row per token, written at creation with zeros
+        /// and removed with the token's record.
         #[primary_key]
         pub token: u32,
+        /// Everything ever minted, in the smallest unit; at most the
+        /// record's `max_issued`. Raised by a transfer out of the
+        /// unissued address; lowered only by `sweep`.
         pub issued: u64,
+        /// Everything ever burned: raised by a transfer into the retired
+        /// address; never lowered.
         pub retired: u64,
     }
 }

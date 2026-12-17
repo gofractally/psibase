@@ -28,10 +28,12 @@ pub struct Config {
 }
 
 /// A token's record. Everything here is public. EVERY ACTION OF A TOKEN
-/// READS IT, once, first; it is written only when a setting changes
-/// (never by a mint or a burn: the totals are a row of their own).
+/// READS IT, once, first. It is written when a setting changes and when
+/// a movement changes the public totals kept in it (`stats`); what is
+/// issued and retired is a row of its own ([`Totals`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Token {
+    /// The token's number.
     pub id: Tid,
     /// Decimal places shown; amounts are stored as integers.
     pub precision: u8,
@@ -79,7 +81,10 @@ impl Token {
 /// which is the sum of every row of the token: `issued - retired`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Totals {
+    /// Everything ever minted, in the smallest unit. Lowered only when a
+    /// cancelled token's rows are swept.
     pub issued: Amount,
+    /// Everything ever burned. It only grows.
     pub retired: Amount,
 }
 
@@ -99,12 +104,16 @@ pub enum Ask {
     },
     /// `account` asks to hold the token.
     Accept { account: Account },
+    /// `sender` sets or clears its standing order on `addr`, or sets an
+    /// escrow up there (the arguments of `Action::SetOrder`).
     SetOrder {
         sender: Account,
         addr: Addr,
         on: bool,
         terms: Option<u8>,
     },
+    /// `sender` offers escrows of `kind` on `terms`, or withdraws the
+    /// offer (the arguments of `Action::SetOffer`).
     SetOffer {
         sender: Account,
         kind: u8,
@@ -136,7 +145,9 @@ pub enum Reply {
 /// escrow holds one token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Addr {
+    /// The account that keeps the funds; only it opens the address.
     pub trustee: Account,
+    /// The account the funds are kept for.
     pub beneficiary: Account,
     /// `kind`: the escrow's type; 0 for none.
     pub kind: u8,
@@ -220,6 +231,7 @@ pub const fn claimable(terms: u8) -> bool {
 /// The row of an address: all that objective state holds of it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Row {
+    /// What is at the address, in the token's smallest unit.
     pub amount: Amount,
     /// `terms` bits.
     pub terms: u8,
@@ -283,8 +295,11 @@ pub fn at<L: Ledger + ?Sized>(l: &L, token: Tid, addr: &Addr) -> Option<Row> {
 /// The kinds of image an icon may be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IconType {
+    /// Served as `image/png`.
     Png = 0,
+    /// Served as `image/jpeg`.
     Jpeg = 1,
+    /// Served as `image/webp`.
     Webp = 2,
 }
 

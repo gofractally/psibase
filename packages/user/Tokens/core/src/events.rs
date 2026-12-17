@@ -21,16 +21,29 @@ pub use event_wire::{Audience, Kind};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     // History, public
+    /// A TOKEN WAS CREATED (`create`, `createWith`, `createNamed`). It is
+    /// followed by `Accepted` for its issuer. A page that lists tokens
+    /// adds this one.
     /// `flags`: the settings the token was created with.
     TokenCreated {
+        /// The new token's number.
         token: Tid,
+        /// Its decimal places, 0 to 8.
         precision: u8,
+        /// The most that may ever be issued, in the smallest unit.
         max_issued: Amount,
+        /// The account that created it: its issuer, for good.
         issuer: Account,
+        /// The `token_flag` bits it starts with.
         flags: u8,
     },
+    /// THE TOKEN'S SETTINGS CHANGED (`setTokenConf`): the issuer gave a
+    /// right up. A page that shows what the issuer may do replaces the
+    /// settings it holds.
     TokenFlagsSet {
         token: Tid,
+        /// The whole settings byte from now on (`token_flag` bits), not
+        /// the bit that changed.
         flags: u8,
     },
     // History, to the accounts of the two addresses
@@ -51,15 +64,32 @@ pub enum Event {
     /// hold the row knows what it is; 0 for an own balance (whose arrival
     /// bits are its account's alone) and for unissued and retired.
     Transferred {
+        /// The token that moved.
         token: Tid,
+        /// The address the funds left. Kind 2 (unissued): a mint.
         from: Addr,
+        /// The terms of the row at `from` where it is an escrow; 0 for an
+        /// own balance, for unissued, and in an issuer's own account of a
+        /// movement (`flags` 128).
         from_terms: u8,
+        /// The address the funds are at now. Kind 1: the transfer waits,
+        /// and this is its temporary escrow. Kind 3 (retired): a burn.
         to: Addr,
+        /// The terms of the row at `to` where it is an escrow (for a row
+        /// this transfer opened: the terms it opened with); 0 for an own
+        /// balance and for retired.
         to_terms: u8,
+        /// How much moved, in the token's smallest unit. Never a balance.
         amount: Amount,
-        /// The transfer's `flag` bits, as it was sent.
+        /// The transfer's `flag` bits, as it was sent: 1 prove, 2 wait.
+        /// 128 (`flag::BY_ISSUER`) alone: not a movement this service
+        /// made but the issuer's own account of one (`issuerEvent`); a
+        /// view shows it in history and changes no amount for it.
         flags: u8,
+        /// The sender's text for people, at most 80 bytes; may be empty.
         memo: String,
+        /// The sender's bytes for programs: empty, or at most 256 bytes
+        /// of pjson.
         data: Vec<u8>,
         /// The account whose act it was: a party of `from`, or the
         /// token's issuer acting by its right (which is how a holder
@@ -67,36 +97,59 @@ pub enum Event {
         by: Account,
     },
     // UI, public
+    /// THE TOKEN'S SUPPLY TOTALS ARE THESE NOW: after a mint, a burn, or a
+    /// sweep that removed rows holding funds. It follows the
+    /// `Transferred` (or the `Swept` events) of the same action. In
+    /// circulation: `issued - retired`.
     Supply {
         token: Tid,
+        /// Everything ever minted (less what sweeping removed), in the
+        /// smallest unit: the new total, not the change.
         issued: Amount,
+        /// Everything ever burned: the new total.
         retired: Amount,
     },
+    /// THE TOKEN'S ICON IS THIS FILE NOW (`setIcon`). A page loads it
+    /// from `/icon/<token>` on the token service's site.
     IconSet {
         token: Tid,
+        /// The sha-256 of the image file.
         hash: Hash,
     },
+    /// THE TOKEN HAS NO ICON NOW (`removeIcon`). (Sweeping a cancelled
+    /// token's record removes its icon too, and says `TokenRemoved`.)
     IconRemoved {
         token: Tid,
     },
     /// What `trustee` offers for a kind of escrow in a token; `None`: the
     /// offer is withdrawn.
     OfferSet {
+        /// The account that offers to keep funds for others.
         trustee: Account,
         token: Tid,
+        /// The address type the offer is for: 0, or 16 to 255.
         kind: u8,
+        /// The `terms` bits an escrow of that kind opens with from now
+        /// on. Escrows already open keep theirs.
         terms: Option<u8>,
     },
     // UI, to the account
+    /// WHAT HAPPENS TO OTHERS' DEPOSITS INTO THE ACCOUNT'S OWN BALANCE
+    /// from now on (`setState`). Emitted only where it changed.
     StateSet {
+        /// The account whose balance it is; the event's only reader.
         account: Account,
         token: Tid,
+        /// Ask (they wait), accept (they land) or reject (refused).
         state: State,
     },
     // UI, public
     /// The symbol on a token, as an account number; 0: it has none now.
+    /// Emitted when the `symbol` service puts one on or takes it off
+    /// (`setSymbol`), only where it changed.
     SymbolSet {
         token: Tid,
+        /// The symbol, read as an account name; 0 for none.
         symbol: Account,
     },
     // UI, to the account and the token's issuer
@@ -104,8 +157,12 @@ pub enum Event {
     /// its accepting the token: 0 nothing, 1 approved, 2 rejected.
     HolderSet {
         token: Tid,
+        /// The account the record is about.
         account: Account,
+        /// The token's issuer, which is told too; 0 where the token's
+        /// record is gone (a sweep), and then only `account` is told.
         issuer: Account,
+        /// The record from now on: 0 nothing, 1 approved, 2 rejected.
         holder: u8,
     },
     // UI, to the accounts of the address
@@ -116,8 +173,13 @@ pub enum Event {
     /// have been opened by this very act, so a reader may not have it.
     OrdersSet {
         token: Tid,
+        /// The address whose row changed (or was opened, empty, by its
+        /// trustee's `setOrder`).
         addr: Addr,
+        /// The row's `terms` bits; 0 for an own balance.
         terms: u8,
+        /// The row's whole `orders` byte from now on: 1 the trustee's
+        /// standing order, 2 the beneficiary's, 4 frozen.
         orders: u8,
     },
     // History, to the account, and to the token's issuer if it sees all
@@ -127,7 +189,10 @@ pub enum Event {
     /// the issuer's own acceptance by creating the token); else 0.
     Accepted {
         token: Tid,
+        /// The account that accepted: its own balance row exists from
+        /// now on, empty, with deposits by others set to wait.
         account: Account,
+        /// The token's issuer where the event is for it too; else 0.
         issuer: Account,
     },
     // History, public
@@ -136,13 +201,18 @@ pub enum Event {
     /// still come to route.
     ProxiesSet {
         token: Tid,
+        /// The whole `proxy` byte asked now: 1 transfer and burn, 2
+        /// accept, 4 set-up, 8 read.
         proxies: u8,
+        /// The groups that may still come to be asked; 0: never again.
         may_proxy: u8,
     },
     /// The token's issuance is cancelled, for good: nothing of it moves
     /// again, and from `deadline` (seconds) anyone may sweep its rows.
     Cancelled {
         token: Tid,
+        /// Seconds since 1970: until then only the issuer sweeps. It is
+        /// the token record's `cancelled` from now on.
         deadline: u32,
     },
     // UI, to the accounts of the address
@@ -150,18 +220,24 @@ pub enum Event {
     /// it held.
     Swept {
         token: Tid,
+        /// The address whose row is gone. A view removes the row and
+        /// what it held from its sums.
         addr: Addr,
     },
     // UI, public
     /// The record of a cancelled token was removed: there is no such
     /// token any more.
     TokenRemoved {
+        /// The number that is no token any more (and never will be
+        /// again). A view drops the token and everything of it.
         token: Tid,
     },
     // UI, public
     /// The token's issuer named it: its name from now on, for good.
     NameSet {
         token: Tid,
+        /// The group and the name; with the issuer (known from the
+        /// token) the token is called `issuer.group.name`.
         name: TokenName,
     },
     // History, public
@@ -171,11 +247,17 @@ pub enum Event {
     /// from the event before.
     DayClosed {
         token: Tid,
+        /// The day that closed, in days since 1 January 1970.
         day: u16,
+        /// Movements that changed the funds' beneficiary, to that close.
         transfers: u64,
+        /// The sum of their amounts, in the smallest unit.
         volume: u128,
+        /// Movements that kept the beneficiary and changed the trustee.
         moves: u64,
+        /// The sum of their amounts.
         moved: u128,
+        /// Accounts whose own balance was not zero at that close.
         holders: u32,
         /// What had been issued and what had been retired by then.
         issued: Amount,
