@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { WORDS_A_MANAGER_READS } from "../../../CommonApi/common/packages/common-lib/src/quiet-field";
-import { type Model, type NameRule, NOT_AVAILABLE, START, afterCreate, afterTaken, afterTyping, converted, creating, exampleFor, mayAskTaken, mayCreate, picture, refusalOf, ruleWords, stateOf, stateWords, withRule } from "./new-account-core";
-import { RULE_TODAY, connectNewAccount, dummyNewAccount, newAccount } from "./new-account-hooks";
+import { type Model, type NameRule, NOT_AVAILABLE, START, afterCreate, afterTaken, afterTyping, converted, creating, exampleFor, mayAskTaken, mayCreate, picture, isSentence, refusalOf, ruleOf, ruleWords, stateOf, stateWords, withRule } from "./new-account-core";
+import { DUMMY_RULE, connectNewAccount, dummyNewAccount, newAccount } from "./new-account-hooks";
 import { nameField, pageOf } from "./new-account";
 import { viewOf } from "../../../Supervisor/ui/src/host/shell";
 
-const TODAY = RULE_TODAY;
+const TODAY = DUMMY_RULE;
 /** The rule as it is to become: shorter, and with a digit. Nothing of the page may be written for one rule. */
 const MARKET: NameRule = { ...TODAY, min: 4, max: 12, digit: true };
 const form = (model: Model, owner = "alice") => {
@@ -117,6 +117,39 @@ describe("whether the name is taken", () => {
     });
 });
 
+describe("the rule as the owning service says it today", () => {
+    // (auth-delg's `name_rule()`: a hyphen is a start set aside, a digit may be first, two hyphens may not stand together.)
+    const NOW: NameRule = { min: 8, max: 10, allowed: "abcdefghijklmnopqrstuvwxyz0123456789-", firstLetter: false, lastHyphen: false, digit: false, reserved: ["x-", "-"], doubleHyphen: false };
+    // THE FAULT: the second hyphen entered, and the person told to take it out.
+    it("a second hyphen in a row is not entered: “Shop--2026” is shop-2026, with nothing for the person to fix", () => {
+        expect(converted(NOW, "Shop--2026")).toBe("shop-2026");
+        expect(converted(NOW, "a---b----c")).toBe("a-b-c");
+        expect(stateOf(NOW, converted(NOW, "Shop--2026"))).toEqual({ is: "ok" });
+        expect(form(typing(NOW, "Shop--2026")).primary.enabled).toBe(true);
+        // (Where two may stand together, they are entered.)
+        expect(converted({ ...NOW, doubleHyphen: true }, "shop--26")).toBe("shop--26");
+    });
+    // THE FAULT: a hyphen entered first, and the page saying names starting with “-” are set aside.
+    it("a character that is by itself a start set aside is not entered first; later it is", () => {
+        expect(converted(NOW, "-shop-2026")).toBe("shop-2026");
+        expect(converted(NOW, "--@-shop-26")).toBe("shop-26");
+        expect(converted({ ...NOW, reserved: ["x-"] }, "-shop-26")).toBe("-shop-26");
+        // (A start of more than one character is typed, and said: it cannot be known at its first character.)
+        expect(stateOf(NOW, converted(NOW, "x-shop-26"))).toEqual({ is: "reserved", prefix: "x-" });
+    });
+    it("a digit may be first where no letter must be", () => {
+        expect(converted(NOW, "42-shop-9")).toBe("42-shop-9");
+        expect(stateOf(NOW, "42-shop-9")).toEqual({ is: "ok" });
+    });
+    // THE FAULT: a name with two hyphens together passed as one that can be made (it reaches the page by no typing,
+    // but the state is the page's last word before the button).
+    it("two hyphens together are not a name that can be made, where they may not stand together", () => {
+        expect(stateOf(NOW, "shop--2026")).toEqual({ is: "doubled" });
+        expect(stateWords(NOW, stateOf(NOW, "shop--2026"))).toBe("Use one hyphen at a time");
+        expect(stateOf({ ...NOW, doubleHyphen: true }, "shop--2026")).toEqual({ is: "ok" });
+    });
+});
+
 describe("a refusal", () => {
     const RAW = "service 'accounts' aborted with message: account already exists";
     it("says a plain line in front and keeps the service's own words behind Details", () => {
@@ -136,6 +169,23 @@ describe("a refusal", () => {
         expect(refusalOf({ ok: false, why: "refused", raw: "invalid account name" })).toEqual({ kind: "rule", line: "That one can’t be used. Try another.", details: "invalid account name" });
         expect(refusalOf({ ok: false, why: "refused", raw: "caller is home" })).toEqual({ kind: "other", line: "It could not be created.", details: "caller is home" });
         expect(refusalOf({ ok: false, why: "silent" })).toEqual({ kind: "silent", line: "No answer yet. Check your roles before trying again.", details: "" });
+    });
+    // THE OWNING SERVICE'S OWN SENTENCES are the reason the person reads, in front. THE FAULTS: the sentence kept
+    // behind "Details" under a line of the page's; a refusal with words of how it is built taken for a sentence.
+    it("a sentence the service wrote for a person is the line in front, said once", () => {
+        const TAKEN = "The name shop-2026 is already taken. Choose another.";
+        const p = form(afterCreate(creating(typing(TODAY, "shop-2026")), { ok: false, why: "refused", raw: TAKEN }));
+        expect(p.refusal).toEqual({ line: TAKEN, details: "" });
+        // (It is known taken: the same name is not offered again.)
+        expect(p.primary.enabled).toBe(false);
+        for (const sentence of ["The account shop-2026 is being created. Wait for it to finish.", "Only Home may create an account for you here.", "An account name may not have two hyphens in a row."]) expect(refusalOf({ ok: false, why: "refused", raw: sentence })).toEqual({ kind: "other", line: sentence, details: "" });
+    });
+    it("what is not such a sentence stays behind Details", () => {
+        for (const raw of ["service 'accounts' aborted with message: account already exists", "Transaction failed.", "The plugin could not be loaded.", "auth-delg has no client plugin", "caller is home", "Error: x", "A".repeat(199) + ".."]) {
+            expect(isSentence(raw), raw).toBe(false);
+            expect(refusalOf({ ok: false, why: "refused", raw }).details).toBe(raw);
+            expect(refusalOf({ ok: false, why: "refused", raw }).line).not.toBe(raw);
+        }
     });
     it("is not a success, and typing another name takes it away", () => {
         const refused = afterCreate(creating(typing(TODAY, "shop-2026")), { ok: false, why: "refused", raw: "nope" });
@@ -164,9 +214,9 @@ describe("where the network cannot make one, the page says so and never pretends
         let drawn = 0;
         const page = pageOf({ hooks: newAccount, owner: "alice", changed: () => drawn++, enter: () => Promise.resolve(false), later: () => () => undefined });
         await settled();
-        expect(page.typed("shop-2026")).toBe("shop-2026");
-        await page.create();
+        // (The rule could not be asked: there is no field to type in, and no rule of the page's own stands in.)
         expect(page.picture()).toEqual({ show: "unavailable", title: "New account", line: NOT_AVAILABLE, plain: "Done" });
+        expect(page.typed("shop-2026")).toBe("");
         expect(NOT_AVAILABLE).toBe("Not available on this network yet");
         expect(drawn).toBeGreaterThan(0);
     });
@@ -183,11 +233,42 @@ describe("where the network cannot make one, the page says so and never pretends
         await settled();
         expect(page.picture().show).toBe("unavailable");
     });
-    it("the making is asked once, of the owning service, with the name and the account signed in as owner", async () => {
+    // THE FAULT: an owner named by the page (the service takes the person in use, and a page cannot name another).
+    it("the making is asked once, of the owning service, with the name and nothing else", async () => {
         const asked: unknown[] = [];
         connectNewAccount((app, method, args) => (asked.push([app, method, args]), Promise.resolve(null)), () => "alice", () => Promise.resolve(false));
         expect(await newAccount.create("shop-2026")).toEqual({ ok: true });
-        expect(asked).toEqual([["auth-delg", "new_account", { name: "shop-2026", owner: "alice" }]]);
+        expect(asked).toEqual([["auth-delg", "new_account", { name: "shop-2026" }]]);
+    });
+    // THE RULE IS THE SERVICE'S ANSWER. THE FAULTS: a rule of the page's own where the service could not be asked or
+    // answered something that is no rule; an answer used without being read (a string for a length, a list missing).
+    const SAID = { min: 8, max: 10, allowed: "abcdefghijklmnopqrstuvwxyz0123456789-", firstLetter: false, lastHyphen: false, digit: false, reserved: ["x-", "-"], doubleHyphen: false };
+    it("the rule is asked of the owning service, of anybody's asking, and is what it answered", async () => {
+        const asked: unknown[] = [];
+        connectNewAccount((app, method, args) => (asked.push([app, method, args]), Promise.resolve({ ...SAID, more: "a fact this page does not know" })), () => undefined, () => Promise.resolve(false));
+        expect(await newAccount.nameRule()).toEqual(SAID);
+        expect(asked).toEqual([["auth-delg", "name_rule", {}]]);
+    });
+    it("where the rule cannot be asked there is none: no rule of the page's own", async () => {
+        for (const why of ["no supervisor yet", "not asked", "no answer", "auth-delg has no client plugin"]) {
+            connectNewAccount(() => Promise.reject(new Error(why)), () => "alice", () => Promise.resolve(false));
+            expect(await newAccount.nameRule()).toBeUndefined();
+        }
+    });
+    it("an answer that is no rule is none: each fact is read", async () => {
+        const bad: unknown[] = [null, "rule", [], {}, { ...SAID, min: "8" }, { ...SAID, min: 0 }, { ...SAID, min: 11 }, { ...SAID, max: 8.5 }, { ...SAID, max: 1000 }, { ...SAID, allowed: "" }, { ...SAID, allowed: "aab" }, { ...SAID, allowed: 7 }, { ...SAID, firstLetter: "no" }, { ...SAID, lastHyphen: 0 }, { ...SAID, digit: null }, { ...SAID, doubleHyphen: undefined }, { ...SAID, reserved: "x-" }, { ...SAID, reserved: ["x-", 5] }, { ...SAID, reserved: [""] }];
+        for (const said of bad) {
+            expect(ruleOf(said), JSON.stringify(said)).toBeUndefined();
+            connectNewAccount(() => Promise.resolve(said), () => "alice", () => Promise.resolve(false));
+            expect(await newAccount.nameRule(), JSON.stringify(said)).toBeUndefined();
+        }
+        expect(ruleOf(SAID)).toEqual(SAID);
+    });
+    it("a page whose rule was no rule has no field and no button", async () => {
+        connectNewAccount((_app, method) => Promise.resolve(method === "name_rule" ? { ...SAID, max: "ten" } : null), () => "alice", () => Promise.resolve(false));
+        const page = pageOf({ hooks: newAccount, owner: "alice", changed: () => undefined, enter: () => Promise.resolve(false), later: () => () => undefined });
+        await settled();
+        expect(page.picture().show).toBe("unavailable");
     });
     // THE FAULT: the service asked by its package's name ("auth-delegate"), which is no account: the supervisor's
     // frame refuses a channel that names it (Supervisor host/shell.ts `viewOf`: an app's name is an account's, 10
