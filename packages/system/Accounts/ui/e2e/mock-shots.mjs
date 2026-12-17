@@ -17,21 +17,68 @@ const pw = createRequire(path.join(process.env.PLAYWRIGHT_CORE ?? process.cwd(),
 const mock = pathToFileURL(path.resolve(here, "../mock-dist/index.html")).href;
 const by = (testid) => `[data-testid="${testid}"]`;
 
+/** Opens the Owner or the Manager card, where it is closed. */
+const openSlot = async (page, slot) => {
+    const toggle = page.locator(by(`slot-toggle-${slot}`));
+    if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
+};
+const both = async (page) => {
+    await openSlot(page, "owner");
+    await openSlot(page, "manager");
+};
+const change = (slot) => async (page) => {
+    await openSlot(page, slot);
+    await page.click(by(`slot-change-${slot}`));
+};
+/** The frame of a card's panel, to press what is in it. */
+const inPanel = (page, slot) => page.frameLocator(`${by(`panel-${slot}`)} iframe`);
+
 /** Each screen: its name, where it is, and what is pressed to reach its state. */
 const SCREENS = [
     ["profile-person", "#alice1/profile"],
     ["profile-company", "#acme24/profile"],
+    // As it opens: on a wide screen the manager's card is open and the owner's closed; on a narrow one both are closed.
     ["security-person", "#alice1/security"],
+    ["security-person-both-open", "#alice1/security", both],
     ["security-company", "#acme24/security"],
-    ["security-not-embedded", "#croquet5/security"],
-    ["security-created-by-you", "#teaparty3/security"],
-    ["security-not-yours", "#bob42/security"],
-    ["change-owner-choose", "#alice1/security", async (page) => page.click(by("slot-change-owner"))],
+    ["security-company-both-open", "#acme24/security", both],
+    ["security-not-embedded", "#croquet5/security", both],
+    ["security-held-by-a-person", "#teaparty3/security", both],
+    ["security-not-yours", "#bob42/security", both],
+    [
+        "keys-format-menu",
+        "#alice1/security",
+        async (page) => {
+            await openSlot(page, "manager");
+            await inPanel(page, "manager").locator(".format").click();
+        },
+    ],
+    [
+        "keys-format-confirm",
+        "#alice1/security",
+        async (page) => {
+            await openSlot(page, "manager");
+            await inPanel(page, "manager").locator(".format").click();
+            await inPanel(page, "manager").locator('[data-format="mldsa"]').click();
+        },
+    ],
+    [
+        "keys-format-changed-details",
+        "#alice1/security",
+        async (page) => {
+            await openSlot(page, "manager");
+            await inPanel(page, "manager").locator(".format").click();
+            await inPanel(page, "manager").locator('[data-format="p384"]').click();
+            await inPanel(page, "manager").locator(".go").click();
+            await inPanel(page, "manager").locator("summary").click();
+        },
+    ],
+    ["change-owner-choose", "#alice1/security", change("owner")],
     [
         "change-owner-all-services",
         "#alice1/security",
         async (page) => {
-            await page.click(by("slot-change-owner"));
+            await change("owner")(page);
             await page.click(by("flow-show-all"));
         },
     ],
@@ -39,7 +86,7 @@ const SCREENS = [
         "change-owner-confirm-service",
         "#alice1/security",
         async (page) => {
-            await page.click(by("slot-change-owner"));
+            await change("owner")(page);
             await page.click(`${by("flow-service")}[data-pick="auth-multi"]`);
             await page.click(by("flow-continue"));
         },
@@ -48,7 +95,7 @@ const SCREENS = [
         "change-manager-account",
         "#teaparty3/security",
         async (page) => {
-            await page.click(by("slot-change-manager"));
+            await change("manager")(page);
             await page.click(by("flow-account"));
             await page.fill(by("flow-name"), "Carol5");
         },
@@ -57,7 +104,7 @@ const SCREENS = [
         "change-manager-confirm-account",
         "#teaparty3/security",
         async (page) => {
-            await page.click(by("slot-change-manager"));
+            await change("manager")(page);
             await page.click(by("flow-account"));
             await page.fill(by("flow-name"), "carol5");
             await page.click(by("flow-continue"));
@@ -67,7 +114,7 @@ const SCREENS = [
         "change-sent-waits",
         "#acme24/security",
         async (page) => {
-            await page.click(by("slot-change-manager"));
+            await change("manager")(page);
             await page.click(by("flow-account"));
             await page.fill(by("flow-name"), "erin33");
             await page.click(by("flow-continue"));
@@ -80,15 +127,11 @@ const SCREENS = [
     ["request-one", "?show=asks"],
     ["request-two", "?show=two"],
     ["signed-out", "?show=out"],
-    ["build-status-security", "?status=on#acme24/security"],
+    ["build-status-security", "?status=on#alice1/security", both],
     ["build-status-services", "?status=on#acme24/services"],
     ["what-to-build", "?view=build"],
 ];
-/** A narrow screen opens a panel on "Manage": the same screens, with it pressed. */
-const NARROW_OPEN = [
-    ["security-person-panel-open", "#alice1/security", async (page) => page.click(by("panel-open-owner"))],
-    ["security-company-panel-open", "#acme24/security", async (page) => page.click(by("panel-open-owner"))],
-];
+const NARROW_OPEN = [];
 
 const exe = process.env.CHROME ?? path.join(process.env.HOME, "Library/Caches/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-mac-arm64/chrome-headless-shell");
 const browser = await pw.chromium.launch({ executablePath: exe, headless: true });

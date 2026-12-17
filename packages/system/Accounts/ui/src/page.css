@@ -114,12 +114,26 @@ p.warn .account-name { color: inherit; }
 .cards .cards { gap: 0.6rem; }
 .cards .field { margin: 0 0 0.2rem; }
 .cards button.inline { justify-content: flex-start; text-align: left; }
-.panel-frame { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; margin-top: 0.8rem; background: var(--bg); }
-.panel-bar { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; padding: 0.5rem 0.5rem 0.5rem 0.9rem; border-bottom: 1px dashed var(--line); }
-.panel-by { font-weight: 650; font-size: 0.95rem; }
-.panel-bar small { display: block; color: var(--muted); font-size: 0.8rem; }
-.panel-bar button { flex: none; }
+h2.disclosure { margin: -1.1rem -1.1rem 0; font-size: inherit; }
+h2.disclosure > button { width: 100%; min-height: 56px; justify-content: flex-start; flex-wrap: wrap; gap: 0.3rem 0.7rem; border: 0; border-radius: 14px; background: none; padding: 0.5rem 1.1rem; text-align: left; }
+h2.disclosure .chevron { font-size: 1.3rem; line-height: 1; transition: transform 0.15s; width: 0.8rem; }
+h2.disclosure > button[aria-expanded="true"] .chevron { transform: rotate(90deg); }
+.disclosure-title { font-size: 1.15rem; font-weight: 650; }
+.disclosure-holder { margin-left: auto; display: inline-flex; align-items: center; gap: 0.5rem; min-width: 0; }
+.disclosure-name { font-weight: 600; font-size: 0.95rem; }
+.avatar.tiny { width: 24px; height: 24px; font-size: 0.8rem; }
+section.slot > h2.disclosure:last-child { margin-bottom: -1.2rem; }
+/* An auth service's own panel: a small window. Its title bar says whose it is by icon and name. */
+.panel-frame { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; margin-top: 0.8rem; background: var(--bg); box-shadow: 0 1px 2px rgb(0 0 0 / 8%), 0 6px 16px rgb(0 0 0 / 6%); }
+.panel-bar { display: flex; align-items: center; gap: 0.6rem; min-height: 44px; padding: 0 0 0 0.7rem; background: var(--panel); border-bottom: 1px solid var(--line); }
+.panel-name { flex: 1; min-width: 0; font-weight: 650; font-size: 0.95rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.icon.tiny { width: 24px; height: 24px; border-radius: 6px; font-size: 0.8rem; border: 0; background: none; }
+a.icon-button { flex: none; width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); border-left: 1px solid var(--line); }
+a.icon-button svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .panel-frame iframe { display: block; width: 100%; border: 0; }
+img.icon { padding: 8px; }
+img.icon.tiny { padding: 2px; }
+img.icon.large { padding: 12px; }
 .listing { border: 1px solid var(--line); border-radius: 12px; padding: 0.9rem; margin: 0.6rem 0; }
 .listing p { margin: 0.6rem 0 0; }
 .listing .card-name.big { font-size: 1.2rem; }

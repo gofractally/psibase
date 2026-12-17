@@ -10,17 +10,20 @@
 //
 // THE TABS:
 //   Profile          who the account is, and the accounts it owns or manages
-//   Security         the Owner card and the Manager card. Each says who or what holds that slot:
+//   Security         the Owner card and the Manager card. Each ALWAYS shows its
+//                    own holder, the same way:
 //                    - an individual account: the person's card, and Change;
-//                    - an auth service: a card that DESCRIBES it (name, icon,
-//                      one sentence, who publishes it, the one line it
-//                      reports of this account), Change, and below it that
-//                      service's OWN control panel for this account, shown in
-//                      place in a frame ("Managed by <service>"). Keys,
-//                      passkeys, recovery, members and approvals are in the
-//                      panel, never drawn by this page. A service the
-//                      producers do not stand behind, or one with no panel,
-//                      is not embedded: its description and a way to its page.
+//                    - an auth service: its card (icon, name, who publishes
+//                      it, the one line it reports of this account for this
+//                      slot), Change, and below it that service's OWN control
+//                      panel for this account and this slot, in a frame that
+//                      looks like a small window: its title bar carries the
+//                      service's icon and name and nothing else, and one icon
+//                      button that opens the service's full page. Keys,
+//                      recovery, people and approvals are in the panel, never
+//                      drawn by this page. A service the producers do not
+//                      stand behind, or one with no panel, is not embedded:
+//                      its card, a badge, and a way to its page.
 //   Services         the service the account runs, as its App Store listing
 //                    showing the whole package; versions, upgrades and
 //                    publishing are in the App Store. And the apps the person
@@ -44,7 +47,12 @@
 // plugin's question as it is, "Always trust <app> for this", Allow / Don't
 // allow. Then the next one, then the tabs again.
 //
-// Words: a person reads "owner", "manager", "service", "app", "passkey".
+// NO SENTENCE EXPLAINS THE INTERFACE OR THE MODEL: a card, a frame, a badge
+// and a button say what they are by their shape and their label. The words
+// that stay are facts about this account, and the one warning a person needs
+// before the owner is changed.
+//
+// Words: a person reads "owner", "manager", "service", "app", "key".
 // What a thing is made of is said only inside Details.
 import {
     type Access,
@@ -87,11 +95,6 @@ export const cleanName = (typed: string): string =>
 export const ELSEWHERE = "Replacing the program is done from the terminal for now.";
 
 export const SLOT_NAME: Record<Slot, string> = { owner: "Owner", manager: "Manager" };
-/** What each slot is, in a sentence. */
-export const SLOT_WORDS: Record<Slot, string> = {
-    owner: "Has the last word on this account, and is the only one who can change its owner or its manager.",
-    manager: "Acts for this account in everything else.",
-};
 /** The height of a panel's frame: what it asks for, never less or more than these. */
 export const PANEL_HEIGHT = { least: 120, most: 1200, first: 320 } as const;
 export const panelHeight = (asked: unknown): number | null =>
@@ -186,13 +189,18 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
     // Security.
     let slotsNote = none;
     let flow: Flow | null = null;
-    /** Whether a slot's panel is open; undefined: as the width has it (open, but closed on a narrow screen). */
+    /**
+     * Whether a slot's card is open, as the person left it while the page is open; undefined: not touched, and then
+     * as the width has it: both closed on a narrow screen; on a wide one the manager's open (what a person uses)
+     * and the owner's closed.
+     */
     const opened: Partial<Record<Slot, boolean>> = {};
     /** The height each panel asked for, by its address: kept over a drawing. */
     const heights = new Map<string, number>();
     /** The panels that are on the page now. */
     let frames: { frame: HTMLIFrameElement; address: string; origin: string }[] = [];
     const narrow = () => !!view?.matchMedia?.("(max-width: 700px)").matches;
+    const isOpen = (slot: Slot) => opened[slot] ?? (!narrow() && slot === "manager");
 
     /** Nothing staged, typed or half done is another account's. */
     const forget = () => {
@@ -592,7 +600,18 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
         made.append(picture(service.icon, service.name, "icon"), text);
         return made;
     };
-    const holderWords = (holder: Holder) => (holder.kind === "account" ? `@${holder.person.account}` : holder.service.name);
+    const unbackedBadge = () => el("span", "Not backed by the producers", "badge warn", "service-unbacked");
+    /** The way to an auth service's full page, as an icon: an arrow out of a box. */
+    const outIcon = () => {
+        const NS = "http://www.w3.org/2000/svg";
+        const svg = doc.createElementNS(NS, "svg");
+        svg.setAttribute("viewBox", "0 0 24 24");
+        svg.setAttribute("aria-hidden", "true");
+        const path = doc.createElementNS(NS, "path");
+        path.setAttribute("d", "M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5");
+        svg.append(path);
+        return svg;
+    };
     const sameHolder = (holder: Holder, choice: Choice) => (holder.kind === "account" ? choice.kind === "account" && choice.account === holder.person.account : choice.kind === "service" && choice.service === holder.service.service);
     /** A way to another app's page: said to be one, and never the primary action unless it is the screen's one thing to do. */
     const away = (text: string, href: string, testid: string, primary = false) => link(text, href, testid, primary ? "button primary" : "button");
@@ -601,17 +620,18 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
     const drawPanel = (slot: Slot, service: AuthService, account: string) => {
         const panel = service.panel!;
         const wrap = spec(el("div", undefined, "panel-frame", `panel-${slot}`), "slot.panel");
-        const bar = el("div", undefined, "panel-bar");
-        const words = el("div");
-        words.append(el("div", `Managed by ${service.name}`, "panel-by", "panel-by"), el("small", `What is inside this frame comes from ${service.name}, not from Accounts.`));
-        const close = button("Close", `panel-close-${slot}`, () => {
-            opened[slot] = false;
-            draw();
-        });
-        close.setAttribute("aria-label", `Close the panel of ${service.name}`);
-        bar.append(words, close);
+        // The title bar: whose frame this is, by its icon and its name, and nothing else.
+        const bar = el("div", undefined, "panel-bar", "panel-bar");
+        bar.append(picture(service.icon, service.name, "icon tiny"), el("span", service.name, "panel-name", "panel-name"));
+        if (service.page) {
+            const out = spec(el("a", undefined, "icon-button", "service-page"), "slot.page");
+            out.href = service.page;
+            out.setAttribute("aria-label", `Open ${service.name} for ${account} as a full page`);
+            out.append(outIcon());
+            bar.append(out);
+        }
         const frame = el("iframe", undefined, undefined, "panel-frame");
-        frame.title = `${service.name}: its panel for ${account}`;
+        frame.title = `${service.name}: the ${slot} of ${account}`;
         // Before the address: what the frame may do is settled before it loads anything.
         frame.setAttribute("sandbox", PANEL_SANDBOX);
         frame.setAttribute("allow", PANEL_ALLOW);
@@ -634,10 +654,33 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
 
     const drawSlot = (state: Slots, slot: Slot) => {
         const account = shown();
-        const holder = slot === "owner" ? state.owner : state.manager;
+        const holder = state[slot];
         const card = spec(el("section", undefined, "slot", `slot-${slot}`), `${slot}.card`);
-        card.append(el("h2", SLOT_NAME[slot]), el("p", SLOT_WORDS[slot], "note"));
-        if (!state.canChange[slot]) card.append(spec(sentence(`Only the owner of @${account} can change this.`, "note", "slot-fixed"), "slot.fixed"));
+        // THE CARD IS A SECTION THAT OPENS AND CLOSES: its whole header is the control. Closed, the header still
+        // says who or what holds the slot (icon, name, the one line); open, the card below says it, with Change
+        // and the service's panel.
+        const open = isOpen(slot);
+        const title = el("h2", undefined, "disclosure");
+        const toggle = el("button", undefined, undefined, `slot-toggle-${slot}`);
+        toggle.type = "button";
+        toggle.setAttribute("aria-expanded", String(open));
+        toggle.addEventListener("click", () => {
+            opened[slot] = !open;
+            draw();
+        });
+        toggle.append(el("span", "›", "chevron"), el("span", SLOT_NAME[slot], "disclosure-title"));
+        if (!open) {
+            const brief = el("span", undefined, "disclosure-holder", "slot-brief");
+            if (holder.kind === "account") brief.append(picture(holder.person.picture, holder.person.displayName || holder.person.account, "avatar tiny"), el("span", holder.person.displayName || `@${holder.person.account}`, "disclosure-name"));
+            else {
+                brief.append(picture(holder.service.icon, holder.service.name, "icon tiny"), el("span", holder.service.name, "disclosure-name"));
+                if (holder.summary) brief.append(el("span", holder.summary, "badge strong"));
+            }
+            toggle.append(brief);
+        }
+        title.append(toggle);
+        card.append(title);
+        if (!open) return card;
         const head = el("div", undefined, "holder");
         const change = () => {
             if (!state.canChange[slot]) return;
@@ -666,13 +709,6 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
             head.append(spec(made, "slot.change"));
         };
 
-        if (!holder) {
-            // The manager is whoever the owner is.
-            head.append(spec(el("p", `The same as the owner: ${holderWords(state.owner)}.`, "holder-text", "slot-same"), "manager.same"));
-            change();
-            card.append(head);
-            return card;
-        }
         if (holder.kind === "account") {
             head.append(spec(personCard(holder.person), "slot.person"));
             change();
@@ -683,34 +719,14 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
         const { service, summary } = holder;
         head.append(spec(serviceCard(service), "slot.service"));
         change();
-        card.append(head, el("p", service.words, undefined, "service-words"));
-        if (summary) {
-            const line = spec(el("p", undefined, "summary", "service-summary"), "slot.summary");
-            line.append(el("span", summary, "badge strong"));
-            card.append(line);
-        }
-        const open = opened[slot] ?? !narrow();
-        if (!service.backed) {
-            const told = spec(el("div", undefined, "told", "service-unbacked"), "slot.unbacked");
-            told.append(el("p", `The network's producers do not stand behind ${service.name}, so it is not shown inside Accounts. It is set up on its own page.`, "note"));
-            if (service.page) told.append(actions(away("Open its page", service.page, "service-page")));
-            card.append(told);
-        } else if (!service.panel) {
-            const told = spec(el("div", undefined, "told", "service-no-panel"), "slot.nopanel");
-            told.append(el("p", service.page ? `${service.name} has nothing to show here. It is set up on its own page.` : `${service.name} has nothing to set up.`, "note"));
-            if (service.page) told.append(actions(away("Open its page", service.page, "service-page")));
-            card.append(told);
-        } else if (open) {
-            card.append(drawPanel(slot, service, account));
-            if (service.page) card.append(actions(spec(away("Open full page", service.page, "service-page"), "slot.page")));
-        } else {
-            const manage = button("Manage", `panel-open-${slot}`, () => {
-                opened[slot] = true;
-                draw();
-            });
-            manage.setAttribute("aria-label", `Manage ${service.name} for ${account}`);
-            card.append(actions(spec(manage, "slot.panel")));
-        }
+        card.append(head);
+        const chips = el("p", undefined, "summary");
+        if (summary) chips.append(spec(el("span", summary, "badge strong", "service-summary"), "slot.summary"));
+        if (!service.backed) chips.append(spec(unbackedBadge(), "slot.unbacked"));
+        if (chips.childElementCount) card.append(chips);
+        // Only a service the producers stand behind is ever shown inside the page, whatever is said of a panel.
+        if (service.backed && service.panel) card.append(drawPanel(slot, service, account));
+        else if (service.page) card.append(actions(spec(away("Open its page", service.page, "service-page"), service.backed ? "slot.nopanel" : "slot.unbacked")));
         card.append(facts([["Service account", service.service], ...(service.panel ? ([["The panel is the page at", service.panel.origin]] as [string, string][]) : [])]));
         return card;
     };
@@ -718,7 +734,7 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
     const drawFlow = (state: Slots, at: Flow) => {
         const account = shown();
         const owner = at.slot === "owner";
-        const now = owner ? state.owner : (state.manager ?? state.owner);
+        const now = state[at.slot];
         const card = spec(el("section", undefined, "request", "flow"), "slot.change");
         const leave = () => {
             flow = null;
@@ -729,11 +745,6 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
 
         if (at.stage === "choose") {
             card.append(sentence(`Change the ${at.slot} of @${account}`, undefined, "flow-title", "h2"));
-            card.append(
-                owner
-                    ? sentence(`Take care. Whoever becomes the owner can do anything with @${account}, and can keep you out of it. You cannot undo this yourself.`, "warn", "flow-warning")
-                    : sentence(`The manager acts for @${account}. The owner does not change, and can change the manager again.`, "note", "flow-words"),
-            );
             if (!at.offered) {
                 card.append(el("p", "Looking up what the network offers", "empty", "flow-loading"), actions(button("Cancel", "flow-cancel", leave)));
                 return card;
@@ -772,14 +783,14 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
             list.append(...backed.map(offer));
             const person = spec(option("@", "flow-account", []), "slot.change.account");
             const text = el("div", undefined, "holder-text");
-            text.append(el("div", "Another account", "card-name"), el("small", "A person, or an account that several people share."));
+            text.append(el("div", "Another account", "card-name"));
             person.append(picture("", "@", "icon"), text);
             group.append(list, person);
             if (at.pick === "@")
                 group.append(field("Account name", "flow-name", at.name, (value) => void ((at.name = value), (at.person = undefined)), { clean: cleanName, enter: () => next() }));
             if (others.length) {
                 const more = spec(el("div", undefined, "cards", "flow-others"), "slot.change.unbacked");
-                if (at.all) more.append(el("p", "The network's producers have not checked these. Choose one only if you trust who publishes it.", "warn", "flow-others-words"), ...others.map(offer));
+                if (at.all) more.append(...others.map(offer));
                 else {
                     const reveal = button("Show services the producers do not stand behind", "flow-show-all", () => {
                         at.all = true;
@@ -826,26 +837,11 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
         const sending = at.stage === "sending";
         const picked = service();
         const to = at.pick === "@" ? `@${at.person!.account}` : picked!.name;
-        const was = holderWords(now);
         card.append(sentence(`Make ${to} the ${at.slot} of @${account}?`, undefined, "flow-title", "h2"));
         card.append(spec(at.pick === "@" ? personCard(at.person!) : serviceCard(picked!), "slot.change.confirm"));
-        card.append(
-            sentence(
-                owner
-                    ? `${to} will own @${account} and can do anything with it. ${was} will no longer own it and cannot take it back.`
-                    : `${to} will act for @${account}. ${was} will no longer manage it. The owner does not change.`,
-                owner ? "warn" : undefined,
-                "flow-consequence",
-            ),
-        );
-        if (picked) card.append(spec(sentence(`${picked.name} is set up for @${account} first: nothing changes until it is ready.`, "note", "flow-ready"), "slot.change.ready"));
-        card.append(
-            sentence(
-                `This needs the owner of @${account}. Your passkey is asked for when you confirm, to sign the change as the owner. If others own @${account} with you, it waits until enough of them approve.`,
-                "note",
-                "flow-passkey",
-            ),
-        );
+        // The one warning: what a person must know before the owner is changed.
+        if (owner) card.append(sentence(`${to} can do anything with @${account}. You cannot take it back.`, "warn", "flow-consequence"));
+        card.append(el("p", "Signed by the owner, with your passkey.", "note", "flow-passkey"));
         if (at.note) card.append(noteOf({ text: at.note, bad: true }, "flow-note"));
         const confirm = () => {
             const choice = chosen();
@@ -859,7 +855,8 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
                     .then(
                         (outcome) => {
                             flow = null;
-                            delete opened[at.slot];
+                            // What was changed is shown.
+                            opened[at.slot] = true;
                             slotsNote = { text: outcome.applied ? `${to} is now the ${at.slot} of @${account}.` : `Sent. It waits for the other owners of @${account} to approve.`, bad: false };
                         },
                         (e) => void Object.assign(at, { stage: "confirm", note: `Not changed: ${why(e)}` }),
@@ -902,7 +899,6 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
                 line.append(sentence(change.words, "what"));
                 card.append(line);
             }
-            card.append(el("p", "It is approved where the owners are managed, below.", "note"));
             out.push(card);
         }
         out.push(drawSlot(state, "owner"), drawSlot(state, "manager"));
@@ -917,25 +913,25 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
         card.append(el("h2", "Services"));
         if (!services.known) {
             // Whether it runs one cannot be said here: where its program is replaced, and nothing to press.
-            card.append(el("p", "A service makes an account an app: it answers when the account is called.", "note"), el("p", ELSEWHERE, "note", "services-elsewhere"));
+            card.append(el("p", ELSEWHERE, "note", "services-elsewhere"));
         } else if (!services.runs) {
             const status = spec(el("p", undefined, undefined, "services-status"), "services.status");
             status.append(accountName(user), " runs no service.");
-            card.append(status, el("p", "An account that runs a service is an app. Apps are published and kept up to date in the App Store.", "note"));
+            card.append(status);
             const to = hooks.links.listInStore(user);
             if (to) card.append(actions(spec(away("List your app in the App Store", to, "services-list", true), "services.none")));
         } else if (!services.listing) {
             const status = spec(el("p", undefined, undefined, "services-status"), "services.status");
             status.append(accountName(user), " runs a service", services.since ? `, since ${dateWords(services.since)}.` : ".");
             const told = spec(el("div", undefined, "listing unlisted", "services-unlisted"), "services.unlisted");
-            told.append(el("div", "Not listed in the App Store", "card-name"), el("p", "People cannot see what it is, who publishes it or which version runs until it is listed.", "note"));
+            told.append(el("div", "Not listed in the App Store", "card-name"));
             card.append(status, told);
             const to = hooks.links.listInStore(user);
             if (to) card.append(actions(spec(away("List it in the App Store", to, "services-list", true), "services.unlisted")));
         } else {
             const { listing } = services;
             const status = spec(el("p", undefined, undefined, "services-status"), "services.status");
-            status.append(accountName(user), " runs a service", services.since ? `, since ${dateWords(services.since)}.` : ".", " It is part of this app:");
+            status.append(accountName(user), " runs a service", services.since ? `, since ${dateWords(services.since)}.` : ".");
             card.append(status);
             const box = spec(el("div", undefined, "listing", "listing"), "services.listing");
             const head = el("div", undefined, "holder-who");
@@ -959,12 +955,12 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
                 inside.append(line);
             }
             box.append(inside);
-            card.append(box, el("p", "Versions, upgrades and publishing are in the App Store.", "note"), actions(spec(away("Manage in the App Store", listing.manage, "services-manage", true), "services.manage")));
+            card.append(box, actions(spec(away("Manage in the App Store", listing.manage, "services-manage", true), "services.manage")));
         }
         out.push(card);
 
         const list = spec(el("section", undefined, undefined, "trusted"), "services.trusted");
-        list.append(el("h2", "Apps you always trust"), el("p", "These apps update a service of yours without asking you each time.", "note"));
+        list.append(el("h2", "Apps you always trust"));
         if (!trusted.length) list.append(el("p", "No app is trusted.", "empty", "trusted-empty"));
         for (const row of trusted) {
             const line = el("div", undefined, "row", "trusted-row");

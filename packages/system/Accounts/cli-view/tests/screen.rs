@@ -699,14 +699,13 @@ fn the_words_are_the_pages() {
     assert_eq!(fingerprint_words("93a44bbb96c7"), "93a4 4bbb 96c7");
     assert_eq!(when(1_781_000_000), "2026-06-09");
     // What both views say in the same words: read from the page's source. (Replacing the program from a file
-    // is the terminal's alone now: the page's design has it in the App Store, ui/SPEC.md `services.replace`.)
+    // is the terminal's alone now: the page's design has it in the App Store, ui/SPEC.md `services.replace`.
+    // The page explains nothing in sentences any more; the terminal's two explaining lines are its own.)
     let page =
         std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../ui/src/page.ts")).unwrap();
     for words in [
         "You can act as this account because you are signed in as it.",
-        "A service makes an account an app: it answers when the account is called.",
         "Apps you always trust",
-        "These apps update a service of yours without asking you each time.",
         "No app is trusted.",
         "Don't allow",
     ] {

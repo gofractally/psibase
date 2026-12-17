@@ -12,6 +12,7 @@ import { AUTH_SERVICES, type DummyOptions, always, makeDummy, question, sampleWo
 import { SPEC, markWords, specMarkdown, specOf, under } from "./spec-status";
 import { buildView, mark, markAlways } from "./spec-view";
 import { placeAddress, placeEvent, placeNamed, placeOfPath } from "./place";
+import { KEY_FORMATS, PANEL_SCRIPT, QUANTUM_TAG, panelBody } from "./panels-mock";
 import { ELSEWHERE, PANEL_ALLOW, PANEL_HEIGHT, PANEL_SANDBOX, type Tab, cleanName, fingerprintWords, mount, panelHeight, sizeWords } from "./page";
 
 // The live hooks, with the node's library answered here: who is signed in, and nothing else.
@@ -77,7 +78,11 @@ const open = async (options: DummyOptions = {}, tab: Tab = "services", account =
         radio.dispatchEvent(new Event("change", { bubbles: true }));
         await page.idle();
     };
-    return { dummy, page, press, type, pick };
+    /** Opens the Owner card and the Manager card, whichever is closed. */
+    const both = async () => {
+        for (const slot of ["owner", "manager"]) if (at(`slot-toggle-${slot}`)?.getAttribute("aria-expanded") === "false") await press(`slot-toggle-${slot}`);
+    };
+    return { dummy, page, press, type, pick, both };
 };
 /** The words on the page a person reads without opening Details. */
 const outsideDetails = () => {
@@ -365,32 +370,41 @@ describe("going from one account to another", () => {
     });
 
     it("a change half made for one account is not carried to the next", async () => {
-        const { page, press, pick } = await open({}, "security", "teaparty3");
+        const { page, press, pick, both } = await open({}, "security", "teaparty3");
+        await both();
         await press("slot-change-owner");
         await pick("auth-multi");
         expect(at("flow")).not.toBeNull();
         page.show("acme24", "security");
         await page.idle();
         expect(at("flow")).toBeNull();
-        expect(words("holder-service", owner())).toContain("Shared accounts");
+        expect(words("slot-brief", owner())).toContain("Shared accounts");
         page.show("teaparty3", "security");
         await page.idle();
         expect(at("flow")).toBeNull();
     });
 });
 
+/** What a card says outside its Details, its frame's title bar and its one-line chips: there is to be none of it. */
+const sentences = (card: HTMLElement) => [...card.querySelectorAll<HTMLElement>("p:not(.summary)")].map((one) => one.textContent);
+
 describe("the Security tab: the Owner card and the Manager card", () => {
-    it("a person's account: the owner is an auth service, described; the manager is the same; none of the old names", async () => {
-        await open({}, "security");
-        expect([...document.querySelectorAll("#page section h2")].map((h) => h.textContent)).toEqual(["Owner", "Manager"]);
-        expect(words("holder-service", owner())).toBe("PPasskeys and keysBy @producers");
-        expect(at("holder-service", owner())!.dataset.service).toBe("auth-sig");
-        expect(words("service-words", owner())).toBe(AUTH_SERVICES[0].words);
-        expect(words("service-summary", owner())).toBe("Passkey");
-        expect(words("slot-same", manager())).toBe("The same as the owner: Passkeys and keys.");
-        expect(at("holder-service", manager())).toBeNull();
-        expect(at("panel-frame", manager())).toBeNull();
-        expect(outsideDetails()).not.toMatch(/day to day|control|authority|team/i);
+    it("a person's account: the owner and the manager each hold Keys, each with its own card and its own frame; no sentence explains either", async () => {
+        const { both } = await open({}, "security");
+        expect([...document.querySelectorAll("#page section h2 .disclosure-title")].map((h) => h.textContent)).toEqual(["Owner", "Manager"]);
+        await both();
+        for (const card of [owner(), manager()]) {
+            expect(words("holder-service", card)).toBe("KeysBy @producers");
+            expect(at("holder-service", card)!.dataset.service).toBe("auth-sig");
+            // The service is known by its icon, not by a paragraph about it.
+            expect(at("holder-service", card)!.querySelector("img.icon")!.getAttribute("src")).toBe(AUTH_SERVICES[0].icon);
+            expect(words("service-summary", card)).toBe("Passkey");
+            expect(at("panel-frame", card)).not.toBeNull();
+            expect(sentences(card)).toEqual([]);
+        }
+        // Each side has its own frame: the owner's is not the manager's.
+        expect(at("panel-frame", owner())!.getAttribute("src")).not.toBe(at("panel-frame", manager())!.getAttribute("src"));
+        expect(outsideDetails()).not.toMatch(/day to day|control|authority|team|passkeys and keys/i);
         // The service's account is said inside Details only.
         expect(outsideDetails()).not.toContain("auth-sig");
         expect(words("details", owner())).toContain("auth-sig");
@@ -399,64 +413,144 @@ describe("the Security tab: the Owner card and the Manager card", () => {
         expect(primaries()).toEqual([]);
     });
 
-    it("a shared account: several own it through a service, one person manages it; the person is a card with picture, name and account", async () => {
-        await open({}, "security", "acme24");
-        expect(words("holder-service", owner())).toBe("SShared accountsBy @producers");
-        expect(words("service-summary", owner())).toBe("3 people, any 2");
-        const person = at("holder-person", manager())!;
-        expect(person.dataset.account).toBe("carol5");
-        expect(person.textContent).toBe("CCarol Reyes@carol5");
-        expect(at("holder-you", manager())).toBeNull();
-        // A person's card has no panel and nothing to manage.
-        expect(at("panel-frame", manager())).toBeNull();
-        expect(at("service-page", manager())).toBeNull();
-        // What waits for the other owners is said, in its words.
-        expect(all("waiting-row").map((row) => row.textContent)).toEqual(["Make @frank8 the manager. Asked by @dave22; 1 of the 2 approvals it needs."]);
+    it("the manager is never said to be the same as the owner: on every account it has its own holder's card, even where the two are one", async () => {
+        for (const account of Object.keys(sampleWorld())) {
+            document.body.innerHTML = '<main id="page"></main>';
+            const { both } = await open({}, "security", account);
+            await both();
+            expect(all("holder-service", manager()).length + all("holder-person", manager()).length, account).toBe(1);
+            expect(all("holder-service", owner()).length + all("holder-person", owner()).length, account).toBe(1);
+            expect(document.getElementById("page")!.textContent, account).not.toMatch(/the same as/i);
+            expect(sentences(manager()), account).toEqual([]);
+        }
     });
 
-    it("an account its creator holds: the owner is the person, marked as you", async () => {
-        await open({}, "security", "teaparty3");
-        expect(at("holder-person", owner())!.dataset.account).toBe("alice1");
-        expect(words("holder-you", owner())).toBe("You");
-        expect(words("slot-same", manager())).toBe("The same as the owner: @alice1.");
+    it("a shared account: people hold each side through a service, each side with its own one line and its own frame", async () => {
+        const { both } = await open({}, "security", "acme24");
+        await both();
+        expect(words("holder-service", owner())).toBe("Shared accountsBy @producers");
+        expect(words("service-summary", owner())).toBe("3 people, any 2");
+        expect(words("holder-service", manager())).toBe("Shared accountsBy @producers");
+        expect(words("service-summary", manager())).toBe("2 people, any 1");
+        expect(at("panel-frame", owner())!.getAttribute("src")).not.toBe(at("panel-frame", manager())!.getAttribute("src"));
+        // What waits for the other owners is said, in its words.
+        expect(all("waiting-row").map((row) => row.textContent)).toEqual(["Make @gina77 the manager. Asked by @dave22; 1 of the 2 approvals it needs."]);
+    });
+
+    it("an account its creator holds: the owner is the person, marked as you, and so is the manager, on a card of its own; a person has no frame", async () => {
+        const { both } = await open({}, "security", "teaparty3");
+        await both();
+        for (const card of [owner(), manager()]) {
+            const person = at("holder-person", card)!;
+            expect(person.dataset.account).toBe("alice1");
+            expect(person.textContent).toBe("AAlice Liddell You@alice1");
+            expect(words("holder-you", card)).toBe("You");
+            expect(at("panel-frame", card)).toBeNull();
+            expect(at("service-page", card)).toBeNull();
+        }
         expect(at("waiting")).toBeNull();
     });
 
     it("shows no keys, recovery, members or approvals of its own: only the one line the service reports", async () => {
         for (const account of ["alice1", "acme24", "croquet5", "teaparty3"]) {
             document.body.innerHTML = '<main id="page"></main>';
-            await open({}, "security", account);
+            const { both } = await open({}, "security", account);
+            await both();
             for (const absent of ["passkeys", "key-types", "recovery", "member-row", "team-stepper", "member-weight", "pending-approve"]) expect(at(absent), `${account} ${absent}`).toBeNull();
             expect(document.querySelectorAll("#page input, #page select, #page textarea").length, account).toBe(0);
         }
     });
 
-    it("one who is not the owner is told only the owner can change it, and is offered no Change", async () => {
-        await open({}, "security", "bob42");
-        expect(all("slot-fixed").map((one) => one.textContent)).toEqual(["Only the owner of @bob42 can change this.", "Only the owner of @bob42 can change this."]);
+    it("one who is not the owner is offered no Change, with no sentence about it and nothing greyed out", async () => {
+        const { both } = await open({}, "security", "bob42");
+        await both();
+        expect(at("holder-service", owner())).not.toBeNull();
         expect(at("slot-change-owner")).toBeNull();
         expect(at("slot-change-manager")).toBeNull();
         expect(document.querySelector("#page button:disabled")).toBeNull();
+        expect(sentences(owner()).concat(sentences(manager()))).toEqual([]);
+    });
+});
+
+describe("the Owner and Manager cards open and close", () => {
+    it("the header is the control: closed it says who holds the side, by icon, name and the one line; pressed it opens, and again closes", async () => {
+        const { press } = await open({}, "security");
+        // On a wide screen the Manager is open and the Owner closed.
+        expect(at("slot-toggle-owner")!.getAttribute("aria-expanded")).toBe("false");
+        expect(at("slot-toggle-manager")!.getAttribute("aria-expanded")).toBe("true");
+        // The whole header is one button, inside the heading.
+        expect(at("slot-toggle-owner")!.tagName).toBe("BUTTON");
+        expect(at("slot-toggle-owner")!.parentElement!.tagName).toBe("H2");
+        expect(owner().children.length).toBe(1);
+        const brief = at("slot-brief", owner())!;
+        expect(brief.textContent).toBe("KeysPasskey");
+        expect(brief.querySelector("img.icon")!.getAttribute("src")).toBe(AUTH_SERVICES[0].icon);
+        expect(at("slot-brief", manager())).toBeNull();
+        await press("slot-toggle-owner");
+        expect(at("slot-toggle-owner")!.getAttribute("aria-expanded")).toBe("true");
+        expect(at("slot-brief", owner())).toBeNull();
+        expect(at("holder-service", owner())).not.toBeNull();
+        expect(at("panel-frame", owner())).not.toBeNull();
+        await press("slot-toggle-owner");
+        expect(at("slot-toggle-owner")!.getAttribute("aria-expanded")).toBe("false");
+        expect(at("holder-service", owner())).toBeNull();
+        expect(at("slot-brief", owner())!.textContent).toBe("KeysPasskey");
+    });
+
+    it("what was opened and closed is remembered while the page is open", async () => {
+        const { press } = await open({}, "security");
+        await press("slot-toggle-owner");
+        await press("slot-toggle-manager");
+        await press("tab-services");
+        await press("tab-security");
+        expect(at("slot-toggle-owner")!.getAttribute("aria-expanded")).toBe("true");
+        expect(at("slot-toggle-manager")!.getAttribute("aria-expanded")).toBe("false");
+        expect(at("slot-brief", manager())!.textContent).toBe("KeysPasskey");
+    });
+
+    it("on a narrow screen both are closed at first; a closed header names a person as it names a service", async () => {
+        narrowScreen();
+        await open({}, "security", "acme24");
+        expect(document.querySelector("#page iframe")).toBeNull();
+        expect(all("slot-brief").map((brief) => brief.textContent)).toEqual(["Shared accounts3 people, any 2", "Shared accounts2 people, any 1"]);
+        document.body.innerHTML = '<main id="page"></main>';
+        await open({}, "security", "teaparty3");
+        expect(all("slot-brief").map((brief) => brief.textContent)).toEqual(["AAlice Liddell", "AAlice Liddell"]);
+        // A service with no one line is still named.
+        document.body.innerHTML = '<main id="page"></main>';
+        await open({}, "security", "croquet5");
+        expect(all("slot-brief").map((brief) => brief.textContent)).toEqual(["Members' vote12 members, more than half", "HHardware Guard"]);
     });
 });
 
 describe("the auth service's own panel, in place", () => {
-    it("is under a bar that says whose it is, in a frame that may run as its own site and nothing more, with no passkey", async () => {
-        await open({ panel: (service, account) => ({ address: `about:blank#${service}/${account}`, origin: "null" }) }, "security", "acme24");
-        expect(words("panel-by", owner())).toBe("Managed by Shared accounts");
-        expect(at("panel-owner")!.textContent).toContain("What is inside this frame comes from Shared accounts, not from Accounts.");
+    it("is a frame of its own whose title bar is the service's icon and name and nothing else, with a way to its full page; it may run as its own site and nothing more, with no passkey", async () => {
+        const { both } = await open({ panel: (service, account, slot) => ({ address: `about:blank#${service}/${account}/${slot}`, origin: "null" }) }, "security", "acme24");
+        await both();
+        const wrap = at("panel-owner")!;
+        const bar = at("panel-bar", wrap)!;
+        // The bar: icon, name, the way out. Its words are the service's name, exactly.
+        expect([...bar.children].map((child) => child.tagName)).toEqual(["IMG", "SPAN", "A"]);
+        expect(bar.textContent).toBe("Shared accounts");
+        expect(bar.querySelector("img")!.getAttribute("src")).toBe(AUTH_SERVICES[1].icon);
+        // And the frame is the bar and the service's page: no word of the page's own around it.
+        expect([...wrap.children].map((child) => child.tagName)).toEqual(["DIV", "IFRAME"]);
+        expect(wrap.textContent).toBe("Shared accounts");
         const frame = at("panel-frame", owner()) as HTMLIFrameElement;
-        // The address is the hooks', for this service and this account.
-        expect(frame.getAttribute("src")).toBe("about:blank#auth-multi/acme24");
+        // The address is the hooks', for this service, this account and this side.
+        expect(frame.getAttribute("src")).toBe("about:blank#auth-multi/acme24/owner");
+        expect(at("panel-frame", manager())!.getAttribute("src")).toBe("about:blank#auth-multi/acme24/manager");
         expect(frame.getAttribute("sandbox")).toBe("allow-scripts allow-same-origin");
         expect(PANEL_SANDBOX).not.toMatch(/top-navigation|popups|forms|modals|downloads/);
         expect(frame.getAttribute("allow")).toBe(PANEL_ALLOW);
         expect(PANEL_ALLOW).toContain("publickey-credentials-get 'none'");
         expect(PANEL_ALLOW).toContain("publickey-credentials-create 'none'");
-        expect(frame.title).toBe("Shared accounts: its panel for acme24");
-        // Its own page is a second way, never the primary action.
-        expect(words("service-page", owner())).toBe("Open full page");
-        expect(at("service-page", owner())!.getAttribute("href")).toBe("https://auth-multi.psinet.example/#/acme24");
+        expect(frame.title).toBe("Shared accounts: the owner of acme24");
+        // Its own page is a second way: an icon that says in words where it leads, never the primary action.
+        const out = at("service-page", owner())!;
+        expect(out.textContent).toBe("");
+        expect(out.getAttribute("aria-label")).toBe("Open Shared accounts for acme24 as a full page");
+        expect(out.getAttribute("href")).toBe("https://auth-multi.psinet.example/#/acme24");
         expect(primaries()).toEqual([]);
     });
 
@@ -482,79 +576,193 @@ describe("the auth service's own panel, in place", () => {
         expect([panelHeight(250.6), panelHeight("250"), panelHeight(-5), panelHeight(NaN)]).toEqual([251, null, PANEL_HEIGHT.least, null]);
     });
 
-    it("a service the producers do not stand behind is never embedded, whatever the hooks say of a panel: why, and a way to its page", async () => {
-        const { dummy } = await open({}, "security", "croquet5");
+    it("a service the producers do not stand behind is never embedded, whatever the hooks say of a panel: a mark, and a way to its page", async () => {
+        const { dummy, both } = await open({}, "security", "croquet5");
+        await both();
         expect(at("panel-frame", manager())).toBeNull();
-        expect(words("service-unbacked", manager())).toBe("The network's producers do not stand behind Hardware Guard, so it is not shown inside Accounts. It is set up on its own page.Open its page");
+        expect(words("service-unbacked", manager())).toBe("Not backed by the producers");
+        expect(words("service-page", manager())).toBe("Open its page");
         expect(at("service-page", manager())!.getAttribute("href")).toBe("https://guard77.psinet.example/#/croquet5");
+        expect(sentences(manager())).toEqual([]);
         // Even a set of hooks that offers a panel for it gets none drawn.
         const slots = dummy.slots;
         dummy.slots = async (account) => {
             const answer = (await slots(account))!;
-            if (answer.manager?.kind === "service") answer.manager.service.panel = { address: "about:blank#forced", origin: "null" };
+            if (answer.manager.kind === "service") answer.manager.service.panel = { address: "about:blank#forced", origin: "null" };
             return answer;
         };
         document.body.innerHTML = '<main id="page"></main>';
         const page = mount(document.getElementById("page")!, dummy, "security", "croquet5");
         await page.idle();
+        expect(at("slot-toggle-manager")!.getAttribute("aria-expanded")).toBe("true");
         expect(document.querySelector("#page iframe")).toBeNull();
         expect(at("service-unbacked", manager())).not.toBeNull();
     });
 
-    it("a service with no panel says so, with its page; and nothing is a primary action", async () => {
-        await open({}, "security", "croquet5");
+    it("a service with no panel has the way to its page, and no sentence about it; nothing is a primary action", async () => {
+        const { both } = await open({}, "security", "croquet5");
+        await both();
         expect(at("panel-frame", owner())).toBeNull();
-        expect(words("service-no-panel", owner())).toBe("Members' vote has nothing to show here. It is set up on its own page.Open its page");
+        expect(words("service-page", owner())).toBe("Open its page");
         expect(words("service-summary", owner())).toBe("12 members, more than half");
+        expect(at("service-unbacked", owner())).toBeNull();
+        expect(sentences(owner())).toEqual([]);
         expect(primaries()).toEqual([]);
     });
+});
 
-    it("on a narrow screen it is closed to the one line and Manage, and opens in place; Close puts it away", async () => {
-        narrowScreen();
-        const { press } = await open({}, "security");
-        expect(at("panel-frame")).toBeNull();
-        expect(words("service-summary", owner())).toBe("Passkey");
-        expect(words("panel-open-owner")).toBe("Manage");
-        await press("panel-open-owner");
-        expect(at("panel-frame", owner())).not.toBeNull();
-        expect(at("panel-open-owner")).toBeNull();
-        await press("panel-close-owner");
-        expect(at("panel-frame")).toBeNull();
+describe("the Keys panel (the mock's sample of what the service draws)", () => {
+    const body = (slot: "owner" | "manager", account = "alice1", service = "auth-sig") => {
+        const made = document.createElement("div");
+        made.innerHTML = panelBody(service, account, slot);
+        return made;
+    };
+    /** The sample panel as its page, with its own script running in it. */
+    const live = (slot: "owner" | "manager") => {
+        document.body.innerHTML = panelBody("auth-sig", "alice1", slot);
+        new Function(PANEL_SCRIPT)();
+        const key = document.querySelector<HTMLElement>("[data-key]")!;
+        const one = (selector: string) => key.querySelector<HTMLElement>(selector)!;
+        const option = (id: string) => one(`[role="option"][data-format="${id}"]`);
+        const selected = () => [...key.querySelectorAll<HTMLElement>('[role="option"][aria-selected="true"]')].map((made) => made.dataset.format);
+        return { key, one, option, selected };
+    };
+
+    it("shows only what the network has: keys, recovery and state; no device, no device's name, no day, no adding of passkeys", () => {
+        expect([...body("owner").querySelectorAll("h3")].map((h) => h.textContent)).toEqual(["Keys", "Recovery", "State"]);
+        expect([...body("manager").querySelectorAll("h3")].map((h) => h.textContent)).toEqual(["Keys", "On this device"]);
+        for (const slot of ["owner", "manager"] as const)
+            for (const [service, account] of [["auth-sig", "alice1"], ["auth-sig", "teaparty3"], ["auth-multi", "acme24"]]) {
+                const panel = body(slot, account, service);
+                // What this device alone knows is in its own group, and only there.
+                panel.querySelectorAll("[data-local]").forEach((local) => (local.previousElementSibling!.remove(), local.remove()));
+                const said = panel.textContent ?? "";
+                expect(said, `${service} ${slot}`).not.toMatch(/iphone|macbook|ipad|android|laptop|device|passkeys|add a passkey|added|last used|\bago\b|\b(19|20)\d\d\b/i);
+            }
+        // The group of this device: what is kept here, with its icon, and no day.
+        const local = [...body("manager").querySelectorAll<HTMLElement>("[data-local]")];
+        expect(local.map((one) => one.textContent)).toEqual(["Signed in as @alice1"]);
+        expect(local[0].querySelector("svg")).not.toBeNull();
+        expect(local[0].previousElementSibling!.textContent).toBe("On this device");
+        // An account that is not signed in here has no such group.
+        expect(body("manager", "teaparty3").querySelector("[data-local]")).toBeNull();
+        expect(body("owner").querySelector("[data-local]")).toBeNull();
+    });
+
+    it("the keys are a list, Key #1 with its format as the value; the public key is behind the row's Details", () => {
+        for (const slot of ["owner", "manager"] as const) {
+            const panel = body(slot);
+            const keys = [...panel.querySelectorAll<HTMLElement>("[data-key]")];
+            expect(keys.length).toBe(1);
+            expect(keys[0].querySelector(".row .label")!.textContent).toBe("Key #1");
+            expect(keys[0].querySelector(".row .format .value")!.textContent).toBe("k1");
+            expect(keys[0].querySelectorAll(".row button").length).toBe(1);
+            const details = keys[0].querySelector("details")!;
+            expect(details.open).toBe(false);
+            expect(details.querySelector(".fingerprint")!.textContent).toMatch(/^[0-9a-f]{4} … [0-9a-f]{4}$/);
+            expect(details.querySelector("button")!.textContent).toBe("Copy");
+            panel.querySelectorAll("details").forEach((one) => one.remove());
+            expect(panel.textContent).not.toMatch(/public key|verify-|fingerprint/i);
+        }
+    });
+
+    it("offers the formats the network has a verify service for, and no other: each is a service in this repository, the quantum-resistant ones tagged", () => {
+        const root = path.resolve(__dirname, "../../../../..");
+        for (const format of KEY_FORMATS) {
+            // The service is in the repository, and its package names the account the format says verifies it.
+            const packages = ["Cargo.toml", "service-rs/Cargo.toml"].map((file) => path.join(root, format.source, file)).filter((file) => fs.existsSync(file));
+            expect(packages.some((file) => fs.readFileSync(file, "utf8").includes(`The \`${format.verifier}\` service`)), `${format.source} ${format.verifier}`).toBe(true);
+        }
+        const options = [...body("owner").querySelectorAll<HTMLElement>('[role="listbox"] [role="option"]')];
+        expect(options.map((option) => [option.dataset.format, option.dataset.verifier, option.querySelector("span")!.textContent])).toEqual(KEY_FORMATS.map((format) => [format.id, format.verifier, format.name]));
+        expect(options.map((option) => option.querySelector(".tag")?.textContent ?? "")).toEqual(KEY_FORMATS.map((format) => (format.quantum ? QUANTUM_TAG : "")));
+        expect(KEY_FORMATS.filter((format) => format.quantum).map((format) => format.name)).toEqual(["ML-DSA", "Falcon"]);
+        expect(KEY_FORMATS.map((format) => format.name)).toEqual(expect.arrayContaining(["k1", "r1"]));
+    });
+
+    it("marks the format the key has now, and that one only", () => {
+        for (const slot of ["owner", "manager"] as const) {
+            const key = body(slot).querySelector<HTMLElement>("[data-key]")!;
+            const marked = [...key.querySelectorAll<HTMLElement>('[role="option"][aria-selected="true"]')];
+            expect(marked.map((option) => option.dataset.name)).toEqual([key.querySelector(".value")!.textContent]);
+            expect(marked[0].querySelector(".check")!.textContent).toBe("✓");
+            expect(key.querySelectorAll('[role="option"][aria-selected="false"]').length).toBe(KEY_FORMATS.length - 1);
+        }
+    });
+
+    it("changing a format: the one control opens the menu, a choice asks once, and only Change format changes the row; a new format is a new public key", () => {
+        const { one, option, selected } = live("owner");
+        const before = one(".fingerprint").textContent;
+        expect([one(".menu").hidden, one(".confirm").hidden]).toEqual([true, true]);
+        one(".format").click();
+        expect([one(".menu").hidden, one(".confirm").hidden, one(".format").getAttribute("aria-expanded")]).toEqual([false, true, "true"]);
+        // The current one changes nothing and asks nothing.
+        option("k1").click();
+        expect([one(".menu").hidden, one(".confirm").hidden]).toEqual([true, true]);
+        one(".format").click();
+        option("mldsa").click();
+        expect([one(".menu").hidden, one(".confirm").hidden]).toEqual([true, false]);
+        expect(one(".confirm p").textContent).toBe("Key #1: k1 → ML-DSA");
+        expect(one(".confirm small").textContent).toBe("Asks for your passkey.");
+        expect([...one(".confirm").querySelectorAll("button")].map((button) => [button.textContent, button.classList.contains("primary")])).toEqual([["Change format", true], ["Cancel", false]]);
+        // Nothing has changed yet; Cancel leaves it so.
+        expect([one(".value").textContent, selected()]).toEqual(["k1", ["k1"]]);
+        one(".no").click();
+        expect([one(".confirm").hidden, one(".value").textContent, selected(), one(".fingerprint").textContent]).toEqual([true, "k1", ["k1"], before]);
+        one(".format").click();
+        option("mldsa").click();
+        one(".go").click();
+        expect([one(".confirm").hidden, one(".menu").hidden, one(".value").textContent, selected()]).toEqual([true, true, "ML-DSA", ["mldsa"]]);
+        expect(one(".fingerprint").textContent).not.toBe(before);
+        // The next change starts from the new one.
+        one(".format").click();
+        option("r1").click();
+        expect(one(".confirm p").textContent).toBe("Key #1: ML-DSA → r1");
+    });
+
+    it("a shared account's panel: the people of that side, and how many of them it takes", () => {
+        expect([...body("owner", "acme24", "auth-multi").querySelectorAll("h3")].map((h) => h.textContent)).toEqual(["People", "Waiting"]);
+        expect([...body("manager", "acme24", "auth-multi").querySelectorAll("h3")].map((h) => h.textContent)).toEqual(["People"]);
+        expect(body("owner", "acme24", "auth-multi").querySelector(".badge:not(.good)")!.textContent).toBe("You");
+        expect(body("manager", "acme24", "auth-multi").textContent).toContain("Any 1 of 2");
+        expect(body("manager", "acme24", "auth-multi").textContent).toContain("@carol5");
     });
 });
 
 describe("changing the owner or the manager", () => {
-    it("offers the services the producers stand behind and another account; the others only after an explicit step, marked and warned of", async () => {
-        const { press } = await open({}, "security");
+    it("offers the services the producers stand behind and another account; the others only after an explicit step, each marked; no sentence explains or warns here", async () => {
+        const { press, both } = await open({}, "security");
+        await both();
         await press("slot-change-owner");
         expect(words("flow-title")).toBe("Change the owner of @alice1");
-        expect(words("flow-warning")).toContain("You cannot undo this yourself.");
         expect(all("flow-service").map((card) => card.dataset.pick)).toEqual(["auth-sig", "auth-multi", "union-vote"]);
         expect(words("flow-current", at("flow")!.querySelector('[data-pick="auth-sig"]')!)).toBe("Now");
-        expect(at("flow-account")).not.toBeNull();
+        expect(at("flow-account")!.textContent).toBe("@Another account");
         expect(at("flow-unbacked")).toBeNull();
+        expect(at("flow")!.querySelectorAll("p").length).toBe(0);
         expect(primaries()).toEqual(["flow-continue"]);
         await press("flow-show-all");
         expect(all("flow-service").map((card) => card.dataset.pick)).toEqual(["auth-sig", "auth-multi", "union-vote", "guard77", "tinyauth9"]);
         expect(all("flow-unbacked").map((badge) => badge.textContent)).toEqual(["Not backed by the producers", "Not backed by the producers"]);
-        expect(words("flow-others-words")).toBe("The network's producers have not checked these. Choose one only if you trust who publishes it.");
-        // One in no listing says so, and has no description to show.
+        expect(at("flow")!.querySelectorAll("p").length).toBe(0);
+        // One in no listing says so.
         expect(words("service-publisher", at("flow")!.querySelector('[data-pick="tinyauth9"]')!)).toBe("Not listed in the App Store");
         expect(primaries()).toEqual(["flow-continue"]);
     });
 
-    it("the owner: a confirming step says what follows, that it cannot be taken back and what the passkey is for; sent on the confirming press only", async () => {
-        const { dummy, press, pick } = await open({}, "security", "teaparty3");
+    it("the owner: a confirming step with the one warning, that it cannot be taken back, and who signs; sent on the confirming press only", async () => {
+        const { dummy, press, pick, both } = await open({}, "security", "teaparty3");
+        await both();
         await press("slot-change-owner");
         await press("flow-continue");
         expect(words("flow-note")).toBe("Choose who or what becomes the owner.");
         await pick("auth-multi");
         await press("flow-continue");
         expect(words("flow-title")).toBe("Make Shared accounts the owner of @teaparty3?");
-        expect(words("flow-consequence")).toBe("Shared accounts will own @teaparty3 and can do anything with it. @alice1 will no longer own it and cannot take it back.");
+        expect(words("flow-consequence")).toBe("Shared accounts can do anything with @teaparty3. You cannot take it back.");
         expect(at("flow-consequence")!.className).toBe("warn");
-        expect(words("flow-ready")).toBe("Shared accounts is set up for @teaparty3 first: nothing changes until it is ready.");
-        expect(words("flow-passkey")).toBe("This needs the owner of @teaparty3. Your passkey is asked for when you confirm, to sign the change as the owner. If others own @teaparty3 with you, it waits until enough of them approve.");
+        expect(words("flow-passkey")).toBe("Signed by the owner, with your passkey.");
+        expect([...at("flow")!.querySelectorAll("p")].map((one) => one.dataset.testid)).toEqual(["flow-consequence", "flow-passkey"]);
         expect(words("flow-confirm")).toBe("Change owner");
         expect(primaries()).toEqual(["flow-confirm"]);
         expect(dummy.did).toEqual([]);
@@ -562,14 +770,13 @@ describe("changing the owner or the manager", () => {
         expect(dummy.did).toEqual(["change teaparty3 owner auth-multi"]);
         expect(at("flow")).toBeNull();
         expect(words("slots-note")).toBe("Shared accounts is now the owner of @teaparty3.");
+        // What was changed is shown, open.
         expect(words("holder-service", owner())).toContain("Shared accounts");
     });
 
     it("the manager, to another account: the name is put right as it is typed and looked up; one that is no account, the account itself, or the holder now is refused in words", async () => {
-        const { dummy, press, pick, type } = await open({}, "security", "teaparty3");
+        const { dummy, press, pick, type, both } = await open({}, "security", "teaparty3");
         await press("slot-change-manager");
-        expect(words("flow-words")).toBe("The manager acts for @teaparty3. The owner does not change, and can change the manager again.");
-        expect(at("flow-warning")).toBeNull();
         await pick("@");
         await press("flow-continue");
         expect(words("flow-note")).toBe("Type the account's name.");
@@ -586,8 +793,9 @@ describe("changing the owner or the manager", () => {
         await press("flow-continue");
         expect(words("flow-title")).toBe("Make @carol5 the manager of @teaparty3?");
         expect(at("holder-person", at("flow")!)!.textContent).toBe("CCarol Reyes@carol5");
-        expect(words("flow-consequence")).toBe("@carol5 will act for @teaparty3. @alice1 will no longer manage it. The owner does not change.");
-        expect(at("flow-ready")).toBeNull();
+        // The warning is the owner's change's: a manager can be changed again.
+        expect(at("flow-consequence")).toBeNull();
+        expect([...at("flow")!.querySelectorAll("p")].map((one) => one.textContent)).toEqual(["Signed by the owner, with your passkey."]);
         // Back keeps what was chosen; Cancel sends nothing.
         await press("flow-back");
         expect((at("flow-name") as HTMLInputElement).value).toBe("carol5");
@@ -601,6 +809,7 @@ describe("changing the owner or the manager", () => {
         await press("flow-confirm");
         expect(dummy.did).toEqual(["change teaparty3 manager @carol5"]);
         expect(words("slots-note")).toBe("@carol5 is now the manager of @teaparty3.");
+        await both();
         expect(at("holder-person", manager())!.dataset.account).toBe("carol5");
         expect(at("holder-person", owner())!.dataset.account).toBe("alice1");
     });
@@ -613,13 +822,15 @@ describe("changing the owner or the manager", () => {
         await press("flow-continue");
         await press("flow-confirm");
         expect(words("slots-note")).toBe("Sent. It waits for the other owners of @acme24 to approve.");
-        expect(at("holder-person", manager())!.dataset.account).toBe("carol5");
+        expect(at("holder-service", manager())!.dataset.service).toBe("auth-multi");
+        expect(at("holder-person", manager())).toBeNull();
         expect(all("waiting-row").map((row) => row.textContent)).toContain("Make @erin33 the manager. Asked by @alice1; 1 of the 2 approvals it needs.");
     });
 
     it("a change that failed says why on the confirming step, and can be tried again", async () => {
         let fails: string | null = "the network is not answering";
-        const { dummy, press, pick } = await open({ fails: () => fails }, "security", "teaparty3");
+        const { dummy, press, pick, both } = await open({ fails: () => fails }, "security", "teaparty3");
+        await both();
         await press("slot-change-owner");
         await pick("auth-sig");
         await press("flow-continue");
@@ -629,7 +840,7 @@ describe("changing the owner or the manager", () => {
         fails = null;
         await press("flow-confirm");
         expect(dummy.did).toEqual(["change teaparty3 owner auth-sig", "change teaparty3 owner auth-sig"]);
-        expect(words("slots-note")).toBe("Passkeys and keys is now the owner of @teaparty3.");
+        expect(words("slots-note")).toBe("Keys is now the owner of @teaparty3.");
     });
 });
 
@@ -647,7 +858,7 @@ describe("the Services tab", () => {
         await open({}, "services", "acme24");
         const { services } = sampleWorld().acme24;
         if (!services.known || !services.runs || !services.listing) throw new Error("the sample has no listing");
-        expect(words("services-status")).toBe(`@acme24 runs a service, since ${day(services.since!)}. It is part of this app:`);
+        expect(words("services-status")).toBe(`@acme24 runs a service, since ${day(services.since!)}.`);
         expect(words("listing-name")).toBe("Acme Shop");
         expect(words("listing-publisher")).toBe("By @acme24");
         expect(words("listing-version")).toBe("Version 1.4.2 installed");
@@ -714,16 +925,23 @@ const SCREENS = (["alice1", "acme24", "croquet5", "teaparty3", "bob42"] as const
 /** The way out of Accounts that a link may be: an auth service's own page, or the App Store. */
 const WAYS_OUT = ["service-page", "services-list", "services-manage"];
 
+/** The sentences that explained the page or the model: none is to come back, on any screen. */
+const EXPLAINING =
+    /managed by|comes from|not from accounts|has the last word|acts for|the same as|only the owner of|so it is not shown|nothing to show|nothing to set up|set up on its own page|you cannot undo|take care|is set up for|nothing changes until|a person, or an account|have not checked these|a service makes an account|an account that runs a service is|it is part of this app|people cannot see|versions, upgrades|without asking you|approved where the owners/i;
+
 describe("every screen", () => {
     it("has at most one primary action, and no word of what things are made of outside Details", async () => {
         const check = (name: string) => {
             expect(primaries().length, name).toBeLessThanOrEqual(1);
             expect(outsideDetails(), name).not.toMatch(/wasm|webassembly|plugin|hash|transaction|auth-sig|auth-multi|auth service|pssz|threshold|multi-?sig|sha-?256|iframe|\bslot\b/i);
             expect(outsideDetails(), name).not.toMatch(/day to day|\bcontrol\b|authority|\bdebt|\bowe/i);
+            // No sentence explains the interface or the model.
+            expect(outsideDetails(), name).not.toMatch(EXPLAINING);
         };
         for (const [account, tab] of SCREENS) {
             document.body.innerHTML = '<main id="page"></main>';
-            const { press, pick } = await open({}, tab, account);
+            const { press, pick, both } = await open({}, tab, account);
+            await both();
             expect(at(`tab-${tab}`)!.getAttribute("aria-selected"), `${account} ${tab}`).toBe("true");
             check(`${account} ${tab}`);
             if (tab !== "security" || !at("slot-change-owner")) continue;
@@ -739,10 +957,11 @@ describe("every screen", () => {
     it("leads out of the page only by a way that says where: an auth service's own page, or the App Store", async () => {
         for (const [account, tab] of SCREENS) {
             document.body.innerHTML = '<main id="page"></main>';
-            await open({}, tab, account);
+            const { both } = await open({}, tab, account);
+            await both();
             const links = [...document.querySelectorAll<HTMLElement>("#page a")];
             expect(links.map((link) => link.dataset.testid).filter((testid) => !WAYS_OUT.includes(testid!)), `${account} ${tab}`).toEqual([]);
-            for (const link of links) expect(link.textContent, `${account} ${tab}`).toMatch(/page|App Store/);
+            for (const link of links) expect(link.textContent || link.getAttribute("aria-label"), `${account} ${tab}`).toMatch(/page|App Store/);
             expect(outsideDetails(), `${account} ${tab}`).not.toMatch(/More to come|coming soon/i);
         }
     });
@@ -757,7 +976,9 @@ describe("the build status (the mock's, for the builder)", () => {
         const fresh = () => void (document.body.innerHTML = '<main id="page"></main>');
         for (const [account, tab] of SCREENS) {
             fresh();
-            const { press, pick } = await open({}, tab, account);
+            const { press, pick, both } = await open({}, tab, account);
+            collect();
+            await both();
             collect();
             if (tab !== "security" || !at("slot-change-owner")) continue;
             await press("slot-change-owner");
@@ -789,7 +1010,9 @@ describe("the build status (the mock's, for the builder)", () => {
         expect(new Set(SPEC.map((row) => row.id)).size).toBe(SPEC.length);
         for (const row of SPEC.filter((one) => one.under)) expect(items, row.id).toContain(row.under);
         // The embedded panel's requirements are all there, and the replacing that moves to the App Store.
-        expect(under("slot.panel").map((row) => row.id)).toEqual(["panel.address", "panel.framing", "panel.node", "panel.depth", "panel.backed", "panel.identity", "panel.prompts", "panel.height", "panel.terminal"]);
+        expect(under("slot.panel").map((row) => row.id)).toEqual(["panel.address", "panel.framing", "panel.node", "panel.depth", "panel.backed", "panel.identity", "panel.prompts", "panel.height", "panel.terminal", "keys.list", "keys.format", "keys.format.k1", "keys.format.r1", "keys.format.p384", "keys.format.mldsa", "keys.format.falcon", "keys.format.change", "keys.public", "keys.recovery", "keys.state", "keys.device", "shared.people"]);
+        // A format the panel offers is a row, and a row is a format it offers.
+        expect(SPEC.filter((row) => row.id.startsWith("keys.format.") && row.id !== "keys.format.change").map((row) => row.id)).toEqual(KEY_FORMATS.map((format) => `keys.format.${format.id}`));
         expect(under("services.manage").map((row) => row.id)).toEqual(["services.replace"]);
         expect(specOf("services.replace")!.item).toContain("MOVES TO THE APP STORE");
     });
@@ -832,7 +1055,7 @@ describe("the build status (the mock's, for the builder)", () => {
         expect([...page.querySelectorAll<HTMLElement>("[data-spec-need]")].map((need) => need.dataset.specNeed)).toEqual(under("slot.panel").map((row) => row.id));
         expect(page.querySelector('[data-spec-need="panel.identity"]')!.className).toBe("spec-mark spec-h");
         // A control keeps its own words: its marker is beside it, not in it.
-        expect(words("slot-change-owner")).toBe("Change");
+        expect(words("slot-change-manager")).toBe("Change");
         // The page draws again: the new items are marked too.
         await press("tab-services");
         await new Promise((resolve) => setTimeout(resolve, 0));

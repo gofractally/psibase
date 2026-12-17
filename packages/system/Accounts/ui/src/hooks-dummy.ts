@@ -15,8 +15,9 @@ export const always = (app: string) => `Always trust ${app} for this`;
 // ------------------------------------------------------ the sample world
 //
 // THE OWNER'S MODEL, as data. An account has an OWNER and a MANAGER. Each
-// is held by an individual account or by an auth service; where the manager
-// is not set apart, it is whoever the owner is. What an auth service keeps
+// is held by an individual account or by an auth service, and each is shown
+// as its own holder (an ordinary account has the Keys service on both sides:
+// its owner key and its signing key). What an auth service keeps
 // for the account (keys, recovery, people, approvals) is that service's and
 // is not here: only the one line it reports (`summary`), and the people who
 // stand behind the slot so that the dummy can say who may act.
@@ -34,24 +35,31 @@ export type Sample = {
     /** The account whose person signs in to this one with their own passkey ("": nobody does). */
     passkeyOf: string;
     owner: Held;
-    /** Absent: the same as the owner. */
-    manager?: Held;
+    manager: Held;
     /** The people behind the owner, and how many of them must agree. */
     owners: string[];
     ownersNeeded: number;
-    /** The people behind the manager, where it is set apart. */
+    /** The people behind the manager. */
     managers: string[];
     waiting: { slot: Slot; words: string }[];
     services: ServiceState;
+};
+
+/** A drawn icon, as an address: one stroke, a colour that reads on a light and on a dark card. */
+const icon = (path: string) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#6b7ff0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg>`)}`;
+export const ICONS = {
+    key: icon("M14.5 9.5a4 4 0 1 0-3.9 4.9L12 16h2v2h2v2h3v-3l-5.1-5.1a4 4 0 0 0 .6-2.4ZM9.5 9.5h.01"),
+    people: icon("M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM3 19a6 6 0 0 1 12 0M16 5.2a3 3 0 0 1 0 5.6M17.5 14.3A6 6 0 0 1 21 19"),
+    vote: icon("M5 13l4 4L19 7M4 21h16"),
 };
 
 /** The auth services of the dummy's network, without the addresses (those are for an account). */
 export const AUTH_SERVICES: (Omit<AuthService, "page" | "panel"> & { hasPage: boolean; hasPanel: boolean; fresh: string })[] = [
     {
         service: "auth-sig",
-        name: "Passkeys and keys",
-        icon: "",
-        words: "You sign in with a passkey or a key kept on your own devices. A recovery partner can help you back in.",
+        name: "Keys",
+        icon: ICONS.key,
+        words: "A key made from your passkey signs for the account.",
         publisher: "producers",
         backed: true,
         hasPage: true,
@@ -61,8 +69,8 @@ export const AUTH_SERVICES: (Omit<AuthService, "page" | "panel"> & { hasPage: bo
     {
         service: "auth-multi",
         name: "Shared accounts",
-        icon: "",
-        words: "Several people hold the account together. A change goes through when enough of them approve.",
+        icon: ICONS.people,
+        words: "Several people hold the account together.",
         publisher: "producers",
         backed: true,
         hasPage: true,
@@ -72,8 +80,8 @@ export const AUTH_SERVICES: (Omit<AuthService, "page" | "panel"> & { hasPage: bo
     {
         service: "union-vote",
         name: "Members' vote",
-        icon: "",
-        words: "The members vote, and the account does what the vote decides.",
+        icon: ICONS.vote,
+        words: "The account does what its members vote.",
         publisher: "producers",
         backed: true,
         hasPage: true,
@@ -84,7 +92,7 @@ export const AUTH_SERVICES: (Omit<AuthService, "page" | "panel"> & { hasPage: bo
         service: "guard77",
         name: "Hardware Guard",
         icon: "",
-        words: "Every change must be confirmed on a hardware key that you plug in.",
+        words: "Confirmed on a hardware key you plug in.",
         publisher: "guard77",
         backed: false,
         hasPage: true,
@@ -111,9 +119,10 @@ export const sampleWorld = (): Record<string, Sample> => ({
         kind: "person",
         passkeyOf: "alice1",
         owner: { service: "auth-sig", summary: "Passkey" },
+        manager: { service: "auth-sig", summary: "Passkey" },
         services: { known: true, runs: false },
     },
-    // A company: three people own it together, one person manages it. It runs the shop.
+    // A company: three people own it together, two manage it. It runs the shop.
     acme24: {
         ...person,
         about: { displayName: "Acme Inc.", bio: "Everything a coyote needs.", picture: "" },
@@ -121,11 +130,11 @@ export const sampleWorld = (): Record<string, Sample> => ({
         createdBy: "alice1",
         kind: "service",
         owner: { service: "auth-multi", summary: "3 people, any 2" },
-        manager: { account: "carol5" },
+        manager: { service: "auth-multi", summary: "2 people, any 1" },
         owners: ["alice1", "dave22", "erin33"],
         ownersNeeded: 2,
-        managers: ["carol5"],
-        waiting: [{ slot: "manager", words: "Make @frank8 the manager. Asked by @dave22; 1 of the 2 approvals it needs." }],
+        managers: ["carol5", "frank8"],
+        waiting: [{ slot: "manager", words: "Make @gina77 the manager. Asked by @dave22; 1 of the 2 approvals it needs." }],
         services: {
             known: true,
             runs: true,
@@ -166,7 +175,9 @@ export const sampleWorld = (): Record<string, Sample> => ({
         createdBy: "alice1",
         kind: "service",
         owner: { account: "alice1" },
+        manager: { account: "alice1" },
         owners: ["alice1"],
+        managers: ["alice1"],
         services: { known: true, runs: true, since: NOW - 9 * DAY },
     },
 });
@@ -187,8 +198,8 @@ export type DummyOptions = {
     trusted?: TrustedApp[];
     /** The time, in seconds: fixed unless the caller moves it. */
     now?: () => number;
-    /** The control panel of a service for an account: where it is. (The mock gives sample panels.) */
-    panel?: (service: string, account: string) => Panel;
+    /** The control panel of a service for a slot of an account: where it is. (The mock gives sample panels.) */
+    panel?: (service: string, account: string, slot: Slot) => Panel;
     links?: Partial<AccountsHooks["links"]>;
     /** The page is shown inside Home (it then asks Home for a sign-in). */
     insideHome?: boolean;
@@ -220,6 +231,7 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
             kind: "person",
             passkeyOf: name,
             owner: { service: "auth-sig", summary: "Passkey" },
+            manager: { service: "auth-sig", summary: "Passkey" },
             services: { known: true, runs: false },
         });
     if (session.user && options.services) sample(session.user).services = options.services;
@@ -246,23 +258,22 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
         if (user === account) return "self";
         if (it.passkeyOf === user) return "passkey";
         const only = (people: string[]) => people.length === 1 && people[0] === user;
-        const managers = it.manager ? it.managers : it.owners;
-        if (only(it.owners)) return only(managers) ? "owner-manager" : "owner";
-        if (only(managers)) return "manager";
-        return it.owners.includes(user) ? "owner-team" : managers.includes(user) ? "manager-team" : "none";
+        if (only(it.owners)) return only(it.managers) ? "owner-manager" : "owner";
+        if (only(it.managers)) return "manager";
+        return it.owners.includes(user) ? "owner-team" : it.managers.includes(user) ? "manager-team" : "none";
     };
     const owns = (user: string, account: string) => ["self", "passkey", "owner-manager", "owner", "owner-team"].includes(access(user, account));
     const personOf = (name: string): Person => ({ account: name, displayName: name in world ? world[name].about.displayName : (OTHERS[name] ?? ""), picture: name in world ? world[name].about.picture : "", you: name === session.user });
-    const serviceOf = (service: string, account: string): AuthService => {
+    const serviceOf = (service: string, account: string, slot?: Slot): AuthService => {
         const { hasPage, hasPanel, fresh: _fresh, ...known } = AUTH_SERVICES.find((one) => one.service === service) ?? { service, name: service, icon: "", words: "", publisher: "", backed: false, hasPage: false, hasPanel: false, fresh: "" };
         return {
             ...known,
             page: hasPage ? `https://${service}.psinet.example/#/${account}` : "",
             // Only a service the producers stand behind is ever shown inside the page.
-            ...(hasPanel && known.backed ? { panel: options.panel?.(service, account) ?? { address: "about:blank", origin: "null" } } : {}),
+            ...(slot && hasPanel && known.backed ? { panel: options.panel?.(service, account, slot) ?? { address: `about:blank#${service}/${account}/${slot}`, origin: "null" } } : {}),
         };
     };
-    const holderOf = (held: Held, account: string): Holder => ("account" in held ? { kind: "account", person: personOf(held.account) } : { kind: "service", service: serviceOf(held.service, account), summary: held.summary });
+    const holderOf = (held: Held, account: string, slot: Slot): Holder => ("account" in held ? { kind: "account", person: personOf(held.account) } : { kind: "service", service: serviceOf(held.service, account, slot), summary: held.summary });
     const does = (what: string) => {
         did.push(what);
         const failure = options.fails?.(what);
@@ -312,8 +323,8 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
             const it = sample(account);
             const may = owns(session.user, account);
             return {
-                owner: holderOf(it.owner, account),
-                ...(it.manager ? { manager: holderOf(it.manager, account) } : {}),
+                owner: holderOf(it.owner, account, "owner"),
+                manager: holderOf(it.manager, account, "manager"),
                 canChange: { owner: may, manager: may },
                 ...(it.waiting.length ? { waiting: it.waiting.map((one) => ({ ...one })) } : {}),
             };

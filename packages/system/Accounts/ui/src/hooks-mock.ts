@@ -2,13 +2,11 @@
 // a strip ABOVE the page (not part of it) to show each sample account and
 // the states a click does not reach (`?show=<state>` in the address).
 //
-// THE PANELS. In the product the control panel inside an Owner or Manager
-// card is the auth service's own page, in a frame. Here each is a sample
-// page of the same kind, made in this file and given to the SAME frame the
-// product uses (sandboxed, sized by the one number it posts): what is in it
-// stands for what the service would draw, and nothing in it does anything.
-import type { AccountsHooks, Panel } from "./hooks";
+// THE PANELS inside the Owner and Manager cards are sample pages
+// (panels-mock.ts), given to the same frame the product uses.
+import type { AccountsHooks } from "./hooks";
 import { makeDummy } from "./hooks-dummy";
+import { samplePanel } from "./panels-mock";
 import { buildView, markAlways } from "./spec-view";
 
 const SHOW = {
@@ -34,64 +32,11 @@ const where = (change: Record<string, string>, hash = window.location.hash) => {
     return `${text ? `?${text}` : window.location.pathname.split("/").pop()}${hash}`;
 };
 
-// ------------------------------------------------------ the sample panels
-const PANEL_STYLE = `
-:root { color-scheme: light dark; --ink: #151922; --muted: #5b6474; --line: #e2e5eb; --panel: #ffffff; --accent: #3b5bdb; }
-@media (prefers-color-scheme: dark) { :root { --ink: #eceef2; --muted: #9aa3b2; --line: #272b33; --panel: #181b21; --accent: #7c93ff; } }
-* { box-sizing: border-box; }
-html, body { margin: 0; background: transparent; }
-body { padding: 0.9rem; color: var(--ink); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
-h3 { font-size: 1rem; margin: 0 0 0.3rem; }
-h3:not(:first-child) { margin-top: 1.1rem; }
-p { margin: 0 0 0.4rem; }
-small, .muted { color: var(--muted); font-size: 0.88rem; }
-small { display: block; }
-.row { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; min-height: 44px; padding: 0.45rem 0; border-top: 1px solid var(--line); }
-.name { color: var(--accent); font-weight: 650; }
-.badge { display: inline-block; font-size: 0.75rem; font-weight: 600; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 0.05rem 0.55rem; }
-button { font: inherit; min-height: 44px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 10px; padding: 0 1rem; flex: none; }
-.actions { margin-top: 0.6rem; }
-@media (max-width: 420px) { .actions button { width: 100%; } }
-`;
-/** The one thing a panel says to the page that frames it: how tall it is. */
-const PANEL_SCRIPT = `
-var say = function () { parent.postMessage(Math.ceil(document.body.getBoundingClientRect().height), "*"); };
-addEventListener("load", say);
-addEventListener("resize", say);
-say();
-`;
-const PANELS: Record<string, (account: string) => string> = {
-    "auth-sig": () => `
-<h3>Passkeys</h3>
-<p class="muted">The devices that sign in.</p>
-<div class="row"><div>iPhone<small>Added Apr 5, 2025</small></div></div>
-<div class="row"><div>MacBook Air <span class="badge">This device</span><small>Added Feb 9, 2026</small></div></div>
-<div class="actions"><button type="button">Add a passkey</button></div>
-<h3>Recovery</h3>
-<p><span class="name">@bob42</span> can help you back in if you lose every passkey, after a wait of 7 days.</p>
-<div class="actions"><button type="button">Change</button></div>`,
-    "auth-multi": (account) => `
-<h3>People</h3>
-<p class="muted">Any 2 of these 3 people must approve.</p>
-<div class="row"><div>Alice Liddell <span class="badge">You</span><small><span class="name">@alice1</span> · can approve</small></div></div>
-<div class="row"><div>Dave Okafor<small><span class="name">@dave22</span> · can approve</small></div></div>
-<div class="row"><div>Erin Sato<small><span class="name">@erin33</span> · can approve</small></div></div>
-<div class="actions"><button type="button">Add a person</button></div>
-<h3>Waiting for approval</h3>
-<div class="row"><div>Make <span class="name">@frank8</span> the manager of <span class="name">@${account}</span><small>Asked by @dave22 yesterday · 1 of 2 approvals</small></div><button type="button">Approve</button></div>`,
-};
-const panel = (service: string, account: string): Panel => {
-    const body = (PANELS[service] ?? (() => "<p>Nothing to set up.</p>"))(account);
-    const page = `<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="color-scheme" content="light dark"><title>${service}</title><style>${PANEL_STYLE}</style></head><body>${body}<script>${PANEL_SCRIPT}</script></body></html>`;
-    // (A page from disk has no site to ask: the sample page travels in its own address. Its origin is none, "null".)
-    return { address: `data:text/html;charset=utf-8,${encodeURIComponent(page)}`, origin: "null" };
-};
-
 const dummy = makeDummy({
     user: show === "out" ? "" : "alice1",
     // (Where an app asks, none is trusted yet: a trusted app is not asked about.)
     trusted: show === "tabs" ? [{ account: "acme24", app: "appstore", since: 1_779_000_000 }] : [],
-    panel,
+    panel: samplePanel,
 });
 if (show === "asks" || show === "two") dummy.appAsks("appstore", "acme24");
 if (show === "two") dummy.appAsks("files", "teaparty3", 1_204_003);
@@ -117,7 +62,7 @@ const ACCOUNTS = {
     "alice1/security": "alice1 (you)",
     "acme24/security": "acme24 (a company, shared)",
     "croquet5/security": "croquet5 (a club: nothing embedded)",
-    "teaparty3/security": "teaparty3 (you created it)",
+    "teaparty3/security": "teaparty3 (yours: a person holds it)",
     "bob42/security": "bob42 (not yours)",
 };
 bar.append("Mock with sample data. You are alice1. Accounts:");
@@ -143,7 +88,7 @@ page.addEventListener("click", (event) => {
     if (!link) return;
     event.preventDefault();
     said.hidden = false;
-    said.textContent = `In the product "${link.textContent}" opens ${link.href} (another app's page). The mock stays here.`;
+    said.textContent = `In the product "${link.textContent || link.getAttribute("aria-label")}" opens ${link.href} (another app's page). The mock stays here.`;
     said.scrollIntoView({ block: "nearest" });
 });
 if (building) {

@@ -112,20 +112,20 @@ export type Profile = {
 export type Person = { account: string; displayName: string; /** An address of the picture; "": none. */ picture: string; /** It is the signed-in account. */ you: boolean };
 
 /**
- * The control panel of an auth service for one account: that service's own page, shown in place.
+ * The control panel of an auth service for one slot of one account: that service's own page, shown in place.
  * The address is never read from the chain or from this page's address: it is the service's own site at
  * the one well-known path, with the account as its parameter (ui/SPEC.md, `owner.panel.address`).
  */
 export type Panel = { address: string; /** The origin of the service's site: the only one a height is taken from. */ origin: string };
 
-/** An auth service, described for a person. */
+/** An auth service, described for a person: for one account and, where it is a slot's holder, for that slot (its panel is that side's). */
 export type AuthService = {
     /** Its account. Said only inside Details. */
     service: string;
     name: string;
     /** An address of its icon; "": none (the initial is shown). */
     icon: string;
-    /** One sentence. */
+    /** One sentence, for the list a person chooses from. */
     words: string;
     /** Who publishes it, from its App Store listing; "": it has no listing. */
     publisher: string;
@@ -147,8 +147,8 @@ export type Choice = { kind: "account"; account: string } | { kind: "service"; s
 /** The owner and the manager of an account. */
 export type Slots = {
     owner: Holder;
-    /** Absent: the same as the owner. */
-    manager?: Holder;
+    /** Always its own holder, shown as the owner is: where it is what the owner is, it is that again, for the manager's side. */
+    manager: Holder;
     /** Whether the signed-in person may change each. Only the owner changes the owner. */
     canChange: Record<Slot, boolean>;
     /** A change of a slot that waits for the others who own the account; absent: none. */
