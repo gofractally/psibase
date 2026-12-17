@@ -52,7 +52,8 @@ describe("clientPlugin().call with byte values", () => {
         expect([...m.beside.bytes[0]]).toEqual([...BYTES]);
         expect(transfer).toEqual([m.beside.bytes[0].buffer]);
         // No text and no number of the bytes is in the message.
-        expect(JSON.stringify({ ...m, beside: undefined })).not.toMatch(/255|00FF80|00ff80|"0":/);
+        // (The marker is random text and is taken out first: it may hold any digits.)
+        expect(JSON.stringify({ ...m, beside: undefined }).split(m.beside.marker).join("")).not.toMatch(/255|00FF80|00ff80|"0":/);
     });
 
     it("a call without a Uint8Array is the message it was: its JSON and nothing beside", async () => {
