@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Service reference</title>
+<link rel="stylesheet" href="docs.css">
+</head>
+<body>
+<header id="top">
+  <button id="menu" type="button" aria-controls="side" aria-expanded="false">Index</button>
+  <div class="title">
+    <h1 id="svc-title">Service reference</h1>
+    <p id="svc-desc"></p>
+  </div>
+</header>
+<nav id="tabs" role="tablist" aria-label="Parts of the reference"></nav>
+<div id="shell">
+  <aside id="side" aria-label="Search and index">
+    <div class="search">
+      <input id="q" type="search" placeholder="Search names, arguments, types" autocomplete="off" spellcheck="false" aria-label="Search members">
+      <kbd title="Press / to search">/</kbd>
+    </div>
+    <div id="results" role="listbox" aria-label="Search results" hidden></div>
+    <div id="faces"></div>
+  </aside>
+  <main id="main"></main>
+</div>
+<div id="card" role="tooltip" hidden></div>
+<noscript><p style="padding:16px">This reference page needs JavaScript; the same text is in the Markdown document.</p></noscript>
+<script src="tokens.docs.js"></script>
+<script src="docs.js"></script>
+</body>
+</html>

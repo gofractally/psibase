@@ -48,6 +48,13 @@ fn earlier<K: Ord + Copy>(a: Bound<K>, b: Bound<K>) -> Bound<K> {
 /// What was asked of a list, as a slice of it. `within` is the stretch
 /// the list is held to before any cursor (one token's rows, or all).
 /// `after` and `before` are cursors already read as keys.
+///
+/// `first`: that many rows from the start of the stretch, after `after`.
+/// `last`: that many from its end, before `before`. Both: refused ("give
+/// `first` or `last`, not both"). Neither: the first [`DEFAULT_ROWS`].
+/// A size above [`crate::MAX_IDS`] is taken as that, and one below 0 as
+/// 0. A cursor leaves its own row out, and both cursors may be given
+/// with either size: the page is then taken from between them.
 pub fn slice<K: Ord + Copy>(
     first: Option<i32>,
     last: Option<i32>,
@@ -75,6 +82,13 @@ pub fn slice<K: Ord + Copy>(
 /// A page as a connection. Rows are in the list's order whichever end
 /// they were taken from. "More" on the side the page was not read toward
 /// is told by whether a cursor was given on that side.
+///
+/// So for a page read forward (`first`, or neither), `hasNextPage` is
+/// whether the stretch has rows after the page, and `hasPreviousPage` is
+/// whether `after` was given. For a page read from the end (`last`),
+/// `hasPreviousPage` is whether it has rows before the page, and
+/// `hasNextPage` whether `before` was given. `cursor` writes a row's
+/// key as its cursor; `node` makes what the edge carries.
 pub fn connection<K, T, N>(
     rows: Rows<K, T>,
     from_end: bool,
@@ -99,10 +113,14 @@ pub fn connection<K, T, N>(
 
 // ---- cursors: a row's key, as text ----
 
+/// The cursor of a token in a list of tokens (`issuedTokens`): its
+/// number in decimal digits, "7".
 pub fn token_cursor(token: &Tid) -> String {
     token.to_string()
 }
 
+/// A token's number from its cursor. `None` (not a cursor) for anything
+/// but 1 to 10 decimal digits that fit 32 bits: no sign, no space.
 pub fn token_from_cursor(text: &str) -> Option<Tid> {
     // Digits only: `parse` alone would take a sign.
     if text.is_empty() || text.len() > 10 || !text.bytes().all(|b| b.is_ascii_digit()) {
@@ -111,6 +129,9 @@ pub fn token_from_cursor(text: &str) -> Option<Tid> {
     text.parse().ok()
 }
 
+/// An account from its name in a cursor, as its number. `None` where the
+/// text is not exactly an account's name as the chain writes it ("Bob"
+/// is not).
 fn account_from_cursor(text: &str) -> Option<u64> {
     let account = AccountNumber::from_exact(text).ok()?;
     Some(account.value)
@@ -118,6 +139,11 @@ fn account_from_cursor(text: &str) -> Option<u64> {
 
 /// `token/account/kind/tag`: a row in one of its two accounts' lists;
 /// the account is the other one of the address.
+///
+/// So in `mine` (the beneficiary's list) the account is the row's
+/// trustee, and in `heldByMe` (the trustee's list) its beneficiary. The
+/// token and the kind are decimal numbers, the account its name, the tag
+/// empty or 32 hex digits: `7/bob/2/` has no tag.
 pub fn row_cursor(key: &RowKey) -> String {
     format!(
         "{}/{}/{}/{}",
@@ -128,6 +154,10 @@ pub fn row_cursor(key: &RowKey) -> String {
     )
 }
 
+/// A row's key from its cursor (`row_cursor`). `None` (not a cursor)
+/// unless the text is exactly four parts divided by `/`: a token's
+/// number, an account's name, a kind from 0 to 255, and a tag that is
+/// empty or 32 hex digits. The key need not be of a row that exists.
 pub fn row_from_cursor(text: &str) -> Option<RowKey> {
     let mut parts = text.split('/');
     let key = (

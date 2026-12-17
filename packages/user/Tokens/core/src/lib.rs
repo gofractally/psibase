@@ -112,7 +112,11 @@ pub mod terms {
     /// The arrival bits of an own balance: neither is "ask".
     pub const ARRIVAL: u8 = ANYONE_DEPOSITS | REFUSES;
     /// The fixed terms of unissued and of retired.
+    ///
+    /// Unissued: only its trustee, the issuer, takes from it (a mint).
     pub const UNISSUED: u8 = TRUSTEE_WITHDRAWS;
+    /// Retired: anyone who may take funds from their source deposits (a
+    /// burn); nobody withdraws.
     pub const RETIRED: u8 = ANYONE_DEPOSITS;
 }
 
@@ -126,6 +130,8 @@ pub mod orders {
     /// The issuer's: nothing arrives and nothing leaves, for everybody
     /// but the issuer.
     pub const FROZEN: u8 = 0x04;
+    /// Either standing order: a transfer out of a row with any of these
+    /// bits emits a merkle event.
     pub const PROVES: u8 = TRUSTEE_PROVES | BENEFICIARY_PROVES;
 }
 
@@ -136,6 +142,8 @@ pub mod flag {
     /// Wait for the receiver's acknowledgement even where the transfer
     /// would have landed at once.
     pub const WAIT: u8 = 0x02;
+    /// Every bit a caller may pass; any other is refused ("no such
+    /// transfer flags").
     pub const ALL: u8 = PROVE | WAIT;
     /// On an EVENT only, never accepted from a caller: the movement is
     /// the issuer's own account of it (`Action::IssuerEvent`), not one
@@ -167,7 +175,7 @@ impl State {
         }
     }
     /// From an own balance's terms. `REFUSES` wins: it is never stored
-    /// with accept.
+    /// with accept. (Also what a missing row gives: terms 0 is `Ask`.)
     pub const fn of(terms: u8) -> State {
         if terms & terms::REFUSES != 0 {
             State::Reject
@@ -177,6 +185,8 @@ impl State {
             State::Ask
         }
     }
+    /// As `setState` takes it: 0 ask, 1 accept, 2 reject. `None`: no
+    /// such state.
     pub fn from_u8(v: u8) -> Option<State> {
         match v {
             0 => Some(State::Ask),
@@ -203,6 +213,8 @@ pub mod token_flag {
     /// never taken off (holders accepted the token under what they were
     /// shown). Clear, the issuer is answered only as a party.
     pub const ISSUER_SEES_ALL: u8 = 1 << 4;
+    /// Every setting there is; any other bit is refused ("no such
+    /// setting"). (Bit 3, value 8, is unused.)
     pub const ALL: u8 = UNRECALLABLE | UNFREEZABLE | UNCANCELLABLE | ISSUER_SEES_ALL;
     /// Settings that cannot be turned off again.
     pub const ONE_WAY: u8 = UNRECALLABLE | UNFREEZABLE | UNCANCELLABLE;
@@ -226,14 +238,23 @@ pub mod token_flag {
 /// `ACCEPT` in `proxies`; a token open to all is one without `ACCEPT`
 /// in `may_proxy`.
 pub mod proxy {
-    /// `Transfer`, `Deposit`, `Burn`.
+    /// `Transfer` and `Burn` (not `Mint`, which is the issuer's own act).
+    /// The issuer's handler is `onTransfer`; its base action
+    /// `BaseTransfer`; `IssuerEvent` needs this bit too.
     pub const TRANSFER: u8 = 0x01;
     /// `Accept`, by an account the issuer has recorded nothing for.
+    /// Handler: `onAccept`. In `may_proxy` it is also the issuer's right
+    /// to record approvals and rejections in advance (`SetHolder`).
     pub const ACCEPT: u8 = 0x02;
-    /// `SetOrder`, `SetOffer`.
+    /// `SetOrder`, `SetOffer`. Handlers: `onSetOrder`, `onSetOffer`; base
+    /// actions `BaseSetOrder`, `BaseSetOffer`.
     pub const SET_UP: u8 = 0x04;
-    /// Reading what is at one address.
+    /// Reading what is at one address (`getBalance`, `getEscrow`, and
+    /// the query service's `readAs`). Handler: `onRead`; base action
+    /// `baseGetEscrow`.
     pub const READ: u8 = 0x08;
+    /// Every group there is; any other bit is refused ("the token may
+    /// not proxy this").
     pub const ALL: u8 = TRANSFER | ACCEPT | SET_UP | READ;
 }
 
@@ -247,7 +268,11 @@ pub const MAX_CANCEL_DAYS: u8 = 30;
 /// accepting the token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Holder {
+    /// The account may not accept the token ("the issuer has rejected
+    /// this account"), while the issuer keeps its say over holders.
     Rejected = 0,
+    /// The account may accept the token without the issuer's service
+    /// being asked.
     Approved = 1,
 }
 
@@ -261,6 +286,9 @@ impl Holder {
             _ => None,
         }
     }
+    /// As `setHolder` takes it and `HolderSet` and the stored row carry
+    /// it: 0 nothing recorded, 1 approved, 2 rejected. (Not the enum's
+    /// own numbers.)
     pub const fn to_u8(holder: Option<Holder>) -> u8 {
         match holder {
             None => 0,

@@ -172,6 +172,8 @@ pub enum Action {
         hash: Hash,
         kind: IconType,
     },
+    /// Takes the token's icon away. Issuer only; refused where it has
+    /// none.
     RemoveIcon {
         token: Tid,
     },
@@ -222,12 +224,15 @@ pub enum Action {
         flags: u8,
         terms: u8,
     },
+    /// `SetOrder` as a base action: the built-in, as the issuer, while
+    /// the token proxies `SET_UP`.
     BaseSetOrder {
         token: Tid,
         addr: Addr,
         on: bool,
         terms: Option<u8>,
     },
+    /// `SetOffer` as a base action, likewise.
     BaseSetOffer {
         token: Tid,
         kind: u8,
@@ -890,8 +895,13 @@ fn arrive<L: Ledger>(
 
 /// WHAT `canReceive` ANSWERS.
 pub mod receive {
+    /// The transfer would be refused on arriving (or the question is
+    /// malformed, or the token does not exist or is cancelled).
     pub const FAILS: u8 = 0;
+    /// The funds would be at `to` at once.
     pub const LANDS: u8 = 1;
+    /// The funds would wait in a temporary escrow under the sender until
+    /// the receiver takes them.
     pub const WAITS: u8 = 2;
 }
 
@@ -1199,14 +1209,16 @@ fn transfer<L: Ledger>(
 /// zero, and never removed. Accepting again is nothing. (The token row
 /// is read: no row is made for a token that does not exist.)
 ///
-/// THE ISSUER'S SAY. Unless the token is open to all: an account the
-/// issuer rejected in advance is refused; and where the issuer chooses
-/// its holders (`APPROVES_HOLDERS`), an account is accepted only if the
-/// issuer approved it in advance or, with nothing recorded for it, the
-/// issuer's service approves now ([`Ledger::holder_asks`], the one call
-/// this service makes to an issuer). THE ROW IS WRITTEN AFTER THE CALL
-/// RETURNS: whatever the issuer's service does while it is asked, the
-/// account holds nothing yet.
+/// THE ISSUER'S SAY. Unless the token is open to all (`proxy::ACCEPT`
+/// is not in its `may_proxy`): an account the issuer rejected in advance
+/// is refused; one it approved is accepted; and with nothing recorded
+/// for it, where the token proxies `ACCEPT` now, the issuer's service is
+/// asked ([`Ledger::ask`] with `Ask::Accept`) and aborts, lets the
+/// built-in go on, or handles it (no row is then opened here). With
+/// nothing recorded and `ACCEPT` not proxied now, the account is
+/// accepted. THE ROW IS WRITTEN AFTER THE CALL RETURNS: whatever the
+/// issuer's service does while it is asked, the account holds nothing
+/// yet.
 fn accept<L: Ledger>(l: &mut L, sender: Account, token: Tid, mode: Mode) -> Result<Option<Tid>> {
     let t = get_token(l, token)?;
     if l.row(token, &Addr::own(sender)).is_some() {
@@ -1393,8 +1405,10 @@ fn check_terms(offered: u8) -> Result<()> {
 /// trustee `TRUSTEE_PROVES`, the beneficiary `BENEFICIARY_PROVES`; an
 /// account that is both, both), without moving funds. Anybody else is
 /// refused, the issuer too: it has no bit, and uses `PROVE` on its own
-/// transfers. It never changes an amount or the freeze bit. One get,
-/// one put; the token row is read only to open a row.
+/// transfers. It never changes an amount or the freeze bit. On a row
+/// that exists: two gets (the token's record, which every action reads
+/// first, and the row), one put. Opening a row reads more (the
+/// trustee's own balance, the offer).
 ///
 /// SETTING UP AN ESCROW BEFORE IT IS FUNDED. Where the address has no
 /// row, setting the order opens one, empty, with the sender's bit (the
