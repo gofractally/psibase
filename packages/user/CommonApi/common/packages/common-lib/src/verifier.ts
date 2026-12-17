@@ -10,7 +10,7 @@
 // key (auth-sig's `account(name) { active { key verifier } }`); verifierFor is only
 // the default.
 
-export type VerifiedKeyType = "secp256k1" | "secp256r1";
+export type VerifiedKeyType = "secp256k1" | "secp256r1" | "secp384r1";
 
 // AlgorithmIdentifier { id-ecPublicKey, namedCurve }
 const algorithms: { [K in VerifiedKeyType]: number[] } = {
@@ -22,12 +22,24 @@ const algorithms: { [K in VerifiedKeyType]: number[] } = {
         0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06,
         0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07,
     ],
+    secp384r1: [
+        0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06,
+        0x05, 0x2b, 0x81, 0x04, 0x00, 0x22,
+    ],
+};
+
+// The bytes of one coordinate of a point of the type's curve.
+const coordinateSize: { [K in VerifiedKeyType]: number } = {
+    secp256k1: 32,
+    secp256r1: 32,
+    secp384r1: 48,
 };
 
 // The verifiers allowed for each key type, the default first.
 const verifiers: { [K in VerifiedKeyType]: readonly string[] } = {
     secp256k1: ["verify-k1"],
     secp256r1: ["verify-r1", "verify-br1"],
+    secp384r1: ["verify-384"],
 };
 
 const keyTypes = Object.keys(verifiers) as VerifiedKeyType[];
@@ -36,7 +48,13 @@ function isKeyOfType(spki: Uint8Array, type: VerifiedKeyType): boolean {
     const algorithm = algorithms[type];
     // outer SEQUENCE header, algorithm, BIT STRING header with zero unused bits
     const header = 2 + algorithm.length + 3;
-    if (spki.length !== header + 65 && spki.length !== header + 33)
+    // an uncompressed point (a tag byte and two coordinates) or a compressed
+    // one (a tag byte and one)
+    const coordinate = coordinateSize[type];
+    if (
+        spki.length !== header + 1 + 2 * coordinate &&
+        spki.length !== header + 1 + coordinate
+    )
         return false;
     const pointSize = spki.length - header;
     if (spki[0] !== 0x30 || spki[1] !== spki.length - 2) return false;

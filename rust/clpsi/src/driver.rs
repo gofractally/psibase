@@ -3999,11 +3999,11 @@ pub(crate) mod tests {
     #[test]
     fn every_verifier_of_every_key_type_is_a_key_verifier_no_evidence_names() {
         use psibase::KeyType;
-        let every = [KeyType::Secp256k1, KeyType::Secp256r1];
+        let every = [KeyType::Secp256k1, KeyType::Secp256r1, KeyType::Secp384r1];
         for key_type in every {
             // No wildcard: a new key type does not compile until it is in `every`.
             match key_type {
-                KeyType::Secp256k1 | KeyType::Secp256r1 => {}
+                KeyType::Secp256k1 | KeyType::Secp256r1 | KeyType::Secp384r1 => {}
             }
             for verifier in key_type.allowed_verifiers() {
                 assert!(

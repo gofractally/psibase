@@ -56,7 +56,7 @@ add_test(
     NAME rs-test-client-plugin-imports
     COMMAND python3 ${CMAKE_SOURCE_DIR}/tools/check-client-plugin-imports.py ${CMAKE_BINARY_DIR}/share/psibase/packages
 )
-set_tests_properties(rs-test-client-plugin-imports PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 3)
+set_tests_properties(rs-test-client-plugin-imports PROPERTIES TIMEOUT 300)
 
 # The client-state compliance audit (tools/client-state/README.md): every
 # client plugin of the build's packages, held to the checks of the pattern.

@@ -28,7 +28,13 @@ namespace psibase
    {
       secp256k1,  // "K1"
       secp256r1,  // "R1", P-256
+      secp384r1,  // P-384. ECDSA with SHA-384; keys and signatures are half
+                  // as large again as the 256-bit curves'.
    };
+
+   /// Every key type, in the order they are tried
+   inline constexpr KeyType keyTypes[] = {KeyType::secp256k1, KeyType::secp256r1,
+                                          KeyType::secp384r1};
 
    namespace verifier
    {
@@ -45,12 +51,19 @@ namespace psibase
       /// keys' sum. Its keys are not SubjectPublicKeyInfo and are not account
       /// keys: the functions below, which go by a key's type, do not name it.
       inline constexpr AccountNumber bls{"verify-bls"};
-      static_assert(k1.value != 0 && r1.value != 0 && br1.value != 0 && bls.value != 0,
+      /// Verifies secp384r1 (P-384) signatures: ECDSA with SHA-384 over the
+      /// 32-byte transaction id, r || s in 96 bytes, low-S
+      /// (gofractally/psibase#2554). ("verify-p384" does not encode as an
+      /// account name.)
+      inline constexpr AccountNumber p384{"verify-384"};
+      static_assert(k1.value != 0 && r1.value != 0 && br1.value != 0 && bls.value != 0 &&
+                        p384.value != 0,
                     "a verifier's name is not a valid account name");
 
       // The verifiers allowed for each key type, the default first.
       inline constexpr AccountNumber k1Verifiers[] = {k1};
       inline constexpr AccountNumber r1Verifiers[] = {r1, br1};
+      inline constexpr AccountNumber p384Verifiers[] = {p384};
 
       /// n / 2 for each curve, where n is the group order: the largest s of
       /// a signature in the low-S form. Big-endian.
@@ -63,11 +76,14 @@ namespace psibase
           0xff, 0xff, 0xff, 0xff, 0xff, 0xde, 0x73, 0x7d, 0x56, 0xd3, 0x8b,
           0xcf, 0x42, 0x79, 0xdc, 0xe5, 0x61, 0x7e, 0x31, 0x92, 0xa8};
 
-      /// Whether the 64-byte signature r || s has s <= n/2 on this curve.
-      /// (r, s) and (r, n - s) are both mathematically valid for the same
-      /// message; only this one is accepted.
+      /// Whether the 64-byte signature r || s has s <= n/2 on this curve,
+      /// one of the two 256-bit curves. (r, s) and (r, n - s) are both
+      /// mathematically valid for the same message; only this one is
+      /// accepted. (A P-384 signature is 96 bytes; its verifier, written in
+      /// Rust, has the same rule of its own.)
       constexpr bool isLowS(std::span<const unsigned char, 64> signature, KeyType type)
       {
+         check(type != KeyType::secp384r1, "isLowS: a 256-bit curve");
          const unsigned char* half = type == KeyType::secp256k1 ? k1HalfOrder : r1HalfOrder;
          // Big-endian, so the first differing byte decides.
          for (std::size_t i = 0; i < 32; ++i)
@@ -84,12 +100,25 @@ namespace psibase
                                                       0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a,
                                                       0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07};
 
+      // secp384r1 is 1.3.132.0.34
+      inline constexpr unsigned char p384Algorithm[] = {0x30, 0x10, 0x06, 0x07, 0x2a, 0x86,
+                                                        0x48, 0xce, 0x3d, 0x02, 0x01, 0x06,
+                                                        0x05, 0x2b, 0x81, 0x04, 0x00, 0x22};
+
       constexpr std::span<const unsigned char> algorithm(KeyType type)
       {
          if (type == KeyType::secp256k1)
             return k1Algorithm;
-         else
+         else if (type == KeyType::secp256r1)
             return r1Algorithm;
+         else
+            return p384Algorithm;
+      }
+
+      /// The size in bytes of a coordinate of a point on the type's curve
+      constexpr std::size_t coordinateSize(KeyType type)
+      {
+         return type == KeyType::secp384r1 ? 48 : 32;
       }
 
       /// If `spki` is exactly the DER SubjectPublicKeyInfo of a key of the
@@ -98,7 +127,9 @@ namespace psibase
       /// The encoding is SEQUENCE { algorithm, BIT STRING point } with the
       /// fixed AlgorithmIdentifier of the curve and a point of 65 bytes
       /// (uncompressed, or the hybrid form that the verifiers go on to
-      /// reject) or 33 bytes (compressed). Nothing else that a general DER
+      /// reject) or 33 bytes (compressed); 97 or 49 bytes on P-384. Every
+      /// length fits one byte (the largest key is 120 bytes). Nothing else
+      /// that a general DER
       /// parser would tolerate matches: no trailing bytes, no unused bits,
       /// no alternative identifier encodings. Whether the point is on the
       /// curve is not examined.
@@ -108,7 +139,8 @@ namespace psibase
          auto alg = algorithm(type);
          // outer SEQUENCE header, algorithm, BIT STRING header with zero unused bits
          const std::size_t header = 2 + alg.size() + 3;
-         if (spki.size() != header + 65 && spki.size() != header + 33)
+         const std::size_t coordinate = coordinateSize(type);
+         if (spki.size() != header + 1 + 2 * coordinate && spki.size() != header + 1 + coordinate)
             return {};
          const std::size_t pointSize = spki.size() - header;
          if (spki[0] != 0x30 || spki[1] != spki.size() - 2)
@@ -126,7 +158,7 @@ namespace psibase
    /// verifier exists for it and it is encoded as that verifier requires.
    constexpr std::optional<KeyType> keyType(std::span<const unsigned char> spki)
    {
-      for (auto type : {KeyType::secp256k1, KeyType::secp256r1})
+      for (auto type : keyTypes)
          if (!verifier::ecPoint(spki, type).empty())
             return type;
       return {};
@@ -137,8 +169,10 @@ namespace psibase
    {
       if (type == KeyType::secp256k1)
          return verifier::k1Verifiers;
-      else
+      else if (type == KeyType::secp256r1)
          return verifier::r1Verifiers;
+      else
+         return verifier::p384Verifiers;
    }
 
    /// The default verifier for keys of this type
@@ -165,7 +199,7 @@ namespace psibase
    /// The type of key that `service` verifies, if it is one of the verifiers
    constexpr std::optional<KeyType> verifiedKeyType(AccountNumber service)
    {
-      for (auto type : {KeyType::secp256k1, KeyType::secp256r1})
+      for (auto type : keyTypes)
          for (auto allowed : allowedVerifiers(type))
             if (allowed == service)
                return type;

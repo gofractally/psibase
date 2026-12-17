@@ -237,7 +237,13 @@ describe("EVIDENCE BOUNDS: the contract's, checked again before signing", () => 
     const bytes = (length: number) => new Uint8Array(length);
     it("are the runtime's numbers (psibase_client_plugin::host)", () => {
         expect([MAX_EVIDENCE, MAX_PROOF, MAX_PROOFS_TOTAL, MAX_CLAIM]).toEqual([8, 1 << 20, 1 << 20, 64]);
-        expect([...KEY_VERIFIERS]).toEqual(["verify-sig", "verify-k1", "verify-r1", "verify-br1"]);
+        expect([...KEY_VERIFIERS]).toEqual([
+            "verify-sig",
+            "verify-k1",
+            "verify-r1",
+            "verify-br1",
+            "verify-384",
+        ]);
     });
     it("at most 8 pieces; a claim 1 to 64 bytes; a proof at most 1 MiB; the proofs at most 1 MiB together", () => {
         const many = (count: number) => Array.from({ length: count }, () => piece());

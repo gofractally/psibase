@@ -1373,6 +1373,22 @@ impl crate::node::Node {
     }
 }
 
+/// Whether the node can make and hold a key for `service`'s claims
+/// (`POST /native/admin/keys`): a verify service of a 256-bit curve. P-384
+/// is an account key type, but the node's prover does not sign with it yet,
+/// so a producer's key stays secp256k1 or P-256 and is refused here by
+/// name, before a key that could sign nothing is made
+/// (gofractally/psibase#2554).
+fn new_key_service_supported(service: psibase::AccountNumber) -> Result<(), String> {
+    match psibase::verified_key_type(service) {
+        Some(psibase::KeyType::Secp256k1 | psibase::KeyType::Secp256r1) => Ok(()),
+        Some(psibase::KeyType::Secp384r1) => Err(format!(
+            "The node does not sign with P-384 keys yet: {service} cannot verify for a producer's key"
+        )),
+        None => Err(format!("Not implemented for native signing: {service}")),
+    }
+}
+
 /// C++ `NewKeyRequest`.
 #[derive(Debug, Clone, Default, psio::JsonText)]
 #[allow(non_snake_case)]
@@ -1550,12 +1566,7 @@ pub fn install_native_endpoints(
         use psinode_prover::Prover;
         let text = std::str::from_utf8(&json).map_err(|e| e.to_string())?;
         let key: NewKeyRequest = psio::from_ijson(text).map_err(|e| e.to_string())?;
-        if psibase::verified_key_type(key.service).is_none() {
-            return Err(format!(
-                "Not implemented for native signing: {}",
-                key.service
-            ));
-        }
+        new_key_service_supported(key.service)?;
         if key.device.as_ref().is_some_and(|d| !d.is_empty()) {
             // (C++: `getPKCS11Slot(*key.device)`; this node loads no module.)
             return Err("Device locked".to_string());
@@ -1669,6 +1680,28 @@ mod unrouted_tests {
         assert_eq!(
             unrouted.note(&[], &[b, c], 2, at(70_000)),
             Some((vec![b, c], 3))
+        );
+    }
+}
+
+#[cfg(test)]
+mod new_key_tests {
+    use super::new_key_service_supported;
+
+    /// A producer's key is made for a verifier of a 256-bit curve only:
+    /// P-384 is refused by name, anything else as before.
+    #[test]
+    fn the_node_makes_keys_for_256_bit_verifiers_only() {
+        for service in [psibase::VERIFY_K1, psibase::VERIFY_R1, psibase::VERIFY_BR1] {
+            assert_eq!(new_key_service_supported(service), Ok(()));
+        }
+        assert_eq!(
+            new_key_service_supported(psibase::VERIFY_384),
+            Err("The node does not sign with P-384 keys yet: verify-384 cannot verify for a producer's key".to_string())
+        );
+        assert_eq!(
+            new_key_service_supported(psibase::VERIFY_BLS),
+            Err("Not implemented for native signing: verify-bls".to_string())
         );
     }
 }

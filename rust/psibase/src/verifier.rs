@@ -19,6 +19,9 @@ pub enum KeyType {
     Secp256k1,
     /// "R1", P-256
     Secp256r1,
+    /// P-384. ECDSA with SHA-384; keys and signatures are half as large
+    /// again as the 256-bit curves'.
+    Secp384r1,
 }
 
 /// Verifies secp256k1 signatures
@@ -34,14 +37,14 @@ pub const VERIFY_BR1: AccountNumber = AccountNumber::new(account_raw!("verify-br
 pub const VERIFY_BLS: AccountNumber = AccountNumber::new(account_raw!("verify-bls"));
 
 /// Verifies secp384r1 (P-384) signatures: ECDSA with SHA-384 over the
-/// 32-byte transaction id (gofractally/psibase#2554). Not yet a key type of
-/// the table below: no account key record accepts such a key until it is.
-/// A signer that holds a P-384 key names this service in its claim.
+/// 32-byte transaction id, r || s in 96 bytes, low-S
+/// (gofractally/psibase#2554).
 pub const VERIFY_384: AccountNumber = AccountNumber::new(account_raw!("verify-384"));
 
 // The verifiers allowed for each key type, the default first.
 const K1_VERIFIERS: [AccountNumber; 1] = [VERIFY_K1];
 const R1_VERIFIERS: [AccountNumber; 2] = [VERIFY_R1, VERIFY_BR1];
+const P384_VERIFIERS: [AccountNumber; 1] = [VERIFY_384];
 
 // AlgorithmIdentifier { id-ecPublicKey, namedCurve }
 const K1_ALGORITHM: [u8; 18] = [
@@ -53,13 +56,29 @@ const R1_ALGORITHM: [u8; 21] = [
     0xce, 0x3d, 0x03, 0x01, 0x07,
 ];
 
-const KEY_TYPES: [KeyType; 2] = [KeyType::Secp256k1, KeyType::Secp256r1];
+// secp384r1 is 1.3.132.0.34
+const P384_ALGORITHM: [u8; 18] = [
+    0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x05, 0x2b, 0x81, 0x04,
+    0x00, 0x22,
+];
+
+/// Every key type, in the order they are tried
+pub const KEY_TYPES: [KeyType; 3] = [KeyType::Secp256k1, KeyType::Secp256r1, KeyType::Secp384r1];
 
 impl KeyType {
     fn algorithm(self) -> &'static [u8] {
         match self {
             KeyType::Secp256k1 => &K1_ALGORITHM,
             KeyType::Secp256r1 => &R1_ALGORITHM,
+            KeyType::Secp384r1 => &P384_ALGORITHM,
+        }
+    }
+
+    /// The size in bytes of a coordinate of a point on the type's curve
+    pub const fn coordinate_size(self) -> usize {
+        match self {
+            KeyType::Secp256k1 | KeyType::Secp256r1 => 32,
+            KeyType::Secp384r1 => 48,
         }
     }
 
@@ -68,6 +87,7 @@ impl KeyType {
         match self {
             KeyType::Secp256k1 => &K1_VERIFIERS,
             KeyType::Secp256r1 => &R1_VERIFIERS,
+            KeyType::Secp384r1 => &P384_VERIFIERS,
         }
     }
 
@@ -83,14 +103,16 @@ impl KeyType {
 /// The encoding is SEQUENCE { algorithm, BIT STRING point } with the fixed
 /// AlgorithmIdentifier of the curve and a point of 65 bytes (uncompressed,
 /// or the hybrid form that the verifiers go on to reject) or 33 bytes
-/// (compressed). Nothing else that a general DER parser would tolerate
+/// (compressed); 97 or 49 bytes on P-384. Every length fits one byte (the
+/// largest key is 120 bytes). Nothing else that a general DER parser would tolerate
 /// matches: no trailing bytes, no unused bits, no alternative identifier
 /// encodings. Whether the point is on the curve is not examined.
 pub fn ec_point(spki: &[u8], key_type: KeyType) -> Option<&[u8]> {
     let algorithm = key_type.algorithm();
     // outer SEQUENCE header, algorithm, BIT STRING header with zero unused bits
     let header = 2 + algorithm.len() + 3;
-    if spki.len() != header + 65 && spki.len() != header + 33 {
+    let coordinate = key_type.coordinate_size();
+    if spki.len() != header + 1 + 2 * coordinate && spki.len() != header + 1 + coordinate {
         return None;
     }
     let point_size = spki.len() - header;
@@ -218,6 +240,50 @@ mod tests {
             verified_key_type(AccountNumber::new(account_raw!("auth-sig"))),
             None
         );
+    }
+
+    /// P-384: its own point sizes, its own verifier and no other, and a
+    /// point of one curve's size under the other's identifier is no key.
+    #[test]
+    fn p384_keys() {
+        let mut uncompressed = vec![0x04];
+        uncompressed.extend_from_slice(&[0x11; 96]);
+        let mut compressed = vec![0x02];
+        compressed.extend_from_slice(&[0x11; 48]);
+        assert_eq!(VERIFY_384.to_string(), "verify-384");
+        assert_eq!(KeyType::Secp384r1.verifier(), VERIFY_384);
+        assert_eq!(KeyType::Secp384r1.allowed_verifiers(), &[VERIFY_384]);
+        assert_eq!(verified_key_type(VERIFY_384), Some(KeyType::Secp384r1));
+        for (point, size) in [(&uncompressed, 120), (&compressed, 72)] {
+            let key = spki(KeyType::Secp384r1, point);
+            assert_eq!(key.len(), size);
+            assert_eq!(key_type(&key), Some(KeyType::Secp384r1));
+            assert_eq!(verifier_for(&key), Some(VERIFY_384));
+            assert_eq!(ec_point(&key, KeyType::Secp384r1), Some(&point[..]));
+            assert!(is_allowed_verifier(VERIFY_384, &key));
+            for other in [VERIFY_K1, VERIFY_R1, VERIFY_BR1, VERIFY_BLS] {
+                assert!(!is_allowed_verifier(other, &key));
+            }
+            for other in [KeyType::Secp256k1, KeyType::Secp256r1] {
+                assert_eq!(ec_point(&key, other), None);
+                // this curve's point under the other curve's identifier
+                assert_eq!(verifier_for(&spki(other, point)), None);
+            }
+        }
+        // and a 256-bit point under P-384's identifier
+        let mut small = vec![0x04];
+        small.extend_from_slice(&[0x11; 64]);
+        assert_eq!(verifier_for(&spki(KeyType::Secp384r1, &small)), None);
+        let mut small = vec![0x02];
+        small.extend_from_slice(&[0x11; 32]);
+        assert_eq!(verifier_for(&spki(KeyType::Secp384r1, &small)), None);
+        // a 256-bit key is not P-384's verifier's
+        let mut point = vec![0x04];
+        point.extend_from_slice(&[0x11; 64]);
+        assert!(!is_allowed_verifier(
+            VERIFY_384,
+            &spki(KeyType::Secp256r1, &point)
+        ));
     }
 
     #[test]

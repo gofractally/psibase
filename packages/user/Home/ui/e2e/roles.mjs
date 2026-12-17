@@ -617,14 +617,20 @@ try {
         const prompts0 = await prompts();
         from = p.log.length;
         before = applied();
-        if (canCreate) await pressSeen("#new-account #na-go", "the New account page's Create account");
+        if (canCreate) {
+            await pressSeen("#new-account #na-go", "the New account page's Create account");
+            // A SECOND PRESS WHILE IT IS BEING MADE (the same place, at once; and Enter in the field): nothing more is sent.
+            const go = await page.locator("#new-account #na-go").boundingBox();
+            if (go) await page.mouse.click(go.x + go.width / 2, go.y + go.height / 2);
+            await page.keyboard.press("Enter");
+        }
         const made = await page.locator("#new-account #na-use").waitFor({ state: "visible", timeout: 90000 }).then(() => true, () => false);
         // (Every word of the page, with the service's own behind "Details".)
         const page0 = await wordsOf();
         await shot("k-new-account-made");
         sent = published(from);
         const prompts1 = await prompts();
-        say(canCreate && made && sent.length === 1 && /^auth-delg::newaccount$/i.test(sent[0].join()) && applied() - before === 1 && prompts1 - prompts0 <= 1, `k0. THE DOCK'S "New account" PAGE MAKES AN ACCOUNT OWNED BY THE PERSON IN ONE TRANSACTION: the page then: "${page0}"; published ${JSON.stringify(sent)}; applied ${applied() - before}; passkey prompts for it: ${prompts1 - prompts0}`);
+        say(canCreate && made && sent.length === 1 && /^auth-delg::newaccount$/i.test(sent[0].join()) && applied() - before === 1 && prompts1 - prompts0 <= 1, `k0. THE DOCK'S "New account" PAGE MAKES AN ACCOUNT OWNED BY THE PERSON IN ONE TRANSACTION, pressed a second time while it was being made: the page then: "${page0}"; published ${JSON.stringify(sent)}; applied ${applied() - before}; passkey prompts for it: ${prompts1 - prompts0}`);
         // (NO STAND-IN: an account the page did not make is not made another way. What the browser was answered is said.)
         if (!made) throw new Error(`the New account page did not make ${owned}: nothing of an owned account can be walked. ${p.log.filter((l) => /auth-delg/.test(l) && /^\[(http|failed)/.test(l)).slice(-6).join(" | ")}`);
         // ("Use <name>": the page's one way on, into the account just made.)
@@ -641,6 +647,11 @@ try {
         let up = await sheet();
         await shot("k-owned-sheet");
         say(!!up && up.title === `As ${owned}` && up.lines.join() === "profiles · setProfile,profiles · setProvider" && up.open === 0 && up.cancel === "Cancel", `k1. BEFORE ANY KEY IS USED THE DOCK'S SHEET LISTS EVERY ACTION THE APP ASKED FOR, IN ORDER, Details closed: ${JSON.stringify(up)}`);
+        // (A PHONE'S FINGER: at a narrow width each of the sheet's two buttons is 44 high at the least.)
+        if (page.viewportSize().width < 500) {
+            const sizes = await Promise.all(["#ask-role-approve", "#ask-role-close"].map(async (id) => ({ id, box: await page.locator(id).boundingBox() })));
+            say(sizes.every((b) => !!b.box && b.box.height >= 43.5 && b.box.width >= 43.5), `k1. AT A PHONE'S WIDTH THE SHEET'S BUTTONS ARE 44 HIGH AT THE LEAST: ${sizes.map((b) => `${b.id} ${Math.round(b.box?.width ?? 0)}x${Math.round(b.box?.height ?? 0)}`).join(", ")}`);
+        }
         say((await signedBefore()) === signed0 && applied() === before && published(from).length === 0 && (await prompts()) === prompts2, `k1. with the sheet up nothing is signed or sent, and the passkey was not asked: signed ${(await signedBefore()) - signed0}, applied ${applied() - before}, published ${published(from).length}, passkey prompts ${(await prompts()) - prompts2}`);
         await pressSeen("#ask-role-close", "the sheet's Cancel");
         await page.waitForFunction(() => !document.getElementById("ask-strip"), null, { timeout: 20000 });

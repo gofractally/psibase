@@ -173,7 +173,13 @@ pub const MAX_CLAIM: usize = 64;
 
 /// The chain's key verifiers: what checks the signatures of accounts. No
 /// evidence names one, whatever a package lists.
-pub const KEY_VERIFIERS: &[&str] = &["verify-sig", "verify-k1", "verify-r1", "verify-br1"];
+pub const KEY_VERIFIERS: &[&str] = &[
+    "verify-sig",
+    "verify-k1",
+    "verify-r1",
+    "verify-br1",
+    "verify-384",
+];
 
 /// Why evidence is out of bounds, in words; `None`: within them. The
 /// broker checks this, and the host once more before it signs.

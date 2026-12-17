@@ -645,9 +645,10 @@ class TestPsibase(unittest.TestCase):
         verify-384 service accepts (gofractally/psibase#2554). The first
         transaction on a chain to carry such a claim: the sender is an
         auth-any account, so the claim is checked by Transact and its
-        verify service and by nothing else.'''
+        verify service and by nothing else. Then an account whose auth-sig
+        key is the P-384 key.'''
         a = cluster.complete(*testutil.generate_names(1))[0]
-        a.boot(packages=['Minimal', 'Explorer'])
+        a.boot(packages=['Minimal', 'Explorer', 'AuthSig'])
         def psibase_output(args):
             return a.run_psibase(args, stdout=subprocess.PIPE, encoding='utf-8').stdout
         def new_account(name):
@@ -673,29 +674,41 @@ class TestPsibase(unittest.TestCase):
         refused = a.run_psibase(['key', 'show', '--private', key_file], check=False, stderr=subprocess.PIPE, encoding='utf-8')
         self.assertNotEqual(refused.returncode, 0)
 
-        # Without the service on the chain the claim cannot be checked,
-        # and the transaction is refused: the claim is not ignored.
-        refused = a.run_psibase(['push', '--sign', key_file] + a.node_args(), input=new_account('eeeee12345'), text=True, check=False, stderr=subprocess.PIPE)
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn('verify-384::verifysys', refused.stderr)
-
-        # The package is built but not yet in the default index (nothing
-        # depends on it): install it from a source made of its file.
-        with tempfile.TemporaryDirectory() as source:
-            name = 'VerifyP384.psi'
-            shutil.copy(built_package(name), os.path.join(source, name))
-            with zipfile.ZipFile(os.path.join(source, name)) as archive:
-                meta = json.loads(archive.read('meta.json'))
-            with open(os.path.join(source, 'index.json'), 'w') as f:
-                json.dump([testutil.index_entry(meta, os.path.join(source, name), name)], f)
-            a.run_psibase(['install', '-y'] + a.node_args() + ['VerifyP384', '--package-source', source])
+        # verify-384 is on every chain that has auth-sig: a P-384 key is an
+        # account key, so the package that stores keys depends on its verifier.
         a.wait(new_block())
         a.run_psibase(['push', '--sign', key_file] + a.node_args(), input=new_account('fffff12345'), text=True)
         a.wait(new_block())
         res = a.graphql('accounts', 'query { getAccount(accountName: "fffff12345") { authService } }')
         self.assertEqual(res['getAccount']['authService'], 'auth-any')
-        res = a.graphql('accounts', 'query { getAccount(accountName: "eeeee12345") { authService } }')
-        self.assertIsNone(res['getAccount'])
+
+        # An account whose key is the P-384 key: its transactions go
+        # through Transact, auth-sig and verify-384 from end to end.
+        public_file = os.path.join(a.dir, 'p384.pub')
+        with open(public_file, 'w') as f:
+            f.write(public)
+        # The key's verifier is its curve's and no other's
+        refused = a.run_psibase(['create', 'alice', '-k', 'verify-r1=' + public_file] + a.node_args(), check=False, stderr=subprocess.PIPE, encoding='utf-8')
+        self.assertNotEqual(refused.returncode, 0)
+        a.run_psibase(['create', 'alice', '-k', public_file] + a.node_args())
+        a.run_psibase(['create', 'bob', '-k', 'verify-384=' + public_file] + a.node_args())
+        a.wait(new_block())
+        # Another key does not sign for it, P-384 or not
+        other_file = os.path.join(a.dir, 'other.pem')
+        a.run_psibase(['key', 'generate', '--type', 'p384', '-o', other_file])
+        k1_file = os.path.join(a.dir, 'k1.key')
+        a.run_psibase(['key', 'generate', '-o', k1_file])
+        for wrong in (other_file, k1_file):
+            refused = a.run_psibase(['modify', 'alice', '-i', '--sign', wrong] + a.node_args(), check=False, stderr=subprocess.PIPE, encoding='utf-8')
+            self.assertNotEqual(refused.returncode, 0)
+        res = a.graphql('accounts', 'query { getAccount(accountName: "alice") { authService } }')
+        self.assertEqual(res['getAccount']['authService'], 'auth-sig')
+        # Its own key does
+        a.run_psibase(['modify', 'alice', '-i', '--sign', key_file] + a.node_args())
+        a.run_psibase(['modify', 'bob', '-i', '--sign', key_file] + a.node_args())
+        a.wait(new_block())
+        res = a.graphql('accounts', 'query { getAccount(accountName: "alice") { authService } }')
+        self.assertEqual(res['getAccount']['authService'], 'auth-any')
 
     @testutil.psinode_test
     def test_staged_install(self, cluster):
