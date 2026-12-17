@@ -44,7 +44,30 @@ A command (`send`, `accept`, `decline`, `cancel`, `withdraw`, `deposit`,
 `burn`, `set_token_state`) records a `Request`, submits one transaction of
 one action of this service (`host::transaction()`), and replies when it was
 applied or failed; `request_changed` says each step. Only the wallet's own
-views may give them (`host::origin()` must be this service).
+views may give them.
+
+## Who may call what
+
+Every method answers one class of caller (`src/callers.rs`: the table
+`CALLERS`, one line a method), by the broker's two stamps on the message:
+`host::sender()` (who sent it) and `host::origin()` (the app whose view
+began the chain of messages). The dispatcher holds each message to its
+method's class before the arguments are read; everybody else gets the
+failure `not-the-caller`, and nothing is read, written or asked.
+
+| class | the stamps | methods |
+|---|---|---|
+| `OwnView` | sender `tokens/view` AND origin `tokens` | every command, every setting, every read of what the account holds, did or decided |
+| `OtherApp` | sender another app's plugin AND origin that same app | the read grant and its reads, `pay`, `my_permission`, `give_up`, `request_permission`, `request_payment`, `accept_into`, `cancel_request`; `card` (the landing page); `refuel`, `first_fuel` (the resource app). Each then goes by its own rule: the grant, a question to the person, the named app |
+| `Anyone` | any | `token`, `token_stats`, `find_token`, `symbol_price`, `to_units`, `to_decimal` |
+| `Host` | sender `host` | `login` |
+
+A plugin the wallet calls while it serves its own view (symbol's, sites',
+profiles') runs on a chain that began in tokens: what it sends the wallet
+is sent by it, so it is not the wallet's own view, and since the chain did
+not begin in its own app it is not `OtherApp` either. It is answered what
+is public. A method added to the interface without a line in `CALLERS` is
+not answered, and `tests/callers.rs` fails.
 
 ## Build
 
@@ -108,8 +131,9 @@ movement of the user's tokens. The plugin does not know which host it runs under
 differs between a terminal and a browser is in the views and the hosts.
 
 `request_payment(tx, token, amount, from, to, memo, standing, back) -> bool`, for another
-app's PLUGIN. The asker is the broker's stamps (`sender` = the plugin's app, `asker` = the
-app whose view started it), never an argument. `from` is the user's (all empty: their
+app's PLUGIN acting for that app's own page. The asker is the broker's stamps (`sender` =
+the plugin's app, `asker` = the app whose view started it; the two are the same app, or the
+call is refused `not-the-caller`), never an argument. `from` is the user's (all empty: their
 balance; else an address whose beneficiary is the user); `to` any address; `standing`: "may
 I do the like in future" with proposed limits (only when asker = sender); `back`: a PATH on
 the asker's own origin (begins with one `/`, at most 512 characters; empty in a terminal),

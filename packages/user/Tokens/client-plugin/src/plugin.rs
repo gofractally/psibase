@@ -2,6 +2,7 @@
 //! what is not kept, from the node), and commands, each one transaction.
 
 use crate::api::{self, ApiHandler, Receipt};
+use crate::callers::{self, Caller};
 use crate::logic;
 use crate::logic::List;
 use crate::pages::At;
@@ -251,17 +252,12 @@ fn signed_in() -> Result<AccountNumber> {
     Ok(logic::account(&user)?)
 }
 
-/// A command is its own views' to give: the app whose view started the
-/// request must be this one. (Another app's plugin asks through the methods
-/// meant for it, which ask the user; none is built yet.)
+/// What the wallet's own view alone asks (`Caller::OwnView`): every
+/// command, every setting and every read of what the account holds. The
+/// dispatcher held the message to its method's class already; this holds
+/// where a method of another class is given the work of one of these.
 fn own_view_only() -> Result<()> {
-    let (origin, service) = (host::origin(), host::service());
-    if origin != service {
-        return Err(Error::new(format!(
-            "{origin} may not give the wallet's commands"
-        )));
-    }
-    Ok(())
+    callers::held_to(Caller::OwnView, "command")
 }
 
 fn memo(text: &str) -> Result<Memo> {
@@ -429,14 +425,13 @@ fn symbol() -> symbol_client_api::api::Proxy<Remote> {
     symbol_client_api::api::Proxy(Remote::new(symbol_client_api::SERVICE))
 }
 
-/// The plugin of another app that is calling, by its app's name. A view
-/// (this app's own) and the host are not one.
+/// The other app whose plugin is calling, for its own page
+/// (`Caller::OtherApp`): its name, by the broker's stamp. Not a view, not
+/// the host, not this app's plugin, and not a plugin that a third app's
+/// page had called on the way.
 fn calling_app() -> Result<String> {
-    let sender = host::sender();
-    if envelope::is_view(&sender) || sender == envelope::HOST || sender == host::service() {
-        return Err(Error::new("this is for another app's plugin to ask"));
-    }
-    Ok(sender)
+    callers::held_to(Caller::OtherApp, "request")?;
+    Ok(host::sender())
 }
 
 thread_local! {
@@ -748,10 +743,7 @@ async fn current(mut row: Asked) -> Result<Asked> {
 /// What everybody but the wallet's own view is told by the methods that
 /// are its alone, whatever they asked about.
 fn own_view() -> Result<()> {
-    // The stamped sender a view AND the stamped origin this app: no other
-    // app's plugin, no other app's view, not the wallet's own plugin on
-    // somebody else's request.
-    if host::origin() != host::service() || !envelope::is_view(&host::sender()) {
+    if !callers::own_view() {
         return Err(Error::new("a decision is given in the wallet's own view"));
     }
     Ok(())
@@ -1961,9 +1953,10 @@ impl ApiHandler for Tokens {
     async fn card(&self) -> Result<psibase_client_plugin::card::Card> {
         use psibase_client_plugin::card::{self, Card};
         // The user's own summary, on the user's own home: for the landing
-        // page and this app's view, without a question; nobody else.
-        if !card::for_this_caller() {
-            return Err(Error::new("a card is for the landing page; another app asks for balances with balances_of_user"));
+        // page's plugin acting for the landing page, without a question;
+        // nobody else.
+        if calling_app()? != card::LANDING {
+            return Err(Error::of(api::NOT_THE_CALLER, "a card is for the landing page; another app asks for balances with balances_of_user"));
         }
         let mut card = Card {
             title: "Wallet".to_string(),
@@ -4431,12 +4424,9 @@ impl ApiHandler for Tokens {
     // and otherwise fail `not-granted` (see the interface).
 
     async fn request_read(&self) -> Result<String> {
+        // Only the app the user is in asks: not a plugin it called.
         let app = calling_app()?;
         signed_in()?;
-        // Only the app the user is in asks: not a plugin it called.
-        if host::origin() != app {
-            return Err(crate::errors::ErrorType::NotAsShown.into());
-        }
         // Decided: the answer stands until the user has the wallet forget
         // it. An app that was refused is not put before the user again.
         if let Some(reader) = Table::<Reader>::new()
@@ -4710,12 +4700,9 @@ impl ApiHandler for Tokens {
         total: String,
         days: u32,
     ) -> Result<bool> {
+        // Only the app the user is in asks: not a plugin it called.
         let app = calling_app()?;
         signed_in()?;
-        // Only the app the user is in asks: not a plugin it called.
-        if host::origin() != app {
-            return Err(crate::errors::ErrorType::NotAsShown.into());
-        }
         let info = known_token(token).await?;
         // Checked before the user is asked: a question is never put for
         // limits that could not be given.
@@ -4929,8 +4916,9 @@ impl ApiHandler for Tokens {
         standing: Option<api::Limits>,
         back: String,
     ) -> Result<bool> {
-        // Who asks: the plugin that sent this and the app whose view
-        // started it, by the broker's stamps. Nothing of it is an argument.
+        // Who asks: the plugin that sent this, for its own app's page
+        // (the app whose view started the chain is that same app), by the
+        // broker's stamps. Nothing of it is an argument.
         let sender = calling_app()?;
         signed_in()?;
         let (asker, user, now) = (host::origin(), host::user(), now_seconds());
