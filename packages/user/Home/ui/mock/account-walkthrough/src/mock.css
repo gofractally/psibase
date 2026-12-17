@@ -325,3 +325,25 @@ body[data-width="narrow"] .as-listing-top { gap: 14px; }
 body[data-width="narrow"] .as-big .as-icon { width: 84px; height: 84px; font-size: 36px; }
 body[data-width="narrow"] .as-listing h1, body[data-width="narrow"] .as-title { font-size: 26px; }
 body[data-width="narrow"] .as-foot .as-btn { width: 100%; }
+
+/* ---------------------------------------------------------------- 5. setting a program: Home's passkey step; the program service's own page */
+.mk-sel { min-height: 32px; border: 0; border-left: 1px solid var(--line); background: none; color: inherit; font: inherit; padding: 0 6px; }
+.mk-table + #mk-enforced, #mk-enforced { margin: 6px 0 0; font-weight: 650; }
+.ax-program { padding: 16px; max-height: min(72vh, 600px); overflow: auto; }
+.ax-program h3 { margin: 0 0 4px; font-size: 17px; line-height: 1.3; }
+.ax-program > p { margin: 0 0 12px; }
+.ax-program .ax-checks { margin: 0 0 12px; }
+.ax-program .ax-more summary { min-height: 28px; cursor: pointer; color: var(--dim); font-size: 13px; }
+.ax-program .ax-more code { font-size: 12px; }
+.ax-blocked { color: var(--bad, #c0392b); font-weight: 600; }
+.ax-always { display: flex; gap: 10px; align-items: flex-start; min-height: 44px; padding: 8px 0; cursor: pointer; }
+.ax-always input { width: 20px; height: 20px; margin: 2px 0 0; flex: none; }
+.ax-always small { display: block; color: var(--dim); }
+.ax-program-foot { display: flex; gap: 10px; justify-content: flex-end; margin-top: 14px; }
+.ax-program-foot .press { min-height: 44px !important; min-width: 96px; }
+.ax-program-foot .press:disabled { opacity: .45; cursor: default; }
+body[data-width="narrow"] .ax-program-foot .press { flex: 1; }
+@media (max-width: 700px) {
+    .mk-lab.keep { display: block; padding: 0 5px; font-size: 11px; }
+    .mk-sel { min-height: 44px; font-size: 13px; max-width: 120px; }
+}

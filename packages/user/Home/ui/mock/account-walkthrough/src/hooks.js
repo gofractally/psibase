@@ -58,6 +58,28 @@
     let fakeHash = 0;
     /** Who made each account. NOT IN ANY TABLE: the chain does not record it today (README, questions). */
     let madeBy = {};
+    /** "Always allow <app> to do this for <account>": kept by the program service's CLIENT side, on this device. Not a table. */
+    let allows = {};
+    /** The mock's own switch: the program in the folder fails one of the client-side checks. */
+    let badProgram = false;
+    /**
+     * PASSKEY FRESHNESS. The client side of each service declares, with the action it adds, how long ago at most the
+     * passkey may have been used: T > 0 seconds; 0 = confirm with the passkey now; -1 = no requirement (any session age).
+     * Nothing is asked while the transaction is put together. JUST BEFORE SIGNING Home takes the strictest of them and,
+     * only if the passkey was used longer ago than that, asks for it: once for the whole transaction.
+     */
+    const FRESH = { setcode: 60, files: 3600, store: -1 };
+    /** What is said under a send of how the person consented. */
+    const consentNotes = (opts, sets) => [
+        sets
+            ? `consent: setcode's client plugin${opts?.remembered ? " (its page was NOT shown: allowed before)" : ", on its own page in a window of Home's"}, remembered: ${opts?.remembered ? "yes" : "no"}${opts?.always ? " (kept from now on: “Always allow”)" : ""}`
+            : "consent: none asked. No program is set, so setcode's client plugin adds no action and asks no question.",
+        `Pages shown: ${sets && !opts?.remembered ? "the program service's own page (its question and its checks), in a window whose title bar is Home's" : "no service's page"}; Home's own passkey step: ${opts?.passkey?.asked ? "shown" : "not shown"}. Home approves no program: it routes, and enforces the freshness asked.`,
+    ];
+    const withFreshness = (answer, rows, opts) => {
+        if (answer.ok) log[log.length - 1].freshness = { rows, ...(opts?.passkey ?? { min: hooks.strictest(rows), age: 20, ageWords: "20 s ago", asked: false }) };
+        return answer;
+    };
     const hash = (tag) => `${tag}…${(0xa1c3 + 7919 * ++fakeHash).toString(16).slice(-4)}`;
 
     /** Rows that differ between two pictures of the state: [{ table, key, before, after }]. */
@@ -189,6 +211,39 @@
         cleanKey,
         fingerprintOf,
         /**
+         * THE PROGRAM SERVICE'S CLIENT-SIDE CHECKS of the program about to be set, each in a person's words, and what
+         * setting it will change. (setcode's client plugin: it looks at the file before anything is sent.)
+         */
+        checkProgram: (account, folder) => {
+            const was = state.setcode[account];
+            return {
+                file: `${folder}/${SHOP_SITE.code}`,
+                fingerprint: "9f2e…dfa1",
+                changes: was ? `It replaces the program ${account} runs now (set today).` : `${account} runs no program yet.`,
+                checks: [
+                    { id: "valid", says: "It is a valid program", ok: true },
+                    { id: "allowed", says: badProgram ? "It uses something the network does not allow" : "It only uses what the network allows", ok: !badProgram, fix: "It asks for a way to reach outside the network. Build it without that, upload the folder again, and try again." },
+                    { id: "size", says: "Size 212 KB — within the limit", ok: true },
+                    { id: "match", says: `It matches the file in ${folder}`, ok: true },
+                ],
+            };
+        },
+        programFails: (on) => (badProgram = !!on),
+        /** The store's send sets the program only when the folder's differs from what the account runs. (In this mock: when it runs none.) */
+        setsProgram: (kind, account) => kind !== "list" || !state.setcode[account],
+        allowedAlways: (app, account) => !!allows[`${app}/${account}`],
+        allowAlways: (app, account) => (allows[`${app}/${account}`] = true),
+        /** One row per action of the send: which client side declared it, and the freshness it asks. */
+        freshnessOf: (kind, account) =>
+            kind === "list"
+                ? [...(hooks.setsProgram(kind, account) ? [{ action: "setcode::authCode", by: "setcode's plugin (it looked at the action the App Store added)", T: FRESH.setcode }] : []), { action: "ipfs::deploy", by: "Files' plugin", T: FRESH.files }, { action: "app-store::list", by: "the App Store's plugin", T: FRESH.store }]
+                : [{ action: "files::deploy", by: "Files' plugin", T: FRESH.files }, { action: "files::deploy (the program it sets)", by: "setcode's plugin (asked by Files')", T: FRESH.setcode }],
+        /** THE STRICTEST: the least of those that ask anything; 0 = the passkey now; -1 = nobody asks. */
+        strictest: (rows) => {
+            const asked = rows.map((r) => r.T).filter((t) => t >= 0);
+            return asked.length ? Math.min(...asked) : -1;
+        },
+        /**
          * THE "ABOUT" FACTS of an account, as its page says them. Dummy numbers; what a real page would read is in
          * the mock's Details (where each fact comes from today, and what is not recorded at all).
          */
@@ -245,6 +300,8 @@
             state = fresh();
             log = [];
             madeBy = {};
+            allows = {};
+            badProgram = false;
             nextNft = 1041;
             fakeHash = 0;
         },
@@ -284,8 +341,9 @@
                 s.files[path] = { path, root: hash("bafy") };
             });
         },
-        deploy: (as, account, folder, code, site) => {
+        deploy: (as, account, folder, code, site, opts) => {
             if (!acct(account)) return no(`There is no account named ${account}.`);
+            if (badProgram) return no("The program in the folder cannot be used: it uses something the network does not allow.");
             const control = controlOf(account);
             const isOwner = ownerOf(account) === as;
             if (!isOwner && !managersOf(account).includes(as)) return no(`You do not manage ${account}, so you cannot deploy to it.`);
@@ -295,17 +353,17 @@
             if (!isOwner && control.kind === "team" && weightOf(account, as) < control.threshold) {
                 if (Object.values(state.proposals).some((p) => p.account === account)) return no(`A deploy of ${account} is already waiting for approval.`);
                 const id = Object.keys(state.proposals).length + log.filter((t) => t.title === "Propose the deploy").length + 1;
-                const answer = send({ title: "Propose the deploy", signer: as, payer: as, key: `${as}'s own key, after ONE Approve on Home's sheet`, actions: [`${as} → auth-multi::propose(${account}, [`, `    ${inner0}`, `])`], notes: [`${as} counts for ${weightOf(account, as)} of the ${control.threshold} needed, so nothing runs yet: the proposal waits. Proposing counts as ${as}'s own approval.`, "The inner action runs, as ONE transaction with the approval that completes it, when the weights of those who approved reach the threshold."] }, (s) => {
+                const answer = send({ title: "Propose the deploy", signer: as, payer: as, key: `${as}'s own key`, actions: [`${as} → auth-multi::propose(${account}, [`, `    ${inner0}`, `])`], notes: [...consentNotes(opts, true), `${as} counts for ${weightOf(account, as)} of the ${control.threshold} needed, so nothing runs yet: the proposal waits. Proposing counts as ${as}'s own approval.`, "The inner action runs, as ONE transaction with the approval that completes it, when the weights of those who approved reach the threshold."] }, (s) => {
                     s.proposals[id] = { id, account, by: as, does: `files::deploy(${folder})`, approved: [as], args: { folder, code, site } };
                 });
-                return { ...answer, waiting: hooks.proposals(account)[0] };
+                return { ...withFreshness(answer, hooks.freshnessOf("deploy", account), opts), waiting: hooks.proposals(account)[0] };
             }
             const inner = `${account} → files::deploy(${account}/${folder}, code: ${code}, site: ${site}/)`;
             const wrap = isOwner && !managersOf(account).includes(as) ? `accounts::actAsOwner` : `${acct(account).authService}::actAs`;
-            return send({ title: "Deploy", signer: as, payer: as, key: `${as}'s own key, after ONE Approve on Home's sheet (no extra passkey prompt)`, actions: [`${as} → ${wrap}(${account}, [`, `    ${inner}`, `])`], notes: [`ONE transaction. ${wrap} checks that ${as} may act as ${account}; files::deploy then sets the code and the site in the same transaction, so both change or neither.`] }, (s) => {
+            return withFreshness(send({ title: "Deploy", signer: as, payer: as, key: `${as}'s own key`, actions: [`${as} → ${wrap}(${account}, [`, `    ${inner}`, `])`], notes: [...consentNotes(opts, true), `ONE transaction. ${wrap} checks that ${as} may act as ${account}; files::deploy then sets the code and the site in the same transaction, so both change or neither.`] }, (s) => {
                 s.setcode[account] = { account, codeHash: hash("sha256:9f2e"), folder };
                 s.files[`${account}/ (site)`] = { path: `${account}/ (site)`, root: hash("bafy") };
-            });
+            }), hooks.freshnessOf("deploy", account), opts);
         },
         /** A member approves what waits. The approval that reaches the threshold runs it, in the same transaction. */
         approve: (as, id) => {
@@ -337,7 +395,7 @@
          * "LIST YOUR APP", sent by the App Store: ONE transaction that sets the program the account runs, makes the
          * folder its site, and lists it. Refused unless every requirement of a listing passes.
          */
-        listApp: (as, account, folder, category) => {
+        listApp: (as, account, folder, category, opts) => {
             if (!acct(account)) return no(`There is no account named ${account}.`);
             if (!managersOf(account).includes(as) && ownerOf(account) !== as) return no(`You do not manage ${account}, so you cannot list it.`);
             const listing = hooks.listingOf(account, folder);
@@ -347,12 +405,15 @@
             const control = controlOf(account);
             if (control.kind === "team" && ownerOf(account) !== as && weightOf(account, as) < control.threshold) return no(`${account} is managed by a team. Listing by a team’s proposal is not part of this mock.`);
             const code = hash("sha256:9f2e");
+            const sets = hooks.setsProgram("list", account);
+            if (sets && badProgram) return no("The program in the folder cannot be used: it uses something the network does not allow.");
+            const rows = hooks.freshnessOf("list", account);
             const wrap = ownerOf(account) === as && !managersOf(account).includes(as) ? "accounts::actAsOwner" : `${acct(account).authService}::actAs`;
-            return send({ title: "List the app", signer: as, payer: as, key: `${as}'s PASSKEY (ALWAYS asked for: it replaces the program an account runs)`, actions: [`${as} → ${wrap}(${account}, [`, `    ${account} → setcode::authCode(${account}, ${code}, 0, 0)`, `    ${account} → ipfs::deploy("${folder}", [${listing.program}], site: true)`, `    ${account} → app-store::list("/${listing.pages}", "${listing.name}", "…", "${category}")`, `])`], notes: ["ONE transaction, issued by the App Store's side (its client plugin asks Files' to deploy): the program, the site and the listing change together or not at all.", "Home's sheet names each line's owning service; the passkey is asked for because of the first line.", "An update that changes only pages sends no setcode::authCode line, and then asks for no passkey (proposed; not played)."] }, (s) => {
-                s.setcode[account] = { account, codeHash: code, folder };
+            return withFreshness(send({ title: sets ? "List the app" : "Update the listing", signer: as, payer: as, key: `${as}'s own key`, actions: [`${as} → ${wrap}(${account}, [`, ...(sets ? [`    ${account} → setcode::authCode(${account}, ${code}, 0, 0)`] : []), `    ${account} → ipfs::deploy("${folder}", [${listing.program}], site: true)`, `    ${account} → app-store::list("/${listing.pages}", "${listing.name}", "…", "${category}")`, `])`], notes: ["ONE transaction, issued by the App Store's side (its client plugin asks Files' to deploy): the program, the site and the listing change together or not at all.", ...consentNotes(opts, sets), "Making the folder the site (Files) and listing it (App Store) are the manager's ordinary acts in the app they pressed the button in: neither asks a question of its own (a decision to confirm, README).", sets ? "An update that changes only pages carries no setcode::authCode line: the strictest freshness is then Files' looser one." : "Only pages and the listing change: no setcode::authCode line, so the strictest freshness is Files'."] }, (s) => {
+                if (sets) s.setcode[account] = { account, codeHash: code, folder };
                 s.files[`${account}/ (site)`] = { path: `${account}/ (site)`, root: hash("bafy") };
                 s["app-store"][account] = { account, name: listing.name, line: listing.line, category, path: `/${listing.pages}` };
-            });
+            }), rows, opts);
         },
         offerOwnership: (as, account, to, opts) => {
             const refused = ownerOnly(as, account, "hand it over");

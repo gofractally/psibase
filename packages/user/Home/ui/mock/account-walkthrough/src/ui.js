@@ -34,7 +34,7 @@
     const short = (name) => name.split("-")[0];
 
     // ---- where the screen is ----
-    const ui = { person: A, role: null, route: { page: "home" }, panel: null, ask: null, passkey: null, form: {}, said: null, step: 0, finished: false, details: false, steps: false, scheme: "auto" };
+    const ui = { person: A, role: null, route: { page: "home" }, panel: null, ask: null, confirm: null, passkeyAge: 20, passkey: null, form: {}, said: null, step: 0, finished: false, details: false, steps: false, scheme: "auto" };
     const go = (route, said) => {
         ui.route = route;
         ui.form = {};
@@ -728,7 +728,7 @@
         const may = own || S.standing(ui.person, name).manager || S.standing(ui.person, name).owner;
         const side = h("aside", { class: "fl-side" }, h("h4", {}, "Where your files are"), h("button", { class: "fl-place on", type: "button" }, h("span", { "aria-hidden": "true" }, "⛓"), h("span", {}, h("b", {}, `${name}/`), h("small", {}, `on ${NET}`))), h("button", { class: "fl-place", type: "button", "data-inert": "", title: "Not part of this mock" }, h("span", { "aria-hidden": "true" }, "💻"), h("span", {}, h("b", {}, "local/"), h("small", {}, "kept in this browser"))));
         const upload = h("button", { class: `fl-btn${has ? "" : " pri"}`, type: "button", id: "fl-upload", disabled: !may || has, onclick: () => sent(S.upload(ui.person, name, F), () => go({ page: "files", account: name, folder: F.name }, `Uploaded ${F.files.length} files to ${F.name}.`)) }, "Upload folder");
-        const deploy = has && h("button", { class: `fl-btn${live ? "" : " pri"}`, type: "button", id: "fl-deploy", disabled: !!waits, onclick: () => ((ui.ask = { account: name, folder: F.name }), draw()) }, live ? "Deploy again" : "Deploy");
+        const deploy = has && h("button", { class: `fl-btn${live ? "" : " pri"}`, type: "button", id: "fl-deploy", disabled: !!waits, onclick: () => startAsk({ kind: "deploy", via: "Files", account: name, folder: F.name }) }, live ? "Deploy again" : "Deploy");
         const rows = !has
             ? [h("div", { class: "fl-empty", id: "fl-empty" }, h("b", {}, "Nothing here yet"), h("span", {}, may ? "Upload a folder to start. A folder with an app and a website in it can be deployed." : `You do not manage ${name}.`))]
             : open
@@ -849,7 +849,7 @@
                     h("ul", { class: "as-reqs" }, reqs.map((r) => h("li", { "data-req": r.id, "data-ok": String(r.ok) }, h("span", { class: "as-tick", "aria-hidden": "true" }, r.ok ? "✓" : "✕"), h("span", {}, h("b", {}, r.says), !r.ok && h("small", {}, r.fix))))),
                     ui.form.refused && h("p", { class: "as-refused", role: "alert" }, ui.form.refused),
                     same && h("p", { class: "as-lede", id: "as-same" }, "Nothing has changed since it was listed."),
-                    h("button", { class: "as-btn pri", type: "button", id: "as-list-it", disabled: !ready || same, onclick: () => ((ui.ask = { kind: "list", account, folder, category: f.category }), draw()) }, was ? "Update listing" : "List it"),
+                    h("button", { class: "as-btn pri", type: "button", id: "as-list-it", disabled: !ready || same, onclick: () => startAsk({ kind: "list", via: "App Store", account, folder, category: f.category }) }, was ? "Update listing" : "List it"),
                 ),
             ),
         );
@@ -866,56 +866,81 @@
             storeListing({ account, ...S.listingOf(account, folder), category: l.category }, [h("button", { class: "as-btn pri", type: "button", id: "as-open", onclick: () => go({ page: "site", account }) }, "Open"), may && h("button", { class: "as-btn", type: "button", id: "as-update", onclick: () => go({ page: "store", sub: "preview", account, folder }) }, "Update listing")]),
         );
     };
-    /** HOME'S SHEET for "List it" (the dock's own, not the store's): three things, each named with the app that owns it. THE PASSKEY IS ALWAYS ASKED FOR. */
-    const listSheet = () => {
-        const { account, folder, category } = ui.ask;
-        const listing = S.listingOf(account, folder);
-        const item = (what, from, details) => h("li", {}, h("span", { class: "what" }, what), h("small", { class: "ax-from" }, from), h("details", {}, h("summary", {}, "Details"), h("code", {}, details)));
-        const close = () => ((ui.ask = null), draw());
-        const approve = () => {
-            ui.ask = null;
-            withPasskey(`Replace the program ${account} runs, and list it`, () => sent(S.listApp(ui.person, account, folder, category), () => go({ page: "store", sub: "app", account }, `Listed. ${account} is in the App Store as “${listing.name}” under ${category}.`)));
+    // =====================================================================================================
+    // SETTING A PROGRAM. HOME APPROVES NOTHING HERE: it is a router to the apps that know what is up.
+    //  1. The app that was pressed (Files, App Store) puts the send together. Where it sets a program, the service
+    //     that owns programs asks its own question, on its own page, in a window of Home's whose title bar says who
+    //     asks. Its client side has looked at the program already: each check is said in words.
+    //  2. Each client side declared, with the action it added, how fresh the passkey must be. JUST BEFORE SIGNING
+    //     Home takes the strictest, and only if the passkey was used longer ago than that shows its one small step,
+    //     "Confirm it's you": once for the whole send, never per action.
+    //  3. Files and the App Store ask no question of their own (README: a decision to confirm).
+    // =====================================================================================================
+    const PROGRAMS = "Programs";
+    const AGES = [[20, "just now", "20 s ago"], [120, "2 min ago", "2 min ago"], [600, "10 min ago", "10 min ago"], [86400, "yesterday", "a day ago"]];
+    const startAsk = (ask) => {
+        ui.form.refused = "";
+        ask.sets = S.setsProgram(ask.kind, ask.account);
+        // (No program is set: the program service has nothing to ask. Allowed before, and the checks pass: not asked again.)
+        if (!ask.sets) return sign(ask, {});
+        if (S.allowedAlways(ask.via, ask.account) && S.checkProgram(ask.account, ask.folder).checks.every((c) => c.ok)) return sign(ask, { remembered: true });
+        ui.ask = ask;
+        draw();
+    };
+    /** JUST BEFORE SIGNING: Home enforces the strictest freshness that the actions' own client sides declared. */
+    const sign = (ask, how) => {
+        ui.ask = null;
+        const min = S.strictest(S.freshnessOf(ask.kind, ask.account));
+        const age = ui.passkeyAge;
+        const asked = min === 0 || (min > 0 && age > min);
+        const passkey = { min, age, ageWords: AGES.find((a) => a[0] === age)[2], asked };
+        if (!asked) return sendAsk(ask, { ...how, passkey });
+        ui.confirm = { ask, then: () => ((ui.confirm = null), (ui.passkeyAge = 20), sendAsk(ask, { ...how, passkey })) };
+        draw();
+    };
+    const sendAsk = (ask, opts) => {
+        if (ask.kind === "list") return sent(S.listApp(ui.person, ask.account, ask.folder, ask.category, opts), () => go({ page: "store", sub: "app", account: ask.account }, `${ask.sets ? "Listed" : "Updated"}. ${ask.account} is in the App Store as “${S.account(ask.account).inStore.name}” under ${ask.category}.`));
+        sent(S.deploy(ui.person, ask.account, ask.folder, F.code, F.site, opts), () => go({ page: "files", account: ask.account, folder: ask.folder }));
+    };
+    /** HOME'S ONLY PART: the passkey, when it was last used too long ago. Who asks and why, in the app's own words; nothing else. */
+    const confirmSheet = () => {
+        const { ask, then } = ui.confirm;
+        const why = ask.kind === "list" ? `to ${ask.sets ? "list" : "update"} ${ask.account} in the App Store` : `to deploy ${ask.folder} to ${ask.account}`;
+        return h("div", { id: "ax-passkey", class: "home-confirm", role: "dialog", "aria-modal": "true", "aria-labelledby": "home-confirm-title" }, h("div", { class: "card", id: "home-confirm" }, h("div", { class: "ax-pk-ico", "aria-hidden": "true" }, "☝"), h("b", { id: "home-confirm-title" }, "Confirm it’s you"), h("p", { id: "home-confirm-why" }, `${ask.via} asks, ${why}.`), h("small", { class: "dim" }, "It has been a while since you used your passkey."), h("div", { class: "row" }, h("button", { class: "press", type: "button", id: "home-confirm-go", onclick: then }, "Use passkey"), h("button", { class: "press quiet", type: "button", id: "home-confirm-no", onclick: () => ((ui.confirm = null), (ui.form.refused = "Not confirmed, so nothing was sent."), draw()) }, "Cancel"))));
+    };
+    /** THE PROGRAM SERVICE'S OWN QUESTION, in a window of Home's: the title bar is Home's (who asks), the body is that service's page. */
+    const programAsk = () => {
+        const ask = ui.ask;
+        const { account, folder, via } = ask;
+        const p = S.checkProgram(account, folder);
+        const ok = p.checks.every((c) => c.ok);
+        const c = S.account(account).control;
+        const mine = c.kind === "team" && !S.standing(ui.person, account).owner ? c.members.find((m) => m.account === ui.person)?.weight ?? 0 : Infinity;
+        const waits = c.kind === "team" && mine < c.threshold;
+        const deny = () => ((ui.ask = null), (ui.form.refused = "Not allowed, so nothing was sent."), draw());
+        const always = h("input", { type: "checkbox", id: "program-always", onchange: (e) => (ask.always = e.target.checked) });
+        always.checked = !!ask.always;
+        const allow = () => {
+            if (ask.always) S.allowAlways(via, account);
+            sign(ask, { remembered: false, always: !!ask.always });
         };
         return h(
             "section",
             { id: "ask", role: "dialog", "aria-modal": "true", "aria-labelledby": "ask-app", "data-own": "" },
-            h("header", { tabindex: "-1" }, h("span", { id: "ask-mark" }, mark(account, "mark role")), h("div", { class: "grow" }, h("b", { id: "ask-app" }, `Sending as ${account}`), h("small", { id: "ask-why" }, `${ui.person} as ${account} · asked by App Store`)), h("button", { class: "ask-x", id: "ask-x", type: "button", "aria-label": "Close", onclick: close }, "×")),
+            h("header", { tabindex: "-1" }, h("span", { id: "ask-mark" }, mark("programs")), h("div", { class: "grow" }, h("b", { id: "ask-app" }, `${PROGRAMS} asks`), h("small", { id: "ask-why" }, `${ui.person} as ${account} · through ${via}`)), h("button", { class: "ask-x", id: "ask-x", type: "button", "aria-label": "Close", onclick: deny }, "×")),
             h(
                 "div",
                 { id: "ask-role" },
-                h("div", { id: "ask-approve" }, h("ol", { id: "ask-approve-list", "aria-label": "What is sent" }, item(`Replace the program ${account} runs`, "From the system", `with ${listing.program} from ${account}/${folder}/ · 212 KB`), item(`Make ${folder} the site of ${account}`, "From Files", `the folder ${listing.pages}/ becomes what ${account}.${S.NETWORK} shows`), item(`List ${account} in the App Store as “${listing.name}” under ${category}`, "From the App Store", `name, one line, icon, ${listing.shots} screenshots, description and terms, as previewed`))),
-                h("p", { class: "said bill", id: "ask-bill" }, `You (@${ui.person}) pay for sending it. All three happen together, or none does.`),
-                h("p", { class: "said", id: "ask-passkey-why" }, `Your passkey is asked for, because this replaces the program ${account} runs.`),
-                h("div", { id: "ask-role-foot" }, h("div", { class: "row" }, h("button", { class: "press", type: "button", id: "ask-role-approve", onclick: approve }, "Approve with passkey"), h("button", { class: "press quiet", type: "button", id: "ask-role-close", onclick: close }, "Cancel"))),
-            ),
-        );
-    };
-
-    // ---- Home's approval sheet (dock.css `#ask`, roles.css `#ask-approve`): what will change, in a person's words ----
-    const askSheet = () => {
-        const { account, folder } = ui.ask;
-        const item = (what, details) => h("li", {}, h("span", { class: "what" }, what), h("details", {}, h("summary", {}, "Details"), h("code", {}, details)));
-        const close = () => ((ui.ask = null), draw());
-        const c = S.account(account).control;
-        const mine = c.kind === "team" && !S.standing(ui.person, account).owner ? c.members.find((m) => m.account === ui.person)?.weight ?? 0 : Infinity;
-        const waits = c.kind === "team" && mine < c.threshold;
-        return h(
-            "section",
-            { id: "ask", role: "dialog", "aria-modal": "true", "aria-labelledby": "ask-app", "data-own": "" },
-            h("header", { tabindex: "-1" }, h("span", { id: "ask-mark" }, mark(account, "mark role")), h("div", { class: "grow" }, h("b", { id: "ask-app" }, `Sending as ${account}`), h("small", { id: "ask-why" }, `${ui.person} as ${account} · asked by Files`)), h("button", { class: "ask-x", id: "ask-x", type: "button", "aria-label": "Close", onclick: close }, "×")),
-            h(
-                "div",
-                { id: "ask-role" },
-                h("div", { id: "ask-approve" }, h("ol", { id: "ask-approve-list", "aria-label": "What is sent" }, item(`Make ${F.code} the app that ${account} runs`, `from ${account}/${folder}/${F.code} · 212 KB · replaces what it runs now`), item(`Make ${F.site}/ the website at ${account}.${S.NETWORK}`, `from ${account}/${folder}/${F.site}/ · 4 files · replaces the website there now`), item(`You pay for sending it`, `${ui.person} pays the usual cost. Both changes happen together, or neither does.`), waits && item(`It waits for the team: yours is the first approval`, `${meaning(c.members, c.threshold).words} Nothing changes until enough have approved.`))),
                 h(
                     "div",
-                    { id: "ask-role-foot" },
-                    h(
-                        "div",
-                        { class: "row" },
-                        h("button", { class: "press", type: "button", id: "ask-role-approve", onclick: () => ((ui.ask = null), sent(S.deploy(ui.person, account, folder, F.code, F.site), () => go({ page: "files", account, folder }))) }, waits ? "Approve and ask the team" : "Approve"),
-                        h("button", { class: "press quiet", type: "button", id: "ask-role-close", onclick: close }, "Cancel"),
-                    ),
+                    { class: "ax-program", id: "program-ask" },
+                    h("h3", {}, `Allow ${via} to replace the program ${account} runs?`),
+                    h("p", { class: "dim", id: "program-changes" }, p.changes),
+                    h("ul", { class: "as-reqs ax-checks", id: "program-checks" }, p.checks.map((x) => h("li", { "data-check": x.id, "data-ok": String(x.ok) }, h("span", { class: "as-tick", "aria-hidden": "true" }, x.ok ? "✓" : "✕"), h("span", {}, h("b", {}, x.says), !x.ok && h("small", {}, x.fix), x.id === "match" && h("details", { class: "ax-more" }, h("summary", {}, "Details"), h("code", {}, `${p.file} · fingerprint ${p.fingerprint}`)))))),
+                    !ok && h("p", { class: "ax-blocked", id: "program-blocked", role: "alert" }, "This program cannot be set, so nothing will be sent."),
+                    waits && ok && h("p", { class: "dim", id: "program-waits" }, `${account} is managed by a team: it waits for the team, and yours is the first approval. ${meaning(c.members, c.threshold).words}`),
+                    ok && h("label", { class: "ax-always" }, always, h("span", {}, h("b", {}, `Always allow ${via} to do this for ${account}`), h("small", {}, "You will not be asked again on this device. The checks above are still made every time."))),
+                    h("div", { class: "row ax-program-foot" }, h("button", { class: "press", type: "button", id: "program-allow", disabled: !ok, onclick: allow }, "Allow"), h("button", { class: "press quiet", type: "button", id: "program-deny", onclick: deny }, "Don’t allow")),
                 ),
             ),
         );
@@ -939,6 +964,13 @@
         if (!tables.length) return [h("p", { class: "mk-dim" }, "Nothing yet: no account has been created.")];
         return tables.map((t) => h("div", { class: "mk-table" }, h("div", { class: "mk-tname" }, h("code", {}, t)), h("table", {}, h("thead", {}, h("tr", {}, COLS[t].map((k) => h("th", {}, k)))), h("tbody", {}, Object.values(st[t]).map((r) => h("tr", {}, COLS[t].map((k) => h("td", {}, cell(r[k])))))))));
     };
+    /** "Freshness asked": one row per action (who declared it, T), and what Home enforced just before signing. */
+    const tWords = (t) => (t < 0 ? "-1 (no requirement: any session age)" : t === 0 ? "0 (confirm with the passkey now)" : `${t} s`);
+    const freshTable = (f) => [
+        h("h3", { id: "mk-fresh-head" }, "Freshness asked (each action carries `freshness: T` when its plugin adds it)"),
+        h("div", { class: "mk-table" }, h("table", { id: "mk-fresh" }, h("thead", {}, h("tr", {}, h("th", {}, "action"), h("th", {}, "declared by"), h("th", {}, "T"))), h("tbody", {}, f.rows.map((r) => h("tr", {}, h("td", {}, r.action), h("td", {}, r.by), h("td", {}, tWords(r.T))))))),
+        h("p", { id: "mk-enforced" }, `Enforced by Home just before signing: min = ${f.min < 0 ? "none" : `${f.min} s`} · passkey last used ${f.ageWords} → ${f.asked ? "asked (once, for the whole transaction)" : "not asked"}`),
+    ];
     const drawDetails = () => {
         const step = steps[ui.step];
         // (A change of key is the other mock's hooks': shown here while it is the last thing sent.)
@@ -954,7 +986,7 @@
                 h("h3", {}, "Sent"),
                 step.will && !step.done?.(ui) && h("div", { class: "mk-will" }, h("div", { class: "mk-dim" }, "This step will send (proposed):"), h("pre", {}, step.will.join("\n"))),
                 tx
-                    ? [h("div", { class: "mk-dim" }, `Last sent — transaction #${tx.no}: ${tx.title}`), h("pre", { id: "mk-actions" }, tx.actions.join("\n")), h("table", { class: "mk-kv" }, h("tbody", {}, h("tr", {}, h("th", {}, "Signs"), h("td", {}, tx.signer)), h("tr", {}, h("th", {}, "Pays"), h("td", {}, tx.payer)), h("tr", {}, h("th", {}, "Key"), h("td", {}, tx.key)))), h("ul", { class: "mk-notes" }, tx.notes.map((n) => h("li", {}, n)))]
+                    ? [h("div", { class: "mk-dim" }, `Last sent — transaction #${tx.no}: ${tx.title}`), h("pre", { id: "mk-actions" }, tx.actions.join("\n")), h("table", { class: "mk-kv" }, h("tbody", {}, h("tr", {}, h("th", {}, "Signs"), h("td", {}, tx.signer)), h("tr", {}, h("th", {}, "Pays"), h("td", {}, tx.payer)), h("tr", {}, h("th", {}, "Key"), h("td", {}, tx.key)))), h("ul", { class: "mk-notes" }, tx.notes.map((n) => h("li", {}, n))), tx.freshness && freshTable(tx.freshness)]
                     : h("p", { class: "mk-dim" }, "Nothing has been sent yet."),
             ),
             h("div", { class: "mk-col" }, h("h3", {}, "Changed"), tx ? tx.changes.map((c) => changeTable(c, ui.keyTx ? KEY_COLS : undefined)) : h("p", { class: "mk-dim" }, "—"), h("h3", {}, "Chain state now (proposed tables)"), stateNow(), ui.route.page === "account" && !ui.route.sub && [h("h3", { id: "mk-about-head" }, "Where the About block’s facts come from today"), h("div", { class: "mk-table" }, h("table", { id: "mk-about" }, h("thead", {}, h("tr", {}, h("th", {}, "fact"), h("th", {}, "source"), h("th", {}, "today"))), h("tbody", {}, ABOUT_SOURCES.map(([fact, source, today]) => h("tr", {}, h("th", {}, fact), h("td", {}, source), h("td", { class: /NOT RECORDED/.test(today) ? "mk-ch" : "" }, today))))))]),
@@ -966,13 +998,15 @@
         K.reset();
         ui.keyTx = null;
         step.prep();
-        Object.assign(ui, { about: undefined, step: index, finished: false, person: step.who, role: step.role || null, route: { ...step.at }, panel: step.panel || null, ask: step.ask ? { account: SHOP, folder: F.name, ...(step.ask === true ? {} : step.ask) } : null, passkey: null, form: { ...(step.form || {}) }, said: null, steps: false });
+        Object.assign(ui, { about: undefined, step: index, finished: false, person: step.who, role: step.role || null, route: { ...step.at }, panel: step.panel || null, ask: null, confirm: null, passkeyAge: step.age ?? 20, passkey: null, form: { ...(step.form || {}) }, said: null, steps: false });
+        S.programFails(!!step.bad);
+        if (step.asking) return startAsk({ account: SHOP, folder: F.name, ...step.asking });
         draw();
         $("stage").scrollTop = 0;
     };
     const switchPerson = (person) => {
         if (person === ui.person) return;
-        Object.assign(ui, { person, role: null, route: { page: "home" }, panel: null, ask: null, passkey: null, form: {}, said: null });
+        Object.assign(ui, { person, role: null, route: { page: "home" }, panel: null, ask: null, confirm: null, passkey: null, form: {}, said: null });
         // (The switch stands for signing in as that person. Where the walk's next step is that person's, it opens there.)
         const step = steps[ui.step], next = steps[ui.step + 1];
         if (step.done?.(ui) && next && next.flow === step.flow && next.who === person) ui.route = { ...next.at };
@@ -1004,6 +1038,13 @@
         $("mk-hint").replaceChildren(h("div", { class: "mk-hint-words" }, h("b", { id: "mk-step-title" }, `${step.id} · ${flow.name}: ${step.title}`), h("span", { id: "mk-press" }, ui.finished && !step.end ? "Done. Pick another step, or press Next." : step.press)), h("div", { class: "mk-nav" }, h("button", { class: "mk-btn", type: "button", id: "mk-back", disabled: ui.step === 0, onclick: () => jump(ui.step - 1) }, "‹ Back"), h("button", { class: "mk-btn pri", type: "button", id: "mk-next", disabled: ui.step === steps.length - 1, onclick: () => jump(ui.step + 1) }, "Next ›")));
         $("mk-people").replaceChildren(h("span", { class: "mk-lab" }, "You are"), ...S.PEOPLE.map((p) => h("button", { class: "mk-seg", type: "button", id: `mk-as-${short(p)}`, "aria-pressed": String(ui.person === p), title: `Stands for signing in as ${p}`, onclick: () => switchPerson(p) }, short(p))));
         $("mk-scheme").replaceChildren(...["dark", "auto", "light"].map((s) => h("button", { class: "mk-seg", type: "button", id: `mk-scheme-${s}`, "aria-pressed": String(ui.scheme === s), onclick: () => ((ui.scheme = s), draw()) }, s.charAt(0).toUpperCase() + s.slice(1))));
+        const choose = (id, label, value, options, onchange) => {
+            const sel = h("select", { class: "mk-sel", id, "aria-label": label, onchange: (e) => (onchange(e.target.value), draw()) }, options.map(([v, words]) => h("option", { value: String(v) }, words)));
+            sel.value = String(value);
+            return [h("span", { class: "mk-lab keep" }, label), sel];
+        };
+        $("mk-passkey").replaceChildren(...choose("mk-passkey-age", "Passkey last used", ui.passkeyAge, AGES, (v) => (ui.passkeyAge = Number(v))));
+        $("mk-program").replaceChildren(...choose("mk-program-state", "The program", S.checkProgram(SHOP, F.name).checks.every((c) => c.ok) ? "ok" : "bad", [["ok", "passes"], ["bad", "fails a check"]], (v) => S.programFails(v === "bad")));
         if (ui.scheme === "auto") delete document.documentElement.dataset.scheme;
         else document.documentElement.dataset.scheme = ui.scheme;
         drawDetails();
@@ -1024,7 +1065,7 @@
         $("panel-me").replaceChildren(...(ui.panel === "me" ? mePanel() : []));
         const stage = $("stage");
         const keep = stage.scrollTop;
-        stage.replaceChildren(PAGES[ui.route.page](), ...(ui.ask ? [ui.ask.kind === "list" ? listSheet() : askSheet()] : []), ...(ui.passkey ? [passkeySheet()] : []));
+        stage.replaceChildren(PAGES[ui.route.page](), ...(ui.ask ? [programAsk()] : []), ...(ui.confirm ? [confirmSheet()] : []), ...(ui.passkey ? [passkeySheet()] : []));
         stage.scrollTop = keep;
         drawChrome();
     };

@@ -97,16 +97,18 @@ sets `pendingRecovery` and moves nothing for 7 days; the manager is untouched by
 - **ONE transaction:** `bob-2026 → auth-delg::actAs(shop-2026, [ shop-2026 → files::deploy(shop-2026/shop-site, code: service.wasm, site: site/) ])`.
   `files::deploy`, running as the account, sets the account's code (`setcode { account, codeHash }`) AND points the
   account's website at the `site/` subfolder's root (`files { path: "shop-2026/ (site)", root }`): both or neither.
-- **Before it is sent:** Home's approval sheet (the real `#ask` / `#ask-approve` shape), title "Sending as shop-2026",
-  under it "bob-2026 as shop-2026 · asked by Files", three lines in a person's words, each with its argument behind a
-  closed Details: "Make service.wasm the app that shop-2026 runs", "Make site/ the website at
-  shop-2026.psinet.example", "You pay for sending it". One **Approve**; no passkey prompt after it.
+- **Before it is sent:** Home approves nothing. The service that owns programs (`setcode`; called **Programs** here)
+  asks its own question on its own page, in a window of Home's whose title bar says who asks ("Programs asks",
+  "bob-2026 as shop-2026 · through Files"): "Allow Files to replace the program shop-2026 runs?", what will change,
+  four client-side checks in words, "Always allow Files to do this for shop-2026" (off), **Allow** / **Don't allow**.
+  Then, just before signing, Home enforces the passkey freshness (below). In this mock a deploy from Files ALWAYS
+  carries the program, so Programs always asks; an update of pages only is played in the store (flow 3b, step 3b.9).
 - **What "Deployed" shows:** a green note in the folder: "Deployed — Live at shop-2026.psinet.example — the app from
   service.wasm, the website from site/", with **Open** (the site at that address). The button becomes "Deploy again".
   The account's page gains a card "It is live" with the same address.
 - **Refusals in words:** not a manager ("You do not manage shop-2026, so you cannot deploy to it."); folder not
-  uploaded. A member of a team whose weight alone is not enough is NOT refused: the sheet says "It waits for the team:
-  yours is the first approval", the button reads "Approve and ask the team", and the one transaction is
+  uploaded; a program that fails a check. A member of a team whose weight alone is not enough is NOT refused:
+  Programs' page says "it waits for the team, and yours is the first approval", and the one transaction is
   `auth-multi::propose(account, [ files::deploy(…) ])`; Files then shows "Waiting for 1 more approval" and who can.
 
 ## What the mock assumes of the App Store's "List your app" (flow 3b)
@@ -122,18 +124,41 @@ sets `pendingRecovery` and moves nothing for 7 days; the manager is untouched by
 - **ONE transaction, issued from the App Store's side:**
   `bob-2026 → auth-delg::actAs(shop-2026, [ shop-2026 → setcode::authCode(shop-2026, <sha-256 of service.wasm>, 0, 0), shop-2026 → ipfs::deploy("shop-site", [service.wasm], site: true), shop-2026 → app-store::list("/site", "Shop", "…", "Shopping") ])`.
   State: the `setcode` row, the `files` site row, the `app-store` row.
-- **Home's sheet** (the dock's, not the store's): the three things in a person's words, each with the app that owns
-  it ("From the system", "From Files", "From the App Store"); "bob-2026 as shop-2026 · asked by App Store"; who
-  pays; and ALWAYS the passkey, with the one line why ("because this replaces the program shop-2026 runs").
+- **Who asks what** (owner: "Home is not the one that can approve setcode and is entirely a router to other apps
+  that know what is up"):
+  1. **Programs' own question** (setcode's client plugin), on its own page in a window of Home's: "Allow App Store to
+     replace the program shop-2026 runs?"; what will change ("shop-2026 runs no program yet" / "It replaces the
+     program shop-2026 runs now"); the checks it made on this device before anything is sent ("It is a valid
+     program", "It only uses what the network allows", "Size 212 KB — within the limit", "It matches the file in
+     shop-site", the fingerprint behind Details); "Always allow App Store to do this for shop-2026" (off by default);
+     **Allow** (the one primary) and **Don't allow** (nothing is sent, and the store says so). A failing check ("It
+     uses something the network does not allow") disables Allow and says what to do.
+  2. **Passkey freshness, enforced by Home just before signing.** Each plugin that adds an action declares
+     `freshness: T` with it (no separate call): T > 0 = seconds since the passkey was last used; 0 = confirm with the
+     passkey now; -1 = no requirement. The mock's values: `setcode::authCode` 60, `ipfs::deploy` / `files::deploy`
+     3600, `app-store::list` -1. Nothing is asked while the transaction is put together. Just before signing Home
+     takes the strictest (the minimum of those ≥ 0) and, only if the passkey was used longer ago, shows its one small
+     step "Confirm it's you" ("App Store asks, to list shop-2026 in the App Store."): once for the whole transaction.
+     The strip's "Passkey last used" (just now / 2 min / 10 min / yesterday) makes the result change; Details shows
+     the table "Freshness asked" and "Enforced: min = 60 s · passkey last used 2 min ago → asked".
+  3. **Files and the App Store ask nothing of their own here**: making the folder the site and listing it are the
+     manager's ordinary acts in the app whose button was pressed. A DECISION TO CONFIRM.
+  Order on screen: List it → Programs' question (Allow) → [Home's passkey step, only if stale] → Listed.
 - **Listed:** the store's page of the app, "Open", and "Update listing" (opens the preview again; with nothing
-  changed it says so and sends nothing. An update of pages only would carry no `setcode::authCode` line and ask for
-  no passkey: proposed, not played).
+  changed it says so and sends nothing). An update of the listing only (step 3b.9: another category) carries no
+  `setcode::authCode` line: Programs asks nothing, the strictest freshness is Files' 3600 s, and ten minutes after
+  the passkey nobody asks anything. Details says "consent: none asked".
+- Details of the transaction: the lines as before, plus "consent: setcode's client plugin, remembered: no/yes" and
+  which layer showed its page.
 - bob is NOT in the role when he does this: he chose the account inside the store, and the bar still says bob-2026.
 
 ## What is faked
 
 - The folder chooser: "Upload folder" always picks the same `shop-site/` (5 files). No real files, sizes or hashes.
-- The passkey: a stand-in sheet with Continue, where the device's own prompt would be.
+- The passkey: a stand-in sheet, where the device's own prompt would be. How long ago it was used is chosen in the
+  mock's strip ("Passkey last used"); using it sets "just now".
+- The program's checks: always the same four; "The program: fails a check" in the strip makes one fail. Nothing is
+  read or validated. "Always allow" is kept in memory until the next step is picked.
 - "You are: alice / bob / carol" in the mock's strip stands for signing in as that person. Where the walk's next step
   is that person's, the switch opens the screen that step starts on (carol "arrives from the market's list").
 - The market is three screens (what listing means, listed, bought); there is no list of listings, no bids, no payment.
@@ -227,3 +252,21 @@ Things that had to be decided to make the screens coherent, or that would not co
 15. **The level chip in the bar** says "Manager" or "Owner" here; the real chip says View / Propose / Approve.
 16. **Who pays for what the account does** after a hand-over: the New account page says "Owned by @alice. You pay for
     what it does." Does the payer follow the token?
+24. **What is the program app called?** The `setcode` service needs a plain name for the title bar of its question.
+    The mock says **"Programs"** ("Programs asks"); the other candidate is **"Installer"**. ("System" says too little.)
+25. **Where is "Always allow App Store to do this for shop-2026" kept, and how is it taken back?** The mock keeps it
+    on the device, with the program app's client side. Suggested: listed in the Permissions page, per app and per
+    account, with "Stop allowing". If it is kept on the chain instead, it follows the person to other devices.
+26. **Does a remembered allow survive a hand-over of ownership?** Suggested: NO. It belongs to the person who gave
+    it, for that account; a new owner or a new manager starts with none.
+27. **Who validates when the terminal (clpsi) deploys?** The checks are the client side's. Does clpsi run the same
+    checks before it sends, and does the service refuse the same things on the chain, so that a client that skips
+    them gains nothing?
+28. **The value of T for each action.** The mock uses setcode 60 s, Files' deploy 3600 s, App Store's list -1. Who
+    sets them (the app, the network, the person in Settings), and may a person make them stricter?
+29. **A pages-only update asks nothing at all** in the mock (no program question; freshness 3600 s). bob acts as
+    shop-2026 there and no service showed a page of its own: should Home's "Sending as shop-2026" sheet show then?
+30. **A deploy from Files always carries the program** in the mock, so Programs always asks. Should Files leave the
+    program line out when the file has not changed, as the store's update does?
+31. **A team's proposal** (flow 5b): the proposer answers Programs' question; do those who approve later see the
+    same page and the same checks before their approval?

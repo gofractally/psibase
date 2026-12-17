@@ -37,6 +37,8 @@ const walkAt = async (browser, size) => {
     await page.goto(url);
     await page.waitForFunction(() => !!window.Mock);
     if (process.env.PLANT === "approve") await page.evaluate(() => (window.Mock.hooks.approve = () => ({ ok: true, tx: { title: "Approve, and it runs" } })));
+    // (The planted fault for the freshness rule: the LOOSEST is taken instead of the strictest.)
+    if (process.env.PLANT === "strictest") await page.evaluate(() => (window.Mock.hooks.strictest = (rows) => Math.max(...rows.map((r) => r.T))));
     if (process.env.PLANT === "listApp") await page.evaluate(() => (window.Mock.hooks.listApp = () => ({ ok: true, tx: {} })));
     if (process.env.PLANT === "setManager") await page.evaluate(() => (window.Mock.hooks.setManager = () => ({ ok: true })));
 
@@ -143,9 +145,13 @@ const walkAt = async (browser, size) => {
     await press('[data-open="files"]');
     await press("#fl-upload");
     await press("#fl-deploy");
-    check((await page.locator("#ask-approve-list li").count()) === 3, "Home's sheet does not list what will change");
-    await press("#ask-role-approve");
-    await absent("#ax-passkey", "a deploy asked for the passkey after Approve");
+    // (The program app asks, on its own page, in a window of Home's. The passkey was used just now: Home asks nothing.)
+    check((await page.locator("#ask-app").innerText()) === "Programs asks" && /through Files/.test(await page.locator("#ask-why").innerText()), "the window's title bar does not say who asks");
+    check((await page.locator('#program-checks li[data-ok="true"]').count()) === 4 && /runs no program yet/.test(await page.locator("#program-changes").innerText()), "the program app's page lacks its checks, or what will change");
+    check(!(await page.locator("#program-always").isChecked()), "Always allow is on before the person chose it");
+    await press("#program-allow");
+    await absent("#home-confirm", "Home asked for the passkey though it was used just now");
+    check(await page.evaluate(() => { const t = window.Mock.hooks.last(); return /consent: setcode's client plugin, on its own page in a window of Home's, remembered: no/.test(t.notes.join(" | ")) && t.freshness.min === 60 && t.freshness.asked === false; }), "Details does not say which layer showed its page, or what freshness was enforced");
     await press("#fl-open-live");
     check((await page.locator("#site-address").innerText()) === "shop-2026.psinet.example", "the site is not at its address");
     await reached("3", "3.7");
@@ -173,16 +179,54 @@ const walkAt = async (browser, size) => {
     await press("#as-cat-Shopping");
     check((await page.locator('.as-reqs li[data-ok="false"]').count()) === 0 && (await page.locator(".as-reqs li").count()) === 9, "not every requirement passes after the category is chosen");
     check(/Shopping/.test(await inner(".as-preview .as-card")), "the preview's card does not show the chosen category");
+    const sentSoFar = () => page.evaluate(() => window.Mock.hooks.log().length);
+    const before = await sentSoFar();
+    // (THE PASSKEY WAS USED 2 MINUTES AGO. Nothing is asked of it while the send is put together: the program app's question comes first.)
+    await page.locator("#mk-passkey-age").selectOption("120");
     await press("#as-list-it");
-    check((await page.locator("#ask-approve-list .ax-from").allInnerTexts()).join("|") === "From the system|From Files|From the App Store", "Home's sheet does not name the owner of each line");
-    check(/asked by App Store/.test(await inner("#ask-why")) && /bob-2026 as shop-2026/.test(await inner("#ask-why")) && /pay/.test(await inner("#ask-bill")) && /because this replaces the program/.test(await inner("#ask-passkey-why")), "Home's sheet does not say who acts, who pays, or why the passkey is asked for");
-    await press("#ask-role-approve");
-    check((await page.locator("#ax-passkey").count()) === 1 && !(await page.evaluate(() => window.Mock.hooks.account("shop-2026").inStore)), "replacing a program did not ask for the passkey first");
-    await press("#pk-go");
+    await absent("#home-confirm", "Home asked for the passkey before the program app's question");
+    check((await inner("#ask-app")) === "Programs asks" && /bob-2026 as shop-2026 · through App Store/.test(await inner("#ask-why")), "the window's title bar does not say who asks, for whom, through which app");
+    check(/^Allow App Store to replace the program shop-2026 runs\?/.test(await inner("#program-ask")) && (await page.locator('#program-checks li[data-ok="true"]').count()) === 4, "the program app's question, or its four checks, is not on its page");
+    // (DON'T ALLOW: nothing is sent, and the page says so.)
+    await press("#program-deny");
+    check((await sentSoFar()) === before && !(await page.evaluate(() => window.Mock.hooks.account("shop-2026").inStore)) && /nothing was sent/.test(await inner(".as-refused")), "Don't allow sent something, or did not say that nothing was sent");
+    // (A PROGRAM THAT FAILS A CHECK: Allow cannot be pressed, and the words say what to do.)
+    await page.locator("#mk-program-state").selectOption("bad");
+    await press("#as-list-it");
+    check((await page.locator("#program-allow").isDisabled()) && /does not allow/.test(await inner('#program-checks li[data-ok="false"]')) && /Build it without that/.test(await inner('#program-checks li[data-ok="false"]')), "a program that fails a check can be allowed, or is not told how to put it right");
+    await snap("03b-4b-program-fails-a-check", "#ask-app");
+    await refuses(() => !window.Mock.hooks.listApp("bob-2026", "shop-2026", "shop-site", "Shopping").ok, "the store lists a program that fails a check");
+    await press("#program-deny");
+    check((await sentSoFar()) === before, "a program that fails a check was sent");
+    await page.locator("#mk-program-state").selectOption("ok");
+    // (ALLOW, with "Always allow" chosen. JUST BEFORE SIGNING Home takes the strictest: 60 s wins over 3600, and 2 minutes is longer.)
+    await press("#as-list-it");
+    await page.locator("#program-always").check();
+    await snap("03b-4c-programs-asks", "#ask-app");
+    await press("#program-allow");
+    check((await page.locator("#home-confirm").count()) === 1 && (await sentSoFar()) === before, "with the passkey used 2 minutes ago, Home's step did not come before signing (the strictest, 60 s, must win over 3600)");
+    check((await inner("#home-confirm-why")) === "App Store asks, to list shop-2026 in the App Store.", `Home's step does not say who asks and why: ${await inner("#home-confirm-why")}`);
+    await snap("03b-4d-home-confirm-its-you", "#home-confirm-go");
+    await press("#home-confirm-go");
+    await absent("#home-confirm", "Home asked for the passkey a second time");
+    check((await sentSoFar()) === before + 1, "Allow did not send exactly one transaction");
+    check(await page.evaluate(() => { const t = window.Mock.hooks.last(); return /remembered: no \(kept from now on/.test(t.notes.join(" | ")) && t.freshness.rows.length === 3 && t.freshness.min === 60 && t.freshness.asked === true; }), "Details lacks the consent line or the freshness enforced");
+    check(await page.evaluate(() => window.Mock.hooks.allowedAlways("App Store", "shop-2026") && !window.Mock.hooks.allowedAlways("Files", "shop-2026")), "Always allow was not kept for this app and this account only");
+    await press("#mk-details-sum");
+    check((await page.locator("#mk-fresh tbody tr").count()) === 3 && /min = 60 s · passkey last used 2 min ago → asked/.test(await inner("#mk-enforced")), `Details does not show the freshness table and what was enforced: ${await inner("#mk-enforced")}`);
+    await press("#mk-details-sum");
     await reached("3b", "3b.6");
     check((await page.locator("#as-open").isVisible()) && (await page.locator("#as-update").isVisible()), "the listed page lacks Open or Update listing");
     await press("#as-update");
     check((await page.locator("#as-list-it").isDisabled()) && /Nothing has changed/.test(await inner("#as-same")), "an update with nothing changed can be sent");
+    // (AN UPDATE OF THE LISTING ONLY: no program is set, so the program app asks nothing, and the strictest freshness is
+    //  Files' 3600 s: ten minutes after the passkey, nobody asks anything.)
+    await page.locator("#mk-passkey-age").selectOption("600");
+    await press("#as-cat-Tools");
+    await press("#as-list-it");
+    await absent("#program-ask", "the program app asked though no program is set");
+    await absent("#home-confirm", "an update of pages only asked for the passkey");
+    check(await page.evaluate(() => { const t = window.Mock.hooks.last(); return window.Mock.hooks.account("shop-2026").inStore.category === "Tools" && !/setcode::authCode/.test(t.actions.join(" ")) && t.freshness.min === 3600 && t.freshness.asked === false; }), "the update of the listing was not sent without a program line, or its freshness is not Files'");
 
     // ---- 4. hand over ----
     await step("4.1");
@@ -293,8 +337,8 @@ const walkAt = async (browser, size) => {
     await step("5b.1");
     const codeBefore = await page.evaluate(() => window.Mock.hooks.state().setcode["shop-2026"].codeHash);
     await press("#fl-deploy");
-    check((await page.locator("#ask-approve-list li").count()) === 4, "Home's sheet does not say that it waits for the team");
-    await press("#ask-role-approve");
+    check(/waits for the team/.test(await page.locator("#program-waits").innerText()), "the one who proposes is not told that it waits for the team");
+    await press("#program-allow");
     check(/^Waiting for 1 more approval$/.test(await page.locator("#fl-waiting b").innerText()), "the one who proposed is not told that it waits for 1 more approval");
     check((await page.evaluate(() => window.Mock.hooks.state().setcode["shop-2026"].codeHash)) === codeBefore, "a proposal that only waits changed what the account runs");
     check(await page.locator("#fl-deploy").isDisabled(), "a second deploy can be proposed while one waits");
