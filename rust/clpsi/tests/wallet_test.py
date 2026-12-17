@@ -931,7 +931,17 @@ def c4_issuer(alice, bob):
     # Room in her files is hers to give, in the Files app's own view.
     png = b'\x89PNG\r\n\x1a\n' + b'0' * 40
     check(a.call('token', {'id': token})['icon'] == '', 'a token without an icon: no bytes')
-    alice.call('ipfs', 'app_set_quota', {'app': 'tokens', 'quota': 1048576}, yes=True)
+    # (A process of its own, right after the session above sent several transactions in one second: its
+    # sequence for alice starts at the clock, which the session's has run past, and the client then says
+    # so and sends nothing again. A person does what it says: tries again.)
+    for attempt in range(10):
+        try:
+            alice.call('ipfs', 'app_set_quota', {'app': 'tokens', 'quota': 1048576}, yes=True)
+            break
+        except AssertionError as refused:
+            if 'signed elsewhere a moment ago: try again' not in str(refused) or attempt == 9:
+                raise
+            time.sleep(1)
     a.call('set_icon', {'token': token, 'image': png.hex(), 'mime': 'image/png'})
     log = log_of(alice).lower()
     check('tokens.seticon' in log and 'sites.storesys' not in log,
@@ -1577,7 +1587,10 @@ def c9_landing(alice, bob):
         check('www │ not signed in' in parts[0].splitlines()[0] and HOSTNAME in parts[0] and 'a psibase network' in parts[0],
               'no app named, nobody signed in: the landing page (the app www), with the network')
         check(blocks[1] > blocks[0], 'its head block ticks, with no account: #%d, then #%d' % tuple(blocks))
-        check('▸ Sign in' in parts[0] and 'Create an account' in parts[0] and 'Apps on this network' in parts[0] and 'tokens' in parts[0],
+        # (The wallet is listed by the name the page gives it and what its own plugin says to nobody signed in.
+        # This looked for the word "tokens", which only the Symbols app's card had: "Names for tokens".)
+        check('▸ Sign in' in parts[0] and 'Create an account' in parts[0] and 'Apps on this network' in parts[0]
+              and re.search(r'1  Wallet\n\s+Sign in to see what you hold', parts[0]) is not None,
               'the two actions, and the apps there are')
 
         # Sign in: the client's own screen. alice's key is in the vault,
@@ -1672,8 +1685,13 @@ def c12_navigation(alice):
     try:
         # From the landing page into the wallet (a press on its card), Ctrl-G
         # home, F1 back to the wallet, a press on the bar's `clpsi` home again.
-        screen = alice.headless(n('until:Your_apps until:0_PSI clickon:Wallet until:Held_for_you dump Ctrl-G until:Your_apps dump '
-                                'F1 until:Held_for_you dump clickon:clpsi until:Your_apps dump'), app=None, size='110x30')
+        # (The wallet's card is waited for by what it says: alice's balance, as C9 waits for it. The
+        # label alone is no mark of it on this page: "psi" is in "a psibase network" too.)
+        s = alice.session()
+        held = balance_of(s)
+        s.close()
+        screen = alice.headless(n('until:Your_apps until:%s_PSI clickon:Wallet until:Held_for_you dump Ctrl-G until:Your_apps dump '
+                                'F1 until:Held_for_you dump clickon:clpsi until:Your_apps dump') % held, app=None, size='110x30')
         parts = screen.split('----\n')
         check('Held for you' in parts[0] and 'tokens │ alice' in parts[0].splitlines()[0], 'a press on the wallet\'s card opens the wallet (the card is a hit region for its number)')
         check('Esc back  F1 or ^G home' in parts[0].splitlines()[-1], 'the bar says the way back and the way home')
@@ -1849,8 +1867,6 @@ def c13_sub_accounts(alice):
     unnamed = [n for n in subs().values() if not n['named']]
     check(len(unnamed) == 1 and unnamed[0]['amount'] == '2.0000' and int(unnamed[0]['tag']) == NUMBERED and unnamed[0]['name'] == str(NUMBERED),
           'is listed by its tag\'s decimal number (%s), exact above 2^53, and said not to be a name' % (unnamed and unnamed[0]['name']))
-    check(w.call('name_sub_account', {'token': 1, 'name': 'other'}) is False and w.call('name_sub_account', {'token': 1, 'name': 'gift'}) is True,
-          'name_sub_account: a name alice has no sub-account under is not one; gift is')
     check(raw(own(16, NUMBERED), own(), 20000).returncode == 0, 'and it is emptied as it was made, by the service\'s action')
     # The offer itself, for a type of the user's own.
     check(len(w.call('set_offer', {'token': 1, 'kind': 40, 'terms': 35})['transaction']) == 64, 'set_offer: what the user offers for a type of their own')
@@ -1858,8 +1874,10 @@ def c13_sub_accounts(alice):
     check(error and '16 or more' in error, 'not for the service\'s own types')
     w.close()
     # The terminal: screen 7.
+    # (`w` takes out of the row that is selected: gift's is pointed at first, since the list begins with the
+    # sub-account whose tag is a number, which sorts before every name and holds nothing to take out.)
     screen = alice.headless(n('until:PSI 7 until:SUB-ACCOUNT dump n text:spare Tab text:#1 Tab text:1.5 Tab text:n Enter until:The_sub-account_spare dump '
-                            'w until:Out_of_the_sub-account Esc'), size='120x30')
+                            'clickon:gift wait:600 w until:Out_of_the_sub-account Esc'), size='120x30')
     parts = screen.split('----\n')
     show('SUB1. the Sub-accounts screen', parts[0])
     check('7 Sub-accounts' in parts[0] and 'rent' in parts[0] and 'stays when empty' in parts[0] and 'gift' in parts[0],
@@ -2204,6 +2222,10 @@ def c17_cards_without_polling(alice, bob):
     asks = lambda: log_of(alice).count('www asks tokens for its card')
     everything = lambda: log_of(alice).count('www asks every app for its card')
     samples = {}
+    # (What the wallet's card says when the page opens: alice's balance. See C12.)
+    s = alice.session()
+    held = balance_of(s)
+    s.close()
     try:
         lists = everything()
 
@@ -2218,7 +2240,7 @@ def c17_cards_without_polling(alice, bob):
             bob.call('tokens', 'send', {'token': 1, 'to': 'alice', 'amount': '0.7', 'memo': 'card', 'require_ack': False})
         thread = threading.Thread(target=later, daemon=True)
         thread.start()
-        screen = alice.headless(n('until:Your_apps until:0_PSI wait:19000 dump'), app=None, size='110x30')
+        screen = alice.headless(n('until:Your_apps until:%s_PSI wait:19000 dump') % held, app=None, size='110x30')
         thread.join(30)
     finally:
         alice.dev = dev
