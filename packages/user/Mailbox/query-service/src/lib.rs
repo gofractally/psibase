@@ -91,7 +91,7 @@ mod service {
         let header = call_or_abort(act.sender, act.service, act.method, &act.rawData, 0);
         use psibase::BlockHeaderPsszAccessors;
         let time = psio::PsszView::<BlockHeader>::trusted(&header).time();
-        (i64::from_le_bytes(time.bytes()[..8].try_into().unwrap()) / 1_000_000) as u32
+        u32::from_le_bytes(time.bytes()[..4].try_into().unwrap())
     }
 
     /// The slot (to, from), where it is there and has not expired.

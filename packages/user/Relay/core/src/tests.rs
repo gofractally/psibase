@@ -340,9 +340,9 @@ fn with_an_empty_place(exact: &[u8]) -> Vec<u8> {
     let fixed = word(0) as usize;
     let region = &exact[4..];
     let mut out = ((fixed + 4) as u32).to_le_bytes().to_vec();
-    // The members that are not places: the 156 bytes every header has.
-    out.extend_from_slice(&region[..156]);
-    for place in (156..fixed).step_by(4) {
+    // The members that are not places: the 152 bytes every header has.
+    out.extend_from_slice(&region[..152]);
+    for place in (152..fixed).step_by(4) {
         out.extend_from_slice(&(word(4 + place) + 4).to_le_bytes());
     }
     out.extend_from_slice(&((region.len() + 4) as u32).to_le_bytes());

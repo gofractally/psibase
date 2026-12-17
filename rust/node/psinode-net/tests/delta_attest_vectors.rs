@@ -55,7 +55,7 @@ fn header(delta: bool, set: bool) -> BlockHeader {
     BlockHeader {
         previous: [1; 32],
         blockNum: 300,
-        time: BlockTime::from_ticks(77_000_000),
+        time: BlockTime::from_ticks(77),
         producer: account("alice"),
         term: 3,
         commitNum: 298,

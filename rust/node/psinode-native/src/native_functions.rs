@@ -995,7 +995,7 @@ pub const MAX_SEQUENCE_COUNT: u32 = (1 << 24) - 1;
 /// `getSequence`: a block's time in whole seconds (rounded down), the
 /// high half of the numbers made in it.
 pub fn sequence_seconds(time: psibase::BlockTime) -> u32 {
-    time.ticks().div_euclid(1_000_000) as u32
+    time.ticks()
 }
 
 fn tc_of(cx: &HostContext<'_, NativeFunctions>) -> Rc<TransactionContext> {

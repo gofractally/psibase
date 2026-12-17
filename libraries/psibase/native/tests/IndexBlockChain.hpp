@@ -343,10 +343,12 @@ namespace
          const auto               num = std::to_string(block.header.blockNum);
          std::vector<std::string> result;
          result.push_back("block\t" + num + "\t" + hexOf(id) + "\t" + hexOf(psio::to_pssz(block)));
-         result.push_back("header\t" + num + "\t" +
-                          std::to_string(block.header.time.time_since_epoch().count()) + "\t" +
-                          hexOf(block.header.previous) + "\t" + hexOf(block.header.trxHash) + "\t" +
-                          hexOf(block.header.eventMerkleRoot));
+         // (the time is the count the header holds: seconds since
+         // gofractally/psibase#2581, microseconds before it. The file's
+         // "header" lines hold the same count.)
+         result.push_back("header\t" + num + "\t" + std::to_string(secondsOf(block.header.time)) +
+                          "\t" + hexOf(block.header.previous) + "\t" + hexOf(block.header.trxHash) +
+                          "\t" + hexOf(block.header.eventMerkleRoot));
          if (auto record = recordOf(block))
          {
             std::string failed;

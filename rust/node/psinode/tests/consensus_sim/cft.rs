@@ -115,7 +115,9 @@ fn cft_sole_producer_survives_a_stall() {
         before.blockNum,
         after.blockNum
     );
-    assert!(after.time.ticks() >= sim.now_micros() - 2_000_000);
+    assert!(
+        psinode_native::block_context::block_micros(after.time) >= sim.now_micros() - 2_000_000
+    );
 }
 
 /// C++ "cft a leader that leaves is replaced at once"

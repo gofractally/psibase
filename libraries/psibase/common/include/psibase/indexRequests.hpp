@@ -129,8 +129,10 @@ namespace psibase
    /// block's record of failed events. Written and removed by the node only.
    inline constexpr NativeTableNum failedIndexEventTable = 0;
    /// A row is erased for a block whose time is more than this many
-   /// microseconds after the time of the row's block.
-   inline constexpr std::int64_t failedIndexEventLifetime = 3'600'000'000;
+   /// seconds after the time of the row's block. (Seconds, as a block's
+   /// time is: issue 2581. It was 3'600'000'000 microseconds, the same
+   /// hour.)
+   inline constexpr std::int64_t failedIndexEventLifetime = 3'600;
    /// The erased rows a block removes from one events database, besides
    /// failedIndexEventRemovalsPerFailure for each row the block added.
    inline constexpr std::uint64_t failedIndexEventRemovals           = 64;
@@ -161,7 +163,9 @@ namespace psibase
       /// Whether the row is erased for a block of time `now`.
       bool isErased(BlockTime now) const
       {
-         return (now - blockTime).count() > failedIndexEventLifetime;
+         // (in 64 bits: block times are unsigned, and a difference of
+         // them wraps when `now` is the earlier one)
+         return secondsOf(now) - secondsOf(blockTime) > failedIndexEventLifetime;
       }
       // (`key` is the request's key; this is the row's)
       auto rowKey() const -> FailedIndexEventKeyType

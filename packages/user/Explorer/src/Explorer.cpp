@@ -436,7 +436,9 @@ struct Query
           {
              if (!previous)
                 return;
-             auto ms = toMs(header.time - previous->time);
+             // Block times count in 32 unsigned bits; the difference is
+             // taken in 64 signed bits.
+             auto ms = toMs(Seconds{secondsOf(header.time) - secondsOf(previous->time)});
              ++counts[ms];
              result.longestMs = std::max(result.longestMs, ms);
              intervals.push_back(TimeGap{.blockNum         = header.blockNum,

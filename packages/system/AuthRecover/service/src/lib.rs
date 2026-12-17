@@ -103,10 +103,7 @@ pub mod service {
         });
         if action.service == get_service() && action.method == method!("setKey") {
             if let Some(rkey) = &row.rkey {
-                let now = transact::Wrapper::call()
-                    .currentBlock()
-                    .time
-                    .floor::<psibase::psio::time::Seconds>();
+                let now = psibase::seconds_of(transact::Wrapper::call().currentBlock().time);
                 if now <= rkey.expiration && has_key(&rkey.key) {
                     return true;
                 }
@@ -234,11 +231,8 @@ pub mod service {
             .expect(&format!(
                 "{sender} should be the recovery partner of {account}"
             ));
-        let expiration = transact::Wrapper::call()
-            .currentBlock()
-            .time
-            .floor::<psibase::psio::time::Seconds>()
-            + RECOVERY_TIME;
+        let expiration =
+            psibase::seconds_of(transact::Wrapper::call().currentBlock().time) + RECOVERY_TIME;
         row.rkey = Some(RecoveryKey {
             key: recovery_key,
             expiration,

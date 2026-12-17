@@ -37,11 +37,12 @@ pub fn capacity(line: &Line, from: AccountNumber) -> u64 {
     value.max(0) as u64
 }
 pub fn now() -> i64 {
-    psibase::services::transact::Wrapper::call()
-        .currentBlock()
-        .time
-        .floor::<psibase::psio::time::Seconds>()
-        .ticks()
+    psibase::seconds_of(
+        psibase::services::transact::Wrapper::call()
+            .currentBlock()
+            .time,
+    )
+    .ticks()
 }
 pub fn route_key() -> Result<RouteKey, &'static str> {
     RouteKeys::with_service(Wrapper::SERVICE)

@@ -401,7 +401,7 @@ fn with_nobody_subscribed_a_transaction_costs_one_check_and_no_allocation() {
 // ---- the fork database ----
 
 fn time(n: i64) -> BlockTime {
-    BlockTime::from_ticks(1_800_000_000_000_000 + 1_000_000 * n)
+    psibase::block_time_from_seconds(1_800_000_000 + n).unwrap()
 }
 
 #[test]

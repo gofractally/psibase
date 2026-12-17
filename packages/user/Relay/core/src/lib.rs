@@ -840,11 +840,11 @@ pub struct HeaderRead {
 
 // Where the members read lie in a packed header: a four-byte size of the
 // fixed part, then the fixed-size members in order: previous 32, blockNum
-// 4, time 8, producer 8, term 4, commitNum 4, consensusState 32,
-// trxHash 32, eventMerkleRoot 32 (156 bytes; the places of the optional
+// 4, time 4, producer 8, term 4, commitNum 4, consensusState 32,
+// trxHash 32, eventMerkleRoot 32 (152 bytes; the places of the optional
 // members follow, `previousDelta` the last, and are not read here). (`tests::the_header_is_read_where_the_node_puts_it`
 // pins this against the node's own type.)
-const HEADER_FIXED: usize = 156;
+const HEADER_FIXED: usize = 152;
 
 fn word32(bytes: &[u8], at: usize) -> Checksum256 {
     bytes[at..at + 32].try_into().unwrap()
@@ -873,10 +873,10 @@ pub fn read_header(bytes: &[u8]) -> Option<HeaderRead> {
     Some(HeaderRead {
         previous: word32(bytes, 4),
         blockNum,
-        producer: AccountNumber::new(u64::from_le_bytes(bytes[48..56].try_into().unwrap())),
-        commitNum: u32::from_le_bytes(bytes[60..64].try_into().unwrap()),
-        consensusState: word32(bytes, 64),
-        eventMerkleRoot: word32(bytes, 128),
+        producer: AccountNumber::new(u64::from_le_bytes(bytes[44..52].try_into().unwrap())),
+        commitNum: u32::from_le_bytes(bytes[56..60].try_into().unwrap()),
+        consensusState: word32(bytes, 60),
+        eventMerkleRoot: word32(bytes, 124),
         id,
     })
 }

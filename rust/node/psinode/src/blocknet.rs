@@ -976,7 +976,9 @@ impl Node {
         let now = crate::clock::system_now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_micros() as i64);
-        if now - state.info.header.time.ticks() < CATCH_UP_AGE.as_micros() as i64 {
+        if now - psinode_native::block_context::block_micros(state.info.header.time)
+            < CATCH_UP_AGE.as_micros() as i64
+        {
             return false;
         }
         // And only below the irreversible point: the block says that what
