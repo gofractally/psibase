@@ -406,6 +406,7 @@ These aren't factual errors. Each needs a decision before the spec can say one t
   - (a) Keep `vault.wasm` as the target for both hosts and mark the browser vault as JS for now.
   - (b) Redefine "vault" as a security domain with a shared contract, and drop `vault.wasm` from the browser row.
   - (c) Plan to port the browser vault onto `vault.wasm`.
+  - OBSERVATION: the CLI/terminal uses vault.wasm, but the browser vault is TypeScript rather than vault.wasm.
   - EXPLORATION NEEDED: exploring using vault.wasm in the browser for parallel architecture.
 
 ### Q2. Should the host bound refills beyond the shape?
