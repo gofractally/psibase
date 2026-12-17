@@ -40,7 +40,7 @@ fn tag_words(address: &api::Address) -> String {
 
 /// A token's icon as its facts say it: the content id's text of its
 /// handle (`b`, then the 36 bytes in base32, lower case, no padding: what
-/// the image's address on the Files host ends with), or "none". Bytes
+/// the image's address ends with, on any host), or "none". Bytes
 /// that are no handle (not 36) are said to be none too: there is no image
 /// to name.
 pub fn icon_text(handle: &[u8]) -> String {

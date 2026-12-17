@@ -115,8 +115,8 @@ pub enum Event {
     },
     /// THE TOKEN'S ICON IS THIS FILE NOW (`setIcon`): its first icon, or
     /// another in place of the one it had. Emitted only where the handle
-    /// changed. A page loads the image from the content store by the
-    /// handle (`https://ipfs.<network>/ipfs/<the handle as text>`).
+    /// changed. A page asks for the image through its own host, by the
+    /// handle (`/proxy/ipfs/ipfs/<the handle as text>`).
     IconSet {
         /// The number of the token that got the icon.
         token: Tid,

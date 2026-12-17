@@ -1030,8 +1030,8 @@ pub mod Service {
     /// store (the Files app, `ipfs`; [`PackageHandle`](crate::PackageHandle)).
     /// Issuer only. The service checks only that the bytes are a content
     /// id's ("not a content id"); the handle the token has already
-    /// changes nothing. A page loads the image from
-    /// `https://ipfs.<network>/ipfs/<the handle as text>`.
+    /// changes nothing. A page asks for the image through its own host,
+    /// at `/proxy/ipfs/ipfs/<the handle as text>`.
     #[action]
     fn setIcon(token_id: u32, handle: PackageHandle) {
         unimplemented!()

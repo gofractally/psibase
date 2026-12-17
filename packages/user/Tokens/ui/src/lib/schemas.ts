@@ -21,7 +21,7 @@ export const zTag = z.union([z.number(), z.string(), z.bigint()]).transform((wri
 /**
  * A TOKEN'S ICON, as the plugin writes it (the 36 bytes of the image's
  * content id, in hex; empty for none) and as the page holds it: the
- * content id's text, which is the image's name on the Files host
+ * content id's text, which is the image's name in the Files app
  * (lib/host.ts, `iconAddress`); empty for none.
  */
 export const zIcon = z.string().default("").transform(iconOf);
@@ -69,7 +69,7 @@ export const zTokenInfo = z.object({
     maxIssued: z.string(),
     /**
      * The token's icon: the text of its image's content id, which is the
-     * image's name on the Files host (`iconAddress`); empty for none.
+     * image's name in the Files app (`iconAddress`); empty for none.
      */
     icon: z.string().default(""),
 });

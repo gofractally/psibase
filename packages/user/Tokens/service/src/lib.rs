@@ -1271,8 +1271,8 @@ pub mod service {
     ///
     /// Who: the token's issuer, at any time; the icon may change. After:
     /// the handle is the token's icon (`IconTable`; the query service's
-    /// `Token.icon`). A page loads the image from
-    /// `https://ipfs.<network>/ipfs/<the handle as text>`. The handle
+    /// `Token.icon`). A page asks for the image through its own host,
+    /// at `/proxy/ipfs/ipfs/<the handle as text>`. The handle
     /// the token has already changes nothing.
     ///
     /// Emits: `IconSet` with the handle (public) where it changed.

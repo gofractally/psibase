@@ -11,9 +11,9 @@ use crate::PackageHandle;
 /// text: 59 characters, `b` and then base32 in lower case. Text that is
 /// no content id is no value.
 ///
-/// A page loads the file from `https://ipfs.<network>/ipfs/<text>`, the
-/// content store's own door by id (`packages/user/Ipfs/FORMAT.md`,
-/// "Fetched by id"): the stored bytes, sent as `application/octet-stream`.
+/// The file is at `https://ipfs.<network>/ipfs/<text>`, the content
+/// store's own door by id (`packages/user/Ipfs/FORMAT.md`, "Fetched by
+/// id"); a page asks for it through its own host, `/proxy/ipfs/ipfs/<text>`.
 #[derive(
     Debug,
     PartialEq,

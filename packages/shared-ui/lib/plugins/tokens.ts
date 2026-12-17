@@ -8,8 +8,8 @@ import { Authorized } from "./authorized-graphql-plugin";
 // token's number of decimal places. A tag is a 64-bit number (`u64` in the
 // wit): a `bigint` here, 0n for none, never text. An icon is the bytes of
 // its handle in the content store (`list<u8>`): a `Uint8Array`, empty for
-// none; its address is `https://ipfs.<network>/ipfs/<cidText(icon)>`
-// (`cidText` of @psibase/common-lib).
+// none; a page asks its own host for the image, at
+// `/proxy/ipfs/ipfs/<cidText(icon)>` (`cidText` of @psibase/common-lib).
 
 type TID = number;
 type Decimal = string;

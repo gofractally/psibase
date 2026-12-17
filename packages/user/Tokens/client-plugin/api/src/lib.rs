@@ -114,10 +114,10 @@ pub struct TokenInfo {
     pub max_issued: String,
     /// THE TOKEN'S ICON: the handle of its image in the content store
     /// (the Files app), the 36 bytes of its content id; empty for no
-    /// icon. Bytes, not text: a view makes the image's address from
-    /// them, `https://ipfs.<network>/ipfs/<the content id's text>`
-    /// (`psibase::package_handle_text`: `b`, then the bytes in base32,
-    /// lower case, no padding).
+    /// icon. Bytes, not text: a page asks its own host for the image, at
+    /// `/proxy/ipfs/ipfs/<the content id's text>`; outside a page it is
+    /// at `https://ipfs.<network>/ipfs/<that text>` (the text: `b`, then
+    /// the bytes in base32, lower case; `psibase::package_handle_text`).
     pub icon: Vec<u8>,
     /// The issuer gave up freezing addresses (it may still unfreeze).
     pub unfreezable: bool,

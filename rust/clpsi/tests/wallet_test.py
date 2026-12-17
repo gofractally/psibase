@@ -953,7 +953,7 @@ def c4_issuer(alice, bob):
     named = subprocess.run([PSIBASE, 'files', 'id', image], check=True, stdout=subprocess.PIPE, encoding='utf-8').stdout.split()[0]
     os.remove(image)
     check(content_id_text(handle) == named,
-          'the handle is the content id of the image\'s bytes (%s): a page loads it from https://ipfs.<network>/ipfs/%s' % (named, named))
+          'the handle is the content id of the image\'s bytes (%s): outside a page it is read from https://ipfs.<network>/ipfs/%s' % (named, named))
     check(a.fails('set_icon', {'token': token, 'image': (b'x' * 40000).hex(), 'mime': 'image/png'}) is not None, 'an icon over 32 KiB is refused')
     check(bytes.fromhex(a.call('token', {'id': token})['icon']) == handle, 'and the icon it had stays')
     a.call('remove_icon', {'token': token})

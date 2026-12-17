@@ -181,8 +181,8 @@ pub mod tables {
         pub token: u32,
         /// The image file's handle: the 36 bytes of its content id
         /// (`psibase::PackageHandle`; always a content id's, `setIcon`
-        /// refuses others). A page loads the image from
-        /// `https://ipfs.<network>/ipfs/<the handle as text>`.
+        /// refuses others). A page asks for the image through its own
+        /// host, at `/proxy/ipfs/ipfs/<the handle as text>`.
         /// This service does not know whether the store has the file.
         pub handle: PackageHandle,
     }

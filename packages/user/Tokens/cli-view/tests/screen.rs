@@ -1629,7 +1629,7 @@ fn a_tag_is_shown_as_its_decimal_number_and_as_a_name_only_where_the_plugin_wrot
 }
 
 /// A token's facts say its icon as the content id's text of its handle
-/// (what the image's address on the Files host ends with), or "none".
+/// (what the image's address ends with, on any host), or "none".
 #[test]
 fn a_tokens_facts_say_its_icon_as_the_content_ids_text() {
     // A raw content id of the digest 00 01 .. 1f, and its text as any

@@ -56,8 +56,8 @@ interface types {
         max-issued: string,
         /// The handle of the token's icon in the content store (the
         /// Files app): the 36 bytes of its content id; empty for none.
-        /// The image is at `https://ipfs.<network>/ipfs/<the content id's
-        /// text>`.
+        /// A page asks its own host for the image, at
+        /// `/proxy/ipfs/ipfs/<the content id's text>`.
         icon: list<u8>,
     }
 
@@ -233,8 +233,8 @@ interface types {
         precision: u8,
         /// The handle of the token's icon in the content store (the
         /// Files app): the 36 bytes of its content id; empty for none.
-        /// The image is at `https://ipfs.<network>/ipfs/<the content id's
-        /// text>`.
+        /// A page asks its own host for the image, at
+        /// `/proxy/ipfs/ipfs/<the content id's text>`.
         icon: list<u8>,
     }
 

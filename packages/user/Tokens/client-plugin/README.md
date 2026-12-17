@@ -241,9 +241,10 @@ wallet checks of the image is its own rule (PNG, JPEG or WebP); the token
 service keeps the handle and knows neither size nor type. `remove_icon` is
 `removeIcon(token)` alone: the file stays in the user's files, theirs to
 delete, and if they delete the file of an icon that is set, the token shows
-no icon. A page loads an icon from
-`https://ipfs.<network>/ipfs/<content id text>`; `TokenInfo.icon` is the
-handle's bytes, empty for none.
+no icon. A page asks for an icon through its own host, at
+`/proxy/ipfs/ipfs/<content id text>` (anything outside a page reads it
+from the Files app's host, `https://ipfs.<network>/ipfs/<content id
+text>`); `TokenInfo.icon` is the handle's bytes, empty for none.
 
 ### How a token is called and named
 

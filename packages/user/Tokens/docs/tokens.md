@@ -199,10 +199,11 @@ settings.
 **A token's icon.** The icon is the 36 bytes of a content id (`psibase::PackageHandle`: the
 version, the codec, the hash's code and length, the 32 bytes of the hash), kept in a row of
 its own (`IconTable`). The service checks only that the bytes are a content id's ("not a
-content id"); it does not know whether the store has the file. A page loads the image from
-`https://ipfs.<network>/ipfs/<content id as text>` (the text is 59 characters, `b` and then
-base32 in lower case). If the file is not in the store, or is removed from it, the page shows
-no icon. The query service answers the icon as `Token.icon` (the scalar `ContentId`), the
+content id"); it does not know whether the store has the file. A page asks for the image
+through its own host, at `/proxy/ipfs/ipfs/<content id as text>` (the text is 59 characters,
+`b` and then base32 in lower case); anything outside a page (a script, the command line)
+reads it from the Files app's host, `https://ipfs.<network>/ipfs/<content id as text>`. If
+the file is not in the store, or is removed from it, the page shows no icon. The query service answers the icon as `Token.icon` (the scalar `ContentId`), the
 client plugin as `TokenInfo.icon` (the 36 bytes).
 
 Stored in: `TokenTable` (the record), `TotalsTable` (issued and retired), `NameTable`,
@@ -2667,9 +2668,9 @@ its handle from the store. The image itself is never given to this service.
 **Details.** The service checks only the form of the handle. It asks the store nothing: not
 whether the file is there, not its size, not what kind of image it is (the wallet's plugin
 checks what a person uploads: png, jpeg or webp, at most 32 KiB). The handle is kept in a
-row of its own (`IconTable`), which no transfer reads. A page loads the image from
-`https://ipfs.<network>/ipfs/<the handle as text>`; an icon whose file the store does not
-have is shown as no icon. Setting the handle the token has already changes nothing and
+row of its own (`IconTable`), which no transfer reads. A page asks for the image through
+its own host, at `/proxy/ipfs/ipfs/<the handle as text>`; an icon whose file the store does
+not have is shown as no icon. Setting the handle the token has already changes nothing and
 emits nothing.
 
 **Who may call.** The token's issuer, at any time while the token is live.
@@ -3064,9 +3065,10 @@ already emits nothing). **Readers.** Everybody.
 | `token` | The number of the token that got the icon |
 | `handle` | The handle of the image file in the content store: the 36 bytes of its content id |
 
-**What a UI should do.** Load the image from
-`https://ipfs.<network>/ipfs/<the handle as text>` (the content id's text, 59 characters).
-The address changes with the image, so a cached copy is never stale. Where the store does
+**What a UI should do.** Ask for the image through the page's own host, at
+`/proxy/ipfs/ipfs/<the handle as text>` (the content id's text, 59 characters): the node
+refuses a page that asks another app's host, a picture included. The address changes with
+the image, so a cached copy is never stale. Where the store does
 not have the file, show no icon.
 
 Source: `core/src/events.rs:116`, `core/src/actions.rs:1641`; test
@@ -4252,8 +4254,9 @@ that is the hash of that code, and `/pql-schema?v=<that hash>` may be kept by a 
 without asking again (`rust/psibase/src/serve_http.rs:275`).
 
 A token's icon is no file of this host. The query answers its content id (`Token.icon`),
-and a page loads the image from the content store's own door by id,
-`https://ipfs.<network>/ipfs/<content id text>` (`lib.rs:57`).
+and the image is at the content store's own door by id,
+`https://ipfs.<network>/ipfs/<content id text>` (`lib.rs:57`), which a page reaches through
+its own host: `/proxy/ipfs/ipfs/<content id text>`.
 
 Every other path is looked up in the folder `site` of the app's files (the wallet's
 pages). The query service serves no `/graphql` and no GraphiQL page (`tests.rs:2316`);
@@ -4402,8 +4405,8 @@ for the token `psi` of the account `psi`); else `issuer.name` (`"mybank.usd-savi
 upper-cased (`tests.rs:3969`).
 
 `icon` is the content id's text (59 characters, `b` and then base32 in lower case) in an
-answer written as text, and its 36 bytes in an answer sent as pql. A page loads the image
-from `https://ipfs.<network>/ipfs/<the text>`. The service does not know whether the store
+answer written as text, and its 36 bytes in an answer sent as pql. A page asks for the image
+through its own host, at `/proxy/ipfs/ipfs/<the text>`. The service does not know whether the store
 has the file; where it does not, a page shows no icon (`tests.rs:4356`).
 
 `name` likewise is its text in an answer written as text and its 8 bytes in pql.
@@ -6341,7 +6344,7 @@ the stored file's handle. Two transactions: the Files app's, then this plugin's.
 4. It sends `setIcon(token, the 36 bytes of the stored file's content id)`.
 
 The image is the user's file. If they delete it from their files, the token shows no icon. A
-page loads the image from `https://ipfs.<network>/ipfs/<content id text>`.
+page asks for the image through its own host, at `/proxy/ipfs/ipfs/<content id text>`.
 
 - Arguments: `token` the number of a token the user issues, which gets the icon; `image` the image's
   bytes, at most 32 KiB and not empty (in JSON
@@ -7919,8 +7922,10 @@ a query answers them:
 | PSSZ, pql | The 36 bytes, and nothing else |
 | JSON, GraphQL text | The content id's text: 59 characters, `b` and then base32 in lower case. Text that is no content id is not a value |
 
-A page loads the file from `https://ipfs.<network>/ipfs/<text>`, the content store's own
-door by id; the stored bytes are sent as `application/octet-stream`.
+The file is at `https://ipfs.<network>/ipfs/<text>`, the content store's own door by id;
+the stored bytes are sent as `application/octet-stream`. A page asks for it through its own
+host, at `/proxy/ipfs/ipfs/<text>`; a script or the command line reads it from the Files
+app's host directly.
 
 Source: `rust/psibase/src/services/token_types/content_id.rs:31`, `core/src/lib.rs:49`
 (`Handle`); test `rust/psibase/src/services/token_types/content_id.rs:80`
@@ -8479,10 +8484,11 @@ Used by: `token(id)`, `find_token(name)` return it (or nothing); `issued_tokens`
   call such a token "Token #<number>" (`show::unknown_token`).
 - There is no method on the type that makes a label or a note beside it: `label` is a member,
   filled by the plugin.
-- `icon` is bytes, not text. A view makes the image's address from them:
-  `https://ipfs.<network>/ipfs/<the content id's text>` (`psibase::package_handle_text`: `b`,
-  then the bytes in base32, lower case, no padding). Where the store has no such file, the view
-  shows no icon.
+- `icon` is bytes, not text. A page asks its own host for the image, at
+  `/proxy/ipfs/ipfs/<the content id's text>` (`psibase::package_handle_text`: `b`, then the
+  bytes in base32, lower case, no padding); outside a page the image is read from the Files
+  app's host, `https://ipfs.<network>/ipfs/<that text>`. Where the store has no such file, the
+  view shows no icon.
 - What exists now is `issued` less `retired`.
 - `approves_holders` is true when the bit `proxy::ACCEPT` is set in `proxies`.
 - `open_to_all` is true when the bit `proxy::ACCEPT` is not set in `may_proxy`. The two are
@@ -10591,7 +10597,7 @@ for it.
 **Size.** The row's value is 41 bytes: one byte, the token's number (4) and the handle (36)
 (`service/src/tests.rs:4274`).
 
-A page loads the image from `https://ipfs.<network>/ipfs/<the handle as text>`.
+A page asks for the image through its own host, at `/proxy/ipfs/ipfs/<the handle as text>`.
 
 Source: `service/src/tables.rs:175`; test `service/src/tests.rs:4183`
 

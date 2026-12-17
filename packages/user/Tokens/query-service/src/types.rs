@@ -100,7 +100,7 @@ pub struct Token {
     /// (the Files app, `ipfs`), or null where the token has none. The
     /// scalar `ContentId`: the content id's text (59 characters) in a
     /// query sent as text, its 36 bytes in a query sent as pql. A page
-    /// loads the image from `https://ipfs.<network>/ipfs/<the text>`.
+    /// asks its own host for the image: `/proxy/ipfs/ipfs/<the text>`.
     /// The issuer may set another or take it away (`setIcon`,
     /// `removeIcon`).
     pub icon: Option<psibase::services::token_types::ContentId>,

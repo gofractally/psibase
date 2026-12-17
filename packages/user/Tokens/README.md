@@ -225,7 +225,7 @@ An icon is a file in the content store (the Files app, `ipfs`), named by its con
 2. Then one action, `setIcon(token, handle)`: the handle is the 36 bytes of the stored file's content id. The service checks only that the bytes are a content id's ("not a content id"); it knows neither the image's size nor its type, nor whether the store has the file.
 3. The handle is in `IconTable`, and `IconSet` reports it where it changed. `removeIcon` takes it away (`IconRemoved`); the file stays in the user's files.
 
-A page loads the image from `https://ipfs.<network>/ipfs/<content id text>`; the query service gives the handle as `Token.icon` (the content id's text in JSON and GraphQL, 36 bytes in PSSZ and pql; null for none). The image is the issuer's own file: if they delete it, the token shows no icon.
+A page asks for the image through its own host, at `/proxy/ipfs/ipfs/<content id text>` (the node refuses a page that asks another app's host); anything outside a page (a script, the command line) reads it from the Files app's host, `https://ipfs.<network>/ipfs/<content id text>`. The query service gives the handle as `Token.icon` (the content id's text in JSON and GraphQL, 36 bytes in PSSZ and pql; null for none). The image is the issuer's own file: if they delete it, the token shows no icon.
 
 ## Payment requests
 

@@ -53,16 +53,24 @@ export const leaveTo = (address: string, win: Window = window) => {
     win.location.assign(address);
 };
 
-// ---- a token's icon, on the Files host ----
+// ---- a token's icon, a file of the Files app ----
 
 /** The app that keeps files (the content store), as its host names it. */
 const FILES_APP = "ipfs";
 
 /**
+ * AN APP AS THE WALLET'S WORDS NAME IT TO A PERSON: the Files app by its
+ * name ("Files": its account, `ipfs`, is a word no person was shown),
+ * any other by its account (`@exchange`), which is what its host says.
+ */
+export const appCalled = (app: string) =>
+    app === FILES_APP ? "Files" : `@${app}`;
+
+/**
  * A TOKEN'S ICON AS THE PLUGIN WRITES IT (`TokenInfo.icon`: the 36 bytes of
  * the image's content id, in hex digits; empty for none), as the page
- * holds it: the content id's TEXT, which is the image's name on the Files
- * host. Empty: no icon (and what is not 36 bytes of hex is none: a token
+ * holds it: the content id's TEXT, which is the image's name in the Files
+ * app. Empty: no icon (and what is not 36 bytes of hex is none: a token
  * is drawn with its lettered disc rather than not at all).
  */
 export const iconOf = (written: string): string => {
