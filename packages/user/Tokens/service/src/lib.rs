@@ -561,15 +561,17 @@ pub mod service {
     /// if it takes deposits from anyone, or if the trustee's offer opens
     /// it; anything else fails. A frozen address takes nothing.
     ///
-    /// `flags` (`TransferFlags`): 1 a merkle event for this transfer (one is also emitted
-    /// where the address the funds leave has a standing order, see
+    /// `flags`: the bits of `TransferFlags`: 1 a merkle event for this
+    /// transfer (one is also emitted where the address the funds leave
+    /// has a standing order, see
     /// `setOrder`); 2 wait for the receiver's acknowledgement. A MERKLE
     /// EVENT MAKES THE TRANSFER PUBLIC: its token, addresses, amount,
     /// memo and data can be read and proven by anyone who names the two
     /// accounts, without signing in (`proof_key`).
     ///
-    /// `terms` (`Terms`): THE TERMS THE SENDER EXPECTS of the escrow it
-    /// pays into (the bits of `Escrow::terms`); 0 states nothing. Stated, and `to`
+    /// `terms`: THE TERMS THE SENDER EXPECTS of the escrow it pays into
+    /// (`Terms`, the bits of `Escrow::terms`); 0 states nothing. Stated,
+    /// and `to`
     /// an escrow, for every sender, its trustee included: a row that
     /// exists must have exactly these terms; a row this transfer opens
     /// under its trustee's offer must open with exactly these; and a row
@@ -1103,7 +1105,7 @@ pub mod service {
     /// this account"). An account that accepted before keeps what it
     /// holds and goes on using it (the issuer's tool there is `freeze`).
     ///
-    /// - `account`: as in `allowHolder`.
+    /// - `token_id`, `account`: as in `allowHolder`.
     ///
     /// Who, and when it binds: as `allowHolder`.
     ///
@@ -1126,6 +1128,7 @@ pub mod service {
     /// succeeds). Never refused for a token that is open to all: it is
     /// how the records of such a token are cleared.
     ///
+    /// - `token_id`: the number of the token the record is for.
     /// - `account`: the account whose record goes. With no record there
     ///   is nothing to do, and nothing is emitted.
     ///

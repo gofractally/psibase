@@ -213,7 +213,9 @@ pub struct HeldKey {
     /// number, the beneficiary, the kind, the tag. Those of the last row
     /// of the page before.
     pub token_id: u32,
+    /// The account the funds of that row are held for.
     pub beneficiary: psibase::AccountNumber,
+    /// The address type of that row.
     pub kind: psibase::services::tokens::Kind,
     /// The tag; 0 for none.
     pub tag: psibase::services::tokens::Tag,
@@ -773,6 +775,9 @@ mod service {
         /// in the order asked; null where there is no such token.
         /// Public. More than 100 numbers is refused: "at most 100 tokens
         /// per query". An empty list is answered with an empty list.
+        ///
+        /// - `ids`: the numbers of the tokens whose totals are asked, at
+        ///   most 100; the answer has one entry for each, in this order.
         fn tokensStats(&self, ids: Vec<TokenId>) -> Answer<Vec<Option<TokenStats>>> {
             at_most(ids.len(), "tokens")?;
             let chain = ledger();
@@ -947,6 +952,10 @@ mod service {
         /// ("permission denied: what an issuer recorded for an account is
         /// told to that account and to the issuer"). More than 100
         /// accounts: "at most 100 accounts per query".
+        ///
+        /// - `tokenId`: the number of the token the records are for.
+        /// - `accounts`: the accounts asked about, at most 100; the answer
+        ///   has one entry for each, in this order.
         fn holderStates(&self, tokenId: TokenId, accounts: Vec<AccountNumber>) -> Answer<Vec<HolderState>> {
             at_most(accounts.len(), "accounts")?;
             let chain = ledger();
@@ -1370,7 +1379,9 @@ mod service {
     /// was. (`psibase::EventQuery` reads the row number of such a row
     /// under the key `rowid`.)
     ///
-    /// Arguments. `token_id`, `kind`, `tag`: each absent for "any"; a
+    /// Arguments. `trustee`: the account whose events are asked: those
+    /// in which it is the trustee of the address the funds left or of
+    /// the address they went to. `token_id`, `kind`, `tag`: each absent for "any"; a
     /// kind and a tag are of the side on which `trustee` is the
     /// trustee. A `tag` of 0 matches a side with no tag. `after`: a
     /// row number; the page

@@ -31,10 +31,13 @@
 )]
 #[psio(definition_will_not_change, custom = "TokenName")]
 pub struct TokenName {
+    /// The name's 64-bit code; 0 is no name.
     pub value: u64,
 }
 
 impl TokenName {
+    /// The name of this number. The number is taken as given: it need
+    /// not be the code of any text (`text` then answers `None`).
     pub const fn new(value: u64) -> Self {
         TokenName { value }
     }

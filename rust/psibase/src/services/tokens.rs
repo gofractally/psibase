@@ -53,7 +53,10 @@ use crate::AccountNumber;
 )]
 #[psio(definition_will_not_change)]
 pub struct Address {
+    /// The account that holds the funds.
     pub trustee: AccountNumber,
+    /// The account the funds are held for; the same account as
+    /// `trustee` for an account's own balance.
     pub beneficiary: AccountNumber,
     /// The address's type: one of the four the token service owns
     /// ([`Kind::NONE`], [`Kind::WAITING`], [`Kind::UNISSUED`],
@@ -218,20 +221,26 @@ impl From<Tag> for u64 {
     psio::Serde,
 )]
 pub struct TokenRow {
+    /// The token's number.
     pub id: u32,
+    /// How many decimal places an amount of the token is shown with.
     pub precision: u8,
     /// The token's settings.
     pub flags: TokenSettings,
     /// The groups of actions the token routes to its issuer's service
     /// now, and those it may still come to route.
     pub proxies: Proxies,
+    /// The groups of actions the token may still come to route to its
+    /// issuer's service; `proxies` is always within it.
     pub may_proxy: Proxies,
     /// The token's issuer: the account that created it, for good.
     pub issuer: AccountNumber,
     /// Issued, retired (destroyed) and authorized. In circulation:
     /// `issued - retired`.
     pub issued: u64,
+    /// Everything ever destroyed (burned), in the token's smallest unit.
     pub retired: u64,
+    /// The most that may ever be issued, in the token's smallest unit.
     pub max_issued: u64,
     /// 0, or the issuance is cancelled and this is the time (seconds)
     /// from which anyone may sweep what is left of it.
@@ -252,9 +261,12 @@ pub struct TokenRow {
     psio::Serde,
 )]
 pub struct Escrow {
+    /// What is held at the address, in the token's smallest unit.
     pub amount: crate::services::token_types::Quantity,
     /// The row's terms and its orders.
     pub terms: Terms,
+    /// The row's orders: what its trustee, its beneficiary and the
+    /// token's issuer have set on it.
     pub orders: Orders,
     /// Whether a row is stored at the address at all.
     pub exists: bool,
@@ -288,7 +300,9 @@ pub fn label_of(token: u32, issuer: AccountNumber) -> String {
 )]
 #[psio(definition_will_not_change)]
 pub struct IssuerName {
+    /// The account that issues the token and gave it the name.
     pub issuer: AccountNumber,
+    /// The name the issuer gave the token; unique for the issuer.
     pub name: TokenName,
 }
 // (What a query names a token by: `tokensByName`. In text the object
@@ -312,6 +326,7 @@ psio::graphql_scalar!(IssuerName as "IssuerName");
 )]
 #[psio(definition_will_not_change)]
 pub struct OfferKey {
+    /// The account that offers to hold funds for others.
     pub trustee: AccountNumber,
     /// The address type the offer is for: [`Kind::NONE`], or a trustee's
     /// own ([`Kind::FIRST_FREE`] and up).
@@ -389,6 +404,7 @@ macro_rules! named_bits {
             pub const fn without(self, bits: $name) -> $name {
                 $name(self.0 & !bits.0)
             }
+            /// Whether no bit is set.
             pub const fn is_empty(self) -> bool {
                 self.0 == 0
             }
@@ -672,13 +688,19 @@ impl Proxies {
 /// (`forgetHolder`, or never recorded), approved (`allowHolder`),
 /// rejected (`denyHolder`).
 pub const HOLDER_NONE: u8 = 0;
+/// The issuer approved the account (`allowHolder`): its `accept`
+/// succeeds.
 pub const HOLDER_APPROVED: u8 = 1;
+/// The issuer rejected the account (`denyHolder`): its `accept` fails.
 pub const HOLDER_REJECTED: u8 = 2;
 
 /// What `canReceive` answers: the transfer would fail on arriving, land,
 /// or wait for the receiver to take it.
 pub const RECEIVE_FAILS: u8 = 0;
+/// `canReceive`: the transfer would land at the address it is sent to.
 pub const RECEIVE_LANDS: u8 = 1;
+/// `canReceive`: the transfer would wait, held under its sender, for
+/// the receiver to take it.
 pub const RECEIVE_WAITS: u8 = 2;
 
 /// What happens to strangers' deposits of a token into an account's
@@ -686,7 +708,10 @@ pub const RECEIVE_WAITS: u8 = 2;
 /// under their sender, until the account takes them ([`STATE_ASK`]); they
 /// land ([`STATE_ACCEPT`]); they fail ([`STATE_REJECT`]).
 pub const STATE_ASK: u8 = 0;
+/// `setState`: strangers' deposits of the token land in the account's
+/// balance.
 pub const STATE_ACCEPT: u8 = 1;
+/// `setState`: strangers' deposits of the token fail.
 pub const STATE_REJECT: u8 = 2;
 
 /// The row of an address, as the service stores it: its `AddressTable`,
@@ -703,13 +728,23 @@ pub const STATE_REJECT: u8 = 2;
     psio::Serde,
 )]
 pub struct AddressRow {
+    /// The account the funds are held for.
     pub beneficiary: AccountNumber,
+    /// The account that holds the funds; the same account as
+    /// `beneficiary` for an account's own balance.
     pub trustee: AccountNumber,
+    /// The address's type, as a bare byte (the number of a [`Kind`]).
     pub kind: u8,
+    /// The number of the token the row is of.
     pub token: u32,
+    /// The address's tag, as a bare number (that of a [`Tag`]); 0 for
+    /// none.
     pub tag: u64,
+    /// What is held at the address, in the token's smallest unit.
     pub amount: u64,
+    /// The row's terms, as a bare byte (the bits of [`Terms`]).
     pub terms: u8,
+    /// The row's orders, as a bare byte (the bits of [`Orders`]).
     pub orders: u8,
 }
 
@@ -1304,6 +1339,7 @@ impl From<TokenId> for u32 {
 pub struct Amount(pub u64);
 
 impl Amount {
+    /// The amount this number is, in a token's smallest unit.
     pub const fn new(value: u64) -> Amount {
         Amount(value)
     }

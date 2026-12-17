@@ -18,6 +18,8 @@ use crate::{Account, Amount, Handle, State, Tid};
 
 pub use event_wire::{Audience, Kind};
 
+/// An event of the token service, as the rules make it: one variant
+/// for each, in the order of their numbers. Each says who may read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     // History, public
@@ -323,6 +325,8 @@ impl Event {
         }
     }
 
+    /// Which kind of event this is: one stored in the history, or one
+    /// only sent to open pages (UI).
     pub fn kind(&self) -> Kind {
         if HISTORY.contains(&self.index()) {
             Kind::History

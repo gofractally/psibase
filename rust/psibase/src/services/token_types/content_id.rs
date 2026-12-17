@@ -29,10 +29,13 @@ use crate::PackageHandle;
 )]
 #[psio(definition_will_not_change, custom = "ContentId")]
 pub struct ContentId {
+    /// The 36 bytes of the content id, as the token service keeps them.
     pub bytes: PackageHandle,
 }
 
 impl ContentId {
+    /// The content id these 36 bytes are; their form is not checked
+    /// here (`cid` says whether they are one).
     pub const fn new(bytes: PackageHandle) -> Self {
         ContentId { bytes }
     }

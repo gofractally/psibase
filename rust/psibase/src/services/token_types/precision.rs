@@ -39,6 +39,8 @@ impl Precision {
         }
     }
 
+    /// The precision of this many decimal places: 0 to [`Self::MAX`];
+    /// more is refused (`PrecisionOverflow`).
     pub fn new(value: u8) -> Result<Self, TokensError> {
         if value <= Self::MAX {
             Ok(Self(value))
@@ -47,6 +49,7 @@ impl Precision {
         }
     }
 
+    /// The number of decimal places.
     pub fn value(&self) -> u8 {
         self.0
     }
