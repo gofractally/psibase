@@ -7,6 +7,18 @@
 //! belongs to. Who may ask what of the wallet is the wallet's to check,
 //! here, by both stamps.
 //!
+//! The classes, in short:
+//! - the broker ([`Caller::Host`]);
+//! - the wallet's own view ([`Caller::OwnView`]): every command, every
+//!   setting, every read of what the account holds, did or decided;
+//! - another app's plugin for that app's own page ([`Caller::OtherApp`]):
+//!   what is about the PERSON (their balances, their accepted tokens, a
+//!   payment of theirs), by the person's grant or a question to them;
+//! - another app's plugin reading its own data ([`Caller::OwnData`]):
+//!   the addresses that app's own account is a party of, without asking
+//!   and whatever page began the chain;
+//! - anyone ([`Caller::Anyone`]): what is public.
+//!
 //! Every method of the interface has ONE class ([`Caller`]), written in
 //! [`CALLERS`]; a message is held to its method's class before the method
 //! runs ([`check`], from the dispatcher), and a method that has no class
@@ -33,11 +45,24 @@ pub enum Caller {
     /// own rule (a grant the person gave that app, or a question put to
     /// the person).
     OtherApp,
+    /// Another app's plugin reading ITS OWN DATA: the sender is a plugin,
+    /// not this app's; WHICH page began the chain of messages is not
+    /// asked. What such a method answers is only about addresses of which
+    /// the SENDER's own account is a party (their trustee or their
+    /// beneficiary): the sender is the broker's stamp, never an argument,
+    /// and the method reads by it ([`own_data_app`]), so there is nothing
+    /// in the answer that the asking app's own service does not hold
+    /// already. No grant and no question: what an app does with its own
+    /// rows, and for which page it reads them, is that app's affair.
+    /// Anything about somebody else's addresses (the person's own
+    /// balances among them) is NOT this: it is `OtherApp`, under the
+    /// person's grant.
+    OwnData,
     /// Anybody the broker carries a message from: the answer is public.
     Anyone,
 }
 
-use Caller::{Anyone, Host, OtherApp, OwnView};
+use Caller::{Anyone, Host, OtherApp, OwnData, OwnView};
 
 /// Every method of the interface (`tokens_client_api::api`), in its
 /// order, with who it answers.
@@ -159,8 +184,15 @@ pub const CALLERS: &[(&str, Caller)] = &[
     ("to_decimal", Anyone),
     ("accept_into", OtherApp),
     // The network's resource app (each says which app in its own check).
+    // A refill moves the person's funds: for the resource app's own page.
     ("refuel", OtherApp),
-    ("first_fuel", OtherApp),
+    // ---- an app's own data: the addresses the sender is a party of ----
+    // The first movement into the fuel the resource app holds for the
+    // account: the sender's own address, read with the sender as trustee.
+    ("first_fuel", OwnData),
+    // What the asking app holds for the account in one token: the node
+    // is asked for the sender's rows alone.
+    ("held_by_app", OwnData),
 ];
 
 /// The class of a method; none: it has none, and is not answered.
@@ -184,6 +216,7 @@ pub fn is(class: Caller, sender: &str, origin: &str, service: &str) -> bool {
                 && envelope::valid_app(sender)
                 && origin == sender
         }
+        OwnData => sender != service && sender != envelope::HOST && envelope::valid_app(sender),
         Anyone => true,
     }
 }
@@ -216,6 +249,9 @@ pub fn refusal(
         }
         OtherApp => format!(
             "{app} may not ask the wallet's `{method}` on a request {origin} began: an app asks the wallet for its own page only"
+        ),
+        OwnData => format!(
+            "the wallet's `{method}` tells an app's plugin what that app's own account holds: it is for another app's plugin to ask"
         ),
         Anyone => unreachable!("anyone is answered"),
     })
@@ -256,4 +292,15 @@ pub fn own_view() -> bool {
 pub fn other_app() -> Option<String> {
     let sender = host::sender();
     is(OtherApp, &sender, &host::origin(), &host::service()).then_some(sender)
+}
+
+/// The app whose plugin the running task serves and whose OWN DATA it may
+/// be told ([`Caller::OwnData`]), whatever page began the chain: its
+/// name, which is its account's. A method of that class reads with THIS
+/// as the trustee or the beneficiary of every address it answers about,
+/// and takes no argument in its place. `None`: the sender is no other
+/// app's plugin.
+pub fn own_data_app() -> Option<String> {
+    let sender = host::sender();
+    is(OwnData, &sender, &host::origin(), &host::service()).then_some(sender)
 }

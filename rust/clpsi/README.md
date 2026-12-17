@@ -497,7 +497,8 @@ Being signed in is the approval for what the user's own view asks its own
 app's plugin to do on that app's own service: no question per transaction.
 The vault is unlocked once per run (its passphrase, when the key needs it).
 clpsi asks, in its reserved colour and naming the app, for what crosses
-apps (another app's view started the transaction, or another app's plugin
+apps (the plugin did not submit it for a request its own app's view sent
+it: it served another app's plugin, or nobody; or another app's plugin
 added to it; unattended that needs `--yes`) and for what a plugin itself
 asks (`host.ask`). The rule is the broker's (`must_confirm`), not clpsi's.
 

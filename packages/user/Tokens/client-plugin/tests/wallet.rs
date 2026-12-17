@@ -1310,8 +1310,7 @@ fn host_serves(store: &mut Store) -> Vec<Envelope> {
                     }
                     broker::reply(plugin, e.request, OK, psio::to_pssz(&true));
                 }
-                // (`vouch` / `unvouch`: every host answers them; tests/vouch.rs is about them.)
-                "present" | "dismiss" | "dismiss_to" | "vouch" | "unvouch" => {
+                "present" | "dismiss" | "dismiss_to" => {
                     broker::reply(plugin, e.request, OK, Vec::new());
                     rest.push(e);
                 }

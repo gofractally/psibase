@@ -961,36 +961,45 @@ pub fn address_history_query(
 }
 
 /// THE FIRST FUEL AN ACCOUNT WAS GIVEN: the OLDEST movement of the one
-/// address the billing service holds the user's fuel at
-/// (`vserver/<user>`, its fuel kind), of the billing token `token`. It is
-/// what the account was created with: an invite's fuel, a sign-up's
-/// standard buffer, whatever its creator moved there. The chain keeps it
-/// as the transfer's stored event, and this reads that one row from the
-/// index of addresses (`first: 1`). Nothing else on the chain records it.
-pub fn first_fuel_query(user: &str, token: u32) -> Result<String> {
+/// address `holder` holds the user's fuel at (`<holder>/<user>`, the fuel
+/// kind), of the billing token `token`. `holder` is the app that asks,
+/// which is the billing service ([`BILLING_SERVICE`]): the address read
+/// is the asker's own. It is what the account was created with: an
+/// invite's fuel, a sign-up's standard buffer, whatever its creator moved
+/// there. The chain keeps it as the transfer's stored event, and this
+/// reads that one row from the index of addresses (`first: 1`). Nothing
+/// else on the chain records it.
+pub fn first_fuel_query(holder: &str, user: &str, token: u32) -> Result<String> {
     if token == 0 {
         return Err(query_error("an account's fuel is of one token"));
     }
+    let holder = account(holder)?;
     let user = account(user)?;
     Ok(format!(
-        "query {{ history(trustee: \"{BILLING_SERVICE}\", beneficiary: \"{user}\", kind: {FUEL_KIND}, tag: \"0\", user: \"{user}\", first: 1, tokenId: {token}) \
+        "query {{ history(trustee: \"{holder}\", beneficiary: \"{user}\", kind: {FUEL_KIND}, tag: \"0\", user: \"{user}\", first: 1, tokenId: {token}) \
          {{ edges {{ cursor node {{ block {{ blockTime }} {HISTORY_FIELDS} }} }} pageInfo {{ hasPreviousPage }} }} headBlock }}"
     ))
 }
 
 /// The amount of that first movement, in the token's smallest unit (as
-/// the stored event has it), where the row is what it must be: INTO the user's fuel
-/// (to the billing service, for `user`, of the fuel kind) and of `token`.
-/// None: the address has no movement the node still keeps, or its oldest
-/// is not one into it. Nothing is guessed in its place.
-pub fn first_fuel_from_json(json: &str, user: &str, token: u32) -> Result<Option<u64>> {
+/// the stored event has it), where the row is what it must be: INTO the
+/// user's fuel (to `holder`, for `user`, of the fuel kind) and of
+/// `token`. None: the address has no movement the node still keeps, or
+/// its oldest is not one into it. Nothing is guessed in its place, and a
+/// row of an address `holder` is not the trustee of is never told.
+pub fn first_fuel_from_json(
+    json: &str,
+    holder: &str,
+    user: &str,
+    token: u32,
+) -> Result<Option<u64>> {
     let data: HistoryData = data(json)?;
     let Some(edge) = data.history.edges.into_iter().next() else {
         return Ok(None);
     };
     let node = edge.node;
     if node.token_id != token
-        || node.c != BILLING_SERVICE
+        || node.c != holder
         || node.d != user
         || node.to_kind != FUEL_KIND
         || node.to_tag != 0

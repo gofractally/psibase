@@ -113,8 +113,8 @@ to take back but the acceptance, which Settings already shows).
 
 ### 4. The standing permission on the approval page
 
-The plugin has standing permissions (`decide_standing`, `StandingTo`,
-`host::vouch`); the approval page has them switched off
+The plugin has standing permissions (`decide_standing`, `StandingTo`);
+the approval page has them switched off
 (`STANDING_FROM_THIS_PAGE = false`). Against the skill's sentence ("a
 standing permission is scoped (asking app, kind of action, token,
 destination) and bounded (per transaction and in total or per period,

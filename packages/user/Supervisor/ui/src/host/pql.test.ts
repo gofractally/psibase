@@ -16,7 +16,6 @@ import * as psio from "../../../../../../external/psio/js/src/index";
 import { GRAPHQL, type PqlDeps, createPql, leafTypes, schemaHoldOff } from "./pql";
 import fixture from "./pql-fixture.json";
 import { memorySubscribed } from "./subscribed";
-import { memoryVouches } from "./vouches";
 
 type Case = (typeof fixture.cases)[number];
 const bytes = (text: string) => new TextEncoder().encode(text);
@@ -288,7 +287,6 @@ describe("a plugin's subscription in GraphQL text (host.ts)", () => {
             user: "alice",
             chain: "c0ffee",
             token: () => "the-token",
-            vouches: memoryVouches(),
             subscribed: memorySubscribed(),
             pql,
             read: async () => {
@@ -380,7 +378,6 @@ describe("an app whose subscriptions or reads keep failing (host.ts)", () => {
             user: "alice",
             chain: "c0ffee",
             token: () => "the-token",
-            vouches: memoryVouches(),
             subscribed: memorySubscribed(),
             read: async () => {
                 throw new Error("nothing is read in this test");

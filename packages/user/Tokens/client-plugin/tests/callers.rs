@@ -7,6 +7,9 @@
 //! - ANOTHER APP's plugin acting for that app's own page (the sender is
 //!   that plugin, the chain began in that app): the entries meant for
 //!   other apps, which then go by the person's grant or ask the person;
+//! - ANOTHER APP's plugin reading ITS OWN DATA (the sender is that
+//!   plugin, whatever page began the chain): the addresses that app's
+//!   account is a party of, and nothing else;
 //! - ANYONE: what is public.
 //!
 //! The first part delivers stamped messages to the plugin by hand
@@ -33,8 +36,8 @@ fn not_the_caller() -> String {
 }
 
 const SNAPSHOT: &str = r#"{"data":{
-  "mine":{"edges":[{"node":{"tokenId":1,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"","amount":"1000000","terms":3,"orders":0,
-    "token":{"id":1,"precision":4,"flags":0,"issuer":"psi","issued":"10000000","retired":"0","maxIssued":"1000000000","iconHash":null,"name":"psi"}}}],
+  "mine":{"edges":[{"node":{"tokenId":1,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0","amount":"1000000","terms":3,"orders":0,
+    "token":{"id":1,"precision":4,"flags":0,"issuer":"psi","issued":"10000000","retired":"0","maxIssued":"1000000000","icon":null,"name":"psi"}}}],
     "pageInfo":{"hasNextPage":false}},
   "heldByMe":{"edges":[],"pageInfo":{"hasNextPage":false}},
   "tokens":[]}}"#;
@@ -137,7 +140,6 @@ fn stamped(
     method: &str,
     body: Vec<u8>,
 ) -> (Outcome, Vec<Envelope>) {
-    const REQUEST: u64 = 700;
     rt::deliver(
         Envelope {
             instance: rt::instance(),
@@ -151,7 +153,15 @@ fn stamped(
         plugin,
     );
     let out = serve(store);
-    let outcome = match out.iter().find(|e| e.in_reply_to == Some(REQUEST)) {
+    (outcome_in(&out), out)
+}
+
+/// The request every stamped message of this test is.
+const REQUEST: u64 = 700;
+
+/// What became of the stamped message, by what the plugin sent.
+fn outcome_in(out: &[Envelope]) -> Outcome {
+    match out.iter().find(|e| e.in_reply_to == Some(REQUEST)) {
         None => Outcome::Working,
         Some(reply) if reply.method == OK => Outcome::Ok(reply.body.clone()),
         Some(reply) => {
@@ -162,8 +172,40 @@ fn stamped(
                 None => Outcome::Failed(said),
             }
         }
-    };
-    (outcome, out)
+    }
+}
+
+/// The one thing the plugin asked the node (`method`), of what it sent.
+fn asked_the_node<'a>(out: &'a [Envelope], method: &str) -> &'a Envelope {
+    let asked: Vec<&Envelope> = out
+        .iter()
+        .filter(|e| e.to == HOST && e.request != 0 && e.in_reply_to.is_none())
+        .filter(|e| e.method != "sleep")
+        .collect();
+    assert_eq!(
+        asked.iter().map(|e| e.method.as_str()).collect::<Vec<_>>(),
+        [method],
+        "the node is asked once"
+    );
+    asked[0]
+}
+
+/// The text of a query the plugin asked the node.
+fn query_of(asked: &Envelope) -> String {
+    String::from_utf8(
+        psio::from_pssz::<args::query>(&asked.body)
+            .unwrap()
+            .request
+            .body,
+    )
+    .unwrap()
+}
+
+/// The node answers what the plugin asked it; what became of the stamped
+/// message then.
+fn the_node_answers(store: &mut Store, asked: &Envelope, body: Vec<u8>) -> Outcome {
+    broker::reply(plugin, asked.request, OK, body);
+    outcome_in(&serve(store))
 }
 
 fn page() -> Page {
@@ -660,12 +702,12 @@ fn the_card_is_for_the_landing_pages_plugin_on_its_own_page() {
     }
 }
 
-/// THE RESOURCE APP's plugin has the wallet add a refill to a transaction
-/// and reads the account's first fuel, for its own page (and on the
-/// host's request to it, whose chain is its own); no other app does, nor
-/// the resource app's plugin on a chain another app began.
+/// THE RESOURCE APP's plugin has the wallet add a refill to a transaction,
+/// for its own page (and on the host's request to it, whose chain is its
+/// own); no other app does, nor the resource app's plugin on a chain
+/// another app began: a refill moves the person's funds.
 #[test]
-fn fuel_is_the_resource_apps_plugin_for_its_own_page() {
+fn a_refill_is_the_resource_apps_plugin_for_its_own_page() {
     let fuel = tokens_client_plugin::logic::RESOURCE_APP;
     let refill = || psio::to_pssz(&(9u64, 1u32, "50000".to_string(), "fuel".to_string()));
     let mut store = wallet_of_alice();
@@ -680,27 +722,282 @@ fn fuel_is_the_resource_apps_plugin_for_its_own_page() {
         ("tokens", fuel),
         ("www", fuel),
     ] {
-        for (method, body) in [
-            ("refuel", refill()),
-            ("first_fuel", psio::to_pssz(&(1u32,))),
-        ] {
-            let (outcome, out) = stamped(&mut store, origin, from, method, body);
+        let (outcome, out) = stamped(&mut store, origin, from, "refuel", refill());
+        assert!(
+            outcome.refused()
+                || matches!(&outcome, Outcome::Failed(said) if from != fuel && said.contains("resource app only")),
+            "refuel, {from} on {origin}: {outcome:?}"
+        );
+        assert_eq!(left(&out), [""; 0], "refuel, {from} on {origin}");
+    }
+}
+
+// ---------------------------------------------------------------------
+// AN APP READS ITS OWN DATA WITHOUT ASKING: the addresses its own account
+// is a party of, whatever page began the chain of messages.
+
+/// One stored movement of 100.0000 into what `trustee` holds for
+/// `beneficiary` under `kind`, as the node answers the oldest of an
+/// address.
+fn oldest_movement(trustee: &str, beneficiary: &str, kind: u8) -> Vec<u8> {
+    psio::to_pssz(
+        &format!(
+            r#"{{"data":{{"history":{{"edges":[{{"cursor":"7","node":{{"block":null,"tokenId":1,"a":"invite","b":"alice","c":"{trustee}","d":"{beneficiary}","fromKind":16,"toKind":{kind},"fromTag":"0","toTag":"0","amount":"1000000","flags":0,"memo":"","by":"invite"}}}}],"pageInfo":{{"hasPreviousPage":false}}}},"headBlock":9}}}}"#
+        )
+        .into_bytes(),
+    )
+}
+
+/// (a) THE RESOURCE APP's plugin is told the first fuel of the signed-in
+/// account ON A CHAIN ANOTHER APP'S PAGE BEGAN (the landing page asks the
+/// resource app for its card, and the resource app asks the wallet): the
+/// fuel is what the resource app itself holds for the account, so the
+/// read is of its own address. The node is asked for that one address,
+/// with the SENDER as its trustee.
+#[test]
+fn the_resource_app_reads_the_fuel_it_holds_whatever_page_began_the_chain() {
+    let fuel = tokens_client_plugin::logic::RESOURCE_APP;
+    let kind = tokens_client_plugin::logic::FUEL_KIND;
+    for origin in ["www", "shop", "tokens", fuel] {
+        fresh(move || {
+            let mut store = wallet_of_alice();
+            let (outcome, out) = stamped(
+                &mut store,
+                origin,
+                fuel,
+                "first_fuel",
+                psio::to_pssz(&(1u32,)),
+            );
+            assert_eq!(outcome, Outcome::Working, "{fuel} on {origin}");
+            let asked = asked_the_node(&out, "query").clone();
+            let text = query_of(&asked);
             assert!(
-                outcome.refused()
-                    || matches!(&outcome, Outcome::Failed(said) if from != fuel && said.contains("resource app only")),
-                "{method}, {from} on {origin}: {outcome:?}"
+                text.contains(&format!(
+                    r#"history(trustee: "{fuel}", beneficiary: "alice", kind: {kind}, tag: "0", user: "alice", first: 1, tokenId: 1)"#
+                )),
+                "{text}"
+            );
+            assert_eq!(
+                the_node_answers(&mut store, &asked, oldest_movement(fuel, "alice", kind)),
+                Outcome::Ok(psio::to_pssz(&"1000000".to_string())),
+                "{fuel} on {origin}"
+            );
+        });
+    }
+    // A row that is not of the asking app's own address is not told: one
+    // another trustee holds, or one held for another account.
+    for (trustee, beneficiary) in [("exchange", "alice"), (fuel, "bob")] {
+        fresh(move || {
+            let mut store = wallet_of_alice();
+            let (_, out) = stamped(
+                &mut store,
+                "www",
+                fuel,
+                "first_fuel",
+                psio::to_pssz(&(1u32,)),
+            );
+            let asked = asked_the_node(&out, "query").clone();
+            assert_eq!(
+                the_node_answers(
+                    &mut store,
+                    &asked,
+                    oldest_movement(trustee, beneficiary, kind)
+                ),
+                Outcome::Ok(psio::to_pssz(&String::new())),
+                "a movement into what {trustee} holds for {beneficiary}"
+            );
+        });
+    }
+}
+
+/// (b) UNDER THE SAME STAMPS ANOTHER APP IS NOT TOLD IT: the fuel is the
+/// resource app's to read, and nothing is asked of the node for anybody
+/// else. Nor is anything that is not a plugin: a view, the broker, the
+/// wallet's own plugin. And the refill, which moves the person's funds,
+/// stays with the resource app's own page.
+#[test]
+fn the_first_fuel_is_told_to_no_other_app_and_no_view() {
+    let fuel = tokens_client_plugin::logic::RESOURCE_APP;
+    let mut store = wallet_of_alice();
+    for (origin, from) in [
+        ("www", "shop"),
+        ("shop", "shop"),
+        ("www", "www"),
+        (fuel, "shop"),
+    ] {
+        let (outcome, out) = stamped(
+            &mut store,
+            origin,
+            from,
+            "first_fuel",
+            psio::to_pssz(&(1u32,)),
+        );
+        assert!(
+            matches!(&outcome, Outcome::Failed(said) if said.contains("resource app only")),
+            "{from} on {origin}: {outcome:?}"
+        );
+        assert_eq!(left(&out), [""; 0], "{from} on {origin}");
+    }
+    let its_view = format!("{fuel}/view");
+    for (origin, from) in [
+        (fuel, its_view.as_str()),
+        ("www", "www/view"),
+        ("tokens", VIEW),
+        ("tokens", "tokens"),
+        ("www", HOST),
+        ("", ""),
+    ] {
+        let (outcome, out) = stamped(
+            &mut store,
+            origin,
+            from,
+            "first_fuel",
+            psio::to_pssz(&(1u32,)),
+        );
+        assert!(outcome.refused(), "{from} on {origin}: {outcome:?}");
+        assert_eq!(left(&out), [""; 0], "{from} on {origin}");
+    }
+}
+
+/// What the node answers a page of what a trustee holds for alice in
+/// token 7: here with rows it would never put there (what the bank holds
+/// for her, her own balance), to show that the wallet tells the asking
+/// app its own rows whatever it is handed.
+fn held_in_token_7() -> Vec<u8> {
+    let row = |trustee: &str, kind: u8, amount: &str| {
+        format!(
+            r#"{{"node":{{"tokenId":7,"trustee":"{trustee}","beneficiary":"alice","kind":{kind},"tag":"0","amount":"{amount}","terms":3,"orders":0,"token":{{"id":7,"precision":2,"flags":0,"issuer":"alice","issued":"1000","retired":"0","maxIssued":"100000","icon":null,"name":"cat"}}}}}}"#
+        )
+    };
+    let rows = format!(
+        r#"{{"data":{{"mine":{{"edges":[{},{},{}],"pageInfo":{{"hasNextPage":false}}}},"headBlock":77}}}}"#,
+        row("bank", 16, "900"),
+        row("shop", 16, "250"),
+        row("alice", 0, "5000"),
+    );
+    psio::to_pssz(&psibase_client_plugin::stamp::Stamped {
+        body: rows.into_bytes(),
+        block: None,
+    })
+}
+
+/// (c) THE GENERAL READ: an app's plugin is told what ITS OWN ACCOUNT
+/// holds for the signed-in account in one token, with no grant and no
+/// question, under any origin. It takes a token and a page and no
+/// account: whose rows they are is the broker's stamp. The node is asked
+/// for the sender's rows alone, and a row of anybody else's is not told
+/// even where the answer has one.
+#[test]
+fn an_app_is_told_what_it_holds_itself_and_nobody_elses_under_any_origin() {
+    for (origin, from) in [
+        ("shop", "shop"),
+        ("www", "shop"),
+        ("tokens", "shop"),
+        ("bank", "shop"),
+        ("shop", "bank"),
+    ] {
+        fresh(move || {
+            let mut store = wallet_of_alice();
+            let before = store.clone();
+            let (outcome, out) = stamped(
+                &mut store,
+                origin,
+                from,
+                "held_by_app",
+                psio::to_pssz(&(7u32, page())),
+            );
+            assert_eq!(outcome, Outcome::Working, "{from} on {origin}");
+            assert!(
+                !out.iter().any(|e| e.method == "present"),
+                "nobody is asked"
+            );
+            let asked = asked_the_node(&out, "read").clone();
+            let text = query_of(&asked);
+            assert!(
+                text.contains(&format!(
+                    r#"mine(user: "alice", tokenId: 7, trustee: "{from}", first: 10)"#
+                )),
+                "{from} on {origin}: {text}"
+            );
+            let Outcome::Ok(body) = the_node_answers(&mut store, &asked, held_in_token_7()) else {
+                panic!("{from} on {origin}")
+            };
+            let rows: psibase_client_plugin::Connection<api::Held> =
+                psio::from_pssz(&body).unwrap();
+            let told: Vec<(&str, &str)> = rows
+                .edges
+                .iter()
+                .map(|e| (e.node.custodian.as_str(), e.node.amount.as_str()))
+                .collect();
+            let its_own = if from == "shop" { "2.50" } else { "9.00" };
+            assert_eq!(told, [(from, its_own)], "{from} on {origin}");
+            assert_eq!(store, before, "no grant is written, none was needed");
+        });
+    }
+    // Not a view, not the broker, not the wallet's own plugin: there is
+    // no app's account behind those to hold anything.
+    let mut store = wallet_of_alice();
+    for (origin, from) in [
+        ("shop", "shop/view"),
+        ("tokens", VIEW),
+        ("tokens", "tokens"),
+        ("shop", HOST),
+        ("", ""),
+    ] {
+        let (outcome, out) = stamped(
+            &mut store,
+            origin,
+            from,
+            "held_by_app",
+            psio::to_pssz(&(7u32, page())),
+        );
+        assert!(outcome.refused(), "{from} on {origin}: {outcome:?}");
+        assert_eq!(left(&out), [""; 0], "{from} on {origin}");
+    }
+}
+
+/// (d) WHAT IS THE PERSON'S OWN IS NOT AN APP'S OWN DATA. An app's plugin
+/// on a chain another app's page began is still refused every read of the
+/// person's balances, accepted tokens and created tokens, with the
+/// person's grant or without it, and everything the wallet shows its own
+/// view; the resource app as any other.
+#[test]
+fn a_read_of_the_persons_own_balances_is_still_refused_on_a_chain_another_app_began() {
+    let fuel = tokens_client_plugin::logic::RESOURCE_APP;
+    let mut store = wallet_of_alice();
+    grant(&mut store, "bank");
+    grant(&mut store, fuel);
+    let before = store.clone();
+    let mut reads = private_reads();
+    reads.extend([
+        ("balances_of_user", psio::to_pssz(&(page(),))),
+        ("balance_of_user", psio::to_pssz(&(1u32,))),
+        ("sources_of_user", psio::to_pssz(&(1u32,))),
+        ("acceptances", psio::to_pssz(&(page(),))),
+        ("acceptance", psio::to_pssz(&(1u32,))),
+        ("issued_by_user", psio::to_pssz(&(page(),))),
+        ("request_read", psio::to_pssz(&())),
+        ("my_permission", psio::to_pssz(&(1u32,))),
+    ]);
+    for (origin, from) in [
+        ("www", "bank"),
+        ("www", fuel),
+        ("shop", fuel),
+        ("tokens", fuel),
+    ] {
+        for (method, body) in &reads {
+            let (outcome, out) = stamped(&mut store, origin, from, method, body.clone());
+            let Outcome::NotTheCaller(why) = &outcome else {
+                panic!("{method}, {from} on {origin}: {outcome:?}");
+            };
+            assert!(
+                why.starts_with(&format!("{from} may not ")),
+                "{method}: {why}"
             );
             assert_eq!(left(&out), [""; 0], "{method}, {from} on {origin}");
+            assert_eq!(store, before, "{method}: nothing is written");
         }
     }
-    let (outcome, out) = stamped(
-        &mut store,
-        fuel,
-        fuel,
-        "first_fuel",
-        psio::to_pssz(&(1u32,)),
-    );
-    assert_eq!((outcome, left(&out)), (Outcome::Working, vec!["query"]));
 }
 
 /// The plugin keeps state of its own for the thread it runs on: a test
@@ -735,8 +1032,10 @@ const FOR_OTHER_APPS: &[&str] = &[
     "request_payment",
     "accept_into",
     "refuel",
-    "first_fuel",
 ];
+/// An app's own data: answered to that app's plugin whatever page began
+/// the chain.
+const FOR_AN_APPS_OWN_DATA: &[&str] = &["first_fuel", "held_by_app"];
 const FOR_ANYONE: &[&str] = &[
     "token",
     "token_stats",
@@ -750,6 +1049,8 @@ fn expected(method: &str) -> Caller {
         Caller::Host
     } else if FOR_OTHER_APPS.contains(&method) {
         Caller::OtherApp
+    } else if FOR_AN_APPS_OWN_DATA.contains(&method) {
+        Caller::OwnData
     } else if FOR_ANYONE.contains(&method) {
         Caller::Anyone
     } else {
@@ -780,7 +1081,11 @@ fn every_method_of_the_interface_states_who_may_call_it() {
     for (method, class) in CALLERS {
         assert_eq!(*class, expected(method), "{method}");
     }
-    for method in FOR_OTHER_APPS.iter().chain(FOR_ANYONE) {
+    for method in FOR_OTHER_APPS
+        .iter()
+        .chain(FOR_ANYONE)
+        .chain(FOR_AN_APPS_OWN_DATA)
+    {
         assert!(interface.contains(method), "{method}");
     }
 }
@@ -793,28 +1098,29 @@ fn every_method_of_the_interface_states_who_may_call_it() {
 /// refused for its caller".)
 #[test]
 fn every_method_is_held_to_its_class_under_every_pair_of_stamps() {
-    // (origin, sender) and the one class it is of, beside "anyone".
-    let stamps: &[(&str, &str, Option<Caller>)] = &[
+    // (origin, sender) and the classes it is of, beside "anyone".
+    let stamps: &[(&str, &str, &[Caller])] = &[
         // The wallet's own view.
-        ("tokens", VIEW, Some(Caller::OwnView)),
+        ("tokens", VIEW, &[Caller::OwnView]),
         // Another app's plugin, for its own page.
-        ("shop", "shop", Some(Caller::OtherApp)),
+        ("shop", "shop", &[Caller::OtherApp, Caller::OwnData]),
         // A plugin the wallet called while serving its own view.
-        ("tokens", "profiles", None),
+        ("tokens", "profiles", &[Caller::OwnData]),
         // A plugin another app's plugin called.
-        ("shop", "bank", None),
+        ("shop", "bank", &[Caller::OwnData]),
         // The wallet's own plugin.
-        ("tokens", "tokens", None),
-        ("shop", "tokens", None),
+        ("tokens", "tokens", &[]),
+        ("shop", "tokens", &[]),
         // The broker.
-        ("tokens", HOST, Some(Caller::Host)),
+        ("tokens", HOST, &[Caller::Host]),
+        ("shop", HOST, &[Caller::Host]),
         // What the broker never stamps: a view on a chain another app began,
         // another app's view.
-        ("shop", VIEW, None),
-        ("shop", "shop/view", None),
-        ("tokens", "shop/view", None),
+        ("shop", VIEW, &[]),
+        ("shop", "shop/view", &[]),
+        ("tokens", "shop/view", &[]),
         // No stamps at all.
-        ("", "", None),
+        ("", "", &[]),
     ];
     let mut refused = 0;
     for info in api::api::Tag::METHODS {
@@ -823,7 +1129,7 @@ fn every_method_is_held_to_its_class_under_every_pair_of_stamps() {
         for (origin, from, is) in stamps {
             let mut store = wallet_of_alice();
             let (outcome, out) = stamped(&mut store, origin, from, method, Vec::new());
-            let admitted = class == Caller::Anyone || *is == Some(class);
+            let admitted = class == Caller::Anyone || is.contains(&class);
             assert_eq!(
                 !outcome.refused(),
                 admitted,
@@ -1121,6 +1427,105 @@ mod through_the_broker {
             assert!(
                 said.starts_with(&format!("{}bank may not ", not_the_caller()))
                     && said.contains("shop"),
+                "{said}"
+            );
+        }
+    }
+    /// THE LANDING PAGE'S RESOURCES CARD. The landing page's view asks its
+    /// plugin, which asks the resource app's plugin for its card; that
+    /// plugin, while it serves it, asks the wallet for the account's first fuel. The broker
+    /// stamps the message: sent by the resource app, on a chain the
+    /// landing page began. The wallet asks the node for the address the
+    /// SENDER holds, and answers. On the same chain the same plugin is
+    /// refused the person's own balances, and the refill.
+    #[test]
+    fn the_resource_app_serving_the_landing_page_reads_the_fuel_it_holds_and_nothing_of_the_persons(
+    ) {
+        let fuel = tokens_client_plugin::logic::RESOURCE_APP;
+        let (mut broker, mut store) = started();
+        let (view, landing, resources) = (
+            Scripted::default(),
+            Scripted::default(),
+            Scripted::default(),
+        );
+        assert!(broker.add_plugin("www", Box::new(landing.clone())));
+        assert!(broker.add_plugin(fuel, Box::new(resources.clone())));
+        view.send_next(request("www", "cards", 1, vec![]));
+        assert!(broker.add_view("www", Box::new(view.clone())));
+        run(&mut broker, &mut store);
+        let cards = landing.asked("cards");
+        landing.send_next(Envelope {
+            on_behalf_of: Some(cards.request),
+            ..request(fuel, "card", 51, vec![])
+        });
+        broker.notify("www", "poke", vec![]);
+        run(&mut broker, &mut store);
+        let card = resources.asked("card");
+        assert_eq!(
+            (card.from.as_str(), card.origin.as_deref()),
+            ("www", Some("www"))
+        );
+        let serving = |method: &str, id: u64, body: Vec<u8>| Envelope {
+            on_behalf_of: Some(card.request),
+            ..request("tokens", method, id, body)
+        };
+        resources.send_next(serving("first_fuel", 61, psio::to_pssz(&(1u32,))));
+        resources.send_next(serving("held_by_app", 62, psio::to_pssz(&(1u32, page()))));
+        resources.send_next(serving("balances_of_user", 63, psio::to_pssz(&(page(),))));
+        resources.send_next(serving("balance_of_user", 64, psio::to_pssz(&(1u32,))));
+        resources.send_next(serving(
+            "refuel",
+            65,
+            psio::to_pssz(&(9u64, 1u32, "50000".to_string(), "fuel".to_string())),
+        ));
+        broker.notify(fuel, "poke", vec![]);
+        let before = store.clone();
+        let calls = run(&mut broker, &mut store);
+        // The node is asked twice, each time for the sender's own rows;
+        // nobody is shown a question and no transaction is begun.
+        assert_eq!(asked_of_the_host(&calls), ["query", "read"]);
+        let text = |call: &HostCall| {
+            String::from_utf8(
+                psio::from_pssz::<args::query>(&call.body)
+                    .unwrap()
+                    .request
+                    .body,
+            )
+            .unwrap()
+        };
+        let first = calls.iter().find(|c| c.method == "query").unwrap();
+        assert!(
+            text(first).contains(&format!(
+                r#"history(trustee: "{fuel}", beneficiary: "alice""#
+            )),
+            "{}",
+            text(first)
+        );
+        let held = calls.iter().find(|c| c.method == "read").unwrap();
+        assert!(
+            text(held).contains(&format!(
+                r#"mine(user: "alice", tokenId: 1, trustee: "{fuel}""#
+            )),
+            "{}",
+            text(held)
+        );
+        assert_eq!(broker.open_transactions(), 0);
+        assert_eq!(store, before);
+        broker.host_reply(
+            first.id,
+            OK,
+            oldest_movement(fuel, "alice", tokens_client_plugin::logic::FUEL_KIND),
+        );
+        run(&mut broker, &mut store);
+        assert_eq!(
+            resources.answered(61).expect("an answer"),
+            Ok(psio::to_pssz(&"1000000".to_string()))
+        );
+        for request in [63, 64, 65] {
+            let said = resources.answered(request).expect("an answer").unwrap_err();
+            assert!(
+                said.starts_with(&format!("{}{fuel} may not ", not_the_caller()))
+                    && said.contains("www"),
                 "{said}"
             );
         }

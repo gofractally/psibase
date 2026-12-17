@@ -12,7 +12,6 @@ import { socketCodec } from "./codec";
 import { ClientHost, type Payload } from "./host";
 import { createTableStore, memoryBackend } from "./tables";
 import { memorySubscribed } from "./subscribed";
-import { memoryVouches } from "./vouches";
 import { memoryOutside } from "./outside-store";
 
 const env = process.env;
@@ -72,7 +71,6 @@ describe.skipIf(!live)("the host against a node", () => {
                 accountNumber,
                 connect: () => new WebSocket(sibling("x-events", "/subscribe").replace(/^http/, "ws")) as any,
             },
-            vouches: memoryVouches(),
             outsideStore: memoryOutside(),
             outside: () => Promise.reject(new Error("no outside request in this test")),
             subscribed: memorySubscribed(),

@@ -73,8 +73,9 @@ at the two add sites of `request_payment` and nowhere else.
   service has an action, is an app's name, is not `A`, is named once, and is not
   on the DENYLIST (an account-control service's actions stay on its own page);
 - every joined service is entered as `u` in this browser;
-- for `standing`, the host's own record `vouch[chain][u][O][A]` exists;
-- `how` is one this host knows;
+- `how` is one this host knows (`once` or `standing`: both are `O`'s own
+  plugin's word and are signed alike; the host keeps no record of a standing
+  permission, see "STANDING and CONFIRMED afterwards");
 - not from the terminal page.
 
 `joined` with `confirm` or with `under` is refused, not resolved. CONFIRMED
@@ -88,8 +89,8 @@ compared byte for byte with what was checked.
 The same rule, because it lives in the broker: a transaction whose other apps'
 actions all carry the word is signed with no question. The terminal's own
 question stays for `confirm = true`, which is where every joiner that does not
-say the word still lands. The terminal has one user for every app and keeps no
-vouch record, so it checks nothing more.
+say the word still lands. The terminal has one user for every app, so it
+checks nothing more.
 
 **Not done: the transaction's id in a browser.** A plugin's `submit` is answered
 `Applied { id, block }`. The terminal answers the id it computed from the
@@ -116,14 +117,14 @@ be confirmed, or under `submit_under`, is still refused with evidence.
 ## What the host now trusts, and the risk
 
 What the host verifies itself: the sender, the page's session and each joined
-service's session, the denylist, the fuel shape, the vouch record for
-`standing`, each piece of evidence, and that the bytes signed are the bytes
-checked. That `O`'s plugin said the word is the broker's word, as `under` and
-`fuel` are.
+service's session, the denylist, the fuel shape, each piece of evidence, and
+that the bytes signed are the bytes checked. That `O`'s plugin said the word is
+the broker's word, as `under` and `fuel` are.
 
-**For `once`, the host has seen nothing. `O`'s plugin's word is the whole
-reason the action is signed.** A line that says `Once` without having consulted
-the user's approval, or a second method through which another app can mark a
+**For `once` and for `standing`, the host has seen nothing. `O`'s plugin's word
+is the whole reason the action is signed.** A line that says `Once` without
+having consulted the user's approval, or `Standing` without a row of its own
+that covers the request, or a second method through which another app can mark a
 request approved, is a silent signature of `O`'s action from any page the user
 has entered and where `O` is entered as the same user. For the wallet that is
 the user's funds. The rule is exactly as good as each owning plugin's
@@ -143,15 +144,12 @@ What bounds it:
 - The wallet uses up the approval (`erase_if`) or counts the permission
   (`put_if`) BEFORE it adds, so one approval is one action.
 
-**The stricter alternative, not built: `vouch_once`.** `O`'s plugin, on a call
-whose root is `O`'s own page, tells the host that `u` approved one request of
-`A`; the host keeps one use for (chain, `u`, `O`, `A`) and spends it when it
-signs a `once`. Then a wallet bug cannot be driven from `A`'s page alone: the
-user must have been on `O`'s page and `O`'s plugin must have spoken there. It
-does not bind the amount, since the host does not know the terms. Cost: one
-host call in `O`'s approve path, one record in the supervisor's store beside
-the vouches, and it fails closed wherever that store is partitioned, as the
-vouch does. It can be added to JOINED without changing the plugin API.
+**No host-side record, by the owner's ruling.** A record in the supervisor's
+store that `O`'s plugin spoke from `O`'s own page (for a standing permission,
+or one use for a `once`) was the stricter design, and for standing permissions
+it was built and then removed (16 December 2026): the Supervisor does not track
+permissions; that is the client plugin's role, and though a plugin reads and
+writes its saved state through the host, the decision is always the plugin's.
 
 ## Every plugin method that adds to another app's transaction (head 7b19c0b514)
 
@@ -185,12 +183,11 @@ value, said by the wallet at a named line with the rule written beside it.
 `host::ask`, a question the client draws about `O`'s action. The skill rules
 that out; `O`'s own view asks.
 
-## `host::vouch`, STANDING and CONFIRMED afterwards
+## STANDING and CONFIRMED afterwards
 
-- `vouch` stays. It is the only evidence outside `O`'s plugin that the user ever
-  gave a standing permission, seen from `O`'s own page. It is required for
-  `standing` in JOINED exactly as for `submit_under`, so a standing permission
-  has one host check whichever path uses it.
+- There is no `host::vouch`: a standing permission is a row of `O`'s plugin's
+  own table and nothing else. `standing` in JOINED and `submit_under` are both
+  signed on `O`'s plugin's word, with `O` entered as `u`.
 - STANDING (`submit_under`) stays for a transaction that is `O`'s own alone,
   started from `A`'s page (the wallet's `pay`).
 - CONFIRMED stays a refusal in the browser. What reaches it now: a shared
@@ -201,10 +198,8 @@ that out; `O`'s own view asks.
 
 Standing permissions do not work on Safari because the supervisor origin's
 IndexedDB is kept per top-level origin there (gofractally/psibase#2376;
-`vouches.ts`, `tables.ts`, checked on Safari 26.3.1): the vouch record written
-under `O`'s page is not there under `A`'s. This rule has the same problem one
-layer down, and without any host record: the plugin's own tables are in that
-same store, so the approval `O`'s plugin recorded under `O`'s approval page is
+`tables.ts`, checked on Safari 26.3.1): the plugin's own tables are in that
+store, so the approval or permission `O`'s plugin recorded under `O`'s page is
 not found by `O`'s plugin running under `A`'s page, and step 7 answers
 `needs-user` again. It fails closed; nothing is signed wrongly. Under the home
 dock every app is a frame of the one top-level page `home.<root>`, so there is

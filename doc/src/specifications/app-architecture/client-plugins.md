@@ -448,7 +448,10 @@ A transaction for a page of `p` as `u` is signed if and only if every action's s
 - **STANDING**: `confirm` false, `under` = `s` (not `p`); every non-fuel action's service
   is `s`; `s` is not on the denylist; the key store has `s` entered as `u` too (*a kept grant
   needs its app's session*: this is where the one-app-logout condition is enforced for a
-  transaction); and the host's own record `vouch[chain][u][s][p]` exists.
+  transaction). `under` is the broker's word that `s`'s own plugin built every action and
+  said its standing permission covers them: that word is why they are signed unasked (*whose
+  the decision is*, below). `under` = the file store signs a write into `p`'s own folder in
+  its pinned shape and nothing else.
 - **CONFIRMED**: `confirm` true. REFUSED until the consent page exists; then a one-use,
   short-lived grant for exactly the bytes about to be signed.
 
@@ -459,8 +462,8 @@ not resolved.
 set of apps with an owner; the network's own apps are the first) be entered without a
 question at the vault. That is a rule of ENTRY, decided by the vault. It does not make one
 member's request to another member's service pass without confirmation, creates no standing
-permission and touches no spending: STANDING is still the record
-`vouch[chain][u][s][p]` for that one pair of apps, made by the user in `s`'s own view.
+permission and touches no spending: STANDING is still the row `s`'s own plugin keeps for
+that one pair of apps, made by the user in `s`'s own view, and that plugin's decision.
 Whether a group should ever be the unit of a standing permission is an open question of this
 design, to be decided once for both.
 
@@ -514,23 +517,20 @@ or joined after the write is covered (the signing frame's record of the receipt'
 below: "The floor outlives the host"), and with a SharedWorker the user's tabs share one
 host and one floor.
 
-*The vouch.* A plugin's word alone (`submit_under`) is not enough: the host must have seen
-the grant pass. A plugin that keeps standing permissions tells the host when the user gave
-one, `vouch(app)`, and when none remains for an app, `unvouch(app)` (host services; the
-broker hands them, with its own word on who said it, only to a host that keeps such
-records, and answers them itself otherwise: `clpsi` asks by `confirm` alone). The broker
-takes `vouch` only from a plugin, for another app than its own, on a chain of requests a
-view of the plugin's OWN app started; the browser host writes the record only if the call
-at the root of that chain is a call, still open, from a page of `s` (the page's app from its
-origin). `unvouch` is taken from `s`'s plugin on any chain or none, since it only lowers
-what is allowed; both may be said again without effect. No record is written for a service
-on the denylist below. The record is the host's, in the
-supervisor origin's IndexedDB, keyed by network, user, service and app; it holds nothing of
-the permission's terms (the plugin keeps those in its own table). A vouch is accepted ONLY
-at the moment of a page-rooted grant: a plugin cannot re-assert one from its table when it
-starts. That is consistent because the two are emptied together: `clearHostState()` removes
-the vouches with the plugins' tables, and on a new device neither the plugin's row nor the
-host's record exists, so the user gives the permission again there.
+*Whose the decision is.* A standing permission is the CLIENT PLUGIN's that keeps it. The
+plugin of `s` writes it down when the user gives it, in its own saved rows (it reads and
+writes them through the host's tables), and decides each time whether it covers what is
+asked. The host keeps no record of its own that a permission was given, and there is no
+host service that tells it of one: a second copy of "there is a grant" outside the plugin
+would be a second place that decides, knowing nothing of the grant's terms. So a
+transaction `under` `s`, and a joined action said to be `standing`, are signed on `s`'s own
+plugin's word, exactly as a joined action said to be allowed `once` is. What the host and
+the broker still hold is everything that is not the plugin's to say: WHOSE plugin built
+which action (a plugin speaks for its own service's actions, and those of a service it is
+the front of, and no other), that `s` is entered as `u`, which services may be spoken for
+this way at all (the denylist below, and the one of them that may join), and the pinned
+shapes. `clearHostState()` removes the plugins' tables, the permissions among them; on a new
+device the plugin has no row, so the user gives the permission again there.
 
 *Fuel is the one case where another service's action is signed unasked.* The `fuel` leading
 actions are accepted only if they conform to a PINNED SHAPE, checked from the bytes alone
@@ -1565,8 +1565,8 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   as `no such method: <name>`, the one form a plugin recognises
   (`Error::is_unknown_method`), in the browser host and in the broker's own arm.
 - **Consent step one (on head since 806d30335, 2 December 2026; the plugins' side and the standing-permission steps since dbf0298eb):** the check above in
-  host.ts, frame.ts and `Supervisor.hostSubmit`; the host's record of vouches; the broker's
-  `under`, `fuel`, `vouch` / `unvouch`; in the browser the broker asks the fuel app's plugin,
+  host.ts, frame.ts and `Supervisor.hostSubmit`; the broker's
+  `under`, `fuel`; in the browser the broker asks the fuel app's plugin,
   having the host load `vserver`'s and `tokens`'s plugins when a transaction first needs
   them. *Since that commit, what is signed for a client plugin through the browser host is
   what was checked, on a network that bills too.* (Before it, the legacy `finish-tx` asked
@@ -1584,13 +1584,11 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   a standing permission needs a page of the app that keeps the permission open in the same
   browser; and CONFIRMED (the user is asked by the host) is not built: such a transaction
   is refused, not sent unasked.
-  The plugins' side: `host::vouch` / `host::unvouch` in `rust/psibase_client_plugin`;
-  tokens' plugin vouches where a standing permission is written on a request its own
-  view started and unvouches when the last one of an app is taken back or given up;
-  Profiles' plugin the same for its `Permission` table. Neither plugin removes a permission
-  for expiry or exhaustion today (tokens' limits are counted over days and a permission
-  stays), so there is no such unvouch. `clpsi` is unchanged: its broker keeps no such
-  record and answers both itself.
+  The plugins' side: a standing permission is a row of the plugin's own table and nothing
+  else (tokens' `Standing` and `StandingTo`, Profiles' `Permission`, accounts' `Trusted`):
+  written on a request the plugin's own view started, removed when it is taken back or
+  given up, and read by the plugin each time it decides. No host is told of one (the host's
+  record of them, and `host::vouch` / `host::unvouch`, were removed on 16 December 2026).
 - **What step two owes for a standing permission to work without a tab of the app that
   keeps it: loading a plugin no page has opened.** Today the shop's payment starts only
   while a page of the wallet is open in the same browser (`e2e/client-host.mjs` keeps one
@@ -1765,7 +1763,7 @@ tests):
   gofractally/psibase#2463), and both hosts then sign the asker's one transaction with no
   further question: `clpsi` asks nothing after the wallet's screen, and the browser host
   signs it under its check's JOINED branch (each other app's service named by the broker with
-  how its own plugin said the user allowed it; `standing` needs the host's vouch record). An
+  how its own plugin said the user allowed it, `once` or `standing`, on that plugin's word). An
   action another app's plugin adds WITHOUT that word is asked about in the terminal and
   refused in a browser, as before: the wallet's `deposit_into`, `withdraw_from` and
   `accept_into`, and every joining method of nft and sites, are such today. The rule,

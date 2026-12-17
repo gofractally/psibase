@@ -224,7 +224,7 @@ it is exercised by VirtualServer's `invites`.
 | `tokens-client-plugin` | `client-plugin/tests/wallet.rs` | 37 |
 | `tokens-client-plugin` | `client-plugin/tests/words.rs` | 19 |
 | `tokens-client-plugin` | `client-plugin/tests/payment.rs` | 17 |
-| `tokens-client-plugin` | `client-plugin/tests/vouch.rs` | 10 |
+| `tokens-client-plugin` | `client-plugin/tests/standing_rows.rs` | 7 |
 | `tokens-client-plugin` | `client-plugin/tests/view_cases.rs` | 1 |
 | `tokens-cli-view` | `cli-view/tests/screen.rs` | 20 |
 | `r-tokens` (query service) | `query-service/src/lib.rs`, `pages.rs` | 4 + 2 |

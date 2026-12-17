@@ -58,7 +58,8 @@ failure `not-the-caller`, and nothing is read, written or asked.
 | class | the stamps | methods |
 |---|---|---|
 | `OwnView` | sender `tokens/view` AND origin `tokens` | every command, every setting, every read of what the account holds, did or decided |
-| `OtherApp` | sender another app's plugin AND origin that same app | the read grant and its reads, `pay`, `my_permission`, `give_up`, `request_permission`, `request_payment`, `accept_into`, `cancel_request`; `card` (the landing page); `refuel`, `first_fuel` (the resource app). Each then goes by its own rule: the grant, a question to the person, the named app |
+| `OtherApp` | sender another app's plugin AND origin that same app | the read grant and its reads, `pay`, `my_permission`, `give_up`, `request_permission`, `request_payment`, `accept_into`, `cancel_request`; `card` (the landing page); `refuel` (the resource app). Each then goes by its own rule: the grant, a question to the person, the named app |
+| `OwnData` | sender another app's plugin; the origin is not asked | `held_by_app` (what the asking app holds for the signed-in account in a token), `first_fuel` (the resource app: the first movement into the fuel it holds). Only addresses the SENDER's own account is a party of, read with the sender as the key; no grant, no question |
 | `Anyone` | any | `token`, `token_stats`, `find_token`, `to_units`, `to_decimal` |
 | `Host` | sender `host` | `login` |
 
@@ -66,8 +67,31 @@ A plugin the wallet calls while it serves its own view (the Files app's,
 profiles') runs on a chain that began in tokens: what it sends the wallet
 is sent by it, so it is not the wallet's own view, and since the chain did
 not begin in its own app it is not `OtherApp` either. It is answered what
-is public. A method added to the interface without a line in `CALLERS` is
-not answered, and `tests/callers.rs` fails.
+is public, and what is its own (below). A method added to the interface
+without a line in `CALLERS` is not answered, and `tests/callers.rs` fails.
+
+### What an app reads without asking, and what needs the person's grant
+
+- **Its own addresses: without asking.** An address has a trustee and a
+  beneficiary. Where the asking app's own account is one of the two (what
+  an exchange, a bridge or the resource app holds for the person), the
+  app's service holds that row already, so the wallet tells it to the
+  app's plugin with no grant and no question, whichever page began the
+  chain of calls (the app's own, the landing page asking for a card,
+  another app's). Which app asks is the broker's stamp, `host::sender()`,
+  never an argument: `held_by_app(token, page)` takes no account, and the
+  node is asked for the sender's rows alone. `first_fuel` is the same
+  rule for one address (the fuel the resource app holds).
+- **Anybody else's addresses: the person's grant.** The person's own
+  balances, which tokens they accepted, what they created, what ANOTHER
+  app holds for them: `request_read` and the reads under it
+  (`../APP-READ-GRANT.md`), for the asking app's own page only.
+- **Anything that moves funds or asks the person** (`refuel`,
+  `request_payment`, `pay`, `accept_into`, `request_permission`): the
+  asking app's own page only, as before.
+
+A method of the class `OwnData` must read by the sender
+(`callers::own_data_app()`), and must not take the account in an argument.
 
 ## Build
 
@@ -247,39 +271,18 @@ else. `pay` counts a payment before it is sent (conditionally on what it
 read, so two at once cannot both count from the same total) and submits it
 with `submit_under`: nobody is asked, the permission is the check.
 
-The host is told of it (`host::vouch` / `host::unvouch`): `vouch(app)` right
-after a row was written for `app` on a request the wallet's OWN view started
-(`allow`, or `decide` / `decide_standing` of a request an app made), and `unvouch(app)` when a
-row was removed (`revoke`, `give_up`) and none remains for that app, of any
-token. A host that signs under a standing permission without asking does so
-only while it has that on record; one that keeps no such record (`clpsi`)
-answers ok. A
-permission is never removed for running out: what was taken stops counting
-when its days have passed, so there is no such `unvouch`. A name no app can
-have (`envelope::valid_app`) is not told to the host. Tests: `tests/vouch.rs`.
-
-When a host that keeps such records refuses the vouch (the browser host,
-when the grant was not made on an open call from a page of the wallet): the
-command (`allow`, `decide`, `decide_standing`) fails with the host's
-sentence and the table is put back as it was: the row that was there before
-(byte for byte), or no row; the views are told `permission_changed` twice
-(written, taken back) and a request an app made is still waiting. So what
-the wallet lists is always what can pay: there is no state "recorded but
-not usable". (The row is put back only if it is still what was just
-written: a payment counted in between is not undone.) The terminal client
-keeps no such record and never refuses a vouch for an app's name. A host
-keeps the wallet's persistent tables for itself, so a permission is given
-on each device and client where it is to be used.
-
-Taking a permission back (`revoke`, `give_up`) removes the row first and
-tells the views; whether any remains for the app is one keyed read (the
-first row after the key of the app alone). If the host then cannot be told
-(`unvouch` fails) the command fails with the kind `unvouch-failed`
-(`psibase_client_plugin::kind::UNVOUCH_FAILED`): "<app>'s permission is
-taken back here, but the host could not be told to forget it (<the host's
-words>): take it back again". The removal stands; nothing can be paid under
-it. `revoke` of an (app, token) that has no row is the retry: it tells the
-host again if none remains for the app, and succeeds.
+THE ROW IS THE PERMISSION, ALL OF IT. The plugin writes it on a request the
+wallet's OWN view started (`allow`, or `decide` / `decide_standing` of a
+request an app made), removes it when it is taken back or given up
+(`revoke`, `revoke_payment`, `give_up`), and decides from it each time an app
+asks to be paid. No host is told of a permission and no host keeps a record
+of one: a host signs a payment under one on this plugin's word (`submit_under`,
+or `add_allowed(.., Standing)` in a shared transaction), with the wallet
+entered as the same user. A permission is never removed for running out: what
+was taken stops counting when its days have passed. A host keeps the wallet's
+persistent tables for itself, so a permission is given on each device and
+client where it is to be used. Tests: `tests/standing_rows.rs`,
+`tests/payment.rs`.
 
 `sync` is `starting`, `live`, `answered` (read at a block; the node sends
 no events now; still shown) or `stale`. A failed `Request` has its kind.

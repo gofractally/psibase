@@ -288,7 +288,6 @@ const KINDS = [
     "refused",
     "key-replaced",
     "out-of-fuel",
-    "unvouch-failed",
     "not-allowed",
     "plugin",
 ];

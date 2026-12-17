@@ -9,7 +9,6 @@ import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type SubmitRequest } from "./host";
 import { MARKS_TABLE, MARK_FOR_MS, MAX_ACTIONS, NO_VAULT, OTHER_KIND, OTHER_PASSKEY, PENDING, PUBLISHED, REMOVED, ROOTS_MARK_KEY, UNREAD_FOR_MS, appOfMarkKey, billingQuery, chainRefused, isOtherMark, isRemovedMark, markKey, removedMark, rootsQuery, rootsRowOf, rowsOf, rowsQuery } from "./publications";
 import { KEY_EXTENDED, KEY_PLAIN, accountNumber, packPublishAccount, packPublishAppKey, packSetRoots } from "./transaction";
-import { memoryVouches } from "./vouches";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 const hexOf = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -42,7 +41,6 @@ const made = (options: { vault?: "none" | string; passkey?: string; roots?: bool
     const host = new ClientHost({
         user: "alice",
         chain: "c0ffee",
-        vouches: memoryVouches(),
         tables: {
             get: async (app: string, table: string, key: string) => rows.get(`${app}/${table}/${key}`) ?? null,
             apply: async (app: string, writes: { table: string; key: string; value: string | null }[]) => {

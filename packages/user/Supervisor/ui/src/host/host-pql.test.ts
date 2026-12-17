@@ -15,7 +15,6 @@ import { type Environment, makeDeps } from "./deps";
 import { PQL, PQL_SCHEMA, door } from "./door";
 import { ClientHost, type HostDeps, type Stamped, toHex } from "./host";
 import { memorySubscribed } from "./subscribed";
-import { memoryVouches } from "./vouches";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 const ID = "ab".repeat(32);
@@ -114,7 +113,6 @@ const made = (answer: Stamped) => {
         user: "alice",
         chain: "c0ffee",
         token: () => "the-token",
-        vouches: memoryVouches(),
         subscribed: memorySubscribed(),
         read: async (app: string, contentType: string, body: Uint8Array) => (reads.push({ app, contentType, body }), answer),
         query: async () => {

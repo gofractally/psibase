@@ -231,9 +231,11 @@ another package's verifier.
   add to: its opener did not ask you".
 - `tx_add` takes actions and nothing else; a shared transaction carries no evidence.
   `submit_with` (evidence) stamps every action with the plugin's own app.
-- Whether the user is asked: `must_confirm(origin, opener, actions)` is true when the
-  view that started it is not the opener's app OR any action's service is not the
-  opener's app. Then `confirm` is set, unless a standing permission covers it.
+- Whether the user is asked: `must_confirm(own_view_asked, opener, actions)` is true
+  unless the opener's own app's view asked its plugin for the transaction, directly
+  (the request the plugin served when it opened and when it submitted was sent by
+  `<app>/view`: the broker's `Asker::OwnView`), OR when any action's service is not
+  the opener's app. Then `confirm` is set, unless a standing permission covers it.
 - A transaction with evidence that needs confirming or is under a permission is
   refused, by the broker and again by `consent.ts`.
 

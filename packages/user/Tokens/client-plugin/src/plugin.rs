@@ -16,7 +16,7 @@ use crate::ticket;
 use psibase::services::token_types::Quantity;
 use psibase::{AccountNumber, Memo, ServiceWrapper};
 use psibase_client_plugin::page::page_of;
-use psibase_client_plugin::{envelope, Remote};
+use psibase_client_plugin::Remote;
 use psibase_client_plugin::{host, Batch, Connection, Error, Page, Result, Table};
 use std::collections::BTreeMap;
 use tokens::{Address, Wrapper as Service};
@@ -457,6 +457,15 @@ async fn add(tx: &host::SharedTransaction, action: psibase::Action) -> Result<()
 /// page had called on the way.
 fn calling_app() -> Result<String> {
     callers::held_to(Caller::OtherApp, "request")?;
+    Ok(host::sender())
+}
+
+/// The app whose plugin asks about ITS OWN DATA (`Caller::OwnData`), on
+/// whatever page's chain of calls: its name, the broker's stamp. The
+/// method that calls this reads only addresses with THAT account as
+/// their trustee or their beneficiary, keyed on it.
+fn own_data_app() -> Result<String> {
+    callers::held_to(Caller::OwnData, "read")?;
     Ok(host::sender())
 }
 
@@ -1054,9 +1063,9 @@ async fn give_payment_permission(
     let now = now_seconds();
     let table = Table::<StandingTo>::new();
     let key = (app.clone(), token, to.key());
-    let before = table.get(&key).await?;
-    let permission = match before
-        .as_ref()
+    let permission = match table
+        .get(&key)
+        .await?
         .and_then(|row| psio::from_pssz::<Permission>(&row.permission).ok())
     {
         Some(had) => had.with_limits(each, total, days, now),
@@ -1069,26 +1078,17 @@ async fn give_payment_permission(
         }
     }
     .map_err(|why| refusal(why, info.precision))?;
-    let written = StandingTo {
-        app: app.clone(),
-        token_id: token,
-        to: to.key(),
-        place: to.clone(),
-        permission: psio::to_pssz(&permission),
-    };
-    table.put(&written).await?;
+    // The row is the permission, all of it (`give_permission`).
+    table
+        .put(&StandingTo {
+            app: app.clone(),
+            token_id: token,
+            to: to.key(),
+            place: to.clone(),
+            permission: psio::to_pssz(&permission),
+        })
+        .await?;
     state::permission_changed(&app, token);
-    // The host is told, as for any standing permission (`give_permission`).
-    if host::origin() == host::service() && envelope::valid_app(&app) {
-        if let Err(refused) = host::vouch(app.clone()).await {
-            match &before {
-                Some(row) => table.put_if(row, Some(&written)).await?,
-                None => table.erase_if(&key, &written).await?,
-            };
-            state::permission_changed(&app, token);
-            return Err(refused);
-        }
-    }
     Ok(())
 }
 
@@ -1197,33 +1197,14 @@ async fn give_permission(app: &str, token: u32, each: &str, total: &str, days: u
         }
     }
     .map_err(|why| refusal(why, info.precision))?;
-    let table = Table::<StandingRow>::new();
-    let key = (app.clone(), token);
-    // What is there now, as it is: put back if the host refuses.
-    let before = table.get(&key).await?;
-    let written = standing_row(&permission);
-    table.put(&written).await?;
+    // THE ROW IS THE PERMISSION, ALL OF IT. Whether a payment is covered is
+    // decided here, by this plugin, from this row each time it is asked;
+    // the row is read and written through the host's tables, and the host
+    // keeps no record of its own that one was given.
+    Table::<StandingRow>::new()
+        .put(&standing_row(&permission))
+        .await?;
     state::permission_changed(&app, token);
-    // The host is told that the user gave `app` a standing permission
-    // here, in the wallet's own view: a host that signs under one without
-    // asking does so only while it has that on record. Only when this is
-    // on a request the wallet's own view started; a host that keeps no
-    // such record answers ok.
-    // (A name no app can have is not told: no plugin could ever use it.)
-    if host::origin() == host::service() && envelope::valid_app(&app) {
-        if let Err(refused) = host::vouch(app.clone()).await {
-            // The host does not have it: the table goes back to what it
-            // was (the row as before, or none), so that what the wallet
-            // lists is always what can pay. Only if the row is still what
-            // was just written: a payment counted meanwhile is not undone.
-            match &before {
-                Some(row) => table.put_if(row, Some(&written)).await?,
-                None => table.erase_if(&key, &written).await?,
-            };
-            state::permission_changed(&app, token);
-            return Err(refused);
-        }
-    }
     Ok(())
 }
 
@@ -1234,46 +1215,6 @@ fn is_own(place: &Place, account: &str) -> bool {
         place.kind,
         place.tag,
     ) == (account, account, 0, 0)
-}
-
-/// After a permission of `app` was removed: if none remains for that app,
-/// of any token, the host forgets its record of having seen one given
-/// ([`host::unvouch`]). Said again when nothing was there to remove: it
-/// changes nothing, and mends a record that an earlier failure left.
-async fn unvouch_if_none_remains(app: &str) -> Result<()> {
-    // What could never have been vouched for is not unvouched: the
-    // wallet's own name, and a name no app can have.
-    if app == host::service() || !envelope::valid_app(app) {
-        return Ok(());
-    }
-    // One keyed read, no walk: the table's key is (app, token), a key is
-    // its members' keys one after the other, and a text's key ends where
-    // no longer text's goes on (psio's `00 00`). So the key of the app
-    // ALONE sorts after every smaller app's rows and before every row of
-    // this app: the first row after it is this app's, if it has one.
-    let after = psibase_client_plugin::page::cursor_of(&psio::to_key(&app.to_string()));
-    let next = Table::<StandingRow>::new()
-        .range(Page::after(1, after.clone()))
-        .await?;
-    if next.nodes().any(|row| row.app == app) {
-        return Ok(());
-    }
-    // (Nor one for a destination: the same key rule, the same one read.)
-    let next = Table::<StandingTo>::new()
-        .range(Page::after(1, after))
-        .await?;
-    if next.nodes().any(|row| row.app == app) {
-        return Ok(());
-    }
-    // The row is gone and the views were told; only the host's note is
-    // left. A failure here has a kind of its own: the removal stands, and
-    // the same command again tells the host again.
-    host::unvouch(app).await.map_err(|error| {
-        Error::of(
-            psibase_client_plugin::kind::UNVOUCH_FAILED,
-            format!("{app}'s permission is taken back here, but the host could not be told to forget it ({}): take it back again", error.text()),
-        )
-    })
 }
 
 /// The transfer `tag` that `creditor` sent to `debitor` and that waits.
@@ -4235,7 +4176,7 @@ impl ApiHandler for Tokens {
             .erase(&(app.clone(), token))
             .await?;
         state::permission_changed(&app, token);
-        unvouch_if_none_remains(&app).await
+        Ok(())
     }
 
     // ---- for other apps' plugins ----
@@ -4493,7 +4434,9 @@ impl ApiHandler for Tokens {
             .erase(&(app.clone(), token))
             .await?;
         // And those it has for a destination, of this token: its rows
-        // follow the key of the app alone (see `unvouch_if_none_remains`).
+        // follow the key of the app alone (a key is its members' keys one
+        // after the other, and a text's key ends where no longer text's
+        // goes on: the key of the app ALONE sorts before every row of it).
         let after = psibase_client_plugin::page::cursor_of(&psio::to_key(&app));
         let rows = Table::<StandingTo>::new()
             .range(Page::after(psibase_client_plugin::page::MAX_PAGE, after))
@@ -4508,7 +4451,7 @@ impl ApiHandler for Tokens {
                 .await?;
         }
         state::permission_changed(&app, token);
-        unvouch_if_none_remains(&app).await
+        Ok(())
     }
 
     async fn request_permission(
@@ -4720,7 +4663,7 @@ impl ApiHandler for Tokens {
             .erase(&(app.clone(), token, place_of(&to)?.key()))
             .await?;
         state::permission_changed(&app, token);
-        unvouch_if_none_remains(&app).await
+        Ok(())
     }
 
     async fn request_payment(
@@ -5067,7 +5010,12 @@ impl ApiHandler for Tokens {
     }
 
     async fn first_fuel(&self, token: u32) -> Result<String> {
-        let app = calling_app()?;
+        // The asking app's own data: the address read is the one THE
+        // SENDER holds for the signed-in account (the query names the
+        // sender as its trustee, and a row of any other address is not
+        // told), so whichever page began the chain of calls does not
+        // matter. Fuel is one app's: the resource app's.
+        let app = own_data_app()?;
         if app != logic::RESOURCE_APP {
             return Err(Error::new(
                 "an account's first fuel is told to the network's resource app only",
@@ -5075,9 +5023,54 @@ impl ApiHandler for Tokens {
         }
         signed_in()?;
         let user = host::user();
-        let answer = host::query(logic::first_fuel_query(&user, token)?).await?;
-        Ok(logic::first_fuel_from_json(&answer, &user, token)?
+        let answer = host::query(logic::first_fuel_query(&app, &user, token)?).await?;
+        Ok(logic::first_fuel_from_json(&answer, &app, &user, token)?
             .map_or(String::new(), |units| units.to_string()))
+    }
+
+    async fn held_by_app(&self, token: u32, page: Page) -> Result<Connection<api::Held>> {
+        // WHOSE rows: the sender's, by the broker's stamp. There is no
+        // argument for it.
+        let app = own_data_app()?;
+        signed_in()?;
+        let (user, me) = (host::user(), state::me()?);
+        let (size, forward) = page.size()?;
+        if !forward || page.before.is_some() {
+            return Err(Error::new(
+                "what an app holds is read forward: `first` and `after`",
+            ));
+        }
+        // The service's list of what is held for the user, within one
+        // token and ONE TRUSTEE, the asking app: read by that key, it has
+        // no row of anybody else's.
+        let after = page.after.clone().unwrap_or_default();
+        let query = logic::mine_within_query(&user, token, &app, size.max(1) as u32, &after)?;
+        let (answer, stamp) = match host::read(query.clone()).await {
+            Ok(read) => (
+                String::from_utf8(read.body)
+                    .map_err(|_| Error::new("the wallet's answer is not text"))?,
+                read.block,
+            ),
+            Err(_) => (host::query(query).await?, None),
+        };
+        let (view, written) = logic::list_page_from_json(&answer, me)?;
+        let block = stamp.map_or(written, |stamp| stamp.number);
+        let end = logic::held_through(&view, List::Mine);
+        let wallet = logic::wallet(&view, &logic::Memos::new());
+        let tokens = infos(&wallet);
+        Ok(node_page(
+            wallet
+                .held_for_me
+                .iter()
+                .map(state::held_of)
+                // Held to the rule whatever the answer holds: the asking
+                // app is the trustee, of the token it named.
+                .filter(|h| h.custodian == app && h.token_id == token)
+                .map(|h| held(h, &tokens)),
+            end.is_some(),
+            end.unwrap_or_default(),
+            block,
+        ))
     }
 
     async fn accept_into(&self, tx: u64, token: u32, back: String) -> Result<String> {

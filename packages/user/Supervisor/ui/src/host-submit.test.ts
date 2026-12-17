@@ -40,15 +40,6 @@ vi.mock("./guest-session", async (original) => ({
     requestSignIn: vault.signIn,
 }));
 
-// The host's record of standing permissions: in memory here (no IndexedDB under the test).
-const vouches = vi.hoisted(() => ({ rows: new Set<string>() }));
-vi.mock("./host/vouches", () => ({
-    idbVouches: () => ({
-        has: async (...k: string[]) => vouches.rows.has(k.join(" ")),
-        put: async (...k: string[]) => void vouches.rows.add(k.join(" ")),
-        remove: async (...k: string[]) => void vouches.rows.delete(k.join(" ")),
-    }),
-}));
 // The sealed record of who another app is entered as (the app that keeps a permission).
 const sealed = vi.hoisted(() => ({ users: {} as Record<string, string | undefined> }));
 // The host's tables on this device: what the resource app's plugin keeps of the user's auto-fill setting (one row).
@@ -279,7 +270,6 @@ describe("Supervisor.hostSubmit", () => {
         // The key store of this group answers a signature for whatever it is asked to sign with.
         vault.request.mockReset();
         vault.request.mockResolvedValue({ ok: true, value: { signature: "0707" } });
-        vouches.rows.clear();
         sealed.users = {};
     });
     afterEach(() => vi.restoreAllMocks());
@@ -612,26 +602,24 @@ describe("Supervisor.hostSubmit", () => {
         expect(calls).toEqual([]);
     });
 
-    it("STANDING: signed after the host recorded the grant and while the granting app is entered as the user; refused before, and after it is taken back", async () => {
+    it("STANDING: signed on the owning plugin's word (`under`) while the granting app is entered as the user: this place keeps no record of a grant", async () => {
         const pay = tx([action("symbol", "pay")], { under: "symbol" });
         const { supervisor, calls, pushed } = supervisorWith("alice");
-        sealed.users = { symbol: "alice" };
-        await expect(supervisor.hostSubmit(ORIGIN, "alice", pay)).rejects.toThrow(/symbol holds no standing permission the host saw alice give tokens/);
+        // The granting app is entered as nobody in this browser.
+        await expect(supervisor.hostSubmit(ORIGIN, "alice", pay)).rejects.toThrow(/not-signed-in: symbol, which keeps the permission/);
         expect(txCalls(calls)).toEqual([]);
-        vouches.rows.add("chain-id alice symbol tokens");
+        sealed.users = { symbol: "alice" };
         await supervisor.hostSubmit(ORIGIN, "alice", pay);
         expect(pushed).toHaveLength(1);
         expect(calls.filter((c) => c.method === "add-action-to-transaction").map((c) => c.caller)).toEqual(["symbol"]);
         // The granting app logged out, or entered as another account, in this browser.
         sealed.users = { symbol: "bob" };
         await expect(supervisor.hostSubmit(ORIGIN, "alice", pay)).rejects.toThrow(/not-signed-in: symbol, which keeps the permission/);
-        sealed.users = { symbol: "alice" };
-        // Taken back.
-        vouches.rows.delete("chain-id alice symbol tokens");
-        await expect(supervisor.hostSubmit(ORIGIN, "alice", pay)).rejects.toThrow(/holds no standing permission/);
         expect(pushed).toHaveLength(1);
-        // Never for an account-control service, record or not.
-        vouches.rows.add("chain-id alice auth-sig tokens");
+        // An action that is not the service's whose plugin spoke: a plugin speaks for its own service only.
+        sealed.users = { symbol: "alice" };
+        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("nft", "debit")], { under: "symbol" }))).rejects.toThrow(/an action of another service is not signed under a standing permission of symbol/);
+        // Never for an account-control service, whatever its plugin said.
         sealed.users = { "auth-sig": "alice" };
         await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("auth-sig", "setKey")], { under: "auth-sig" }))).rejects.toThrow(/never signed under a standing permission/);
     });
@@ -768,8 +756,7 @@ describe("Supervisor.hostSubmit", () => {
             await refused({ evidence: [piece("verify-sig")] }, /a key verifier checks signatures, not evidence/);
             await refused({ evidence: [piece("bridgev", new Uint8Array(0))] }, /a claim is 1 to 64 bytes/);
             await refused({ evidence: Array.from({ length: 9 }, () => piece()) }, /at most 8 pieces/);
-            // Under a standing permission (recorded, and its app entered): still no evidence.
-            vouches.rows.add("chain-id alice tokens bridge");
+            // Under a standing permission (its app entered): still no evidence.
             sealed.users = { tokens: "alice" };
             await refused({ evidence: [piece()], under: "tokens" }, /not signed under a standing permission/, [action("tokens", "transfer")]);
             // A proof the legacy key store's plugin does not take, though the contract allows it.
@@ -1126,7 +1113,6 @@ const settled = async (p: Promise<unknown>) => {
 describe("Supervisor.hostSubmit, signed by the vault", () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        vouches.rows.clear();
         sealed.users = {};
     });
     afterEach(() => vi.restoreAllMocks());
@@ -1425,7 +1411,6 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
 describe("what is left when a call is over", () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        vouches.rows.clear();
         sealed.users = {};
     });
     afterEach(() => vi.restoreAllMocks());

@@ -119,6 +119,7 @@ set(UI_PROJECTS
     user/Invite/ui:Invite_js
     user/Mining/ui:Mining_js
     system/VirtualServer/ui:VServer_js
+    system/Accounts/ui:Accounts_js
     user/Profiles/ui:Profiles_js
     user/Forum/ui:Forum_js
     user/Chat/ui:Chat_js

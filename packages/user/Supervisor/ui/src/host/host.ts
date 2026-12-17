@@ -13,8 +13,6 @@
 //   submit           a transaction, handed to whoever holds the user's key
 //                    (`deps.submit`): the host never sees a key. Before
 //                    that, THE CHECK (consent.ts) on its packed bytes.
-//   vouch, unvouch   the host's record of a standing permission the user
-//                    gave in the granting app's own page (vouches.ts)
 //   load_fuel        the broker asks for the fuel app's plugin (and the
 //                    wallet's, which it calls) before a transaction
 //   table_*          the plugin's persistent tables (tables.ts)
@@ -36,7 +34,7 @@
 //   - Nothing here blocks: a plugin never waits inside a call, the host
 //     never makes a synchronous request.
 import { Broker, type HostCall, type Outcome } from "./broker";
-import { type ConsentStores, type Evidence, FUEL_APP, WALLET_APP, checkSubmit, denied, readAutoFill } from "./consent";
+import { type ConsentStores, type Evidence, FUEL_APP, WALLET_APP, checkSubmit, readAutoFill } from "./consent";
 import { readVerifiers } from "./verifiers";
 import { PQL, door } from "./door";
 import type { Compiled, Pql } from "./pql";
@@ -48,7 +46,6 @@ import { SHELL_APP } from "./shell";
 import { REREAD_EVERY_MS, askAgain, blockNumber, judge, wanted } from "./floor";
 import type { Page, TableStore, Write } from "./tables";
 import { AUTO_FILL_KEY, AUTO_FILL_TABLE } from "./transaction";
-import type { VouchStore } from "./vouches";
 import { ALLOWING_MEANS, NOT_ALLOWED, type OutsideRequest, type OutsideResponse, allowanceText, requestFault } from "./outside";
 import type { OutsideStore } from "./outside-store";
 import { keysRefusal } from "./acting";
@@ -224,7 +221,7 @@ export type SubmitRequest = {
     /** The plugin that submits, and the app whose view started it (the broker's word). */
     app: string;
     origin: string;
-    /** The service whose plugin vouched with a standing permission (the broker's word); none: not under one. */
+    /** The service whose own plugin built the actions and said its standing permission covers them (the broker's word); none: not under one. */
     under: string | undefined;
     /** The services whose own plugins said the user allowed their actions (the broker's word); none: absent. */
     joined?: { service: string; how: string }[];
@@ -294,8 +291,6 @@ export type HostDeps = {
     submit(request: SubmitRequest): Promise<Submitted>;
     socket: Omit<EventSocketDeps, "token" | "setTimeout">;
     tables: TableStore;
-    /** The host's record of standing permissions it saw the user give. */
-    vouches: VouchStore;
     /** The user's list of outside hosts (outside-store.ts). */
     outsideStore: OutsideStore;
     /**
@@ -990,7 +985,7 @@ export class ClientHost {
                             added = suffix;
                             actions.push(...suffix.actions.map((a) => ({ ...a, data: Uint8Array.from(a.data) })));
                         })
-                        .then(() => checkSubmit({ ...request, opener: call.app, ...(channel.terminal ? { terminal: true } : {}) }, channel.app, this.deps.user, this.deps.chain, this.stores(channel), channel.shell))
+                        .then(() => checkSubmit({ ...request, opener: call.app, ...(channel.terminal ? { terminal: true } : {}) }, channel.app, this.deps.user, this.stores(channel), channel.shell))
                         .then(() => ((handedOn = true), this.deps.submit(request)))
                         .then(
                             (applied) => {
@@ -1100,9 +1095,12 @@ export class ClientHost {
             // THE ASKING PLUGIN'S APP'S OWN SUB-SEED KEYS (./vault-keys.ts): a wallet's extended public keys and its
             // signatures. The app is the broker's word and the account is this host's user, as above. ONE RULE MORE
             // THAN ABOVE: only the app's own PLUGIN (not a view), and only inside a call a PAGE OF THAT SAME APP
-            // began and that is still open (`pageThatAsked`, as for `outside` and the file chooser). Such a key can
-            // hold value outside this network: nothing is signed with it because another app's page called this
-            // app's plugin (the chain's origin is then the other app), or because a message or a timer woke it.
+            // began and that is still open (`pageThatAsked`, as for `outside` and the file chooser), while the plugin
+            // serves THAT PAGE'S OWN REQUEST to it (the broker's `own`: who sent the request the plugin is serving,
+            // by the broker's record). Such a key can hold value outside this network: nothing is signed with it
+            // because another app's page called this app's plugin (the chain's origin is then the other app),
+            // because another module's request to the plugin is what it serves, or because a message or a timer
+            // woke it.
             // The person is asked nothing here: what they agreed to is the app's own page's to show (its review
             // screen), as it was through `host:vault`.
             case "vault_status":
@@ -1115,7 +1113,7 @@ export class ClientHost {
                 const door = this.keysFor(call, call.method === "vault_status" ? "status" : undefined);
                 if (!door) return;
                 const page = pageThatAsked(this.open, call.root, call.origin);
-                if (call.from !== call.app || typeof page === "string" || page.app !== call.app)
+                if (call.from !== call.app || call.own !== true || typeof page === "string" || page.app !== call.app)
                     return this.fail(id, failure("host", `${call.method}: an app's keys are used only by its own plugin, for what its own page asked`));
                 if (!this.deps.user) return this.fail(id, failure("not-signed-in", "sign in first"));
                 const request = vaultKeyRequest(call.method, call.app, args);
@@ -1169,33 +1167,6 @@ export class ClientHost {
                         return answer;
                     })(),
                 );
-            }
-            case "vouch":
-            case "unvouch": {
-                // The broker has checked who says it (a plugin, of the
-                // service `args.service`) and, for `vouch`, that the chain
-                // started at a view of that service. The host checks the
-                // PAGE: a grant counts only when a call from a page of the
-                // service itself, still open, is at its root. Taking one
-                // back needs no page (it only lowers what is allowed).
-                const { service, app } = args as { service: string; app: string };
-                if (service !== call.app || !validApp(service) || !validApp(app) || !this.deps.user)
-                    return call.notification || this.fail(id, failure("host", `${call.method}: not a permission of ${call.app}'s to speak of`));
-                if (call.method === "vouch") {
-                    // No record is kept for an account-control service: nothing is ever signed under one
-                    // (consent.ts, DENYLIST), so a record of one would only be something to get wrong later.
-                    if (denied(service))
-                        return call.notification || this.fail(id, failure("host", `no standing permission of ${service} is recorded: its actions are sent from its own pages only`));
-                    const page = pageThatAsked(this.open, call.root, call.origin);
-                    if (typeof page === "string" || page.app !== service)
-                        return (
-                            call.notification ||
-                            this.fail(id, failure("host", `a standing permission of ${service} is given in a page of ${service}: ${typeof page === "string" ? page : `a page of ${page.app} asked`}`))
-                        );
-                }
-                const { chain, user, vouches } = this.deps;
-                const done = call.method === "vouch" ? vouches.put(chain, user, service, app) : vouches.remove(chain, user, service, app);
-                return void (call.notification ? done.catch((e) => this.deps.log(`${call.method}: ${e}`)) : settle(done.then(() => null)));
             }
             case "verifiers": {
                 // The broker asks which verify services an app's plugin may name in evidence; a
@@ -1757,7 +1728,6 @@ export class ClientHost {
             // Only a document reads the key store: where this host cannot, the user it was
             // started for stands (the frame said who that is), and the frame that signs reads it.
             enteredAs: (app) => (deps.enteredAs ? deps.enteredAs(app) : Promise.resolve(deps.user)),
-            vouched: (chain, user, service, app) => deps.vouches.has(chain, user, service, app),
             autoFill: (user) =>
                 readAutoFill(
                     user,

@@ -78,18 +78,6 @@ interface! {
         fn shout(text: String, times: u32);
         /// Tries to reach the vault, which no module may: what came back.
         fn poke_vault() -> String;
-        /// Tells the host `vouch(app)` from wherever this was called (its
-        /// own app's view's chain, when its own view or page calls it):
-        /// a plugin trying to vouch for another service, or for itself,
-        /// with no permission given anywhere. Whether the host took it,
-        /// and the host's words if it did not.
-        fn vouch_as(app: String) -> (bool, String);
-        /// Has ANOTHER app's plugin (`to`, which must be this same test
-        /// plugin served under another account) tell the host
-        /// `vouch(app)`: the case a plugin cannot produce alone, a vouch
-        /// said by the plugin of one app on a chain of requests that a
-        /// view of another app started. What that plugin answered.
-        fn vouch_through(to: String, app: String) -> (bool, String);
         /// One transaction of this app's service's action `method` with up
         /// to three text arguments, carrying one piece of evidence (none
         /// if `verify` is empty): the claim (hex) that `verify` checks
@@ -310,15 +298,6 @@ impl ApiHandler for Echo {
             Ok(bytes) => Ok(format!("the vault answered {} bytes", bytes.len())),
             Err(error) => Ok(error.message().to_string()),
         }
-    }
-    async fn vouch_as(&self, app: String) -> Result<(bool, String)> {
-        match host::vouch(app).await {
-            Ok(()) => Ok((true, String::new())),
-            Err(error) => Ok((false, error.message().to_string())),
-        }
-    }
-    async fn vouch_through(&self, to: String, app: String) -> Result<(bool, String)> {
-        api::Proxy(Remote::to(&to)).vouch_as(app).await
     }
     async fn prove(
         &self,

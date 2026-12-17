@@ -1,0 +1,12 @@
+[package]
+name = "accounts-client-api"
+description = "The interface of accounts' client plugin: replacing an account's program (setcode's actions, which accounts is the front of), and which apps the person trusts with it"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+workspace = "../../../../user"
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }

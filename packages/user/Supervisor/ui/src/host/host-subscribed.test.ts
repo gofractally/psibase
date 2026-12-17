@@ -7,7 +7,6 @@ import { describe, expect, it } from "vitest";
 import type { HostCall } from "./broker";
 import { ClientHost, type HostDeps, toHex } from "./host";
 import { memorySubscribed } from "./subscribed";
-import { memoryVouches } from "./vouches";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 
@@ -18,7 +17,6 @@ const made = (user: string, known: string[], over: Partial<HostDeps> = {}) => {
         user,
         chain: "c0ffee",
         token: () => (user ? "the-token" : undefined),
-        vouches: memoryVouches(),
         subscribed,
         // (Neither file arrives in these tests: what is looked at happens while they are on their way.)
         broker: () => new Promise(() => undefined),

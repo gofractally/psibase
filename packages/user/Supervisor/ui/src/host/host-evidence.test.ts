@@ -7,7 +7,6 @@ import { describe, expect, it } from "vitest";
 
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type SubmitRequest } from "./host";
-import { memoryVouches } from "./vouches";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 /**
@@ -47,7 +46,6 @@ const made = (reachable = true) => {
     const host = new ClientHost({
         user: "alice",
         chain: "c0ffee",
-        vouches: memoryVouches(),
         submit: async (request: SubmitRequest) => (submitted.push(request), { id: "tx" }),
         query: async (service: string, _type: string, body: Uint8Array) => {
             const query = new TextDecoder().decode(body);
@@ -79,7 +77,7 @@ const made = (reachable = true) => {
     let last = 100;
     const call = (method: string, from: { app: string; origin: string; root: number }, args: unknown, extra: Partial<HostCall> = {}) => {
         const id = ++last;
-        inner.hostCall({ id, from: from.app, notification: false, confirm: false, method, json: JSON.stringify(args), ...from, ...extra });
+        inner.hostCall({ id, from: from.app, own: from.origin === from.app && from.root !== 0, notification: false, confirm: false, method, json: JSON.stringify(args), ...from, ...extra });
         return id;
     };
     const answerTo = async (id: number) => {
@@ -252,12 +250,16 @@ describe("a transaction several apps' plugins built (`submit` with the broker's 
         expect(h.submitted).toHaveLength(1);
         expect(h.submitted[0].joined).toEqual(joined);
         expect(h.submitted[0].actions.map((a) => `${a.service}.${a.method}`)).toEqual(["bridge.receive", "tokens.transfer"]);
+        // `standing` as `once`: the wallet's plugin's word, from its own kept row; the host has no record to look in.
+        const kept = [{ service: "tokens", how: "standing" }];
+        expect((await h.answerTo(h.call("submit", OWN, receive, { joined: kept })))?.method).toBe("ok");
+        expect(h.submitted.pop()?.joined).toEqual(kept);
         // And with relay's proof beside it: the piece is read from the chain's list as ever.
         const withProof = h.call("submit", OWN, { ...receive, evidence: [{ verify_service: "bridgev", claim: "07", proof: "09" }], evidence_by: ["bridge"] }, { joined });
         expect((await h.answerTo(withProof))?.method).toBe("ok");
         expect(h.submitted[1].evidence?.length).toBe(1);
     });
-    it("is refused, and nothing is handed on: the same actions with nobody's word (none, the broker's `null`, an empty list), to be confirmed, a stray service, a way not known, a standing permission the host has no record of", async () => {
+    it("is refused, and nothing is handed on: the same actions with nobody's word (none, the broker's `null`, an empty list), to be confirmed, a stray service, a way not known", async () => {
         const h = made();
         h.page("bridge", 7);
         for (const extra of [{}, { joined: null }, { joined: [] }])
@@ -267,7 +269,6 @@ describe("a transaction several apps' plugins built (`submit` with the broker's 
         const stray = { actions: [...receive.actions, { service: "symbol", method: "buy", data: "03" }] };
         expect((await h.answerTo(h.call("submit", OWN, stray, { joined })))?.json).toMatch(/neither bridge nor one whose plugin said the user allowed it/);
         expect((await h.answerTo(h.call("submit", OWN, receive, { joined: [{ service: "tokens", how: "by-rule" }] })))?.json).toMatch(/not a way this host knows/);
-        expect((await h.answerTo(h.call("submit", OWN, receive, { joined: [{ service: "tokens", how: "standing" }] })))?.json).toMatch(/holds no standing permission the host saw alice give bridge/);
         expect(h.submitted).toEqual([]);
     });
 });

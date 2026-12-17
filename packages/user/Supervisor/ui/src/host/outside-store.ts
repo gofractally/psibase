@@ -21,7 +21,7 @@
 // (storage-keys.ts `clearHostState`).
 //
 // ON SAFARI storage of the framed supervisor is per TOP-LEVEL site (see
-// vouches.ts): a row is read under the page of the app it is for, which is
+// storage-keys.ts): a row is read under the page of the app it is for, which is
 // where it is used, but a screen on another site does not see it. Not found
 // is never allowed: it fails closed.
 import { hostFault } from "./outside";

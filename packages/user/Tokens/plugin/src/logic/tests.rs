@@ -2386,44 +2386,59 @@ fn what_was_set_aside_is_taken_back_from_the_same_address() {
 /// holds it at, and taken only where that row is a movement INTO it.
 #[test]
 fn the_first_fuel_is_the_oldest_movement_into_the_accounts_fuel() {
-    let query = first_fuel_query("bob", 1).unwrap();
+    let query = first_fuel_query("vserver", "bob", 1).unwrap();
     assert!(query.contains(r#"history(trustee: "vserver", beneficiary: "bob", kind: 31, tag: "", user: "bob", first: 1, tokenId: 1)"#), "{query}");
     assert!(!query.contains("last:"), "{query}");
-    assert!(first_fuel_query("bob", 0).is_err());
-    assert!(first_fuel_query("Not An Account", 1).is_err());
+    assert!(first_fuel_query("vserver", "bob", 0).is_err());
+    assert!(first_fuel_query("vserver", "Not An Account", 1).is_err());
     let row = |c: &str, d: &str, to_kind: u8, token: u32| {
         format!(
             r#"{{"data":{{"history":{{"edges":[{{"cursor":"7","node":{{"block":null,"tokenId":{token},"a":"invite","b":"alice","c":"{c}","d":"{d}","fromKind":16,"toKind":{to_kind},"fromTag":"","toTag":"","amount":"1000000","flags":0,"memo":"","by":"invite"}}}}],"pageInfo":{{"hasPreviousPage":false}}}},"headBlock":9}}}}"#
         )
     };
     assert_eq!(
-        first_fuel_from_json(&row("vserver", "bob", FUEL_KIND, 1), "bob", 1).unwrap(),
+        first_fuel_from_json(&row("vserver", "bob", FUEL_KIND, 1), "vserver", "bob", 1).unwrap(),
         Some(1_000_000)
     );
     // Not into the fuel, not this account's, not this token: nothing.
     assert_eq!(
-        first_fuel_from_json(&row("vserver", "bob", 0, 1), "bob", 1).unwrap(),
+        first_fuel_from_json(&row("vserver", "bob", 0, 1), "vserver", "bob", 1).unwrap(),
         None
     );
     assert_eq!(
-        first_fuel_from_json(&row("vserver", "carol", FUEL_KIND, 1), "bob", 1).unwrap(),
+        first_fuel_from_json(&row("vserver", "carol", FUEL_KIND, 1), "vserver", "bob", 1).unwrap(),
         None
     );
     assert_eq!(
-        first_fuel_from_json(&row("exchange", "bob", FUEL_KIND, 1), "bob", 1).unwrap(),
+        first_fuel_from_json(&row("exchange", "bob", FUEL_KIND, 1), "vserver", "bob", 1).unwrap(),
         None
     );
     assert_eq!(
-        first_fuel_from_json(&row("vserver", "bob", FUEL_KIND, 3), "bob", 1).unwrap(),
+        first_fuel_from_json(&row("vserver", "bob", FUEL_KIND, 3), "vserver", "bob", 1).unwrap(),
+        None
+    );
+    // The address is the ASKER's own: the query names the asker as the
+    // trustee, and a row another trustee holds is not told to it.
+    let query = first_fuel_query("exchange", "bob", 1).unwrap();
+    assert!(
+        query.contains(r#"history(trustee: "exchange", beneficiary: "bob""#),
+        "{query}"
+    );
+    assert_eq!(
+        first_fuel_from_json(&row("vserver", "bob", FUEL_KIND, 1), "exchange", "bob", 1).unwrap(),
         None
     );
     // No movement kept: nothing, and no error.
     let none =
         r#"{"data":{"history":{"edges":[],"pageInfo":{"hasPreviousPage":false}},"headBlock":9}}"#;
-    assert_eq!(first_fuel_from_json(none, "bob", 1).unwrap(), None);
+    assert_eq!(
+        first_fuel_from_json(none, "vserver", "bob", 1).unwrap(),
+        None
+    );
     // A refusal is a refusal.
     assert!(first_fuel_from_json(
         r#"{"errors":[{"message":"the index is being built"}]}"#,
+        "vserver",
         "bob",
         1
     )

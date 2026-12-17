@@ -776,53 +776,6 @@ await step("clearHostState(), as sign-out will call it, while a tab's host holds
     return `${rowsBefore} row(s) removed, database deleted, in ${took} ms; ${floorsBefore.length} records of a last transaction's block removed`;
 });
 
-await step("clearHostState() clears the host's record of standing permissions: one app's with an app named, all of it with none", async () => {
-    // The records are written here as host/vouches.ts writes them (the same database, store, key
-    // and value), in a page of the supervisor's origin: no app's plugin on this chain vouches yet.
-    const other = await context.newPage();
-    try {
-        await clearHostStatePage(other);
-        await other.waitForFunction(() => window.ready === true, null, { timeout: 20000 });
-        const chain = (await (await other.request.get(`https://${root}/common/chainid`)).text()).replace(/"/g, "");
-        const keys = [
-            [chain, A, "tokens", "shop"],
-            [chain, A, "tokens", "market"],
-            [chain, A, "symbol", "shop"],
-            [chain, "somebody", "symbol", "market"],
-        ];
-        const rows = (put) =>
-            other.evaluate(
-                (put) =>
-                    new Promise((resolve, reject) => {
-                        const open = indexedDB.open("psibase-client-host-vouches", 1);
-                        open.onupgradeneeded = () => open.result.createObjectStore("vouches");
-                        open.onerror = () => reject(open.error);
-                        open.onsuccess = () => {
-                            const db = open.result;
-                            const tx = db.transaction("vouches", "readwrite");
-                            const store = tx.objectStore("vouches");
-                            for (const key of put) store.put({ at: Date.now() }, key);
-                            const all = store.getAllKeys();
-                            tx.oncomplete = () => (db.close(), resolve(all.result.map((k) => k.slice(1).join(" "))));
-                            tx.onerror = () => (db.close(), reject(tx.error));
-                        };
-                    }),
-                put,
-            );
-        expect((await rows(keys)).length === 4, "the records were not written");
-        // One app: what involves it goes, as the service that vouched or as the app vouched for.
-        await other.evaluate(() => window.clearHostState("shop"));
-        const afterOne = await rows([]);
-        expect(JSON.stringify(afterOne.sort()) === JSON.stringify([`${A} tokens market`, "somebody symbol market"].sort()), `after clearHostState("shop") the records are ${JSON.stringify(afterOne)}`);
-        await other.evaluate(() => window.clearHostState());
-        const afterAll = await rows([]);
-        expect(afterAll.length === 0, `after clearHostState() the records are ${JSON.stringify(afterAll)}`);
-        return `4 records, 2 after clearHostState("shop"), 0 after clearHostState()`;
-    } finally {
-        await other.close();
-    }
-});
-
 await step("a page of another app reaches that app's plugin, not tokens's", async () => {
     await harness("nft");
     const state = await page.evaluate(() => window.live());
@@ -1193,8 +1146,8 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
     // A STANDING PERMISSION: another app's page pays through the wallet
     // without the user being asked each time. The check where it is signed
     // (STANDING): the wallet's plugin submitted under a permission
-    // (`under`), the HOST recorded the grant when the user gave it on the
-    // wallet's OWN page (its vouch), and both apps are entered as the user.
+    // (`under`), which is the wallet's plugin's own row and its own decision
+    // (the host keeps no record of one), and both apps are entered as the user.
     //
     // No app on a chain takes such payments through a client plugin yet,
     // so the shop is clpsi's test plugin (rust/clpsi/tests/echo-plugin: its
@@ -1222,11 +1175,11 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
     } else {
         const P = (args, input) => execFileSync(cli, [...args, "-a", `http://${process.env.PSIBASE_HOST ?? "psibase.localhost"}/`, "--proxy", `unix:${socket}`], { input, stdio: ["pipe", "pipe", "pipe"] }).toString();
         const SHOP_N = accountNumber(SHOP);
-        /** A second app with the same test plugin: the app whose PAGE asks, in the last VOUCH step. */
+        /** A second app with the same test plugin: a third app's page, in the step A SIGN-IN RENEWED. */
         const OTHER = "echob";
         let otherTab;
         const chain = (await (await context.request.get(`https://${root}/common/chainid`)).text()).replace(/"/g, "");
-        // The host's record of standing permissions, read (and one record removed) in a page of the supervisor's origin.
+        // A page of the supervisor's origin: `clearHostState()` is called there, in the last STANDING step.
         const sup = await context.newPage();
         await clearHostStatePage(sup);
         await sup.waitForFunction(() => window.ready === true, null, { timeout: 20000 });
@@ -1238,26 +1191,6 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             await page.waitForURL((u) => u.host === `${app}.${root}` && u.pathname === to, { timeout: 60000 });
         };
         let walletLoggedOut = false;
-        const vouches = (remove) =>
-            sup.evaluate(
-                (remove) =>
-                    new Promise((resolve, reject) => {
-                        const open = indexedDB.open("psibase-client-host-vouches", 1);
-                        open.onupgradeneeded = () => open.result.createObjectStore("vouches");
-                        open.onerror = () => reject(open.error);
-                        open.onsuccess = () => {
-                            const db = open.result;
-                            const tx = db.transaction("vouches", "readwrite");
-                            const store = tx.objectStore("vouches");
-                            if (remove) store.delete(remove);
-                            const all = store.getAllKeys();
-                            tx.oncomplete = () => (db.close(), resolve(all.result.map((k) => k.slice(1).join(" "))));
-                            tx.onerror = () => (db.close(), reject(tx.error));
-                        };
-                    }),
-                remove,
-            );
-        const RECORD = `${A} tokens ${SHOP}`;
         const walletTab = await context.newPage();
         const shopTab = await context.newPage();
         watch(walletTab);
@@ -1343,7 +1276,6 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 expect(wallet.status === "live" && wallet.user === A, `the wallet's page is ${JSON.stringify(wallet)}`);
                 expect(shop.status === "live" && shop.user === A && shop.service === SHOP, `the shop's page is ${JSON.stringify(shop)}`);
                 expect(wallet.session === shop.session, `two hosts: sessions ${wallet.session} and ${shop.session}`);
-                expect(!(await vouches()).includes(RECORD), "the host already holds a record of this permission");
             });
 
             await step("STANDING: with no permission given the shop's payment is refused, and nothing is pushed", async () => {
@@ -1352,13 +1284,10 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 return said(result);
             });
 
-            await step("STANDING: the user gives the shop a standing permission ON THE WALLET'S OWN PAGE: the host records it (its vouch), and nothing is signed for that", async () => {
+            await step("STANDING: the user gives the shop a standing permission ON THE WALLET'S OWN PAGE: the wallet's plugin writes it down, and nothing is signed for that", async () => {
                 const from = pushes.length;
                 await grant();
-                const rows = await vouches();
-                expect(rows.includes(RECORD), `the host's records are ${JSON.stringify(rows)}`);
                 expect(pushes.length === from, "giving a permission pushed a transaction");
-                return `the host's record: [${RECORD}]`;
             });
 
             await step("STANDING: a payment by the shop's page under that permission is signed, unasked, and applies: the pushed transaction is the wallet's transfer from the user to the shop", async () => {
@@ -1372,18 +1301,6 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 return `pushed ${words(sent)}`;
             });
 
-            await step("STANDING: the HOST's record is what counts: with it removed (the wallet's plugin still holds the permission) the payment is refused where it is signed, and nothing is pushed", async () => {
-                const rows = await vouches([chain, A, "tokens", SHOP]);
-                expect(!rows.includes(RECORD), "the record could not be removed");
-                const { result, sent } = await charge("with no record of the host");
-                expect(!result.ok && /holds no standing permission the host saw/.test(result.error), `the payment ${result.ok ? "was applied" : `failed with: ${said(result)}`}`);
-                expect(sent.length === 0, `a transaction was pushed: ${words(sent)}`);
-                // Given again on the wallet's page: recorded again.
-                await grant();
-                expect((await vouches()).includes(RECORD), "giving it again did not record it");
-                return said(result);
-            });
-
             await step("STANDING: with the WALLET logged out in this browser (one app's log-out; the shop stays entered) the payment is refused: a kept grant needs its app's session", async () => {
                 await page.bringToFront();
                 await page.goto(`${SIGN_IN_PAGE}?step=account&intent=guest&app=tokens&path=${encodeURIComponent("/")}`);
@@ -1392,7 +1309,6 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 walletLoggedOut = true;
                 await loggedOutSettled();
                 await walletTab.waitForFunction(() => window.plugin.state().user === "" && window.plugin.state().session !== 0, null, { timeout: 30000 });
-                expect((await vouches()).includes(RECORD), "logging one app out removed the host's record");
                 const { result, sent } = await charge("the wallet is logged out");
                 expect(!result.ok, "the payment was applied");
                 expect(sent.length === 0, `a transaction was pushed: ${words(sent)}`);
@@ -1405,61 +1321,25 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 return why;
             });
 
-            await step("STANDING: entered again, the payment passes again; after the user takes the permission back on the wallet's page the host's record is gone and the payment is refused", async () => {
+            await step("STANDING: entered again, the payment passes again (the wallet's row outlived the log-out); after the user takes the permission back on the wallet's page the payment is refused", async () => {
                 const again = await charge("entered again");
                 expect(again.result.ok && again.sent.length === 1 && payment(again.sent) && applied(again.sent[0]), `the payment ${again.result.ok ? "pushed " + words(again.sent) : "failed: " + said(again.result)}`);
                 await walletTab.evaluate((shop) => window.plugin.call("revoke", { app: shop, token: 1 }), SHOP);
-                const rows = await vouches();
-                expect(!rows.includes(RECORD), `after revocation the host's records are ${JSON.stringify(rows)}`);
                 const { result, sent } = await charge("after revocation");
                 expect(!result.ok && sent.length === 0, `the payment ${result.ok ? "was applied" : "failed"}; pushed ${words(sent)}`);
                 return said(result);
             });
 
-            await step("STANDING: nothing a page of the ASKING app does produces a record: the shop asks for a permission from its own page, is answered at once that the user has to decide in the wallet (needs-user with the request's id: nothing is held, though the wallet's page is open), and the host records nothing", async () => {
+            await step("STANDING: nothing a page of the ASKING app does gives a permission: the shop asks for one from its own page, is answered at once that the user has to decide in the wallet (needs-user with the request's id: nothing is held, though the wallet's page is open), and its payment is still refused", async () => {
                 // The shop's plugin asks the wallet's for a permission. In a browser a request made for another app's
                 // page is never held for a view: the wallet's plugin records it and the shop's page has the refusal
                 // with the id at once (src/host/host.ts, `present`).
                 const { result: asked, took } = await answered(shopTab, "shop_ask", { token: 1, each: "1.0000", total: "4.0000", days: 1 });
                 expect(!asked.ok && idOf(asked) !== undefined, `shop_ask ${asked.ok ? `answered ${JSON.stringify(asked.value)}` : `failed with: ${said(asked)}`}`);
                 expect(took < AT_ONCE_MS, `shop_ask was answered after ${took} ms`);
-                const rows = await vouches();
-                expect(!rows.some((r) => r.endsWith(` ${SHOP}`)), `the host's records are ${JSON.stringify(rows)}`);
                 const { result, sent } = await charge("asked for, not given");
                 expect(!result.ok && sent.length === 0, `the payment ${result.ok ? "was applied" : "failed"}; pushed ${words(sent)}`);
-                return `shop_ask answered in ${took} ms: ${said(asked)}; the host's records: ${JSON.stringify(rows)}`;
-            });
-
-            // WHAT A PLUGIN'S OWN WORD CAN AND CANNOT DO (the test plugin's `vouch_as(app)` tells the host
-            // vouch(app) as the plugin it is; `vouch_through(to, app)` has the plugin of `to` say it).
-            /** A tuple (bool, String) as it arrives: [accepted, the host's words]. */
-            const pair = (value) => {
-                expect(Array.isArray(value) && value.length === 2 && typeof value[0] === "boolean" && typeof value[1] === "string", `vouch_as answered ${JSON.stringify(value)}`);
-                return value;
-            };
-            await step("VOUCH: the shop's plugin cannot vouch for ITSELF (vouch_as of its own app, from its own page): refused, and the host's records are as they were", async () => {
-                const before = await vouches();
-                const [accepted, why] = pair(await shopTab.evaluate((app) => window.plugin.call("vouch_as", { app }), SHOP));
-                const rows = await vouches();
-                expect(!accepted, "the host took a plugin's vouch for its own app");
-                expect(JSON.stringify(rows) === JSON.stringify(before), `the host's records changed: ${JSON.stringify(before)} -> ${JSON.stringify(rows)}`);
-                return why;
-            });
-
-            await step("VOUCH: what the shop's plugin CAN say from its own page is about its OWN service (vouch_as of the wallet: [user, shop, tokens]): no record whose service is tokens appears, and the shop's payment is still refused", async () => {
-                const before = await vouches();
-                const [accepted, why] = pair(await shopTab.evaluate(() => window.plugin.call("vouch_as", { app: "tokens" })));
-                const rows = await vouches();
-                const own = `${A} ${SHOP} tokens`;
-                expect(accepted && rows.includes(own), `the vouch was ${accepted ? "taken" : `refused (${why})`}; the host's records are ${JSON.stringify(rows)}`);
-                const added = rows.filter((r) => !before.includes(r));
-                expect(added.length === 1 && added[0] === own, `records added: ${JSON.stringify(added)}`);
-                expect(!rows.some((r) => r.startsWith(`${A} tokens `)), `a record of the WALLET's service appeared: ${JSON.stringify(rows)}`);
-                const { result, sent } = await charge("after the shop vouched for itself");
-                expect(!result.ok && sent.length === 0, `the payment ${result.ok ? "was applied" : "failed"}; pushed ${words(sent)}`);
-                // (Removed: the steps after this one expect no record.)
-                await vouches([chain, A, SHOP, "tokens"]);
-                return `the one record added: [${own}]; the payment: ${said(result)}`;
+                return `shop_ask answered in ${took} ms: ${said(asked)}; the payment: ${said(result)}`;
             });
 
             await step(`A SIGN-IN RENEWED IS NOT A LOSS: the wallet and the shop have each been logged out and entered again (the node retired each one's token: whichever of them the host holds, nobody told it). A page of a THIRD app (${OTHER}) then opens: its plugin's file is refused once, the frames state a token the node takes, and the page is live; NO page is told \`stale\` or that anything was lost`, async () => {
@@ -1503,22 +1383,6 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 // THE SEQUENCE HAPPENED: the host's first request was refused for the retired token, the second was served.
                 if (answers) expect(answers.includes("401") && answers.at(-1) === "200", `the host's token was not refused, so this run shows nothing. ${said}`);
                 return said;
-            });
-
-            await step(`VOUCH, THE REAL CASE: a page of ANOTHER app (${OTHER}) has the shop's plugin say vouch("${OTHER}"): a standing permission of the shop is given in a page of the shop, so it is refused and nothing is recorded`, async () => {
-                // (The page of the other app was opened by the step before this one.)
-                expect(!!otherTab, `the page of ${OTHER} was not opened`);
-                const other = await otherTab.evaluate(() => window.live());
-                const shop = await shopTab.evaluate(() => window.live());
-                expect(other.status === "live" && other.user === A && other.service === OTHER, `the page of ${OTHER} is ${JSON.stringify(other)}`);
-                // (The shop's plugin is loaded: its page is open, in the same host.)
-                expect(shop.status === "live" && shop.session === other.session, `the shop's page is ${JSON.stringify(shop)}; the other's session ${other.session}`);
-                const before = await vouches();
-                const [accepted, why] = pair(await otherTab.evaluate(([to, app]) => window.plugin.call("vouch_through", { to, app }), [SHOP, OTHER]));
-                const rows = await vouches();
-                expect(!accepted, `the vouch was TAKEN; the host's records are ${JSON.stringify(rows)}`);
-                expect(!rows.includes(`${A} ${SHOP} ${OTHER}`) && JSON.stringify(rows) === JSON.stringify(before), `the host's records changed: ${JSON.stringify(before)} -> ${JSON.stringify(rows)}`);
-                return why;
             });
 
             // A HOST OUTSIDE THE NETWORK (gofractally/psibase#2456; ../../OUTSIDE-HOSTS.md): the test plugin's
@@ -1673,12 +1537,11 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 }
             }
 
-            await step("STANDING: clearHostState() removes the record of a permission the user really gave, and the payment is refused afterwards", async () => {
+            await step("STANDING: clearHostState() removes the wallet's row of a permission the user really gave (the plugins' tables go), and the payment is refused afterwards", async () => {
                 await grant();
-                expect((await vouches()).includes(RECORD), "the permission was not recorded");
+                const paid = await charge("before clearHostState");
+                expect(paid.result.ok && paid.sent.length === 1, `with the permission given the payment ${paid.result.ok ? "pushed " + words(paid.sent) : "failed: " + said(paid.result)}`);
                 await sup.evaluate(() => window.clearHostState());
-                const rows = await vouches();
-                expect(rows.length === 0, `after clearHostState() the host's records are ${JSON.stringify(rows)}`);
                 const { result, sent } = await charge("after clearHostState");
                 expect(!result.ok && sent.length === 0, `the payment ${result.ok ? "was applied" : "failed"}; pushed ${words(sent)}`);
                 return said(result);

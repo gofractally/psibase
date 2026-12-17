@@ -142,12 +142,6 @@ pub mod kind {
     /// leads the user to sign in again; a view need only say it.
     pub const KEY_REPLACED: &str = "key-replaced";
 
-    /// A plugin took a standing permission back (its row is gone: nothing
-    /// can be done under it any more) but could not have the host forget
-    /// its note of it ([`crate::host::unvouch`]). Not "could not remove":
-    /// the removal stands. Saying the same command again tells the host
-    /// again, and succeeds when the host has heard.
-    pub const UNVOUCH_FAILED: &str = "unvouch-failed";
     /// A request to a host outside the network was refused because that
     /// host is not on the user's list for this app and plugin
     /// ([`crate::host::outside`]). The text names the app, the plugin and
@@ -182,7 +176,6 @@ pub mod kind {
         REFUSED,
         KEY_REPLACED,
         OUT_OF_FUEL,
-        UNVOUCH_FAILED,
         NOT_ALLOWED,
         VAULT_LOCKED,
         VAULT_APART,
