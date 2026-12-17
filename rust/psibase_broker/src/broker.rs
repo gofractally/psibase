@@ -418,11 +418,6 @@ struct Pending {
     /// a decision's, and its requester was told so.
     held: bool,
     redelivered: bool,
-    /// Its callee, a module, answered with an item (`next`): a stream. Each
-    /// item gives it [`REQUEST_TIMEOUT_MS`] again; it ends with the
-    /// callee's `ok` or `error`, when its requester lets go
-    /// (`cancel`), or when either of them does.
-    stream: bool,
 }
 
 /// FOR WHOM A MODULE ASKS, when it asks the host for something: whose
@@ -1219,7 +1214,6 @@ impl Broker {
             }
             let now = self.now;
             if let Some(pending) = self.pending.get_mut(&id) {
-                pending.stream = true;
                 if pending.deadline != 0 && !pending.held {
                     pending.deadline = now + REQUEST_TIMEOUT_MS;
                 }
@@ -1262,9 +1256,6 @@ impl Broker {
                 if member.instance != pending.requester_instance {
                     self.pending.remove(&id);
                     self.counters.stale_replies += 1;
-                    if method == NEXT {
-                        self.tell_withdrawn(from, id);
-                    }
                     return;
                 }
                 let envelope = Envelope {
@@ -1510,7 +1501,6 @@ impl Broker {
                         refusal: None,
                         held: false,
                         redelivered: false,
-                        stream: false,
                     },
                 );
             }
@@ -1721,7 +1711,6 @@ impl Broker {
                     refusal: None,
                     held: false,
                     redelivered: false,
-                    stream: false,
                 },
             );
         }
@@ -2573,7 +2562,6 @@ impl Broker {
                 refusal: None,
                 held: false,
                 redelivered: false,
-                stream: false,
             },
         );
         self.fuel_waits.insert(id, FuelWait { handle, ..wait });
