@@ -13,6 +13,8 @@ thread_local! {
     static STATE: RefCell<(u32, String)> = RefCell::new((0, String::new()));
     static CHANGED: Signal = Signal::new();
     static SIZE: Cell<usize> = const { Cell::new(0) };
+    static WATCH: RefCell<Option<live::Watch>> = const { RefCell::new(None) };
+    static LOOKED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 fn set(block: u32, text: &str) {
@@ -30,6 +32,11 @@ interface! {
         fn bulk() -> u32;
         /// Sends an item whoever asked, or nobody did.
         fn stray();
+        /// Keeps the live query of `app`'s plugin open and counts on what comes.
+        fn look(app: String);
+        fn unlook();
+        /// What `look` has been handed so far.
+        fn looked() -> Vec<String>;
     }
 }
 
@@ -63,6 +70,24 @@ impl ApiHandler for Plugin {
     }
     async fn stray(&self) -> Result<()> {
         pcp::rt::next(b"x".to_vec())
+    }
+    async fn look(&self, app: String) -> Result<()> {
+        let watch = live::watch(&app, b"w".to_vec(), |item| {
+            let line = match item {
+                Ok(live) => format!("{} {}", live.block, String::from_utf8_lossy(&live.answer)),
+                Err(error) => format!("ended: {error}"),
+            };
+            LOOKED.with(|l| l.borrow_mut().push(line));
+        });
+        WATCH.with(|w| *w.borrow_mut() = Some(watch));
+        Ok(())
+    }
+    async fn unlook(&self) -> Result<()> {
+        WATCH.with(|w| w.borrow_mut().take());
+        Ok(())
+    }
+    async fn looked(&self) -> Result<Vec<String>> {
+        Ok(LOOKED.with(|l| l.borrow().clone()))
     }
 }
 
@@ -255,7 +280,7 @@ fn what_a_withdrawn_task_held_open_is_let_go_of_too() {
             theirs.method.as_str(),
             theirs.on_behalf_of
         ),
-        ("other", live::METHOD, Some(5))
+        ("other", "live", Some(5))
     );
     assert_eq!(
         psio::from_pssz::<(Vec<u8>,)>(&theirs.body).unwrap(),
@@ -329,4 +354,77 @@ fn an_item_is_sent_only_for_a_request_that_is_being_served() {
             .any(|line| line.contains("no request is being served")),
         "{logged:?}"
     );
+}
+
+fn tell(method: &str, body: Vec<u8>) {
+    host::request(__dispatcher, "test/view", 0, method, body);
+}
+
+fn looked() -> Vec<String> {
+    LOOKED.with(|l| l.borrow().clone())
+}
+
+fn answer(block: u32, text: &str) -> Vec<u8> {
+    psio::to_pssz(&Live {
+        block,
+        pending: false,
+        answer: text.as_bytes().to_vec(),
+    })
+}
+
+#[test]
+fn a_watch_hands_on_every_answer_until_it_is_dropped_and_then_withdraws_the_query() {
+    start();
+    tell("look", psio::to_pssz(&("other".to_string(),)));
+    let asked = host::sent();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    let query = &asked[0];
+    assert_eq!(
+        (query.to.as_str(), query.method.as_str()),
+        ("other", "live")
+    );
+    assert_ne!(query.request, 0);
+    host::reply(__dispatcher, query.request, NEXT, answer(4, "four"));
+    host::reply(__dispatcher, query.request, NEXT, answer(5, "five"));
+    assert_eq!(looked(), ["4 four", "5 five"]);
+    assert!(host::sent().is_empty());
+    tell("unlook", psio::to_pssz(&()));
+    let sent = host::sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(
+        (sent[0].to.as_str(), sent[0].method.as_str()),
+        (HOST, CANCEL)
+    );
+    assert_eq!(
+        psio::from_pssz::<u64>(&sent[0].body).unwrap(),
+        query.request
+    );
+    assert_eq!((host::tasks(), host::waits()), (0, 0));
+    // What still comes is nobody's.
+    host::reply(__dispatcher, query.request, NEXT, answer(6, "six"));
+    assert_eq!(looked(), ["4 four", "5 five"]);
+}
+
+#[test]
+fn a_watch_is_told_once_when_the_query_ends_by_itself() {
+    start();
+    tell("look", psio::to_pssz(&("other".to_string(),)));
+    let query = host::sent().remove(0);
+    host::reply(__dispatcher, query.request, NEXT, answer(4, "four"));
+    host::reply(
+        __dispatcher,
+        query.request,
+        ERROR,
+        psio::to_pssz(&"host: other stopped".to_string()),
+    );
+    assert_eq!(looked(), ["4 four", "ended: host: other stopped"]);
+    assert_eq!((host::tasks(), host::waits()), (0, 0));
+    // Letting go of what has ended says nothing to anybody.
+    tell("unlook", psio::to_pssz(&()));
+    assert!(host::sent().is_empty());
+    // The plugin's own end, without a reason.
+    tell("look", psio::to_pssz(&("other".to_string(),)));
+    let query = host::sent().remove(0);
+    host::reply(__dispatcher, query.request, OK, Vec::new());
+    assert_eq!(looked().last().unwrap(), "ended: the query ended");
 }

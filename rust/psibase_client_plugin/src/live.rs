@@ -19,10 +19,11 @@
 //! and the module is exported with `contract: 2` (see `export!`): a client
 //! carries more than one answer only between modules that say so.
 //!
-//! The asker's side is [`open`] (or the plugin's own typed proxy with
-//! [`Streaming`](crate::Streaming)): a [`Stream`] of [`Live`]. Dropping the
-//! stream withdraws the query: the plugin's task that serves it is dropped,
-//! and with it whatever that task held open.
+//! The asker's side is [`watch`] (a view: every answer is handed to a
+//! closure, for as long as the [`Watch`] is kept) or [`open`] (a task that
+//! reads a [`Stream`] of [`Live`] itself). Letting go of either withdraws
+//! the query: the plugin's task that serves it is dropped, and with it
+//! whatever that task held open.
 
 use crate::envelope::{CANCEL, HOST};
 use crate::rt::{self, Incoming};
@@ -30,6 +31,8 @@ use crate::{Result, Signal, Stream};
 use psio::pssz::Pssz;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use std::future::Future;
+use std::pin::Pin;
+use std::task::Poll;
 
 /// The method a live query is asked by.
 pub const METHOD: &str = "live";
@@ -84,6 +87,55 @@ pub fn open(app: &str, query: Vec<u8>) -> Stream<Live> {
         ),
         psio::from_pssz::<Live>,
     )
+}
+
+/// A live query that is kept open: see [`watch`]. Dropped, the query is
+/// withdrawn and `each` is not called again.
+#[must_use = "the query is withdrawn when this is dropped"]
+pub struct Watch(Signal);
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.0.notify_all();
+    }
+}
+
+/// Opens a live query on the plugin of `app` and hands every answer to
+/// `each` as it comes, in a task of its own: `Ok` for an answer; `Err`,
+/// once, if the query ends without having been withdrawn (the plugin's
+/// failure, the client's, or the plugin ended it), and nothing after.
+///
+/// A view keeps the [`Watch`] for as long as it shows the answer.
+pub fn watch(app: &str, query: Vec<u8>, mut each: impl FnMut(Result<Live>) + 'static) -> Watch {
+    let closed = Signal::new();
+    let mut gone = closed.wait();
+    let mut stream = open(app, query);
+    rt::spawn(async move {
+        loop {
+            let item = std::future::poll_fn(|cx| {
+                if Pin::new(&mut gone).poll(cx).is_ready() {
+                    return Poll::Ready(None);
+                }
+                let mut next = stream.next();
+                Pin::new(&mut next).poll(cx).map(Some)
+            })
+            .await;
+            match item {
+                // Let go of: the stream is dropped here, which says so.
+                None => return Ok(()),
+                Some(Some(Ok(live))) => each(Ok(live)),
+                Some(Some(Err(error))) => {
+                    each(Err(error));
+                    return Ok(());
+                }
+                Some(None) => {
+                    each(Err(crate::Error::new("the query ended")));
+                    return Ok(());
+                }
+            }
+        }
+    });
+    Watch(closed)
 }
 
 /// What a module of contract 2 does with a message before its own
