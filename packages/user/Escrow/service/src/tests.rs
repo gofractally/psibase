@@ -534,9 +534,13 @@ fn the_stored_history_of_a_ticket_is_one_transfer_per_funded_step_with_its_envel
                     1,
                 )
             };
-            let hex = node["data"].as_str().unwrap();
-            let data: Vec<u8> = (0..hex.len() / 2)
-                .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+            // (The token service's `TransferData` in an answer written
+            // as text: the list of the bytes' numbers.)
+            let data: Vec<u8> = node["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|b| u8::try_from(b.as_u64().unwrap()).unwrap())
                 .collect();
             if let Some(found) = envelope::step_of(
                 ESCROW.value,
