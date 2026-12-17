@@ -3774,6 +3774,58 @@ TEST_CASE("psitri retained revision pruning preserves valid descendants", "[stor
    REQUIRE(value(retained, DbId::service) == "first");
 }
 
+TEST_CASE("psitri head and its stored revision agree across pruning and reopen",
+          "[storage][psitri][pruning]")
+{
+   auto path      = directory("prune-head");
+   auto checkHead = [](SharedDatabase& shared)
+   {
+      auto writer = shared.createWriter();
+      auto stored = shared.getRevision(*writer, blockId(1));
+      REQUIRE(stored);
+      for (auto revision : {shared.getHead(), stored})
+      {
+         Database db(shared, revision);
+         auto     read = db.startRead();
+         CHECK(value(db, DbId::service) == "first");
+      }
+   };
+   {
+      SharedDatabase shared(path, config, psibase::storage::open_mode::create_new);
+      auto           writer = shared.createWriter();
+      auto           first  = revision(shared, writer, blockId(1), {}, "first");
+      auto           second = revision(shared, writer, blockId(2), blockId(1), "second");
+      shared.setHead(*writer, second);
+      SECTION("select a retained revision after pruning its entry")
+      {
+         shared.removeRevisions(*writer, blockId(2));
+         REQUIRE_FALSE(shared.getRevision(*writer, blockId(1)));
+         shared.setHead(*writer, first);
+      }
+      SECTION("select a retained revision after replacing its entry")
+      {
+         revision(shared, writer, blockId(1), {}, "replacement");
+         shared.setHead(*writer, first);
+      }
+      SECTION("pruning cannot remove the named head")
+      {
+         shared.setHead(*writer, first);
+         shared.removeRevisions(*writer, blockId(2));
+      }
+      SECTION("a foreign revision is rejected before changing the head")
+      {
+         shared.setHead(*writer, first);
+         SharedDatabase other(directory("foreign-head"), config,
+                              psibase::storage::open_mode::create_new);
+         auto           foreign = revision(other, other.createWriter(), blockId(2), {}, "foreign");
+         REQUIRE_THROWS(shared.setHead(*writer, foreign));
+      }
+      checkHead(shared);
+   }
+   SharedDatabase reopened(path, config, psibase::storage::open_mode::read_write);
+   checkHead(reopened);
+}
+
 TEST_CASE("cancelled requests cannot publish cached roots, sockets or callbacks",
           "[storage][psitri][accounting]")
 {

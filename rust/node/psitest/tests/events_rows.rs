@@ -95,7 +95,7 @@ impl Module {
     }
 
     fn start_block(&mut self) {
-        self.body += "    (call $startBlock (local.get $c) (i64.const 1700000000000000) (i64.const 0) (i32.const 0) (i32.const 0))\n";
+        self.body += "    (call $startBlock (local.get $c) (i32.const 1700000000) (i64.const 0) (i32.const 0) (i32.const 0))\n";
     }
 
     fn commit(&mut self) {
@@ -152,7 +152,7 @@ impl Module {
             r#"(module
   (import "psibase" "createChain" (func $createChain (param i64 i64 i64 i64) (result i32)))
   (import "psibase" "openChain" (func $openChain (param i32 i32 i32 i64 i32) (result i32)))
-  (import "psibase" "startBlock" (func $startBlock (param i32 i64 i64 i32 i32)))
+  (import "psibase" "startBlock" (func $startBlock (param i32 i32 i64 i32 i32)))
   (import "psibase" "finishBlock" (func $finishBlock (param i32)))
   (import "psibase" "pushTransaction" (func $pushTransaction (param i32 i32 i32) (result i32)))
   (import "psibase" "commitState" (func $commitState (param i32)))

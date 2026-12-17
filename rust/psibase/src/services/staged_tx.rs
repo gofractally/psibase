@@ -1,7 +1,7 @@
 #[crate::service(name = "staged-tx", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 pub mod service {
-    use crate::{AccountNumber, Action, Checksum256, TimePointUSec};
+    use crate::{AccountNumber, Action, BlockTime, Checksum256};
     use async_graphql::SimpleObject;
 
     #[derive(
@@ -32,7 +32,7 @@ pub mod service {
         #[graphql(skip)]
         pub txid: Checksum256,
         pub propose_block: u32,
-        pub propose_date: TimePointUSec,
+        pub propose_date: BlockTime,
         pub proposer: AccountNumber,
         pub action_list: ActionList,
         pub auto_exec: bool,
@@ -136,10 +136,10 @@ pub mod service {
 
     #[event(history)]
     pub fn updated(
-        txid: Checksum256,       // The txid of the staged transaction
-        actor: AccountNumber,    // The sender of the action causing the event
-        datetime: TimePointUSec, // The time of the event emission
-        event_type: String,      // The type of event
+        txid: Checksum256,    // The txid of the staged transaction
+        actor: AccountNumber, // The sender of the action causing the event
+        datetime: BlockTime,  // The time of the event emission
+        event_type: String,   // The type of event
     ) {
         unimplemented!()
     }

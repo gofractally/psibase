@@ -292,8 +292,8 @@ impl core::fmt::Display for PackedHeaderError {
 impl std::error::Error for PackedHeaderError {}
 
 /// The fixed-size members of a packed header, `previous` to
-/// `eventMerkleRoot`: 156 bytes after the four of the fixed part's size.
-const HEADER_FIXED_MEMBERS: usize = 156;
+/// `eventMerkleRoot`: 152 bytes after the four of the fixed part's size.
+const HEADER_FIXED_MEMBERS: usize = 152;
 /// The places after them, in order: `newConsensus`, `authCode`,
 /// `previousDelta`, `deltaSet`.
 const AUTH_CODE_PLACE: usize = 1;
@@ -1243,13 +1243,13 @@ mod tests {
         let plain = psio::to_pssz(&header);
         assert_eq!(
             u32::from_le_bytes(plain[..4].try_into().unwrap()),
-            156 + 8,
+            152 + 8,
             "two places after the fixed members"
         );
-        let mut longer = (156u32 + 8 + 12).to_le_bytes().to_vec();
-        longer.extend_from_slice(&plain[4..4 + 156]);
+        let mut longer = (152u32 + 8 + 12).to_le_bytes().to_vec();
+        longer.extend_from_slice(&plain[4..4 + 152]);
         for place in 0..2 {
-            let at = 4 + 156 + 4 * place;
+            let at = 4 + 152 + 4 * place;
             longer.extend_from_slice(
                 &(u32::from_le_bytes(plain[at..at + 4].try_into().unwrap()) + 12).to_le_bytes(),
             );
@@ -1257,7 +1257,7 @@ mod tests {
         for _ in 0..3 {
             longer.extend_from_slice(&((plain.len() - 4 + 12) as u32).to_le_bytes());
         }
-        longer.extend_from_slice(&plain[4 + 156 + 8..]);
+        longer.extend_from_slice(&plain[4 + 152 + 8..]);
         let at = |n: usize| u32::from_le_bytes(packed[n..n + 4].try_into().unwrap()) as usize;
         let (head, consensus) = (4 + at(4 + 36), 4 + at(4 + 40));
         let mut other = packed[..4 + 40].to_vec();

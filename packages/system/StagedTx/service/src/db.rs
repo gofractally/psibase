@@ -1,7 +1,7 @@
 #[psibase::service_tables]
 pub mod tables {
     use async_graphql::SimpleObject;
-    use psibase::{AccountNumber, Action, Checksum256, TimePointUSec};
+    use psibase::{AccountNumber, Action, BlockTime, Checksum256};
 
     #[derive(
         SimpleObject,
@@ -57,7 +57,7 @@ pub mod tables {
         pub propose_block: u32,
 
         /// The time at which the staged transaction was proposed
-        pub propose_date: TimePointUSec,
+        pub propose_date: BlockTime,
 
         /// The account that proposed the staged transaction
         pub proposer: AccountNumber,

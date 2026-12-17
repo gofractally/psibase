@@ -92,7 +92,7 @@ fn now(chain: &Chain) -> u32 {
         .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())
         .unwrap()
         .unwrap();
-    (status.current.time.ticks() / 1_000_000) as u32
+    status.current.time.ticks()
 }
 
 /// The service's live events since this was last called, in order, each

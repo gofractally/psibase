@@ -145,10 +145,7 @@ mod service {
     pub fn attest(subject: AccountNumber, value: u8) {
         assert!(value <= 100, "bad confidence score");
         let attester = get_sender();
-        let issued = transact::Wrapper::call()
-            .currentBlock()
-            .time
-            .floor::<psibase::psio::time::Seconds>();
+        let issued = psibase::seconds_of(transact::Wrapper::call().currentBlock().time);
 
         let attestation_table = AttestationTable::new();
 

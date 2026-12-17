@@ -399,6 +399,78 @@ TEST_CASE("Time: a time point is RFC 3339 text, a duration its tick count")
    CHECK(fromIjson<MicroSeconds>(R"("5")") == MicroSeconds{5});
 }
 
+// A block's time (TimePointSec32; BlockTime of block.hpp is this type,
+// gofractally/psibase#2581):
+// whole seconds since 1970 in 32 unsigned bits. Its bytes are the count, its
+// text has no fraction, and PSIO's reader takes nothing the 32 bits cannot
+// hold exactly: no part of a second, no time before 1970 or after 2106.
+TEST_CASE("Time: a block's time is whole seconds in 32 unsigned bits")
+{
+   static_assert(std::is_same_v<TimePointSec32::rep, std::uint32_t>);
+   static_assert(std::is_same_v<TimePointSec32::duration::period, std::ratio<1>>);
+   constexpr TimePointSec32 newYear{seconds32(1767225600)};  // 2026-01-01T00:00:00Z
+   constexpr TimePointSec32 last{seconds32(0xffff'ffffu)};   // 2106-02-07T06:28:15Z
+   static_assert(TimePointSec{newYear} ==
+                 TimePointSec{duration_cast<Seconds>(sys_days{2026y / 1 / 1}.time_since_epoch())});
+   static_assert(secondsOf(last) == 4294967295);
+
+   // Packed: the count, 4 bytes
+   CHECK(pssz(newYear) == "00b95569");
+   CHECK(pssz(TimePointSec32{}) == "00000000");
+   CHECK(pssz(last) == "ffffffff");
+   CHECK_FALSE(psszValid<TimePointSec32>("00b9556900000000"));  // the 8 bytes of a 64-bit count
+   CHECK_FALSE(psszValid<TimePointSec32>("00b955"));
+   // Key: big-endian, and no sign to flip
+   CHECK(key(newYear) == "6955b900");
+   CHECK(key(TimePointSec32{}) == "00000000");
+   CHECK(key(last) == "ffffffff");
+   checkKeyOrder(
+       std::vector<TimePointSec32>{TimePointSec32{}, TimePointSec32{seconds32(1)}, newYear, last});
+
+   // Text: RFC 3339 with no fraction
+   CHECK(ijson(newYear) == R"("2026-01-01T00:00:00Z")");
+   CHECK(ijson(TimePointSec32{}) == R"("1970-01-01T00:00:00Z")");
+   CHECK(ijson(last) == R"("2106-02-07T06:28:15Z")");
+   CHECK(psio::time_schema_id<TimePointSec32>() == "time-point-seconds");
+
+   // A reader takes a fraction that is all zeros, and an offset
+   CHECK(fromIjson<TimePointSec32>(R"("2026-01-01T00:00:00Z")") == newYear);
+   CHECK(fromIjson<TimePointSec32>(R"("2026-01-01T00:00:00.000000Z")") == newYear);
+   CHECK(fromIjson<TimePointSec32>(R"("2026-01-01T00:00:00.0Z")") == newYear);
+   CHECK(fromIjson<TimePointSec32>(R"("2026-01-01T02:00:00+02:00")") == newYear);
+   CHECK(fromIjson<TimePointSec32>(R"("1970-01-01T00:00:00Z")") == TimePointSec32{});
+   CHECK(fromIjson<TimePointSec32>(R"("2106-02-07T06:28:15Z")") == last);
+   // It refuses any other fraction (nothing is rounded), and a time the 32
+   // bits cannot hold (nothing wraps)
+   for (auto text : {
+            R"("2026-01-01T00:00:00.000001Z")",
+            R"("2026-01-01T00:00:00.5Z")",
+            R"("2026-01-01T00:00:00.999999Z")",
+            R"("1969-12-31T23:59:59Z")",  // one second before the first
+            R"("2106-02-07T06:28:16Z")",  // one second after the last
+            R"("2242-03-16T12:56:32Z")",  // 2^33 seconds: wrapped it would be 1970
+            R"("9999-12-31T23:59:59Z")",
+            R"("1970-01-01T00:00:00+00:01")",  // a minute before the first
+            "1767225600",                      // a number is not a time
+            "null",
+        })
+   {
+      INFO(text);
+      CHECK(ijsonRejected<TimePointSec32>(text));
+   }
+   // PSIO's own words for the two refusals, and the value is left alone
+   TimePointSec32 out{seconds32(7)};
+   CHECK(std::string_view{psio::parse_time_text("2026-01-01T00:00:00.5Z", out)} ==
+         "time: fraction is finer than the unit");
+   CHECK(std::string_view{psio::parse_time_text("2106-02-07T06:28:16Z", out)} ==
+         "time: outside the range of the tick type");
+   CHECK(std::string_view{psio::parse_time_text("1969-12-31T23:59:59Z", out)} ==
+         "time: outside the range of the tick type");
+   CHECK(out == TimePointSec32{seconds32(7)});
+   CHECK(psio::parse_time_text("2026-01-01T00:00:00.000000Z", out) == nullptr);
+   CHECK(out == newYear);
+}
+
 TEST_CASE("Time: text that is not exactly representable is rejected")
 {
    for (auto text : {

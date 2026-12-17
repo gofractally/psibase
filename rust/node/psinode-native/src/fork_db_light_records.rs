@@ -893,7 +893,9 @@ impl ForkDb {
             .get(&num)
             .and_then(|id| self.states.get(id))
         {
-            return Ok(Some(state.info.header.time.ticks()));
+            return Ok(Some(crate::block_context::block_micros(
+                state.info.header.time,
+            )));
         }
         let Some(revision) = self.head_state().revision.clone() else {
             return Ok(None);
@@ -901,7 +903,9 @@ impl ForkDb {
         let db = Database::new(self.system_context.shared_database.clone(), revision);
         let _session = db.start_read()?;
         // The row is a stored block: its header is read, nothing inflated.
-        Ok(db.get_block_header(num)?.map(|header| header.time.ticks()))
+        Ok(db
+            .get_block_header(num)?
+            .map(|header| crate::block_context::block_micros(header.time)))
     }
 
     /// The blocks a producer change record names as `commit`: their
@@ -934,11 +938,7 @@ impl ForkDb {
         let Some(retention) = self.confirm_retention else {
             return Ok(0);
         };
-        let cutoff = newest
-            .info
-            .header
-            .time
-            .ticks()
+        let cutoff = crate::block_context::block_micros(newest.info.header.time)
             .saturating_sub(i64::try_from(retention.as_micros()).unwrap_or(i64::MAX));
         // (A change that `newest` itself ends has its record by now.)
         let pending_from = (newest.next_producers.is_some() && !newest.ends_joint_consensus())

@@ -265,10 +265,10 @@ pub mod service {
 
     #[event(history)]
     pub fn updated(
-        txid: Checksum256,       // The txid of the staged transaction
-        actor: AccountNumber,    // The sender of the action causing the event
-        datetime: TimePointUSec, // The time of the event emission
-        event_type: String,      // The type of event
+        txid: Checksum256,    // The txid of the staged transaction
+        actor: AccountNumber, // The sender of the action causing the event
+        datetime: BlockTime,  // The time of the event emission
+        event_type: String,   // The type of event
     ) {
     }
 }

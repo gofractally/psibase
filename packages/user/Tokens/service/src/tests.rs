@@ -236,7 +236,7 @@ fn block_seconds(chain: &Chain) -> u32 {
         .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())
         .expect("the status row is read")
         .expect("a chain has a status row");
-    u32::try_from(status.current.time.ticks() / 1_000_000).expect("a block time in seconds")
+    status.current.time.ticks()
 }
 
 /// `text` with every waiting transfer's tag written as its place in the

@@ -259,6 +259,15 @@ fn micros_since_epoch(t: SystemTime) -> i64 {
 }
 
 /// C++ `floor2`: round toward negative infinity to a multiple of `d`.
+/// The time of a block started at `micros` (a boundary of the block
+/// interval, whole seconds). A start that 32 bits of seconds cannot hold
+/// becomes the one time no block may have, so that the start is refused
+/// with the words of that rule and nothing is cut to fit.
+fn block_time_at(micros: i64) -> psibase::BlockTime {
+    psibase::block_time_from_seconds(micros.div_euclid(1_000_000))
+        .unwrap_or(psibase::BlockTime::from_ticks(u32::MAX))
+}
+
 fn floor2(micros: i64, d: i64) -> i64 {
     let mut rem = micros % d;
     if rem < 0 {
@@ -595,14 +604,14 @@ impl Node {
         // The next block production time is the later of:
         // - The last block interval boundary before the current time
         // - The head block time + the block interval
-        let head_time = floor2(self.chain.get_head().time.ticks(), 1_000_000);
+        let head_time = psinode_native::block_context::block_micros(self.chain.get_head().time);
         let now = micros_since_epoch(crate::clock::system_now());
         let block_start = (head_time + interval).max(floor2(now, interval));
         self.production.block_timer =
             Some(UNIX_EPOCH + Duration::from_micros((block_start + interval).max(0) as u64));
         let commit_index = self.chain.commit_index();
         if let Err(e) = self.chain.start_block(
-            psibase::BlockTime::from_ticks(block_start),
+            block_time_at(block_start),
             self.self_,
             self.current_term,
             commit_index,
@@ -834,7 +843,7 @@ impl Node {
         let commit_index = self.chain.commit_index();
         self.chain
             .start_block(
-                psibase::BlockTime::from_ticks(block_start),
+                block_time_at(block_start),
                 self.self_,
                 self.current_term,
                 commit_index,

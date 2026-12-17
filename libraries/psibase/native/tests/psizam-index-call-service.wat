@@ -9,8 +9,10 @@
 ;; The node gives an index service the action `index` (the Rust node's
 ;; index-bytes-vectors.txt, index-action) and places its arguments, here
 ;; at 4128: 4 bytes, the emitter, where the key is, where the value is
-;; (both counted from the emitter), 24 bytes more, the key, one byte that
-;; says there is a value, and the value.
+;; (both counted from the emitter), 20 bytes more (the event's number, its
+;; gas, the block's number and the block's time: the time is 4 of them
+;; since gofractally/psibase#2581, it was 8), the key, one byte that says
+;; there is a value, and the value.
 (module
   (import "env" "call"
     (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
@@ -27,9 +29,9 @@
     (param $sender i64) (param $service i64) (param $method i64)
     (param $event i32) (param $size i32)
     (local $value i32) (local $how i32) (local $answer i64)
-    ;; (the emitter is 4 bytes into the event, the key 40 bytes after
+    ;; (the emitter is 4 bytes into the event, the key 36 bytes after
     ;; that; the place of the value is the word at 16)
-    (local.set $how (i32.load8_u (i32.const 4172)))
+    (local.set $how (i32.load8_u (i32.const 4168)))
     (if (i32.ne (local.get $how) (i32.const 105))
       (then
         (local.set $value (i32.add (i32.const 4133) (i32.load (i32.const 4144))))

@@ -222,7 +222,7 @@ namespace
          CompoundProver prover;
          BlockContext blockContext(*systemContext, systemContext->sharedDatabase.getHead(), writer,
                                    true);
-         blockContext.start(TimePointSec{}, genesisProducer, 0, 0);
+         blockContext.start(BlockTime{}, genesisProducer, 0, 0);
          blockContext.callStartBlock();
          for (auto&& trx : makeBoot(*init))
          {
