@@ -122,7 +122,12 @@ pub struct Update {
 
 /// An action of the plugin's own service, for a transaction: the method's
 /// name and its packed arguments. The sender is the signed-in user and the
-/// service is the plugin's; neither can be said otherwise.
+/// service is the plugin's; neither can be said otherwise. THE ONE
+/// EXCEPTION: a plugin whose app is the FRONT of a service that has no
+/// client plugin of its own adds that service's action with
+/// [`Transaction::add_for`] ([`fronted_method`]); the broker stamps it
+/// with that service only if this plugin's app is its front, and refuses
+/// it otherwise.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Action {
     pub method: String,
@@ -1244,7 +1249,24 @@ pub fn sleep(ms: u32) -> Call<()> {
     proxy().sleep(ms)
 }
 
-/// One transaction. A plugin adds actions of its own service only.
+/// What stands between the service and the method in the name of an action
+/// a front's plugin adds for a service it fronts: a character that neither
+/// a method's name (letters, digits, `_`; `#` leads a hashed one) nor an
+/// account's (lowercase letters, digits, `-`) has.
+pub const FRONTED: char = '.';
+
+/// The method name by which a plugin adds an action of `service`, a service
+/// its app is the front of (the broker's `FRONT`): `<service>.<method>`.
+/// THE ONE PLACE THIS FORM IS WRITTEN: use [`Transaction::add_for`], or pass
+/// this to [`SharedTransaction::add`] / [`SharedTransaction::add_allowed`].
+/// From a plugin whose app is not that service's front the broker refuses
+/// the action.
+pub fn fronted_method(service: &str, method: &str) -> String {
+    format!("{service}{FRONTED}{method}")
+}
+
+/// One transaction. A plugin adds actions of its own service only (and of a
+/// service its app is the front of: [`Transaction::add_for`]).
 #[derive(Debug, Default)]
 pub struct Transaction {
     actions: Vec<Action>,
@@ -1264,6 +1286,12 @@ impl Transaction {
             data,
         });
         self
+    }
+    /// An action of `service`, A SERVICE THIS PLUGIN'S APP IS THE FRONT OF
+    /// (it has no client plugin of its own; this plugin builds its
+    /// actions). Refused by the broker from any other plugin.
+    pub fn add_for(&mut self, service: &str, method: &str, data: Vec<u8>) -> &mut Self {
+        self.add(fronted_method(service, method), data)
     }
     /// Evidence the transaction carries: `claim`, checked by
     /// `verify_service` against `proof` before any action runs. See
@@ -1491,3 +1519,51 @@ impl SharedTransaction {
 }
 
 pub use crate::rt::{chain, origin, sender, service, user};
+
+#[cfg(test)]
+mod fronted_tests {
+    use super::*;
+
+    #[test]
+    fn add_for_writes_the_service_then_the_one_separator_then_the_method() {
+        assert_eq!(fronted_method("setcode", "setCode"), "setcode.setCode");
+        let mut tx = transaction();
+        tx.add("setAuthServ", vec![1])
+            .add_for("setcode", "setCode", vec![2]);
+        assert_eq!(
+            tx.actions,
+            [
+                Action {
+                    method: "setAuthServ".into(),
+                    data: vec![1]
+                },
+                Action {
+                    method: "setcode.setCode".into(),
+                    data: vec![2]
+                }
+            ]
+        );
+    }
+
+    /// The separator is in neither alphabet, so a qualified name is never a
+    /// method's own name: the chain's method names are letters, digits and
+    /// `_` (and `#` first, for a hashed one); an account's are lowercase
+    /// letters, digits and `-`.
+    #[test]
+    fn the_separator_is_no_character_of_a_methods_name_nor_of_an_accounts() {
+        use psio::compress_name::method_to_number;
+        let exact = method_to_number("setCode");
+        assert_ne!(exact, 0);
+        // A name with a character outside the method alphabet is a HASH of its bytes or nothing: never the
+        // number of the method it ends in, and never an exactly coded name.
+        for name in ["setcode.setCode", ".setCode", "setCode.", "a.b"] {
+            let number = method_to_number(name);
+            assert_ne!(number, exact, "{name}");
+            assert!(
+                number == 0 || psio::compress_name::is_hash_name(number),
+                "{name}"
+            );
+        }
+        assert!(!"abcdefghijklmnopqrstuvwxyz0123456789-_#ABCXYZ".contains(FRONTED));
+    }
+}

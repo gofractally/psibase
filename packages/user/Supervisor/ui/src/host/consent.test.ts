@@ -1001,6 +1001,19 @@ describe("the auto-fill setting is the DEVICE'S, and its level an INTEGER of the
     });
 });
 
+describe("the fronts are the broker's ONE list", () => {
+    it("FRONT is the pairs of `FRONT` in the broker (rust/psibase_broker/src/broker.rs), which stamps and joins by them", () => {
+        const source = readFileSync(new URL("../../../../../../rust/psibase_broker/src/broker.rs", import.meta.url), "utf8");
+        const line = /^pub const FRONT: &\[\(&str, &str\)\] = &\[(.*)\];$/m.exec(source);
+        expect(line).not.toBeNull();
+        const pairs = [...line![1].matchAll(/\("([a-z0-9-]+)", "([a-z0-9-]+)"\)/g)].map((m) => [m[1], m[2]]);
+        // Every character of the list is a pair's: nothing in it went unread.
+        expect(pairs.map(([service, front]) => `("${service}", "${front}")`).join(", ")).toBe(line![1]);
+        expect(Object.fromEntries(pairs)).toEqual(FRONT);
+        expect(pairs.length).toBe(Object.keys(FRONT).length);
+    });
+});
+
 describe("the pinned memo is the resource app's client plugin's ONE constant", () => {
     it("FUEL_MEMO is the text of `REFILL_MEMO` in vserver's client plugin, and its top_up writes that constant", () => {
         const source = readFileSync(new URL("../../../../../system/VirtualServer/client-plugin/src/lib.rs", import.meta.url), "utf8");
