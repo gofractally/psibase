@@ -11,7 +11,7 @@ import type { Asking } from "./hooks";
 import { type DummyFile, type DummyOptions, NOW, PROBLEM, type Sample, always, makeDummy, problemOf, question, sampleWorld } from "./hooks-dummy";
 import { SPEC, markWords, specMarkdown, specOf } from "./spec-status";
 import { buildView, mark, markAlways } from "./spec-view";
-import { NOT_A_PROGRAM, type Tab, cleanName, fingerprintWords, mount, sizeWords, teamProblem, timeLeft } from "./page";
+import { ELSEWHERE, NOT_A_PROGRAM, type Tab, cleanName, fingerprintWords, mount, sizeWords, teamProblem, timeLeft } from "./page";
 
 // The live hooks, with the node's library answered here: who is signed in, and nothing else.
 vi.mock("@psibase/common-lib", () => ({
@@ -241,6 +241,8 @@ describe("the Program tab", () => {
         await press("program-replace");
         await press("program-confirm-replace");
         expect(words("program-failed")).toBe("Not replaced: alice has too little to pay for this.");
+        // Words a person can act on are said as they are, and once.
+        expect(words("details")).not.toContain("What the network said");
         expect(primaries()).toEqual(["program-confirm-replace"]);
         expect(words("program-confirm-replace")).toBe("Try again");
         expect(at("program-notice")).toBeNull();
@@ -249,6 +251,88 @@ describe("the Program tab", () => {
         await press("program-confirm-replace");
         expect(dummy.did).toEqual(["replace alice service.wasm", "replace alice service.wasm"]);
         expect(words("program-notice")).toBe("The program was replaced.");
+    });
+});
+
+describe("the Program tab, what the network says of a file it does not take", () => {
+    const SAID = "native WASM must export called, a function (i64, i64, i64, i32, i32) -> ()";
+
+    it("is said in a plain sentence, the network's own words inside Details, for a program replaced and for a first one", async () => {
+        const { press } = await open({ user: "alice", program: { known: true, runs: true }, sendFails: () => SAID }, [{ name: "service.wasm", bytes: PROGRAM }]);
+        await press("program-replace");
+        await press("program-confirm-replace");
+        expect(words("program-failed")).toBe("Not replaced: this file is not a program this network can run.");
+        // (The file's own name is the person's: service.wasm.)
+        expect(outsideDetails()).not.toMatch(/native|WASM|export|i64|i32|function/);
+        const details = at("details") as HTMLDetailsElement;
+        expect(details.open).toBe(false);
+        expect([...details.querySelectorAll("dt")].map((name) => name.textContent)).toEqual(["File", "Size", "Fingerprint (SHA-256)", "What the network said"]);
+        expect(details.querySelector("dd:last-of-type")!.textContent).toBe(SAID);
+        expect(primaries()).toEqual(["program-confirm-replace"]);
+
+        document.body.innerHTML = '<main id="page"></main>';
+        const first = await open({ user: "alice", program: { known: true, runs: false }, sendFails: () => SAID }, [{ name: "service.wasm", bytes: PROGRAM }]);
+        await first.press("program-replace");
+        await first.press("program-confirm-replace");
+        expect(words("program-failed")).toBe("Not added: this file is not a program this network can run.");
+        expect(words("details")).toContain(SAID);
+    });
+});
+
+describe("the Program tab, where the person cannot be asked for a file", () => {
+    it("says where the program is replaced, in one sentence in the button's place, and offers nothing to press for it", async () => {
+        const { dummy } = await open({ user: "alice", program: { known: true, runs: true }, chooser: false, trusted: [{ account: "alice", app: "appstore", since: NOW }] }, [{ name: "service.wasm", bytes: PROGRAM }]);
+        // What is known of the program is still said.
+        expect(words("program-status")).toBe("@alice runs a program.");
+        expect(words("program-elsewhere")).toBe("Replacing the program is done from the terminal for now.");
+        expect(words("program-elsewhere")).toBe(ELSEWHERE.replace);
+        expect(at("program-replace")).toBeNull();
+        expect(primaries()).toEqual([]);
+        expect(at("program")!.querySelector("button")).toBeNull();
+        // The rest of the tab is as it was.
+        expect(all("trusted-row").length).toBe(1);
+        expect(outsideDetails()).not.toMatch(/wasm|plugin|host|method|chooser/i);
+        expect(dummy.did).toEqual([]);
+    });
+
+    it("an account that runs no program is told the same of adding one", async () => {
+        await open({ user: "alice", program: { known: true, runs: false }, chooser: false });
+        expect(words("program-status")).toBe("@alice runs no program.");
+        expect(words("program-elsewhere")).toBe("Adding a program is done from the terminal for now.");
+        expect(at("program-replace")).toBeNull();
+    });
+
+    it("where they can be asked, the button is there and the sentence is not", async () => {
+        await open({ user: "alice", program: { known: true, runs: true } });
+        expect(at("program-elsewhere")).toBeNull();
+        expect(primaries()).toEqual(["program-replace"]);
+    });
+
+    it("is asked once, and not again for another account or another tab", async () => {
+        const dummy = makeDummy({ user: "alice" });
+        let asked = 0;
+        const page = mount(document.getElementById("page")!, { ...dummy, chooserOffered: async () => (asked++, false) }, "program");
+        await page.idle();
+        at("tab-profile")!.click();
+        await page.idle();
+        at("tab-program")!.click();
+        await page.idle();
+        dummy.signIn("bob");
+        await page.idle();
+        // (bob, a sample, runs no program.)
+        expect(words("program-elsewhere")).toBe(ELSEWHERE.add);
+        expect(asked).toBe(1);
+        page.stop();
+    });
+
+    it("no answer is no: the sentence, never a button that asks for nothing", async () => {
+        const dummy = makeDummy({ user: "alice" });
+        const page = mount(document.getElementById("page")!, { ...dummy, chooserOffered: () => Promise.reject(new Error("no such method: offered")) }, "program");
+        await page.idle();
+        expect(at("program-replace")).toBeNull();
+        expect(words("program-elsewhere")).toBe(ELSEWHERE.add);
+        expect(outsideDetails()).not.toMatch(/method/i);
+        page.stop();
     });
 });
 
@@ -926,7 +1010,12 @@ describe("the live page", () => {
         expect(outsideDetails()).not.toMatch(/soon|to come|not yet|today/i);
         at("tab-program")!.click();
         await page.idle();
-        expect(primaries()).toEqual(["program-replace"]);
+        // A page is not given the file chooser: the sentence, and nothing to press for it.
+        expect(words("program-elsewhere")).toBe("Replacing the program is done from the terminal for now.");
+        expect(at("program-replace")).toBeNull();
+        expect(primaries()).toEqual([]);
+        expect(document.querySelector("#page button:disabled")).toBeNull();
+        expect(words("trusted-empty")).toBe("No app is trusted.");
         page.stop();
     });
 });
@@ -1015,8 +1104,9 @@ describe("the build status (the mock's, for the builder)", () => {
             expect(!!row.where, row.id).toBe(row.class !== "a");
             expect(!!row.needs, row.id).toBe(row.class !== "a");
         }
-        expect([markWords(specOf("program.replace")!), markWords(specOf("profile.about")!), markWords(specOf("profile.created")!)]).toEqual([
+        expect([markWords(specOf("program.trusted")!), markWords(specOf("program.replace")!), markWords(specOf("profile.about")!), markWords(specOf("profile.created")!)]).toEqual([
             "works today",
+            "works in the terminal today; in the browser needs host support: a file chooser for an app's page",
             "needs a call in accounts (asking profiles)",
             "needs chain support: created date and creator of an account",
         ]);
@@ -1041,24 +1131,25 @@ describe("the build status (the mock's, for the builder)", () => {
         await press("tab-program");
         await new Promise((resolve) => setTimeout(resolve, 0));
         expect(marks()).toEqual(items());
-        expect(page.querySelector('[data-spec-mark="program.replace"]')!.textContent).toBe("works today");
+        expect(page.querySelector('[data-spec-mark="program.replace"]')!.textContent).toBe("works in the terminal today; in the browser needs host support: a file chooser for an app's page");
+        expect(page.querySelector('[data-spec-mark="program.trusted"]')!.textContent).toBe("works today");
         await press("tab-security");
         stop();
         expect(document.querySelector("[data-spec-mark]")).toBeNull();
         expect(page.textContent).toBe(before);
     });
 
-    it("What to build lists every row once, the chain's first, then the plugin calls, then what works, each naming the item it unblocks", () => {
+    it("What to build lists every row once, the chain's first, then the plugin calls, then the host's, then what works, each naming the item it unblocks", () => {
         const view = buildView(document);
         const groups = [...view.querySelectorAll<HTMLElement>('[data-testid="build-group"]')];
         const kinds = groups.map((group) => group.dataset.kind);
-        expect([...new Set(kinds)]).toEqual(["Chain service change", "Plugin call", "Page only (works today)"]);
+        expect([...new Set(kinds)]).toEqual(["Chain service change", "Plugin call", "Host support (works in the terminal today)", "Page only (works today)"]);
         const rows = [...view.querySelectorAll<HTMLElement>('[data-testid="build-row"]')];
         expect(rows.map((row) => row.dataset.id).sort()).toEqual(SPEC.map((row) => row.id).sort());
         for (const group of groups)
             for (const row of group.querySelectorAll<HTMLElement>('[data-testid="build-row"]')) {
                 const spec = specOf(row.dataset.id!)!;
-                expect({ a: "Page only (works today)", b: "Plugin call", c: "Chain service change" }[spec.class], spec.id).toBe(group.dataset.kind);
+                expect({ a: "Page only (works today)", b: "Plugin call", c: "Chain service change", h: "Host support (works in the terminal today)" }[spec.class], spec.id).toBe(group.dataset.kind);
                 expect(row.querySelector(".build-item")!.textContent).toBe(`${spec.screen}: ${spec.item}`);
             }
         // One thing to build may unblock several items: they are together.
@@ -1069,7 +1160,9 @@ describe("the build status (the mock's, for the builder)", () => {
 
     it("SPEC.md is the table, written out: the two do not differ", () => {
         expect(fs.readFileSync(path.resolve(__dirname, "../SPEC.md"), "utf8")).toBe(specMarkdown());
-        expect(specMarkdown()).toContain("| Program | Choose a file, see it checked, confirm, replace the program (`program.replace`) | a: works today |");
+        // The item is in the table with its status as it is: in the terminal it works, in a browser it waits for the host.
+        expect(specMarkdown()).toContain("| Program | Choose a file, see it checked, confirm, replace the program (`program.replace`) | h: works in the terminal today; in the browser needs host support: a file chooser for an app's page |");
+        expect(specMarkdown()).toContain("| Program | Trusted apps, each with Remove (`program.trusted`) | a: works today |");
     });
 
     it("the live page draws only items that work today", async () => {
@@ -1081,7 +1174,8 @@ describe("the build status (the mock's, for the builder)", () => {
         expect(classes().filter(([, status]) => status !== "a")).toEqual([]);
         at("tab-program")!.click();
         await page.idle();
-        expect(classes().map(([id]) => id)).toContain("program.replace");
+        // Replacing the program waits for the host on a page: the item is not drawn, and what is drawn works.
+        expect(classes().map(([id]) => id)).toEqual(["page.session", "program.trusted"]);
         expect(classes().filter(([, status]) => status !== "a")).toEqual([]);
         page.stop();
     });

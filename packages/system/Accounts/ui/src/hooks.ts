@@ -167,6 +167,11 @@ export interface AccountsHooks {
     newKey(account: string): Promise<Member>;
 
     program(account: string): Promise<ProgramState>;
+    /**
+     * Whether the person can be asked for a file here. False: the page offers no replacing, and says in a
+     * sentence where it is done. Asked once.
+     */
+    chooserOffered(): Promise<boolean>;
     /** The person chooses a file; it is read and checked, and nothing is sent. Null: nothing was chosen. */
     chooseProgram(): Promise<Chosen | null>;
     /** The person confirmed: `chosen` becomes the program of `account`. Rejects with the reason in words. */

@@ -21,11 +21,12 @@
 //
 // PROGRAM, one step at a time, one primary action in each:
 //   idle      whether the account runs a program (said only where known);  [Replace program]
+//             (where the person cannot be asked for a file: a sentence saying where it is done, and no button)
 //   choosing  the host's chooser is open
 //   refused   the chosen file is no program: the check's own words;        [Choose another file]
 //   confirm   the file is ready: its name; size and fingerprint in Details; [Replace program]  Cancel
 //   sending   …
-//   failed    why, in the words that came back;                            [Try again]  Cancel
+//   failed    why, in plain words (the network's own in Details);          [Try again]  Cancel
 // and back to idle with "The program was replaced."
 //
 // ANOTHER APP'S REQUEST takes the place of the tabs while one waits: the
@@ -95,6 +96,11 @@ export const timeLeft = (seconds: number): string => {
 const INSIDE = /webassembly|wasm|module|component|magic|header|hash|sha-?256/i;
 export const NOT_A_PROGRAM = "This file is not a program an account can run.";
 export const refusalWords = (problem: string): { words: string; inside: string } => (INSIDE.test(problem) ? { words: NOT_A_PROGRAM, inside: problem } : { words: problem, inside: "" });
+/** The same for what came back when the file was sent: said after "Not replaced: ". */
+export const NOT_RUNNABLE = "this file is not a program this network can run.";
+export const failureWords = (reason: string): { words: string; inside: string } => (INSIDE.test(reason) ? { words: NOT_RUNNABLE, inside: reason } : { words: reason, inside: "" });
+/** Where the person cannot be asked for a file: the one sentence in the button's place. */
+export const ELSEWHERE = { replace: "Replacing the program is done from the terminal for now.", add: "Adding a program is done from the terminal for now." } as const;
 
 const totalOf = (team: Team) => team.members.reduce((sum, member) => sum + (member.weight || 0), 0);
 const uniform = (team: Team) => team.members.every((member) => member.weight === 1);
@@ -157,6 +163,8 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
     let security: Security | null | undefined;
     let authority: Authority | null | undefined;
     let program: ProgramState = { known: false };
+    /** Whether the person can be asked for a file here; `undefined`: not answered yet (neither the button nor the sentence). */
+    let chooser: boolean | undefined;
     let step: Step = { at: "idle", notice: "" };
     let requests: Asking[] = [];
     let trusted: TrustedApp[] = [];
@@ -299,7 +307,7 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
 
     // ----------------------------------------------------- what is pressed
     const choose = () => {
-        if (step.at === "choosing" || step.at === "sending") return;
+        if (!chooser || step.at === "choosing" || step.at === "sending") return;
         step = { at: "choosing" };
         draw();
         run(
@@ -1173,7 +1181,8 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
                 notice.setAttribute("role", "status");
                 card.append(notice);
             }
-            card.append(actions(spec(button(step.at === "choosing" ? "Choosing…" : first ? "Add a program" : "Replace program", "program-replace", choose, true, step.at === "choosing"), "program.replace")));
+            if (chooser) card.append(actions(spec(button(step.at === "choosing" ? "Choosing…" : first ? "Add a program" : "Replace program", "program-replace", choose, true, step.at === "choosing"), "program.replace")));
+            else if (chooser === false) card.append(el("p", first ? ELSEWHERE.add : ELSEWHERE.replace, "note", "program-elsewhere"));
         } else if (step.at === "refused") {
             const { chosen } = step;
             const refusal = refusalWords(chosen.problem);
@@ -1185,9 +1194,11 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
             const ask = el("p", undefined, undefined, "program-confirm");
             ask.append(...(first ? [`Add ${chosen.name} as the program of `, accountName(user), "?"] : ["Replace the program of ", accountName(user), ` with ${chosen.name}?`]));
             card.append(ask);
+            // What the network said of what a program is made of is not a person's to read: it is in Details.
+            const failure = step.at === "failed" ? failureWords(step.reason) : null;
             card.append(
-                step.at === "failed"
-                    ? el("p", `${first ? "Not added" : "Not replaced"}: ${step.reason}`, "bad", "program-failed")
+                failure
+                    ? el("p", `${first ? "Not added" : "Not replaced"}: ${failure.words}`, "bad", "program-failed")
                     : el("p", `The file was checked on this device and is a program.${first ? "" : " The one that runs now stops being used."}`, "note", "program-checked"),
             );
             card.append(
@@ -1195,7 +1206,7 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
                     button(sending ? (first ? "Adding…" : "Replacing…") : step.at === "failed" ? "Try again" : first ? "Add program" : "Replace program", "program-confirm-replace", () => replace(chosen), true, sending),
                     button("Cancel", "program-cancel", cancel, false, sending),
                 ),
-                facts(factsOf(chosen)),
+                facts([...factsOf(chosen), ...(failure?.inside ? ([["What the network said", failure.inside]] as [string, string][]) : [])]),
             );
         }
         out.push(card);
@@ -1317,6 +1328,16 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
     run(
         hooks.network().then((name) => {
             network = name;
+            draw();
+        }),
+    );
+    // Asked once: whether the person can be asked for a file here. No answer is no.
+    run(
+        hooks.chooserOffered().then(
+            (offered) => offered,
+            () => false,
+        ).then((offered) => {
+            chooser = offered;
             draw();
         }),
     );

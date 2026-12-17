@@ -111,7 +111,7 @@ section.save .actions { margin-top: 0.4rem; }
 .spec-mark { display: inline-block; margin: 0.15rem 0.4rem; padding: 0.05rem 0.5rem; border-radius: 6px; border: 1px dashed currentColor; font: 600 0.72rem/1.5 ui-monospace, monospace; white-space: normal; vertical-align: middle; cursor: help; }
 section > .spec-mark:first-child { display: table; margin: 0 0 0.5rem; }
 .spec-a { color: var(--good); }
-.spec-b { color: var(--warn-ink); background: var(--warn-bg); }
+.spec-b, .spec-h { color: var(--warn-ink); background: var(--warn-bg); }
 .spec-c, .spec-none { color: var(--bad); }
 main.build { max-width: 52rem; }
 main.build h1 { font-size: 1.5rem; margin: 0 0 0.4rem; }

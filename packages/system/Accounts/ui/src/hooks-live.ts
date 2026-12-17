@@ -75,6 +75,12 @@ export const hooks: AccountsHooks = {
     // NOT KNOWN TODAY: whether an account has a program is the `setcode` service's to say, and accounts' plugin
     // has no read of it (a plugin asks its own service only). The page says nothing of it until there is one.
     program: async () => ({ known: false }),
+    // NOT OFFERED TO A PAGE TODAY. The file is chosen in the HOST's chooser, and the host shows one only for
+    // the network's terminal page (packages/user/Supervisor/ui/src/host/host.ts, "FILES"); these hooks are a
+    // page's, never that one's. The host has no call that says what it offers, so this is said here, as it is,
+    // and becomes the host's own answer when it has one (ui/SPEC.md, `program.replace`). The terminal view
+    // (../../cli-view) is given the chooser and offers the replacing.
+    chooserOffered: async () => false,
     chooseProgram: () => plugin.call("choose_program", {}),
     // As the account the page shows, or not at all.
     replaceProgram: async (name, chosen) =>

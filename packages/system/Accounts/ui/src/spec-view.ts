@@ -56,7 +56,7 @@ export const buildView = (doc: Document) => {
     const count = (status: string) => SPEC.filter((row) => row.class === status).length;
     view.append(
         el("h1", "What to build"),
-        el("p", `Every item of the four tabs, by what stands between the design and the live page: ${count("c")} need chain support, ${count("b")} need a call in a client plugin, ${count("a")} work today. From src/spec-status.ts; the same list is SPEC.md.`, "note"),
+        el("p", `Every item of the four tabs, by what stands between the design and the live page: ${count("c")} need chain support, ${count("b")} need a call in a client plugin, ${count("h")} need host support (and work in the terminal today), ${count("a")} work today. From src/spec-status.ts; the same list is SPEC.md.`, "note"),
     );
     let kind = "";
     for (const group of buildList()) {

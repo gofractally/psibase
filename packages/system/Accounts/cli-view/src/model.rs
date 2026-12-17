@@ -44,6 +44,17 @@ pub fn refusal_words(problem: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// The same for what came back when the file was sent (the page's
+/// `failureWords`): said after "Not replaced: ", the network's own words
+/// behind the details key.
+pub const NOT_RUNNABLE: &str = "this file is not a program this network can run.";
+pub fn failure_words(reason: &str) -> (&str, Option<&str>) {
+    match refusal_words(reason) {
+        (_, Some(inside)) => (NOT_RUNNABLE, Some(inside)),
+        plain => plain,
+    }
+}
+
 /// Whether the account runs a program; `Unknown`: it cannot be said, and
 /// the view then says nothing of it. `since`: seconds, where known.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -563,8 +574,10 @@ pub fn lines(model: &Model) -> Vec<String> {
                         false => format!("  Replace the program of @{user} with {}?", chosen.name),
                     });
                     lines.push(match &model.step {
-                        Step::Failed(_, why) if first => format!("  Not added: {why}"),
-                        Step::Failed(_, why) => format!("  Not replaced: {why}"),
+                        Step::Failed(_, why) if first => {
+                            format!("  Not added: {}", failure_words(why).0)
+                        }
+                        Step::Failed(_, why) => format!("  Not replaced: {}", failure_words(why).0),
                         _ if first => "  The file was checked on this device and is a program.".to_string(),
                         _ => "  The file was checked on this device and is a program. The one that runs now stops being used.".to_string(),
                     });
@@ -579,7 +592,13 @@ pub fn lines(model: &Model) -> Vec<String> {
                     if !matches!(model.step, Step::Sending(_)) {
                         lines.push("  Esc     Cancel".to_string());
                     }
-                    lines.extend(details(model, facts(chosen)));
+                    let mut facts = facts(chosen);
+                    if let Step::Failed(_, why) = &model.step {
+                        if let Some(inside) = failure_words(why).1 {
+                            facts.push(format!("    What the network said   {inside}"));
+                        }
+                    }
+                    lines.extend(details(model, facts));
                 }
             }
             lines.push(String::new());

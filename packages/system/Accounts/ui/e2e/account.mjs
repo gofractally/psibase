@@ -12,10 +12,10 @@
 //   6. nothing is wider than the window, on any tab;
 //   7. narrow: every control is at least 44 by 44;
 //   8. Program, "Trusted apps": says that no app is trusted;
-//   9. Program, "Replace program": the person is asked for a file. With a file: it is shown checked, the person
-//      confirms, and the program is replaced (the passkey's prompts counted). WHAT FOLLOWS THE FILE HAS NOT BEEN
-//      WALKED YET: on the day this was written the browser gave the page no file to choose, and the step ends
-//      there, red, with the page's own words;
+//   9. Program: where the person cannot be asked for a file (a page in a browser, today), the page says in one plain
+//      sentence where the program is replaced, in the button's place, and draws no button for it. WITH A FILE (the
+//      file shown checked, the confirming press, the program replaced) IS NOT WALKED HERE, and the walk says so in a
+//      line of its own: it is done in the terminal (../SPEC.md, `program.replace`);
 //  10. Home's Appearance (Settings) is the page's: Dark, then Light, each after a reload of the page.
 //
 // NOT WALKED, and said so in a line of its own: another app asking to replace the program (no app of the network
@@ -28,7 +28,6 @@
 // one before it said.
 //
 //   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> [WALK_BROWSER=webkit] [VIEW=1280x800] [SHOTS=<dir>]
-//   [PROGRAM=<a service's program, a .wasm file: what step 9 chooses>]
 //   [PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core>] [CHROME=<Chromium's executable>]
 //       node account.mjs <https-port>
 import { execFileSync, spawnSync } from "node:child_process";
@@ -388,40 +387,42 @@ await step('8. Program, "Trusted apps": says that no app is trusted', async () =
 });
 notRun('Program, "Remove" of a trusted app, and another app asking to replace the program (Allow / Don\'t allow / Always trust): no app of this network asks for it today, so a new account has nothing to answer and nothing to remove');
 
-// ------------------------------------------------------------------ 9: the program, from a file
-await step(`9. Program, "Replace program": ${NAME} is asked for a file; with one, it is shown checked, confirmed, and replaced`, async () => {
+// ------------------------------------------------------------------ 9: the program, and where it is replaced
+await step(`9. Program: where ${NAME} cannot be asked for a file, the page says in one plain sentence where the program is replaced, and draws no button for it`, async () => {
     await openTab("program");
-    const before = asked().length;
-    let chooser;
-    const heard = (c) => void (chooser = c);
+    let chooser = false;
+    const heard = () => void (chooser = true);
     tab.on("filechooser", heard);
-    await press(tab, by("program-replace"), "Program");
-    // (The chooser, or what the page says instead: whichever comes.)
-    const came = await until("the chooser, or the page's answer", async () => {
-        if (chooser) return { chooser };
-        const notice = words(await tab.locator(by("program-notice")).innerText().catch(() => ""));
-        return notice ? { notice } : undefined;
+    const look = () =>
+        tab.evaluate(() => {
+            const text = (node) => (node?.textContent ?? "").replace(/\s+/g, " ").trim();
+            const seen = (node) => !!node && node.getClientRects().length > 0;
+            const card = document.querySelector('[data-testid="program"]');
+            const said = card?.querySelector('[data-testid="program-elsewhere"]');
+            return {
+                card: text(card),
+                said: seen(said) ? text(said) : "",
+                buttons: [...(card?.querySelectorAll("button, a, input") ?? [])].filter(seen).map((b) => text(b) || b.tagName),
+            };
+        });
+    // (The sentence, or a button: whichever the page draws in that place.)
+    const came = await until("the sentence, or a button, under Program", async () => {
+        const d = await look();
+        return d.said || d.buttons.length ? d : undefined;
     }, 20000);
     tab.off("filechooser", heard);
-    if (came.notice) {
-        await shot(tab, "program-no-file");
-        const built = BUILT.exec(came.notice);
-        if (built) red(`THE PAGE SAYS HOW IT IS BUILT: "${came.notice}" ("${built[0]}")`);
-        notRun("step 9 after the file: the file shown checked, the confirming press, the program replaced, the passkey's prompts for it");
-        throw new Error(`the person is asked for no file: the page says "${came.notice}"`);
-    }
-    // (PROGRAM: a service's program. Without one the walk has no file to give, and says so.)
-    check(process.env.PROGRAM && fs.existsSync(process.env.PROGRAM), "the chooser opened, and the walk was given no program to choose (PROGRAM)");
-    const file = process.env.PROGRAM;
-    await came.chooser.setFiles(file);
-    const confirm = await until("the file, shown checked", async () => words(await tab.locator(by("program-confirm")).innerText().catch(() => "")));
-    check(confirm.includes(path.basename(file)) && confirm.includes(NAME), `the page asks: "${confirm}"`);
-    const checked = words(await tab.locator(by("program-checked")).innerText());
-    check(checked.startsWith("The file was checked on this device and is a program."), `the page says of the file: "${checked}"`);
-    await press(tab, by("program-confirm-replace"), "Program, the confirming step");
-    const end = await until("the program replaced, or why not", async () => words(await tab.locator(`${by("program-notice")}, ${by("program-failed")}`).first().innerText().catch(() => "")), 90000);
-    check(end === "The program was replaced." || end === "The program was added.", `the page says "${end}"`);
-    return `"${confirm}", "${end}"; the passkey was asked for ${asked().length - before} time(s) for it: ${asked().slice(before).join(", ") || "none"}`;
+    await shot(tab, "program-elsewhere");
+    notRun("step 9 with a file: the person asked for a file, the file shown checked, the confirming press, the program replaced, the passkey's prompts for it: a page in a browser is given no file to choose today (../SPEC.md, program.replace); it is done in the terminal");
+    check(!came.buttons.length, `a button is drawn under Program where no file can be asked for: ${came.buttons.map((b) => `"${b}"`).join(", ")}`);
+    check(/^(Replacing the program|Adding a program) is done from the terminal for now\.$/.test(came.said), `in the button's place the page says "${came.said}"`);
+    const built = BUILT.exec(came.card);
+    check(!built, `THE PAGE SAYS HOW IT IS BUILT under Program: "${came.card}" ("${built?.[0]}")`);
+    // (A person can read it where it is: scrolled to, it is in the window.)
+    const line = tab.locator(by("program-elsewhere"));
+    await line.scrollIntoViewIfNeeded();
+    check(inWindow(await line.boundingBox(), tab.viewportSize()), "the sentence is not in the window when scrolled to");
+    check(!chooser, "a file chooser opened with nothing pressed");
+    return `"${came.said}"; no button`;
 });
 
 // ------------------------------------------------------------------ 10: dark and light

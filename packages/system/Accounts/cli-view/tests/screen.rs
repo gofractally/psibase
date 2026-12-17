@@ -423,6 +423,70 @@ fn a_program_that_was_not_taken_says_why_and_can_be_tried_again() {
 }
 
 #[test]
+fn what_the_network_says_of_a_file_it_does_not_take_is_a_plain_sentence_with_its_own_words_in_details(
+) {
+    let said = "native WASM must export called, a function (i64, i64, i64, i32, i32) -> ()";
+    for (program, words) in [
+        (
+            ProgramState::Runs { since: None },
+            "  Not replaced: this file is not a program this network can run.",
+        ),
+        (
+            ProgramState::None,
+            "  Not added: this file is not a program this network can run.",
+        ),
+    ] {
+        let mut open = Open::new(
+            "alice",
+            Dummy {
+                program,
+                picks: vec![program_file()],
+                send_fails: Some(said.into()),
+                ..Dummy::default()
+            },
+        );
+        let failed = open.press("Enter").press("Enter").text();
+        assert!(failed.contains(&format!("{words}\n")), "{failed}");
+        // Closed: nothing of what a program is made of is on the screen.
+        assert!(failed.contains("  ▸ Details (i)"), "{failed}");
+        for inside in ["WASM", "export", "i64", "What the network said"] {
+            assert!(!failed.contains(inside), "{inside}: {failed}");
+        }
+        assert_eq!(
+            open.model.hint(),
+            "Enter try again   i details   Esc cancel"
+        );
+        // The details key opens them: the network's own words, as they came.
+        let opened = open.press("i").text();
+        assert!(
+            opened.contains(&format!(
+                "  ▾ Details (i)\n    File          service.wasm\n"
+            )) && opened.contains(&format!("\n    What the network said   {said}")),
+            "{opened}"
+        );
+        assert!(opened.contains(words), "{opened}");
+        // And closes them again.
+        assert!(!open.press("i").text().contains("What the network said"));
+    }
+}
+
+#[test]
+fn words_a_person_can_act_on_are_said_as_they_came_and_once() {
+    let mut open = Open::new(
+        "alice",
+        Dummy {
+            program: ProgramState::Runs { since: None },
+            picks: vec![program_file()],
+            send_fails: Some("alice has too little to pay for this.".into()),
+            ..Dummy::default()
+        },
+    );
+    let opened = open.press("Enter").press("Enter").press("i").text();
+    assert!(opened.contains("  Not replaced: alice has too little to pay for this."));
+    assert!(!opened.contains("What the network said"), "{opened}");
+}
+
+#[test]
 fn another_apps_request_is_the_plugins_question_and_takes_the_screen() {
     let mut open = Open::new(
         "alice",
@@ -655,6 +719,8 @@ fn the_words_are_the_pages() {
         "Don't allow",
         "Not replaced",
         "Replace the program of ",
+        "this file is not a program this network can run.",
+        "What the network said",
     ] {
         assert!(page.contains(words), "the page does not say: {words}");
     }

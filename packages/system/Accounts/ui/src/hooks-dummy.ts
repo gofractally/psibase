@@ -218,6 +218,8 @@ export type DummyOptions = {
     fails?: (did: string) => string | null;
     requests?: Asking[];
     trusted?: TrustedApp[];
+    /** False: the person cannot be asked for a file here. */
+    chooser?: boolean;
     /** The chooser: what the person picks when asked (null: nothing). */
     pick?: () => Promise<DummyFile | null>;
     /** The time, in seconds: fixed unless the caller moves it. */
@@ -460,6 +462,7 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
             reads.push(`program ${account}`);
             return sample(account).program;
         },
+        chooserOffered: async () => options.chooser !== false,
         chooseProgram: async () => {
             const file = options.pick ? await options.pick() : null;
             if (!file) return null;

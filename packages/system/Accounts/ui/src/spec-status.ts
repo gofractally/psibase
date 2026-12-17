@@ -6,6 +6,8 @@
 //   a  works today: the accounts client plugin answers it
 //   b  needs a call in a client plugin that exists (which, and what it would call)
 //   c  needs chain support: the services keep no such thing today
+//   h  needs host support: it works today in the terminal, whose host offers what it needs; in a browser
+//      the host does not offer it to a page yet, and the live page says so in a sentence in the item's place
 // with the evidence, as file:line of this repository.
 //
 // It is read by the MOCK only (hooks-mock.ts: the "Build status" markers and
@@ -20,7 +22,7 @@
 import type { AccountsHooks } from "./hooks";
 
 export type Hook = keyof AccountsHooks;
-export type StatusClass = "a" | "b" | "c";
+export type StatusClass = "a" | "b" | "c" | "h";
 export type SpecRow = {
     /** The item's name on the page (`data-spec`). */
     id: string;
@@ -28,7 +30,7 @@ export type SpecRow = {
     /** What the person sees or does. */
     item: string;
     class: StatusClass;
-    /** a: "". b: the app(s) whose client plugin needs the call. c: what the chain lacks, in a few words. */
+    /** a: "". b: the app(s) whose client plugin needs the call. c: what the chain lacks, in a few words. h: what the browser's host lacks. */
     where: string;
     /** What is to be built, for the builder. */
     needs: string;
@@ -420,11 +422,17 @@ export const SPEC: SpecRow[] = [
         id: "program.replace",
         screen: "Program",
         item: "Choose a file, see it checked, confirm, replace the program",
-        class: "a",
-        where: "",
-        needs: "",
-        hooks: ["chooseProgram", "replaceProgram"],
-        evidence: [`${ACCOUNTS_API}:140 (choose_program)`, `${ACCOUNTS_API}:146 (replace_program)`],
+        class: "h",
+        where: "a file chooser for an app's page",
+        needs: "Works today in the terminal: the terminal view asks for the file in the terminal's own chooser, at a command line and on the terminal page in a browser. On a page in a browser it needs host support: the chooser shown by Home's frame on the plugin's behalf, so the person picks the file there and the plugin reads it (the page never holds the file). Until then the live page shows what it knows of the program and, in the button's place, the sentence \"Replacing the program is done from the terminal for now.\" The page asks once whether a file can be asked for (`chooserOffered`); the host has no call that says what it offers, so the live hooks answer no, and that answer becomes the host's own when it has one.",
+        hooks: ["chooserOffered", "chooseProgram", "replaceProgram"],
+        evidence: [
+            `${ACCOUNTS_API}:140 (choose_program)`,
+            `${ACCOUNTS_API}:146 (replace_program)`,
+            "packages/user/Supervisor/ui/src/host/host.ts:1338-1342 (pick_files, save_file: for the terminal page)",
+            "packages/system/Accounts/cli-view/src/lib.rs:100 (the terminal view: choose_program)",
+            `${LIVE} (chooserOffered: no)`,
+        ],
     },
     {
         id: "program.requests",
@@ -448,9 +456,15 @@ export const SPEC: SpecRow[] = [
     },
 ];
 
-export const CLASS_WORDS: Record<StatusClass, string> = { a: "works today", b: "needs a plugin call", c: "needs chain support" };
+export const CLASS_WORDS: Record<StatusClass, string> = { a: "works today", b: "needs a plugin call", c: "needs chain support", h: "needs host support" };
+const MARK: Record<StatusClass, (row: SpecRow) => string> = {
+    a: () => "works today",
+    b: (row) => `needs a call in ${row.where}`,
+    c: (row) => `needs chain support: ${row.where}`,
+    h: (row) => `works in the terminal today; in the browser needs host support: ${row.where}`,
+};
 /** The marker of an item, as the mock shows it. */
-export const markWords = (row: SpecRow): string => (row.class === "a" ? "works today" : row.class === "b" ? `needs a call in ${row.where}` : `needs chain support: ${row.where}`);
+export const markWords = (row: SpecRow): string => MARK[row.class](row);
 export const specOf = (id: string): SpecRow | undefined => SPEC.find((row) => row.id === id);
 
 /** The build list: the rows by what is needed, the chain's first. Each group: what to build, and the items it unblocks. */
@@ -459,6 +473,7 @@ export const buildList = (): { kind: string; what: string; rows: SpecRow[] }[] =
     const kinds: [StatusClass, string][] = [
         ["c", "Chain service change"],
         ["b", "Plugin call"],
+        ["h", "Host support (works in the terminal today)"],
         ["a", "Page only (works today)"],
     ];
     for (const [status, kind] of kinds)
@@ -482,11 +497,13 @@ export const specMarkdown = (): string => {
         "",
         "The mock (`yarn mock`, then `mock-dist/index.html`) is the design, complete: nothing is left out of it for not being built.",
         "Its strip has **Build status** (a marker on every item) and **What to build** (this list). The live page shows class **a** only:",
-        "an item of class b or c is absent there until it is built, never dead or faked.",
+        "an item of class b or c is absent there until it is built, never dead or faked. An item of class h works where the host",
+        "offers what it needs (the terminal); in a browser the live page has a plain sentence in its place, saying where it is done.",
         "",
         `- **a** works today: ${count("a")} items`,
         `- **b** needs a call in a client plugin that exists: ${count("b")} items`,
         `- **c** needs chain support: ${count("c")} items`,
+        `- **h** needs host support (works in the terminal today): ${count("h")} items`,
         "",
         "## What to build",
         "",

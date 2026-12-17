@@ -4,11 +4,13 @@ GENERATED from `src/spec-status.ts` by `scripts/write-spec.mjs` (`yarn mock` run
 
 The mock (`yarn mock`, then `mock-dist/index.html`) is the design, complete: nothing is left out of it for not being built.
 Its strip has **Build status** (a marker on every item) and **What to build** (this list). The live page shows class **a** only:
-an item of class b or c is absent there until it is built, never dead or faked.
+an item of class b or c is absent there until it is built, never dead or faked. An item of class h works where the host
+offers what it needs (the terminal); in a browser the live page has a plain sentence in its place, saying where it is done.
 
-- **a** works today: 6 items
+- **a** works today: 5 items
 - **b** needs a call in a client plugin that exists: 18 items
 - **c** needs chain support: 15 items
+- **h** needs host support (works in the terminal today): 1 items
 
 ## What to build
 
@@ -130,6 +132,13 @@ an item of class b or c is absent there until it is built, never dead or faked.
 - Authority: Add a key of this device (`authority.members.key`)
   - accounts plugin: a call for a public key derived from this device's passkey, to be a member.
 
+### Host support (works in the terminal today)
+
+**A file chooser for an app's page**
+
+- Program: Choose a file, see it checked, confirm, replace the program (`program.replace`)
+  - Works today in the terminal: the terminal view asks for the file in the terminal's own chooser, at a command line and on the terminal page in a browser. On a page in a browser it needs host support: the chooser shown by Home's frame on the plugin's behalf, so the person picks the file there and the plugin reads it (the page never holds the file). Until then the live page shows what it knows of the program and, in the button's place, the sentence "Replacing the program is done from the terminal for now." The page asks once whether a file can be asked for (`chooserOffered`); the host has no call that says what it offers, so the live hooks answer no, and that answer becomes the host's own when it has one.
+
 ### Page only (works today)
 
 **Nothing: the accounts plugin answers these**
@@ -137,7 +146,6 @@ an item of class b or c is absent there until it is built, never dead or faked.
 - Page: Who is signed in, the network's name, Sign in, the time (`page.session`)
 - Profile: The account's name and initial (`profile.name`)
 - Profile: "You can act as this account because you are signed in as it" (`profile.access.self`)
-- Program: Choose a file, see it checked, confirm, replace the program (`program.replace`)
 - Program: Another app asks to replace the program: Allow / Don't allow / Always trust (`program.requests`)
 - Program: Trusted apps, each with Remove (`program.trusted`)
 
@@ -181,6 +189,6 @@ an item of class b or c is absent there until it is built, never dead or faked.
 | Authority | Changes waiting for approval, with who has approved (`authority.pending`) | b: needs a call in accounts (asking auth-multi) | accounts plugin: a read that asks the auth-multi plugin `proposals_of(account)`. | `authority` | packages/system/MultiAuth/client-plugin/api/src/lib.rs:240 (proposals_of); packages/system/MultiAuth/client-plugin/api/src/lib.rs:103-106 (Proposal: approved, rejected, can_still_approve, approvals_needed) |
 | Authority | Approve a change that waits (`authority.pending.approve`) | b: needs a call in accounts (asking auth-multi) | accounts plugin: a write that hands its transaction to the auth-multi plugin `approve(id)`. | `approve` | packages/system/MultiAuth/client-plugin/api/src/lib.rs:253 (approve) |
 | Program | Whether the account runs a program, and since when; "Add a program" where it runs none (`program.status`) | b: needs a call in accounts | accounts plugin: a read of setcode's query `code(account)`. Until then the live page says nothing of it and the button reads "Replace program". | `program` | packages/system/SetCode/src/RSetCode.cpp:71 (code(account)); packages/system/Accounts/ui/src/hooks-live.ts (program: known false) |
-| Program | Choose a file, see it checked, confirm, replace the program (`program.replace`) | a: works today |  | `chooseProgram`, `replaceProgram` | packages/system/Accounts/client-plugin/api/src/lib.rs:140 (choose_program); packages/system/Accounts/client-plugin/api/src/lib.rs:146 (replace_program) |
+| Program | Choose a file, see it checked, confirm, replace the program (`program.replace`) | h: works in the terminal today; in the browser needs host support: a file chooser for an app's page | Works today in the terminal: the terminal view asks for the file in the terminal's own chooser, at a command line and on the terminal page in a browser. On a page in a browser it needs host support: the chooser shown by Home's frame on the plugin's behalf, so the person picks the file there and the plugin reads it (the page never holds the file). Until then the live page shows what it knows of the program and, in the button's place, the sentence "Replacing the program is done from the terminal for now." The page asks once whether a file can be asked for (`chooserOffered`); the host has no call that says what it offers, so the live hooks answer no, and that answer becomes the host's own when it has one. | `chooserOffered`, `chooseProgram`, `replaceProgram` | packages/system/Accounts/client-plugin/api/src/lib.rs:140 (choose_program); packages/system/Accounts/client-plugin/api/src/lib.rs:146 (replace_program); packages/user/Supervisor/ui/src/host/host.ts:1338-1342 (pick_files, save_file: for the terminal page); packages/system/Accounts/cli-view/src/lib.rs:100 (the terminal view: choose_program); packages/system/Accounts/ui/src/hooks-live.ts (chooserOffered: no) |
 | Program | Another app asks to replace the program: Allow / Don't allow / Always trust (`program.requests`) | a: works today |  | `requests`, `pendingRequest`, `answerRequest`, `onPresent`, `onChange` | packages/system/Accounts/client-plugin/api/src/lib.rs:149 (requests); packages/system/Accounts/client-plugin/api/src/lib.rs:152 (pending_request); packages/system/Accounts/client-plugin/api/src/lib.rs:155 (answer_request); packages/system/Accounts/client-plugin/api/src/lib.rs:168-170 (events) |
 | Program | Trusted apps, each with Remove (`program.trusted`) | a: works today |  | `trusted`, `distrust` | packages/system/Accounts/client-plugin/api/src/lib.rs:157 (trusted); packages/system/Accounts/client-plugin/api/src/lib.rs:159 (distrust) |
