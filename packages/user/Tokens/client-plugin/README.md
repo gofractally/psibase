@@ -191,39 +191,18 @@ else. `pay` counts a payment before it is sent (conditionally on what it
 read, so two at once cannot both count from the same total) and submits it
 with `submit_under`: nobody is asked, the permission is the check.
 
-The host is told of it (`host::vouch` / `host::unvouch`): `vouch(app)` right
-after a row was written for `app` on a request the wallet's OWN view started
-(`allow`, or `decide` / `decide_standing` of a request an app made), and `unvouch(app)` when a
-row was removed (`revoke`, `give_up`) and none remains for that app, of any
-token. A host that signs under a standing permission without asking does so
-only while it has that on record; one that keeps no such record (`clpsi`)
-answers ok. A
-permission is never removed for running out: what was taken stops counting
-when its days have passed, so there is no such `unvouch`. A name no app can
-have (`envelope::valid_app`) is not told to the host. Tests: `tests/vouch.rs`.
-
-When a host that keeps such records refuses the vouch (the browser host,
-when the grant was not made on an open call from a page of the wallet): the
-command (`allow`, `decide`, `decide_standing`) fails with the host's
-sentence and the table is put back as it was: the row that was there before
-(byte for byte), or no row; the views are told `permission_changed` twice
-(written, taken back) and a request an app made is still waiting. So what
-the wallet lists is always what can pay: there is no state "recorded but
-not usable". (The row is put back only if it is still what was just
-written: a payment counted in between is not undone.) The terminal client
-keeps no such record and never refuses a vouch for an app's name. A host
-keeps the wallet's persistent tables for itself, so a permission is given
-on each device and client where it is to be used.
-
-Taking a permission back (`revoke`, `give_up`) removes the row first and
-tells the views; whether any remains for the app is one keyed read (the
-first row after the key of the app alone). If the host then cannot be told
-(`unvouch` fails) the command fails with the kind `unvouch-failed`
-(`psibase_client_plugin::kind::UNVOUCH_FAILED`): "<app>'s permission is
-taken back here, but the host could not be told to forget it (<the host's
-words>): take it back again". The removal stands; nothing can be paid under
-it. `revoke` of an (app, token) that has no row is the retry: it tells the
-host again if none remains for the app, and succeeds.
+THE ROW IS THE PERMISSION, ALL OF IT. The plugin writes it on a request the
+wallet's OWN view started (`allow`, or `decide` / `decide_standing` of a
+request an app made), removes it when it is taken back or given up
+(`revoke`, `revoke_payment`, `give_up`), and decides from it each time an app
+asks to be paid. No host is told of a permission and no host keeps a record
+of one: a host signs a payment under one on this plugin's word (`submit_under`,
+or `add_allowed(.., Standing)` in a shared transaction), with the wallet
+entered as the same user. A permission is never removed for running out: what
+was taken stops counting when its days have passed. A host keeps the wallet's
+persistent tables for itself, so a permission is given on each device and
+client where it is to be used. Tests: `tests/standing_rows.rs`,
+`tests/payment.rs`.
 
 `sync` is `starting`, `live`, `answered` (read at a block; the node sends
 no events now; still shown) or `stale`. A failed `Request` has its kind.
