@@ -83,7 +83,8 @@ mod service {
         yes: u32,
         no: u32,
         producers: u32,
-        /// The fewest votes that decide (proposed rule; see DESIGN.md).
+        /// The fewest votes that decide.
+        // (Proposed rule; see DESIGN.md.)
         quorum: u32,
         /// "open", "admitted" or "refused": what the count says now.
         outcome: String,
@@ -102,7 +103,8 @@ mod service {
         about: String,
         /// "files", "mailbox", "relay".
         services: Vec<String>,
-        /// As the host says: ISO 3166-1 alpha-2. Not checked by anybody.
+        /// As the host says: ISO 3166-1 alpha-2.
+        // Not checked by anybody.
         countries: Vec<String>,
         /// The domains the account CLAIMS.
         domains: Vec<String>,

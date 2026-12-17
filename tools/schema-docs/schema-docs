@@ -441,9 +441,10 @@ def findings(service, subs):
     found = []
     for s in [service] + subs:
         walk = audit.Service(s.file, s.schema)
-        for kind, item, node in walk.declared():
+        for kind, item, node, types in walk.declared():
+            # (`types`: the types the node is declared in; a UI event's are its own, not the schema's.)
             out = []
-            walk.types.leaves(node, "", out)
+            types.leaves(node, "", out)
             for member, declared, is_text in out:
                 says = audit.name_says(member)
                 where = "%s `%s`, `%s` (%s)" % (kind, item, member or "-", declared)
@@ -457,9 +458,9 @@ def findings(service, subs):
                     found.append(("text (whether the service parses it is not declared)", where))
                 elif declared in ("u8[]", "bytes") and not kind == "row" and declared == "u8[]":
                     found.append(("untyped bytes (a list of u8 with no type named for its content)", where))
-            members = walk.types.members(node)
-            amounts = [n for n, t in members if walk.types.number(t) == "u64" and "amount" in audit.name_says(n)]
-            tokens = [n for n, t in members if walk.types.number(t) == "u32" and "token" in audit.name_says(n)]
+            members = types.members(node)
+            amounts = [n for n, t in members if types.number(t) == "u64" and "amount" in audit.name_says(n)]
+            tokens = [n for n, t in members if types.number(t) == "u32" and "token" in audit.name_says(n)]
             if amounts and tokens:
                 found.append(("an amount beside a bare token id, as separate members", "%s `%s`: `%s` beside `%s`" % (kind, item, amounts[0], tokens[0])))
     return found

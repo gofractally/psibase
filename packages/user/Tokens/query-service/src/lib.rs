@@ -526,8 +526,9 @@ mod service {
         /// oldest first, at most 100. Cumulative: a day's own figures
         /// are the difference between two consecutive points; the
         /// totals of the day that is not closed yet are `tokenStats`.
-        /// Public. (A series by week or month, kept for good, is a later
-        /// step with an indexer of its own: gofractally/psibase#2470.)
+        /// Public.
+        // (A series by week or month, kept for good, is a later step with
+        // an indexer of its own: gofractally/psibase#2470.)
         fn tokenDays(&self, tokenId: u32, last: Option<i32>) -> Vec<crate::types::TokenDay> {
             let limit = last.unwrap_or(MAX_IDS as i32).clamp(1, MAX_IDS as i32);
             // (Numbers only are written into the text: nothing a caller typed.)
