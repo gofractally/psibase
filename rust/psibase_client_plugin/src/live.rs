@@ -57,8 +57,12 @@ pub struct Live {
 }
 
 /// Serves the request the running task is serving as a stream: `evaluate`
-/// is run and its result sent as the next item, now and again after every
-/// `signal.notify_all()`. A change that is announced while an item is being
+/// is run now and again after every `signal.notify_all()`, and its result
+/// is sent as the next item when its packed bytes differ from those of the
+/// item sent last for this request (the first is always sent). What was
+/// announced and changed nothing this query reads is not said again; a
+/// value that returns to an earlier one is sent, since only the item sent
+/// last is compared with. A change that is announced while an item is being
 /// evaluated is answered by the item after it.
 ///
 /// It returns only with the failure of `evaluate` or of sending (which ends
@@ -70,10 +74,14 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T>>,
 {
+    let mut last: Option<Vec<u8>> = None;
     loop {
         let changed = signal.wait();
-        let item = evaluate().await?;
-        rt::next(psio::to_pssz(&item))?;
+        let item = psio::to_pssz(&evaluate().await?);
+        if last.as_ref() != Some(&item) {
+            rt::next(item.clone())?;
+            last = Some(item);
+        }
         changed.await;
     }
 }

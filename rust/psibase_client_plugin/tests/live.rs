@@ -12,6 +12,7 @@ thread_local! {
     /// What the plugin reads: (block, text).
     static STATE: RefCell<(u32, String)> = RefCell::new((0, String::new()));
     static CHANGED: Signal = Signal::new();
+    static EVALUATED: Cell<u32> = const { Cell::new(0) };
     static SIZE: Cell<usize> = const { Cell::new(0) };
     static WATCH: RefCell<Option<live::Watch>> = const { RefCell::new(None) };
     static LOOKED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -46,6 +47,7 @@ impl ApiHandler for Plugin {
     async fn live(&self, query: Vec<u8>) -> Result<Live> {
         let changed = CHANGED.with(|c| c.clone());
         live::serve(&changed, || async {
+            EVALUATED.with(|e| e.set(e.get() + 1));
             let (block, text) = STATE.with(|s| s.borrow().clone());
             let mut answer = query.clone();
             answer.extend_from_slice(text.as_bytes());
@@ -185,6 +187,45 @@ fn a_live_query_is_answered_now_and_again_after_every_change() {
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(item(&sent[0]).answer, b"q:four");
     assert_eq!(host::tasks(), 1, "the query is still served");
+}
+
+#[test]
+fn an_item_is_sent_only_when_it_differs_from_the_one_sent_last() {
+    start();
+    EVALUATED.with(|e| e.set(0));
+    open(5);
+    assert_eq!(item(&host::sent()[0]).answer, b"q:one");
+    // A change is announced, and what the query reads is as it was: it is
+    // evaluated, and nothing is sent.
+    set(1, "one");
+    host::tick();
+    assert!(host::sent().is_empty());
+    assert_eq!(EVALUATED.with(|e| e.get()), 2);
+    // A change of it: the next item.
+    set(2, "two");
+    host::tick();
+    let sent = host::sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(item(&sent[0]).answer, b"q:two");
+    // Back to what an EARLIER item said: sent, since it differs from the
+    // one sent last.
+    set(1, "one");
+    host::tick();
+    let sent = host::sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(
+        item(&sent[0]),
+        Live {
+            block: 1,
+            pending: false,
+            answer: b"q:one".to_vec()
+        }
+    );
+    // And as it is again: nothing.
+    set(1, "one");
+    host::tick();
+    assert!(host::sent().is_empty());
+    assert_eq!(EVALUATED.with(|e| e.get()), 5);
 }
 
 #[test]

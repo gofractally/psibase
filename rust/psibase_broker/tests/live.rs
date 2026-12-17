@@ -63,6 +63,8 @@ mod board {
             /// How often a live query was evaluated.
             fn evaluated() -> u32;
             fn crash();
+            /// Announces a change where nothing was written.
+            fn announce() -> u32;
         }
     }
 
@@ -100,6 +102,10 @@ mod board {
         }
         async fn crash(&self) -> Result<()> {
             panic!("the test has this module stop")
+        }
+        async fn announce(&self) -> Result<u32> {
+            CHANGED.with(|c| c.notify_all());
+            Ok(0)
         }
     }
 
@@ -280,6 +286,17 @@ fn a_view_opens_a_live_query_is_answered_again_when_the_state_changes_and_lets_g
         press(&mut broker, "board", "ask", &("evaluated".to_string(),)),
         ["evaluated: Some(3)"]
     );
+    // A change is announced that left what the query reads as it was: the
+    // plugin evaluates, and the view is handed nothing. Four evaluations,
+    // three items.
+    assert_eq!(
+        press(&mut broker, "board", "ask", &("announce".to_string(),)),
+        ["announce: Some(0)"]
+    );
+    assert_eq!(
+        press(&mut broker, "board", "ask", &("evaluated".to_string(),)),
+        ["evaluated: Some(4)"]
+    );
     // The view lets go.
     assert!(press(&mut broker, "board", "close", &()).is_empty());
     assert_eq!(broker.open_requests(), 0);
@@ -291,7 +308,7 @@ fn a_view_opens_a_live_query_is_answered_again_when_the_state_changes_and_lets_g
     // and the plugin evaluates for nobody: the word reached it.
     assert_eq!(
         press(&mut broker, "board", "ask", &("evaluated".to_string(),)),
-        ["evaluated: Some(3)"]
+        ["evaluated: Some(4)"]
     );
     assert_eq!(broker.counters.stale_replies, 0);
     // Opened again, it is answered as of now.
