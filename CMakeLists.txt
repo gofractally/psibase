@@ -1432,8 +1432,11 @@ cargo_psibase_package(
 )
 
 # More signature key types (gofractally/psibase#2554). P-384 is an account
-# key type (psibase/verifier.hpp): auth-sig depends on its verifier like on
-# the others, so a chain that takes such a key can also verify with it.
+# key type (psibase/verifier.hpp) that a chain has only if it installs this
+# package: no package names it as a dependency, so the Minimal set is
+# without it, and the DevDefault and ProdDefault sets name it themselves, as
+# the example of a key type added to a chain. auth-sig refuses a P-384 key
+# on a chain that has no verify-384.
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/VerifyP384.psi
     PATH packages/system/VerifyP384
@@ -1471,12 +1474,13 @@ psibase_package(
         WASM ${CMAKE_CURRENT_BINARY_DIR}/RAuthSig.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/RAuthSig-schema.json
     DEPENDS wasm
-    PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "VerifyK1(^${PSIBASE_VERSION}.0)" "VerifyR1(^${PSIBASE_VERSION}.0)" "VerifyBr1(^${PSIBASE_VERSION}.0)" "VerifyP384(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "VerifyK1(^${PSIBASE_VERSION}.0)" "VerifyR1(^${PSIBASE_VERSION}.0)" "VerifyBr1(^${PSIBASE_VERSION}.0)"
 )
 
 # The verifier services. psibase/verifier.hpp says which of them a key may
-# use. auth-sig depends on all of them, so that an account can choose any
-# verifier allowed for its key.
+# use. auth-sig depends on those of the two 256-bit curves, so that an
+# account can choose any verifier allowed for such a key. (VerifyP384 is
+# not one of its dependencies: above.)
 psibase_package(
     OUTPUT ${SERVICE_DIR}/VerifyK1.psi
     NAME VerifyK1
@@ -2447,10 +2451,11 @@ psibase_package(
     # Roles, MultiAuth, UnionVote (shared accounts, gofractally/psibase#2536):
     # a development chain has them from its boot, as the roles demo does.
     # Chat, Teams, Mail, Forum: as in ProdDefault (this set contains that one).
+    # VerifyP384: as in ProdDefault.
     PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db Merkle Relay
                     Docs DiffAdjust Evaluations Events Exchange Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth UnionVote
-                    Chat Teams Mail Forum
+                    Chat Teams Mail Forum VerifyP384
 )
 
 psibase_package(
@@ -2476,11 +2481,15 @@ psibase_package(
     # the four declare (Accounts AppStore CommonApi Contacts Home Host
     # HttpServer Ipfs KeyRoots Profiles Supervisor Transact) is in this set
     # already.
+    # VerifyP384 (P-384 account keys, gofractally/psibase#2554) is named here
+    # and in DevDefault and by no package: it shows how a chain takes one
+    # more key type. A chain without it (Minimal, PrivDefault) has no
+    # verify-384, and auth-sig refuses a P-384 key there.
     # AuthAny is NOT here and must not be: an account on it is anybody's.
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db
                     Docs DiffAdjust Evaluations Events Explorer Favor Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth
-                    Chat Teams Mail Forum
+                    Chat Teams Mail Forum VerifyP384
 )
 
 psibase_package(

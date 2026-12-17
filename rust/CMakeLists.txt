@@ -857,12 +857,15 @@ set_tests_properties(rust-node-send-files PROPERTIES
 )
 
 # A P-384 key made by the command line signs a transaction that the
-# verify-384 service accepts, on psinode-rs (gofractally/psibase#2554;
-# programs/psinode/tests/test_psibase.py). About 45 s.
+# verify-384 service accepts, on psinode-rs, on a chain that names VerifyP384;
+# and a chain of the Minimal set has no verify-384 and refuses such a key as
+# an account's (gofractally/psibase#2554;
+# programs/psinode/tests/test_psibase.py). About 90 s.
 add_test(
     NAME rust-node-sign-p384
     COMMAND ${rust_node_python_test} --test test_psibase --time-limit 300
             TestPsibase.test_sign_p384
+            TestPsibase.test_p384_needs_its_verifier
 )
 set_tests_properties(rust-node-sign-p384 PROPERTIES
     FIXTURES_REQUIRED "rust-node-tools"

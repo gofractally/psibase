@@ -5,7 +5,11 @@
 
 use p384::ecdsa::signature::Signer;
 use p384::ecdsa::{Signature, SigningKey};
-use psibase::{account, AccountNumber, Action, Claim, MethodNumber, RunMode};
+use psibase::services::auth_sig::{self, KeySpec, SubjectPublicKeyInfo};
+use psibase::{
+    account, code_key, AccountNumber, Action, Chain, Claim, CodeRow, DbId, MethodNumber, Push,
+    RunMode, ServiceWrapper, SignedTransaction, Transaction,
+};
 
 const SERVICE: AccountNumber = account!("verify-384");
 const ID: [u8; 32] = [0x5a; 32];
@@ -177,4 +181,206 @@ fn time_of_a_verification(chain: psibase::Chain) -> Result<(), psibase::Error> {
         run(account!("verify-br1"), &key, &signature.to_bytes());
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------
+// Which chains have the key type (gofractally/psibase#2554): no package
+// names VerifyP384 as a dependency; the DevDefault and ProdDefault sets name
+// it themselves, and a chain of the Minimal set is without it. auth-sig
+// stores a key only if the chain has the key's verify service.
+
+const REFUSAL: &str = "this chain has no verify-384 service: P-384 keys cannot be used here";
+const ALICE: AccountNumber = account!("alice");
+const USER: AccountNumber = account!("keyholder");
+
+/// A chain booted with exactly these packages and what they depend on
+fn booted(packages: &[&str]) -> Chain {
+    let chain = Chain::new();
+    let names: Vec<String> = packages.iter().map(|name| name.to_string()).collect();
+    chain.boot_with(&Chain::test_registry(), &names).unwrap();
+    chain
+}
+
+/// Whether the account is a verify service of the chain: it has code, and
+/// the node runs that code to check claims
+fn is_verify_service(chain: &Chain, service: AccountNumber) -> bool {
+    chain
+        .kv_get::<CodeRow, _>(DbId::Native, &code_key(service))
+        .unwrap()
+        .is_some_and(|code| code.codeHash != [0u8; 32] && code.flags & CodeRow::IS_VERIFY != 0)
+}
+
+fn exists(chain: &Chain, name: AccountNumber) -> bool {
+    psibase::services::accounts::Wrapper::push(chain)
+        .exists(name)
+        .get()
+        .unwrap()
+}
+
+fn p384_key(seed: u8) -> (SigningKey, KeySpec) {
+    let signing = SigningKey::from_slice(&[seed; 48]).unwrap();
+    let key = spki(signing.verifying_key().to_encoded_point(true).as_bytes());
+    (signing, KeySpec::of(SubjectPublicKeyInfo(key)))
+}
+
+fn r1_key(seed: u8) -> (p256::ecdsa::SigningKey, KeySpec) {
+    let signing = p256::ecdsa::SigningKey::from_slice(&[seed; 32]).unwrap();
+    // SubjectPublicKeyInfo { id-ecPublicKey, prime256v1 }, compressed point
+    let mut key = vec![
+        0x30, 0x39, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08,
+        0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x22, 0x00,
+    ];
+    key.extend_from_slice(signing.verifying_key().to_encoded_point(true).as_bytes());
+    (signing, KeySpec::of(SubjectPublicKeyInfo(key)))
+}
+
+/// The account's own transaction (auth-sig's `refresh` of itself, which
+/// changes nothing) with one claim for `key` and the proof `sign` makes of
+/// the transaction's id: what the chain answered, nothing or its refusal.
+fn transact_signed(
+    chain: &Chain,
+    account: AccountNumber,
+    key: &KeySpec,
+    sign: impl Fn(&[u8; 32]) -> Vec<u8>,
+) -> Option<String> {
+    chain.start_block();
+    let mut transaction = Transaction {
+        tapos: Default::default(),
+        actions: vec![auth_sig::Wrapper::pack_from(account).refresh(account)],
+        claims: vec![Claim {
+            service: psibase::verifier_for(&key.key.0).unwrap(),
+            rawData: key.key.0.clone().into(),
+        }],
+    };
+    chain.fill_tapos(&mut transaction, 2);
+    let transaction = psio::to_pssz(&transaction);
+    let id = psibase::sha256(&transaction);
+    chain
+        .push(&SignedTransaction {
+            transaction: psio::pssz::Nested::unchecked(transaction),
+            proofs: vec![sign(&id).into()],
+            ..Default::default()
+        })
+        .error_text()
+}
+
+fn sign_p384(key: &SigningKey) -> impl Fn(&[u8; 32]) -> Vec<u8> + '_ {
+    |id| {
+        let signature: Signature = key.sign(id);
+        signature
+            .normalize_s()
+            .unwrap_or(signature)
+            .to_bytes()
+            .to_vec()
+    }
+}
+
+// FAULT: a package of the Minimal set that names VerifyP384 (or a package
+// that does) as a dependency, which puts verify-384 into every chain; and
+// auth-sig storing a P-384 key by its table of verifiers alone, which leaves
+// an account that can never sign. Also: the refusal reaching the key types
+// the chain does have.
+#[test]
+fn a_minimal_chain_has_no_verify_384_and_auth_sig_takes_no_p384_key_there() {
+    use p256::ecdsa::signature::hazmat::PrehashSigner;
+    let chain = booted(&["Minimal"]);
+    assert!(!is_verify_service(&chain, SERVICE));
+    assert_eq!(
+        chain.kv_get_bytes(DbId::Native, &psio::to_key(&code_key(SERVICE))),
+        None
+    );
+    assert!(!exists(&chain, SERVICE));
+    // (the chain has auth-sig, and the verifiers of the 256-bit curves)
+    for service in ["verify-k1", "verify-r1", "verify-br1"] {
+        assert!(is_verify_service(&chain, service.parse().unwrap()));
+    }
+
+    chain.new_account(ALICE).unwrap();
+    let (_, p384) = p384_key(7);
+    let (r1_signing, r1) = r1_key(7);
+    let named = KeySpec {
+        verifier: Some(SERVICE),
+        ..p384.clone()
+    };
+    let auth = || auth_sig::Wrapper::push_from(&chain, ALICE);
+    // As the owner key, as the active key, with the verifier named, and
+    // for a new account
+    for (owner, active) in [(&p384, &r1), (&r1, &p384), (&r1, &named), (&named, &named)] {
+        auth()
+            .setKeys(owner.clone(), active.clone())
+            .match_error(REFUSAL)
+            .unwrap();
+        chain.start_block();
+        auth()
+            .newAccount(USER, owner.clone(), active.clone(), None)
+            .match_error(REFUSAL)
+            .unwrap();
+        chain.start_block();
+    }
+
+    // A key of a type the chain verifies is stored, and signs
+    auth().setKeys(r1.clone(), r1.clone()).get().unwrap();
+    auth()
+        .newAccount(USER, r1.clone(), r1.clone(), None)
+        .get()
+        .unwrap();
+    let sign_r1 = |key: &p256::ecdsa::SigningKey, id: &[u8; 32]| {
+        let signature: p256::ecdsa::Signature = key.sign_prehash(id).unwrap();
+        signature
+            .normalize_s()
+            .unwrap_or(signature)
+            .to_bytes()
+            .to_vec()
+    };
+    assert_eq!(
+        transact_signed(&chain, USER, &r1, |id| sign_r1(&r1_signing, id)),
+        None
+    );
+    let (other, _) = r1_key(8);
+    assert!(transact_signed(&chain, USER, &r1, |id| sign_r1(&other, id)).is_some());
+}
+
+/// On a chain booted with `packages`: verify-384 is a verify service, and
+/// an account whose key is a P-384 key transacts signed by that key and by
+/// no other. (The account is the tester's producer, which the boot left on
+/// `auth-any`: these sets bill for resources, and it is the account that
+/// has them.)
+fn p384_account_signs(packages: &[&str]) {
+    use psibase::services::accounts;
+    use psibase::tester::PRODUCER_ACCOUNT;
+    let chain = booted(packages);
+    assert!(is_verify_service(&chain, SERVICE));
+
+    let (signing, key) = p384_key(7);
+    auth_sig::Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
+        .setKeys(key.clone(), key.clone())
+        .get()
+        .unwrap();
+    accounts::Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
+        .setAuthServ(account!("auth-sig"))
+        .get()
+        .unwrap();
+    assert_eq!(
+        transact_signed(&chain, PRODUCER_ACCOUNT, &key, sign_p384(&signing)),
+        None
+    );
+    let (other, _) = p384_key(8);
+    assert!(transact_signed(&chain, PRODUCER_ACCOUNT, &key, sign_p384(&other)).is_some());
+}
+
+// FAULT: VerifyP384 dropped from a default set's own list (nothing else
+// brings it in); a boot that leaves verify-384 out of the first block, where
+// every verify service must be; auth-sig refusing a P-384 key on a chain
+// that has the verifier.
+#[test]
+fn a_chain_of_the_development_set_has_p384_account_keys() {
+    p384_account_signs(&["DevDefault"]);
+}
+
+/// (AuthAny is added to the set as packages/user/Ipfs's store_listings test
+/// adds it: the tester's boot gives the producer no key, and the production
+/// set has no `auth-any`.)
+#[test]
+fn a_chain_of_the_production_set_has_p384_account_keys() {
+    p384_account_signs(&["ProdDefault", "AuthAny"]);
 }
