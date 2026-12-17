@@ -422,13 +422,7 @@ These aren't factual errors. Each needs a decision before the spec can say one t
 
 ### Q5. When does the host-only frame's policy narrow, now that keys are in the vault?
 
-- **Passage:** lines 855–859: "They narrow (no `blob:` …) when signing moves to the vault's origin, or to a nested
-  legacy frame".
-- **Code:** keys moved, but `blob:` is still needed because `legacy-start.ts` loads the legacy plugin loader
-  into the host-only frame for every first transaction.
-- **Options:**
-  - (a) Narrow when the vault packs or sees the transaction (`ks/sign-tx`) and the legacy `transact` path is gone.
-  - (b) Move the legacy path into a nested frame now (`frame-src 'self'`) and narrow the host-only frame at once.
+Even though signing keys have moved to the vault, the host-only frame still keeps a wide content security policy because it loads the pre-bytemaster-head supervisor runtime on the first transaction. Note: bytemaster head carries two supervisor runtimes side by side — the pre-bytemaster-head supervisor, which loads transact plugins through blob URLs, and the new client-plugin host. Every transaction currently packs and submits through the pre-bytemaster-head path. A vault-side replacement that packs and hashes directly is mentioned only as future work.
 
 ### Q6. Terminology: "key store", "legacy key store" and "vault"
 
