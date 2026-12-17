@@ -535,3 +535,57 @@ describe("the chain's leaf types, by the schema: the same text as the node write
         expect(named.psszToJson(fromHex(PSSZ.replace(HANDLE, other)))).toBe(TEXT.replace(ICON, other));
     });
 });
+
+// THE FAULT (2026-12-17): a token's volume above 2^53 came through the node's text door as a JSON number
+// and lost its digits, and an amount or a tag came as a bare number where the typed reader of a page reads
+// a string: no table knew the ids `Amount`, `Volume` and `Tag`, so each was written as the integer under it.
+//
+// The record, its bytes and its text are the ones of the Rust test of `psibase::schema_handlers()`
+// (rust/psibase/tests/service_schema.rs, `an_amount_a_volume_and_a_tag_are_their_digits_in_a_string_
+// through_a_schema`) and of the C++ test of `psibase_types()` (libraries/psibase/common/tests/
+// leaf_types.cpp). SUMS is the schema Rust derives for `Sums { amount: Amount, volume: Volume, tag: Tag }`,
+// as `psio::to_ijson` writes it.
+describe("the token ledger's numbers, by the schema: their digits in a string, as the node writes them", () => {
+    const SUMS =
+        '{"package":{"name":"","version":"","attributes":[]},"interfaces":[],"worlds":[],"uses":[],"types":[{"name":"Sums","type":{"value":{"Object":{"members":[{"name":"amount","type":{"value":{"Type":{"type":"Amount"}}},"attributes":[]},{"name":"volume","type":{"value":{"Type":{"type":"Volume"}}},"attributes":[]},{"name":"tag","type":{"value":{"Type":{"type":"Tag"}}},"attributes":[]}],"attributes":[]}}},"attributes":[]},{"name":"Amount","type":{"value":{"Custom":{"type":{"value":{"Int":{"bits":64,"isSigned":false}}},"id":"Amount"}}},"attributes":[]},{"name":"Volume","type":{"value":{"Custom":{"type":{"value":{"Int":{"bits":128,"isSigned":false}}},"id":"Volume"}}},"attributes":[]},{"name":"Tag","type":{"value":{"Custom":{"type":{"value":{"Int":{"bits":64,"isSigned":false}}},"id":"Tag"}}},"attributes":[]}],"ir_version":1}';
+    const AMOUNT = "18446744073709551615";
+    const VOLUME = "340282366920938463463374607431768211455";
+    const PSSZ = `20${"ff".repeat(8)}${"ff".repeat(16)}${"00".repeat(8)}`;
+    const TEXT = `{"amount":"${AMOUNT}","volume":"${VOLUME}","tag":"0"}`;
+    const SMALL = "20393000000000000001000000000020000000000000000000" + "0700000000000000";
+    const SMALL_TEXT = '{"amount":"12345","volume":"9007199254740993","tag":"7"}';
+    const schema = psio.PsszSchema.fromJson(SUMS, "ijson", { handlers: leafTypes, requireHandlers: true });
+    const sums = schema.type("Sums");
+
+    it("each is its decimal digits in a string, both ways, in both JSON formats", () => {
+        for (const format of ["ijson", "json"] as const) {
+            expect(sums.psszToJson(fromHex(PSSZ), format), format).toBe(TEXT);
+            expect(toHex(sums.jsonToPssz(TEXT, format)), format).toBe(PSSZ);
+            // 2^53 + 1, the first number a float does not hold, keeps its last digit.
+            expect(sums.psszToJson(fromHex(SMALL), format), format).toBe(SMALL_TEXT);
+            expect(toHex(sums.jsonToPssz(SMALL_TEXT, format)), format).toBe(SMALL);
+        }
+    });
+    it("what is not the digits of a number written once is no value", () => {
+        // An empty text, a leading zero, a sign, a space, a fraction, an exponent, hex, digits of another
+        // script, a letter: the list of the Rust test.
+        const notDigits = ["", "00", "01", "+1", "-1", "-0", " 1", "1 ", "1.0", "1e3", "0x10", "\\u0661", "1a"];
+        const members: [string, (bad: string) => string, string[]][] = [
+            // 2^64, and a number of 21 digits.
+            [`"${AMOUNT}"`, (bad) => `"${bad}"`, ["18446744073709551616", "100000000000000000000"]],
+            // 2^128, and a number of 40 digits.
+            [`"${VOLUME}"`, (bad) => `"${bad}"`, ["340282366920938463463374607431768211456", "1000000000000000000000000000000000000000"]],
+            ['"tag":"0"', (bad) => `"tag":"${bad}"`, ["18446744073709551616", "100000000000000000000"]],
+        ];
+        for (const [member, quoted, more] of members) {
+            for (const bad of [...notDigits, ...more]) {
+                const text = TEXT.replace(member, quoted(bad));
+                expect(text).not.toBe(TEXT);
+                for (const format of ["ijson", "json"] as const) expect(() => sums.jsonToPssz(text, format), `${format}: ${text}`).toThrow();
+            }
+            // A bare number is not the value either.
+            const bare = TEXT.replace(member, quoted("5").replace('"5"', "5"));
+            for (const format of ["ijson", "json"] as const) expect(() => sums.jsonToPssz(bare, format), `${format}: ${bare}`).toThrow();
+        }
+    });
+});

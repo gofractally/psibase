@@ -51,9 +51,23 @@ const OTHER_DEFINITIONS = "the service refused the query as compiled for other f
 // IDS, WITH THE SAME TEXTS, as Rust `psibase::schema_handlers()`
 // (rust/psibase/src/schema.rs) and C++ `psibase::psibase_types()`
 // (libraries/psibase/common/src/schema.cpp): a type added there is added
-// here. Each is a record of one member on the wire.
+// here (and in the Config page's table, Config/ui/src/lib/action-arguments.ts).
+// The first four are a record of one member on the wire; an amount, a volume
+// and a tag are their number.
 const numberOf = (value: unknown): bigint => (typeof value === "bigint" ? value : BigInt((value as { value: bigint | number }).value));
 const bytesOf = (value: unknown): Uint8Array => (value instanceof Uint8Array ? value : (value as { bytes: Uint8Array }).bytes);
+// A number of the token ledger: its DECIMAL DIGITS IN A STRING, always (a JSON number does not hold 64
+// bits, still less 128), read from the digits of a number written once and from nothing else: no sign,
+// no space, no leading zero but "0" itself. (More than the type holds is refused by the writer of the
+// integer under it; pql.test.ts holds 2^64 and 2^128.)
+const PLAIN_DIGITS = /^(0|[1-9][0-9]*)$/;
+const digits = (what: string): psio.PsszCustomHandler => ({
+    toText: (value) => BigInt(value as bigint | number).toString(),
+    fromText: (text) => {
+        if (!PLAIN_DIGITS.test(text)) throw new Error(`"${text}" is not ${what}`);
+        return BigInt(text);
+    },
+});
 export const leafTypes: psio.PsszCustomHandlers = {
     AccountNumber: {
         toText: (value) => accountName(numberOf(value)),
@@ -90,6 +104,11 @@ export const leafTypes: psio.PsszCustomHandlers = {
             return { bytes };
         },
     },
+    // The token ledger's numbers (rust/psibase/src/services/tokens.rs): an amount of a token (64 bits), a
+    // sum of amounts (128 bits), and a tag ("0" for none; 64 bits).
+    Amount: digits("an amount"),
+    Volume: digits("a volume"),
+    Tag: digits("a tag"),
 };
 const handlers = leafTypes;
 

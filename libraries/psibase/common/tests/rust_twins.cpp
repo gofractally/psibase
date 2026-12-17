@@ -18,6 +18,7 @@
 #include <psibase/SnapshotHeader.hpp>
 #include <psibase/SocketInfo.hpp>
 #include <psibase/TokenName.hpp>
+#include <psibase/TokenNumbers.hpp>
 #include <psibase/block.hpp>
 #include <psibase/crypto.hpp>
 #include <psibase/db.hpp>
@@ -269,6 +270,18 @@ namespace
             node[4 + i] = static_cast<std::uint8_t>(0xff - 3 * i);
          }
          f.add<ContentId>("ContentId", {ContentId{raw}, ContentId{node}});
+      }
+
+      // The token ledger's amount, volume and tag: their decimal digits in
+      // a string in JSON, their number in PSSZ. 2^53 + 1 is the first number
+      // a float does not hold. (A volume is not a key in Rust.)
+      {
+         constexpr psio::uint128 max128 = ~psio::uint128{0};
+         f.add<Amount>("Amount", {Amount{}, Amount{12345}, Amount{(1ull << 53) + 1}, Amount{max64}});
+         f.addWithoutKey<Volume>("Volume",
+                                 {Volume{}, Volume{2600}, Volume{(1ull << 53) + 1},
+                                  Volume{psio::uint128{1} << 64}, Volume{max128}});
+         f.add<Tag>("Tag", {Tag{}, Tag{7}, Tag{max64}});
       }
 
       // Core records.

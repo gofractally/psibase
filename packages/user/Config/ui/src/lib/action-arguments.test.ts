@@ -72,6 +72,34 @@ describe("the chain's leaf types among an action's arguments", () => {
     });
 });
 
+// The token ledger's numbers are shown with every digit (the same record, bytes and texts as
+// Supervisor/ui/src/host/pql.test.ts and the Rust and C++ tests named there). SUMS is the schema Rust
+// derives for `Sums { amount: Amount, volume: Volume, tag: Tag }`.
+describe("the token ledger's numbers among an action's arguments", () => {
+    const SUMS =
+        '{"package":{"name":"","version":"","attributes":[]},"interfaces":[],"worlds":[],"uses":[],"types":[{"name":"Sums","type":{"value":{"Object":{"members":[{"name":"amount","type":{"value":{"Type":{"type":"Amount"}}},"attributes":[]},{"name":"volume","type":{"value":{"Type":{"type":"Volume"}}},"attributes":[]},{"name":"tag","type":{"value":{"Type":{"type":"Tag"}}},"attributes":[]}],"attributes":[]}}},"attributes":[]},{"name":"Amount","type":{"value":{"Custom":{"type":{"value":{"Int":{"bits":64,"isSigned":false}}},"id":"Amount"}}},"attributes":[]},{"name":"Volume","type":{"value":{"Custom":{"type":{"value":{"Int":{"bits":128,"isSigned":false}}},"id":"Volume"}}},"attributes":[]},{"name":"Tag","type":{"value":{"Custom":{"type":{"value":{"Int":{"bits":64,"isSigned":false}}},"id":"Tag"}}},"attributes":[]}],"ir_version":1}';
+    const sums: PublishedSchema = { state: "published", text: `{"types":${SUMS},"actions":{"show":{"params":{"value":{"Type":{"type":"Sums"}}}}}}` };
+    it("an amount, a volume and a tag are their decimal digits, none lost", () => {
+        expect(readArguments(sums, "show", `20${"ff".repeat(8)}${"ff".repeat(16)}${"00".repeat(8)}`)).toEqual({
+            shown: true,
+            arguments: [
+                { name: "amount", value: "18446744073709551615" },
+                { name: "volume", value: "340282366920938463463374607431768211455" },
+                { name: "tag", value: "0" },
+            ],
+        });
+        // 2^53 + 1, the first number a float does not hold.
+        expect(readArguments(sums, "show", "20393000000000000001000000000020000000000000000000" + "0700000000000000")).toEqual({
+            shown: true,
+            arguments: [
+                { name: "amount", value: "12345" },
+                { name: "volume", value: "9007199254740993" },
+                { name: "tag", value: "7" },
+            ],
+        });
+    });
+});
+
 describe("what is shown of a value", () => {
     it("a byte string is its length and at most its first 16 bytes; hex is for the eye only", () => {
         expect(bytesWords(new Uint8Array([]))).toBe("0 bytes");

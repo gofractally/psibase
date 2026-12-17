@@ -16,6 +16,7 @@
 #![allow(non_upper_case_globals)]
 
 use psibase::services::token_types::{ContentId, Decimal, Precision, Quantity, TokenName};
+use psibase::services::tokens::{Amount, Tag, Volume};
 use psibase::*;
 use psio::pssz::schema_ir::{self, schema_for, AnyType, AnyValue as V, ToPsszSchema};
 use std::collections::BTreeSet;
@@ -370,6 +371,19 @@ fn rust_and_cpp_declare_the_same_types() {
     same_schema_and_bytes::<ContentId>(&mut f, "ContentId");
     same_text::<ContentId>(&f, "ContentId");
     same_serde_text::<ContentId>(&f, "ContentId");
+    // The token ledger's amount, volume and tag: their decimal digits in a
+    // string in JSON, their number in PSSZ. (A volume is not a key in Rust.)
+    same_schema_and_bytes::<Amount>(&mut f, "Amount");
+    same_key::<Amount>(&f, "Amount");
+    same_text::<Amount>(&f, "Amount");
+    same_serde_text::<Amount>(&f, "Amount");
+    same_schema_and_bytes::<Volume>(&mut f, "Volume");
+    same_text::<Volume>(&f, "Volume");
+    same_serde_text::<Volume>(&f, "Volume");
+    same_schema_and_bytes::<Tag>(&mut f, "Tag");
+    same_key::<Tag>(&f, "Tag");
+    same_text::<Tag>(&f, "Tag");
+    same_serde_text::<Tag>(&f, "Tag");
 
     // Core records (slice R3).
     same_schema_and_bytes::<BlockHeaderCode>(&mut f, "BlockHeaderCode");

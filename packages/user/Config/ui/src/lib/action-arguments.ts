@@ -32,7 +32,8 @@ export const NO_SCHEMA = "The service publishes no schema, so its arguments cann
 
 // The text forms of the chain's own leaf types (psibase::schema_handlers;
 // the same ids as the supervisor's table, Supervisor/ui/src/host/pql.ts):
-// each is a record of one member on the wire.
+// the first four are a record of one member on the wire; an amount, a
+// volume and a tag are their number.
 const numberOf = (value: unknown): bigint =>
     typeof value === "bigint"
         ? value
@@ -63,6 +64,10 @@ const handlers: psio.PsszCustomHandlers = {
         },
         fromText: refuse,
     },
+    // The token ledger's numbers: their decimal digits, every one of them.
+    Amount: { toText: (value) => numberOf(value).toString(), fromText: refuse },
+    Volume: { toText: (value) => numberOf(value).toString(), fromText: refuse },
+    Tag: { toText: (value) => numberOf(value).toString(), fromText: refuse },
 };
 
 /** How many of a byte string's bytes are shown. */
