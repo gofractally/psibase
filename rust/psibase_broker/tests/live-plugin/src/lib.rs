@@ -20,7 +20,27 @@ interface! {
         fn write(text: String);
         /// How often a live query was evaluated.
         fn evaluated() -> u32;
+        /// The bytes given, last first, with how many they are and the name
+        /// given: a call that takes bytes and answers with bytes.
+        fn turned(image: Vec<u8>, name: String) -> Turned;
     }
+}
+
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+)]
+pub struct Turned {
+    pub name: String,
+    pub count: u32,
+    pub image: Vec<u8>,
 }
 
 struct Board;
@@ -54,6 +74,11 @@ impl ApiHandler for Board {
     }
     async fn evaluated(&self) -> Result<u32> {
         Ok(EVALUATED.with(|e| e.get()))
+    }
+    async fn turned(&self, mut image: Vec<u8>, name: String) -> Result<Turned> {
+        let count = image.len() as u32;
+        image.reverse();
+        Ok(Turned { name, count, image })
     }
 }
 
