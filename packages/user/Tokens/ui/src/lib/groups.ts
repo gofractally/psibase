@@ -221,8 +221,8 @@ export const fuelSaid = (fuel: Fuel | undefined) =>
 /**
  * The fields of a form in which a NAME is typed: a token's or a
  * sub-account's name (`name`, and `other`: the second of two
- * sub-accounts) and a tag (a name or a number). A name has no capitals,
- * and the plugin reads what is typed in lower case; so it is shown in
+ * sub-accounts) and a tag (a number, or a word that is turned into
+ * one). A name has no capitals, and the plugin reads what is typed in lower case; so it is shown in
  * lower case as it is typed, and a person sees the name that will be
  * stored. Whether it is a name is still the plugin's to say (the field's
  * `problem`): the page has no rule of its own.

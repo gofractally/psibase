@@ -1349,6 +1349,31 @@ fn forms() -> Vec<Value> {
             ..a.clone()
         },
     );
+    // A tag is a number: a word typed is turned into its number, and the
+    // form says which (it is shown as a name only at the user's own
+    // sub-accounts).
+    add(
+        "a withdrawal with a word typed as the tag: the form says its number",
+        Draft {
+            tag: "demo".into(),
+            ..keeper(kind::WITHDRAW, "1")
+        },
+        &Context {
+            custody: terms(true, true, false, "12.5000"),
+            ..a.clone()
+        },
+    );
+    add(
+        "a withdrawal with a number typed as the tag",
+        Draft {
+            tag: "8".into(),
+            ..keeper(kind::WITHDRAW, "1")
+        },
+        &Context {
+            custody: terms(true, true, false, "12.5000"),
+            ..a.clone()
+        },
+    );
     // Sub-accounts, and moving between the user's own accounts.
     let named = |kind_: &str, name: &str, amount: &str| Draft {
         name: name.into(),
@@ -2464,4 +2489,61 @@ fn the_cases_every_view_is_held_to_are_what_the_plugin_answers() {
             "no case of the form {kind_}"
         );
     }
+}
+
+/// A TAG IS A NUMBER, AND A FORM SAYS SO: a word typed where a tag is
+/// asked for is turned into its number, and is shown as a name only at
+/// one of the user's own sub-accounts (`api::tag_name`). So the form says
+/// which number the word is, before anything is sent: nobody types a word
+/// and then looks for it in vain.
+#[test]
+fn a_form_says_which_number_a_word_typed_as_a_tag_is() {
+    let a = alice();
+    let withdraw = |from: &str, kind_: &str, tag: &str| {
+        ticket::form(
+            &Draft {
+                amount: "1".into(),
+                token_text: "psi".into(),
+                account: from.into(),
+                type_text: kind_.into(),
+                tag: tag.into(),
+                ..Draft::of(kind::WITHDRAW)
+            },
+            &Context {
+                custody: terms(true, true, false, "12.5000"),
+                ..a.clone()
+            },
+        )
+    };
+    const NOTE: &str = "From: the account that keeps it for you. It comes back into your balance.";
+    let demo = api::tag_of_text("demo").unwrap();
+    assert_eq!(demo, 8422771);
+    // At a keeper that is not the user: the number.
+    let form = withdraw("exchange", "20", "demo");
+    assert_eq!(form.note, format!("{NOTE} demo is tag 8422771."));
+    // As typed, in capitals too: the word is read in lower case.
+    assert_eq!(withdraw("exchange", "20", " Demo ").note, form.note);
+    // The empty field says what a tag is.
+    let field = |form: &api::Form| {
+        form.fields
+            .iter()
+            .find(|f| f.name == "tag")
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(field(&form).placeholder, "a number");
+    assert_eq!(field(&form).problem, "");
+    // A number, or nothing: there is nothing to add.
+    assert_eq!(withdraw("exchange", "20", "8").note, NOTE);
+    assert_eq!(withdraw("exchange", "20", "").note, NOTE);
+    // What is neither has its problem, and no number is claimed for it.
+    let bad = withdraw("exchange", "20", "two words");
+    assert_eq!(
+        (bad.note.as_str(), field(&bad).problem.is_empty()),
+        (NOTE, false)
+    );
+    // At the user's OWN sub-account the tag IS shown as the name: the
+    // form does not say otherwise.
+    let own = withdraw(&a.user, &api::sub_account::KEPT.to_string(), "demo");
+    assert_eq!(own.note, NOTE);
 }

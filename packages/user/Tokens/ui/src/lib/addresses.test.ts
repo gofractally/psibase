@@ -5,6 +5,7 @@ import {
     NOT_A_NAME,
     NO_TAG,
     tagArg,
+    tagNote,
     tagOf,
     typedTag,
 } from "./addresses";
@@ -77,6 +78,25 @@ describe("a tag is a number of 64 bits, kept exactly", () => {
         // A tag as digits is typed back to itself, the code of a name too.
         for (const tag of ["1", "3", "8", "167", "255", SAVINGS, HOLIDAY, "18446744073709551615"])
             expect(typedTag(tag).tag, tag).toBe(tag);
+    });
+});
+
+describe("what the form says under a tag's field", () => {
+    it("says a tag is a number, and which number a typed word becomes", () => {
+        // Before anything is typed: the rule.
+        expect(tagNote("")).toMatch(/^A tag is a number\. A word typed here is turned into its number/);
+        // A word: its number, the one the escrow's row will show (the
+        // code of the name: `psio::compress_name::name_to_number`).
+        expect(tagNote("demo")).toBe(
+            "demo is tag 8422771: the escrow will be listed by that number, not by the word.",
+        );
+        expect(tagNote(" Demo ")).toBe(tagNote("demo"));
+        expect(tagNote("savings")).toContain(`savings is tag ${SAVINGS}:`);
+        // A number is shown as typed, and what is neither has its own
+        // sentence: nothing to add.
+        expect(tagNote("42")).toBe("");
+        expect(tagNote("two words")).toBe("");
+        expect(typedTag("two words").problem).toBeDefined();
     });
 });
 

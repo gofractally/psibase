@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import { useCommand } from "@/hooks/use-command";
-import { FIRST_TRUSTEE_KIND, typedTag } from "@/lib/addresses";
+import { FIRST_TRUSTEE_KIND, tagNote, typedTag } from "@/lib/addresses";
 import { type TermsArg, commands } from "@/lib/commands";
 import { ACCOUNT_PATTERN } from "@/lib/wallet";
 
@@ -53,10 +53,12 @@ export const SetUpEscrow = ({
 
     const who = beneficiary.trim();
     const kindNumber = /^\d{1,3}$/.test(kind.trim()) ? Number(kind) : NaN;
-    // A tag as a person types one: nothing, a number, or a name (which is
-    // put in lower case as it is typed). The sentence for anything else
-    // is the plugin's.
+    // A tag as a person types one: nothing, a number, or a word (which is
+    // put in lower case as it is typed) that is turned into its number:
+    // the escrow is listed by the NUMBER, and the note under the field
+    // says which. The sentence for anything else is the plugin's.
     const { tag, problem: tagProblem } = typedTag(name);
+    const note = tagNote(name);
     const problem = !ACCOUNT_PATTERN.test(who)
         ? who === ""
             ? null
@@ -142,7 +144,7 @@ export const SetUpEscrow = ({
                     />
                 </div>
                 <div className="space-y-1.5">
-                    <Label htmlFor="set-up-tag">Tag (optional: a name or a number)</Label>
+                    <Label htmlFor="set-up-tag">Tag (optional: a number)</Label>
                     <Input
                         id="set-up-tag"
                         value={name}
@@ -150,9 +152,17 @@ export const SetUpEscrow = ({
                         autoComplete="off"
                         autoCapitalize="none"
                         spellCheck={false}
+                        aria-describedby="set-up-tag-note"
                     />
                 </div>
             </div>
+            <p
+                id="set-up-tag-note"
+                className="text-muted-foreground text-xs"
+                data-testid="set-up-tag-note"
+            >
+                {note}
+            </p>
             <div className="space-y-2">
                 {term("trusteeWithdraws", "I may withdraw")}
                 {term("beneficiaryWithdraws", "The beneficiary may withdraw")}

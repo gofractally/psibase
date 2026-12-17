@@ -130,6 +130,9 @@ pub const NO_SUCH_TOKEN: &str = "There is no such token.";
 /// What a form says of a tag that is neither a number nor a name.
 pub const NOT_A_TAG: &str =
     "Not an escrow's tag: a tag is a number, or a name of lower-case letters, digits and hyphens.";
+/// What an empty tag field shows: a tag is a number (a word typed is
+/// turned into its number, and the form's note says which).
+pub const TAG_IS_A_NUMBER: &str = "a number";
 /// What a form says of text that has none of a token's forms: the words
 /// of the refusal itself (`ErrorType::NotAToken`, the one place they are).
 pub fn not_a_token() -> String {
@@ -886,20 +889,33 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
                 b.account("beneficiary", "For", None);
             }
             b.keeper_type();
+            let mut tag_said = None;
             if deposit {
                 b.memo();
             } else {
                 // (As typed, or as a row gave it: nothing, a number or a
                 // name; what is typed is lower-cased before it is read.)
-                let problem = api::typed_tag(&draft.tag)
-                    .err()
-                    .map(|_| NOT_A_TAG.to_string());
-                b.push("tag", "Tag", true, problem);
+                let typed = api::typed_tag(&draft.tag);
+                let problem = typed.as_ref().err().map(|_| NOT_A_TAG.to_string());
+                b.push("tag", "Tag", true, problem).placeholder = TAG_IS_A_NUMBER.to_string();
+                // A WORD TYPED IS TURNED INTO ITS NUMBER, and the form
+                // says which: a tag is shown as a name only at one of the
+                // user's own sub-accounts (`api::tag_name`), so anywhere
+                // else the word would not be seen again.
+                tag_said = typed.ok().and_then(|tag| {
+                    let word = draft.tag.trim().to_lowercase();
+                    let kind = keeper_type(&draft.type_text).unwrap_or_default();
+                    let shown = api::tag_text(tag, kind, keeper == ctx.user);
+                    (tag != 0 && shown != word).then(|| format!(" {word} is tag {shown}."))
+                });
             }
             form.note = match (deposit, terms) {
                 (true, Some(terms)) if terms.takes_deposits => keeps(terms, &k),
                 (true, _) => "With: the account that will keep it for you. Type: the number of its kind of account.".to_string(),
-                (false, _) => "From: the account that keeps it for you. It comes back into your balance.".to_string(),
+                (false, _) => format!(
+                    "From: the account that keeps it for you. It comes back into your balance.{}",
+                    tag_said.unwrap_or_default()
+                ),
             };
             // Why nothing can be done here at all, in the order a person
             // would check; said only once the keeper's account is read.

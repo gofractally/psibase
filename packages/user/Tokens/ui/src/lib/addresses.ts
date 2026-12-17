@@ -88,3 +88,22 @@ export const typedTag = (
         problem: `a tag is a number or a name: ${shaped ? NAME_TOO_LONG : NOT_A_NAME}`,
     };
 };
+
+/**
+ * WHAT A FORM SAYS UNDER A TAG'S FIELD, so that nobody types a word and
+ * then looks for it in vain. A TAG IS A NUMBER, and that is how it is
+ * shown everywhere but at a person's own sub-accounts (the plugin's
+ * `tag_name`: many small numbers are some word's code, so an app's
+ * number 3 would read as a word). A word typed here is turned into its
+ * number; the note says which, before anything is sent. Empty where
+ * there is nothing to add: a number is shown as it was typed, and what
+ * is neither has its own sentence (`typedTag`).
+ */
+export const tagNote = (typed: string): string => {
+    const text = typed.trim().toLowerCase();
+    if (text === "")
+        return "A tag is a number. A word typed here is turned into its number, and the escrow is listed by that number.";
+    const { tag } = typedTag(text);
+    if (tag === undefined || /^[0-9]+$/.test(text)) return "";
+    return `${text} is tag ${tag}: the escrow will be listed by that number, not by the word.`;
+};
