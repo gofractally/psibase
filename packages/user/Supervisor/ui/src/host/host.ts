@@ -33,6 +33,7 @@
 //     says of a block (a query's answer at a block, a block's events).
 //   - Nothing here blocks: a plugin never waits inside a call, the host
 //     never makes a synchronous request.
+import { type Beside, CALL_BYTES_MAX, isBeside } from "./beside";
 import { Broker, type HostCall, type Outcome } from "./broker";
 import { type ConsentStores, type Evidence, FUEL_APP, WALLET_APP, checkSubmit, readAutoFill } from "./consent";
 import { readVerifiers } from "./verifiers";
@@ -62,7 +63,8 @@ export type HostState = { status: HostStatus; reason: string; user: string; serv
 export type HostErrorCode = "bad-arguments" | "no-method" | "timeout" | "session-ended" | "another-account" | "unavailable";
 export type Payload =
     | { kind: "state"; state: HostState }
-    | { kind: "reply"; id: number; ok: true; json: string }
+    /** `beside`: the result's byte values, as BYTES, for a call that was made with its own beside it. */
+    | { kind: "reply"; id: number; ok: true; json: string; beside?: Beside }
     | {
           kind: "reply";
           id: number;
@@ -640,17 +642,26 @@ export class ClientHost {
         channel.send({ kind: "go", app: hop.app, path: `/approve.html?${new URLSearchParams({ request: hop.request, user: this.deps.user })}` });
     }
 
-    /** A page calls its own app's plugin. Answered by a `reply` with `id`. */
-    call(channel: Channel, id: number, method: string, args: string) {
+    /**
+     * A page calls its own app's plugin. Answered by a `reply` with `id`. `beside`: the call's BYTE VALUES, as the
+     * page gave them (common-lib messaging, THE BYTE VALUES OF A CALL AND OF ITS RESULT): they are passed to the
+     * broker as bytes, and the reply's come back beside its JSON. Without: the call and its reply are JSON alone.
+     */
+    call(channel: Channel, id: number, method: string, args: string, beside?: Beside) {
         const fail = (code: HostErrorCode, message: string) =>
             channel.send({ kind: "reply", id, ok: false, source: "host", code, message });
+        if (beside !== undefined && !isBeside(beside)) return fail("bad-arguments", `the byte values of a call are bytes, at most ${CALL_BYTES_MAX} of them together (8 MiB)`);
         void this.plugin(channel.app).then(
             (there) => {
                 if (this.ended) return fail("session-ended", "the session ended");
                 if (!there) return fail("unavailable", `${channel.app} has no client plugin`);
                 // THROUGH THE DOCK another app's view can be shown over the one that asked, with nobody
                 // navigating: a request made on a dock's channel is carried so (`Broker::show_others_for`).
-                const outcome = isDocked(channel) ? this.broker!.callShown(channel.app, method, args, this.deps.now()) : this.broker!.call(channel.app, method, args, this.deps.now());
+                const outcome = beside
+                    ? this.broker!.callBeside(channel.app, method, args, beside, isDocked(channel), this.deps.now())
+                    : isDocked(channel)
+                      ? this.broker!.callShown(channel.app, method, args, this.deps.now())
+                      : this.broker!.call(channel.app, method, args, this.deps.now());
                 if (outcome.error !== null) {
                     const none = /no method|has no method|unknown method/i.test(outcome.error);
                     fail(none ? "no-method" : "bad-arguments", outcome.error);
@@ -901,7 +912,7 @@ export class ClientHost {
                     });
                 } else {
                     this.refused.delete(message.inReplyTo);
-                    asked.channel.send({ kind: "reply", id: asked.id, ok: true, json: message.json });
+                    asked.channel.send({ kind: "reply", id: asked.id, ok: true, json: message.json, ...(message.beside ? { beside: message.beside } : {}) });
                 }
             } else if (message.method.startsWith(HOST_EVENT)) {
                 // A name of the HOST's own events (`REQUEST_WAITING`): not a plugin's to emit.

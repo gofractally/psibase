@@ -141,3 +141,94 @@ describe.skipIf(!built)("a page's live query through the real supervisor.wasm an
         h.host.end();
     });
 });
+
+// THE BYTE VALUES OF A PAGE'S CALL THROUGH THE SAME TWO REAL MODULES (host.ts `call`, broker.ts `callBeside`,
+// rust/psibase_broker/src/wasm.rs `beside`, `call_beside`): the plugin's `turned(image, name)` answers with the
+// bytes it was given, last first, and how many they were. Packed and unpacked as a page's library does
+// (common-lib `packBeside`, `unpackBeside`).
+describe.skipIf(!built)("the byte values of a page's call through the real supervisor.wasm and a real plugin", () => {
+    /** Every byte value there is, and some that are no text in any encoding: a hop that made text or numbers of them would not give them back. */
+    const IMAGE = new Uint8Array([...Array(256).keys(), 0xff, 0xfe, 0, 0xc3, 0x28, 0x0a]);
+    /** A page's call with byte values, as its library makes it; the reply as the page is sent it. */
+    const call = async (h: ReturnType<typeof made>, board: Awaited<ReturnType<ReturnType<typeof made>["page"]>>, id: number, method: string, args: object, how: { marker?: string; alter?: (json: string) => string } = {}) => {
+        const { packBeside } = await import("@psibase/common-lib/messaging");
+        const packed = packBeside(args, how.marker);
+        h.host.call(board.channel, id, method, how.alter ? how.alter(packed.json) : packed.json, packed.beside);
+        await turns();
+        return { reply: board.of("reply").find((r) => r.id === id), packed };
+    };
+
+    for (const [name, plugin] of [
+        ["of contract 2", PLUGIN],
+        ["exported without a contract", PLUGIN_OF_CONTRACT_1],
+    ] as const)
+        it(`a plugin ${name} is given the bytes the page gave and its answer's bytes come back as bytes, each one as it is`, async () => {
+            const { unpackBeside } = await import("@psibase/common-lib/messaging");
+            const h = made(plugin);
+            const board = await h.page();
+            const { reply, packed } = await call(h, board, 1, "turned", { image: IMAGE, name: "me" });
+            // (What went in held no text and no number of the image.)
+            expect(packed.json).toBe(`{"image":"${packed.beside.marker}00000000","name":"me"}`);
+            if (!reply?.ok) throw new Error(JSON.stringify(reply));
+            expect(reply.beside!.bytes).toHaveLength(1);
+            expect(reply.beside!.bytes[0]).toBeInstanceOf(Uint8Array);
+            expect(reply.json).toBe(`{"name":"me","count":${IMAGE.length},"image":"${reply.beside!.marker}00000000"}`);
+            const got = unpackBeside(reply.json, reply.beside!) as { name: string; count: number; image: Uint8Array };
+            expect(got.image).toBeInstanceOf(Uint8Array);
+            expect([...got.image]).toEqual([...IMAGE].reverse());
+            expect([got.name, got.count]).toEqual(["me", IMAGE.length]);
+            h.host.end();
+        });
+
+    it("an empty byte value, and one of a megabyte, are carried as they are", async () => {
+        const { unpackBeside } = await import("@psibase/common-lib/messaging");
+        const h = made(PLUGIN);
+        const board = await h.page();
+        const none = await call(h, board, 1, "turned", { image: new Uint8Array(0), name: "" });
+        if (!none.reply?.ok) throw new Error(JSON.stringify(none.reply));
+        expect(unpackBeside(none.reply.json, none.reply.beside!)).toEqual({ name: "", count: 0, image: new Uint8Array(0) });
+        const big = Uint8Array.from({ length: 1024 * 1024 }, (_, i) => (i * 31 + (i >> 8)) & 0xff);
+        const sent = await call(h, board, 2, "turned", { image: big, name: "big" });
+        if (!sent.reply?.ok) throw new Error(JSON.stringify(sent.reply));
+        const got = unpackBeside(sent.reply.json, sent.reply.beside!) as { count: number; image: Uint8Array };
+        expect(got.count).toBe(big.length);
+        expect(Buffer.from(got.image).equals(Buffer.from(big).reverse())).toBe(true);
+        // And many calls leave the module able to take the next (what was given is let go of).
+        for (let i = 0; i < 20; ++i) expect((await call(h, board, 10 + i, "turned", { image: big, name: "again" })).reply?.ok).toBe(true);
+        h.host.end();
+    });
+
+    it("a byte value where the method takes text, or where it takes nothing of that name, is refused in words and the plugin is not called", async () => {
+        const h = made(PLUGIN);
+        const board = await h.page();
+        const asText = await call(h, board, 1, "write", { text: IMAGE });
+        expect(asText.reply).toMatchObject({ ok: false, source: "host", code: "bad-arguments", message: "the arguments of write(text: string): a byte value was sent where text is taken" });
+        const unknown = await call(h, board, 2, "turned", { image: IMAGE, name: "x", other: new Uint8Array([1]) });
+        expect(unknown.reply).toMatchObject({ ok: false, source: "host", code: "bad-arguments" });
+        expect((unknown.reply as { message: string }).message).toMatch(/the byte value 1 was sent where the method takes no bytes$/);
+        const none = await call(h, board, 3, "evaluated", { image: IMAGE });
+        expect((none.reply as { message: string }).message).toMatch(/the byte value 0 was sent where the method takes no bytes$/);
+        // (The text the board holds is the one it began with: nothing was written.)
+        h.host.live(board.channel, 9, QUERY);
+        await turns();
+        expect(board.of("live")[0].answer).toEqual(answerOf("first"));
+        h.host.end();
+    });
+
+    it("more than 8 MiB of byte values is refused by the host in words; hex text in a call with byte values, and a call without any, are read as before", async () => {
+        const h = made(PLUGIN);
+        const board = await h.page();
+        h.host.call(board.channel, 1, "turned", "{}", { marker: "0".repeat(32), bytes: [new Uint8Array(8 * 1024 * 1024 + 1)] });
+        await turns();
+        expect(board.of("reply").find((r) => r.id === 1)).toMatchObject({ ok: false, code: "bad-arguments", message: "the byte values of a call are bytes, at most 8388608 of them together (8 MiB)" });
+        // A call without byte values: hex text in, hex text out, nothing beside (the form it had).
+        h.host.call(board.channel, 2, "turned", JSON.stringify({ image: "0001FF", name: "hex" }));
+        await turns();
+        expect(board.of("reply").find((r) => r.id === 2)).toEqual({ kind: "reply", id: 2, ok: true, json: `{"name":"hex","count":3,"image":"FF0100"}` });
+        // A list of numbers was never bytes to the plugin's schema, and is not now.
+        h.host.call(board.channel, 3, "turned", JSON.stringify({ image: [0, 1, 255], name: "numbers" }));
+        await turns();
+        expect(board.of("reply").find((r) => r.id === 3)).toMatchObject({ ok: false, code: "bad-arguments" });
+        h.host.end();
+    });
+});
